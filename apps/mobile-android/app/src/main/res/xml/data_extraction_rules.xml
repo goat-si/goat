@@ -4,6 +4,7 @@
   Excludes AndroidKeyStore-wrapped SharedPreferences (legacy expo-secure-store SecureStore.xml,
   native EncryptedSharedPreferences, and biometric approval key prefs) plus SQLite WAL caches
   so device restores never crash-loop on AEADBadTagException or stale WAL frames.
+  Unsent drafts (new tasks, uploads, pull request reviews) and this phone's push token also stay on this phone.
 -->
 <data-extraction-rules>
     <cloud-backup>
@@ -13,11 +14,15 @@
         <exclude domain="sharedpref" path="si.goat.mobile.crash_capture.xml" />
         <exclude domain="sharedpref" path="goat2_thread_drafts_v1.xml" />
         <exclude domain="sharedpref" path="goat_incoming_shares.xml" />
+        <exclude domain="sharedpref" path="goat_new_task_drafts.xml" />
+        <exclude domain="sharedpref" path="goat_outbox_unsent.xml" />
+        <exclude domain="sharedpref" path="goat_fcm_push_state.xml" />
         <exclude domain="root" path="no_backup/goat-conversation-cache" />
         <exclude domain="root" path="no_backup/goat-pen-direct-addrs.json" />
         <exclude domain="root" path="no_backup/crash-reports" />
         <exclude domain="file" path="SQLite" />
         <exclude domain="file" path="offline-outbox" />
+        <exclude domain="file" path="pull-request-drafts" />
         <exclude domain="database" path="." />
     </cloud-backup>
     <device-transfer>
@@ -27,11 +32,15 @@
         <exclude domain="sharedpref" path="si.goat.mobile.crash_capture.xml" />
         <exclude domain="sharedpref" path="goat2_thread_drafts_v1.xml" />
         <exclude domain="sharedpref" path="goat_incoming_shares.xml" />
+        <exclude domain="sharedpref" path="goat_new_task_drafts.xml" />
+        <exclude domain="sharedpref" path="goat_outbox_unsent.xml" />
+        <exclude domain="sharedpref" path="goat_fcm_push_state.xml" />
         <exclude domain="root" path="no_backup/goat-conversation-cache" />
         <exclude domain="root" path="no_backup/goat-pen-direct-addrs.json" />
         <exclude domain="root" path="no_backup/crash-reports" />
         <exclude domain="file" path="SQLite" />
         <exclude domain="file" path="offline-outbox" />
+        <exclude domain="file" path="pull-request-drafts" />
         <exclude domain="database" path="." />
     </device-transfer>
 </data-extraction-rules>

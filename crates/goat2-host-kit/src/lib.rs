@@ -40,6 +40,7 @@ pub mod lan_switch;
 // The lightweight background model catalog and the Auto ranker Dreaming and text generation share.
 pub mod lightweight_model;
 pub mod live_access;
+pub mod locked;
 pub mod low_memory_watchdog;
 pub mod media_turn;
 pub mod net;
@@ -72,6 +73,8 @@ pub mod scan_loop;
 pub mod settings;
 pub mod shell_environment;
 pub mod sleep_monitor;
+// Which SQLite journal a store may use where its file lives.
+pub mod sqlite_journal;
 pub mod staging;
 pub mod stall;
 pub mod startup;

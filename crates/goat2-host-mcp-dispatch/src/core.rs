@@ -4,6 +4,7 @@ pub use goat2_host_core::core::*;
 
 pub(crate) mod cross_thread_access;
 pub mod mcp_ops;
+mod mcp_terminal_activity;
 pub(crate) mod scope_ceiling;
 
 // Tests of goat2-host-core's `core` that call McpHost on a whole Host.

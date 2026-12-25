@@ -297,10 +297,14 @@ impl ForgeService {
                                 | (PrReadParams::CheckLog { .. }, ForgeRead::CheckLog(_))
                                 | (PrReadParams::Deployments, ForgeRead::Deployments(_))
                                 | (
-                                    PrReadParams::WorkflowRuns { .. },
+                                    PrReadParams::WorkflowRuns { .. }
+                                        | PrReadParams::BuildArtifacts { .. },
                                     ForgeRead::WorkflowRuns(_)
                                 )
-                                | (PrReadParams::Diff { .. }, ForgeRead::Diff(_))
+                                | (
+                                    PrReadParams::Diff { .. } | PrReadParams::DiffBatch { .. },
+                                    ForgeRead::Diff(_)
+                                )
                                 | (
                                     PrReadParams::Contents { .. },
                                     ForgeRead::DiffFileContents(_)
@@ -445,10 +449,14 @@ impl ForgeService {
                                 | (PrReadParams::CheckLog { .. }, ForgeRead::CheckLog(_))
                                 | (PrReadParams::Deployments, ForgeRead::Deployments(_))
                                 | (
-                                    PrReadParams::WorkflowRuns { .. },
+                                    PrReadParams::WorkflowRuns { .. }
+                                        | PrReadParams::BuildArtifacts { .. },
                                     ForgeRead::WorkflowRuns(_)
                                 )
-                                | (PrReadParams::Diff { .. }, ForgeRead::Diff(_))
+                                | (
+                                    PrReadParams::Diff { .. } | PrReadParams::DiffBatch { .. },
+                                    ForgeRead::Diff(_)
+                                )
                                 | (
                                     PrReadParams::Contents { .. },
                                     ForgeRead::DiffFileContents(_)

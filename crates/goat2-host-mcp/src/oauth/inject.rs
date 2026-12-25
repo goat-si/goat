@@ -14,6 +14,7 @@ use goat2_contracts::{
 };
 use goat2_engine_api::ExternalMcpTransport;
 use goat2_host_gateway::mcp_servers::{McpServerStore, ResolvedExternalMcpBundle};
+use goat2_host_ports::connectors::google_ai_transfer::workspace_connectors_of_config;
 use goat2_host_secrets::ReferenceReader;
 use goat2_host_secrets::approval_values::ApprovalValues;
 
@@ -112,6 +113,11 @@ impl McpOAuthBroker {
                 tracing::debug!(server = %server.name, "external MCP server outside this thread's scope");
                 return false;
             };
+            if !gateway.contains(&server.name)
+                && unchecked_workspace_server(settings, connectors_svc.as_deref(), &server.name)
+            {
+                return false;
+            }
             if !gateway.contains(&server.name) {
                 // P1-5 / P1-8: Any managed connector (registered, corrupt manifest, catalog preset,
                 // or when ConnectorService failed to open under a scoped bot) that cannot be
@@ -167,7 +173,14 @@ impl McpOAuthBroker {
                 tracing::warn!(server = %server.name, "no host MCP endpoint for the OAuth gateway; leaving the server out");
                 return false;
             };
-            let token = self.mint_gateway_token(session.thread_id, &server.name, url, headers);
+            let short_lists = !goat2_host_gateway::mcp_servers::lazy::defers_mcp_tools(driver_kind);
+            let token = self.mint_session_token(
+                session.thread_id,
+                &server.name,
+                url,
+                headers,
+                short_lists,
+            );
             if let Some(guard) = approval_values.register(&token) {
                 guards.push(guard);
             }
@@ -180,6 +193,28 @@ impl McpOAuthBroker {
         bundle.approval_guards.extend(guards);
         bundle
     }
+}
+
+/// A Google Workspace server the gateway does not carry. Its answers would reach the model without
+/// the AI-transfer check, so it is left out of the session.
+fn unchecked_workspace_server(
+    settings: &HostSettings,
+    connectors: Option<&goat2_host_ports::connectors::ConnectorService>,
+    name: &str,
+) -> bool {
+    let preset = connectors
+        .and_then(|svc| svc.registry.get(name))
+        .and_then(|record| record.catalog_preset_id);
+    let found = settings.mcp_servers.get(name).is_some_and(|config| {
+        !workspace_connectors_of_config(name, preset.as_deref(), config).is_empty()
+    });
+    if found {
+        tracing::warn!(
+            server = %name,
+            "leaving out a Google Workspace server GOAT cannot check; add it as a connector instead"
+        );
+    }
+    found
 }
 
 /// The host's single entry for a session's external MCP servers: through the broker when it is
@@ -214,6 +249,9 @@ pub async fn resolve_session(
                 .resolve_for_driver_kind(driver_kind, settings, secret_reader, approval_values)
                 .await;
             bundle.servers.retain(|server| {
+                if unchecked_workspace_server(settings, connectors, &server.name) {
+                    return false;
+                }
                 let is_catalog =
                     goat2_host_ports::connectors::catalog::reserves_server_name(&server.name);
                 match connectors {

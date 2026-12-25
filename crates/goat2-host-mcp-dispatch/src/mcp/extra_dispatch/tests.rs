@@ -1127,6 +1127,7 @@ async fn pull_request_stop_cancels_a_final_wake_after_watch_ended() {
     std::fs::write(&path, "[]").unwrap();
     crate::core::commands::ask(&host, &tid, |tx| Msg::Stop {
         hold: true,
+        fence: None,
         reply: Some(tx),
     })
     .await
@@ -1269,6 +1270,7 @@ async fn pull_request_watch_skips_archived_and_refuses_done_admission() {
     );
     crate::core::commands::ask(&host, &tid, |tx| Msg::Stop {
         hold: true,
+        fence: None,
         reply: Some(tx),
     })
     .await
@@ -1824,6 +1826,7 @@ async fn self_targeted_queue_write_does_not_deadlock_with_concurrent_stop() {
         &tid,
         crate::core::actor::Msg::Stop {
             hold: false,
+            fence: None,
             reply: Some(stop_tx),
         }
     ));

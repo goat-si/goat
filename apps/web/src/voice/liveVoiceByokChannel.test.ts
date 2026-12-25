@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LiveV2ProviderEvent } from "@goat2/contracts-rs";
 import { createLiveTimeline, reduceLiveTimeline, type LiveTimeline, type LiveTimelineEvent } from "@goat2/client/live-transcript";
-import { createLiveToolApprovals, createLiveWebRtcOffer, wireByokDataChannel, type ByokDataChannelCallbacks } from "./liveVoiceByokChannel.ts";
+import { createLiveToolApprovals, createLiveWebRtcOffer, type ByokDataChannelCallbacks } from "./liveVoiceByokChannel.ts";
+import { wireByokDataChannel } from "./liveVoiceByokEvents.ts";
 import { getLiveActivity, getLiveTimelineItems, resetLiveTimeline, rolloverLiveTimeline, upsertLiveActivity } from "./liveVoiceTimeline.ts";
 import type { LiveVoiceToolCard } from "./liveVoiceContext.ts";
 import { resetLiveVoiceCapabilitiesForTest } from "./liveVoiceCapabilities.ts";
@@ -65,7 +66,7 @@ function harness(options: { readonly forward?: boolean | "held" | "unbound"; rea
         }
       : {}),
   };
-  const handle = wireByokDataChannel(channel, "thread_live", options.items ?? [], callbacks);
+  const handle = wireByokDataChannel(channel, "thread_live", () => options.items ?? [], callbacks);
   const fire = (payload: unknown) => onMessage?.({ data: typeof payload === "string" ? payload : JSON.stringify(payload) } as MessageEvent);
   const rows = () => timeline.items.filter((item) => item.kind === "utterance").map((item) => [item.role, item.text, item.state]);
   return { handle, fire, rows, sent, cancelled, started, cards, forwarded, held };
@@ -366,6 +367,7 @@ describe("microphone at the start of a WebRTC call", () => {
       const stream = { getAudioTracks: () => [track], getTracks: () => [track] } as unknown as MediaStream;
       const offer = createLiveWebRtcOffer({
         isMuted: () => muted,
+        providerEvents: false,
         openMicrophone: () => new Promise((resolve) => (open = () => resolve(stream))),
         onRemoteStream: () => {},
         onFailed: () => {},

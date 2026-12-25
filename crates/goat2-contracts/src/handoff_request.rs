@@ -158,9 +158,24 @@ pub enum HandoffTargetKnown {
     /// (`phone.waitAuth`). The host opens and closes it; `device_id` is the device's id on this
     /// host (a UDID or serial), never a URL.
     Phone { device_id: HandoffTargetId },
+    /// An external MCP server on this host that needs the person to sign in again. The host opens it when a call of the
+    /// thread is refused, and closes it when that sign-in is done.
+    #[serde(rename = "mcp_sign_in")]
+    McpSignIn {
+        /// The server's name in the host's settings.
+        server: HandoffTargetId,
+        /// The connector account to sign in, absent for a server with one sign-in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        account_id: Option<HandoffTargetId>,
+        /// The sign-in works, and the server asks for more permissions.
+        #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
+        #[ts(optional, as = "Option<bool>")]
+        more_access: bool,
+    },
 }
 
-const KNOWN_TARGET_KINDS: [&str; 3] = ["browser", "desktop", "phone"];
+const KNOWN_TARGET_KINDS: [&str; 4] = ["browser", "desktop", "phone", "mcp_sign_in"];
 
 /// A target kind from a newer build. Never originated by this build (the store refuses an append
 /// carrying one); preserved verbatim through checkpoints and caches like every `Unknown(raw)`

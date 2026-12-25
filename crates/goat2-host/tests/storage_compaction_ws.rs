@@ -207,6 +207,24 @@ async fn compact_storage_is_advertised_and_packs_an_idle_thread_of_the_live_stor
     assert_eq!(dry["remaining"].as_u64(), Some(candidates), "{dry}");
     assert_eq!(loose_blobs(dir.path()), 8);
 
+    // Build output of worktrees is a pass of its own: it answers with its report and leaves the
+    // threads alone, also when it is no dry run.
+    for (key, dry_run) in [("outputs-dry", true), ("outputs", false)] {
+        ws.send(Message::text(
+            json!({"type":"compact_storage","reqId":key,"clientRequestId":key,"dryRun":dry_run,"buildOutputs":true})
+                .to_string(),
+        ))
+        .await
+        .unwrap();
+        let outputs = answer(&mut ws, |v| v["reqId"] == key).await;
+        assert_eq!(outputs["ok"], true, "{outputs}");
+        let totals = &outputs["value"]["storageCompaction"];
+        assert_eq!(totals["dryRun"], dry_run, "{totals}");
+        assert_eq!(totals["buildOutputs"]["removed"], 0, "{totals}");
+        assert_eq!(totals["candidates"], 0, "{totals}");
+        assert_eq!(loose_blobs(dir.path()), 8);
+    }
+
     ws.send(Message::text(
         json!({"type":"compact_storage","reqId":"now","clientRequestId":"now","minIdleDays":0})
             .to_string(),

@@ -79,25 +79,39 @@ export async function lookupAnyBinding(
     .first<ChannelBindingRow>();
 }
 
+/** The binding a delivery is queued for. */
+export type DeliveryBinding = Pick<
+  ChannelBindingRow,
+  "platform" | "external_scope_id" | "account_id" | "host_node_id"
+>;
+
+/**
+ * Queues a frame for the binding's host. When the account no longer has the binding (it was deleted after the webhook
+ * looked it up), the subquery is NULL and the NOT NULL column aborts the whole batch, so nothing is stored.
+ */
 export function preparePendingWebhookDelivery(
   db: D1Database,
-  hostNodeId: string,
+  binding: DeliveryBinding,
   platform: Platform,
   frame: DeliverableBridgeHostFrame,
   nowSec: number,
 ): D1PreparedStatement {
   return db
     .prepare(
-      "INSERT INTO pending_webhook_deliveries (delivery_id, node_id, platform, payload_json, created_at, expires_at) " +
-        "VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT INTO pending_webhook_deliveries (delivery_id, node_id, platform, payload_json, created_at, expires_at, account_id) " +
+        "VALUES (?, ?, ?, ?, ?, ?, " +
+        "(SELECT account_id FROM channel_bindings WHERE platform = ? AND external_scope_id = ? AND account_id = ?))",
     )
     .bind(
       frame.deliveryId,
-      hostNodeId,
+      binding.host_node_id,
       platform,
       JSON.stringify(frame),
       nowSec,
       nowSec + PENDING_WEBHOOK_DELIVERY_TTL_SECS,
+      binding.platform,
+      binding.external_scope_id,
+      binding.account_id,
     );
 }
 
@@ -156,26 +170,30 @@ async function awaitPushWithBudget(
   }
 }
 
+export interface WebhookDeliveryResult {
+  readonly duplicate: boolean;
+  readonly delivered: boolean;
+  readonly queued: boolean;
+  readonly timedOut?: boolean;
+  /** The account lost the binding while the webhook was handled: nothing was stored or sent. */
+  readonly unbound?: boolean;
+}
+
 export async function commitAtomicWebhookDelivery(
   env: Env,
-  hostNodeId: string,
+  binding: DeliveryBinding,
   platform: Platform,
   dedupKey: string,
   frame: DeliverableBridgeHostFrame,
   nowSec: number,
   extraStmts: readonly D1PreparedStatement[] = [],
   options?: DeliveryPushOptions,
-): Promise<{
-  readonly duplicate: boolean;
-  readonly delivered: boolean;
-  readonly queued: boolean;
-  readonly timedOut?: boolean;
-}> {
+): Promise<WebhookDeliveryResult> {
   try {
     await env.DB.batch([
       prepareStrictWebhookDedup(env.DB, dedupKey, platform, nowSec),
       ...extraStmts,
-      preparePendingWebhookDelivery(env.DB, hostNodeId, platform, frame, nowSec),
+      preparePendingWebhookDelivery(env.DB, binding, platform, frame, nowSec),
     ]);
   } catch (err) {
     const msg = err instanceof Error ? err.message : "";
@@ -186,13 +204,19 @@ export async function commitAtomicWebhookDelivery(
     if (alreadyRecorded) {
       return { duplicate: true, delivered: false, queued: false };
     }
+    const current = await lookupAnyBinding(env.DB, binding.platform, binding.external_scope_id).catch(
+      () => binding,
+    );
+    if (current?.account_id !== binding.account_id) {
+      return { duplicate: false, delivered: false, queued: false, unbound: true };
+    }
     throw new BridgeError(
       503,
       "delivery_unavailable",
       "Failed to atomically commit webhook delivery",
     );
   }
-  const pushed = await awaitPushWithBudget(pushFrameToHostHub(env, hostNodeId, frame), options);
+  const pushed = await awaitPushWithBudget(pushFrameToHostHub(env, binding.host_node_id, frame), options);
   return {
     duplicate: false,
     delivered: pushed.delivered,
@@ -203,21 +227,16 @@ export async function commitAtomicWebhookDelivery(
 
 export async function deliverToHostHub(
   env: Env,
-  hostNodeId: string,
+  binding: DeliveryBinding,
   event: NormalizedInboundEvent,
   nowSec: number,
   extraStmts: readonly D1PreparedStatement[] = [],
   options?: DeliveryPushOptions,
-): Promise<{
-  readonly duplicate: boolean;
-  readonly delivered: boolean;
-  readonly queued: boolean;
-  readonly timedOut?: boolean;
-}> {
+): Promise<WebhookDeliveryResult> {
   const deliveryId = randomBase64Url(18);
   return commitAtomicWebhookDelivery(
     env,
-    hostNodeId,
+    binding,
     event.platform,
     event.dedupKey,
     { type: "inbound_event", deliveryId, event },

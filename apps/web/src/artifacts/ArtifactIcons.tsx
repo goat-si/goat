@@ -22,6 +22,11 @@ export function ArtifactDownloadIcon() {
   return <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3v12m-4-4 4 4 4-4M4 17v3h16v-3" {...STROKE} /></svg>;
 }
 
+/** Share by link: two joined links of a chain. */
+export function ArtifactShareIcon() {
+  return <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 13.5a4 4 0 0 0 5.7.3l3.1-3.1a4 4 0 0 0-5.6-5.7L11.8 6.4M14 10.5a4 4 0 0 0-5.7-.3l-3.1 3.1a4 4 0 0 0 5.6 5.7l1.4-1.4" {...STROKE} /></svg>;
+}
+
 /** The rail and sidebar mark: a stack of sheets. */
 export function ArtifactsIcon(props: { readonly size?: number }) {
   const size = props.size ?? 15;

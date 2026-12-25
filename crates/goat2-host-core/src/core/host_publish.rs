@@ -658,7 +658,7 @@ impl Host {
         }
         // The card reaches `cards_tx` through the store's own card channel ([card_forward]), in
         // cardSeq order across threads; a send from here could overtake another thread's card.
-        if let Some(live) = self.inner.live.lock().expect("live").get_mut(id) {
+        if let Some(live) = self.live_threads().get_mut(id) {
             for line in &appended.lines {
                 match &line.event {
                     LogEvent::ItemCompleted(done) => {
@@ -700,7 +700,7 @@ impl Host {
         let _publication = self.inner.secrets.approval_values().publication();
         actor::redact_approval_item(self, &mut item);
         goat2_host_kit::genui_sanitize::sanitize_turn_item(&mut item);
-        let mut live = self.inner.live.lock().expect("live");
+        let mut live = self.live_threads();
         let entry = live.entry(id.clone()).or_insert_with(new_live);
         if entry.running_items.len() >= MAX_RUNNING_ITEMS
             && !entry.running_items.contains_key(&item.id)
@@ -725,7 +725,7 @@ impl Host {
         snapshot: &crate::mcp::cell_recover::CodeRunSnapshot,
     ) {
         let _publication = self.inner.secrets.approval_values().publication();
-        let mut live = self.inner.live.lock().expect("live");
+        let mut live = self.live_threads();
         let Some(entry) = live.get_mut(thread_id) else {
             return;
         };
@@ -780,7 +780,7 @@ impl Host {
         text: &str,
     ) {
         let started = {
-            let live = self.inner.live.lock().expect("live");
+            let live = self.live_threads();
             live.get(id)
                 .is_some_and(|entry| entry.streaming.iter().any(|s| &s.item_id == item_id))
         };
@@ -788,15 +788,21 @@ impl Host {
         // the live lock: the card takes the store's lock.
         let start = (!started).then(|| {
             let after_seq = self.inner.store.card(id).map_or(0, |card| card.applied_seq);
-            (after_seq, crate::util::now_rfc3339())
+            let hidden = kind == ContentStreamKind::AssistantText
+                && self.runtime_of(id).is_some_and(|rt| {
+                    rt.kind == Some(ThreadKind::Bot)
+                        && rt.active_run.is_some()
+                        && !rt.run_has_person
+                });
+            (after_seq, crate::util::now_rfc3339(), hidden)
         });
-        let mut live = self.inner.live.lock().expect("live");
+        let mut live = self.live_threads();
         let entry = live.entry(id.clone()).or_insert_with(new_live);
         if entry.ended.contains(item_id) {
             tracing::debug!(target: "goat2_host_core::core", thread = %id, item = %item_id, "delta after the item's stream ended: dropped");
             return;
         }
-        let (stream_id, emitted, stream_kind, new_tail) =
+        let (stream_id, emitted, stream_kind, new_tail, hidden) =
             match entry.streaming.iter_mut().find(|s| &s.item_id == item_id) {
                 Some(stream) => {
                     if stream.kind != kind {
@@ -815,10 +821,11 @@ impl Host {
                         emitted,
                         stream.kind,
                         !had_tail && stream.holds_command_tail(),
+                        stream.hidden,
                     )
                 }
                 None => {
-                    let (after_seq, at) = start.unwrap_or_default();
+                    let (after_seq, at, hidden) = start.unwrap_or_default();
                     let stream_id = STREAM_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let mut stream = StreamingText {
                         item_id: item_id.clone(),
@@ -831,18 +838,34 @@ impl Host {
                         after_seq,
                         at,
                         genui_gate: goat2_host_kit::genui_sanitize::GenUiStreamGate::for_kind(kind),
+                        hidden,
                     };
                     let emitted = stream.gate_emit(Some(text));
                     let new_tail = stream.holds_command_tail();
                     entry.streaming.push(stream);
-                    (stream_id, emitted, kind, new_tail)
+                    (stream_id, emitted, kind, new_tail, hidden)
                 }
             };
         if new_tail {
             bound_command_tails(&mut live);
         }
+        if hidden {
+            return;
+        }
         let entry = live.get_mut(id).expect("inserted above");
         send_live_text(&entry.tx, item_id.clone(), stream_id, stream_kind, emitted);
+    }
+
+    /// The engine said this message is a working note. In a bot chat none of its live text is sent
+    /// (true); other threads show it.
+    pub(crate) fn mute_working_note(&self, id: &ThreadId, item_id: &ItemId) -> bool {
+        let muted = self.is_bot_conversation(id);
+        if muted {
+            let mut live = self.inner.live.lock().expect("live");
+            let entry = live.entry(id.clone()).or_insert_with(new_live);
+            entry.ended.insert(item_id.clone());
+        }
+        muted
     }
 
     pub(crate) fn usage_update(
@@ -850,7 +873,7 @@ impl Host {
         id: &ThreadId,
         usage: goat2_contracts::ThreadTokenUsageSnapshot,
     ) {
-        let mut live = self.inner.live.lock().expect("live");
+        let mut live = self.live_threads();
         let entry = live.entry(id.clone()).or_insert_with(new_live);
         let _ = entry.tx.send(ThreadLive::Usage {
             usage: Box::new(usage),
@@ -861,17 +884,19 @@ impl Host {
     /// Tells the thread's live subscribers its next-prompt suggestion changed (None clears it).
     /// A subscriber that joins later reads the current one.
     pub(crate) fn prompt_suggestion_update(&self, id: &ThreadId, s: Option<PromptSuggestion>) {
-        if let Some(entry) = self.inner.live.lock().expect("live").get_mut(id) {
+        if let Some(entry) = self.live_threads().get_mut(id) {
             let _ = entry.tx.send(ThreadLive::PromptSuggestion(s.map(Box::new)));
         }
     }
 
+    #[track_caller]
+    fn live_threads(&self) -> std::sync::MutexGuard<'_, HashMap<ThreadId, LiveThread>> {
+        self.inner.live.lock().expect("live")
+    }
+
     /// An item of the thread is streaming text now.
     pub fn is_streaming(&self, id: &ThreadId) -> bool {
-        self.inner
-            .live
-            .lock()
-            .expect("live")
+        self.live_threads()
             .get(id)
             .is_some_and(|l| !l.streaming.is_empty())
     }
@@ -879,13 +904,13 @@ impl Host {
     /// The item's stream ended: it leaves the live set (call it BEFORE appending the item's
     /// item.completed, see [StreamingText]) and later deltas of the item in this run are dropped.
     pub fn stream_done(&self, id: &ThreadId, item_id: &ItemId) {
-        let mut live = self.inner.live.lock().expect("live");
+        let mut live = self.live_threads();
         // Recorded even when the thread has no live entry yet (no subscriber, no delta so far):
         // a trailing delta must not start the item's stream after its item.completed.
         let entry = live.entry(id.clone()).or_insert_with(new_live);
         if let Some(pos) = entry.streaming.iter().position(|s| &s.item_id == item_id) {
             let mut s = entry.streaming.remove(pos);
-            let tail = s.gate_emit(None);
+            let tail = s.gate_emit(None).filter(|_| !s.hidden);
             send_live_text(&entry.tx, s.item_id, s.stream, s.kind, tail);
         }
         entry.ended.insert(item_id.clone());
@@ -901,31 +926,23 @@ impl Host {
         id: &ThreadId,
         item_id: &ItemId,
     ) -> Option<Arc<goat2_contracts::TurnItem>> {
-        self.inner
-            .live
-            .lock()
-            .expect("live")
+        self.live_threads()
             .get(id)
             .and_then(|entry| entry.running_items.get(item_id).cloned())
     }
 
     /// Whether a tool or other item of the thread is running (live, [Self::item_started]).
     pub(crate) fn has_running_items(&self, id: &ThreadId) -> bool {
-        self.inner
-            .live
-            .lock()
-            .expect("live")
-            .get(id)
-            .is_some_and(|entry| {
-                entry
-                    .running_items
-                    .values()
-                    .any(|item| !matches!(item.body, goat2_contracts::TurnItemBody::Error { .. }))
-            })
+        self.live_threads().get(id).is_some_and(|entry| {
+            entry
+                .running_items
+                .values()
+                .any(|item| !matches!(item.body, goat2_contracts::TurnItemBody::Error { .. }))
+        })
     }
 
     pub(crate) fn running_items_clear(&self, id: &ThreadId) {
-        if let Some(entry) = self.inner.live.lock().expect("live").get_mut(id) {
+        if let Some(entry) = self.live_threads().get_mut(id) {
             entry.running_items = HashMap::new();
         }
     }
@@ -933,13 +950,13 @@ impl Host {
     /// Every stream of the thread ended (the run's end: call it BEFORE appending the cut items
     /// and run.finished, see [StreamingText]).
     pub(crate) fn stream_clear(&self, id: &ThreadId) {
-        let mut live = self.inner.live.lock().expect("live");
+        let mut live = self.live_threads();
         if let Some(entry) = live.get_mut(id) {
             // Fresh tables: cleared ones keep their allocation while the entry idles.
             entry.running_items = HashMap::new();
             entry.ended = std::collections::HashSet::new();
             for mut s in std::mem::take(&mut entry.streaming) {
-                let tail = s.gate_emit(None);
+                let tail = s.gate_emit(None).filter(|_| !s.hidden);
                 send_live_text(&entry.tx, s.item_id.clone(), s.stream, s.kind, tail);
                 let _ = entry.tx.send(ThreadLive::TextDone { item_id: s.item_id });
             }
@@ -950,7 +967,7 @@ impl Host {
 
     /// [crate::api::WsHost::live_streams]: a lookup under the live lock, nothing cloned.
     pub fn live_streams(&self, id: &ThreadId, streams: &[u64]) -> HashSet<u64> {
-        let live = self.inner.live.lock().expect("live");
+        let live = self.live_threads();
         let Some(entry) = live.get(id) else {
             return HashSet::new();
         };
@@ -964,19 +981,20 @@ impl Host {
     /// The items still streaming, with their text so far: what a run that ends now cut off
     /// (actor.rs `finish_run` stores them as interrupted items).
     pub(super) fn unfinished_streams(&self, id: &ThreadId) -> Vec<StreamingText> {
-        let live = self.inner.live.lock().expect("live");
+        let live = self.live_threads();
         live.get(id)
             .map(|entry| entry.streaming.clone())
             .unwrap_or_default()
     }
 
     pub fn watch(&self, id: &ThreadId) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
-        let mut live = self.inner.live.lock().expect("live");
+        let mut live = self.live_threads();
         let entry = live.entry(id.clone()).or_insert_with(new_live);
         entry.last_use = live_residency::next_use();
         let snapshot = entry
             .streaming
             .iter()
+            .filter(|s| !s.hidden)
             .map(|s| {
                 let (base, text) = s.sendable();
                 StreamingItem {

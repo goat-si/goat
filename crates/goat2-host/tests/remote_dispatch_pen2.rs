@@ -1351,6 +1351,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                         engine: engine.clone(),
                         follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                         bot_work_kind: None,
+                        google_workspace_connectors: None,
                     },
                 )
                 .unwrap();
@@ -1535,6 +1536,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
             req_id: "r-stop-target".into(),
             client_request_id: "stop-target".into(),
             thread_id: target.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();
@@ -2922,6 +2924,7 @@ async fn restore_watchers_backfills_legacy_local_and_remote_launched_by_even_wit
         },
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     };
 
     // Seed legacy store cards with launched_by: None and remote-dispatch/state.json with
@@ -5756,6 +5759,7 @@ async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
                     engine: seed_engine.clone(),
                     follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();

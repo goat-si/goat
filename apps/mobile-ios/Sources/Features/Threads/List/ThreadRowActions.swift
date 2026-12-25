@@ -30,6 +30,8 @@ public enum ThreadRowAction: Hashable, Sendable {
     /// Web `sidebar.move.under` and `sidebar.move.top` (`useThreadParent.tsx:41`).
     case moveUnderThread
     case moveToTopLevel
+    /// Web `threadMenu.moveToProject` (`projectMove.tsx`).
+    case moveToProject
     case setGroupMembership(groupID: String, included: Bool)
     case newGroupWithThread
     case fork(newWorktree: Bool)
@@ -116,6 +118,8 @@ public struct ThreadRowActionContext: Sendable {
     /// Moving under another thread: the client serves it and the row can move (`ThreadParentRules`).
     public var canSetParent = false
     public var hasDisplayParent = false
+    /// The thread's computer moves threads between projects for this phone.
+    public var canMoveToProject = false
     /// The thread's machine's groups, and whether it can keep a new one.
     public var groups: [ThreadRowGroupOption] = []
     public var canCreateGroup = false
@@ -363,8 +367,9 @@ public enum ThreadRowActionResolver {
     }
 
     private static func parentEntries(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
-        guard ctx.canSetParent else { return [] }
-        var entries = [ThreadRowMenuEntry(ThreadOrganizeCopy.moveUnder(ctx.locale), .moveUnderThread, image: "arrow.turn.down.right")]
+        let toProject = ctx.canMoveToProject ? [ThreadRowMenuEntry(ThreadProjectMove.Copy.menu(ctx.locale), .moveToProject, image: "folder")] : []
+        guard ctx.canSetParent else { return toProject }
+        var entries = toProject + [ThreadRowMenuEntry(ThreadOrganizeCopy.moveUnder(ctx.locale), .moveUnderThread, image: "arrow.turn.down.right")]
         if ctx.hasDisplayParent {
             entries.append(ThreadRowMenuEntry(ThreadOrganizeCopy.moveToTopLevel(ctx.locale), .moveToTopLevel, image: "arrow.up.to.line"))
         }

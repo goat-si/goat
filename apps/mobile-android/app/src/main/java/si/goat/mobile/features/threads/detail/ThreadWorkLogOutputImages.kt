@@ -57,6 +57,7 @@ import si.goat.mobile.features.richcontent.media.isImageAttachment
 import si.goat.mobile.features.richcontent.media.loadAndDecodeCachedMedia
 import si.goat.mobile.features.richcontent.media.lookupUnifiedDecodedMedia
 import si.goat.mobile.features.richcontent.media.resolveMarkdownImageDisplaySize
+import si.goat.mobile.features.richcontent.media.rememberConnectionReloads
 import si.goat.mobile.features.richcontent.media.richMediaHostScopeTag
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ThreadControlOperationsClient
@@ -119,9 +120,11 @@ private fun WholeOutputImage(scope: RichContentScope, image: MessageAttachmentRe
     val cacheKey = remember(scope, image) { outputImageCacheKey(scope, image) }
     var attempt by remember(cacheKey) { mutableIntStateOf(0) }
     var decoded by remember(cacheKey) { mutableStateOf(lookupUnifiedDecodedMedia(cacheKey)) }
-    LaunchedEffect(cacheKey, attempt) {
+    val reloads = rememberConnectionReloads(scope, cacheKey, isLoaded = decoded != null && decoded !is DecodedMedia.Failed)
+    LaunchedEffect(cacheKey, attempt, reloads.count) {
+        if (reloads.count > 0 && decoded is DecodedMedia.Failed) decoded = null
         if (decoded == null) {
-            decoded = loadAndDecodeCachedMedia(
+            decoded = reloads.track { loadAndDecodeCachedMedia(
                 cacheKey = cacheKey,
                 fallbackName = entry.fallbackName,
                 fallbackMimeType = entry.mimeType,
@@ -129,7 +132,7 @@ private fun WholeOutputImage(scope: RichContentScope, image: MessageAttachmentRe
                 bypassCache = attempt > 0,
                 directDiskFetch = entry.directDiskFetch,
                 load = entry.load,
-            )
+            ) }
         }
     }
     when (val media = decoded) {
@@ -179,7 +182,8 @@ internal fun ThreadItemImages(itemId: String, meta: TurnItemDetailMeta?, fallbac
     val attachments = meta?.attachments.orEmpty().ifEmpty { fetched }
     val paths = meta?.viewedImagePaths.orEmpty().ifEmpty { fetchedPaths }
     val known = attachments.isNotEmpty() || paths.isNotEmpty() || (meta != null && (!meta.outputOmitted || meta.outputHasNoImages))
-    LaunchedEffect(itemId, operations, threadKey, attempt, known) {
+    val reloads = rememberConnectionReloads(scope, itemId, isLoaded = known)
+    LaunchedEffect(itemId, operations, threadKey, attempt, known, reloads.count) {
         if (!known && operations != null && threadKey != null) {
             loading = true
             when (val answer = operations.getTurnItem(threadKey, itemId)) {

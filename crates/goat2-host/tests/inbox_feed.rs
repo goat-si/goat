@@ -230,6 +230,7 @@ fn quiet_thread(title: &str) -> goat2_contracts::ThreadCreated {
         client_request_id: None,
         request_hash: None,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     }
 }
 
@@ -1027,6 +1028,7 @@ async fn inbox_cost_with_2000_cards_and_50_open_requests() {
             client_request_id: None,
             request_hash: None,
             bot_work_kind: None,
+            google_workspace_connectors: None,
         };
         let context = "c".repeat(500);
         std::thread::scope(|scope| {

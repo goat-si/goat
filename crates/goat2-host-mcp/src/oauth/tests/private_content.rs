@@ -9,8 +9,26 @@ use goat2_contracts::ToolApprovalTier;
 use super::tiers::{CountingClassifier, Rig, call, post, rig};
 use super::*;
 
+/// An AI account that may receive Google Workspace data. These tests are about what happens then.
+struct MayReceive;
+
+impl McpOAuthScope for MayReceive {
+    fn allows(&self, _thread_id: &str, _server: &str) -> bool {
+        true
+    }
+    fn workspace_transfer(
+        &self,
+        _thread_id: &str,
+        _connectors: &std::collections::BTreeSet<String>,
+        _record: bool,
+    ) -> Result<(), crate::oauth::TransferDenial> {
+        Ok(())
+    }
+}
+
 /// The rig's connector, installed from the Google Calendar preset.
 fn as_google_calendar(r: &Rig) {
+    r.e.broker.set_scope(Arc::new(MayReceive));
     let mut rec = r.svc.registry.get("fake").unwrap();
     rec.catalog_preset_id = Some("google-calendar".into());
     r.svc.registry.upsert(rec).unwrap();
@@ -110,11 +128,17 @@ async fn no_log_level_holds_answers_arguments_or_classifier_words() {
         (403, json!({"error": {"message": BODY}}).to_string()),
         (500, format!("internal error: {BODY}")),
     ] {
+        // A page sent as a successful JSON answer is refused, since no engine can read it.
+        let expected = if status == 200 && body.starts_with('<') {
+            "mcp_gateway_unreadable_answer"
+        } else {
+            "BODY_CANARY"
+        };
         *r.e.fake.mcp_body_override.lock().unwrap() =
             Some((StatusCode::from_u16(status).unwrap(), body));
         let (_, answer) = post(&r, &call(7, "list_messages", args.clone())).await;
         assert!(
-            answer.to_string().contains("BODY_CANARY"),
+            answer.to_string().contains(expected),
             "the agent still gets the answer: {answer}"
         );
         // The host's own reads of the same answers: the tool list, a draft and a peer's call.

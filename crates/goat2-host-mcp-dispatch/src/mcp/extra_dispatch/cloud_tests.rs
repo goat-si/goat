@@ -520,3 +520,19 @@ async fn a_credential_reaches_no_answer_and_a_list_is_short() {
     assert!(length(serde_json::to_string(&one).unwrap()) > 1400);
     assert!(length(serde_json::to_string(&list).unwrap()) < 800);
 }
+
+/// No consent covers a cloud account, so nothing a chat with Google Workspace data writes goes there.
+#[tokio::test]
+async fn a_chat_with_google_data_starts_no_cloud_session_and_asks_nobody() {
+    for mode in [RuntimeMode::FullAccess, RuntimeMode::ApprovalRequired] {
+        let lab = Lab::new(mode).await;
+        lab.host
+            .note_workspace_data(&lab.grant.thread_id, &["gmail".to_owned()].into())
+            .unwrap();
+        let refused = error(lab.call("cloud.start", start("k")).await);
+        assert_eq!(refused.reason, goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED);
+        assert_eq!(lab.calls(), 0);
+        assert!(lab.cards().is_empty());
+        assert!(lab.call("cloud.status", json!({})).await.is_ok());
+    }
+}

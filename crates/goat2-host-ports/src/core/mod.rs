@@ -27,6 +27,7 @@ pub mod disk_reader;
 /// Sampling delays of the disk pressure monitor (moved from goat2-host-core, host free).
 pub mod disk_schedule;
 pub mod driver_names;
+pub mod first_title;
 pub mod fork;
 /// Redacted, branch-isolated thread history renderer for PR text generation.
 pub mod git_text_context;
@@ -34,6 +35,8 @@ pub mod git_text_context;
 pub mod goal_control;
 /// The GOAT 1 thread history import command, host free (#5518).
 pub mod goat1_import;
+/// The Google Workspace AI-transfer policy, the scan of older threads, host free.
+pub mod google_ai_transfer;
 /// Context handoff preparation and delivery across provider instances (moved from goat2-host-core, host free).
 pub mod handoff;
 /// Which appended lines and card updates can change the inbox (moved from goat2-host-core, host free).
@@ -43,6 +46,8 @@ pub mod inbox_feed;
 pub mod instructions;
 /// Attribution of channel inputs and quoting of peer reports.
 pub mod instructions_framing;
+/// Stdio MCP servers that start on first use (moved from goat2-host-core, host free).
+pub mod mcp_lazy;
 pub mod mcp_ops;
 pub mod persistence;
 pub mod phone_wait_request;
@@ -88,6 +93,8 @@ pub mod turn_item;
 pub mod usage_limit;
 /// The Files tab's writes in a thread's workspace and Add project's New folder (moved from goat2-host-core).
 pub mod workspace_files;
+/// Leaves out of a tool result what its reader may not get of Google Workspace data, host free.
+pub mod workspace_screen;
 /// The refusal of a worktree launch from a folder that cannot hold a worktree (#4106, #5893).
 pub mod worktree_folder;
 /// Pure contract-row assembly for `list_worktrees` (moved from goat2-host-core, host free).

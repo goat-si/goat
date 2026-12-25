@@ -496,8 +496,6 @@
     <string name="b23_acct_waitlist">Lista de espera do acesso antecipado</string>
     <string name="b23_acct_relay_active">Relay E2EE gerenciado ativo</string>
     <string name="b23_acct_local_direct">Local e direto pelo Tailscale</string>
-    <string name="b23_acct_billing_paid">Assinatura, formas de pagamento e faturas são gerenciadas nos ajustes do GOAT Cloud no desktop ou na web.</string>
-    <string name="b23_acct_billing_free">O uso local e em máquinas pareadas é gratuito. Upgrades de plano e cobrança são gerenciados no GOAT Desktop ou na web.</string>
     <string name="b23_acct_billing_waitlist">O acesso ao relay na nuvem está na lista de espera. O pareamento local e pelo Tailscale continua disponível imediatamente.</string>
     <string name="b23_acct_runs_paired">Execuções de agente ativas na máquina pareada: %1$s</string>
     <string name="b23_acct_relay_hold">O relay na nuvem está pausado por uma retenção de exclusão até você entrar novamente.</string>

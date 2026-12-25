@@ -451,7 +451,7 @@ private fun GoatBotComposerBarContent(
                             draftText = slice.composerText,
                             disabled = !canSend,
                             isFocused = isFocused,
-                            onDraftChange = viewModel::updateComposer,
+                            onDraftChange = { viewModel.updateComposerOf(slice.draftKey, it) },
                             onSend = viewModel::send,
                         )
                     }

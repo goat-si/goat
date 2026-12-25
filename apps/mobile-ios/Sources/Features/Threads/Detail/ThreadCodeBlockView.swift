@@ -10,7 +10,7 @@ import AppKit
 /// (`S2-P1-3`), and EN/KO localized actions (`S2-P1-14`).
 public struct ThreadCodeBlockView: View {
     /// Matches Android `HighlightedCodeBlock.kt` 16,000-character highlighting cap so large dumps stay 120Hz.
-    public static let maxHighlightUTF8Bytes = 16_000
+    public nonisolated static let maxHighlightUTF8Bytes = 16_000
 
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
@@ -29,19 +29,20 @@ public struct ThreadCodeBlockView: View {
         self.isFinal = isFinal
     }
 
+    private static let names: [String: String] = [
+        "cc": "C++", "cpp": "C++", "cxx": "C++", "cs": "C#", "csharp": "C#", "graphql": "GraphQL",
+        "objc": "Objective-C", "objectivec": "Objective-C", "php": "PHP", "rb": "Ruby", "scss": "SCSS",
+        "sql": "SQL", "toml": "TOML", "xml": "XML",
+    ]
+
     /// RN `FENCE_DISPLAY_NAMES`, otherwise the fence capitalized (`HighlightedCodeBlock.tsx:19-35`, `:120`).
     public static func displayName(for fence: String?) -> String {
-        let names: [String: String] = [
-            "cc": "C++", "cpp": "C++", "cxx": "C++", "cs": "C#", "csharp": "C#", "graphql": "GraphQL",
-            "objc": "Objective-C", "objectivec": "Objective-C", "php": "PHP", "rb": "Ruby", "scss": "SCSS",
-            "sql": "SQL", "toml": "TOML", "xml": "XML",
-        ]
         let fence = (fence ?? "").trimmingCharacters(in: .whitespaces).lowercased()
         return names[fence] ?? (fence.prefix(1).uppercased() + fence.dropFirst())
     }
 
     /// Maps markdown fence tags (including `objectivec`, `csharp`, `chart-json`) into `SourceSyntaxLanguage`.
-    public static func resolvedSyntaxLanguage(for fence: String?) -> SourceSyntaxLanguage {
+    public nonisolated static func resolvedSyntaxLanguage(for fence: String?) -> SourceSyntaxLanguage {
         let normalized = (fence ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !normalized.isEmpty else { return .plain }
         switch normalized {
@@ -58,7 +59,7 @@ public struct ThreadCodeBlockView: View {
 
     /// Produces a syntax-highlighted `AttributedString` when finalized, within size bounds, and a known language;
     /// otherwise returns plain unstyled text so streaming/huge code fences never drop frames.
-    public static func highlightedText(
+    public nonisolated static func highlightedText(
         code: String,
         language: String?,
         palette: GoatColorPalette,
@@ -72,12 +73,9 @@ public struct ThreadCodeBlockView: View {
               code.utf8.count <= maxHighlightUTF8Bytes else {
             return AttributedString(code)
         }
-        return SourceCodeSyntaxHighlighter.attributedDocument(
-            code,
-            language: syntaxLanguage,
-            palette: palette,
-            isDark: isDark
-        )
+        return ThreadCodeHighlightCache.text(code, language: syntaxLanguage, palette: palette, isDark: isDark) {
+            SourceCodeSyntaxHighlighter.attributedDocument(code, language: syntaxLanguage, palette: palette, isDark: isDark)
+        }
     }
 
     public static func wrapLinesLabel(isWrapped: Bool, locale: Locale = GoatL10n.activeLocale) -> String {

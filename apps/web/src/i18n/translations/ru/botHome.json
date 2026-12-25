@@ -136,6 +136,7 @@
   "botHome.proactive.none": "нет",
   "botHome.proactive.openLink": "Открыть ссылку",
   "botHome.proactive.openPr": "Открыть PR",
+  "botHome.proactive.openRule": "Настройки отслеживания",
   "botHome.proactive.openSettings": "Настройки проактивности",
   "botHome.proactive.openThread": "Открыть тред",
   "botHome.proactive.pause4h": "Пауза на 4 ч",

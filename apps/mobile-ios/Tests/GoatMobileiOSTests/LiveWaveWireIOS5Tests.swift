@@ -108,6 +108,8 @@ final class LiveWaveWireIOS5Tests: XCTestCase {
         ))
         await client.waitForDrainIdle()
 
+        bridge.sayHello(environmentID: Self.hubEnvID, socketID: "sock-1")
+        await client.waitForDrainIdle()
         client.ensureThreadSubscribed(environmentID: Self.hubEnvID, rawThreadID: "thr-replay-1")
         let initialSubs = bridge.subscribedTopics
         XCTAssertTrue(initialSubs.contains(where: { $0.topic == "subscribe_cards" && ($0.paramsJSON?.contains("includeRemote") == true) }))
@@ -127,6 +129,8 @@ final class LiveWaveWireIOS5Tests: XCTestCase {
             changes: [.socketStateChanged(environmentID: Self.hubEnvID, socketID: "sock-2", state: "connected", detail: nil)],
             hasMore: false
         ))
+        await client.waitForDrainIdle()
+        bridge.sayHello(environmentID: Self.hubEnvID, socketID: "sock-2")
         await client.waitForDrainIdle()
 
         let replayedSubs = bridge.subscribedTopics

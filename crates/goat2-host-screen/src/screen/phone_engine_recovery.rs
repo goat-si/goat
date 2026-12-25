@@ -208,6 +208,7 @@ impl PhoneEngineDiagnostics {
                 | PhoneMethod::PhoneType
                 | PhoneMethod::PhoneClipboard
                 | PhoneMethod::PhoneOpenUrl
+                | PhoneMethod::PhoneFiles
         );
         let effect_str = match effect {
             Effect::NotSent => "not_sent",

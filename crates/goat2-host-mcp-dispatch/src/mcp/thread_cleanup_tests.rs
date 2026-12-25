@@ -79,6 +79,7 @@ impl World {
         let id = ThreadId::new(id);
         let cwd = folder.unwrap_or(&repo).display().to_string();
         let created = ThreadCreated {
+            google_workspace_connectors: None,
             capability_ceiling: None,
             kind: match parent {
                 Some(_) => ThreadKind::Worker,

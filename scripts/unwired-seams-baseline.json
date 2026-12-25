@@ -125,7 +125,7 @@
         "orphan:apps/web/src/keybindingsStore.ts#__resetKeybindingsForTests",
         "orphan:apps/web/src/keybindingsStore.ts#removeLocalKeybindingRule",
         "orphan:apps/web/src/keybindingsStore.ts#upsertLocalKeybindingRule",
-        "orphan:apps/web/src/lib/liveVisual/liveVisualShell.ts#GOAT_LIVE_VISUAL_BOOTSTRAP_HTML",
+        "orphan:apps/web/src/lib/liveVisual/liveVisualShellDocument.ts#GOAT_LIVE_VISUAL_BOOTSTRAP_HTML",
         "orphan:apps/web/src/lib/liveVisual/liveVisualShell.ts#sanitizeInlineStyleText",
         "orphan:apps/web/src/newThreadDraft.ts#__resetNewThreadDraftForTests",
         "orphan:apps/web/src/newThreadMachines.ts#__resetMachineProjectsForTests",

@@ -1617,6 +1617,7 @@ async fn a_peer_never_rewinds_the_chat_of_a_hub_managed_bot() {
                     engine: card.engine.clone(),
                     follow_up_mode: goat2_contracts::FollowUpMode::Followup,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();

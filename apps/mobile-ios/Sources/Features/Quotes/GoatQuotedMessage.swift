@@ -33,15 +33,28 @@ public struct GoatQuotedMessage: Codable, Sendable, Equatable, Hashable {
         self.sourceMachineId = sourceMachineId
     }
 
-    /// Quotes a message by its own words. Nil for a message without words.
+    /// Quotes a message by its own words, or by those `selected` in it. Nil for a message without words.
     static func quoting(
-        _ markdown: String, messageID: String?, author: String?, kind: AuthorKind?, botID: String? = nil
+        _ markdown: String, selected: String? = nil, messageID: String?, author: String?, kind: AuthorKind?, botID: String? = nil
     ) -> GoatQuotedMessage? {
         guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let part = selected.flatMap(selection)
         return GoatQuotedMessage(
-            excerpt: GoatQuoteCore.excerpt(markdown), messageId: name(messageID, limit: 256), authorLabel: name(author, limit: 200),
-            authorKind: kind?.rawValue, authorBotId: name(botID, limit: 256)
+            excerpt: GoatQuoteCore.excerpt(part ?? markdown), messageId: name(messageID, limit: 256), selectedText: part,
+            authorLabel: name(author, limit: 200), authorKind: kind?.rawValue, authorBotId: name(botID, limit: 256)
         )
+    }
+
+    /// Most characters of the selected words (QUOTE_SELECTION_MAX_CHARS of goat2-contracts).
+    static let selectionLimit = 8_000
+
+    /// Selected words as the host takes them: no control characters, and no more than it allows.
+    private static func selection(_ words: String) -> String? {
+        let lines = words.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let kept = lines.unicodeScalars.filter { $0 == "\n" || $0 == "\t" || $0.properties.generalCategory != .control }
+        let text = String(String.UnicodeScalarView(kept)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        return String(String.UnicodeScalarView(text.unicodeScalars.prefix(selectionLimit)))
     }
 
     /// One line with single spaces and no control characters. An ID that is too long names nothing when it is cut, so it is left out.

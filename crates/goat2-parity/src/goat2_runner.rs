@@ -247,6 +247,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
             req_id: id.clone(),
             client_request_id: id.clone(),
             thread_id: thread(alias)?,
+            expected_run_id: None,
         },
         Step::QueueEdit {
             id,

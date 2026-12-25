@@ -45,6 +45,7 @@ internal class LiveThreadOlderPages(
     private val resets = ConcurrentHashMap<String, Int>()
     private val savedBeforeReset = ConcurrentHashMap.newKeySet<String>()
     private val flights = ConcurrentHashMap<String, Flight>()
+    private val readBack = ConcurrentHashMap.newKeySet<String>()
     /** Fewer lines than usual, after a page that did not get through. */
     private val lineLimits = ConcurrentHashMap<String, Int>()
 
@@ -61,7 +62,11 @@ internal class LiveThreadOlderPages(
         forget(key)
     }
 
+    /** Somebody scrolled up and loaded older messages of this thread. */
+    fun isReadBack(key: String): Boolean = key in readBack
+
     fun forget(key: String) {
+        readBack.remove(key)
         oldestSeq.remove(key)
         hasMore.remove(key)
         lineLimits.remove(key)
@@ -70,6 +75,7 @@ internal class LiveThreadOlderPages(
     /** With [onlyBefore], does nothing once the thread reaches further back than that line. */
     suspend fun load(scoped: HostScopedThreadId, lines: Int, onlyBefore: Long? = null, onRaw: (String) -> Unit = {}): CoreActionResult {
         val key = scoped.compositeId
+        if (onlyBefore == null) readBack.add(key)
         while (true) {
             if (onlyBefore != null && oldestSeq[key] != onlyBefore) return CoreActionResult.Accepted
             val mine = Flight()
@@ -189,7 +195,8 @@ internal class LiveThreadOlderPages(
         hasMore[key] = more
         threadFlows.getOrPut(key) { MutableStateFlow(defaultThreadSnapshot(key)) }.update { current ->
             val base = current ?: defaultThreadSnapshot(key)
-            base.copy(items = joined(base.items, items, newest), runBoundaries = joinedRuns(base.runBoundaries, runs), hasMoreHistory = more, oldestSeq = oldest)
+            val rows = ThreadPageMerge.withKnownAnswers(joined(base.items, items, newest), HostScopedThreadId.parse(key).threadId)
+            base.copy(items = rows, runBoundaries = joinedRuns(base.runBoundaries, runs), hasMoreHistory = more, oldestSeq = oldest, gaps = base.gaps.without(oldest, before - 1))
         }
         true
     }
@@ -200,7 +207,7 @@ internal class LiveThreadOlderPages(
         val fresh = older.filter { ids.add(it.id) }
         // A replay of a branched thread can bring single rows from far back.
         val hasOlderRows = shown.any { (it.seq ?: 0L) in 1L until newest }
-        return if (hasOlderRows) LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(shown, fresh.asReversed()) else shown + fresh
+        return if (hasOlderRows) LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(shown, fresh.asReversed()) else ThreadPageMerge.withoutCopies(shown + fresh)
     }
 
     private fun joinedRuns(shown: List<ThreadRunBoundary>, older: List<ThreadRunBoundary>): List<ThreadRunBoundary> {
@@ -224,21 +231,22 @@ internal class LiveThreadOlderPages(
         item.attachments.forEach { frames.recordAttachmentThread(scoped.environmentId, scoped.threadId, it.id) }
     }
 
-    private fun tooLargeLine(seq: Long) = ThreadFeedItem(
-        id = "$TOO_LARGE_LINE_PREFIX$seq", kind = ThreadMessageKind.SYSTEM, authorLabel = "", body = "This message is too large to load here.", timestampLabel = "", seq = seq,
-    )
-
     private fun saysMore(raw: String): Boolean {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return false
         return (root.optJSONObject("page") ?: root).optBoolean("hasMore", false)
     }
 
-    private companion object {
+    internal companion object {
         const val PAYLOAD_TOO_LARGE = "payload_too_large"
-        const val FEW_LINES = 25
-        const val QUICK_MS = 5_000L
+        private const val FEW_LINES = 25
+        private const val QUICK_MS = 5_000L
         /** Pages without a message that one load goes through. */
         const val MAX_BARE_PAGES = 8
-        const val MAX_RESTARTS = 3
+        private const val MAX_RESTARTS = 3
+
+        fun tooLargeLine(seq: Long) = ThreadFeedItem(
+            id = "$TOO_LARGE_LINE_PREFIX$seq", kind = ThreadMessageKind.SYSTEM, authorLabel = "", body = "This message is too large to load here.",
+            timestampLabel = "", seq = seq,
+        )
     }
 }

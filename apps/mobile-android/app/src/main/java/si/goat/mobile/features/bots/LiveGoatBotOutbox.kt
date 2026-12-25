@@ -30,7 +30,8 @@ internal object LiveGoatBotOutbox {
     private val firstSeenMs = ConcurrentHashMap<String, Long>()
 
     /** Pauses after passes that delivered nothing. The last one repeats until the core gives the message up as failed. */
-    private val RETRY_PAUSES_MS = longArrayOf(2_000L, 4_000L, 8_000L, 16_000L, 30_000L)
+    private val RETRY_PAUSES_MS = longArrayOf(500L, 1_000L, 2_000L, 4_000L, 8_000L)
+    private const val BACKGROUND_PAUSE_MS = 30_000L
     private val drains = ConcurrentHashMap<Pair<LiveGoatCoreClientRuntime, String>, Job>()
 
     sealed interface Outcome {
@@ -104,7 +105,8 @@ internal object LiveGoatBotOutbox {
             if (before.isEmpty() || attached == null) return
             runtime.dispatchReadyOutbox(attached, targetClientRequestId = null, targetEntryId = null)
             if (sendable(runtime, environmentId).containsAll(before)) {
-                delay(RETRY_PAUSES_MS[idlePasses.coerceAtMost(RETRY_PAUSES_MS.lastIndex)])
+                val pauseMs = RETRY_PAUSES_MS[idlePasses.coerceAtMost(RETRY_PAUSES_MS.lastIndex)]
+                delay(if (runtime.reconnect.isForeground()) pauseMs else BACKGROUND_PAUSE_MS)
                 idlePasses += 1
             } else {
                 idlePasses = 0

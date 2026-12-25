@@ -1,3 +1,4 @@
+import { ACCOUNT_NOT_DELETED_SQL, accountDeletedError, isAccountDeleted } from "./accountDeletion.ts";
 import { validAccountId } from "./auth.ts";
 import {
   base64UrlDecode,
@@ -222,10 +223,10 @@ export async function claimChannelBinding(
     .prepare(
       "INSERT INTO channel_bindings " +
         "(platform, external_scope_id, account_id, host_node_id, connection_id, status, version, bound_at, updated_at) " +
-        "VALUES (?, ?, ?, ?, ?, 'active', 1, ?, ?) " +
+        `SELECT ?, ?, ?, ?, ?, 'active', 1, ?, ? WHERE ${ACCOUNT_NOT_DELETED_SQL} ` +
         "ON CONFLICT(platform, external_scope_id) DO NOTHING",
     )
-    .bind(platform, externalScopeId, accountId, hostNodeId, connectionId, nowSec, nowSec)
+    .bind(platform, externalScopeId, accountId, hostNodeId, connectionId, nowSec, nowSec, accountId)
     .run();
 
   if ((inserted.meta.changes ?? 0) === 1) {
@@ -236,7 +237,8 @@ export async function claimChannelBinding(
     .prepare(
       "UPDATE channel_bindings " +
         "SET account_id = ?, host_node_id = ?, connection_id = ?, status = 'active', version = version + 1, updated_at = ? " +
-        "WHERE platform = ? AND external_scope_id = ? AND (account_id = ? OR status != 'active')",
+        "WHERE platform = ? AND external_scope_id = ? AND (account_id = ? OR status != 'active') " +
+        `AND ${ACCOUNT_NOT_DELETED_SQL}`,
     )
     .bind(
       accountId,
@@ -246,10 +248,14 @@ export async function claimChannelBinding(
       platform,
       externalScopeId,
       accountId,
+      accountId,
     )
     .run();
 
   if ((updated.meta.changes ?? 0) === 0) {
+    if (await isAccountDeleted(db, accountId)) {
+      throw accountDeletedError();
+    }
     throw new BridgeError(
       409,
       "scope_already_bound",

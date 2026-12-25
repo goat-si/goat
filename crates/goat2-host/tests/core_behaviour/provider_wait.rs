@@ -588,6 +588,7 @@ async fn stop_during_a_retry_interrupts_the_run_and_settles_its_row() {
             req_id: "r-pw-stop-stop".into(),
             client_request_id: "pw-stop-stop".into(),
             thread_id: id.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();

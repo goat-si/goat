@@ -19,8 +19,6 @@ enum GoatBotFullMetrics {
     static let botGroupedInnerRadius: CGFloat = 6
     static let botBubblePadding = EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
     static let botBubbleMaxFraction: CGFloat = 0.88
-    /// Trailing feed items materialized eagerly inside `LazyVStack` so live thinking/streaming never blanks the bottom viewport.
-    static let eagerTrailingItemCount: Int = 12
     static let pendingOpacity: Double = 0.6
     /// TurnArtifactChip.tsx:24 (min-h 44, rounded-xl, px-3 py-2).
     static let artifactRadius: CGFloat = 12

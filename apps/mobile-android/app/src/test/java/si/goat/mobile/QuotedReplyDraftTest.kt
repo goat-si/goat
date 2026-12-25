@@ -25,9 +25,11 @@ import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.QuotedReplies
 import si.goat.mobile.core.rpc.currentQuote
 import si.goat.mobile.features.bots.chat.GoatBotDelivery
+import si.goat.mobile.features.bots.chat.GoatBotDrafts
 import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullFixtures
 import si.goat.mobile.features.bots.chat.GoatBotFullService
@@ -37,8 +39,8 @@ import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.bots.chat.GoatBotLoadState
 import si.goat.mobile.features.bots.chat.GoatBotQueueCalls
 import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
-import si.goat.mobile.features.bots.chat.StoredGoatBotQuoteDrafts
 import si.goat.mobile.features.bots.chat.buildGoatBotComposerRenderSlice
+import si.goat.mobile.features.bots.chat.draftKey
 import si.goat.mobile.features.bots.chat.quoted
 import si.goat.mobile.features.bots.chat.toTranscriptState
 import si.goat.mobile.features.settings.M4CResult
@@ -47,10 +49,13 @@ import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.detail.ThreadDraftEntry
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.threads.detail.ThreadViewModel
 import si.goat.mobile.features.threads.detail.mergePendingEditDraft
+import si.goat.mobile.features.threads.detail.quoteOfMessage
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /** A quote stays beside the draft: it never changes the text, and it comes and goes with the message. */
@@ -184,7 +189,7 @@ class QuotedReplyDraftTest {
     private fun chatWith(vararg entries: GoatBotEntry) = Chat(PreviewGoatBotFullService(initial = chat.copy(entries = entries.toList()), clock = { 0L }))
 
     private fun TestScope.opened(service: GoatBotFullService, store: ThreadDraftStore = ThreadDraftStore(persistence = null), calls: GoatBotQueueCalls? = null) =
-        GoatBotFullViewModel(service = service, clock = { 0L }, queueCalls = calls, quoteDrafts = StoredGoatBotQuoteDrafts(store)).also { it.load(); advanceUntilIdle() }
+        GoatBotFullViewModel(service = service, clock = { 0L }, queueCalls = calls, draftStore = store).also { it.load(); advanceUntilIdle() }
 
     @Test
     fun aBotQuoteLeavesTheTextAloneAndGoesWithTheMessage() = runTest(dispatcher) {
@@ -218,6 +223,73 @@ class QuotedReplyDraftTest {
         model.selectChatTab("tab-a", "thr_a"); advanceUntilIdle()
         assertEquals(quote, model.uiState.value.composerQuote)
         assertEquals("After a restart as well", quote, opened(chatWith(), ThreadDraftStore(persistence = saved())).uiState.value.composerQuote)
+    }
+
+    @Test
+    fun aBotQuoteStaysOutOfTheSameChatOpenedAsAThread() = runTest(dispatcher) {
+        val store = ThreadDraftStore(persistence = null)
+        val model = opened(chatWith(), store)
+        model.setQuote(quote)
+        assertEquals(quote, store.get(model.uiState.value.snapshot!!.draftKey!!).quote)
+        assertNull(store.get(HostScopedThreadId.format("env-hub", "thr_a")).quote)
+    }
+
+    @Test
+    fun twoScreensOfOneChatShareTheQuote() = runTest(dispatcher) {
+        val store = ThreadDraftStore(persistence = null)
+        val here = opened(chatWith(), store)
+        val there = opened(chatWith(), store)
+        here.setQuote(quote); advanceUntilIdle()
+        assertEquals(quote, there.uiState.value.composerQuote)
+        here.updateComposer("Why?"); here.send(); advanceUntilIdle()
+        assertNull("A sent quote is not offered again", there.uiState.value.composerQuote)
+        assertNull(store.get(here.uiState.value.snapshot!!.draftKey!!).quote)
+    }
+
+    @Test
+    fun aQuoteGoesAlongWhenItsChatGetsATab() = runTest(dispatcher) {
+        val store = ThreadDraftStore(persistence = null)
+        val drafts = GoatBotDrafts(store, backgroundScope) {}
+        fun at(tab: String?, its: QuotedMessage?) = GoatBotFullUiState(
+            loadState = GoatBotLoadState.Loaded(chat.copy(activeChatTabId = tab, chatTabs = emptyList())), composerQuote = its,
+        )
+        val before = at(null, quote)
+        drafts.save(GoatBotFullUiState(), before)
+        val after = drafts.follow(before, at("tab-1", quote))
+        drafts.save(before, after)
+        assertEquals(quote, after.composerQuote)
+        assertEquals(quote, store.get(after.snapshot!!.draftKey!!).quote)
+        assertNull(store.get(before.snapshot!!.draftKey!!).quote)
+    }
+
+    @Test
+    fun wordsThatComeBackKeepTheirQuoteBesideAnother() = runTest(dispatcher) {
+        val store = ThreadDraftStore(persistence = null)
+        var state = GoatBotFullUiState(loadState = GoatBotLoadState.Loaded(chat))
+        val drafts = GoatBotDrafts(store, backgroundScope) { state = it(state) }
+        val key = chat.draftKey
+        drafts.giveBack(key, "First", null, quote)
+        assertEquals("First" to quote, state.composerText to state.composerQuote)
+        val other = quote.copy(excerpt = "Other", messageId = "msg-2")
+        drafts.giveBack(key, "Second", null, other)
+        assertEquals(quote, state.composerQuote)
+        assertEquals("First\n\n> Other\n\nSecond", state.composerText)
+        val elsewhere = HostScopedThreadId.format("env-hub", "bot-chat:x:tab-z")
+        drafts.giveBack(elsewhere, "Third", null, other)
+        assertEquals("Third" to other, store.get(elsewhere).let { it.draftText to it.quote })
+    }
+
+    @Test
+    fun selectedWordsNameTheirMessage() {
+        val answer = GoatBotEntry.Bot("m-1", "**Found** it in [the log](https://a.b).", 1L, hostMessageId = "msg-1")
+        val made = answer.quoted("Ops", "ops", "나", " Found\r\nit\u001b ")!!
+        assertEquals("msg-1" to "Found\nit", made.messageId to made.selectedText)
+        assertFalse("The excerpt is of the selected words", "log" in made.excerpt)
+        val long = answer.quoted("Ops", "ops", "나", "😀".repeat(9_000))!!.selectedText!!
+        assertEquals(8_000, long.codePointCount(0, long.length))
+        assertNull(answer.quoted("Ops", "ops", "나")!!.selectedText)
+        val row = ThreadFeedItem("r", ThreadMessageKind.ASSISTANT, "", "Found it in the log.", "", hostMessageId = "msg-2")
+        assertEquals("msg-2" to "the log", quoteOfMessage(row, row.body, "나", "Assistant", "the log")!!.let { it.messageId to it.selectedText })
     }
 
     @Test

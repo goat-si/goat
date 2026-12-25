@@ -52,38 +52,6 @@ data class ActiveTriggerQuery(
     val endIndex: Int = startIndex + 1 + query.length,
 )
 
-/**
- * Explicit mid-run input dispatch mode mapping directly to Rust `InputModeKnown`
- * (`crates/goat2-contracts/src/log/input_events.rs:118-126`) and RN `composerSendPresentation.ts:44-74`.
- */
-enum class ComposerDispatchMode(
-    val wireInputMode: String,
-    val label: String,
-) {
-    STEER("steer", "Steer"),
-    QUEUE("followup", "Queue"),
-    COLLECT("collect", "Collect"),
-    INTERRUPT("interrupt", "Restart"),
-}
-
-/**
- * Coroutine-scoped carrier propagating explicit [ComposerDispatchMode] across [GoatCoreClient.sendMessageWithOptions]
- * into [LiveGoatCoreClientActions.sendMessageWithOptions] without reflection or global mutable state.
- */
-class ComposerDispatchModeContext(
-    val dispatchMode: ComposerDispatchMode,
-) : AbstractCoroutineContextElement(Key) {
-    companion object Key : CoroutineContext.Key<ComposerDispatchModeContext>
-}
-
-/** Send-button presentation derived from running/steer/queue state (RN `composerSendPresentation.ts:8-74`). */
-data class ComposerSendPresentation(
-    val label: String,
-    val action: ComposerDispatchMode?,
-    val alternate: ComposerDispatchMode?,
-    val offersFollowUpChoice: Boolean,
-)
-
 fun alternateComposerDispatchMode(activeTurnDefault: ComposerDispatchMode): ComposerDispatchMode =
     if (activeTurnDefault == ComposerDispatchMode.QUEUE) ComposerDispatchMode.STEER else ComposerDispatchMode.QUEUE
 
@@ -142,48 +110,6 @@ interface ThreadForceStopClient {
         reason: String? = null,
     ): CoreActionResult
 }
-
-data class ThreadDraftEntry(
-    val draftText: String = "",
-    val attachments: List<ComposerAttachment> = emptyList(),
-    /** What the message will quote. It goes and stays with the draft, and is never part of [draftText]. */
-    val quote: QuotedMessage? = null,
-    val draftRevision: Long = 0L,
-    val isSending: Boolean = false,
-    val sendReservationToken: Long = 0L,
-    val nextAttachmentSeq: Int = 1,
-    val expandedToolCallIds: Set<String> = emptySet(),
-    val expandedRunFoldIds: Set<String> = emptySet(),
-    val expandedWorkGroupIds: Set<String> = emptySet(),
-    val expandedSubagentGroupIds: Set<String> = emptySet(),
-    val inFlightActionTokens: Map<String, Long> = emptyMap(),
-    val actionErrors: Map<String, String> = emptyMap(),
-) {
-    val inFlightActionIds: Set<String>
-        get() = inFlightActionTokens.keys
-
-    /** Something the person made and did not send. */
-    val hasContent: Boolean
-        get() = draftText.isNotEmpty() || attachments.isNotEmpty() || quote != null
-
-    val isIdleAndEmpty: Boolean
-        get() = !isSending &&
-            !hasContent &&
-            expandedToolCallIds.isEmpty() &&
-            expandedRunFoldIds.isEmpty() &&
-            expandedWorkGroupIds.isEmpty() &&
-            expandedSubagentGroupIds.isEmpty() &&
-            inFlightActionTokens.isEmpty() &&
-            actionErrors.isEmpty()
-}
-
-data class ThreadSendReservation(
-    val revision: Long,
-    val draftText: String,
-    val attachments: List<ComposerAttachment>,
-    val token: Long = 0L,
-    val quote: QuotedMessage? = null,
-)
 
 /**
  * Shared per-thread draft & in-flight action/send coordinator backed by a bounded LRU map and
@@ -400,7 +326,7 @@ class ThreadDraftStore(
         flows.getOrPut(threadId) { MutableStateFlow(ThreadDraftEntry()) }
 
     private fun draftContentChanged(prev: ThreadDraftEntry, next: ThreadDraftEntry): Boolean =
-        prev.draftText != next.draftText || prev.attachments != next.attachments || prev.quote != next.quote
+        prev.draftText != next.draftText || prev.attachments != next.attachments || prev.recipient != next.recipient || prev.quote != next.quote
 
     private fun updateTimestampLocked(threadId: String, entry: ThreadDraftEntry) {
         if (!entry.hasContent) {
@@ -428,6 +354,7 @@ class ThreadDraftStore(
             }.maxOrNull() ?: 0
             flow.value = flow.value.copy(
                 draftText = record.draftText,
+                recipient = record.recipient,
                 attachments = record.attachments,
                 quote = record.quote,
                 nextAttachmentSeq = maxOf(flow.value.nextAttachmentSeq, maxSeq + 1),
@@ -445,6 +372,7 @@ class ThreadDraftStore(
             if (handedOver[threadId] == entry.draftRevision) continue
             snapshot[threadId] = PersistedThreadDraft(
                 draftText = entry.draftText,
+                recipient = entry.recipient,
                 attachments = entry.attachments,
                 quote = entry.quote,
                 updatedAtMs = persistedTimestamps[threadId] ?: clockMs(),

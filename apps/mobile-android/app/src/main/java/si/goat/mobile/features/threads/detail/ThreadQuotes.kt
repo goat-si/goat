@@ -17,9 +17,9 @@ import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.resolveLiveThreadRuntime
 
 /** A quote of [item]. [words] are the ones its row shows, so a message that quotes another one is quoted without that quote. */
-internal fun quoteOfMessage(item: ThreadFeedItem, words: String, you: String, assistant: String): QuotedMessage? =
-    if (item.kind == ThreadMessageKind.USER) QuotedReplies.quote(words, item.hostMessageId, you, QuotedMessage.PERSON)
-    else QuotedReplies.quote(words, item.hostMessageId, assistant, QuotedMessage.AGENT)
+internal fun quoteOfMessage(item: ThreadFeedItem, words: String, you: String, assistant: String, selected: String? = null): QuotedMessage? =
+    if (item.kind == ThreadMessageKind.USER) QuotedReplies.quote(words, item.hostMessageId, you, QuotedMessage.PERSON, selected = selected)
+    else QuotedReplies.quote(words, item.hostMessageId, assistant, QuotedMessage.AGENT, selected = selected)
 
 /** Whether the computer calls this message [messageId]. A quote of a message that was just sent names its request instead. */
 internal fun ThreadFeedItem.isCalled(messageId: String): Boolean =
@@ -66,3 +66,7 @@ internal fun rememberThreadQuoteOriginals(
         )
     }
 }
+
+/** Quotes the words somebody selected in [item]. */
+internal fun ThreadFeedActions.quoteSelected(item: ThreadFeedItem): ((String) -> Unit)? =
+    onQuoteReply?.let { quote -> { selected -> quote(item, item.body, selected) } }

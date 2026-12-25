@@ -492,19 +492,6 @@ impl ArtifactStoreHandle {
         Self::encode_envelope(epoch, &cached).map(Some)
     }
 
-    pub fn get_detail_envelope(
-        &self,
-        environment_id: String,
-        artifact_id: String,
-    ) -> Result<Option<FfiArtifactEnvelope>, FfiArtifactError> {
-        let guard = self.lock_store()?;
-        let epoch = guard.memory().epoch_for_environment(&environment_id);
-        let Some(detail) = guard.memory().get_detail(&environment_id, &artifact_id) else {
-            return Ok(None);
-        };
-        Self::encode_envelope(epoch, detail).map(Some)
-    }
-
     pub fn remove_artifact(
         &self,
         environment_id: String,
@@ -519,6 +506,79 @@ impl ArtifactStoreHandle {
         self.lock_store()?
             .clear_environment(&environment_id)
             .map_err(Into::into)
+    }
+
+    pub fn project_turn_artifact_envelope(
+        &self,
+        tool_name: String,
+        input_json: String,
+        output_json: String,
+        source_item_id: String,
+    ) -> Result<Option<FfiArtifactEnvelope>, FfiArtifactError> {
+        let Some(projected) =
+            project_turn_artifact(&tool_name, &input_json, &output_json, &source_item_id)
+        else {
+            return Ok(None);
+        };
+        Self::encode_envelope(0, &projected).map(Some)
+    }
+
+    pub fn build_subscribe_artifacts_frame(
+        &self,
+        sub_id: String,
+    ) -> Result<FfiArtifactWireFrame, FfiArtifactError> {
+        Ok(build_subscribe_artifacts_frame(&sub_id)?.into())
+    }
+
+    pub fn build_create_frame(
+        &self,
+        req_id: String,
+        client_request_id: String,
+        params_json: String,
+    ) -> Result<FfiArtifactWireFrame, FfiArtifactError> {
+        let input: ArtifactCreateInput = Self::decode_params(&params_json)?;
+        Ok(build_artifact_create_frame(&req_id, &client_request_id, &input)?.into())
+    }
+
+    pub fn build_update_frame(
+        &self,
+        environment_id: String,
+        req_id: String,
+        client_request_id: String,
+        params_json: String,
+    ) -> Result<FfiArtifactWireFrame, FfiArtifactError> {
+        let input: ArtifactUpdateInput = Self::decode_params(&params_json)?;
+        Ok(self
+            .lock_store()?
+            .memory()
+            .build_checked_update_frame(&environment_id, &req_id, &client_request_id, &input)?
+            .into())
+    }
+
+    pub fn build_promote_frame(
+        &self,
+        req_id: String,
+        client_request_id: String,
+        params_json: String,
+    ) -> Result<FfiArtifactWireFrame, FfiArtifactError> {
+        let input: ArtifactPromoteInput = Self::decode_params(&params_json)?;
+        Ok(build_artifact_promote_frame(&req_id, &client_request_id, &input)?.into())
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl ArtifactStoreHandle {
+    pub fn get_detail_envelope(
+        &self,
+        environment_id: String,
+        artifact_id: String,
+    ) -> Result<Option<FfiArtifactEnvelope>, FfiArtifactError> {
+        let guard = self.lock_store()?;
+        let epoch = guard.memory().epoch_for_environment(&environment_id);
+        let Some(detail) = guard.memory().get_detail(&environment_id, &artifact_id) else {
+            return Ok(None);
+        };
+        Self::encode_envelope(epoch, detail).map(Some)
     }
 
     pub fn project_list_envelope(
@@ -552,21 +612,6 @@ impl ArtifactStoreHandle {
             .memory()
             .project_thread_artifacts(&environment_id, &thread_id);
         Self::encode_envelope(projection.epoch, &projection)
-    }
-
-    pub fn project_turn_artifact_envelope(
-        &self,
-        tool_name: String,
-        input_json: String,
-        output_json: String,
-        source_item_id: String,
-    ) -> Result<Option<FfiArtifactEnvelope>, FfiArtifactError> {
-        let Some(projected) =
-            project_turn_artifact(&tool_name, &input_json, &output_json, &source_item_id)
-        else {
-            return Ok(None);
-        };
-        Self::encode_envelope(0, &projected).map(Some)
     }
 
     pub fn pin_toggle_envelope(
@@ -625,13 +670,6 @@ impl ArtifactStoreHandle {
         Self::encode_envelope(stats.epoch, &stats)
     }
 
-    pub fn build_subscribe_artifacts_frame(
-        &self,
-        sub_id: String,
-    ) -> Result<FfiArtifactWireFrame, FfiArtifactError> {
-        Ok(build_subscribe_artifacts_frame(&sub_id)?.into())
-    }
-
     pub fn build_list_frame(
         &self,
         req_id: String,
@@ -668,41 +706,6 @@ impl ArtifactStoreHandle {
     ) -> Result<FfiArtifactWireFrame, FfiArtifactError> {
         let input: ArtifactPagedReadInput = Self::decode_params(&params_json)?;
         Ok(build_artifact_paged_read_rpc(&client_request_id, &input)?.into())
-    }
-
-    pub fn build_create_frame(
-        &self,
-        req_id: String,
-        client_request_id: String,
-        params_json: String,
-    ) -> Result<FfiArtifactWireFrame, FfiArtifactError> {
-        let input: ArtifactCreateInput = Self::decode_params(&params_json)?;
-        Ok(build_artifact_create_frame(&req_id, &client_request_id, &input)?.into())
-    }
-
-    pub fn build_update_frame(
-        &self,
-        environment_id: String,
-        req_id: String,
-        client_request_id: String,
-        params_json: String,
-    ) -> Result<FfiArtifactWireFrame, FfiArtifactError> {
-        let input: ArtifactUpdateInput = Self::decode_params(&params_json)?;
-        Ok(self
-            .lock_store()?
-            .memory()
-            .build_checked_update_frame(&environment_id, &req_id, &client_request_id, &input)?
-            .into())
-    }
-
-    pub fn build_promote_frame(
-        &self,
-        req_id: String,
-        client_request_id: String,
-        params_json: String,
-    ) -> Result<FfiArtifactWireFrame, FfiArtifactError> {
-        let input: ArtifactPromoteInput = Self::decode_params(&params_json)?;
-        Ok(build_artifact_promote_frame(&req_id, &client_request_id, &input)?.into())
     }
 
     pub fn build_pin_frame(

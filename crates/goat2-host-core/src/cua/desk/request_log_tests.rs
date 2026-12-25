@@ -201,6 +201,8 @@ fn mixed_batch_and_merge_back_inputs_are_not_person_started() {
         },
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+ google_workspace_connectors: None,
+
     };
     store.create(&t, created).unwrap();
     let card = store.card(&t).unwrap();

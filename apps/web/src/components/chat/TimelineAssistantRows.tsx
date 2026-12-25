@@ -26,7 +26,7 @@ import { quoteMessage } from "../../quote/quotedMessage.ts";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { ProposedPlanCard } from "./ProposedPlanCard";
-import { HtmlRenderFrame } from "./HtmlRenderFrame";
+import { HtmlRenderFrame } from "../../timeline/deferredTimelineParts";
 import { FeatureSlot } from "../../feature-slots/FeatureSlot.tsx";
 import { MCP_APP_DEFAULT_HEIGHT } from "@goat2/client/mcp-app";
 import { useWebT } from "../../i18n/index.ts";

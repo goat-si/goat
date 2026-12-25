@@ -69,6 +69,8 @@ async fn engine_start_injects_goat_scratch_into_launch_env() {
             },
             follow_up_mode: goat2_contracts::FollowUpMode::Steer,
             bot_work_kind: None,
+ google_workspace_connectors: None,
+
         },
     )
     .unwrap();

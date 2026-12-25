@@ -119,6 +119,7 @@ fn restart_holds_accepted_and_pending_steers_once() {
         engine: cached.card.engine,
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     };
     let input = |id: &str| {
         LogEvent::InputAccepted(InputAccepted {
@@ -224,6 +225,7 @@ fn restart_with_twenty_read_steers_one_unread_and_one_pending_resends_only_unrea
         engine: cached.card.engine,
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     };
     let input = |id: &str| {
         LogEvent::InputAccepted(InputAccepted {

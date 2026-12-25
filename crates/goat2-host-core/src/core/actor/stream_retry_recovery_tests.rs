@@ -43,6 +43,7 @@ fn retry_fixture(name: &str) -> (tempfile::TempDir, Host, FakeEngine, ThreadId) 
                 engine,
                 follow_up_mode: FollowUpMode::Followup,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();

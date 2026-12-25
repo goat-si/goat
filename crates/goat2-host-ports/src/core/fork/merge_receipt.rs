@@ -360,6 +360,7 @@ mod tests {
                     engine: example.engine,
                     follow_up_mode: FollowUpMode::Followup,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();

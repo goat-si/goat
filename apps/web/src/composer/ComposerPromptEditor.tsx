@@ -17,7 +17,6 @@ import type { AnyExtension } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
 import { EditorContent, useEditor } from "@tiptap/react";
-import StarterKit from "@tiptap/starter-kit";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import { cn, isMacPlatform } from "../lib/utils";
 import { useClientSettings } from "../hooks/useSettings.ts";
@@ -41,6 +40,7 @@ import {
   type ComposerSendShortcut,
 } from "./composerMarkdown.ts";
 import { handleMarkdownListTabKey } from "./composerListIndent.ts";
+import { composerStarterKit } from "./composerStarterKit.ts";
 import {
   detectTriggerInEditorState,
   type EditorTriggerMatch,
@@ -156,29 +156,8 @@ function buildExtensions(
   extraExtensions?: ReadonlyArray<AnyExtension>,
 ): AnyExtension[] {
   return [
-    StarterKit.configure({
-      // Match GOAT v1 StarterKit exclusions so markdown stays deterministic.
-      link: false,
-      underline: false,
-      dropcursor: false,
-      gapcursor: false,
-      trailingNode: false,
-      ...(richText
-        ? {}
-        : {
-            bold: false,
-            italic: false,
-            strike: false,
-            code: false,
-            codeBlock: false,
-            blockquote: false,
-            bulletList: false,
-            orderedList: false,
-            listItem: false,
-            heading: false,
-            horizontalRule: false,
-          }),
-    }),
+    // GOAT v1's StarterKit exclusions, so markdown stays deterministic.
+    ...composerStarterKit(richText),
     ...(enableInlineChips ? COMPOSER_CHIP_EXTENSIONS : []),
     UnkernedLongRunsExtension,
     ...(extraExtensions ?? []),

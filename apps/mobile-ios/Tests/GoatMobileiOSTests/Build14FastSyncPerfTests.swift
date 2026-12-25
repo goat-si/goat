@@ -714,6 +714,8 @@ final class Build14FastSyncPerfTests: XCTestCase {
             hasMore: false
         ))
         await client.waitForDrainIdle()
+        spy.inner.sayHello(environmentID: envID, socketID: "sock-1")
+        await client.waitForDrainIdle()
 
         let firstSub = try XCTUnwrap(spy.subscriptions.last(where: { $0.topic == "subscribe_cards" }))
         XCTAssertNil(firstSub.cursor, "First connect without baseline must send cursor=nil")
@@ -755,6 +757,8 @@ final class Build14FastSyncPerfTests: XCTestCase {
             hasMore: false
         ))
         await client.waitForDrainIdle()
+        spy.inner.sayHello(environmentID: envID, socketID: "sock-2")
+        await client.waitForDrainIdle()
 
         let reconnectSub = try XCTUnwrap(spy.subscriptions.last(where: { $0.topic == "subscribe_cards" }))
         let reconnectCursorJSON = try XCTUnwrap(reconnectSub.cursor, "Reconnect MUST send persisted cards_caught_up cursor")
@@ -774,6 +778,8 @@ final class Build14FastSyncPerfTests: XCTestCase {
             changes: [.socketStateChanged(environmentID: envID, socketID: "sock-cold-1", state: "connected", detail: nil)],
             hasMore: false
         ))
+        await coldClient.waitForDrainIdle()
+        coldSpyWithBaseline.inner.sayHello(environmentID: envID, socketID: "sock-cold-1")
         await coldClient.waitForDrainIdle()
         let coldSub = try XCTUnwrap(coldSpyWithBaseline.subscriptions.last(where: { $0.topic == "subscribe_cards" }))
         XCTAssertEqual(coldSub.cursor, reconnectCursorJSON, "Cold restart with atomic baseline must resume persisted cursor")
@@ -804,6 +810,8 @@ final class Build14FastSyncPerfTests: XCTestCase {
             changes: [.socketStateChanged(environmentID: envID, socketID: "sock-empty-1", state: "connected", detail: nil)],
             hasMore: false
         ))
+        await emptyColdClient.waitForDrainIdle()
+        emptySpy.inner.sayHello(environmentID: envID, socketID: "sock-empty-1")
         await emptyColdClient.waitForDrainIdle()
         let emptySub = try XCTUnwrap(emptySpy.subscriptions.last(where: { $0.topic == "subscribe_cards" }))
         XCTAssertNil(emptySub.cursor, "Cold restart without lossless atomic baseline must NOT send cursor")
@@ -839,6 +847,8 @@ final class Build14FastSyncPerfTests: XCTestCase {
             changes: [.socketStateChanged(environmentID: envID, socketID: "sock-3", state: "connected", detail: nil)],
             hasMore: false
         ))
+        await client.waitForDrainIdle()
+        spy.inner.sayHello(environmentID: envID, socketID: "sock-3")
         await client.waitForDrainIdle()
 
         let postResetSub = try XCTUnwrap(spy.subscriptions.last(where: { $0.topic == "subscribe_cards" }))

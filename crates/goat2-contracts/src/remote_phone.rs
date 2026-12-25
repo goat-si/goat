@@ -89,10 +89,14 @@ pub enum RemotePhoneMethod {
     Batch,
     ListApps,
     Assert,
+    /// The log of one app. It tells more than the screen does, so it needs `control`.
+    Syslog,
+    Dnd,
+    Voiceover,
 }
 
 impl RemotePhoneMethod {
-    pub const ALL: [RemotePhoneMethod; 19] = [
+    pub const ALL: [RemotePhoneMethod; 22] = [
         Self::Bind,
         Self::Describe,
         Self::Observe,
@@ -112,6 +116,9 @@ impl RemotePhoneMethod {
         Self::Batch,
         Self::ListApps,
         Self::Assert,
+        Self::Syslog,
+        Self::Dnd,
+        Self::Voiceover,
     ];
 
     /// The screen cell's wire name of the same method (`phone_<name>`).
@@ -136,6 +143,9 @@ impl RemotePhoneMethod {
             Self::Batch => "phone_batch",
             Self::ListApps => "phone_list_apps",
             Self::Assert => "phone_assert",
+            Self::Syslog => "phone_syslog",
+            Self::Dnd => "phone_dnd",
+            Self::Voiceover => "phone_voiceover",
         }
     }
 
@@ -159,7 +169,10 @@ impl RemotePhoneMethod {
             | Self::PressKey
             | Self::OpenApp
             | Self::ClaimControl
-            | Self::Batch => Some(LiveAccessMode::Control),
+            | Self::Batch
+            | Self::Syslog
+            | Self::Dnd
+            | Self::Voiceover => Some(LiveAccessMode::Control),
             Self::ReleaseControl | Self::ReleaseHid | Self::EmergencyStop => None,
         }
     }
@@ -194,6 +207,8 @@ impl RemotePhoneMethod {
                 "unchangedFromImageRef",
             ],
             Self::ListApps => &["query", "filter"],
+            Self::Syslog => &["bundleId", "lines", "sinceMs"],
+            Self::Dnd | Self::Voiceover => &["enabled"],
             Self::Assert => &[
                 "text",
                 "gone",

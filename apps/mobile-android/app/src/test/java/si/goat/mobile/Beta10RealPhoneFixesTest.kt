@@ -299,11 +299,17 @@ class Beta10RealPhoneFixesTest {
             val bridge = FakeNativeClientBridge()
             val rt = makeRuntime(hosts = listOf(host), bridge = bridge)
             rt.activeEnvironmentId = host.environmentId
+            /** A computer says hello first on every connection. The phone asks for cards after it. */
+            fun connect(socket: LiveGoatCoreClientRuntime.AttachedSocket) {
+                rt.onHostConnected(socket)
+                rt.firstCards.noteHello(socket.environmentId, socket.socketId, JSONObject().put("hello", JSONObject()))
+                rt.firstCards.afterHello(socket.environmentId)
+            }
 
             // 1. Fresh connect (cursor == null): MUST include projectPage { kind:"initial", sort:"settled", no optional field }
             val attached1 = LiveGoatCoreClientRuntime.AttachedSocket("env-hub", "sock-1", 1L)
             rt.attachedSockets["env-hub"] = attached1
-            rt.onHostConnected(attached1)
+            connect(attached1)
 
             val initialSub = bridge.sentSubscriptions.lastOrNull { it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS }
             assertNotNull("Initial connect must send subscribe_cards", initialSub)
@@ -317,7 +323,7 @@ class Beta10RealPhoneFixesTest {
             )
             assertEquals("initial", projectPage!!.optString("kind"))
             assertEquals("settled", projectPage.optString("sort"))
-            assertFalse("Older hosts refuse launchChildren, so nothing optional goes out before the hello", projectPage.has("launchChildren"))
+            assertFalse("Older hosts refuse launchChildren, and this one announced nothing", projectPage.has("launchChildren"))
 
             // 2. Host sends cards_caught_up with saved cursor -> disconnect -> reconnect
             val caughtUp = JSONObject()
@@ -330,7 +336,7 @@ class Beta10RealPhoneFixesTest {
             bridge.sentSubscriptions.clear()
             val attached2 = LiveGoatCoreClientRuntime.AttachedSocket("env-hub", "sock-2", 2L)
             rt.attachedSockets["env-hub"] = attached2
-            rt.onHostConnected(attached2)
+            connect(attached2)
 
             val resumedSub = bridge.sentSubscriptions.lastOrNull { it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS }
             assertNotNull("Reconnect must replay subscribe_cards", resumedSub)
@@ -352,7 +358,7 @@ class Beta10RealPhoneFixesTest {
             bridge.sentSubscriptions.clear()
             val attached3 = LiveGoatCoreClientRuntime.AttachedSocket("env-hub", "sock-3", 3L)
             rt.attachedSockets["env-hub"] = attached3
-            rt.onHostConnected(attached3)
+            connect(attached3)
 
             val afterResetSub = bridge.sentSubscriptions.lastOrNull { it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS }
             assertNotNull(afterResetSub)

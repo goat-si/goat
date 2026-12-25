@@ -1279,6 +1279,7 @@ async fn project_clone_auth_containment_and_project_delete_force_and_key_release
             req_id: "stop-active".into(),
             client_request_id: "stop-active-key".into(),
             thread_id: active_tid.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();

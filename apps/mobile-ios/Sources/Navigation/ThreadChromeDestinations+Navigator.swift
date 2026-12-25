@@ -135,7 +135,6 @@ extension ThreadChromeDestinations {
                 LiveSurfaceActions(thread: onMachine(ref, environmentID), navigator: navigator).openBrowserPreview()
             } : nil,
             openAgents: onResolvedMachine(ref, navigator: navigator) { .threadAgents($0) },
-            openQueue: onResolvedMachine(ref, navigator: navigator) { .threadQueue($0) },
             openBackgroundWork: onResolvedMachine(ref, navigator: navigator) { .threadBackgroundWork($0) }
         )
         return destinations

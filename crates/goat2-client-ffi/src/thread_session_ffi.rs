@@ -87,7 +87,6 @@ impl From<ProjectedSteerCutAttempt> for FfiSteerCutAttempt {
 
 /// Lists the attempts a steer cut off, oldest first, from a JSON array of the thread's own log
 /// lines in any order. Pass all loaded lines, so a run and the message that stopped it are together.
-#[uniffi::export]
 pub fn project_thread_steer_cut_attempts(
     lines_json: String,
 ) -> Result<Vec<FfiSteerCutAttempt>, FfiMobileWireError> {
@@ -131,7 +130,6 @@ pub struct FfiChildWake {
 
 /// Reads a child wake, or returns None for any other text. Use it only for a message that
 /// classify_internal_delivery reports as an internal delivery: a person can type the same text.
-#[uniffi::export]
 pub fn parse_child_wake(text: String) -> Option<FfiChildWake> {
     let text = text.trim();
     let header = parse_child_completion_wake_header(text)?;

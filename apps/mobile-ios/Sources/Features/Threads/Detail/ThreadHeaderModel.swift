@@ -490,11 +490,16 @@ public enum ThreadHeaderLogic {
     /// (`ThreadRouteScreen.tsx:616-623,1230-1232`).
     /// RN `headerSubtitle` (`ThreadRouteScreen.tsx:616-623`): the project record's title and the machine. The project
     /// label is the Threads lane's folder label, which is nil for an id or an unknown project (P10T1-06).
-    public static func subtitle(snapshot: ThreadChromeSnapshot, projectLabel: String?, machineName: String) -> String? {
-        if let sync = snapshot.syncLabel { return sync }
+    public static func subtitle(snapshot: ThreadChromeSnapshot, projectLabel: String?, machineName: String, title: String? = nil) -> String? {
+        if let sync = snapshot.syncLabel {
+            // "mac-studio · Offline" under a thread named after mac-studio says "Offline".
+            guard let title, sync.hasPrefix("\(title) · ") else { return sync }
+            return String(sync.dropFirst(title.count + 3))
+        }
         if let remote = snapshot.remoteManagementReason { return remote }
         if case .sideChat(_, _, let line?) = snapshot.sideChat { return line }
-        let line = [projectLabel ?? "", machineName].filter { !$0.isEmpty }.joined(separator: " · ")
+        // A thread without a title is named after its project or machine, and the line under it does not repeat that.
+        let line = [projectLabel ?? "", machineName].filter { !$0.isEmpty && $0 != title }.joined(separator: " · ")
         return line.isEmpty ? nil : line
     }
 

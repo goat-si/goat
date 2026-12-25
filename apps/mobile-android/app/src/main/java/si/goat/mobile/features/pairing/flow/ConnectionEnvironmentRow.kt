@@ -224,6 +224,7 @@ fun ConnectionEnvironmentRow(
     isHub: Boolean = false,
 ) {
     val tr = appCopy()
+    val help = connectionHelpCopy()
     val colors = GoatTheme.colors
     var label by remember(environment.environmentId, environment.label) {
         mutableStateOf(environment.label)
@@ -253,7 +254,7 @@ fun ConnectionEnvironmentRow(
     val statusLabel: String = when {
         connectUnavailable -> tr(GOAT_CONNECT_UNAVAILABLE_COPY)
         !environment.isEnabled && environment.phase != ConnectionPhase.UNSUPPORTED -> tr("Off")
-        environment.statusText.isNotBlank() -> environment.statusText
+        environment.statusText.isNotBlank() -> help(environment.statusText)
         else -> tr.phrase(connectionTone(environment.phase, colors).label)
     }
     val toggleAccessibilityLabel = if (opensDetails) {
@@ -338,7 +339,7 @@ fun ConnectionEnvironmentRow(
 
                 if (diagnosis != null) {
                     Text(
-                        text = diagnosis.headline,
+                        text = help(diagnosis.headline),
                         style = PairingText.xs,
                         color = colors.danger,
                         maxLines = if (expanded) Int.MAX_VALUE else 1,

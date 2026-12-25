@@ -34,7 +34,7 @@ pub(super) async fn execute_create_side_chat(
         .ok_or_else(|| command_error(Reason::ThreadNotFound, "main thread not found"))?;
     let all_cards = host.inner.store.cards();
     let ceiling = crate::bot::capabilities::effective_thread_capabilities(host, &parent.id);
-    let (title, record) = prepare_side_chat_creation(
+    let (title, mut record) = prepare_side_chat_creation(
         &parent,
         &all_cards,
         title,
@@ -43,6 +43,8 @@ pub(super) async fn execute_create_side_chat(
         client_request_id.clone(),
     )
     .map_err(|msg| command_error(Reason::NotAllowed, msg))?;
+    record.google_workspace_connectors =
+        Some(crate::core::fork::inherited_or_refuse(host, [&parent.id])?);
     let created = host
         .create(&ThreadId::new(new_id("thr")), record)
         .map_err(store_error)?;
@@ -123,13 +125,15 @@ pub(super) async fn execute_pre_compact_fork(
     .map_err(|err| command_error(Reason::Internal, err))?;
 
     let ceiling = crate::bot::capabilities::effective_thread_capabilities(host, &source.id);
-    let (created_record, switch_event) = build_pre_compact_fork_records(
+    let (mut created_record, switch_event) = build_pre_compact_fork_records(
         &source,
         title.as_deref(),
         ceiling,
         client_request_id,
         ContextHandoffId::new(new_id("ch")),
     );
+    created_record.google_workspace_connectors =
+        Some(crate::core::fork::inherited_or_refuse(host, [&source.id])?);
     let created = host
         .create(&ThreadId::new(new_id("thr")), created_record)
         .map_err(store_error)?;

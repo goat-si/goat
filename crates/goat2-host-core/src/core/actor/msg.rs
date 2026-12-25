@@ -277,6 +277,7 @@ pub enum Msg {
     /// `hold`: the Stop button (holds the queue). Without hold: `thread.stop` from a parent.
     Stop {
         hold: bool,
+        fence: Option<StopFence>,
         reply: Option<Reply<Option<RunId>>>,
     },
     /// Internal cascading stop from `stop_agents`: stops the thread and propagates `hold`

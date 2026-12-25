@@ -41,7 +41,7 @@ public enum GoatBotChatCopy {
     /// RN close confirmation (MobileBotChatSwitcher.tsx:177-181).
     public static var closeTitle: String {
         BotL10n.text(GoatL10n.activeLocale, en: "Close this chat?", de: "Diesen Chat schließen?", es: "¿Cerrar este chat?",
-                     fr: "Fermer ce chat ?", ja: "このチャットを閉じますか？", ko: "이 채팅을 닫을까요?",
+                     fr: "Fermer ce chat ?", ja: "このチャットを閉じますか？", ko: "이 대화를 닫을까요?",
                      ptBR: "Fechar este chat?", ru: "Закрыть этот чат?", zh: "要关闭此聊天吗？")
     }
     public static var closeMessage: String {
@@ -52,7 +52,7 @@ public enum GoatBotChatCopy {
     }
     public static var closeConfirm: String {
         BotL10n.text(GoatL10n.activeLocale, en: "Close chat", de: "Chat schließen", es: "Cerrar chat",
-                     fr: "Fermer le chat", ja: "チャットを閉じる", ko: "채팅 닫기", ptBR: "Fechar chat",
+                     fr: "Fermer le chat", ja: "チャットを閉じる", ko: "대화 닫기", ptBR: "Fechar chat",
                      ru: "Закрыть чат", zh: "关闭聊天")
     }
     public static var cancel: String {
@@ -61,7 +61,7 @@ public enum GoatBotChatCopy {
     }
     public static func newChat(_ locale: Locale) -> String {
         BotL10n.text(locale, en: "New chat", de: "Neuer Chat", es: "Nuevo chat", fr: "Nouveau chat",
-                     ja: "新しいチャット", ko: "새 채팅", ptBR: "Novo chat", ru: "Новый чат", zh: "新建聊天")
+                     ja: "新しいチャット", ko: "새 대화", ptBR: "Novo chat", ru: "Новый чат", zh: "新建聊天")
     }
     public static func reopenChat(_ title: String, _ locale: Locale) -> String {
         BotL10n.text(locale, en: "Reopen “\(title)”", de: "„\(title)“ wieder öffnen", es: "Volver a abrir «\(title)»",
@@ -70,7 +70,7 @@ public enum GoatBotChatCopy {
     }
     public static func closedChats(_ locale: Locale) -> String {
         BotL10n.text(locale, en: "Closed chats", de: "Geschlossene Chats", es: "Chats cerrados", fr: "Chats fermés",
-                     ja: "閉じたチャット", ko: "닫은 채팅", ptBR: "Chats fechados", ru: "Закрытые чаты", zh: "已关闭的聊天")
+                     ja: "閉じたチャット", ko: "닫은 대화", ptBR: "Chats fechados", ru: "Закрытые чаты", zh: "已关闭的聊天")
     }
     public static var sendsWhenBackOnline: String {
         BotL10n.text(GoatL10n.activeLocale, en: "Sends when back online", de: "Wird gesendet, sobald wieder online",

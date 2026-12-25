@@ -690,3 +690,15 @@ async fn dm_limit_40003_backs_off_without_blocking_other_routes() {
     ));
     assert_eq!(client.rate_limiter().stats().total_429s, 0);
 }
+
+#[test]
+fn a_shared_folder_gets_a_rollback_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    goat2_host_kit::sqlite_journal::testing::opens_in_rollback(
+        dir.path(),
+        "discord.sqlite",
+        |dir| {
+            super::config_store::DiscordStateStore::open(dir.join("discord.sqlite")).unwrap();
+        },
+    );
+}

@@ -171,7 +171,13 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "quotedMessage",
             "expectedPoolOwner",
         ],
-        Some("stop_thread") => &["type", "reqId", "clientRequestId", "threadId"],
+        Some("stop_thread") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "expectedRunId",
+        ],
         Some("merge_back") => &[
             "type",
             "reqId",

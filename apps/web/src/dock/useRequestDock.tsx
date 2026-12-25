@@ -46,9 +46,15 @@ import { keptDocks, type DockDrafts } from "./keptDocks.ts";
 import { DockArrivalRegion, DockNewMark, DockPendingList } from "./DockPendingList.tsx";
 import { NO_ARRIVALS, nextArrivals } from "./pendingArrivals.ts";
 import { ComposerBanner } from "../components/chat/ComposerBanner.tsx";
-import { ComposerPendingApprovalPanel } from "../components/chat/ComposerPendingApprovalPanel.tsx";
-import { ComposerPendingApprovalActions } from "../components/chat/ComposerPendingApprovalActions.tsx";
-import { ComposerPendingUserInputPanel } from "../components/chat/ComposerPendingUserInputPanel.tsx";
+import {
+  ComposerPendingApprovalActions,
+  ComposerPendingApprovalPanel,
+  ComposerPendingUserInputPanel,
+  ComputerUseApprovalDock,
+  ComputerUsePermissionDock,
+  ComputerUseResumeDock,
+  HandoffCard,
+} from "./deferredDockPanels.tsx";
 import { ComposerPrimaryActions } from "../components/chat/ComposerPrimaryActions.tsx";
 import { ShieldIcon } from "../components/solar/index.tsx";
 import {
@@ -63,16 +69,11 @@ import {
   type DockQueueEntry,
 } from "./DockQueueChrome.tsx";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
-import { HandoffCard, type HandoffResolveAction } from "../components/chat/HandoffCard.tsx";
+import type { HandoffResolveAction } from "../components/chat/HandoffCard.tsx";
 import { SecretRequestCard } from "../secrets/deferredSecretRequestCard.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { CodeCellApprovalMeta } from "@goat2/contracts-rs";
-import {
-  ComputerUseApprovalDock,
-  ComputerUsePermissionDock,
-  ComputerUseResumeDock,
-  type ComputerUseApprovalDecision,
-} from "../cua/ComputerUseApprovalDock.tsx";
+import type { ComputerUseApprovalDecision } from "../cua/ComputerUseApprovalDock.tsx";
 import type { ThreadComputerUseDockState } from "../cua/ThreadComputerUseStrip.tsx";
 import type { CuaLocale } from "../cua/cuaCopy.ts";
 import {
@@ -84,7 +85,8 @@ import {
   type Goat2Resolve,
 } from "./requests.ts";
 import type { TurnItem } from "../host/wire.ts";
-import { extractSafeHttpsUrl, toDockHandoff, toDockSecretItem, toSecretHostFacts } from "./dockItems.ts";
+import { extractSafeHttpsUrl, toDockSecretItem, toSecretHostFacts } from "./dockItems.ts";
+import { DockHandoffCard } from "./DockHandoffCard.tsx";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 const noop = () => {};
@@ -834,15 +836,13 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
               )
             : userInput && handoffEntry
               ? wrapDrawer(
-                  <HandoffCard
+                  <DockHandoffCard
                     key={userInput.requestId}
-                    environmentId={GOAT2_ENVIRONMENT_ID}
-                    handoff={toDockHandoff(threadId ?? "pending", handoffEntry, t("dock.handoff.header"))}
-                    inherited={false}
-                    layout="dock"
-                    offline={disabled}
-                    location={handoffEntry.handoff.location}
-                    {...(canTakeOverHandoff ? { onTakeOver: takeOverHandoff } : {})}
+                    threadId={threadId ?? "pending"}
+                    entry={handoffEntry}
+                    machine={resolvedMachine}
+                    disabled={disabled}
+                    onTakeOver={canTakeOverHandoff ? takeOverHandoff : undefined}
                     onResolve={resolveHandoff}
                   />,
                   { variant: "info", attrs: { "data-chat-composer-handoff-drawer": "true" } },

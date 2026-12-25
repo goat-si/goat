@@ -8,9 +8,12 @@ import java.util.UUID
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import org.json.JSONObject
@@ -129,6 +132,13 @@ internal class LiveGoatRichContentHost(
                 }
             }.stateIn(runtime.scope, SharingStarted.Eagerly, EnvironmentLinkPhase.DISCONNECTED)
         }
+
+    override fun observeConnection(environmentId: String): Flow<Long> =
+        combine(runtime.fastRecovery.connections, observeEnvironmentLink(environmentId)) { connections, link ->
+            // A computer behind another one has no connection of its own.
+            val carrier = if (environmentId in connections) environmentId else runtime.resolveTransportAndMachine(environmentId).first
+            if (link != EnvironmentLinkPhase.CONNECTED) 0L else connections[carrier] ?: connections.values.maxOrNull() ?: 0L
+        }.distinctUntilChanged()
 
     // ---- Artifacts delegation ----
     override suspend fun openArtifactCache(environmentId: String) = artifacts.openArtifactCache(environmentId)
@@ -329,15 +339,20 @@ internal class LiveGoatRichContentHost(
         return HostCallResult.Success(Triple(route.transportEnvironmentId, assetPath, fileName))
     }
 
+    private fun heldRef(scopedOrRawId: String, fallbackEnv: String): HeldThreadRef? {
+        val parsed = HostScopedThreadId.parse(scopedOrRawId, fallbackEnv)
+        val decoded = decodeRemoteMachineThreadId(parsed.threadId)
+        val env = decoded?.nodeId ?: fallbackEnv.ifBlank { parsed.environmentId }
+        val tid = decoded?.threadId ?: parsed.threadId
+        return if (env.isNotBlank() && tid.isNotBlank()) HeldThreadRef(env, tid) else null
+    }
+
+    override fun threadsOnCodexSession(session: String): List<HeldThreadRef> =
+        workspaceFlow.value.threads.filter { it.codexSessionId == session }.mapNotNull { heldRef(it.id, it.environmentId) }.distinct()
+
     override fun heldThreadRefs(): List<HeldThreadRef> {
         val seen = LinkedHashSet<HeldThreadRef>()
-        fun addRef(scopedOrRawId: String, fallbackEnv: String) {
-            val parsed = HostScopedThreadId.parse(scopedOrRawId, fallbackEnv)
-            val decoded = decodeRemoteMachineThreadId(parsed.threadId)
-            val env = decoded?.nodeId ?: fallbackEnv.ifBlank { parsed.environmentId }
-            val tid = decoded?.threadId ?: parsed.threadId
-            if (env.isNotBlank() && tid.isNotBlank()) seen.add(HeldThreadRef(env, tid))
-        }
+        fun addRef(scopedOrRawId: String, fallbackEnv: String) { heldRef(scopedOrRawId, fallbackEnv)?.let(seen::add) }
         workspaceFlow.value.threads.forEach { addRef(it.id, it.environmentId) }
         for (bot in workspaceFlow.value.bots) {
             val home = bot.rosterEnvironmentId.orEmpty()

@@ -39,11 +39,28 @@ export function useArtifactRecord(client: HostClient | null, machine: MachineRef
 const NO_WINDOW = () => EMPTY_ARTIFACT_WINDOW;
 
 /** What useSyncExternalStore reads for one window; a new one releases the window and holds it again. */
-function windowSource(client: HostClient | null, machine: MachineRef | null, pages: ArtifactPageSource | null) {
+function windowSource(client: HostClient | null, machine: MachineRef | null, pages: ArtifactPageSource | null, everyPage: boolean) {
   const held = client !== null && pages !== null;
+  const subscribe = (changed: () => void) => {
+    if (!held) return () => {};
+    if (!everyPage) return client.holdArtifactWindow(machine, pages, changed);
+    let live = true;
+    // One page after another, each asked for after the feed has told everyone about the last.
+    const readOn = () => queueMicrotask(() => {
+      if (!live) return;
+      const view = client.artifactWindow(machine, pages);
+      if (view.status === "ready" && view.hasMore && !view.reading && view.message === null) client.loadMoreArtifacts(machine, pages);
+    });
+    const release = client.holdArtifactWindow(machine, pages, () => { changed(); readOn(); });
+    readOn();
+    return () => {
+      live = false;
+      release();
+    };
+  };
   return {
     client, machine, key: pages?.key ?? null,
-    subscribe: (changed: () => void) => (held ? client.holdArtifactWindow(machine, pages, changed) : () => {}),
+    subscribe,
     read: () => (held ? client.artifactWindow(machine, pages) : EMPTY_ARTIFACT_WINDOW),
     loadMore: () => { if (held) client.loadMoreArtifacts(machine, pages); },
   };
@@ -51,14 +68,15 @@ function windowSource(client: HostClient | null, machine: MachineRef | null, pag
 
 /**
  * A window on one machine's artifacts, live while the calling view is mounted (null: none yet, nothing is asked), and
- * loadMore, which reads its next page or again the one that failed. Only the first page is read without it.
+ * loadMore, which reads its next page or again the one that failed. Only the first page is read without it, unless the
+ * view asks for everyPage: then the next is read after each one, until the last or a page that fails.
  */
-export function useArtifactWindow(client: HostClient | null, machine: MachineRef | null, pages: ArtifactPageSource | null): { readonly view: ArtifactWindowView; readonly loadMore: () => void } {
+export function useArtifactWindow(client: HostClient | null, machine: MachineRef | null, pages: ArtifactPageSource | null, everyPage = false): { readonly view: ArtifactWindowView; readonly loadMore: () => void } {
   const owner = machine ? internMachine(machine) : null;
-  const [kept, setKept] = useState(() => windowSource(client, owner, pages));
+  const [kept, setKept] = useState(() => windowSource(client, owner, pages, everyPage));
   let source = kept;
   if (source.client !== client || source.machine !== owner || source.key !== (pages?.key ?? null)) {
-    source = windowSource(client, owner, pages);
+    source = windowSource(client, owner, pages, everyPage);
     setKept(source);
   }
   return { view: useSyncExternalStore(source.subscribe, source.read, NO_WINDOW), loadMore: source.loadMore };

@@ -49,9 +49,12 @@ import si.goat.mobile.core.push.ClientPresenceClient
 import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.bots.chat.botChatOpener
+import si.goat.mobile.features.threads.LocalAiReportProvider
+import si.goat.mobile.features.threads.aiReportProvider
 import si.goat.mobile.features.threads.board.decodeRemoteMachineThreadId
 import si.goat.mobile.features.threads.MachineInterestLevel
 import si.goat.mobile.features.threads.ThreadsListClient
+import si.goat.mobile.features.threads.resolveLiveThreadRuntime
 import si.goat.mobile.features.git.GitActionProgressOverlay
 import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
 import si.goat.mobile.navigation.GoatThreadRef
@@ -99,6 +102,8 @@ fun ThreadDetailScreen(
     val environmentId = ref.environmentId
     val rawId = ref.threadId
     val threadKey = coreClient.threadKey(environmentId, rawId)
+    val opened = threadRef ?: GoatThreadRef(routeEnvironmentId.orEmpty(), threadId)
+    val liveViewThread = remember(opened, ref, coreClient) { { liveViewThreadRef(opened, ref, resolveLiveThreadRuntime(coreClient)) } }
     DisposableEffect(coreClient, environmentId, rawId) {
         val presence = coreClient as? ClientPresenceClient
         // The page of the same thread that was left a moment ago can still slide out below this one.
@@ -281,8 +286,8 @@ fun ThreadDetailScreen(
             currentEnvironmentId = environmentId,
             currentMachine = decodeRemoteMachineThreadId(rawId)?.nodeId,
             onRetryFileChangeDiff = feedController::retryFileChangeDiff,
-            onQuoteReply = { item, words ->
-                quoteOfMessage(item, words, resources.getString(R.string.quote_author_you), resources.getString(R.string.quote_author_assistant))
+            onQuoteReply = { item, words, selected ->
+                quoteOfMessage(item, words, resources.getString(R.string.quote_author_you), resources.getString(R.string.quote_author_assistant), selected)
                     ?.let(viewModel::setQuote)
             },
             onOpenQuote = quoteOriginals::open,
@@ -307,7 +312,7 @@ fun ThreadDetailScreen(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        CompositionLocalProvider(LocalThreadOperations provides operations) {
+        CompositionLocalProvider(LocalThreadOperations provides operations, LocalLiveViewThread provides liveViewThread) {
             ThreadHeaderSlot(
                 ref = ref,
                 threadKey = threadKey,
@@ -324,7 +329,11 @@ fun ThreadDetailScreen(
         }
         Wave11FAutomationStripSlot(wave11f)
 
-        CompositionLocalProvider(LocalThreadBranchControls provides branchControls, LocalQuoteHighlight provides quoteOriginals.highlight) {
+        val findReportProvider = remember(viewModel) { { viewModel.uiState.value.let { aiReportProvider(it.availableModels, it.composerSelection) } } }
+        CompositionLocalProvider(
+            LocalThreadBranchControls provides branchControls, LocalLiveViewThread provides liveViewThread, LocalAiReportProvider provides findReportProvider,
+            LocalQuoteHighlight provides quoteOriginals.highlight,
+        ) {
             ThreadFeedPane(
                 coreClient = coreClient,
                 ref = ref,

@@ -3164,6 +3164,7 @@ const __phoneRatio = (value) => Number.isFinite(value) && value > 0 && value <= 
 const __phonePositive = (value) => Number.isFinite(value) && value > 0;
 const __phoneText = (value) => typeof value === 'string' && value.trim().length > 0;
 const __phoneOneOf = (...names) => (value) => names.includes(value);
+const __phoneFlag = (value) => typeof value === 'boolean';
 const __phoneGesture = (name, options) => {
   __phoneOption(name, options, 'durationMs', __phoneWhole(1, 30000), 'an integer from 1 to 30000');
   __phoneOption(name, options, 'coordSpace', __phoneOneOf('logical', 'screenshot'), '"logical" or "screenshot"');
@@ -3301,7 +3302,7 @@ const __phone = (bound) => {
     identity: ref.id,
     ...(deviceId !== undefined ? { deviceId } : {}),
     environment: ref.environmentId,
-    capabilities: __guestValue(['describe', 'observe', 'tap', 'type', 'swipe', 'press', 'pressKey', 'listApps', 'openApp', 'openUrl', 'clipboard', 'fillSecret', 'waitFor', 'waitGone', 'waitStable', 'waitAuth', 'claimControl', 'releaseControl', 'releaseHid', 'emergencyStop', 'assert', 'batch', 'scrollUntilVisible', 'pinch', 'rotate']),
+    capabilities: __guestValue(['describe', 'observe', 'tap', 'type', 'swipe', 'press', 'pressKey', 'listApps', 'openApp', 'openUrl', 'clipboard', 'fillSecret', 'waitFor', 'waitGone', 'waitStable', 'waitAuth', 'claimControl', 'releaseControl', 'releaseHid', 'emergencyStop', 'assert', 'batch', 'scrollUntilVisible', 'pinch', 'rotate', 'syslog', 'record', 'dnd', 'voiceover', 'files']),
     describe: (...extra) => {
       if (extra.length > 0 && extra[0] !== undefined)
         throw new ScreenError('invalid_argument', 'phone.describe() takes no arguments; nothing was sent.', true);
@@ -3438,15 +3439,52 @@ const __phone = (bound) => {
         throw new ScreenError('invalid_argument', 'phone.assert(conditions) needs at least one condition; nothing was sent.', true);
       return phoneCall('phone_assert', checked);
     },
+    syslog: (opts) => {
+      const checked = __only('phone syslog options', opts, ['bundleId', 'lines', 'sinceMs']);
+      if (!__phoneText(checked.bundleId))
+        throw new ScreenError('invalid_argument', 'phone.syslog({ bundleId, lines?, sinceMs? }) requires the bundleId of one app; nothing was sent.', true);
+      return phoneCall('phone_syslog', checked);
+    },
+    record: (opts) => {
+      const checked = __only('phone record options', opts, ['action', 'maxMs']);
+      if (checked.action !== 'start' && checked.action !== 'stop')
+        throw new ScreenError('invalid_argument', 'phone.record({ action, maxMs? }) requires action "start" or "stop"; nothing was sent.', true);
+      return phoneCall('phone_record', checked);
+    },
+    dnd: (opts = {}) => {
+      const checked = __only('phone dnd options', opts, ['enabled']);
+      __phoneOption('phone.dnd', checked, 'enabled', __phoneFlag, 'true or false');
+      return phoneCall('phone_dnd', checked);
+    },
+    voiceover: (opts = {}) => {
+      const checked = __only('phone voiceover options', opts, ['enabled']);
+      __phoneOption('phone.voiceover', checked, 'enabled', __phoneFlag, 'true or false');
+      return phoneCall('phone_voiceover', checked);
+    },
+    files: (opts) => {
+      const checked = __only('phone files options', opts, ['action', 'id', 'path']);
+      const needed = { list: undefined, pull: 'id', remove: 'id', push: 'path' };
+      if (typeof checked.action !== 'string' || !Object.hasOwn(needed, checked.action))
+        throw new ScreenError('invalid_argument', 'phone.files({ action, id?, path? }) requires action "list", "pull", "push" or "remove"; nothing was sent.', true);
+      for (const key of ['id', 'path'])
+        if ((checked[key] !== undefined) !== (needed[checked.action] === key) || (checked[key] !== undefined && !__phoneText(checked[key])))
+          throw new ScreenError('invalid_argument', 'phone.files: pull and remove take the id of a listed file, push takes an absolute path; nothing was sent.', true);
+      return phoneCall('phone_files', checked);
+    },
     openUrl: (url, opts = {}) => {
       if (typeof url !== 'string' || url.length === 0 || url.length > 2048)
         throw new ScreenError('invalid_argument', 'phone.openUrl(url, opts?) requires a nonempty URL string; nothing was sent.', true);
-      const checked = __only('phone openUrl options', opts, ['targetBundleId']);
+      const checked = __only('phone openUrl options', opts, ['targetBundleId', 'waitPackage', 'timeoutMs']);
       if (checked.targetBundleId !== undefined && (typeof checked.targetBundleId !== 'string' || checked.targetBundleId.trim().length === 0 || checked.targetBundleId.trim().length > 256))
         throw new ScreenError('invalid_argument', 'phone.openUrl targetBundleId must be a nonempty string; nothing was sent.', true);
+      __phoneOption('phone.openUrl', checked, 'waitPackage', (value) => __phoneText(value) && value.length <= 256, 'a bundle or package ID');
+      if (checked.timeoutMs !== undefined && (checked.waitPackage === undefined || !Number.isInteger(checked.timeoutMs) || checked.timeoutMs < 1 || checked.timeoutMs > 60000))
+        throw new ScreenError('invalid_argument', 'phone.openUrl timeoutMs must be an integer from 1 to 60000 and needs waitPackage; nothing was sent.', true);
       return phoneCall('phone_open_url', {
         url,
         ...(checked.targetBundleId !== undefined ? { targetBundleId: checked.targetBundleId.trim() } : {}),
+        ...(checked.waitPackage !== undefined ? { waitPackage: checked.waitPackage.trim() } : {}),
+        ...(checked.timeoutMs !== undefined ? { timeoutMs: checked.timeoutMs } : {}),
       });
     },
     clipboard: (opts = {}) => {
@@ -3964,7 +4002,7 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     'phone_release_control', 'phone_emergency_stop', 'phone_press_key', 'phone_wait_for',
     'phone_wait_gone', 'phone_wait_stable', 'phone_release_hid', 'phone_wait_auth', 'phone_batch',
     'phone_scroll_until_visible', 'phone_pinch', 'phone_rotate', 'phone_open_url', 'phone_clipboard',
-    'phone_list_apps', 'phone_assert',
+    'phone_list_apps', 'phone_assert', 'phone_syslog', 'phone_record', 'phone_dnd', 'phone_voiceover', 'phone_files',
   ].map(method => [method, async (...args) => {
     if (__lowTargetInputs.has(method)) {
       if (args.length !== 1 || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]))

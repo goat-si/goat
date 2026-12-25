@@ -21,6 +21,7 @@ import si.goat.mobile.features.settings.diagnostics.SettingsThreadStreamDiagnost
 import si.goat.mobile.features.threads.LiveThreadModels
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.ThreadFeedAnswerPhase
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadRunBoundary
@@ -30,6 +31,7 @@ import si.goat.mobile.features.threads.detail.ThreadControlCoordinator
 import si.goat.mobile.features.threads.detail.ThreadHeldInputsParser
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
+import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import si.goat.mobile.features.threads.detail.ThreadReplayGap
 import si.goat.mobile.features.threads.detail.withDelivery
 import si.goat.mobile.features.threads.detail.withHistory
@@ -310,7 +312,7 @@ internal class LiveGoatCoreClientThreadFrames(
                 runBoundaries = emptyList(),
                 pendingResends = emptyList(),
                 pendingApprovals = emptyList(),
-                pendingUserInputs = emptyList(),
+                pendingUserInputs = emptyList(), gaps = emptyList(),
                 hasLoadedHistory = false,
                 hasMoreHistory = false,
                 oldestSeq = null,
@@ -322,6 +324,15 @@ internal class LiveGoatCoreClientThreadFrames(
         SettingsThreadStreamDiagnosticsRegistry.recordStreamEvent(
             environmentId = environmentId, threadId = scopedId, eventKind = "reset", isStreaming = false, nowMs = clockMs(),
         )
+    }
+
+    /** The replay is over: what it was to bring is here, except for the lines the computer says it left out. */
+    fun noteReplayGap(scopedId: String, closed: LiveThreadCoverage.Hole?, left: ThreadReplayGap?) {
+        if (closed == null && left == null) return
+        threadFlows[scopedId]?.update { shown ->
+            val gaps = if (closed == null) shown?.gaps else shown?.gaps?.without(closed.after + 1, closed.before - 1)
+            shown?.copy(gaps = if (left == null) gaps.orEmpty() else gaps.orEmpty().withGap(left.fromSeq - 1, left.toSeq + 1))
+        }
     }
 
     fun handleThreadCaughtUp(
@@ -425,6 +436,7 @@ internal class LiveGoatCoreClientThreadFrames(
         val written = live.logHolds(scopedId, past.items)
         threadFlows.getOrPut(scopedId) { MutableStateFlow(defaultThreadSnapshot(scopedId)) }.update { current ->
             (current ?: defaultThreadSnapshot(scopedId)).forNewLog().withoutRows(written).withHistory(past.items, past.runBoundaries, known, hasOlder)
+                .let { if (minAppliedSeq == null) it else it.copy(gaps = it.gaps.without(minAppliedSeq, past.maxSeq)) }
         }
         if (reqId.isNotEmpty()) pendingBackfillWaiters.remove(reqId)?.deferred?.complete(minAppliedSeq)
     }
@@ -684,9 +696,9 @@ internal class LiveGoatCoreClientThreadFrames(
                 item.attachments.forEach { att -> recordAttachmentThread(environmentId, rawThreadId, att.id) }
                 if (item.kind == ThreadMessageKind.USER) sawNewUserTurn = true
                 if (item.kind == ThreadMessageKind.ASSISTANT && !item.isStreaming && !item.isNotificationAck &&
-                    item.body.isNotBlank() && !isSuppressedAssistant
+                    item.phase != ThreadFeedAnswerPhase.COMMENTARY && item.body.isNotBlank() && !isSuppressedAssistant
                 ) {
-                    latestAssistantExcerpt = LiveGoatCoreClientProjections.plainLine(item.body)
+                    latestAssistantExcerpt = LiveGoatCoreClientProjections.plainLine(ThreadRemoteReportsParser.visibleAssistantReply(item.body, false))
                 }
                 LiveGoatCoreClientProjections.insertOrDeduplicateDecisionItem(item, parsedItems, prepend = false)
             }

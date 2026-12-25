@@ -49,8 +49,8 @@ data class ThreadFeedActions(
     val resolveDeliverySource: ((threadId: String?, machine: String?) -> ThreadDeliverySourceResolution?)? = null,
     val onRetryFileChangeDiff: ((rowId: String) -> Unit)? = null,
     val onRetryTurnItemDetail: ((rowId: String) -> Unit)? = null,
-    /** Quotes a message with the words its row shows. */
-    val onQuoteReply: ((item: ThreadFeedItem, words: String) -> Unit)? = null,
+    /** Quotes a message with the words its row shows, or with those selected in it. */
+    val onQuoteReply: ((item: ThreadFeedItem, words: String, selected: String?) -> Unit)? = null,
     /** Goes from a quote to its original. */
     val onOpenQuote: ((QuotedMessage) -> Unit)? = null,
     val onEditAndResend: ((targetRunId: String, newText: String) -> Unit)? = null,

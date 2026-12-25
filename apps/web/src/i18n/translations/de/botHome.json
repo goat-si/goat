@@ -136,6 +136,7 @@
   "botHome.proactive.none": "keine",
   "botHome.proactive.openLink": "Link öffnen",
   "botHome.proactive.openPr": "PR öffnen",
+  "botHome.proactive.openRule": "Überwachung einstellen",
   "botHome.proactive.openSettings": "Proaktive Einstellungen",
   "botHome.proactive.openThread": "Thread öffnen",
   "botHome.proactive.pause4h": "4 Std. pausieren",

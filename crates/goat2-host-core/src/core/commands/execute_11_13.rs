@@ -248,10 +248,14 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                 ..CommandValue::default()
             })
         }
+        frame @ Command::TestGateScript { .. } => {
+            host.test_gate_script(frame).await.map_err(Refused::from)
+        }
         frame @ (Command::ListWebhookDeliveries { .. }
         | Command::TestWebhookTask { .. }
         | Command::ReplayWebhookDelivery { .. }
         | Command::RotateWebhookToken { .. }
+        | Command::PauseThreadAutomations { .. }
         | Command::ListAppEventCatalog { .. }
         | Command::TestAppEventTask { .. }
         | Command::ListAppEventAttempts { .. }) => {

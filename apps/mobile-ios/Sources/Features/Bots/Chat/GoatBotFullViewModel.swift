@@ -107,6 +107,8 @@ public final class GoatBotFullViewModel {
     public internal(set) var proposalErrors: [String: String] = [:]
     /// Long replies and proposals the reader opened, by row and proposal ID. A row that changes stacks is made anew and has to know.
     var openedDetailIDs: Set<String> = []
+    /// Replies whose row got another ID with the last page.
+    @ObservationIgnored var savedReplyIDs: [String: String] = [:]
 
     // MARK: Bot Home Files (listBotArtifacts)
 

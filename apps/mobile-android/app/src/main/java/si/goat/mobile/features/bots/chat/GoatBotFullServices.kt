@@ -177,6 +177,9 @@ interface GoatBotFullService {
     /** Emits ticks when live thread events, streaming deltas, bot profiles, or provider catalogs change. */
     fun observeUpdates(): kotlinx.coroutines.flow.Flow<Unit> = kotlinx.coroutines.flow.emptyFlow()
 
+    /** What a chat that could not load waits for. A service that says nothing here is not asked again by itself. */
+    fun observeLink(): kotlinx.coroutines.flow.Flow<GoatBotLink> = kotlinx.coroutines.flow.emptyFlow()
+
     /** Rebuilds the snapshot from live in-memory state (thread events, deltas, roster) with zero extra RPCs. */
     suspend fun refreshFromLocalState(): M4CResult<GoatBotFullSnapshot> = loadSnapshot()
 

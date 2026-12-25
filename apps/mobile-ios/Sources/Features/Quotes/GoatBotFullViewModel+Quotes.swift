@@ -8,13 +8,18 @@ extension GoatBotFullViewModel {
     /// The quote above the message box: that of the queued message being changed, or the draft's own.
     var shownComposerQuote: GoatQuotedMessage? { queuedEdit.map(\.quote) ?? composerQuote }
 
-    /// Quotes the row with the next message. The draft stays as it is.
-    func quoteReply(to row: GoatBotChatRow) {
+    func quoteReply(toRow rowID: String, selected: String? = nil) {
+        guard let row = rows.first(where: { $0.id == rowID }) else { return }
+        quoteReply(to: row, selected: selected)
+    }
+
+    /// Quotes the row, or the words selected in it, with the next message. The draft stays as it is.
+    func quoteReply(to row: GoatBotChatRow, selected: String? = nil) {
         guard canQuoteReply else { return }
         let isPerson = row.kind == .user
         let words = isPerson ? row.plainText : row.workResult?.plainText ?? row.text
         guard let quote = GoatQuotedMessage.quoting(
-            words, messageID: row.quotableID, author: isPerson ? GoatQuoteL10n.you(GoatL10n.activeLocale) : bot?.name,
+            words, selected: selected, messageID: row.quotableID, author: isPerson ? GoatQuoteL10n.you(GoatL10n.activeLocale) : bot?.name,
             kind: isPerson ? .person : .bot, botID: isPerson ? nil : bot.map { HostScopedThreadID.rawThreadID(from: $0.id) }
         ) else { return }
         composerQuote = quote

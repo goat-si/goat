@@ -31,6 +31,16 @@ extension GoatBotPageProjection {
     }
 }
 
+extension GoatBotChatRow {
+    /// Between the last message read before a hole and the first one after it.
+    static func historyGap(after row: GoatBotChatRow) -> GoatBotChatRow {
+        GoatBotChatRow(id: "history-gap:\(row.id)", kind: .historyGap, text: "", createdAt: row.createdAt)
+    }
+
+    /// Says something about the chat and is nobody's message.
+    var isDivider: Bool { kind == .sessionCleared || kind == .historyGap }
+}
+
 extension GoatBotFullViewModel {
     func windowRows(after page: GoatBotChatSnapshot, isOlder: Bool) -> [GoatBotChatRow] {
         Self.windowRows(
@@ -63,8 +73,15 @@ extension GoatBotFullViewModel {
         let start = page.oldestSeq ?? 0, ids = Set(page.rows.map(\.id))
         let isBroken = !page.isGapClosing && (heldUpTo.map { start > $0 + 1 } ?? false)
         var before: [GoatBotChatRow] = [], covered: [GoatBotChatRow] = []
+        var isAfterHole = false
         for row in held {
-            if let seq = row.origin.seq, seq < start { if !isBroken, !ids.contains(row.id) { before.append(row) } } else { covered.append(row) }
+            // The hole next to the page is marked again below. One further up stays marked while the computer still closes holes.
+            if row.kind == .historyGap { isAfterHole = page.isGapClosing; continue }
+            guard let seq = row.origin.seq, seq < start else { covered.append(row); continue }
+            guard !isBroken, !ids.contains(row.id) else { continue }
+            if isAfterHole, let last = before.last { before.append(.historyGap(after: last)) }
+            isAfterHole = false
+            before.append(row)
         }
         var incoming = page.rows
         if isOlder {
@@ -85,7 +102,8 @@ extension GoatBotFullViewModel {
             let later = latest.filter { !ids.contains($0.id) }.sorted { places[$0.id] ?? .max < places[$1.id] ?? .max }
             latest = latest.filter { ids.contains($0.id) } + later
         }
-        return before + withoutCopies(latest, of: before)
+        let gap = page.isGapClosing && !latest.isEmpty ? before.last.map { [GoatBotChatRow.historyGap(after: $0)] } ?? [] : []
+        return before + gap + withoutCopies(latest, of: before)
     }
 
     /// The computer writes a reply twice, as the message and as a copy for the person. One page says it once by itself. Here the message

@@ -1,8 +1,8 @@
 {
   "settings.control.pill.browserOff": "브라우저 꺼짐",
   "settings.control.pill.browserOn": "브라우저 켜짐",
-  "settings.control.pill.computerOff": "컴퓨터 꺼짐",
-  "settings.control.pill.computerOn": "컴퓨터 켜짐",
+  "settings.control.pill.computerOff": "컴퓨터 조작 꺼짐",
+  "settings.control.pill.computerOn": "컴퓨터 조작 켜짐",
   "settings.control.pill.offline": "호스트 오프라인",
   "settings.control.subtitle": "데스크톱, 브라우저, 모바일 자동 제어 표면을 한곳에서 관리합니다.",
   "settings.control.tabsAria": "제어 표면",

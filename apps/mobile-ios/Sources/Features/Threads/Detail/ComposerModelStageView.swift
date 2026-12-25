@@ -14,7 +14,7 @@ struct ComposerModelStageView: View {
 
     private var deckTitle: String {
         if let previewIndex, state.displayedSliderSteps.indices.contains(previewIndex) {
-            return state.displayedSliderSteps[previewIndex].label
+            return ComposerPickerL10n.hostLabel(state.displayedSliderSteps[previewIndex].label)
         }
         return state.effortTitle
     }

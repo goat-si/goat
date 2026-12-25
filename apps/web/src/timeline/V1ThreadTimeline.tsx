@@ -18,7 +18,7 @@ import type { InlineSkill } from "../composer/inlineSkills.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries.ts";
 import { useStableCallback } from "../hooks/useStableCallback.ts";
-import { HtmlRenderFrame } from "../components/chat/HtmlRenderFrame.tsx";
+import { HtmlRenderFrame } from "./deferredTimelineParts.tsx";
 import { MessagesTimeline, type MessagesTimelineHistoryControls } from "../components/chat/MessagesTimeline.tsx";
 import { TimelineSystemDivider } from "../components/chat/TimelineSystemDivider.tsx";
 import { GitForkIcon } from "../components/solar/index.tsx";
@@ -91,7 +91,7 @@ import { resolveLocalBranchRunId, useTimelineBranchController } from "./branchAc
 import { isThreadCardForkable } from "../state/v2ItemSupport.ts";
 import { applyCheckpointPlan, redoCheckpointRestore } from "../state/checkpointPlanRestore.ts";
 import { checkpointLoadErrorBanner, currentThreadUndoMarker, executeCheckpointRollback, isUndoStateValidForThread, resolveCheckpointItemRollbackTarget, useCheckpointRollbackStore, useCheckpointPending, useThreadCheckpoints } from "../state/checkpointRollback.ts";
-import { ComputerUseApprovalReceipt, ComputerUseEscStopHistoryLine, type CuaLocale } from "../cua/index.ts";
+import type { CuaLocale } from "../cua/cuaCopy.ts";
 import type { ComputerUseHistoryEntry } from "./cuaReceipts.ts";
 import { findThreadCard, threadKey as machineThreadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import { SetupRefusalContext, setupRefusalActions } from "../worktree/setupRefusalContext.tsx";

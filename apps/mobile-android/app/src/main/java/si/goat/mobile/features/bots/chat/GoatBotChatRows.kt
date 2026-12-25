@@ -7,7 +7,6 @@ import si.goat.mobile.core.ffi.QuotedMessage
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -40,7 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -53,12 +51,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import si.goat.mobile.features.richcontent.markdown.LocalInsideSelectionContainer
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
-import si.goat.mobile.features.threads.ReportAiOutputDialog
+import si.goat.mobile.features.richcontent.selection.LocalMessageQuote
+import si.goat.mobile.features.richcontent.selection.MessageSelectionContainer
+import si.goat.mobile.features.threads.LocalAiReportOpener
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -137,7 +136,8 @@ internal fun GoatBotProseRow(
     entryId: String? = null,
     fold: GoatBotReplyFold? = null,
     canQuote: Boolean = false,
-    onQuote: (() -> Unit)? = null,
+    /** Quotes the message, or the words selected in it. */
+    onQuote: ((String?) -> Unit)? = null,
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
     failureDetail: String? = null,
@@ -145,9 +145,8 @@ internal fun GoatBotProseRow(
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    var actionSheetOpen by remember(entryId, text) { mutableStateOf(false) }
     var selectTextOpen by remember(entryId, text) { mutableStateOf(false) }
-    var isReporting by remember(entryId) { mutableStateOf(false) }
+    val openReport = LocalAiReportOpener.current
     val messageActions = remember(text, isStreaming, canQuote, onQuote) {
         GoatBotMessageActionsResolver.actionsForBotMessage(
             text = text,
@@ -171,17 +170,10 @@ internal fun GoatBotProseRow(
                     onActionError?.invoke(GoatBotMessageActionsCopy.SHARE_FAILED)
                 }
             }
-            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke()
-            GoatBotMessageActionKind.REPORT -> isReporting = true
+            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(null)
+            GoatBotMessageActionKind.REPORT -> openReport()
             else -> Unit
         }
-    }
-    if (actionSheetOpen) {
-        GoatBotMessageActionSheet(
-            actions = messageActions,
-            onSelect = performAction,
-            onDismiss = { actionSheetOpen = false },
-        )
     }
     if (selectTextOpen) {
         GoatBotSelectTextSheet(
@@ -189,8 +181,8 @@ internal fun GoatBotProseRow(
             onDismiss = { selectTextOpen = false },
         )
     }
-    if (isReporting) ReportAiOutputDialog(onDismiss = { isReporting = false })
-    val spokenActions = messageActions.map { it to it.shownLabel() }
+    val spokenActions = messageActions.map { it to stringResource(it.label) }
+    val quote = onQuote.takeIf { canQuote && !isStreaming }
     val showsTime = !isStreaming &&
         createdAtMillis > 0L &&
         (position == GoatBotGroupPosition.LAST || position == GoatBotGroupPosition.SINGLE)
@@ -230,23 +222,14 @@ internal fun GoatBotProseRow(
                 .then(if (cardTag != null) Modifier.testTag(cardTag) else Modifier)
                 .then(
                     if (messageActions.isNotEmpty()) {
-                        Modifier
-                            .pointerInput(entryId, text, messageActions) {
-                                detectTapGestures(
-                                    onLongPress = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        actionSheetOpen = true
-                                    },
-                                )
-                            }
-                            .semantics(mergeDescendants = false) {
-                                customActions = spokenActions.map { (act, name) ->
-                                    CustomAccessibilityAction(name) {
-                                        performAction(act)
-                                        true
-                                    }
+                        Modifier.semantics(mergeDescendants = false) {
+                            customActions = spokenActions.map { (act, name) ->
+                                CustomAccessibilityAction(name) {
+                                    performAction(act)
+                                    true
                                 }
                             }
+                        }
                     } else {
                         Modifier
                     },
@@ -266,20 +249,22 @@ internal fun GoatBotProseRow(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
                 if (isFailure) {
-                    Text(
-                        text = InlineMarkScanner.strip(text),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = colors.danger,
-                        textAlign = TextAlign.Start,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .semantics { contentDescription = "$botName: ${InlineMarkScanner.strip(text)}" },
-                    )
+                    CompositionLocalProvider(LocalMessageQuote provides quote) {
+                        MessageSelectionContainer {
+                            Text(
+                                text = InlineMarkScanner.strip(text),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.danger,
+                                textAlign = TextAlign.Start,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics { contentDescription = "$botName: ${InlineMarkScanner.strip(text)}" },
+                            )
+                        }
+                    }
                     if (failureDetail != null) GoatBotFailureDetails(entryId, failureDetail)
                 } else {
-                    // Suppress inner SelectionContainer so bubble long-press opens the message action
-                    // sheet (with partial selection in GoatBotSelectTextSheet) while nested links keep taps.
-                    CompositionLocalProvider(LocalInsideSelectionContainer provides true) {
+                    CompositionLocalProvider(LocalMessageQuote provides quote) {
                         GoatBotFoldableReply(text = text, isStreaming = isStreaming, surface = colors.card, fold = fold) {
                             RichMarkdownDocument(
                                 markdown = text,
@@ -294,12 +279,12 @@ internal fun GoatBotProseRow(
                 }
             }
         }
-        if (showsTime) {
-            GoatBotTimeCaption(
-                createdAtMillis = createdAtMillis,
-                modifier = Modifier.padding(top = 4.dp, start = 2.dp),
-            )
-        }
+        GoatBotMessageFooter(
+            actions = messageActions,
+            onSelect = performAction,
+            isOwn = false,
+            caption = if (showsTime) ({ GoatBotTimeCaption(createdAtMillis = createdAtMillis) }) else null,
+        )
     }
 }
 
@@ -330,7 +315,8 @@ internal fun GoatBotUserBubble(
     onEdit: (() -> Unit)? = null,
     onDiscard: (() -> Unit)? = null,
     canQuote: Boolean = false,
-    onQuote: (() -> Unit)? = null,
+    /** Quotes the message, or the words selected in it. */
+    onQuote: ((String?) -> Unit)? = null,
     onOpenQuote: ((QuotedMessage) -> Unit)? = null,
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
@@ -339,7 +325,6 @@ internal fun GoatBotUserBubble(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val shownText = remember(entry.text) { GoatBotUserText.shown(entry.text) }
-    var actionSheetOpen by remember(entry.id, entry.text, entry.delivery) { mutableStateOf(false) }
     var selectTextOpen by remember(entry.id, entry.text) { mutableStateOf(false) }
     val messageActions = remember(entry, canRetry, canQuote, onRetry, onEdit, onDiscard, onQuote) {
         GoatBotMessageActionsResolver.actionsForUserMessage(
@@ -367,7 +352,7 @@ internal fun GoatBotUserBubble(
                     onActionError?.invoke(GoatBotMessageActionsCopy.SHARE_FAILED)
                 }
             }
-            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke()
+            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(null)
             GoatBotMessageActionKind.RETRY -> onRetry?.invoke()
             GoatBotMessageActionKind.EDIT -> onEdit?.invoke()
             GoatBotMessageActionKind.CANCEL_QUEUED,
@@ -376,13 +361,6 @@ internal fun GoatBotUserBubble(
             // Only for what a bot wrote.
             GoatBotMessageActionKind.REPORT -> Unit
         }
-    }
-    if (actionSheetOpen) {
-        GoatBotMessageActionSheet(
-            actions = messageActions,
-            onSelect = performAction,
-            onDismiss = { actionSheetOpen = false },
-        )
     }
     if (selectTextOpen) {
         GoatBotSelectTextSheet(
@@ -401,38 +379,30 @@ internal fun GoatBotUserBubble(
                 GoatBotUserAttachments(entry.attachments, Modifier.widthIn(max = bubbleMaxWidth))
             }
             val bubble = Modifier.widthIn(max = bubbleMaxWidth).clip(RoundedCornerShape(18.dp)).background(colors.groupedCard, RoundedCornerShape(18.dp))
-            val openActions: (() -> Unit)? = if (messageActions.isEmpty()) null else {
-                {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    actionSheetOpen = true
-                }
-            }
-            if (shownText.isNotBlank() || entry.quote != null) GoatBotQuotedBubble(entry.quote, bubble, onOpenQuote, openActions) { textModifier ->
+            if (shownText.isNotBlank() || entry.quote != null) GoatBotQuotedBubble(entry.quote, bubble, onOpenQuote) { textModifier ->
+                val spokenActions = messageActions.map { it to stringResource(it.label) }
                 if (shownText.isNotBlank()) GoatBotUserBubbleText(
                     text = entry.text,
                     plainText = shownText,
                     modifier = textModifier,
-                    menuActions = messageActions.map { act ->
-                        CustomAccessibilityAction(act.label) {
+                    menuActions = spokenActions.map { (act, name) ->
+                        CustomAccessibilityAction(name) {
                             performAction(act)
                             true
                         }
                     },
-                    onLongPress = openActions,
+                    onQuote = onQuote.takeIf { canQuote },
                 )
             }
-            if (showReceipt && entry.delivery != GoatBotDelivery.FAILED) {
-                val receipt = localizedBotDeliveryReceipt(entry.delivery, entry.readTimeLabel)
-                if (!receipt.isNullOrBlank()) {
-                    Text(
-                        text = receipt,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.foregroundMuted,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
+            val receipt = if (showReceipt && entry.delivery != GoatBotDelivery.FAILED) localizedBotDeliveryReceipt(entry.delivery, entry.readTimeLabel) else null
+            GoatBotMessageFooter(
+                actions = messageActions,
+                onSelect = performAction,
+                isOwn = true,
+                caption = if (receipt.isNullOrBlank()) null else ({
+                    Text(text = receipt, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                }),
+            )
             if (entry.delivery == GoatBotDelivery.FAILED || entry.delivery == GoatBotDelivery.QUEUED) {
                 val isFailed = entry.delivery == GoatBotDelivery.FAILED
                 Column(

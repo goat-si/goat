@@ -21,9 +21,10 @@ use crate::byos::antigravity_cli::AGY_STRIPPED_ENV_VARS;
 use crate::byos::grok_cli::{GROK_STRIPPED_ENV_PREFIXES, GROK_STRIPPED_ENV_VARS};
 use crate::byos::probe::ByosRuntime;
 use crate::byos::{ByosCliRunner, CliCommandOutput, CliCommandSpec};
+use crate::context::MediaExecutionContext;
 use crate::error::MediaGenError;
 use crate::providers::ProviderEndpoints;
-use crate::service::{MediaExecutionContext, MediaGenService};
+use crate::service::MediaGenService;
 
 fn sample_png(transparent: bool) -> Vec<u8> {
     let mut img = RgbaImage::new(4, 4);
@@ -238,6 +239,7 @@ fn make_assets_and_dir() -> (tempfile::TempDir, Arc<AssetService>, PathBuf) {
                 engine,
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -256,6 +258,7 @@ fn thread_ctx(data_dir: &Path, is_plan_mode: bool, is_phone_caller: bool) -> Med
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode,
         is_phone_caller,
+        may_receive: None,
     }
 }
 

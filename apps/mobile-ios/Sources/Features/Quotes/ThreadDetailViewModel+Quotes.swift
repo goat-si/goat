@@ -10,11 +10,13 @@ extension ThreadDetailViewModel {
         editingQueuedEntry.map { $0.quotedText.quote } ?? composerQuote
     }
 
-    /// Quotes the message with the next one. `text` is what the message reads, without a quote of its own. The draft stays as it is.
-    func quoteReply(to message: ThreadMessageItem, text: String) {
+    /// Quotes the message with the next one. `text` is what the message reads, without a quote of its own,
+    /// and `selected` the words chosen in it. The draft stays as it is.
+    func quoteReply(to message: ThreadMessageItem, text: String, selected: String? = nil) {
         let isPerson = message.role == .user
         guard canQuoteReply, let quote = GoatQuotedMessage.quoting(
-            text, messageID: message.quotableID, author: isPerson ? GoatQuoteL10n.you(GoatL10n.activeLocale) : message.authorLabel,
+            text, selected: selected, messageID: message.quotableID,
+            author: isPerson ? GoatQuoteL10n.you(GoatL10n.activeLocale) : message.authorLabel,
             kind: isPerson ? .person : .agent
         ) else { return }
         composerQuote = quote

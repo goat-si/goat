@@ -101,6 +101,7 @@ pub(super) fn box_handle_merge_back_inner<'a>(
             | Command::ArtifactSetArchived { .. }
             | Command::ArtifactSetPurpose { .. }
             | Command::ArtifactMarkOpened { .. }
+            | Command::ArtifactShare { .. }
             | Command::ArtifactReadText { .. }
             | Command::ArtifactCreate { .. }
             | Command::ArtifactPromote { .. }

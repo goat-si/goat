@@ -101,6 +101,40 @@ final class QuotedReplyComposerTests: XCTestCase {
         XCTAssertNotNil(screen.composerFocusRequest)
     }
 
+    // MARK: Selected words
+
+    func testSelectedWordsOfABotAnswerNameTheirMessage() async throws {
+        let model = await bot()
+        model.composerText = "Why?"
+        let answer = row("bot:row:2", .bot, Self.answer, host: "msg-7")
+        model.quoteReply(to: answer, selected: " Fixed the\r\nlogin.\u{1B} ")
+        let quote = try XCTUnwrap(model.composerQuote)
+        XCTAssertEqual(quote.messageId, "msg-7")
+        XCTAssertEqual(quote.selectedText, "Fixed the\nlogin.")
+        XCTAssertFalse(quote.excerpt.contains("https://"), "the excerpt is of the selected words")
+        XCTAssertEqual(model.composerText, "Why?")
+        XCTAssertNotNil(quote.json, "the host takes it")
+        model.quoteReply(to: answer, selected: String(repeating: "가", count: 9_000))
+        XCTAssertEqual(model.composerQuote?.selectedText?.unicodeScalars.count, 8_000)
+        XCTAssertNotNil(model.composerQuote?.json)
+    }
+
+    func testSelectedWordsOfAThreadAnswerNameTheirMessage() async throws {
+        let screen = try await thread()
+        screen.draftText = "Why?"
+        let answer = try XCTUnwrap(screen.branchVisibleMessages.last)
+        let menu = MessageSelectionQuote(title: "Quote reply", messageID: "m2", message: answer.body, chat: ObjectIdentifier(screen)) { whole, selected in
+            screen.quoteReply(to: answer, text: whole, selected: selected)
+        }
+        menu.quote("Fixed the login.")
+        XCTAssertEqual(screen.composerQuote?.messageId, "m2")
+        XCTAssertEqual(screen.composerQuote?.selectedText, "Fixed the login.")
+        XCTAssertEqual(screen.draftText, "Why?")
+        menu.quote("  ")
+        XCTAssertNil(screen.composerQuote?.selectedText, "without a selection it is the whole message")
+        XCTAssertEqual(screen.composerQuote?.messageId, "m2")
+    }
+
     // MARK: Drafts
 
     func testABotQuoteSurvivesARestartAndAChatSwitch() async throws {

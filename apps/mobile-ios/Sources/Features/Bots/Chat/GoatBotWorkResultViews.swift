@@ -129,6 +129,10 @@ struct GoatBotWorkResultsView: View {
                     parsedDocument: GoatBotReplyDocument.document(work.report, isStreaming: false), insideBorderedSurface: true,
                     onOpenThreadReference: { viewModel.navigation.openThread($0) }
                 )
+                .environment(\.messageSelectionQuote, !viewModel.canQuoteReply ? nil : MessageSelectionQuote(
+                    title: GoatBotBubbleAction.quoteReply.title(locale: copyLocale), messageID: row.id, message: work.plainText,
+                    chat: ObjectIdentifier(viewModel)
+                ) { [weak viewModel] _, selected in viewModel?.quoteReply(toRow: row.id, selected: selected) })
             }
             if work.source == .routine {
                 link(BotL10n.chatWorkOpenRoutines(copyLocale)) { viewModel.navigation.openScheduledTasks() }

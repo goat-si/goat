@@ -40,6 +40,7 @@ fn queued_plan_fixture(starts_run: bool) -> (tempfile::TempDir, Host, FakeEngine
                 engine,
                 follow_up_mode: FollowUpMode::Followup,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -262,6 +263,7 @@ async fn persisted_unsupported_plan_refuses_before_engine_and_default_recovers()
                     engine,
                     follow_up_mode: goat2_contracts::FollowUpMode::Followup,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();
@@ -498,6 +500,7 @@ async fn merge_back_input_persists_metadata_and_keeps_stop_hold() {
                 engine: card.engine,
                 follow_up_mode: FollowUpMode::Followup,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -516,6 +519,7 @@ async fn merge_back_input_persists_metadata_and_keeps_stop_hold() {
     actor
         .send(Msg::Stop {
             hold: true,
+            fence: None,
             reply: Some(reply),
         })
         .unwrap();
@@ -727,6 +731,7 @@ async fn fork_head_failed_reply_releases_real_actor_hold() {
                 engine: card.engine,
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();

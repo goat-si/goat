@@ -551,6 +551,14 @@ struct HeldWake {
     generic_replacements: u8,
 }
 
+impl Shared {
+    /// The session state. A poisoned lock panics at the calling line.
+    #[track_caller]
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().expect("state")
+    }
+}
+
 struct Shared {
     flavor: Arc<dyn AcpFlavor>,
     provider_instance_key: String,

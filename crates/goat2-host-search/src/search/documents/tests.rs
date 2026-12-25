@@ -243,6 +243,42 @@ fn read_with(index: &SearchIndex, text: &str) {
 }
 
 #[test]
+fn a_damaged_document_index_is_filled_again_without_reading_the_document() {
+    let f = open();
+    let id = ThreadId::from("docs");
+    f.store.create(&id, base_created("Quiet title")).unwrap();
+    let file = attachment(&f.store, &id, "plan.docx", b"bytes");
+    f.store
+        .append(
+            &id,
+            vec![
+                accepted("in-1", "please look", vec![file]),
+                delivered_input("in-1"),
+            ],
+        )
+        .unwrap();
+    assert!(f.index.wait_indexed(std::time::Duration::from_secs(10)));
+    let long = format!("{} zanzibar 바나나", "filler words ".repeat(3000));
+    read_with(&f.index, &long);
+    let pieces = f.index.document_pieces();
+    crate::search::lock(&f.index.write)
+        .execute_batch(
+            "UPDATE document_search_data SET block = zeroblob(length(block)) WHERE id > 1000;
+             UPDATE document_pairs_data SET block = zeroblob(length(block)) WHERE id > 1000;",
+        )
+        .unwrap();
+    let healed = f.index.heal(crate::search::heal::START_CHECK).unwrap();
+    assert_eq!(
+        healed,
+        goat2_thread_store::sqlite_space::FtsHealth::Repaired
+    );
+    assert_eq!(f.index.document_pieces(), pieces);
+    for query in ["zanzibar", "바나나"] {
+        assert_eq!(hits(&f.index, query).len(), 1, "{query}");
+    }
+}
+
+#[test]
 fn an_attachment_is_found_under_its_message_once_delivered() {
     let f = open();
     let id = ThreadId::from("docs");

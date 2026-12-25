@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use goat2_contracts::{
     McpOAuthErrorCode, McpOAuthLoginRequest, McpOAuthLoginResponse, McpOAuthStatusResponse,
 };
+use goat2_host_ports::core::google_ai_transfer::TransferRefusal;
 use goat2_host_ports::mcp_oauth::{McpOAuthApi, McpOAuthCallback};
 
 use super::McpOAuthBroker;
@@ -23,13 +24,27 @@ impl McpOAuthApi for McpOAuthBroker {
         if self.disconnect_unfinished(&req.server) {
             return Err(McpOAuthErrorCode::InvalidRequest);
         }
+        // The route asks connect_refusal for the words.
+        if self.workspace_connect_refusal(&req.server).is_some() {
+            return Err(McpOAuthErrorCode::InvalidRequest);
+        }
         McpOAuthBroker::begin_login(self, req, redirect_uri).await
+    }
+
+    fn connect_refusal(&self, server: &str) -> Option<TransferRefusal> {
+        self.workspace_connect_refusal(server)
     }
 
     async fn complete_login(
         &self,
         callback: McpOAuthCallback,
     ) -> Result<String, McpOAuthErrorCode> {
+        // Consent can end while the browser is open. Asked before any token is fetched, so another
+        // account of the app stays signed in.
+        let refused = |server: &str| self.workspace_connect_refusal(server).is_some();
+        if self.drop_pending_if(callback.state.as_deref(), refused) {
+            return Err(McpOAuthErrorCode::InvalidState);
+        }
         let server = McpOAuthBroker::complete_login(self, callback).await?;
         // A sign-in that began before the disconnect was confirmed can end after its sign-out.
         if self.disconnect_unfinished(&server) {
@@ -58,6 +73,8 @@ impl McpOAuthApi for McpOAuthBroker {
         // The confirmed disconnect calls the broker itself. This is every other sign-out.
         self.note_unpurged(server)
             .map_err(|_| McpOAuthErrorCode::Store)?;
+        self.forget_transfer_consent(server)
+            .map_err(|_| McpOAuthErrorCode::Store)?;
         McpOAuthBroker::revoke(self, server).await
     }
 
@@ -68,7 +85,16 @@ impl McpOAuthApi for McpOAuthBroker {
     ) -> Result<(), McpOAuthErrorCode> {
         self.note_unpurged(server)
             .map_err(|_| McpOAuthErrorCode::Store)?;
-        McpOAuthBroker::revoke_account(self, server, account_id).await
+        if account_id.is_none() {
+            return McpOAuthApi::revoke(self, server).await;
+        }
+        McpOAuthBroker::revoke_account(self, server, account_id).await?;
+        // Another account of the app stays connected, and the agreement with it.
+        if self.has_sign_in(server)? {
+            return Ok(());
+        }
+        self.forget_transfer_consent(server)
+            .map_err(|_| McpOAuthErrorCode::Store)
     }
 
     fn save_sealed_connector_secret(

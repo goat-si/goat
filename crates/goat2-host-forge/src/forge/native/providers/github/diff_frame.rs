@@ -154,7 +154,7 @@ fn page(value: &Value) -> Result<Page<'_>, ForgeError> {
     })
 }
 
-fn fits(value: &Value) -> Result<bool, ForgeError> {
+pub(super) fn fits(value: &Value) -> Result<bool, ForgeError> {
     Ok(serde_json::to_vec(&json!({"id":100,"result":value}))
         .map_err(|_| ForgeError::Transport)?
         .len()

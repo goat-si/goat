@@ -529,6 +529,15 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_artifact_library: bool,
+                /// This window may share artifacts of this machine by link (`artifact_share`). Omitted when
+                /// false: a phone, the hosted web and a host before it.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                artifact_shares: bool,
+                /// This host takes `ai` in the capabilities of `artifact_render_open`. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                artifact_ai: bool,
                 /// This host keeps thread groups and serves `subscribe_thread_groups`, `orchestration_change` and the
                 /// `thread_group.*` and `thread.force_stop` agent tools (capability
                 /// [crate::THREAD_GROUPS_CAPABILITY]). Omitted when false, which is also what a host before it sends.

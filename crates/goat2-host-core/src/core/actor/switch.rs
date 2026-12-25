@@ -3,6 +3,17 @@
 use super::*;
 
 impl Actor {
+    /// A thread that holds Google Workspace data moves only to a provider that may have it.
+    fn refuse_transfer_to(
+        &self,
+        selection: &goat2_contracts::ModelSelection,
+    ) -> Result<(), Refusal> {
+        match self.host.thread_transfer_refusal(&self.id, selection) {
+            Some(refusal) => Err(Refusal::new(Reason::NotAllowed, refusal.message())),
+            None => Ok(()),
+        }
+    }
+
     pub(super) fn persist_deferred_bot_switch(
         &self,
         pending: Option<goat2_contracts::ModelSelection>,
@@ -57,6 +68,8 @@ impl Actor {
         let card = store
             .card(&self.id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
+        // Also when the switch waits for a busy thread; it is checked again when it is applied.
+        self.refuse_transfer_to(&selection)?;
         if defer_if_busy {
             let fold = store
                 .fold(&self.id)
@@ -207,6 +220,9 @@ impl Actor {
             }
         };
         self.deferred_switch_refusal = None;
+        if self.refuse_transfer_to(&selection).is_err() {
+            return false;
+        }
         if card.engine.provider_instance_id == selection.instance_id {
             self.deferred_bot_switch = None;
             if card.engine.model_selection != selection {

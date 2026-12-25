@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use goat2_contracts::ARTIFACT_SCHEMA_VERSION;
+use goat2_host_kit::sqlite_journal::Journal;
 use rusqlite::{Connection, OpenFlags};
 
 use super::{ArtifactStoreError, Code, FailPoint, schema_v5};
@@ -95,6 +96,8 @@ pub(super) fn open_raw(path: &Path, create: bool) -> Result<Connection, Artifact
     let conn = Connection::open_with_flags(path, flags).map_err(sql)?;
     conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))
         .map_err(sql)?;
+    // Before the version check reads the file; [configure] applies it.
+    let _journal = Journal::prepare(&conn, "artifacts").map_err(sql)?;
     Ok(conn)
 }
 
@@ -108,11 +111,10 @@ pub(super) fn user_version(conn: &Connection) -> Result<u32, ArtifactStoreError>
 
 /// Connection settings for every connection (after the version check).
 pub(super) fn configure(conn: &Connection) -> Result<(), ArtifactStoreError> {
-    conn.pragma_update(None, "journal_mode", "WAL")
+    Journal::prepare(conn, "artifacts")
+        .and_then(|journal| journal.apply(conn, "FULL"))
         .map_err(sql)?;
     conn.pragma_update(None, "journal_size_limit", WAL_TARGET_BYTES)
-        .map_err(sql)?;
-    conn.pragma_update(None, "synchronous", "FULL")
         .map_err(sql)?;
     conn.pragma_update(None, "secure_delete", "ON")
         .map_err(sql)?;
@@ -329,7 +331,7 @@ pub(super) fn backup_if_migrating(conn: &Connection, db_path: &Path) {
     let tmp = parent.join("artifacts.sqlite.pre-migration.tmp");
     let _ = std::fs::remove_file(&tmp);
     let _ = std::fs::remove_file(&dest);
-    if goat2_thread_store::sqlite_space::clone_or_copy(db_path, &tmp).is_err() {
+    if goat2_thread_store::sqlite_space::clone_or_copy(db_path, &tmp, || true).is_err() {
         tracing::warn!("artifact migration backup failed; migration continues");
         let _ = std::fs::remove_file(&tmp);
         return;

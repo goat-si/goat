@@ -305,6 +305,7 @@ async fn a_message_in_a_held_queue_is_not_idle() {
             req_id: "r".into(),
             client_request_id: "rw4-stop".into(),
             thread_id: b.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();

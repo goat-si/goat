@@ -1,5 +1,7 @@
 //! Command parts 8, 9 and 14 of `execute_part`, with git text options.
 
+use goat2_host_ports::core::google_ai_transfer::{input_connectors, saved_connectors};
+
 use super::*;
 
 #[allow(unused_variables)]
@@ -671,10 +673,11 @@ pub(super) async fn execute_9(
             Ok(CommandValue::default())
         }
         Command::UpsertMcpServer { name, server, .. } => {
-            let mcp_servers = match host.inner.mcp.mcp_servers() {
-                Ok(store) => store.clone(),
-                Err(why) => return Err(command_error(Reason::NotAvailable, why.clone()).into()),
-            };
+            let svc = host.inner.mcp.connectors().map(Arc::as_ref);
+            if let Some(refusal) = host.connect_refusal(&input_connectors(svc, &name, &server)) {
+                return Err(goat2_contracts::CommandError::from(refusal).into());
+            }
+            let mcp_servers = mcp_server_store(host)?;
             let inner = host.inner.clone();
             let config = tokio::task::spawn_blocking(move || {
                 mcp_servers.upsert(&inner.settings, &name, server)
@@ -688,15 +691,16 @@ pub(super) async fn execute_9(
             })
         }
         Command::RemoveMcpServer { name, .. } => {
-            let mcp_servers = match host.inner.mcp.mcp_servers() {
-                Ok(store) => store.clone(),
-                Err(why) => return Err(command_error(Reason::NotAvailable, why.clone()).into()),
-            };
+            let mcp_servers = mcp_server_store(host)?;
             let inner = host.inner.clone();
             // Removing a Google connector's server deletes no conversation, and that is said.
             if let Some(oauth) = host.inner.mcp.oauth() {
                 oauth
                     .note_unpurged(&name)
+                    .and_then(|()| oauth.forget_transfer_consent(&name))
+                    .map_err(|e| command_error(Reason::Internal, e))?;
+            } else {
+                (host.forget_server_consent(&name))
                     .map_err(|e| command_error(Reason::Internal, e))?;
             }
             tokio::task::spawn_blocking(move || mcp_servers.remove(&inner.settings, &name))
@@ -719,21 +723,30 @@ pub(super) async fn execute_9(
             remove_keys,
             ..
         } => {
-            let mcp_servers = match host.inner.mcp.mcp_servers() {
-                Ok(store) => store.clone(),
-                Err(why) => return Err(command_error(Reason::NotAvailable, why.clone()).into()),
-            };
+            let mcp_servers = mcp_server_store(host)?;
+            // Switching a server on is checked like saving it, for the connectors it stands for now.
+            let on = enabled == Some(true);
+            let (settings, svc) = (
+                host.inner.settings.get(),
+                host.inner.mcp.connectors().cloned(),
+            );
+            let checked = on.then(|| saved_connectors(&settings, svc.as_deref(), &name));
+            if let Some(refusal) = checked.as_ref().and_then(|set| host.connect_refusal(set)) {
+                return Err(goat2_contracts::CommandError::from(refusal).into());
+            }
             let inner = host.inner.clone();
             tokio::task::spawn_blocking(move || {
                 mcp_servers.upsert_derived(&inner.settings, &name, |existing| {
                     let existing = existing.ok_or_else(|| {
                         crate::mcp_servers::McpServerError::NotFound(name.clone())
                     })?;
-                    Ok(crate::mcp_servers::patch_input(
-                        existing,
-                        enabled,
-                        &remove_keys,
-                    ))
+                    let input = crate::mcp_servers::patch_input(existing, enabled, &remove_keys);
+                    let now = input_connectors(svc.as_deref(), &name, &input);
+                    if checked.is_some_and(|checked| !now.is_subset(&checked)) {
+                        let why = "This server just changed. Try again.";
+                        return Err(crate::mcp_servers::McpServerError::InvalidInput(why.into()));
+                    }
+                    Ok(input)
                 })
             })
             .await

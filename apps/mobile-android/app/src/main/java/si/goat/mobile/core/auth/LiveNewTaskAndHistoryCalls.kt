@@ -6,9 +6,12 @@ import si.goat.mobile.core.models.ALL_TIME_USAGE_WINDOW
 import si.goat.mobile.core.models.usageTotalsKey
 import si.goat.mobile.features.threads.newtask.LiveNewTaskBranchCalls
 import si.goat.mobile.features.threads.newtask.LiveNewTaskDefaults
+import si.goat.mobile.features.threads.newtask.LiveNewTaskStartFolder
 import si.goat.mobile.features.threads.newtask.NewTaskModelLists
 import si.goat.mobile.features.threads.newtask.NewTaskStartJournal
+import si.goat.mobile.features.threads.newtask.NewTaskStartPlace
 import si.goat.mobile.features.threads.newtask.newTaskModelSelection
+import si.goat.mobile.features.threads.newtask.putPlace
 import si.goat.mobile.features.threads.newtask.readyDefaultSelection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -99,6 +102,7 @@ internal class LiveNewTaskAndHistoryCalls(
     private val fleetDefaultSelectionByEnv = ConcurrentHashMap<String, ComposerSelection>()
     private val defaults = LiveNewTaskDefaults(runtime)
     private val branches = LiveNewTaskBranchCalls(runtime, ::resolveAbsoluteProjectCwd)
+    private val startFolder = LiveNewTaskStartFolder(runtime)
 
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
@@ -177,15 +181,13 @@ internal class LiveNewTaskAndHistoryCalls(
         branches.checkout(environmentId, projectId, branch)
 
     private fun buildStartThreadParams(
-        environmentId: String, fallbackEnvId: String?, machineRef: JSONObject?, projectId: String, worktreePath: String?,
-        workspaceRoot: String, text: String, attachments: JSONArray?, runtimeModeWire: String, interactionModeWire: String,
+        environmentId: String, fallbackEnvId: String?, machineRef: JSONObject?, place: NewTaskStartPlace, worktreePath: String?,
+        text: String, attachments: JSONArray?, runtimeModeWire: String, interactionModeWire: String,
         workspaceMode: NewTaskWorkspaceMode, branch: String?, startFromOrigin: Boolean, selection: ComposerSelection, contextRecords: JSONArray? = null,
     ): JSONObject = JSONObject().apply {
         put("kind", "user")
         machineRef?.let { put("machine", it) }
-        if (projectId.isNotBlank()) put("projectId", projectId)
-        val effectiveCwd = worktreePath?.trim()?.takeIf(String::isNotEmpty) ?: workspaceRoot.trim().takeIf { it.isNotEmpty() && it != "." }
-        if (!effectiveCwd.isNullOrBlank()) put("cwd", effectiveCwd)
+        putPlace(place.copy(cwd = worktreePath?.trim()?.takeIf(String::isNotEmpty) ?: place.cwd))
         if (text.isNotBlank()) put("text", text)
         if (attachments != null && attachments.length() > 0) put("attachments", attachments)
         if (contextRecords != null && contextRecords.length() > 0) put("contextRecords", contextRecords)
@@ -279,6 +281,10 @@ internal class LiveNewTaskAndHistoryCalls(
     }
 
     private suspend fun prepareStartParams(request: NewTaskStartRequest, transportEnv: String?, machineRef: JSONObject?): CoreValueResult<JSONObject> {
+        val place = when (val found = startFolder.place(transportEnv, machineRef != null, request.projectId, request.workspaceRoot)) {
+            is CoreValueResult.Failure -> return found
+            is CoreValueResult.Success -> found.value
+        }
         val (effectiveText, contextRecords) = NewTaskContextWireCodec.prepareStartThreadTextAndContext(
             request.requestId, request.text, request.pullRequestReference, request.workspaceMode == NewTaskWorkspaceMode.WORKTREE,
         )
@@ -286,12 +292,12 @@ internal class LiveNewTaskAndHistoryCalls(
             is CoreValueResult.Failure -> return uploaded
             is CoreValueResult.Success -> uploaded.value
         }
-        val workspace = when (val prepared = preparePullRequestWorkspace(request, transportEnv, machineRef)) {
+        val workspace = when (val prepared = preparePullRequestWorkspace(request.copy(workspaceRoot = place.cwd.orEmpty()), transportEnv, machineRef)) {
             is CoreValueResult.Failure -> return prepared
             is CoreValueResult.Success -> prepared.value
         }
         val params = buildStartThreadParams(
-            request.environmentId, transportEnv, machineRef, request.projectId, workspace.worktreePath, request.workspaceRoot,
+            request.environmentId, transportEnv, machineRef, place, workspace.worktreePath,
             effectiveText, if (encoded.isNotEmpty()) JSONArray(encoded) else null, request.runtimeMode.wire,
             resolveNewTaskInteractionMode(request.interactionMode).wire, workspace.workspaceMode, workspace.branch,
             workspace.startFromOrigin, request.selection, contextRecords,
@@ -302,7 +308,9 @@ internal class LiveNewTaskAndHistoryCalls(
     suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<NewTaskStarted> {
         val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(request.environmentId)
         val journal = currentCoroutineContext()[NewTaskStartJournal]
-        val params = journal?.saved?.let(::JSONObject) ?: when (val prepared = prepareStartParams(request, transportEnv, machineRef)) {
+        val saved = journal?.saved?.let(::JSONObject)
+        val prepared = if (saved != null) startFolder.corrected(saved, transportEnv, machineRef != null) else prepareStartParams(request, transportEnv, machineRef)
+        val params = when (prepared) {
             is CoreValueResult.Failure -> return prepared
             is CoreValueResult.Success -> prepared.value
         }
@@ -391,6 +399,10 @@ internal class LiveNewTaskAndHistoryCalls(
     }
 
     suspend fun startFleetThread(request: NewTaskFleetStartRequest): NewTaskFleetStartResult {
+        val place = when (val found = startFolder.place(request.transportEnvironmentId, isRelayed = true, request.projectId, request.workspaceRoot)) {
+            is CoreValueResult.Failure -> return NewTaskFleetStartResult.Refused(found.message)
+            is CoreValueResult.Success -> found.value
+        }
         val attachmentsArr = JSONArray().apply {
             for (att in request.uploadedAttachments) {
                 val parsed = runCatching { JSONObject(att.reference) }.getOrNull()
@@ -401,7 +413,7 @@ internal class LiveNewTaskAndHistoryCalls(
         val expandedText = NewTaskContextWireCodec.expandCapabilityMentionsForSend(request.text.trim())
         val params = buildStartThreadParams(
             request.machineEnvironmentId, request.transportEnvironmentId, runtime.machineRefJson(request.machineEnvironmentId),
-            request.projectId, request.worktreePath, request.workspaceRoot, expandedText, attachmentsArr, request.runtimeMode.wire,
+            place, request.worktreePath, expandedText, attachmentsArr, request.runtimeMode.wire,
             resolveNewTaskInteractionMode(request.interactionMode).wire, request.workspaceMode, request.branch,
             request.startFromOrigin, request.selection, NewTaskContextWireCodec.resolveStartThreadContextRecords(request.commandId, expandedText),
         )

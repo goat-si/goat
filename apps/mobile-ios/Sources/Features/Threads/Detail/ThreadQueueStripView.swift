@@ -3,6 +3,7 @@ import SwiftUI
 /// Compact, expandable queued-messages strip rendered in Thread Detail above the composer (S2-10).
 /// Host-queued inputs (`hostQueuedInputs`) expose Steer now / Move up / Move down wired to
 /// `promoteQueuedToSteer` and `reorderQueuedMessages`; local offline outbox entries expose Edit / Remove.
+/// This is the thread's one sign of waiting messages, so it also says why they wait.
 struct ThreadQueueStripView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.goatHaptics) private var haptics
@@ -18,7 +19,6 @@ struct ThreadQueueStripView: View {
         let hostQueued = viewModel.hostQueuedInputs
         let localOutbox = viewModel.outboxEntries
         let hold = viewModel.queueHoldState
-        let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale)
         let countLabel = ThreadQueueHoldL10n.queuedCount(totalQueuedCount, locale: locale)
         if totalQueuedCount > 0 {
             VStack(alignment: .leading, spacing: 8) {
@@ -68,6 +68,15 @@ struct ThreadQueueStripView: View {
                         .padding(.bottom, isExpanded ? 0 : 8)
                 }
 
+                if let note = viewModel.queuedOfflineNote(locale: locale) {
+                    Text(note)
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, isExpanded ? 0 : 8)
+                }
+
                 if isExpanded {
                     VStack(spacing: 6) {
                         ForEach(Array(hostQueued.enumerated()), id: \.element.id) { index, input in
@@ -92,6 +101,8 @@ struct ThreadQueueStripView: View {
             .threadFeedTapExcluded()
         }
     }
+
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
 
     /// Hold keeps queued messages from starting on their own (web ComposerQueuedMessages.tsx:240-266).
     private func holdButton(_ hold: ThreadQueueHoldState, locale: Locale) -> some View {
@@ -126,7 +137,7 @@ struct ThreadQueueStripView: View {
         return HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 if let quote = input.quotedText.quote { GoatQueuedQuoteView(quote: quote) }
-                Text(input.quotedText.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Queued message" : ThreadUserMessageText.plain(input.quotedText.body))
+                Text(input.quotedText.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ThreadQueueHoldL10n.queuedMessage(locale) : ThreadUserMessageText.plain(input.quotedText.body))
                     .font(.system(size: 14))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(2)
@@ -146,17 +157,17 @@ struct ThreadQueueStripView: View {
                     }
                 }
                 if count > 1 {
-                    iconButton("chevron.up", label: "Move queued message up", disabled: !controls.canMoveUp) {
+                    iconButton("chevron.up", label: ThreadQueueHoldL10n.moveUp(locale), disabled: !controls.canMoveUp) {
                         Task { _ = await viewModel.moveQueuedMessageUp(id: input.inputID) }
                     }
-                    iconButton("chevron.down", label: "Move queued message down", disabled: !controls.canMoveDown) {
+                    iconButton("chevron.down", label: ThreadQueueHoldL10n.moveDown(locale), disabled: !controls.canMoveDown) {
                         Task { _ = await viewModel.moveQueuedMessageDown(id: input.inputID) }
                     }
                 }
-                iconButton("pencil", label: "Edit queued message", disabled: !controls.canEdit || viewModel.isMachineOffline) {
+                iconButton("pencil", label: ThreadQueueHoldL10n.edit(locale), disabled: !controls.canEdit || viewModel.isMachineOffline) {
                     viewModel.beginEditingHostQueuedInput(input)
                 }
-                iconButton("trash", label: "Remove queued message", disabled: !controls.canRemove || viewModel.isMachineOffline, destructive: true) {
+                iconButton("trash", label: ThreadQueueHoldL10n.remove(locale), disabled: !controls.canRemove || viewModel.isMachineOffline, destructive: true) {
                     Task { _ = await viewModel.cancelHostQueuedInput(id: input.inputID) }
                 }
             }
@@ -174,14 +185,14 @@ struct ThreadQueueStripView: View {
         let failedReason: String? = {
             if case .failed(let message) = entry.status {
                 let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-                return trimmed.isEmpty ? "Failed to send" : trimmed
+                return trimmed.isEmpty ? ThreadQueueHoldL10n.failedToSend(locale) : trimmed
             }
             return nil
         }()
         return HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 if let quote = entry.quotedText.quote { GoatQueuedQuoteView(quote: quote) }
-                Text(entry.quotedText.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Queued attachment" : ThreadUserMessageText.plain(entry.quotedText.body))
+                Text(entry.quotedText.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ThreadQueueHoldL10n.queuedAttachment(locale) : ThreadUserMessageText.plain(entry.quotedText.body))
                     .font(.system(size: 14))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(2)
@@ -191,7 +202,8 @@ struct ThreadQueueStripView: View {
                         .foregroundStyle(palette.danger.color)
                         .lineLimit(2)
                 } else {
-                    Text("Waiting in outbox")
+                    Text(QueuedMessagePresentation.waitReasonText(for: entry.waitReason, machine: viewModel.openMachineName, locale: locale)
+                        ?? ThreadDetailCopy.pending(locale))
                         .font(.caption2)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -199,19 +211,19 @@ struct ThreadQueueStripView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 2) {
-                if failedReason != nil {
-                    iconButton("arrow.clockwise", label: "Retry queued message", disabled: busy || isSending) {
+                if failedReason != nil || QueuedMessagePresentation.offersRetry(for: entry.waitReason) {
+                    iconButton("arrow.clockwise", label: ThreadQueueHoldL10n.retry(locale), disabled: busy || isSending) {
                         Task { await viewModel.retryOutboxEntry(id: entry.id) }
                     }
                 }
-                iconButton("pencil", label: "Edit queued message", disabled: busy || isEditing || isSending || viewModel.editingQueuedEntry != nil) {
+                iconButton("pencil", label: ThreadQueueHoldL10n.edit(locale), disabled: busy || isEditing || isSending || viewModel.editingQueuedEntry != nil) {
                     if !entry.attachments.isEmpty || failedReason != nil {
                         Task { _ = await viewModel.editPendingOutboxEntry(id: entry.id) }
                     } else {
                         viewModel.beginEditingQueuedMessage(entry)
                     }
                 }
-                iconButton("trash", label: "Remove queued message", disabled: busy, destructive: true) {
+                iconButton("trash", label: ThreadQueueHoldL10n.remove(locale), disabled: busy, destructive: true) {
                     Task { await viewModel.cancelOutboxEntry(id: entry.id) }
                 }
             }

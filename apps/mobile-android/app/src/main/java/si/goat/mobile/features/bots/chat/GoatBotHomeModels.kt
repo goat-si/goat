@@ -428,9 +428,8 @@ data class GoatBotFullUiState(
     val composerText: String = "",
     /** The other bot the text is written to. It lives beside the text, so the two never part. */
     val composerTarget: GoatBotComposerTarget? = null,
-    /** What the text quotes. It belongs to [composerQuoteChat], because the original is in that chat. */
+    /** What the text quotes. It is kept with the unsent words of its chat, because the original is in that chat. */
     val composerQuote: QuotedMessage? = null,
-    val composerQuoteChat: String? = null,
     /** What the held message being edited quotes. The computer keeps it, so it cannot be taken off here. */
     val editingQueuedQuote: QuotedMessage? = null,
     val isSending: Boolean = false,
@@ -466,6 +465,8 @@ data class GoatBotFullUiState(
     val taskSearch: GoatBotTaskSearchUiState = GoatBotTaskSearchUiState(),
     val isSwitchingChat: Boolean = false,
     val isLoadingOlderHistory: Boolean = false,
+    /** The last older page did not arrive. The chat offers to try again. */
+    val olderHistoryFailed: Boolean = false,
     val isRefreshing: Boolean = false,
     val findOpen: Boolean = false,
     val findOpenId: Int = 0,
@@ -510,7 +511,7 @@ data class GoatBotFullUiState(
 data class GoatBotTranscriptState(
     val settledRows: List<GoatBotChatRow> = emptyList(), val hasStreaming: Boolean = false,
     val streamingId: String? = null, val hasMoreHistory: Boolean = false,
-    val isLoadingOlderHistory: Boolean = false, val canAnswer: Boolean = false,
+    val isLoadingOlderHistory: Boolean = false, val olderHistoryFailed: Boolean = false, val canAnswer: Boolean = false,
     val isMember: Boolean = false, val avatar: String = "", val avatarColor: String? = null,
     val avatarImageUrl: String? = null, val avatarCrop: String? = null,
     val botId: String? = null, val environmentId: String? = null, val activeThreadId: String? = null,
@@ -559,6 +560,7 @@ internal fun GoatBotFullUiState.toTranscriptState(): GoatBotTranscriptState {
     return GoatBotTranscriptState(
         settledRows = settled, hasStreaming = streaming != null, streamingId = streaming?.id, editingQueuedId = editingQueuedId,
         hasMoreHistory = snap?.hasMoreHistory == true, isLoadingOlderHistory = isLoadingOlderHistory,
+        olderHistoryFailed = olderHistoryFailed && !isLoadingOlderHistory,
         canAnswer = snap?.isOnline == true, isMember = snap?.isMember == true,
         avatar = snap?.avatar.orEmpty(), avatarColor = snap?.avatarColor,
         avatarImageUrl = snap?.avatarImageUrl, avatarCrop = snap?.avatarCrop,

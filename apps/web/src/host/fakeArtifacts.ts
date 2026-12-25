@@ -2,7 +2,8 @@
 // answers the UI socket's artifact frames as goat2-host does (docs/design/artifacts-p1d.md section 2), publishes
 // artifact_updated to subscribers, and opens renders at the dev server's demo render route (vite.config.ts), which sends
 // the real route's frame headers. Not a store: nothing is persisted, there is no storage bridge.
-import type { ArtifactRecord, ArtifactVersionRecord, HostFrame, MachineRef } from "@goat2/contracts-rs";
+import type { ArtifactRecord, ArtifactShareAction, ArtifactVersionRecord, HostFrame, MachineRef } from "@goat2/contracts-rs";
+import { FakeArtifactShares } from "./fakeArtifactShares.ts";
 import { fakeLibraryChange, fakeLibraryRead } from "./fakeArtifactLibrary.ts";
 
 export type FakeArtifactAnswer =
@@ -61,6 +62,7 @@ export const DEMO_ARTIFACT_IDS = {
 
 export class FakeArtifacts {
   private readonly scopes = new Map<string, Scope>();
+  private readonly shares = new FakeArtifactShares();
   private seq = 0;
   private renders = 0;
   private revision = 1;
@@ -193,6 +195,11 @@ export class FakeArtifacts {
         const v = typeof frame.version === "number" ? a.versions.find((x) => x.record.version === frame.version) : a.versions[a.versions.length - 1];
         if (!v) return { ok: false, code: "not_found", reason: "not_found", message: "No such version." };
         return { ok: true, value: { artifactText: { artifact: a.record, version: v.record, text: v.text } } };
+      }
+      case "artifact_share": {
+        const a = find(frame.artifactId);
+        if (!a) return missing;
+        return this.shares.answer(a.record, frame.action as ArtifactShareAction, (version) => a.versions.find((x) => x.record.version === version)?.text ?? null, this.now());
       }
       case "artifact_create":
       case "artifact_promote":
@@ -411,6 +418,11 @@ export function seedDemoArtifactGallery(store: FakeArtifacts, nowMs: number) {
     '<path d="M136 100 H180 M300 100 H344" stroke="#9ca3af" stroke-width="2"/>',
     "</svg>",
   ].join("\n");
+  store.seed({
+    machine: null, title: "Release notes", kind: "markdown", projectId: "api-server", createdAtMs: nowMs - 50 * minute,
+    // A home folder path, which a shared copy leaves out (e2e/artifacts-share-offline.spec.ts).
+    texts: ["# Release notes\n\n- Faster first request\n- Fewer retries\n\nBuilt from /Users/demo/work/api-server on Monday.\n"],
+  });
   store.seed({
     machine: null, title: "Request path", kind: "svg", projectId: "api-server", createdAtMs: nowMs - 30 * minute,
     texts: [svg("#6b7280", "Host"), svg("#2563eb", "Host + cache")],

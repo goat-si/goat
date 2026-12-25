@@ -20,7 +20,6 @@ public enum FloatingControlSegment: Equatable, Sendable {
     case devicePreview(Int)
     case browserPreview(Int)
     case agents(AgentPillSegment)
-    case queued(Int)
     case stop(FloatingStopAction)
 }
 
@@ -28,7 +27,6 @@ public struct FloatingControlState: Equatable, Sendable {
     public var devicePreviewCount: Int
     public var browserTabCount: Int
     public var agents: AgentPillSegment?
-    public var queuedCount: Int
     public var stop: FloatingStopAction?
     public var showsScrollToEnd: Bool
 
@@ -36,14 +34,12 @@ public struct FloatingControlState: Equatable, Sendable {
         devicePreviewCount: Int = 0,
         browserTabCount: Int = 0,
         agents: AgentPillSegment? = nil,
-        queuedCount: Int = 0,
         stop: FloatingStopAction? = nil,
         showsScrollToEnd: Bool = false
     ) {
         self.devicePreviewCount = devicePreviewCount
         self.browserTabCount = browserTabCount
         self.agents = agents
-        self.queuedCount = queuedCount
         self.stop = stop
         self.showsScrollToEnd = showsScrollToEnd
     }
@@ -53,14 +49,13 @@ public struct FloatingControlState: Equatable, Sendable {
         if devicePreviewCount > 0 { segments.append(.devicePreview(devicePreviewCount)) }
         if browserTabCount > 0 { segments.append(.browserPreview(browserTabCount)) }
         if let agents { segments.append(.agents(agents)) }
-        if queuedCount > 0 { segments.append(.queued(queuedCount)) }
         if let stop { segments.append(.stop(stop)) }
         return segments
     }
 
-    /// RN floating-working-control.tsx preview compact: status, agents, queue, or both previews.
+    /// RN floating-working-control.tsx preview compact: status, agents, or both previews. Queued messages have their own strip.
     public func previewCompact(hasStatus: Bool) -> Bool {
-        hasStatus || agents != nil || queuedCount > 0 || (devicePreviewCount > 0 && browserTabCount > 0)
+        hasStatus || agents != nil || (devicePreviewCount > 0 && browserTabCount > 0)
     }
 
     public var hasCapsule: Bool { !visibleSegments.isEmpty }

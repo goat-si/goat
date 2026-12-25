@@ -635,6 +635,7 @@ pub fn build_pre_compact_fork_records(
             ..source.engine.clone()
         },
         follow_up_mode: source.follow_up_mode.clone(),
+        google_workspace_connectors: None,
     };
     let switch = LogEvent::ProviderSwitched(Box::new(goat2_contracts::ProviderSwitched {
         context_handoff_id: handoff_id,

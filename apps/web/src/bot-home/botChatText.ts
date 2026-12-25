@@ -11,7 +11,7 @@ import {
   userMessageIdForRequest,
   type BotResultWatermarkSeed,
 } from "../host/botNotifyDedup.ts";
-import { isSuppressedBotAssistantReply, sanitizeBotAssistantText } from "./botReplySanitizer.ts";
+import { isBotWorkingNote, isSuppressedBotAssistantReply, sanitizeBotAssistantText } from "./botReplySanitizer.ts";
 
 export interface BotAnswer {
   /** The answer's message id; v1 rows carry it (or the item id) as data-message-id. */
@@ -47,7 +47,7 @@ export function botAnswers(lines: readonly LogLine[] | undefined, resultSeed?: B
     }
     if (line.type !== "item.completed" || !isKnownTurnItem(line.item)) continue;
     const item = line.item;
-    if (item.type !== "assistant_message" || item.streaming) continue;
+    if (item.type !== "assistant_message" || item.streaming || isBotWorkingNote(item)) continue;
     if (isSuppressedBotAssistantReply(item.text)) continue;
     const sanitizedText = sanitizeBotAssistantText(item.text);
     if (!sanitizedText.trim()) continue;

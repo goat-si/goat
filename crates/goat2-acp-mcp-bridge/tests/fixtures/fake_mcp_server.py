@@ -38,6 +38,23 @@ if os.environ.get("FAKE_MCP_GRANDCHILD") == "1":
     os.replace(os.path.join(state_dir, "grandchild.tmp"), os.path.join(state_dir, "grandchild"))
 
 TOOLS = {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}
+# FAKE_MCP_MANY=N: N tools with long descriptions; FAKE_MCP_PAGE=M: in pages of M.
+MANY = int(os.environ.get("FAKE_MCP_MANY", "0"))
+PAGE = int(os.environ.get("FAKE_MCP_PAGE", "0")) or max(MANY, 1)
+if MANY:
+    TOOLS = {"tools": [{
+        "name": "tool_%02d" % n,
+        "description": "Does thing %d. " % n + "Many more words about it. " * 20,
+        "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "description": "d" * 200}}, "required": ["id"]},
+    } for n in range(MANY)]}
+
+
+def tool_page(params):
+    start = int((params or {}).get("cursor") or 0)
+    page = {"tools": TOOLS["tools"][start:start + PAGE]}
+    if start + PAGE < len(TOOLS["tools"]):
+        page["nextCursor"] = str(start + PAGE)
+    return page
 
 
 def call(req):
@@ -76,7 +93,7 @@ for line in sys.stdin:
             "serverInfo": {"name": "fake", "version": "1"},
         }})
     elif method == "tools/list":
-        write({"jsonrpc": "2.0", "id": msg["id"], "result": TOOLS})
+        write({"jsonrpc": "2.0", "id": msg["id"], "result": tool_page(msg.get("params"))})
     elif method == "tools/call":
         call(msg)
     elif method == "ping":

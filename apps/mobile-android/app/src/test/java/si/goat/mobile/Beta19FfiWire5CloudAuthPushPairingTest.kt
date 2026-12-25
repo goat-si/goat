@@ -482,6 +482,13 @@ class Beta19FfiWire5CloudAuthPushPairingTest {
         setRustRoute(RustCanonicalPushRoute.Bot("env-1", "env-1", "bot-7", null), kind = "bot_reply", botId = "bot-7")
         assertEquals("${BuildConfig.APP_SCHEME}://bot?botId=bot-7&rosterEnvironmentId=env-1", GoatDeepLink.buildNotificationDeepLinkUrl(mapOf("kind" to "bot_reply")))
 
+        // Bot route with a thread: the chat that answered, one of several the bot can have
+        setRustRoute(RustCanonicalPushRoute.Bot("env-1", "env-1", "bot-7", "thr-tab-2"), kind = "bot_reply", threadId = "thr-tab-2", botId = "bot-7")
+        assertEquals(
+            GoatDeepLink.Detail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env-1", "thr-tab-2")))),
+            GoatDeepLink.fromNotificationData(mapOf("kind" to "bot_reply")),
+        )
+
         // Decision route (no threadId -> decisions; with threadId -> thread?requestId=...)
         setRustRoute(RustCanonicalPushRoute.Decision("env-1", "env-1", "dec-1", "req-9", null), kind = "decision", requestId = "req-9")
         assertEquals(GoatDeepLink.Route(GoatRoute.Decisions), GoatDeepLink.fromNotificationData(mapOf("kind" to "decision")))

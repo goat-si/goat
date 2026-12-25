@@ -217,6 +217,7 @@ val wave21RequiredUniFfiExports = listOf(
     "func_approval_phone_bind_session_v1_transcript",
     "func_approval_temp_web_grant_v1_transcript",
     "func_classify_approval_qr_payload",
+    "func_composer_rank_slash_menu",
     "func_composer_rank_trigger_candidates",
     "func_composer_score_trigger_fields",
     "func_composer_serialize_app_link",
@@ -393,10 +394,12 @@ val quotedReplyRequiredUniFfiExports = listOf(
     "func_quoted_reply_from_json",
     "func_quoted_reply_to_json",
 )
+// The approval link and web origin checks (approval_qr ffi).
+val approvalLinkRequiredUniFfiExports = listOf("func_is_blocked_approval_deep_link", "func_approval_temp_web_origin_refusal")
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
     remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports +
     inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + threadGroupsRequiredUniFfiExports +
-    terminalErgonomicsRequiredUniFfiExports + quotedReplyRequiredUniFfiExports
+    terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports + quotedReplyRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 fun missingWave20UniFfiExports(file: File?): List<String> {
     if (file == null || !file.isFile) return requiredUniFfiExports
@@ -512,9 +515,16 @@ android {
             // no-op stub seam only when Wave-2 UniFFI bindings are absent (headless CI or pre-Wave-2
             // Rust trees prior to PR #6888).
             java.srcDir(if (useDirectUniFfiBindings) "src/uniffiDirect/java" else "src/uniffiStub/java")
+            // The Kotlin stand-ins for the shared Rust rules ship only in builds without the library.
+            if (!useDirectUniFfiBindings) java.srcDir("src/coreStandIn/java")
             // Compile-time Firebase token provider seam (zero reflection, 100% R8-safe).
             java.srcDir(if (useDirectFirebaseMessaging) "src/firebaseDirect/java" else "src/firebaseStub/java")
         }
+    }
+
+    // A build with the library keeps the stand-ins for its unit tests, which run without it.
+    if (useDirectUniFfiBindings) {
+        sourceSets.getByName("test").java.srcDir("src/coreStandIn/java")
     }
 
     // Play App Signing / Beta keystore continuity: release signing is supplied exclusively via
@@ -954,8 +964,9 @@ val hasCliTestFilter = gradle.startParameter.taskRequests.any { req ->
 val isolatedComposeUnitTestVariants = listOf("PreviewDebug", "DevDebug", "DevCutoverDebug", "ProductionDebug")
 
 tasks.withType<Test>().configureEach {
-    // 2,200+ Robolectric tests across SDK 34/35 exceed Gradle's default 512 MB test worker heap.
-    maxHeapSize = "2g"
+    // 5,600+ Robolectric tests share this JVM. Each of the 31 values of instrumentedPackages loads the app's classes once more, and they
+    // stay. With 2 GB the JVM did nothing but collect garbage near the end, and tests that wait in real time failed.
+    maxHeapSize = "3g"
     if (name == "testPreviewDebugUnitTest") {
         contactSheetTestPatterns.forEach { filter.excludeTestsMatching(it) }
     }

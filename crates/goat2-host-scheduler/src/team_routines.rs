@@ -767,6 +767,15 @@ impl TeamRoutineExecutor {
                     &completed,
                     &nonce,
                 );
+                // The bots whose words the prompt now quotes.
+                let quoted: Vec<ThreadId> = completed
+                    .iter()
+                    .filter(|(id, _)| {
+                        let token = format!("{{{{steps.{id}.output}}}}");
+                        step_owned.prompt.contains(&token)
+                    })
+                    .filter_map(|(_, result)| result.thread_id.clone().map(ThreadId::new))
+                    .collect();
                 let sem_clone = Arc::clone(&sem);
                 let host_clone = host.clone();
                 let runner_clone = runner.clone();
@@ -798,6 +807,7 @@ impl TeamRoutineExecutor {
                         &firing_owned,
                         &step_owned,
                         rendered_prompt,
+                        &quoted,
                         &cwd_owned,
                         &mode_owned,
                     )
@@ -863,6 +873,7 @@ async fn execute_single_step(
     firing_id: &str,
     step: &TeamRoutineStep,
     mut prompt: String,
+    quoted: &[ThreadId],
     cwd: &Path,
     caller_mode: &RuntimeMode,
 ) -> TeamStepResult {
@@ -951,6 +962,17 @@ async fn execute_single_step(
             error: Some(
                 "caller runtime mode cannot dispatch into a higher-privilege bot".to_owned(),
             ),
+        };
+    }
+
+    if let Err(refusal) = host.admit_into_thread(&tid, quoted) {
+        return TeamStepResult {
+            step_id: step.id.clone(),
+            bot_id: Some(bot.bot_id.as_str().to_owned()),
+            thread_id: Some(tid.as_str().to_owned()),
+            status: TeamStepStatus::Failed,
+            output: None,
+            error: Some(refusal.message()),
         };
     }
 

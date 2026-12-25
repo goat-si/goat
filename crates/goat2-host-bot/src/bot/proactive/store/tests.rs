@@ -346,3 +346,11 @@ fn audit_rows_of_runs_and_of_channel_changes_are_pruned_apart() {
     assert_eq!(count(false), (200, "01030".into()));
     assert_eq!(count(true), (200, "00010".into()));
 }
+
+#[test]
+fn a_shared_folder_gets_a_rollback_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    goat2_host_kit::sqlite_journal::testing::opens_in_rollback(dir.path(), FILE, |dir| {
+        ProactiveStore::open(dir).unwrap();
+    });
+}

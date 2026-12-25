@@ -45,6 +45,7 @@ fn thread(kind: ThreadKind) -> (ThreadCard, Fold) {
         client_request_id: None,
         request_hash: None,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     };
     goat2_thread_store::fold::initial(
         &ThreadId::from("t1"),
@@ -1291,6 +1292,7 @@ mod promote_and_delete_receipt_tests {
                 },
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -2122,6 +2124,7 @@ mod promote_and_delete_receipt_tests {
                 engine: mk_engine(),
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -2150,6 +2153,7 @@ mod promote_and_delete_receipt_tests {
                 engine: mk_engine(),
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -2191,6 +2195,7 @@ mod promote_and_delete_receipt_tests {
                 engine: mk_engine(),
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -2858,6 +2863,7 @@ async fn restore_deleted_channel_and_unlinked_bot_threads_never_pollutes_chat_ta
             client_request_id: None,
             request_hash: None,
             bot_work_kind: None,
+            google_workspace_connectors: None,
         },
     )
     .unwrap();
@@ -2883,6 +2889,7 @@ async fn restore_deleted_channel_and_unlinked_bot_threads_never_pollutes_chat_ta
             client_request_id: None,
             request_hash: None,
             bot_work_kind: None,
+            google_workspace_connectors: None,
         },
     )
     .unwrap();
@@ -2908,6 +2915,7 @@ async fn restore_deleted_channel_and_unlinked_bot_threads_never_pollutes_chat_ta
             client_request_id: None,
             request_hash: None,
             bot_work_kind: None,
+            google_workspace_connectors: None,
         },
     )
     .unwrap();

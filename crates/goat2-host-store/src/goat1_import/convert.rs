@@ -229,6 +229,7 @@ pub(super) fn thread(
         bot_work_kind: None,
         engine: engine(&source.payload, placement.project_root.as_deref(), ctx),
         follow_up_mode: FollowUpMode::Steer,
+        google_workspace_connectors: None,
     };
     let mut clock = Clock::new();
     let created_at = clock.at(&[

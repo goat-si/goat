@@ -332,6 +332,10 @@
       "types": "./src/shared/htmlRender.ts",
       "import": "./src/shared/htmlRender.ts"
     },
+    "./sandbox-lockdown": {
+      "types": "./src/sandboxLockdown.ts",
+      "import": "./src/sandboxLockdown.ts"
+    },
     "./doc-viewer-sandbox": {
       "types": "./src/docViewerSandbox.ts",
       "import": "./src/docViewerSandbox.ts"
@@ -391,6 +395,10 @@
     "./quoted-reply": {
       "types": "./src/quotedReply.ts",
       "import": "./src/quotedReply.ts"
+    },
+    "./leaf-directives": {
+      "types": "./src/leafDirectives.ts",
+      "import": "./src/leafDirectives.ts"
     },
     "./goat-bot-preview-text": {
       "types": "./src/shared/goatBotPreviewText.ts",

@@ -389,6 +389,7 @@ pub(crate) fn parse_handoff(val: Option<&Value>) -> Option<ProjectedRequestHando
         "browser" => target_obj.get("tabId"),
         "desktop" => target_obj.get("controlId"),
         "phone" => target_obj.get("deviceId"),
+        "mcp_sign_in" => target_obj.get("server"),
         _ => target_obj
             .get("tabId")
             .or_else(|| target_obj.get("controlId"))

@@ -1,7 +1,7 @@
 // Parity-Pair: packages/bot-face/src/engine/motion.ts
 //! The numbers one picture is drawn from.
 
-use crate::rig::Rig;
+use crate::rig::{ByState, Rig};
 use crate::state::FaceState;
 
 /// Everything the drawing needs, in degrees and units of the "2 2 20 20" box.
@@ -27,9 +27,11 @@ pub(crate) struct FacePose {
     pub(crate) mouth: f64,
     pub(crate) flap_left: f64,
     pub(crate) flap_right: f64,
+    /// How much higher than usual the eyes and the mouth of a member shape stand.
+    pub(crate) rise: f64,
 }
 
-pub(crate) fn rest_pose(rig: &Rig, state: FaceState) -> FacePose {
+pub(crate) fn rest_pose(rig: &Rig, state: FaceState, rises: &ByState<f64>) -> FacePose {
     let motion = &rig.states[state as usize];
     let front = FacePose {
         art: state,
@@ -47,6 +49,7 @@ pub(crate) fn rest_pose(rig: &Rig, state: FaceState) -> FacePose {
         mouth: 0.0,
         flap_left: 0.0,
         flap_right: 0.0,
+        rise: rises[state as usize],
     };
     if !motion.rest_pose {
         return front;

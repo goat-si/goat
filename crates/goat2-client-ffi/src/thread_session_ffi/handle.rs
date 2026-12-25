@@ -317,33 +317,6 @@ impl ThreadSessionHandle {
         })
     }
 
-    pub fn unsnooze_item(
-        &self,
-        key: FfiActivityItemKey,
-        now_ms: u64,
-    ) -> Result<FfiActivityItem, FfiActivityError> {
-        let core_key = key.into();
-        self.mutate_inbox(|inbox| {
-            inbox
-                .unsnooze_item(&core_key, now_ms)
-                .map(Into::into)
-                .map_err(Into::into)
-        })
-    }
-
-    pub fn process_expired_snoozes(
-        &self,
-        now_ms: u64,
-    ) -> Result<Vec<FfiActivityItemKey>, FfiActivityError> {
-        self.mutate_inbox(|inbox| {
-            Ok(inbox
-                .process_expired_snoozes(now_ms)
-                .into_iter()
-                .map(Into::into)
-                .collect())
-        })
-    }
-
     pub fn mark_read(
         &self,
         key: FfiActivityItemKey,
@@ -383,21 +356,6 @@ impl ThreadSessionHandle {
         self.mutate_inbox(|inbox| Ok(inbox.mark_all_read(&core_filter, read_at_ms, now_ms)))
     }
 
-    pub fn set_settled(
-        &self,
-        key: FfiActivityItemKey,
-        settled: bool,
-        now_ms: u64,
-    ) -> Result<FfiActivityItem, FfiActivityError> {
-        let core_key = key.into();
-        self.mutate_inbox(|inbox| {
-            inbox
-                .set_settled(&core_key, settled, now_ms)
-                .map(Into::into)
-                .map_err(Into::into)
-        })
-    }
-
     pub fn list_activity_items(
         &self,
         filter: FfiActivityFilter,
@@ -421,25 +379,6 @@ impl ThreadSessionHandle {
     ) -> Result<FfiActivitySummary, FfiActivityError> {
         let guard = self.lock_state()?;
         Ok(guard.inbox.summary(owned_agents_only, now_ms).into())
-    }
-
-    /// Pull-drain queued activity changes within `byte_budget` (`0` defaults to `64 KiB`).
-    /// Re-arms the one-shot wake signal under lock once drained.
-    pub fn drain_activity_changes(
-        &self,
-        byte_budget: u64,
-    ) -> Result<FfiActivityChangeBatch, FfiActivityError> {
-        let clamped = if byte_budget == 0 {
-            DEFAULT_DRAIN_BATCH_BYTES
-        } else {
-            byte_budget.min(MAX_DRAIN_BUDGET_BYTES)
-        };
-        let mut guard = self.lock_state()?;
-        let batch = guard.inbox.drain_changes(clamped);
-        if !batch.has_more {
-            guard.wake_armed = true;
-        }
-        Ok(batch.into())
     }
 
     pub fn set_active_surface(&self, surface: FfiClientSurface) -> Result<(), FfiActivityError> {
@@ -734,5 +673,69 @@ impl ThreadSessionHandle {
             item_count: guard.inbox.len() as u32,
             open_sessions: guard.coalescer.stats().open_sessions,
         })
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl ThreadSessionHandle {
+    pub fn unsnooze_item(
+        &self,
+        key: FfiActivityItemKey,
+        now_ms: u64,
+    ) -> Result<FfiActivityItem, FfiActivityError> {
+        let core_key = key.into();
+        self.mutate_inbox(|inbox| {
+            inbox
+                .unsnooze_item(&core_key, now_ms)
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn process_expired_snoozes(
+        &self,
+        now_ms: u64,
+    ) -> Result<Vec<FfiActivityItemKey>, FfiActivityError> {
+        self.mutate_inbox(|inbox| {
+            Ok(inbox
+                .process_expired_snoozes(now_ms)
+                .into_iter()
+                .map(Into::into)
+                .collect())
+        })
+    }
+
+    pub fn set_settled(
+        &self,
+        key: FfiActivityItemKey,
+        settled: bool,
+        now_ms: u64,
+    ) -> Result<FfiActivityItem, FfiActivityError> {
+        let core_key = key.into();
+        self.mutate_inbox(|inbox| {
+            inbox
+                .set_settled(&core_key, settled, now_ms)
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
+    /// Pull-drain queued activity changes within `byte_budget` (`0` defaults to `64 KiB`).
+    /// Re-arms the one-shot wake signal under lock once drained.
+    pub fn drain_activity_changes(
+        &self,
+        byte_budget: u64,
+    ) -> Result<FfiActivityChangeBatch, FfiActivityError> {
+        let clamped = if byte_budget == 0 {
+            DEFAULT_DRAIN_BATCH_BYTES
+        } else {
+            byte_budget.min(MAX_DRAIN_BUDGET_BYTES)
+        };
+        let mut guard = self.lock_state()?;
+        let batch = guard.inbox.drain_changes(clamped);
+        if !batch.has_more {
+            guard.wake_armed = true;
+        }
+        Ok(batch.into())
     }
 }

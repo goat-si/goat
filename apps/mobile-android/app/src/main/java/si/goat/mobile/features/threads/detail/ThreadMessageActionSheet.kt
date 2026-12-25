@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
+import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.FormatQuote
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Stop
@@ -39,6 +41,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,7 +50,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -66,10 +68,13 @@ import si.goat.mobile.R
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.rpc.RPC_OUTCOME_UNKNOWN
+import si.goat.mobile.designsystem.components.GoatMenu
+import si.goat.mobile.designsystem.components.GoatMenuAction
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
+import si.goat.mobile.features.secrets.ComposerSecretReferences
 import si.goat.mobile.features.threads.ReportAiOutputDialog
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadFeedItem
@@ -82,26 +87,24 @@ data class ThreadSiblingBranchOption(
 )
 
 /**
- * Long-press and action-bar actions for normal thread user and assistant messages (`W5-P1-5`),
- * matching `GoatBotMessageActionSheet` plus branch rewind/switch and pre-compact fork RPCs.
+ * Actions of a user or assistant message of a thread, in the "..." menu under it (`W5-P1-5`), matching `GoatBotMessageActionKind` plus
+ * branch rewind/switch and pre-compact fork RPCs.
  */
-enum class ThreadMessageActionKind(
-    val label: String,
-    val destructive: Boolean = false,
-) {
-    COPY("Copy"),
-    COPY_MARKDOWN("Copy Markdown"),
-    SELECT_TEXT("Select text"),
-    SHARE("Share"),
-    QUOTE_REPLY("Quote reply"),
-    READ_ALOUD("Read aloud"),
-    STOP_READING("Stop reading"),
-    EDIT_AND_RESEND("Edit & resend"),
-    SWITCH_BRANCH("Switch branch"),
-    FORK_FROM_HERE("Fork from here"),
-    FORK_NEW_WORKTREE("Fork in a new worktree"),
-    PRE_COMPACT_FORK("Compact & fork"),
-    REPORT("Report AI output"),
+enum class ThreadMessageActionKind(@StringRes val label: Int) {
+    COPY(R.string.action_copy),
+    COPY_MARKDOWN(R.string.b33_copy_markdown),
+    COPY_PROMPT_LINK(R.string.b23t_copy_prompt_link),
+    SELECT_TEXT(R.string.b33_select_text),
+    SHARE(R.string.action_share),
+    QUOTE_REPLY(R.string.b33_quote_reply),
+    READ_ALOUD(R.string.b24m_read_aloud),
+    STOP_READING(R.string.b24m_read_aloud_stop),
+    EDIT_AND_RESEND(R.string.b23_branch_edit),
+    SWITCH_BRANCH(R.string.b23_branch_switch),
+    FORK_FROM_HERE(R.string.b33_fork_here),
+    FORK_NEW_WORKTREE(R.string.b22t_fork_new_worktree),
+    PRE_COMPACT_FORK(R.string.b33_compact_fork),
+    REPORT(R.string.b28_report_action),
 }
 
 internal data class ThreadMessageActionTarget(
@@ -113,6 +116,12 @@ internal data class ThreadMessageActionTarget(
     /** What "Edit & resend" starts from, when that is not what the message shows. */
     val editText: String = rawMarkdown,
 )
+
+/** What the person wrote: no instructions for the agent and no references to secrets, unless the message is nothing else. */
+internal fun userMessageWords(body: String): String {
+    val shown = ComposerSecretReferences.strip(ComposerContextDisplay.forDisplay(StandingInstructionsParser.split(body).text)).text
+    return ComposerContextDisplay.forReading(shown.ifBlank { ComposerSecretReferences.readable(body) })
+}
 
 /** A user message without the parts that are meant for the agent. */
 internal fun userMessageActionTarget(key: String, item: ThreadFeedItem, runId: String?) = ThreadMessageActionTarget(
@@ -135,6 +144,7 @@ object ThreadMessageActionsResolver {
         canSwitchBranch: Boolean,
         canQuote: Boolean,
         isReadingAny: Boolean = false,
+        hasPromptLink: Boolean = false,
     ): List<ThreadMessageActionKind> {
         val hasText = item.body.isNotBlank()
         return buildList {
@@ -142,6 +152,7 @@ object ThreadMessageActionsResolver {
             if (hasText) {
                 add(ThreadMessageActionKind.COPY)
                 add(ThreadMessageActionKind.COPY_MARKDOWN)
+                if (hasPromptLink) add(ThreadMessageActionKind.COPY_PROMPT_LINK)
                 add(ThreadMessageActionKind.SELECT_TEXT)
                 add(ThreadMessageActionKind.SHARE)
                 if (canQuote) add(ThreadMessageActionKind.QUOTE_REPLY)
@@ -346,27 +357,117 @@ internal class ThreadMessageBranchDispatcher(
     }
 }
 
+/** The open menu of the feed, and what was chosen in it. The feed keeps this, so a row that leaves the screen takes nothing along. */
+@Stable
+internal class ThreadMessageMenuState {
+    /** The message whose menu is open. */
+    var target by mutableStateOf<ThreadMessageActionTarget?>(null)
+    var selectText by mutableStateOf<String?>(null)
+    var isReporting by mutableStateOf(false)
+    /** Choosing an action closes the menu and drops its target, so the versions are kept from the moment of the choice. */
+    var switchOptions by mutableStateOf<List<ThreadSiblingBranchOption>>(emptyList())
+    private val ownScreen = Any()
+
+    /** Who reads aloud. The thread itself when it is known, because this state is new after the screen is built anew. */
+    fun readingScreen(actions: ThreadFeedActions): Any = actions.controlCoordinator?.resolvedThreadKey ?: ownScreen
+}
+
+/** The menu of the message in the row [key], beside its button. Nothing is worked out for it before it opens. */
 @Composable
-internal fun ThreadMessageActionSheetHost(
-    target: ThreadMessageActionTarget?,
+internal fun ThreadMessageMenu(
+    state: ThreadMessageMenuState,
+    key: String,
     actions: ThreadFeedActions,
     onCopy: (String, String) -> Unit,
-    onDismiss: () -> Unit,
+    reader: ThreadReadAloud = ThreadReadAloud.of(LocalContext.current),
+) {
+    val target = state.target?.takeIf { it.key == key } ?: return
+    // The menu goes with its message, and does not open by itself when the message comes back.
+    DisposableEffect(state, key) { onDispose { if (state.target?.key == key) state.target = null } }
+    val context = LocalContext.current
+    val branches = LocalThreadBranchControls.current
+    val branchState by (branches?.state ?: NoBranchControls).collectAsStateWithLifecycle()
+    val siblings = remember(target, actions) { actions.branchOptions?.invoke(target.runId) ?: actions.siblingBranches }
+    val canSwitch = branchState.canUseControls && siblings.any { !it.isActive && it.targetRunId.isNotBlank() }
+    val screen = state.readingScreen(actions)
+    val reading by reader.state.collectAsStateWithLifecycle()
+    val codeSummary = stringResource(R.string.b24m_read_aloud_code)
+    val canEdit = branchState.canUseControls && branchState.editRunId(target.item.id) != null
+    // The link opens a new task with the message as it was written, marks included. Only the names of its secrets stay out.
+    val promptLink = remember(target) { if (target.isUser) ThreadPromptLink.linkForMessage(userMessageWords(target.item.body)) else null }
+    val available = remember(target, actions, canSwitch, canEdit, branchState.messages, reading.readingKey) {
+        if (target.isUser) {
+            ThreadMessageActionsResolver.actionsForUserMessage(
+                item = target.item.copy(runId = target.runId ?: target.item.runId),
+                canOperate = actions.canOperateThread,
+                canEditAndResend = canEdit,
+                canSwitchBranch = canSwitch && target.item.id !in branchState.messages.steerMessageIds,
+                canQuote = actions.onQuoteReply != null,
+                isReadingAny = reading.readingKey != null,
+                hasPromptLink = promptLink != null,
+            )
+        } else {
+            ThreadMessageActionsResolver.actionsForAssistantMessage(
+                item = target.item,
+                responseText = target.rawMarkdown,
+                canOperate = actions.canOperateThread,
+                canFork = actions.onFork != null && !(target.runId ?: target.item.runId).isNullOrBlank(),
+                canPreCompactFork = actions.onPreCompactFork != null,
+                canSwitchBranch = canSwitch,
+                canQuote = actions.onQuoteReply != null,
+                canForkNewWorktree = actions.onForkNewWorktree != null && actions.canOperateThread,
+                canReadAloud = reading.readingKey != target.key,
+                isReadingAny = reading.readingKey != null,
+            )
+        }
+    }
+    val links = remember(target.rawMarkdown) { ThreadMessageLinks.of(target.rawMarkdown) }
+    fun choose(kind: ThreadMessageActionKind) {
+        val message = InlineMarkScanner.strip(target.rawMarkdown)
+        val runId = (target.runId ?: target.item.runId)?.takeIf(String::isNotBlank)
+        when (kind) {
+            ThreadMessageActionKind.COPY -> onCopy(target.key, ThreadMessageActionsResolver.plainTextForCopy(message))
+            ThreadMessageActionKind.COPY_MARKDOWN -> onCopy(target.key, message)
+            ThreadMessageActionKind.COPY_PROMPT_LINK -> promptLink?.let { onCopy(target.key, it) }
+            ThreadMessageActionKind.SELECT_TEXT -> state.selectText = message
+            ThreadMessageActionKind.SHARE -> shareThreadMessage(context, message)
+            ThreadMessageActionKind.QUOTE_REPLY -> actions.onQuoteReply?.invoke(target.item, message, null)
+            ThreadMessageActionKind.READ_ALOUD ->
+                reader.read(screen, target.key, target.rawMarkdown, context.resources.configuration.locales[0], codeSummary)
+            ThreadMessageActionKind.STOP_READING -> reader.stop()
+            ThreadMessageActionKind.EDIT_AND_RESEND -> branches?.beginEdit(target.item.id, target.editText)
+            ThreadMessageActionKind.SWITCH_BRANCH -> state.switchOptions = siblings
+            ThreadMessageActionKind.FORK_FROM_HERE -> runId?.let { actions.onFork?.invoke(it) }
+            ThreadMessageActionKind.FORK_NEW_WORKTREE -> runId?.let { actions.onForkNewWorktree?.invoke(it) }
+            ThreadMessageActionKind.PRE_COMPACT_FORK -> actions.onPreCompactFork?.invoke()
+            ThreadMessageActionKind.REPORT -> state.isReporting = true
+        }
+    }
+    GoatMenu(
+        expanded = available.isNotEmpty(),
+        onDismissRequest = { state.target = null },
+        items = available.map { kind -> GoatMenuAction(kind.name, stringResource(kind.label), { choose(kind) }, threadActionIcon(kind)) } +
+            links.map { link ->
+                GoatMenuAction(
+                    id = link.target, title = stringResource(if (link.isPath) R.string.b22t_copy_path else R.string.b22t_copy_link),
+                    onClick = { onCopy(target.key, link.target) }, icon = Icons.Outlined.Link, subtitle = link.target,
+                )
+            },
+    )
+}
+
+/** What the menus of the feed open over it, and the end of a reading when the thread is left. */
+@Composable
+internal fun ThreadMessageMenuDialogs(
+    state: ThreadMessageMenuState,
+    actions: ThreadFeedActions,
     reader: ThreadReadAloud = ThreadReadAloud.of(LocalContext.current),
 ) {
     val context = LocalContext.current
-    var selectText by remember { mutableStateOf<String?>(null) }
-    var isReporting by remember { mutableStateOf(false) }
-    // Choosing an action closes the menu and drops its target, so the versions are kept from the moment of the choice.
-    var switchOptions by remember { mutableStateOf<List<ThreadSiblingBranchOption>>(emptyList()) }
     val branches = LocalThreadBranchControls.current
     val branchState by (branches?.state ?: NoBranchControls).collectAsStateWithLifecycle()
-    val canSwitch = branchState.canUseControls && actions.siblingBranches.any { !it.isActive && it.targetRunId.isNotBlank() }
-    // The thread itself, because everything remembered here is new after the screen is built anew.
-    val ownScreen = remember { Any() }
-    val screen: Any = actions.controlCoordinator?.resolvedThreadKey ?: ownScreen
+    val screen = state.readingScreen(actions)
     val reading by reader.state.collectAsStateWithLifecycle()
-    val codeSummary = stringResource(R.string.b24m_read_aloud_code)
     val readFailed = stringResource(R.string.b24m_read_aloud_failed)
     // Turning the phone builds the screen anew, and the reading goes on.
     DisposableEffect(reader, screen) { onDispose { if ((context as? Activity)?.isChangingConfigurations != true) reader.leave(screen) } }
@@ -376,163 +477,25 @@ internal fun ThreadMessageActionSheetHost(
         reader.failureShown()
     }
 
-    if (target != null) {
-        val canEdit = branchState.canUseControls && branchState.editRunId(target.item.id) != null
-        val available = remember(target, actions, canSwitch, canEdit, branchState.messages, reading.readingKey) {
-            if (target.isUser) {
-                ThreadMessageActionsResolver.actionsForUserMessage(
-                    item = target.item.copy(runId = target.runId ?: target.item.runId),
-                    canOperate = actions.canOperateThread,
-                    canEditAndResend = canEdit,
-                    canSwitchBranch = canSwitch && target.item.id !in branchState.messages.steerMessageIds,
-                    canQuote = actions.onQuoteReply != null,
-                    isReadingAny = reading.readingKey != null,
-                )
-            } else {
-                ThreadMessageActionsResolver.actionsForAssistantMessage(
-                    item = target.item,
-                    responseText = target.rawMarkdown,
-                    canOperate = actions.canOperateThread,
-                    canFork = actions.onFork != null && !(target.runId ?: target.item.runId).isNullOrBlank(),
-                    canPreCompactFork = actions.onPreCompactFork != null,
-                    canSwitchBranch = canSwitch,
-                    canQuote = actions.onQuoteReply != null,
-                    canForkNewWorktree = actions.onForkNewWorktree != null && actions.canOperateThread,
-                    canReadAloud = reading.readingKey != target.key,
-                    isReadingAny = reading.readingKey != null,
-                )
-            }
-        }
-        ThreadMessageActionSheet(
-            actions = available,
-            links = remember(target.rawMarkdown) { ThreadMessageLinks.of(target.rawMarkdown) },
-            onCopyLink = { onCopy(target.key, it) },
-            onSelect = { kind ->
-                val message = InlineMarkScanner.strip(target.rawMarkdown)
-                when (kind) {
-                    ThreadMessageActionKind.COPY ->
-                        onCopy(target.key, ThreadMessageActionsResolver.plainTextForCopy(message))
-                    ThreadMessageActionKind.COPY_MARKDOWN ->
-                        onCopy(target.key, message)
-                    ThreadMessageActionKind.SELECT_TEXT ->
-                        selectText = message
-                    ThreadMessageActionKind.SHARE ->
-                        shareThreadMessage(context, message)
-                    ThreadMessageActionKind.QUOTE_REPLY ->
-                        actions.onQuoteReply?.invoke(target.item, message)
-                    ThreadMessageActionKind.READ_ALOUD ->
-                        reader.read(screen, target.key, target.rawMarkdown, context.resources.configuration.locales[0], codeSummary)
-                    ThreadMessageActionKind.STOP_READING -> reader.stop()
-                    ThreadMessageActionKind.EDIT_AND_RESEND ->
-                        branches?.beginEdit(target.item.id, target.editText)
-                    ThreadMessageActionKind.SWITCH_BRANCH ->
-                        switchOptions = actions.siblingBranches
-                    ThreadMessageActionKind.FORK_FROM_HERE ->
-                        (target.runId ?: target.item.runId)?.takeIf(String::isNotBlank)?.let { actions.onFork?.invoke(it) }
-                    ThreadMessageActionKind.FORK_NEW_WORKTREE ->
-                        (target.runId ?: target.item.runId)?.takeIf(String::isNotBlank)?.let { actions.onForkNewWorktree?.invoke(it) }
-                    ThreadMessageActionKind.PRE_COMPACT_FORK ->
-                        actions.onPreCompactFork?.invoke()
-                    ThreadMessageActionKind.REPORT -> isReporting = true
-                }
-            },
-            onDismiss = onDismiss,
-        )
-    }
+    state.selectText?.let { raw -> ThreadSelectTextSheet(text = raw, onDismiss = { state.selectText = null }) }
 
-    selectText?.let { raw ->
-        ThreadSelectTextSheet(text = raw, onDismiss = { selectText = null })
-    }
-
-    if (isReporting) ReportAiOutputDialog(onDismiss = { isReporting = false })
+    if (state.isReporting) ReportAiOutputDialog(onDismiss = { state.isReporting = false })
 
     // A turn that starts closes the list for good, so it does not come back by itself when the turn ends.
-    LaunchedEffect(branchState.canUseControls) { if (!branchState.canUseControls) switchOptions = emptyList() }
-    if (switchOptions.isNotEmpty() && branchState.canUseControls) {
+    LaunchedEffect(branchState.canUseControls) { if (!branchState.canUseControls) state.switchOptions = emptyList() }
+    if (state.switchOptions.isNotEmpty() && branchState.canUseControls) {
         ThreadSwitchBranchSheet(
-            branches = switchOptions,
+            branches = state.switchOptions,
             onSelectRun = { runId ->
-                switchOptions = emptyList()
+                state.switchOptions = emptyList()
                 branches?.switchBranch(runId)
             },
-            onDismiss = { switchOptions = emptyList() },
+            onDismiss = { state.switchOptions = emptyList() },
         )
     }
 }
 
 private val NoBranchControls = MutableStateFlow(ThreadBranchUiState())
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun ThreadMessageActionSheet(
-    actions: List<ThreadMessageActionKind>,
-    onSelect: (ThreadMessageActionKind) -> Unit,
-    onDismiss: () -> Unit,
-    links: List<ThreadMessageLink> = emptyList(),
-    onCopyLink: (String) -> Unit = {},
-) {
-    if (actions.isEmpty()) return
-    val colors = GoatTheme.colors
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = colors.screen,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(bottom = 16.dp)
-                .testTag("thread-message-action-sheet"),
-        ) {
-            actions.forEachIndexed { index, action ->
-                val tint = if (action.destructive) colors.danger else colors.foreground
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = GoatTokens.MinTouchTarget)
-                        .clickable(role = Role.Button) {
-                            onDismiss()
-                            onSelect(action)
-                        }
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
-                        .testTag("thread-message-action-${action.name.lowercase()}"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    Icon(
-                        imageVector = threadActionIcon(action),
-                        contentDescription = null,
-                        tint = tint,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Text(
-                        text = when (action) {
-                            ThreadMessageActionKind.FORK_NEW_WORKTREE -> stringResource(R.string.b22t_fork_new_worktree)
-                            ThreadMessageActionKind.EDIT_AND_RESEND -> stringResource(R.string.b23_branch_edit)
-                            ThreadMessageActionKind.SWITCH_BRANCH -> stringResource(R.string.b23_branch_switch)
-                            ThreadMessageActionKind.READ_ALOUD -> stringResource(R.string.b24m_read_aloud)
-                            ThreadMessageActionKind.STOP_READING -> stringResource(R.string.b24m_read_aloud_stop)
-                            ThreadMessageActionKind.REPORT -> stringResource(R.string.b28_report_action)
-                            else -> action.label
-                        },
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = tint,
-                    )
-                }
-                if (index < actions.lastIndex) {
-                    HorizontalDivider(
-                        thickness = GoatTokens.BorderWidth,
-                        color = colors.divider,
-                        modifier = Modifier.padding(horizontal = 20.dp),
-                    )
-                }
-            }
-            links.forEach { link -> ThreadMessageLinkRow(link) { onDismiss(); onCopyLink(link.target) } }
-        }
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -560,7 +523,7 @@ private fun ThreadSelectTextSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "Select text",
+                    text = stringResource(R.string.b33_select_text),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.foreground,
@@ -570,7 +533,7 @@ private fun ThreadSelectTextSheet(
                     onClick = onDismiss,
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
-                    Text("Done", style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                    Text(stringResource(R.string.action_done), style = MaterialTheme.typography.labelLarge, color = colors.foreground)
                 }
             }
             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
@@ -651,6 +614,7 @@ private fun ThreadSwitchBranchSheet(
 private fun threadActionIcon(action: ThreadMessageActionKind): ImageVector = when (action) {
     ThreadMessageActionKind.COPY -> Icons.Outlined.ContentCopy
     ThreadMessageActionKind.COPY_MARKDOWN -> Icons.Outlined.Code
+    ThreadMessageActionKind.COPY_PROMPT_LINK -> Icons.Outlined.Link
     ThreadMessageActionKind.SELECT_TEXT -> Icons.Outlined.SelectAll
     ThreadMessageActionKind.SHARE -> Icons.Outlined.Share
     ThreadMessageActionKind.QUOTE_REPLY -> Icons.Outlined.FormatQuote

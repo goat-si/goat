@@ -628,6 +628,9 @@ impl McpOAuthBroker {
                 self.register_live_secret(&format!("oauth:{}:refresh", p.storage_key), rt);
             }
         }
+        if let Some(prompts) = self.thread_prompts() {
+            prompts.signed_in(&p.server, p.account_id.as_deref());
+        }
         // P1-7: Mark account authenticated, then run live `tools/list` host verification to
         // populate tool metadata and transition `NeedsAuth -> Connected` (or `NeedsReconsent`).
         // Never falsely promote a connector to `Connected` without verified `tools/list`, and
@@ -781,6 +784,38 @@ impl McpOAuthBroker {
                 .map_err(|_| McpOAuthErrorCode::Store)?;
         }
         Ok(())
+    }
+
+    /// Ends the waiting sign-in with this state when its server is refused now.
+    pub(super) fn drop_pending_if(
+        &self,
+        state: Option<&str>,
+        refused: impl FnOnce(&str) -> bool,
+    ) -> bool {
+        let Some(state) = state else {
+            return false;
+        };
+        let server = {
+            let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            let waiting = pending
+                .iter()
+                .find(|p| goat2_host_kit::util::token_eq(&p.state, state));
+            waiting.map(|p| p.server.clone())
+        };
+        if !server.is_some_and(|server| refused(&server)) {
+            return false;
+        }
+        let _ended = NoteOnDrop(self);
+        self.take_pending(state).is_some()
+    }
+
+    /// Whether any account of the server is still signed in here.
+    pub(super) fn has_sign_in(&self, server: &str) -> Result<bool, McpOAuthErrorCode> {
+        let accounts = format!("{server}#account-");
+        let keys = self.store.indexed_servers().map_err(map_store_error)?;
+        Ok(keys
+            .iter()
+            .any(|key| key == server || key.starts_with(&accounts)))
     }
 
     /// Signs out of ONE named account (`Some(id)`) or all accounts (`None`) for `server`.

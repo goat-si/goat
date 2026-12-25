@@ -102,6 +102,8 @@ fn has(bytes: &[u8]) -> bool {
 }
 
 /// Files that hold the canary: as they are, or in any zstd frame inside them.
+/// The open store holds `store.lock` exclusively, so Windows refuses to read it (os error 33). It is
+/// checked to be empty instead.
 fn files_with_canary(dir: &Path) -> Vec<String> {
     let mut files = Vec::new();
     walk(dir, &mut files);
@@ -109,6 +111,10 @@ fn files_with_canary(dir: &Path) -> Vec<String> {
     files
         .into_iter()
         .filter(|path| {
+            if path.file_name().is_some_and(|name| name == "store.lock") {
+                assert_eq!(std::fs::metadata(path).unwrap().len(), 0);
+                return false;
+            }
             let bytes = std::fs::read(path).unwrap();
             has(&bytes)
                 || (0..bytes.len().saturating_sub(4))

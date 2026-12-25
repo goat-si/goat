@@ -44,4 +44,23 @@ enum ComposerPickerL10n {
             ? GoatL10n.sourceText("Remove from favorites: \(model)", ko: "즐겨찾기에서 제거: \(model)", locale: locale)
             : GoatL10n.sourceText("Add to favorites: \(model)", ko: "즐겨찾기에 추가: \(model)", locale: locale)
     }
+
+    // MARK: - Names the computer sends
+
+    /// Efforts, speeds and options arrive in English, and the picker compares them in English. They are translated where they
+    /// are drawn. A name that is not one of these stays as it came.
+    private static let hostLabels: [String: String] = Dictionary(uniqueKeysWithValues: [
+        "None", "Minimal", "Low", "Medium", "High", "Extra High", "Max", "Med", "Extra", "Min", "Standard", "Fast", "Ultrafast",
+        "Default", "Persistent", "On", "Off", "Auto", "Supervised", "Auto-accept edits", "Full access", "Read-only",
+        "Reasoning effort", "Thinking mode", "Fast mode", "Context window",
+    ].map { ($0.lowercased(), $0) })
+
+    static func hostLabel(_ label: String, _ locale: Locale? = nil) -> String {
+        guard GoatSupportedLocale.resolve(from: locale ?? GoatL10n.activeLocale) != .en,
+              let name = hostLabels[label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()] else { return label }
+        return GoatL10n.sourceText(GoatL10nSourceText(stringLiteral: name), locale: locale)
+    }
+
+    static func options(_ summary: String, _ locale: Locale? = nil) -> String { GoatL10n.sourceText("Options, \(summary)", locale: locale) }
+    static func runtime(_ mode: String, _ locale: Locale? = nil) -> String { GoatL10n.sourceText("Runtime, \(mode)", locale: locale) }
 }

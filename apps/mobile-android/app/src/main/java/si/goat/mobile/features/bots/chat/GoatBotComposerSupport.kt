@@ -190,6 +190,8 @@ internal data class GoatBotComposerRenderSlice(
     val addressesBots: Boolean = true,
     /** What the text quotes. While a held message is edited, it is the quote of that one. */
     val quote: QuotedMessage? = null,
+    /** Where the unsent words of this chat are kept. */
+    val draftKey: String? = null,
 ) {
     /** The draft is more than its words, so a "yes" in it never answers an open request. */
     val hasExtras: Boolean get() = attachments.isNotEmpty() || quote != null
@@ -229,6 +231,7 @@ internal fun buildGoatBotComposerRenderSlice(
         editsQueued = state.editingQueuedId != null,
         addressesBots = state.editingQueuedId == null && snapshot?.addressesBots != false,
         quote = if (state.editingQueuedId != null) state.editingQueuedQuote else state.composerQuote,
+        draftKey = snapshot?.draftKey,
     )
 }
 

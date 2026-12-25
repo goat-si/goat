@@ -124,6 +124,7 @@ public enum GoatBotChatRowKind: Sendable, Equatable, Hashable {
     case workResult(GoatBotWorkResult)
     /// The conversation started over here. The row id says who cleared it (SessionClearedDividerRow.tsx).
     case sessionCleared
+    case historyGap // Messages are missing here. They are on their way.
     /// What another bot wrote into this chat.
     case peer(GoatBotPeerUpdate)
 }
@@ -252,7 +253,7 @@ public func goatBotFeedItems(_ rows: [GoatBotChatRow], calendar: Calendar) -> [G
         let proactiveStart = row.kind == .bot && row.isProactive && !(previous.kind == .bot && previous.isProactive)
         let first = stamp
             || previous.isPersonSide != row.isPersonSide
-            || previous.kind == .sessionCleared || row.kind == .sessionCleared
+            || previous.isDivider || row.isDivider
             || previous.isPeer || row.isPeer
             || !(gap <= GoatBotFeedRules.groupGap)
             || proactiveStart

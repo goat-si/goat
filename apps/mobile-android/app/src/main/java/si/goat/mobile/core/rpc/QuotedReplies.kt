@@ -18,6 +18,8 @@ internal data class QuotedWords(val body: String, val quote: QuotedMessage?)
 internal object QuotedReplies {
     const val FIELD = "quotedMessage"
     private const val LABEL_MAX = 200
+    /** Most characters of the selected words (QUOTE_SELECTION_MAX_CHARS of goat2-contracts). */
+    private const val SELECTION_MAX = 8_000
     private val WHITE_SPACE = Regex("[\\s\\u0085]+")
     private const val PROMPT_BLOCK_START = "\n\n<quoted_message "
     private const val PROMPT_BLOCK_END = "</quoted_message>"
@@ -31,17 +33,27 @@ internal object QuotedReplies {
         null
     }
 
-    /** A quote of [words], or null when there is nothing to quote. */
-    fun quote(words: String, messageId: String?, authorLabel: String?, authorKind: String?, authorBotId: String? = null): QuotedMessage? {
+    /** A quote of [words] or of the part [selected] in them, or null when there is nothing to quote. */
+    fun quote(
+        words: String, messageId: String?, authorLabel: String?, authorKind: String?, authorBotId: String? = null, selected: String? = null,
+    ): QuotedMessage? {
         if (words.isBlank()) return null
+        val part = selected?.let(::selection)
         val label = authorLabel?.filterNot { it.isISOControl() && !it.isWhitespace() }?.split(WHITE_SPACE)?.filter(String::isNotEmpty)?.joinToString(" ").orEmpty()
         return QuotedMessage(
-            excerpt = ask { it.excerpt(words) } ?: return null,
+            excerpt = ask { it.excerpt(part ?: words) } ?: return null,
+            selectedText = part,
             messageId = messageId?.trim()?.ifEmpty { null },
             authorLabel = label.substring(0, label.offsetByCodePoints(0, minOf(LABEL_MAX, label.codePointCount(0, label.length)))).ifEmpty { null },
             authorKind = authorKind,
             authorBotId = authorBotId?.trim()?.ifEmpty { null },
         )
+    }
+
+    /** Selected words as the computer takes them: no control characters, and no more than it allows. */
+    private fun selection(words: String): String? {
+        val text = words.replace("\r\n", "\n").replace('\r', '\n').filterNot { it.isISOControl() && it != '\n' && it != '\t' }.trim()
+        return text.substring(0, text.offsetByCodePoints(0, minOf(SELECTION_MAX, text.codePointCount(0, text.length)))).ifEmpty { null }
     }
 
     /** The `quotedMessage` of a logged line, a queued input or a saved send. */

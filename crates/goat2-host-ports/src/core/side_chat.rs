@@ -85,6 +85,7 @@ pub fn build_side_chat_created(
         request_hash: None,
         engine,
         follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+        google_workspace_connectors: None,
     }
 }
 

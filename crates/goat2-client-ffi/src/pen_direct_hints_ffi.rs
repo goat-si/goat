@@ -155,16 +155,26 @@ impl PenDirectHintCache {
     pub fn forget(&self, node_id: String) -> Result<(), PenHintStoreError> {
         self.forget_nodes(vec![node_id])
     }
-    pub fn forget_nodes(&self, node_ids: Vec<String>) -> Result<(), PenHintStoreError> {
-        guarded(|| self.store.forget_nodes(&node_ids))?
-            .map_err(|_| failed("could not persist direct hint forget"))
-    }
     pub fn forget_stored_before(
         &self,
         node_id: String,
         at_ms: i64,
     ) -> Result<(), PenHintStoreError> {
         self.forget_nodes_stored_before(vec![node_id], at_ms)
+    }
+    pub fn clear(&self) -> Result<(), PenHintStoreError> {
+        guarded(|| self.store.clear())?.map_err(|_| failed("could not clear direct hints"))
+    }
+    pub fn note_network_changed(&self) {
+        let _ = guarded(|| self.store.note_network_changed());
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl PenDirectHintCache {
+    pub fn forget_nodes(&self, node_ids: Vec<String>) -> Result<(), PenHintStoreError> {
+        guarded(|| self.store.forget_nodes(&node_ids))?
+            .map_err(|_| failed("could not persist direct hint forget"))
     }
     pub fn forget_nodes_stored_before(
         &self,
@@ -179,12 +189,6 @@ impl PenDirectHintCache {
                 .forget_nodes_stored_before(&node_ids, at_ms)
                 .map_err(|_| failed("could not persist direct hint cutoff"))
         })?
-    }
-    pub fn clear(&self) -> Result<(), PenHintStoreError> {
-        guarded(|| self.store.clear())?.map_err(|_| failed("could not clear direct hints"))
-    }
-    pub fn note_network_changed(&self) {
-        let _ = guarded(|| self.store.note_network_changed());
     }
     /// Whether the cache file has been read, waiting at most `timeout_ms` (the native module resolves its launch
     /// marker on this; never call it on the main or JS thread with a nonzero timeout).

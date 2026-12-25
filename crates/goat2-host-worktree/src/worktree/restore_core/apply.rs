@@ -1,12 +1,60 @@
 //! Applying a snapshot to a worktree (v1 `restoreSnapshot.ts`).
 
 use super::*;
+use crate::worktree::blocking::{self, Hold, Stop};
 
-/// Port of v1 `applySnapshotToWorktree` (`restoreSnapshot.ts:105-211`).
+/// Deletes the files the snapshot deleted, then the folders that became empty.
+fn delete_files(cwd: &Path, names: &str, stop: &Stop) -> Result<(), String> {
+    #[cfg(test)]
+    blocking::step_probe::hit("delete files", cwd);
+    for name in names.split('\0').filter(|s| !s.is_empty()) {
+        stop.check().map_err(|e| e.to_string())?;
+        let target = confined_snapshot_path(cwd, name)?;
+        match std::fs::remove_file(&target) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == std::io::ErrorKind::IsADirectory => {
+                std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+        let mut parent = target.parent();
+        while let Some(dir) = parent {
+            if dir == cwd || !dir.starts_with(cwd) {
+                break;
+            }
+            match std::fs::remove_dir(dir) {
+                Ok(()) => parent = dir.parent(),
+                Err(_) => break,
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks each name of a git listing with [confined_snapshot_path] (one lstat for each folder of each path) and
+/// gives the listing back.
+async fn confined_listing(cwd: &Path, listing: String) -> Result<String, String> {
+    let cwd = cwd.to_path_buf();
+    blocking::bulk(move |stop| {
+        #[cfg(test)]
+        blocking::step_probe::hit("check paths", &cwd);
+        for name in listing.split('\0').filter(|s| !s.is_empty()) {
+            stop.check().map_err(|e| e.to_string())?;
+            confined_snapshot_path(&cwd, name)?;
+        }
+        Ok(listing)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Port of v1 `applySnapshotToWorktree` (`restoreSnapshot.ts:105-211`). The step that deletes files keeps `lease` until it ends.
 pub async fn apply_snapshot_to_worktree(
     git: &Git,
     worktree_path: &Path,
     snapshot_sha: &str,
+    lease: Hold,
 ) -> Result<(), String> {
     if !is_valid_oid(snapshot_sha) {
         return Err("invalid snapshot object id".into());
@@ -38,33 +86,16 @@ pub async fn apply_snapshot_to_worktree(
     .await?;
     let deleted_text =
         String::from_utf8(deleted_bytes).map_err(|_| "non-UTF-8 snapshot path".to_string())?;
+    let deleted_text: Arc<str> = deleted_text.into();
     let deleted_names: Vec<&str> = deleted_text.split('\0').filter(|s| !s.is_empty()).collect();
-    for name in &deleted_names {
-        let target = confined_snapshot_path(&cwd, name)?;
-        match std::fs::remove_file(&target) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) if e.kind() == std::io::ErrorKind::IsADirectory => {
-                std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
-            }
-            Err(e) => return Err(e.to_string()),
-        }
-        let mut parent = target.parent();
-        while let Some(dir) = parent {
-            if dir == cwd || !dir.starts_with(&cwd) {
-                break;
-            }
-            match std::fs::remove_dir(dir) {
-                Ok(()) => parent = dir.parent(),
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::NotFound
-                        || e.kind() == std::io::ErrorKind::DirectoryNotEmpty =>
-                {
-                    break;
-                }
-                Err(_) => break,
-            }
-        }
+    if !deleted_names.is_empty() {
+        let (folder, names) = (cwd.clone(), Arc::clone(&deleted_text));
+        blocking::bulk(move |stop| {
+            let _lease = lease;
+            delete_files(&folder, &names, stop)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
     }
 
     // 2. Clear skip-worktree / assume-unchanged flags on deleted paths (v1 restoreSnapshot.ts:158-173).
@@ -141,9 +172,7 @@ pub async fn apply_snapshot_to_worktree(
     if !changed_bytes.is_empty() {
         let changed_text =
             String::from_utf8(changed_bytes).map_err(|_| "non-UTF-8 snapshot path".to_string())?;
-        for name in changed_text.split('\0').filter(|s| !s.is_empty()) {
-            confined_snapshot_path(&cwd, name)?;
-        }
+        let changed_text = confined_listing(&cwd, changed_text).await?;
         let tmp = TempIndexDir::new().map_err(|e| e.to_string())?;
         let index = tmp.index_path();
         let env = vec![(
@@ -193,9 +222,7 @@ pub async fn apply_snapshot_to_worktree(
     if !staged_bytes.is_empty() {
         let staged_text =
             String::from_utf8(staged_bytes).map_err(|_| "non-UTF-8 snapshot path".to_string())?;
-        for name in staged_text.split('\0').filter(|s| !s.is_empty()) {
-            confined_snapshot_path(&cwd, name)?;
-        }
+        let staged_text = confined_listing(&cwd, staged_text).await?;
         let source_arg = format!("--source={parent2}");
         git_raw(
             git,

@@ -9,7 +9,7 @@ use goat2_contracts::{
     MEDIA_GENERATED_IMAGE_MAX_BYTES, MEDIA_GENERATED_VIDEO_MAX_BYTES, MediaCapabilitiesResponse,
     MediaEditImageArgs, MediaGenerateImageArgs, MediaGenerateVideoArgs, MediaGenerationResult,
     MediaKind, MediaOperation, MediaProviderCircuitState, MediaProviderCircuitStatus,
-    MediaSaveOutputResult, RuntimeMode, SecretPlaintext, SecretScope, ThreadId,
+    MediaSaveOutputResult, SecretPlaintext, SecretScope, ThreadId,
 };
 use goat2_host_assets::assets::AssetService;
 use goat2_host_secrets::{CreateManagedSecretInput, ManagedSecretsVault, system_clock};
@@ -27,6 +27,7 @@ use crate::capabilities::{
     SECRET_VERTEX_LOCATION, SECRET_VERTEX_PROJECT, SECRET_XAI_API_KEY, build_capabilities,
 };
 use crate::circuit_breaker::{ByokCircuitBreaker, ByokCircuitSnapshot};
+use crate::context::MediaExecutionContext;
 use crate::error::MediaGenError;
 use crate::idempotency::{Begin, IdempotencyCache};
 use crate::imaging;
@@ -88,16 +89,6 @@ fn shared_runtime_for(data_dir: &Path) -> SharedMediaRuntime {
             circuit_breaker: ByokCircuitBreaker::default(),
         })
         .clone()
-}
-
-/// Caller context provided by `McpHost` or `WsHost` for each media operation.
-#[derive(Debug, Clone)]
-pub struct MediaExecutionContext {
-    pub thread_id: Option<ThreadId>,
-    pub workspace_root: Option<PathBuf>,
-    pub runtime_mode: RuntimeMode,
-    pub is_plan_mode: bool,
-    pub is_phone_caller: bool,
 }
 
 /// Layer 2 host service for official BYOK and BYOS CLI media generation.
@@ -486,6 +477,12 @@ impl MediaGenService {
         let output = if let Some(output) = recovered {
             output
         } else {
+            let vertex = validated.profile.model_id.starts_with("veo-");
+            ctx.check_receiver(if vertex {
+                "vertex"
+            } else {
+                validated.profile.provider
+            })?;
             match validated.profile.provider {
                 "xai" => {
                     let key = self.require_secret(SECRET_XAI_API_KEY)?;
@@ -745,6 +742,7 @@ impl MediaGenService {
         let output = if let Some(output) = recovered {
             output
         } else {
+            ctx.check_receiver(&validated.provider)?;
             let mut byok_permit = None;
             let outcome = match validated.provider.as_str() {
                 "openai" => {

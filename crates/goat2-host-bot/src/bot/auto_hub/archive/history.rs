@@ -28,6 +28,10 @@ pub(super) struct Chat {
     // Missing metadata must fail closed, even for an otherwise valid history.
     queue_held: bool,
     queue_revision: u64,
+    /// The Google Workspace connectors whose data the chat holds. Absent when it holds none, so a
+    /// Hub that cannot keep the mark refuses only a move that needs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace: Option<Vec<String>>,
 }
 
 #[derive(PartialEq, Serialize, Deserialize)]
@@ -331,6 +335,13 @@ pub(super) fn capture(
     {
         return Err("Hub history changed".into());
     }
+    // After the lines were read, so nothing in them can be newer than the mark.
+    let workspace: Vec<String> = host
+        .workspace_data_of(id)
+        .map_err(|_| "cannot check Hub chat for Google Workspace data")?
+        .into_iter()
+        .collect();
+    let workspace = (!workspace.is_empty()).then_some(workspace);
     let chat = Chat {
         id: id.clone(),
         at: at.ok_or("missing Hub creation time")?,
@@ -343,6 +354,7 @@ pub(super) fn capture(
         pending: state,
         queue_held,
         queue_revision,
+        workspace,
     };
     clean(host, &chat)
 }
@@ -406,6 +418,7 @@ fn restore(
             host.options().default_cwd.clone(),
         ),
         follow_up_mode: chat.follow.clone(),
+        google_workspace_connectors: chat.workspace.clone(),
     };
     store
         .create_thread_at(Some(id.clone()), created, &chat.at)

@@ -282,9 +282,10 @@ class NewTaskFlowRobolectricTest {
         shot("07-draft-no-project", dark)
         ui.click("No project")
         ui.click("Folder path")
-        ui.assertShows("Enter a folder on Mac Studio (Office). The thread starts there.")
+        // The preview has no computer behind it, so its folders cannot be listed (NewTaskFolderBrowserRobolectricTest has some).
+        ui.assertShows("This phone cannot list or check the folders on Mac Studio (Office).")
         shot("08-folder-path", dark)
-        ui.click("Cancel")
+        ui.click("Close")
         nav.popToWorkspace()
 
         assertTrue(nav.open("goat2://new?prompt=Fix%20the%20relay%20backoff&repo=goat-si/goat&provider=openai"))

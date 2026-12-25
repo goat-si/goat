@@ -13,7 +13,6 @@ import kotlinx.coroutines.delay
 import si.goat.mobile.R
 import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.QuotedReplies
 import si.goat.mobile.designsystem.components.rememberSystemReduceMotionEnabled
 import si.goat.mobile.features.quotes.QuoteHighlight
@@ -21,62 +20,12 @@ import si.goat.mobile.features.quotes.QuoteOriginals
 import si.goat.mobile.features.quotes.isFromElsewhere
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.threads.detail.AcceptedRequestIds
-import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.threads.detail.quoteMachineIds
-import si.goat.mobile.preview.PreviewGoatCoreClient
 
-/** Keeps the quote of each chat with its draft, so it is there again after Android ended the app. */
-interface GoatBotQuoteDrafts {
-    fun load(chat: String): QuotedMessage?
-    fun save(chat: String, quote: QuotedMessage?)
-}
-
-/** The drafts the threads use. A bot chat is a thread, so its quote goes when the computer is removed. */
-internal class StoredGoatBotQuoteDrafts(private val store: ThreadDraftStore) : GoatBotQuoteDrafts {
-    override fun load(chat: String): QuotedMessage? = store.get(chat).quote
-    override fun save(chat: String, quote: QuotedMessage?) {
-        store.mutate(chat) { it.copy(quote = quote) }
-    }
-
-    companion object {
-        fun of(client: GoatCoreClient): GoatBotQuoteDrafts =
-            StoredGoatBotQuoteDrafts(if (client is PreviewGoatCoreClient) ThreadDraftStore(persistence = null) else ThreadDraftStore.forProcess())
-    }
-}
-
-/** The open chat, by the key its thread has everywhere. Null while the chat has no thread yet. */
-internal val GoatBotFullUiState.quoteChat: String?
-    get() = snapshot?.let { open -> open.activeThreadId?.takeIf(String::isNotBlank)?.let { HostScopedThreadId.format(open.environmentId, it) } }
-
-/** Shows the quote of the chat that is open now. The text of the message box goes along to another chat, and a quote does not. */
-internal fun GoatBotFullUiState.withQuoteOfOpenChat(drafts: GoatBotQuoteDrafts?): GoatBotFullUiState {
-    val chat = quoteChat?.takeIf { it != composerQuoteChat } ?: return this
-    if (composerQuoteChat == null && composerQuote != null) {
-        // A chat that only just got its thread is still the same chat.
-        drafts?.save(chat, composerQuote)
-        return copy(composerQuoteChat = chat)
-    }
-    return copy(composerQuoteChat = chat, composerQuote = drafts?.load(chat))
-}
-
-/** Puts [quote] on the message being written, or takes the quote off. The text stays as it is. */
-internal fun GoatBotFullUiState.withQuote(quote: QuotedMessage?, drafts: GoatBotQuoteDrafts?): GoatBotFullUiState {
-    val chat = quoteChat
-    if (chat != null) drafts?.save(chat, quote)
-    return copy(composerQuote = quote, composerQuoteChat = chat)
-}
-
-/** The message went out from [chat] with [sent]. A quote chosen since then belongs to the next message. */
-internal fun GoatBotFullUiState.withoutSentQuote(chat: String?, sent: QuotedMessage?, drafts: GoatBotQuoteDrafts?): GoatBotFullUiState {
-    if (sent == null) return this
-    if (chat != null && drafts?.load(chat) == sent) drafts.save(chat, null)
-    return if (composerQuoteChat == chat && composerQuote == sent) copy(composerQuote = null) else this
-}
-
-/** A quote of this message, or null for a row that is none. */
-internal fun GoatBotEntry.quoted(botName: String, botId: String?, you: String): QuotedMessage? = when (this) {
-    is GoatBotEntry.User -> QuotedReplies.quote(GoatBotUserText.shown(text), hostMessageId, you, QuotedMessage.PERSON)
-    is GoatBotEntry.Bot -> QuotedReplies.quote(text, hostMessageId, botName, QuotedMessage.BOT, botId)
+/** A quote of this message or of the words [selected] in it, or null for a row that is none. */
+internal fun GoatBotEntry.quoted(botName: String, botId: String?, you: String, selected: String? = null): QuotedMessage? = when (this) {
+    is GoatBotEntry.User -> QuotedReplies.quote(GoatBotUserText.shown(text), hostMessageId, you, QuotedMessage.PERSON, selected = selected)
+    is GoatBotEntry.Bot -> QuotedReplies.quote(text, hostMessageId, botName, QuotedMessage.BOT, botId, selected)
     else -> null
 }
 
@@ -89,7 +38,7 @@ internal fun GoatBotEntry.isCalled(messageId: String): Boolean = when (this) {
 
 /** What the rows of a chat do with quotes. */
 @Stable
-internal class GoatBotQuoteActions(val onQuote: (GoatBotEntry) -> Unit, val onOpen: (QuotedMessage) -> Unit)
+internal class GoatBotQuoteActions(val onQuote: (entry: GoatBotEntry, selected: String?) -> Unit, val onOpen: (QuotedMessage) -> Unit)
 
 /** The quotes of an open bot chat: how to make one, and the way from one to its original. */
 @Stable
@@ -134,7 +83,7 @@ internal fun rememberGoatBotQuotes(viewModel: GoatBotFullViewModel, botName: Str
             },
         )
         val actions = GoatBotQuoteActions(
-            onQuote = { entry -> entry.quoted(latestBot.first, latestBot.second, you)?.let(viewModel::setQuote) },
+            onQuote = { entry, selected -> entry.quoted(latestBot.first, latestBot.second, you, selected)?.let(viewModel::setQuote) },
             onOpen = originals::open,
         )
         GoatBotQuotes(actions, originals) { jump.value }

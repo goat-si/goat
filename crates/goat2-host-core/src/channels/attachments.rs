@@ -85,8 +85,8 @@ impl AttachmentStageSink for HostAttachmentStageSink {
             let tok = rel.strip_prefix(UPFX).and_then(|t| t.strip_prefix('/'));
             let tok = tok.ok_or_else(|| sink_err("invalid attachment upload route"))?;
             let tok = tok.to_owned();
-            let f = tokio::fs::File::open(&s.temp_path);
-            let f = f.await.map_err(|e| AttErr::Io(e.to_string()))?;
+            let f = open_channel_file(&s.temp_path).map_err(|e| AttErr::Io(e.to_string()))?;
+            let f = tokio::fs::File::from_std(f);
             let stream = futures_util::stream::unfold(f, |mut r| async move {
                 let mut buf = vec![0u8; 256 * 1024];
                 match r.read(&mut buf).await {

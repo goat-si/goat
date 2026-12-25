@@ -736,6 +736,7 @@ async fn archive_local(host: &Host, bot_id: &BotId, stamp: &str) -> CommandReply
         let was_held = host.is_queue_held(&thread_id);
         let _ = crate::core::commands::ask(host, &thread_id, |tx| Msg::Stop {
             hold: true,
+            fence: None,
             reply: Some(tx),
         })
         .await;
@@ -771,6 +772,7 @@ async fn archive_local(host: &Host, bot_id: &BotId, stamp: &str) -> CommandReply
         let was_held = host.is_queue_held(tab_id);
         let _ = crate::core::commands::ask(host, tab_id, |tx| Msg::Stop {
             hold: true,
+            fence: None,
             reply: Some(tx),
         })
         .await;

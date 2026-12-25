@@ -11,7 +11,7 @@ use super::git::Git;
 use super::prep_log::PreparationLog;
 use super::setup_script::ProjectScriptSpec;
 
-fn sh(cwd: &Path, args: &[&str]) -> String {
+pub(super) fn sh(cwd: &Path, args: &[&str]) -> String {
     let out = goat2_host_testkit::git()
         .args([
             "-c",
@@ -371,6 +371,7 @@ async fn carried_checkout_retries_failed_setup_without_reusing_consumed_ref() {
             engine: fixture.engine,
             follow_up_mode: goat2_contracts::FollowUpMode::Steer,
             bot_work_kind: None,
+            google_workspace_connectors: None,
         },
         source_root: root.clone(),
         snapshot_oid: Some(oid),
@@ -550,6 +551,7 @@ async fn carried_checkout_recovers_stop_after_ref_deletion() {
                 engine: fixture.engine,
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -1094,7 +1096,7 @@ mod inventory_fix_tests {
     }
 }
 
-mod removal_tests {
+pub(super) mod removal_tests {
     use super::*;
 
     #[cfg(unix)]
@@ -1342,6 +1344,7 @@ mod removal_tests {
                         engine,
                         follow_up_mode: FollowUpMode::Steer,
                         bot_work_kind: None,
+                        google_workspace_connectors: None,
                     },
                 )
                 .unwrap();
@@ -1663,14 +1666,14 @@ mod removal_tests {
         assert!(!wt.exists());
     }
 
-    struct Fixture {
+    pub(in crate::worktree) struct Fixture {
         _dir: tempfile::TempDir,
-        root: PathBuf,
-        data: PathBuf,
+        pub(in crate::worktree) root: PathBuf,
+        pub(in crate::worktree) data: PathBuf,
         git: Git,
     }
 
-    async fn fixture() -> Fixture {
+    pub(in crate::worktree) async fn fixture() -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
         let root = repo(dir.path(), "project");
@@ -1682,7 +1685,7 @@ mod removal_tests {
         }
     }
 
-    async fn worktree(f: &Fixture, branch: &str) -> PathBuf {
+    pub(in crate::worktree) async fn worktree(f: &Fixture, branch: &str) -> PathBuf {
         let (_l, sink) = collect();
         let c = create_worktree(&f.git, &input(&f.root, &f.data, branch), &sink)
             .await
@@ -1769,6 +1772,7 @@ mod removal_tests {
                     engine,
                     follow_up_mode: FollowUpMode::Steer,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();
@@ -2046,6 +2050,7 @@ mod removal_tests {
                     engine,
                     follow_up_mode: FollowUpMode::Steer,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();
@@ -2182,7 +2187,7 @@ mod removal_tests {
         host.shutdown().await;
     }
     /// A Host bound to one thread on a managed worktree of the fixture's project (no terminals).
-    async fn worktree_thread_host(
+    pub(in crate::worktree) async fn worktree_thread_host(
         f: &Fixture,
         wt: &Path,
         branch: &str,
@@ -2274,6 +2279,7 @@ mod removal_tests {
                     request_hash: None,
                     engine,
                     follow_up_mode: FollowUpMode::Steer,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();
@@ -2793,7 +2799,7 @@ mod removal_tests {
     }
 
     /// [project_host] with its options changed first.
-    async fn project_host_with(
+    pub(in crate::worktree) async fn project_host_with(
         f: &Fixture,
         tweak: impl FnOnce(&mut crate::core::HostOptions),
     ) -> crate::core::Host {
@@ -3567,7 +3573,7 @@ mod removal_tests {
         host.shutdown().await;
     }
 
-    async fn eventually_true(what: &str, f: impl Fn() -> bool) {
+    pub(in crate::worktree) async fn eventually_true(what: &str, f: impl Fn() -> bool) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while !f() {
             assert!(std::time::Instant::now() < deadline, "timed out: {what}");
@@ -3575,7 +3581,11 @@ mod removal_tests {
         }
     }
 
-    async fn send_to(host: &crate::core::Host, tid: &goat2_contracts::ThreadId, key: &str) {
+    pub(in crate::worktree) async fn send_to(
+        host: &crate::core::Host,
+        tid: &goat2_contracts::ThreadId,
+        key: &str,
+    ) {
         use crate::api::WsHost;
         host.command(goat2_contracts::ClientFrame::SendInput {
             machine: None,
@@ -4442,6 +4452,7 @@ mod removal_tests {
             engine: card.engine,
             follow_up_mode: goat2_contracts::FollowUpMode::Steer,
             bot_work_kind: None,
+            google_workspace_connectors: None,
         };
         store.create(&tid, created).unwrap();
         let opts = HostOptions::new(
@@ -4946,6 +4957,7 @@ mod worktree_safety_tests {
                     engine: fixture.engine,
                     follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();

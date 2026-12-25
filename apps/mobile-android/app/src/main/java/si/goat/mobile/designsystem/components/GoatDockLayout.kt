@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,6 +23,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalDensity
 import si.goat.mobile.designsystem.theme.GoatLayout
+
+/**
+ * The keyboard covers the bottom of the window. Its height decides: a floating keyboard is visible and covers nothing, isImeVisible
+ * reads true until the window first receives insets, and the remaining IME inset is 0 under an ancestor that applied imePadding().
+ * The dock and everything that leaves room for it ask here, so they never disagree.
+ */
+@Composable
+fun isKeyboardOverWindow(): Boolean {
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    // The height changes with every frame while the keyboard moves. Only the answer may redraw the caller.
+    val isOver by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
+    return isOver
+}
 
 /**
  * Lays [content] full height and floats [dock] over its bottom edge, so lists scroll beneath the
@@ -49,10 +64,7 @@ fun GoatFloatingDockLayout(
     var consumed by remember { mutableStateOf(WindowInsets(0, 0, 0, 0)) }
     val navigationBars = WindowInsets.navigationBars
     val ime = WindowInsets.ime
-    // The keyboard's raw height decides: isImeVisible reads true until the window first receives
-    // insets, and the remaining IME inset is 0 under an ancestor that already applied imePadding().
-    val keyboardUp = ime.getBottom(LocalDensity.current) > 0
-    val dockVisible = showDock && !keyboardUp
+    val dockVisible = showDock && !isKeyboardOverWindow()
     SubcomposeLayout(modifier = modifier.onConsumedWindowInsetsChanged { consumed = it }) { constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         val dockPlaceables = if (dockVisible) {
