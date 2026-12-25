@@ -43,7 +43,7 @@ public struct ComposerConnectionNotice: Sendable, Equatable {
         link: ThreadLinkState, isPhoneOffline: Bool, isAway: Bool, isExplained: Bool = false, savedAt: Date?, now: Date, copy: ThreadOpenCopy
     ) -> MobileLinkStatus? {
         let age = savedAt.map { copy.saved(age: copy.age(from: $0, to: now)) }
-        let kept = [copy.savedKept, age].compactMap { $0 }.joined(separator: " · ")
+        let kept = [copy.savedKept, age].compactMap { $0 }.joined(separator: "\n")
         let status: MobileLinkStatus? = switch link {
         case .quiet, .syncing: nil
         case .slow: .init(kind: .slow, title: copy.slow, detail: copy.showingSaved, action: copy.tryNow, actionLabel: copy.tryNowLabel)
