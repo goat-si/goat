@@ -178,10 +178,12 @@ export const connectedCount = (entries: readonly AppEntry[]): number => entries.
 /** An app the person had working stopped: the only thing the entry buttons mark. */
 export const needsLoginAgain = (entries: readonly AppEntry[]): boolean => entries.some((entry) => entry.state === "needs_login");
 
-const TOPIC_ORDER: readonly ConnectorTopic[] = ["productivity", "communication", "developer", "design", "device"];
+/** The topics with a chip, in order. A newer host may name others: those apps stay in the full list. */
+const TOPIC_ORDER = ["productivity", "communication", "developer", "design", "device"] as const;
+export type AppTopic = (typeof TOPIC_ORDER)[number];
 
 /** Topics with at least one app the person can connect. A chip never leads to a list of dead ends. */
-export function availableTopics(entries: readonly AppEntry[]): ConnectorTopic[] {
+export function availableTopics(entries: readonly AppEntry[]): AppTopic[] {
   return TOPIC_ORDER.filter((topic) => entries.some((entry) => entry.topic === topic && entry.state !== "unavailable"));
 }
 

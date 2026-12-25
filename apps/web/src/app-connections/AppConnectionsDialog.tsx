@@ -1,7 +1,6 @@
 // App Connections: one dialog to find an app, connect it, sign in again and disconnect it, opened from Bot Home. The list
 // and each app's page share the dialog, so finishing a sign-in in the browser comes back to the same place, updated.
 // Every control calls the host (appConnectionsStore.ts); an app the host cannot connect offers no connect button.
-import type { ConnectorTopic } from "@goat2/contracts-rs";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { Button } from "../components/ui/button.tsx";
 import { Dialog, DialogPopup, DialogTitle } from "../components/ui/dialog.tsx";
@@ -24,6 +23,7 @@ import {
   filterApps,
   type AppEntry,
   type AppSectionId,
+  type AppTopic,
 } from "./appConnectionsModel.ts";
 import { cancelConnect, closeAppConnections, connectApp, showApp, turnOnApp, useAppConnectionsData, useAppConnectionsState } from "./appConnectionsStore.ts";
 import { BackIcon, ChevronIcon, CloseIcon, SearchIcon, SkillIcon } from "./icons.tsx";
@@ -38,7 +38,7 @@ export interface AppConnectionsDialogProps {
   readonly onSwitchAi: () => void;
 }
 
-const TOPIC_LABEL: Readonly<Record<ConnectorTopic, WebTranslationKey>> = {
+const TOPIC_LABEL: Readonly<Record<AppTopic, WebTranslationKey>> = {
   productivity: "appConnections.topic.productivity",
   communication: "appConnections.topic.communication",
   developer: "appConnections.topic.developer",
@@ -77,7 +77,7 @@ function AppConnectionsContent({ onOpenChannel, onOpenAdvanced, onSwitchAi }: Ap
   const { appId, flows } = useAppConnectionsState();
   const { connectors, oauth } = useAppConnectionsData(true);
   const [text, setText] = useState("");
-  const [topic, setTopic] = useState<ConnectorTopic | null>(null);
+  const [topic, setTopic] = useState<AppTopic | null>(null);
   const [connectedOnly, setConnectedOnly] = useState(false);
   const entries = appEntries(connectors.data, oauth.connections, flows);
   const current = appId === null ? null : entries.find((entry) => entry.id === appId || entry.presetId === appId) ?? null;
