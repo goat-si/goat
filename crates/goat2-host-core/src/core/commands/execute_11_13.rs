@@ -876,7 +876,7 @@ pub(super) async fn codex_import(host: &Host, step: Step) -> Executed {
         let inner = &host.inner;
         // A thread deleted for good leaves its id fenced for screen and code cells.
         let installed = |id: &ThreadId| {
-            if let Err(error) = host.cell_journals().unfence_thread(id.as_str()) {
+            if let Err(error) = inner.screen.cell_journals().unfence_thread(id.as_str()) {
                 tracing::warn!(thread = %id, %error, "an imported thread stays fenced for code cells");
             }
         };

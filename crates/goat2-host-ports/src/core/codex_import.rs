@@ -59,7 +59,8 @@ impl CodexImport {
         found.into_iter().next()
     }
 
-    /// The model a session goes on with: its own when the instance lists it, else the default.
+    /// The model a session goes on with: its own when the instance lists it, else the default. An
+    /// instance that was not probed yet lists nothing; the session then keeps its own.
     fn model(&self, instance_id: &str, last: Option<&str>) -> Option<ModelSelection> {
         let listed = |model: &&str| {
             self.providers.current().is_some_and(|list| {
@@ -70,7 +71,8 @@ impl CodexImport {
         };
         let model = match last.filter(listed) {
             Some(model) => model.to_owned(),
-            None => self.providers.default_model(instance_id)?,
+            None => (self.providers.default_model(instance_id))
+                .or_else(|| last.map(str::to_owned))?,
         };
         Some(ModelSelection {
             instance_id: instance_id.into(),

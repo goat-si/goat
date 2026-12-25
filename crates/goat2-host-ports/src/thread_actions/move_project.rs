@@ -1,5 +1,5 @@
 //! #7315: moving a thread to a project, to another one, or out of its project. Pure rules; the host
-//! takes the locks and writes (`goat2-host-core/src/thread_actions/move_project.rs`).
+//! takes the locks and writes (`goat2-host-core/src/thread_actions/set_project.rs`).
 use super::{LogEvent, ProjectId, Reason, Refusal, ThreadCard, ThreadChanged};
 use crate::core::cross_thread::runtime_mode_exceeds;
 use goat2_contracts::{
