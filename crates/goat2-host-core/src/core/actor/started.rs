@@ -415,6 +415,9 @@ impl Actor {
             let run_id = is_resume.then(|| RunId::new(new_id("run")));
             if let (Some(run_id), Some(permit)) = (run_id.as_ref(), permit.as_ref()) {
                 let slot = permit.slot();
+                // A resumed goal carries no message.
+                self.host
+                    .runtime_update(&self.id, |rt| rt.run_has_person = false);
                 if session.reports_turn_started() {
                     self.host.open_start_gate(
                         &self.id,

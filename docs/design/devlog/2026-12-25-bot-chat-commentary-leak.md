@@ -31,7 +31,9 @@ Baseline `6542e8a2c3` (2026-12-25). One production run was reported by the coord
 - A line that is only `::name{...}` comes off outside fenced code, except `::artifact-template{...}`. The rule is in
   `goat2-contracts/src/leaf_directives.rs`. Rust and TypeScript read the same vectors.
 - The host keeps back the live text of messages Codex starts as commentary, and of bot runs that no person's message
-  joined. That text stays in memory for a cut answer.
+  joined. That text stays in memory for a cut answer. Commentary that a provider retry cuts is dropped, because it would
+  be stored without its phase and then read as an answer. Found by the code review.
+- A partial answer is not the reply of a run that fails, and a working note is not the result of a scheduled run.
 
 ## Active Branches/SHAs
 
@@ -47,6 +49,8 @@ Baseline `6542e8a2c3` (2026-12-25). One production run was reported by the coord
 ## Open Gaps
 
 - An engine that never names a phase (ACP text before a tool call) still shows that text once it settles.
+- On Android, words the bot writes after an answered run can show again after the thread's log is reset, until an older
+  page is read.
 - Live Slack streaming sends raw text, so a directive inside an answer can still show there.
 - The Live Voice context still includes commentary.
 - Mobile coding threads also leave raw directive lines out, because they share the text cleaner. The web's do not.

@@ -79,7 +79,12 @@ struct GoatBotLiveReply {
     /// message with a used id.
     private func isOnPage(_ piece: GoatBotReplyPiece) -> Bool {
         guard let id = piece.itemID, id != itemID, let finished = finishedTexts[id] else { return false }
-        return Self.dropping(piece.offset ?? 0, from: finished).hasPrefix(piece.text)
+        let offset = piece.offset ?? 0
+        if Self.dropping(offset, from: finished).hasPrefix(piece.text) { return true }
+        // The page leaves engine directives out, so what follows one stands earlier there than its offset says.
+        guard offset > 0 || piece.text.contains("::") else { return false }
+        let words = Self.trimmed(ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(piece.text, streaming: true)) ?? ""
+        return words.isEmpty || finished.contains(words)
     }
 
     private mutating func place(_ piece: GoatBotReplyPiece) -> [GoatBotStreamEvent] {

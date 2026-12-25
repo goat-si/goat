@@ -2597,7 +2597,7 @@ async fn the_sessions_first_message_before_work_is_its_ack_like_v1() {
         &id,
         EngineEvent::ItemCompleted {
             turn_id,
-            item: Box::new(note),
+            item: note,
             locator: None,
         },
     );
@@ -2655,7 +2655,7 @@ async fn an_ack_sent_by_tool_is_not_repeated_by_the_first_message() {
         &id,
         EngineEvent::ItemCompleted {
             turn_id,
-            item: Box::new(note),
+            item: note,
             locator: None,
         },
     );
@@ -7278,6 +7278,149 @@ async fn a_burst_with_a_receipt_gets_no_second_one_when_work_is_handed_on() {
     assert_eq!(sent.len(), 1, "{sent:?}");
 }
 
+/// An assistant message with the phase the engine gave it.
+fn phased(
+    id: &ThreadId,
+    item: &str,
+    turn: &str,
+    text: &str,
+    said_as: goat2_contracts::AssistantMessagePhase,
+) -> Box<goat2_contracts::TurnItem> {
+    let mut item = assistant_item(id, &ItemId::new(item), turn, text);
+    if let TurnItemBody::AssistantMessage { phase, .. } = &mut item.body {
+        *phase = Some(said_as);
+    }
+    Box::new(item)
+}
+
+/// A provider retry cuts a note and goes on with another message: the note is not kept as an answer.
+#[tokio::test]
+async fn commentary_cut_by_a_provider_retry_never_becomes_an_answer() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "cr-1", "is the browser free?").await;
+    eventually("running", || running(&t, &id)).await;
+    let turn_id = t.fake.active_turn(&id).unwrap();
+    let commentary = goat2_contracts::AssistantMessagePhase::Commentary;
+    t.fake.emit(
+        &id,
+        EngineEvent::ItemStarted {
+            turn_id: turn_id.clone(),
+            item: phased(&id, "cr-note", &turn_id, "", commentary),
+        },
+    );
+    let text = goat2_contracts::ContentStreamKind::AssistantText;
+    assert!(
+        t.fake
+            .content_delta(&id, ItemId::new("cr-note"), text, "Looking at the browser")
+    );
+    t.fake.emit(
+        &id,
+        EngineEvent::ProviderRetry {
+            turn_id,
+            failure: goat2_contracts::ProviderFailure {
+                class: goat2_contracts::ProviderFailureClass::TransportError,
+                message: "stream disconnected before completion".into(),
+                code: None,
+                retryable: Some(true),
+                reset_at: None,
+                log: None,
+            },
+            retry: goat2_contracts::ProviderRetry {
+                attempt: 1,
+                max_attempts: Some(5),
+                retry_delay_ms: None,
+            },
+        },
+    );
+    t.fake.finish_turn(&id, "It is free.");
+    settled(&t, &id).await;
+    let said: Vec<String> = t
+        .host
+        .store()
+        .read_after(&id, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|line| match line.event {
+            LogEvent::ItemCompleted(done) => match done.item.body {
+                TurnItemBody::AssistantMessage { text, .. } => Some(text),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, ["It is free."]);
+}
+
+/// A run that dies after a partial answer says that it failed; the part is not sent as the reply.
+#[tokio::test]
+async fn a_partial_answer_is_not_the_reply_of_a_failed_run() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "pa-1", "is the browser free?").await;
+    eventually("running", || running(&t, &id)).await;
+    let turn_id = t.fake.active_turn(&id).unwrap();
+    let partial = goat2_contracts::AssistantMessagePhase::PartialAnswer;
+    let item = phased(&id, "pa-part", &turn_id, "It is", partial);
+    t.fake.emit(
+        &id,
+        EngineEvent::ItemCompleted {
+            turn_id,
+            item,
+            locator: None,
+        },
+    );
+    t.fake.crash(&id, "engine died");
+    eventually("failure line", || !notified(&t, &id).is_empty()).await;
+    assert_eq!(
+        sent_lines(&t, &id),
+        vec![(
+            NotifyKind::Result,
+            goat2_host::bot::guards::SESSION_FAILED.to_owned(),
+            Some(goat2_contracts::NotificationSource::Fixed)
+        )]
+    );
+}
+
+/// A resumed goal runs without a message, also right after a run that had one.
+#[tokio::test]
+async fn a_resumed_goal_does_not_stream_into_a_bot_chat() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "gr-1", "keep the build green").await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "It is green.");
+    settled(&t, &id).await;
+    t.host
+        .command(ClientFrame::GoalControl {
+            req_id: "gr-req".into(),
+            client_request_id: "gr-resume".into(),
+            thread_id: id.clone(),
+            action: goat2_contracts::GoalControlAction::Resume,
+            machine: None,
+        })
+        .await
+        .expect("resume goal");
+    eventually("resumed", || running(&t, &id)).await;
+    let text = goat2_contracts::ContentStreamKind::AssistantText;
+    assert!(
+        t.fake
+            .content_delta(&id, ItemId::new("gr-text"), text, "Checking")
+    );
+    // Events are handled in order, so the text was handled when this one shows.
+    let thinking = goat2_contracts::ContentStreamKind::ReasoningText;
+    assert!(
+        t.fake
+            .content_delta(&id, ItemId::new("gr-think"), thinking, "Hm")
+    );
+    let live = || {
+        let streams = t.host.watch_thread(&id).1;
+        streams.into_iter().map(|s| s.text).collect::<Vec<_>>()
+    };
+    eventually("the reasoning streams", || !live().is_empty()).await;
+    assert_eq!(live(), ["Hm"]);
+}
+
 /// Commentary the engine names as such never streams into a bot chat; an answer does.
 #[tokio::test]
 async fn named_commentary_never_streams_into_a_bot_chat() {
@@ -7286,15 +7429,13 @@ async fn named_commentary_never_streams_into_a_bot_chat() {
     say(&t, &id, "cs-1", "is the browser free?").await;
     eventually("running", || running(&t, &id)).await;
     let turn_id = t.fake.active_turn(&id).unwrap();
-    let mut note = assistant_item(&id, &ItemId::new("cs-note"), &turn_id, "");
-    if let TurnItemBody::AssistantMessage { phase, .. } = &mut note.body {
-        *phase = Some(goat2_contracts::AssistantMessagePhase::Commentary);
-    }
+    let commentary = goat2_contracts::AssistantMessagePhase::Commentary;
+    let note = phased(&id, "cs-note", &turn_id, "", commentary);
     t.fake.emit(
         &id,
         EngineEvent::ItemStarted {
             turn_id,
-            item: Box::new(note),
+            item: note,
         },
     );
     let text = goat2_contracts::ContentStreamKind::AssistantText;

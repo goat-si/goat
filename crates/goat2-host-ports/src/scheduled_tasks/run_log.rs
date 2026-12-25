@@ -5,9 +5,10 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use goat2_contracts::leaf_directives::strip_leaf_directives;
 use goat2_contracts::{
-    InputId, InputSource, LatestRunOutcome, LogEvent, NotifyKind, RunId, ThreadId, ThreadStatus,
-    TurnItemBody,
+    AssistantMessagePhase, InputId, InputSource, LatestRunOutcome, LogEvent, NotifyKind, RunId,
+    ThreadId, ThreadStatus, TurnItemBody,
 };
 use goat2_host_store::ThreadStore;
 
@@ -65,7 +66,7 @@ pub const RUN_READ_PAGE: usize = 256;
 /// of `88df74df7a` #48256: finding a scheduled turn reads that turn, never the thread's run
 /// history). Every line of a run comes after its start, and a run id starts once (actor.rs
 /// `new_id("run")`), so the answer equals a scan of the whole log. A read error answers nothing,
-/// as that scan did.
+/// as that scan did. Working notes and lines that are only an engine directive are no reply.
 pub fn run_reply_and_notified(
     store: &dyn ThreadStore,
     thread: &ThreadId,
@@ -90,9 +91,19 @@ pub fn run_reply_and_notified(
                     if &done.run_id == run && done.item.parent_item_id.is_none() =>
                 {
                     if reply.is_none()
-                        && let TurnItemBody::AssistantMessage { text, .. } = &done.item.body
+                        && let TurnItemBody::AssistantMessage { text, phase, .. } = &done.item.body
+                        && !matches!(
+                            phase,
+                            Some(
+                                AssistantMessagePhase::Commentary
+                                    | AssistantMessagePhase::PartialAnswer
+                            )
+                        )
                     {
-                        reply = Some(text.clone());
+                        let shown = strip_leaf_directives(text, false);
+                        if text.trim().is_empty() || !shown.trim().is_empty() {
+                            reply = Some(shown.into_owned());
+                        }
                     }
                 }
                 LogEvent::UserNotified(n)

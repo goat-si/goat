@@ -67,8 +67,12 @@ impl Actor {
                         ..
                     }
                 );
-                if note && matches!(&self.phase, Phase::Running(run) if run.turn_id == turn_id) {
-                    self.host.mute_working_note(&self.id, &item.id);
+                if note
+                    && let Phase::Running(run) = &mut self.phase
+                    && run.turn_id == turn_id
+                    && self.host.mute_working_note(&self.id, &item.id)
+                {
+                    run.retry_recovery.ignore_stream(&item.id);
                 }
             }
             EngineEvent::ItemStarted { turn_id, mut item } => {
@@ -236,6 +240,9 @@ impl Actor {
                 if active
                     && let TurnItemBody::AssistantMessage { phase, text, .. } = &item.body
                     && !matches!(phase, Some(AssistantMessagePhase::Commentary))
+                    // A bot chat never shows a partial answer, so it is not the bot's reply either.
+                    && !(matches!(phase, Some(AssistantMessagePhase::PartialAnswer))
+                        && self.host.is_bot_conversation(&self.id))
                     // A blank message (an engine closing its turn with an empty final answer after
                     // the real one) never replaces the run's answer.
                     && !text.trim().is_empty()

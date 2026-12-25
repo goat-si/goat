@@ -96,6 +96,19 @@ final class BotCleanChatTests: XCTestCase {
         XCTAssertEqual(row, "It is free.\nBye.")
     }
 
+    /// The page has the finished message without its directive, so its late pieces do not start a second row.
+    func testLatePiecesOfAFinishedMessageWithADirectiveAddNothing() {
+        var reply = GoatBotLiveReply()
+        let row = GoatBotChatRow(id: "m", kind: .bot, text: "It is free.\nBye.", createdAt: Date(timeIntervalSince1970: 0))
+        _ = reply.merge(GoatBotChatSnapshot(botID: "b", chatID: "c", rows: [row]))
+        let start = "It is free.\n\(leak)\n"
+        for piece in [GoatBotReplyPiece(itemID: "m", offset: 0, text: start, isFinal: false),
+                      GoatBotReplyPiece(itemID: "m", offset: start.utf16.count, text: "Bye.", isFinal: false)] {
+            XCTAssertEqual(reply.receive(piece, now: Date()), [])
+        }
+        XCTAssertFalse(reply.isShown)
+    }
+
     func testADirectiveAloneShowsNoRow() {
         var reply = GoatBotLiveReply()
         let events = reply.receive(GoatBotReplyPiece(itemID: "m", offset: 0, text: "::browser-comp", isFinal: false), now: Date())

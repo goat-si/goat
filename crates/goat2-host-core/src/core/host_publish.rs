@@ -856,13 +856,16 @@ impl Host {
         send_live_text(&entry.tx, item_id.clone(), stream_id, stream_kind, emitted);
     }
 
-    /// The engine said this message is a bot's working note: none of its live text is sent.
-    pub(crate) fn mute_working_note(&self, id: &ThreadId, item_id: &ItemId) {
-        if self.is_bot_conversation(id) {
+    /// The engine said this message is a working note. In a bot chat none of its live text is sent
+    /// (true); other threads show it.
+    pub(crate) fn mute_working_note(&self, id: &ThreadId, item_id: &ItemId) -> bool {
+        let muted = self.is_bot_conversation(id);
+        if muted {
             let mut live = self.inner.live.lock().expect("live");
             let entry = live.entry(id.clone()).or_insert_with(new_live);
             entry.ended.insert(item_id.clone());
         }
+        muted
     }
 
     pub(crate) fn usage_update(
