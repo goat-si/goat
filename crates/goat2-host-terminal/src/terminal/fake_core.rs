@@ -340,7 +340,7 @@ impl FakeCore {
 
     /// The first process of a terminal. The fake core starts none of its own.
     pub fn set_pid(&self, address: &str, pid: u32) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.locked();
         for terminal in &mut st.terminals {
             if terminal["address"] == address {
                 terminal["pid"] = json!(pid);

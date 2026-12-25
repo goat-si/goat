@@ -6,6 +6,8 @@
 //! (pid, generation, instance) so a client checks it reached the server `host.json` describes.
 
 #[cfg(test)]
+use std::net::SocketAddr;
+#[cfg(test)]
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
