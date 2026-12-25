@@ -75,6 +75,22 @@ async function postAuthedJson(
   );
 }
 
+async function postDiscordInteraction(
+  ctx: BridgeTestContext,
+  body: string,
+  sig: { signature: string; timestamp: string },
+): Promise<Response> {
+  return handleFetch(
+    new Request("https://channels.trygoat.ai/v1/channels/discord/interactions", {
+      method: "POST",
+      headers: { "x-signature-ed25519": sig.signature, "x-signature-timestamp": sig.timestamp },
+      body,
+    }),
+    ctx.env,
+    ctx.runtime,
+  );
+}
+
 describe("Pre-parse webhook cryptographic verification & 0 B egress outbound relay", () => {
   it("verifies Slack HMAC-SHA256, rejects stale/invalid/oversized payloads, dedups, relays metadata only, and auto-unbinds on app_uninstalled", async () => {
     const ctx = await createBridgeTestContext();
@@ -181,50 +197,16 @@ describe("Pre-parse webhook cryptographic verification & 0 B egress outbound rel
     // 1. PING type 1 -> { type: 1 }
     const pingBody = JSON.stringify({ type: 1 });
     const pingSig = await signDiscordInteraction(ctx.discordKey, ctx.nowSec, pingBody);
-    const pingRes = await handleFetch(
-      new Request("https://channels.trygoat.ai/v1/channels/discord/interactions", {
-        method: "POST",
-        headers: {
-          "x-signature-ed25519": pingSig.signature,
-          "x-signature-timestamp": pingSig.timestamp,
-        },
-        body: pingBody,
-      }),
-      ctx.env,
-      ctx.runtime,
-    );
+    const pingRes = await postDiscordInteraction(ctx, pingBody, pingSig);
     expect(pingRes.status).toBe(200);
     expect((await pingRes.json() as { type: number }).type).toBe(1);
 
     // Invalid signature & stale timestamp rejected 401
-    expect(
-      (
-        await handleFetch(
-          new Request("https://channels.trygoat.ai/v1/channels/discord/interactions", {
-            method: "POST",
-            headers: { "x-signature-ed25519": "00".repeat(64), "x-signature-timestamp": pingSig.timestamp },
-            body: pingBody,
-          }),
-          ctx.env,
-          ctx.runtime,
-        )
-      ).status,
-    ).toBe(401);
+    const invalidDiscSig = { signature: "00".repeat(64), timestamp: pingSig.timestamp };
+    expect((await postDiscordInteraction(ctx, pingBody, invalidDiscSig)).status).toBe(401);
 
     const staleDiscSig = await signDiscordInteraction(ctx.discordKey, ctx.nowSec - 350, pingBody);
-    expect(
-      (
-        await handleFetch(
-          new Request("https://channels.trygoat.ai/v1/channels/discord/interactions", {
-            method: "POST",
-            headers: { "x-signature-ed25519": staleDiscSig.signature, "x-signature-timestamp": staleDiscSig.timestamp },
-            body: pingBody,
-          }),
-          ctx.env,
-          ctx.runtime,
-        )
-      ).status,
-    ).toBe(401);
+    expect((await postDiscordInteraction(ctx, pingBody, staleDiscSig)).status).toBe(401);
 
     // 2. Slash interaction caches (CH_OWNED, G_OWNED) and forwards ephemeral interactionToken (never bot token!)
     const interBody = JSON.stringify({
@@ -238,15 +220,7 @@ describe("Pre-parse webhook cryptographic verification & 0 B egress outbound rel
       member: { user: { id: "U_D1", username: "jun" } },
     });
     const interSig = await signDiscordInteraction(ctx.discordKey, ctx.nowSec, interBody);
-    const interRes = await handleFetch(
-      new Request("https://channels.trygoat.ai/v1/channels/discord/interactions", {
-        method: "POST",
-        headers: { "x-signature-ed25519": interSig.signature, "x-signature-timestamp": interSig.timestamp },
-        body: interBody,
-      }),
-      ctx.env,
-      ctx.runtime,
-    );
+    const interRes = await postDiscordInteraction(ctx, interBody, interSig);
     expect(interRes.status).toBe(200);
     expect(ctx.db.discordChannelGuilds.get("CH_OWNED")?.guild_id).toBe("G_OWNED");
 
