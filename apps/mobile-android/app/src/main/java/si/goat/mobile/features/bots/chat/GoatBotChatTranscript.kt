@@ -312,6 +312,7 @@ internal fun GoatBotTranscript(
                 item(key = transcript.streamingId ?: STREAMING_TAIL_KEY) {
                     GoatBotStreamingTailRow(
                         streamingFlow = streamingFlow, botName = botName, canAnswer = transcript.canAnswer,
+                        position = transcript.streamingPosition,
                         bodyState = bodyState, placement = placement, stepsOpenState = stepsOpenState,
                         conversationKey = conversationKey, loadAvatarImage = loadAvatarImage, onOpenArtifact = onOpenArtifact,
                         onAnswer = wrappedAnswer, onAnswerFreeform = wrappedAnswerFreeform,
@@ -328,7 +329,6 @@ internal fun GoatBotTranscript(
                         when (val row = slot.row) {
                             is GoatBotChatRow.DayStamp -> GoatBotDayStampRow(row.label)
                             is GoatBotChatRow.Item -> {
-                                val top = if (row.position == GoatBotGroupPosition.FIRST || row.position == GoatBotGroupPosition.SINGLE) 16.dp else 4.dp
                                 val stepsMark = placement.beforeRow[row.entry.id]
                                 val isOpen = longReplies.isOpen(row.entry.id)
                                 val replyFold = remember(longReplies, anchor, row.entry.id, isOpen) {
@@ -337,7 +337,7 @@ internal fun GoatBotTranscript(
                                         else anchor.openKeepingTop(grownPx) { longReplies.setOpen(row.entry.id, true) }
                                     }
                                 }
-                                Column(modifier = Modifier.fillMaxWidth().padding(top = top).quoteHighlight(row.entry.id)) {
+                                Column(modifier = Modifier.fillMaxWidth().padding(top = row.position.gapAbove).quoteHighlight(row.entry.id)) {
                                     if (stepsMark != null) {
                                         GoatBotStepsAbove(
                                             mark = stepsMark,
@@ -346,7 +346,7 @@ internal fun GoatBotTranscript(
                                         )
                                     }
                                     GoatBotEntryBody(
-                                        entry = row.entry, position = row.position, showReceipt = row.showReceipt,
+                                        entry = row.entry, position = row.position, showReceipt = row.showReceipt, hasFooter = row.hasFooter,
                                         botName = botName, canAnswer = transcript.canAnswer, state = bodyState,
                                         loadAvatarImage = loadAvatarImage, onOpenArtifact = onOpenArtifact,
                                         onAnswer = wrappedAnswer, onAnswerFreeform = wrappedAnswerFreeform,
@@ -452,6 +452,7 @@ internal fun deduplicateBotRowKeys(rows: List<GoatBotChatRow>): List<Pair<String
 @Composable
 private fun GoatBotStreamingTailRow(
     streamingFlow: StateFlow<GoatBotEntry.Bot?>,
+    position: GoatBotGroupPosition,
     botName: String,
     canAnswer: Boolean,
     bodyState: GoatBotFullUiState,
@@ -474,7 +475,7 @@ private fun GoatBotStreamingTailRow(
     val entry by streamingFlow.collectAsStateWithLifecycle()
     val current = entry ?: return
     val stepsMark = placement.beforeRow[current.id]
-    Column(modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(top = position.gapAbove)) {
         if (stepsMark != null) {
             GoatBotStepsAbove(
                 mark = stepsMark,
@@ -483,7 +484,7 @@ private fun GoatBotStreamingTailRow(
             )
         }
         GoatBotEntryBody(
-            entry = current, position = GoatBotGroupPosition.SINGLE, showReceipt = false,
+            entry = current, position = position, showReceipt = false, hasFooter = true,
             botName = botName, canAnswer = canAnswer, state = bodyState,
             loadAvatarImage = loadAvatarImage, onOpenArtifact = onOpenArtifact,
             onAnswer = onAnswer, onAnswerFreeform = onAnswerFreeform,

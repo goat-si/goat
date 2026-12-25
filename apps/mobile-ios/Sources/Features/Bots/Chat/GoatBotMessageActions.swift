@@ -275,18 +275,19 @@ extension View {
     }
 
     /// The footer of a bubble: the time or how the message was delivered, and an ellipsis menu with the actions. A long press on the
-    /// words is left to the text, whose edit menu quotes what is selected.
+    /// words is left to the text, whose edit menu quotes what is selected. Without the ellipsis, the edit menu also has the actions.
     func goatBotMessageActions<Caption: View>(
         _ text: String,
         of rowID: String,
         actions: [GoatBotBubbleAction],
         alignment: HorizontalAlignment,
         in chat: GoatBotFullViewModel,
+        showsMenu: Bool = true,
         onAction: @escaping (GoatBotBubbleAction) -> Void = { _ in },
         @ViewBuilder caption: @escaping () -> Caption
     ) -> some View {
         modifier(GoatBotMessageActionsModifier(
-            text: text, rowID: rowID, actions: actions, alignment: alignment, chat: chat, onAction: onAction, caption: caption
+            text: text, rowID: rowID, actions: actions, alignment: alignment, chat: chat, showsMenu: showsMenu, onAction: onAction, caption: caption
         ))
     }
 }
@@ -300,6 +301,7 @@ private struct GoatBotMessageActionsModifier<Caption: View>: ViewModifier {
     let alignment: HorizontalAlignment?
     /// Where a quote goes.
     let chat: GoatBotFullViewModel?
+    var showsMenu = true
     let onAction: (GoatBotBubbleAction) -> Void
     @ViewBuilder let caption: () -> Caption
     @State private var selection = GoatBotSelectTextState()
@@ -349,14 +351,20 @@ private struct GoatBotMessageActionsModifier<Caption: View>: ViewModifier {
         }
     }
 
+    private var bubbleMenu: MessageBubbleMenu? {
+        showsMenu || actions.isEmpty ? nil : MessageBubbleMenu(key: menuKey, actions: actions, perform: run)
+    }
+
     @ViewBuilder
     private func placed(_ content: Content) -> some View {
         if let alignment {
             VStack(alignment: alignment, spacing: 0) {
-                withAccessibilityActions(content).environment(\.messageSelectionQuote, selectionQuote)
+                withAccessibilityActions(content)
+                    .environment(\.messageSelectionQuote, selectionQuote)
+                    .environment(\.messageBubbleMenu, bubbleMenu)
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     caption()
-                    if !actions.isEmpty { MessageMoreMenu(key: menuKey) { items }.equatable() }
+                    if showsMenu, !actions.isEmpty { MessageMoreMenu(key: menuKey) { items }.equatable() }
                 }
             }
         } else {

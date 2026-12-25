@@ -14,7 +14,7 @@
 
     <!-- Settings > Machines (S2-P1-14) -->
     <string name="settings_machines_empty_detail">将此手机与运行 GOAT 的电脑配对，即可在此访问其机器人、会话和审批。</string>
-    <string name="settings_machines_no_hub_selected">未选择 Hub</string>
+    <string name="settings_machines_no_hub_selected">未选择主电脑</string>
     <string name="settings_machines_hub_summary">始终在线的主设备，负责协调您的设备群、移动端同步与机器人。</string>
     <string name="settings_machines_fleet_online_count">设备群 %1$d/%2$d 在线</string>
     <string name="settings_machines_saved_environment">已保存的环境</string>

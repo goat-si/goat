@@ -141,6 +141,8 @@ internal fun GoatBotProseRow(
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
     failureDetail: String? = null,
+    /** Only the last bubble of a group has the time and the "..." under it. The others open their actions with a long press. */
+    hasFooter: Boolean = true,
 ) {
     val colors = GoatTheme.colors
     val context = LocalContext.current
@@ -188,6 +190,9 @@ internal fun GoatBotProseRow(
         (position == GoatBotGroupPosition.LAST || position == GoatBotGroupPosition.SINGLE)
     val isFailure = tone == GoatBotBotTone.FAILURE
     val cardTag = entryId?.let { "goat-bot-reply-card-$it" }
+    var menuOpen by remember(entryId) { mutableStateOf(false) }
+    val open = remember(entryId) { { menuOpen = true } }
+    val openMenu = open.takeUnless { hasFooter || messageActions.isEmpty() }
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.Start,
@@ -216,7 +221,9 @@ internal fun GoatBotProseRow(
                 )
             }
         }
-        Surface(
+        GoatBotBubbleSurface(
+            onOpenMenu = openMenu,
+            menu = { if (menuOpen) GoatBotMessageMenu(messageActions, performAction, onDismiss = { menuOpen = false }) },
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (cardTag != null) Modifier.testTag(cardTag) else Modifier)
@@ -236,12 +243,7 @@ internal fun GoatBotProseRow(
                 ),
             shape = goatBotReplyCardShape(position),
             color = if (isFailure) colors.dangerSurface else colors.card,
-            border = BorderStroke(
-                GoatTokens.BorderWidth,
-                if (isFailure) colors.dangerBorder else colors.border,
-            ),
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
+            borderColor = if (isFailure) colors.dangerBorder else colors.border,
         ) {
             Column(
                 modifier = Modifier
@@ -279,7 +281,7 @@ internal fun GoatBotProseRow(
                 }
             }
         }
-        GoatBotMessageFooter(
+        if (hasFooter) GoatBotMessageFooter(
             actions = messageActions,
             onSelect = performAction,
             isOwn = false,

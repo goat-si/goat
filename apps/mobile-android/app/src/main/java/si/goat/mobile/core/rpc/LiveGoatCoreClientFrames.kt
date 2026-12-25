@@ -229,7 +229,7 @@ internal class LiveGoatCoreClientFrames(
     fun onEnvironmentDisconnected(environmentId: String) {
         cardDigests.clearEnvironment(environmentId)
         cardsStore.onEnvironmentDisconnected(environmentId); groupsAndJobs.disconnect(environmentId)
-        inbox.onDisconnected(environmentId)
+        inbox.onDisconnected(environmentId); firstCards?.endConnection(environmentId)
         onEnvironmentDisconnectedCallback?.invoke(environmentId)
     }
     fun projectsForEnvironment(environmentId: String): List<LiveProjectRecord> = cardsStore.projectsForEnvironment(environmentId)
@@ -435,7 +435,8 @@ internal class LiveGoatCoreClientFrames(
             }
             "cards_caught_up" -> {
                 firstCards?.leftOut(environmentId, root)?.forEach { cardDigests.invalidate(it.compositeId); cardsStore.removeCard(environmentId, it.environmentId, it.threadId); firstCards?.forgetSaved(environmentId, it) }
-                cardsStore.handleCardsCaughtUp(environmentId, root, isOnlyActive = firstCards?.sendsOnlyActive(environmentId) == true)
+                val showsAlready = cardsStore.handleCardsCaughtUp(environmentId, root, isOnlyActive = firstCards?.sendsOnlyActive(environmentId) == true)
+                if (showsAlready && root.isNull("machine")) firstCards?.noteAnswer(environmentId)
             }
             "terminal_status", "terminal_exited", "terminal_opened", "terminal_closed",
             "terminal_removed", "terminal_changed", "terminals", "terminals_snapshot", "terminal_resume" -> {

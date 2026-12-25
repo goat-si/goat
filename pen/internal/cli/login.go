@@ -164,7 +164,7 @@ func (l *loginRun) run(ctx context.Context) error {
 		return err
 	}
 	l.tok, l.signedIn = tok, time.Now()
-	fmt.Fprintf(l.stdout, "signed in as %s\n", safe(tok.Account.Email))
+	fmt.Fprintf(l.stdout, "signed in as %s\n", shownEmail(tok.Account.Email))
 	cur, err := mesh.Load(l.st)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -199,7 +199,7 @@ func (l *loginRun) run(ctx context.Context) error {
 // another Google account gets no reset advice: binding it to this one would replace that binding.
 func multiMemberRefusal(meshID string, v *mesh.View, tok *login.Token) error {
 	head := fmt.Sprintf("this machine is in mesh %s with %d members, and %s is registered with mesh %s (an account holds one mesh); "+
-		"to join that mesh, goat2-pen leave first", meshID, len(v.Members), safe(tok.Account.Email), tok.Mesh.MeshID)
+		"to join that mesh, goat2-pen leave first", meshID, len(v.Members), shownEmail(tok.Account.Email), tok.Mesh.MeshID)
 	if v.Account != nil && v.Account.Sub != tok.Account.Sub {
 		return fmt.Errorf("%s. Mesh %s is bound to another account", head, meshID)
 	}
@@ -232,7 +232,7 @@ func (l *loginRun) bindAgain(ctx context.Context, meshID string) error {
 	if err := daemon.Call(l.st, daemon.Request{Op: "login-bind", Account: &acct}, &r); err != nil {
 		return err
 	}
-	fmt.Fprintf(l.stdout, "mesh %s is bound to %s again\n", meshID, safe(l.tok.Account.Email))
+	fmt.Fprintf(l.stdout, "mesh %s is bound to %s again\n", meshID, shownEmail(l.tok.Account.Email))
 	return nil
 }
 
@@ -240,11 +240,11 @@ func (l *loginRun) bindAgain(ctx context.Context, meshID string) error {
 func bindAgainQuestion(meshID string, cur *mesh.Account, want mesh.Account, email string) string {
 	switch {
 	case cur == nil:
-		return fmt.Sprintf("Mesh %s is not bound to a Google account. Bind it to %s again?", meshID, safe(email))
+		return fmt.Sprintf("Mesh %s is not bound to a Google account. Bind it to %s again?", meshID, shownEmail(email))
 	case cur.Sub == want.Sub:
 		return fmt.Sprintf("Mesh %s is bound to an older login key (%s). Bind it to the service's current key %s?", meshID, cur.LoginKey.Kid, want.LoginKey.Kid)
 	}
-	return fmt.Sprintf("Mesh %s is bound to another Google account (sub %s). Bind it to %s instead?", meshID, safe(cur.Sub), safe(email))
+	return fmt.Sprintf("Mesh %s is bound to another Google account (sub %s). Bind it to %s instead?", meshID, safe(cur.Sub), shownEmail(email))
 }
 
 func otherAccountWarning(meshID, sub string) string {
@@ -256,12 +256,12 @@ func (l *loginRun) foundAndBind(ctx context.Context, cur *mesh.Store) error {
 	if cur != nil && l.ownerSet {
 		return errors.New("--owner can only be used when initializing a new mesh")
 	}
-	q := fmt.Sprintf("No mesh is registered for %s. Found a mesh with this machine and bind it to %s?", safe(l.tok.Account.Email), safe(l.tok.Account.Email))
+	q := fmt.Sprintf("No mesh is registered for %s. Found a mesh with this machine and bind it to %s?", shownEmail(l.tok.Account.Email), shownEmail(l.tok.Account.Email))
 	if cur != nil {
 		v := cur.View()
 		if n := len(v.Members); n > 1 {
-			fmt.Fprintf(l.stdout, "warning: mesh %s has %d other members; binding it lets every machine that signs in as %s join them\n", cur.MeshID, n-1, safe(l.tok.Account.Email))
-			q = fmt.Sprintf("No mesh is registered for %s. Bind this machine's mesh %s (%d members) to %s?", safe(l.tok.Account.Email), cur.MeshID, n, safe(l.tok.Account.Email))
+			fmt.Fprintf(l.stdout, "warning: mesh %s has %d other members; binding it lets every machine that signs in as %s join them\n", cur.MeshID, n-1, shownEmail(l.tok.Account.Email))
+			q = fmt.Sprintf("No mesh is registered for %s. Bind this machine's mesh %s (%d members) to %s?", shownEmail(l.tok.Account.Email), cur.MeshID, n, shownEmail(l.tok.Account.Email))
 		}
 		if v.Account != nil && v.Account.Sub != l.tok.Account.Sub {
 			fmt.Fprintln(l.stdout, otherAccountWarning(cur.MeshID, v.Account.Sub))
@@ -292,7 +292,7 @@ func (l *loginRun) foundAndBind(ctx context.Context, cur *mesh.Store) error {
 	if err := l.register(ctx, r.Status.MeshID); err != nil {
 		return err
 	}
-	fmt.Fprintf(l.stdout, "mesh %s is bound to %s; other machines join it with goat2-pen login\n", r.Status.MeshID, safe(l.tok.Account.Email))
+	fmt.Fprintf(l.stdout, "mesh %s is bound to %s; other machines join it with goat2-pen login\n", r.Status.MeshID, shownEmail(l.tok.Account.Email))
 	return nil
 }
 
@@ -356,7 +356,7 @@ func (l *loginRun) relayContext(ctx context.Context) context.Context {
 // join asks, joins the offered mesh through the first member to answer, syncs and starts the node.
 func (l *loginRun) join(ctx context.Context) error {
 	offer := l.tok.Mesh
-	fmt.Fprintf(l.stdout, "%s is registered with mesh %s:\n", safe(l.tok.Account.Email), offer.MeshID)
+	fmt.Fprintf(l.stdout, "%s is registered with mesh %s:\n", shownEmail(l.tok.Account.Email), offer.MeshID)
 	for _, m := range offer.Members {
 		fmt.Fprintf(l.stdout, "  %-20s %s\n", m.Name, fingerprintOf(m.NoisePub))
 	}
@@ -576,7 +576,7 @@ func RunLogout(args []string, stdout, stderr io.Writer) int {
 		if err := os.Remove(st.Path(loginFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fail(stderr, err)
 		}
-		fmt.Fprintf(stdout, "signed out of %s; this node stays in mesh %s (goat2-pen leave leaves it)\n", safe(ls.Email), ls.MeshID)
+		fmt.Fprintf(stdout, "signed out of %s; this node stays in mesh %s (goat2-pen leave leaves it)\n", shownEmail(ls.Email), ls.MeshID)
 	} else if hadAccount {
 		fmt.Fprintln(stdout, "signed out on this machine; this node stays in its mesh (goat2-pen leave leaves it)")
 	} else if !pending {

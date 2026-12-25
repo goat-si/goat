@@ -37,7 +37,7 @@ data class MobileHubCandidateEvaluation(
 data class HubConfirmDialogCopy(
     val title: String,
     val message: String,
-    val confirmLabel: String = "Set as Hub",
+    val confirmLabel: String = "Set as main computer",
     val cancelLabel: String = "Cancel",
 )
 
@@ -272,7 +272,7 @@ fun evaluateMobileHubCandidate(
 }
 
 const val HUB_LAPTOP_WARNING =
-    "Laptops sleep when closed. Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server."
+    "Laptops sleep when closed. The main computer works best when it is always on, like a Mac Studio, Mac mini, or Linux server."
 
 /** Matches RN SettingsEnvironmentDetailRouteScreen.tsx:148-167. */
 fun hubConfirmDialogCopy(
@@ -280,25 +280,25 @@ fun hubConfirmDialogCopy(
     currentHubName: String?,
     evaluation: MobileHubCandidateEvaluation,
 ): HubConfirmDialogCopy {
-    val current = currentHubName ?: "your current Hub"
+    val current = currentHubName ?: "your current main computer"
     val base = if (evaluation.currentHubOffline) {
-        "$current is currently offline. Make $targetName your primary Hub? $current stays saved on this phone and will reconnect when it returns."
+        "$current is currently offline. Make $targetName your main computer? $current stays saved on this phone and will reconnect when it returns."
     } else {
-        "Move primary Hub routing from $current to $targetName? $current stays saved on this phone and active threads finish where they started."
+        "Change your main computer from $current to $targetName? $current stays saved on this phone and active threads finish where they started."
     }
     val body = if (evaluation.sleepProne) "$base\n\n$HUB_LAPTOP_WARNING" else base
     return HubConfirmDialogCopy(
-        title = "Set $targetName as Hub?",
+        title = "Set $targetName as main computer?",
         message = body,
     )
 }
 
 /** Matches RN SettingsEnvironmentDetailRouteScreen.tsx:332-336. */
 fun hubDisabledReasonCopy(reason: MobileHubDisabledReason): String = when (reason) {
-    MobileHubDisabledReason.DISABLED -> "Enable this machine before setting it as Hub."
-    MobileHubDisabledReason.OUTDATED -> "Update GOAT on this machine before setting it as Hub."
+    MobileHubDisabledReason.DISABLED -> "Enable this machine before setting it as main computer."
+    MobileHubDisabledReason.OUTDATED -> "Update GOAT on this machine before setting it as main computer."
     MobileHubDisabledReason.OFFLINE, MobileHubDisabledReason.ALREADY_HUB ->
-        "Connect this machine before setting it as Hub."
+        "Connect this machine before setting it as main computer."
 }
 
 /** Matches packages/shared/src/authScopeOptions.ts:116-129. */

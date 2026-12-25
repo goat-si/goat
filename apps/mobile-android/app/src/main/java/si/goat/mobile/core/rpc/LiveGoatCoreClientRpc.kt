@@ -272,8 +272,8 @@ internal class LiveGoatCoreClientRpc(
         return awaited
     }
 
-    fun failPendingRpcsForEnvironment(environmentId: String, message: String) {
-        clearHostGateFlags(environmentId)
+    fun failPendingRpcsForEnvironment(environmentId: String, message: String, isHostGone: Boolean = true) {
+        if (isHostGone) clearHostGateFlags(environmentId)
         val (matching, cancelledIds) = synchronized(lock) {
             val toFail = LinkedHashSet<PendingWaiter>()
             val toCancel = ArrayList<String>()

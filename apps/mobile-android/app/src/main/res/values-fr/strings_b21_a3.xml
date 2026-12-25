@@ -117,7 +117,7 @@
     <string name="b21_machine_title">Machine par défaut sur %1$s</string>
     <string name="b21_machine_detail">Les nouvelles tâches démarrent ici, sauf si vous choisissez une autre machine.</string>
     <string name="b21_machine_last">Dernier utilisé</string>
-    <string name="b21_machine_hub">Hub</string>
+    <string name="b21_machine_hub">Ordinateur principal</string>
     <string name="b21_machine_offline">Hors ligne</string>
     <string name="b21_machine_update">Mettez à jour GOAT sur %1$s pour choisir une machine par défaut.</string>
     <string name="b21_machine_not_saved">L’ordinateur n’a pas enregistré le paramètre.</string>

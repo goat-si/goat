@@ -70,16 +70,16 @@
     <string name="b22_pairing_relay_limit">El relé está limitando las conexiones ahora mismo. Espera un minuto y vuelve a intentarlo.</string>
     <string name="b22_pairing_step_tailscale">Tailscale</string>
     <string name="b22_pairing_step_network">Red</string>
-    <string name="b22_pairing_step_hub">Respuesta del hub</string>
+    <string name="b22_pairing_step_hub">Respuesta del ordenador</string>
     <string name="b22_pairing_step_code">Código de emparejamiento</string>
     <string name="b22_pairing_state_passed">Correcto</string>
     <string name="b22_pairing_state_failed">Fallido</string>
     <string name="b22_pairing_state_unchecked">Sin comprobar</string>
     <string name="b22_pairing_advice_offline">Este teléfono está sin conexión. Conéctate a Wi-Fi o datos móviles e inténtalo de nuevo.</string>
-    <string name="b22_pairing_advice_tailnet">No se puede acceder al hub por Tailscale. Abre Tailscale en este teléfono, actívalo e inicia sesión en la misma tailnet que el hub. Si ya está activo, comprueba que el hub esté despierto.</string>
-    <string name="b22_pairing_advice_network">No se puede acceder a esta dirección. Comprueba que el teléfono esté en la misma red que el hub o usa el código QR de Tailscale del hub.</string>
-    <string name="b22_pairing_advice_hub">La dirección respondió, pero no como un hub de GOAT compatible. Comprueba la dirección y que GOAT esté actualizado en el hub.</string>
-    <string name="b22_pairing_advice_code">El hub rechazó el código de emparejamiento. Puede estar usado o caducado. Muestra un nuevo código QR en el hub y vuelve a escanear.</string>
+    <string name="b22_pairing_advice_tailnet">No se puede acceder al ordenador por Tailscale. Abre Tailscale en este teléfono, actívalo e inicia sesión en la misma tailnet que el ordenador. Si ya está activo, comprueba que el ordenador esté despierto.</string>
+    <string name="b22_pairing_advice_network">No se puede acceder a esta dirección. Comprueba que el teléfono esté en la misma red que el ordenador o usa el código QR de Tailscale del ordenador.</string>
+    <string name="b22_pairing_advice_hub">La dirección respondió, pero no como un ordenador con un GOAT compatible. Comprueba la dirección y que GOAT esté actualizado en el ordenador.</string>
+    <string name="b22_pairing_advice_code">El ordenador rechazó el código de emparejamiento. Puede estar usado o caducado. Muestra un nuevo código QR en el ordenador y vuelve a escanear.</string>
     <!-- Settings, Channels -->
     <string name="b22_channels_mode_full">Acceso completo</string>
     <string name="b22_channels_mode_auto">Automático</string>

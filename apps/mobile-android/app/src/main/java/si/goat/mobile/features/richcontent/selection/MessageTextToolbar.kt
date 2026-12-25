@@ -9,12 +9,13 @@ import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
 import si.goat.mobile.features.richcontent.RichContentSharing
 
-internal data class MessageToolbarLabels(val quote: String, val share: String)
+internal data class MessageToolbarLabels(val quote: String, val menu: String, val share: String)
 
-/** The system's floating toolbar over selected words, as Compose shows it, with Quote reply and Share. */
+/** The system's floating toolbar over selected words, as Compose shows it, with Quote reply, the message's actions and Share. */
 internal class MessageTextToolbar(private val view: View, private val clipboard: SelectionClipboard) : TextToolbar {
-    var labels = MessageToolbarLabels("", "")
+    var labels = MessageToolbarLabels("", "", "")
     var onQuote: ((String) -> Unit)? = null
+    var onMenu: (() -> Unit)? = null
 
     private var mode: ActionMode? = null
     private var area = Rect.Zero
@@ -48,6 +49,7 @@ internal class MessageTextToolbar(private val view: View, private val clipboard:
         when (item) {
             Item.COPY, Item.SHARE -> onCopy != null
             Item.QUOTE -> onCopy != null && onQuote != null
+            Item.MENU -> onMenu != null
             Item.SELECT_ALL -> onSelectAll != null
         }
     }
@@ -69,6 +71,7 @@ internal class MessageTextToolbar(private val view: View, private val clipboard:
             when (Item.entries.firstOrNull { it.id == item.itemId } ?: return false) {
                 Item.COPY -> onCopy?.invoke()
                 Item.QUOTE -> onCopy?.let(clipboard::take)?.let { onQuote?.invoke(it) }
+                Item.MENU -> onMenu?.invoke()
                 Item.SELECT_ALL -> {
                     onSelectAll?.invoke()
                     // Compose does not say that everything is selected now.
@@ -94,6 +97,7 @@ internal class MessageTextToolbar(private val view: View, private val clipboard:
             val title = when (item) {
                 Item.COPY -> view.resources.getString(android.R.string.copy)
                 Item.QUOTE -> labels.quote
+                Item.MENU -> labels.menu
                 Item.SELECT_ALL -> view.resources.getString(android.R.string.selectAll)
                 Item.SHARE -> labels.share
             }
@@ -101,5 +105,5 @@ internal class MessageTextToolbar(private val view: View, private val clipboard:
         }
     }
 
-    private enum class Item(val id: Int) { COPY(1), QUOTE(2), SELECT_ALL(3), SHARE(4) }
+    private enum class Item(val id: Int) { COPY(1), QUOTE(2), MENU(5), SELECT_ALL(3), SHARE(4) }
 }

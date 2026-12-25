@@ -188,7 +188,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     if (!card || card.machine) return;
     if (isThreadManuallyUnread(id)) return;
     clearThreadManualUnread(id);
-    void client.command({ type: "mark_read", threadId: id, seq: card.appliedSeq, ...(client.readAttended() && !readByPerson() ? { attended: false } : {}) }).catch(() => undefined);
+    void client.command({ type: "mark_read", threadId: id, seq: card.appliedSeq, ...(client.readAttended() && !readByPerson(client, id) ? { attended: false } : {}) }).catch(() => undefined);
   });
   useAttendedRead(chatKey);
   // ratchet-allow react-effect-hooks -- Mark the visible bot chat read on open, card arrival, focus return, and leave so host unread state stays synced.

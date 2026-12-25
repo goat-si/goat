@@ -2,6 +2,7 @@ package si.goat.mobile.core.rpc
 
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -34,6 +35,9 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
 
     /** The connections that are still being set up. Their request is held at the end of it. */
     private val opening = ConcurrentHashMap<String, String>()
+
+    /** The computers whose list has not come yet on this connection. Without it nobody knows whether there are threads. */
+    private val unanswered = HashSet<String>()
 
     /** A held request goes out, and a hub change asks again, one after the other. So the last request knows the current hub. */
     private val sending = Any()
@@ -127,8 +131,20 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
 
     /** The bot roster gives up on an answer 45 s after it was asked for. */
     fun limitRosterWait(environmentId: String, socketId: String, isSent: Boolean) {
-        if (!isSent) rt.frames.botRoster.fail(environmentId, socketId)
-        else rt.scope.launch { delay(ROSTER_WAIT_MS); rt.frames.botRoster.fail(environmentId, socketId) }
+        fun giveUp() {
+            rt.frames.botRoster.fail(environmentId, socketId)
+            if (socketOf(environmentId) == socketId) noteAnswer(environmentId)
+        }
+        if (!isSent) giveUp() else rt.scope.launch { delay(ROSTER_WAIT_MS); giveUp() }
+    }
+
+    /** The whole list of this computer is on the screen, or nobody waits for it any more. */
+    fun noteAnswer(environmentId: String) = publishUnanswered { remove(environmentId) }
+
+    private fun publishUnanswered(change: HashSet<String>.() -> Boolean): Unit = synchronized(unanswered) {
+        if (!unanswered.change()) return
+        val waits = unanswered.isNotEmpty()
+        rt.workspaceFlow.update { if (it.awaitsThreads == waits) it else it.copy(awaitsThreads = waits) }
     }
 
     fun endOpenRequest(environmentId: String) {
@@ -142,6 +158,13 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
         if (opening[environmentId] == socketId) return
         forgetConnection(environmentId)
         opening[environmentId] = socketId
+        publishUnanswered { add(environmentId) }
+    }
+
+    /** The connection is gone, so its list will not come. */
+    fun endConnection(environmentId: String) {
+        forgetConnection(environmentId)
+        noteAnswer(environmentId)
     }
 
     fun finishConnection(environmentId: String, socketId: String) {
@@ -222,7 +245,7 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
     fun clearEnvironment(environmentId: String) {
         hellos.remove(environmentId)
         asked.remove(environmentId)
-        forgetConnection(environmentId)
+        endConnection(environmentId)
         synchronized(answers) { answers.remove(environmentId) }
     }
 

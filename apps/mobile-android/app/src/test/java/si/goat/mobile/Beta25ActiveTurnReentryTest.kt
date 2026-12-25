@@ -605,7 +605,7 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
         bridge.frame("""{"type":"host_status","subId":"$question"}""")
         advanceTimeBy(2_800)
         assertTrue("It answered once", bridge.closedSocketIds.none { it.first == socket })
-        advanceTimeBy(500)
+        advanceTimeBy(5_100) // A second socket is on its way since the first change, and has eight seconds.
         assertTrue(bridge.closedSocketIds.any { it.first == socket })
     }
 
@@ -622,6 +622,8 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
         runCurrent()
         assertEquals("One at a time", 1, bridge.sentRawTextFrames.count { it.first == socket && "subscribe_host_status" in it.second })
         advanceTimeBy(5_100)
+        assertTrue("A second socket is on its way", bridge.closedSocketIds.none { it.first == socket })
+        advanceTimeBy(3_000)
         assertTrue("Silence ends it", bridge.closedSocketIds.any { it.first == socket })
     }
 

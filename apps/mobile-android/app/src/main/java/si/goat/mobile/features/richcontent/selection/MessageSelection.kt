@@ -37,6 +37,9 @@ import si.goat.mobile.R
 /** Puts selected words into the composer as a quote. Null where nothing can be quoted, and then the toolbar does not offer it. */
 internal val LocalMessageQuote = compositionLocalOf<((String) -> Unit)?> { null }
 
+/** Opens the actions of the whole message. Null where the message has a "..." of its own. */
+internal val LocalMessageMenu = compositionLocalOf<(() -> Unit)?> { null }
+
 /**
  * Whether the words of a message have the focus, which they take when somebody selects them. A selection ends with its focus, so what
  * clears the focus to close the keyboard asks here first: the composer does not have it then.
@@ -72,7 +75,8 @@ private class MessageKeepsItsPlace : BringIntoViewResponder {
 
 /**
  * Text that a long press selects in place, with the system's handles. The floating toolbar has Copy, Quote reply (with
- * [LocalMessageQuote], unless [canQuote] is false), Select all and Share. They take the words as they are read, see [selectedWords].
+ * [LocalMessageQuote], unless [canQuote] is false), the message's actions (with [LocalMessageMenu]), Select all and Share. Copy, Quote
+ * reply and Share take the words as they are read, see [selectedWords].
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -85,13 +89,17 @@ internal fun MessageSelectionContainer(modifier: Modifier = Modifier, canQuote: 
         // The message gives the focus back, or the feed would scroll to it when the composer grows with the quote.
         { words: String -> focus.clearFocus(); take(words) }
     }
-    val labels = MessageToolbarLabels(quote = stringResource(R.string.b33_quote_reply), share = stringResource(R.string.action_share))
+    val menu = LocalMessageMenu.current?.let { open -> { focus.clearFocus(); open() } }
+    val labels = MessageToolbarLabels(
+        quote = stringResource(R.string.b33_quote_reply), menu = stringResource(R.string.b23t_message_actions), share = stringResource(R.string.action_share),
+    )
     val clipboard = remember(systemClipboard) { SelectionClipboard(systemClipboard) }
     val toolbar = remember(view, clipboard) { MessageTextToolbar(view, clipboard) }
     val keepsPlace = remember { MessageKeepsItsPlace() }
     SideEffect {
         toolbar.labels = labels
         toolbar.onQuote = quote
+        toolbar.onMenu = menu
     }
     DisposableEffect(toolbar) { onDispose { MessageSelectionFocus.changed(toolbar, false) } }
     CompositionLocalProvider(LocalClipboardManager provides clipboard, LocalTextToolbar provides toolbar) {

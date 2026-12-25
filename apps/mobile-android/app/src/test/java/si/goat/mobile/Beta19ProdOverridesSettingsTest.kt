@@ -858,10 +858,10 @@ class Beta19ProdOverridesSettingsTest {
 
         val texts = collectSemanticsTexts(activity)
         assertFalse("Must NOT leak English 'Use Mac mini' in KO", texts.any { it == "Use Mac mini" })
-        assertFalse("Must NOT leak English 'Set Mac mini as Hub' in KO", texts.any { it == "Set Mac mini as Hub" })
-        assertFalse("Must NOT leak English 'Hub (Mac Studio) is offline' in KO", texts.any { it == "Hub (Mac Studio) is offline" })
+        assertFalse("Must NOT leak English 'Set Mac mini as main computer' in KO", texts.any { it == "Set Mac mini as main computer" })
+        assertFalse("Must NOT leak English 'Main computer (Mac Studio) is offline' in KO", texts.any { it == "Main computer (Mac Studio) is offline" })
         assertFalse("Must NOT leak English 'Fleet 1/2 online' in KO", texts.any { it == "Fleet 1/2 online" })
-        assertTrue("Must show Korean Hub recovery action", texts.any { it.contains("허브로 설정") })
+        assertTrue("Must show the Korean recovery action", texts.any { it.contains("메인 기기로 설정") })
         assertTrue("Must show Korean Use standby action", texts.any { it.contains("Mac mini 사용") })
     }
 

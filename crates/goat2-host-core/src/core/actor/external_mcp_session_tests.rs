@@ -968,7 +968,8 @@ async fn perf_r5_stdio_server_reaches_the_engine_through_the_lazy_proxy_by_defau
         std::path::Path::new(&args[8]),
         dir.path().join("cache/mcp-lazy/mcp-events.jsonl")
     );
-    assert_eq!(&args[9..], ["--", "private-server"]);
+    // This engine loads every tool list at once, so the proxy shortens large ones (lazy.rs defers_mcp_tools).
+    assert_eq!(&args[9..], ["--short-lists", "--", "private-server"]);
     assert_eq!(
         env["API_KEY"], "VAULT_REVOCATION_SENTINEL",
         "secret still reaches the server by env only"

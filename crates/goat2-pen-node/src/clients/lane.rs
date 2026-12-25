@@ -16,6 +16,7 @@ use std::time::Duration;
 use goat2_pen_proto::control::holder::HolderClient;
 use tokio::sync::broadcast::error::RecvError;
 
+use super::activity::PhoneClock;
 use super::desk::{ClientsDesk, DESK_PATHS, RevocationSignals};
 use super::lineage::{Conflict, Lineage, OwnerLineageGuard};
 use super::live::{Kind, close_handshakes, wait_closed};
@@ -51,6 +52,8 @@ pub struct ClientsConfig {
     pub revocation_ttl_ns: i128,
     /// The revocation stream's idle bound (`RevocationStreamIdleTimeout`; zero: 45 s).
     pub stream_idle: Duration,
+    /// The clock of phones' silence (`Options.PhoneNow`; tests move it).
+    pub phone_now: PhoneClock,
 }
 
 impl Default for ClientsConfig {
@@ -66,6 +69,7 @@ impl Default for ClientsConfig {
             max_revocations: 0,
             revocation_ttl_ns: 0,
             stream_idle: Duration::ZERO,
+            phone_now: Arc::new(std::time::Instant::now),
         }
     }
 }
@@ -99,6 +103,7 @@ pub struct Clients {
     pub(crate) account_epoch: AtomicU64,
     pub(crate) logged: Mutex<HashMap<&'static str, i64>>,
     pub(crate) stream_idle: Duration,
+    pub(crate) phone_now: PhoneClock,
 }
 
 impl std::fmt::Debug for Clients {
@@ -138,6 +143,7 @@ impl Clients {
             account_epoch: AtomicU64::new(1),
             logged: Mutex::new(HashMap::new()),
             stream_idle: cfg.stream_idle,
+            phone_now: Arc::clone(&cfg.phone_now),
             core,
         })
     }

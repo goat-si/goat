@@ -29,6 +29,15 @@ pub const TYPE_OWNER: &str = "owner";
 
 /// An admit made for a Google account assertion.
 pub const VIA_GOOGLE: &str = "google";
+/// The email of an admit for an account that shares none (Apple lets a person hide it; Go `NoEmail`). Every node refuses
+/// an admit via google with an empty email, and older ones always will, so the signer writes this instead and readers
+/// show no email ([email_of]).
+pub const NO_EMAIL: &str = "-";
+
+/// The account email an admit's email member stands for (empty for [NO_EMAIL]; Go `EmailOf`).
+pub fn email_of(signed: &str) -> &str {
+    if signed == NO_EMAIL { "" } else { signed }
+}
 
 /// The body version of every record of a mesh that shares its record space by admission lineage (ADR-0026).
 pub const EPOCH_SHARED: i64 = 2;

@@ -196,10 +196,10 @@ class ThreadsRenderTest {
         }
         host.pump(20)
         // Connection pill shows status text, but tap target is hidden when SettingsEnvironments is unregistered.
-        ui.assertShows("Hub unreachable")
+        ui.assertShows("Computer unreachable")
         assertFalse(
             "Unregistered SettingsEnvironments must not expose a clickable tap target",
-            ui.describeClickables().contains("Hub unreachable"),
+            ui.describeClickables().contains("Computer unreachable"),
         )
         // Zero-machines Pair machine pill is hidden when SettingsEnvironmentNew is unregistered.
         assertFalse(
@@ -238,7 +238,7 @@ class ThreadsRenderTest {
             }
         }
         openHost.pump(15)
-        openHost.click("Hub unreachable")
+        openHost.click("Computer unreachable")
         ui.assertShows("Environments screen")
         openHost.close()
     }

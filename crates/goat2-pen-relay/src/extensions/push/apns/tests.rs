@@ -180,16 +180,17 @@ async fn p3d_apns_send_delivers_signed_http2_request() {
                 "sound": "default",
                 "badge": 3,
                 "interruption-level": "active",
+                "mutable-content": 1,
             },
             "v": 1,
             "kind": PUSH_KIND_BOT_REPLY,
             "eventId": "evt-123",
         })
     );
-    // Go's field order and escapes, byte for byte.
+    // Go's field order and escapes, byte for byte. mutable-content is ours: Go's relay has no extension to wake.
     assert_eq!(
         String::from_utf8(r.body.clone()).unwrap(),
-        r#"{"aps":{"alert":{"title":"GOAT","body":"A bot replied"},"sound":"default","badge":3,"interruption-level":"active"},"v":1,"kind":"bot_reply","eventId":"evt-123"}"#
+        r#"{"aps":{"alert":{"title":"GOAT","body":"A bot replied"},"sound":"default","badge":3,"interruption-level":"active","mutable-content":1},"v":1,"kind":"bot_reply","eventId":"evt-123"}"#
     );
 }
 

@@ -193,6 +193,7 @@ fn push_seal_key_is_not_for_a_temporary_web_session() {
             account_id: ACCOUNT.into(),
             environment_id: "env".into(),
         }),
+        challenge: None,
         _guard: None,
         _temp_guard: None,
     };

@@ -107,7 +107,7 @@ class PairingNotPairedCopyTest {
 
         assertEquals("Tailscale", pairingDiagnosticStepTitle(PairingDiagnosticStepId.NETWORK, tailnet = true))
         assertEquals("Network", pairingDiagnosticStepTitle(PairingDiagnosticStepId.NETWORK, tailnet = false))
-        assertEquals("Hub responds", pairingDiagnosticStepTitle(PairingDiagnosticStepId.HUB, tailnet = false))
+        assertEquals("Computer responds", pairingDiagnosticStepTitle(PairingDiagnosticStepId.HUB, tailnet = false))
         assertEquals("Pairing code", pairingDiagnosticStepTitle(PairingDiagnosticStepId.TOKEN, tailnet = true))
 
         assertEquals(
@@ -118,28 +118,28 @@ class PairingNotPairedCopyTest {
             ),
         )
         assertEquals(
-            "Can't reach the hub over Tailscale. Open Tailscale on this phone, turn it on, and sign in to the same tailnet as the hub. If it is on, check the hub is awake.",
+            "Can't reach the computer over Tailscale. Open Tailscale on this phone, turn it on, and sign in to the same tailnet as the computer. If it is on, check the computer is awake.",
             pairingDiagnosticsCopy(
                 PairingDiagnosis(baseSteps, PairingDiagnosticStepId.NETWORK, offline = false, tailnet = true),
                 "err",
             ),
         )
         assertEquals(
-            "Can't reach this address. Check the phone is on the same network as the hub, or use the hub's Tailscale QR code.",
+            "Can't reach this address. Check the phone is on the same network as the computer, or use the computer's Tailscale QR code.",
             pairingDiagnosticsCopy(
                 PairingDiagnosis(baseSteps, PairingDiagnosticStepId.NETWORK, offline = false, tailnet = false),
                 "err",
             ),
         )
         assertEquals(
-            "The address answered, but not as a GOAT hub this app can use. Check the address and that GOAT on the hub is up to date.",
+            "The address answered, but not as a computer with a GOAT this app can use. Check the address and that GOAT on the computer is up to date.",
             pairingDiagnosticsCopy(
                 PairingDiagnosis(baseSteps, PairingDiagnosticStepId.HUB, offline = false, tailnet = false),
                 "Wrong protocol",
             ),
         )
         assertEquals(
-            "The hub rejected the pairing code. It may be used or expired. Show a new QR code on the hub and scan again.",
+            "The computer rejected the pairing code. It may be used or expired. Show a new QR code on the computer and scan again.",
             pairingDiagnosticsCopy(
                 PairingDiagnosis(baseSteps, PairingDiagnosticStepId.TOKEN, offline = false, tailnet = false),
                 "Used token",

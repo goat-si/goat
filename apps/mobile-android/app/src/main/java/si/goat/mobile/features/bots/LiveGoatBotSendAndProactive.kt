@@ -214,7 +214,7 @@ internal object LiveGoatBotSendAndProactive {
     ): M4CResult<GoatBotProactiveDraftChallenge> {
         val directEnv = LiveGoatBotRouting.resolveDirectHubEnvironmentId(route, runtime)
             ?: return if (route.isRemoteHub) {
-                M4CResult.Failure(M4CServiceError.ValidationFailed("Proactive actions require connecting directly to the Hub computer."))
+                M4CResult.Failure(M4CServiceError.ValidationFailed("Proactive actions require connecting directly to the bot's computer."))
             } else {
                 M4CResult.Failure(M4CServiceError.Offline("No host connected."))
             }
@@ -237,7 +237,7 @@ internal object LiveGoatBotSendAndProactive {
     ): M4CResult<GoatBotProactiveState> {
         val directEnv = LiveGoatBotRouting.resolveDirectHubEnvironmentId(route, runtime)
             ?: return if (route.isRemoteHub) {
-                M4CResult.Failure(M4CServiceError.ValidationFailed("Proactive actions require connecting directly to the Hub computer."))
+                M4CResult.Failure(M4CServiceError.ValidationFailed("Proactive actions require connecting directly to the bot's computer."))
             } else {
                 M4CResult.Failure(M4CServiceError.Offline("No host connected."))
             }

@@ -222,4 +222,6 @@ data class WorkspaceSnapshot(
     val cacheSummary: ClientCacheSummary = ClientCacheSummary(),
     val isOffline: Boolean = false,
     val isLoading: Boolean = false,
+    /** A connected computer has not sent its thread list yet, so an empty [threads] says nothing. */
+    val awaitsThreads: Boolean = false,
 )

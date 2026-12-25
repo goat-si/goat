@@ -232,6 +232,8 @@ sealed interface GoatBotChatRow {
         val entry: GoatBotEntry,
         val position: GoatBotGroupPosition,
         val showReceipt: Boolean,
+        /** Whether the time and the "..." stand under this bubble, see [goatBotShownRows]. */
+        val hasFooter: Boolean = true,
     ) : GoatBotChatRow {
         override val key: String
             get() = entry.id
