@@ -109,6 +109,7 @@ async fn a_start_dropped_while_it_waits_for_the_lock_leaves_the_settling_to_the_
             engine,
             follow_up_mode: FollowUpMode::Steer,
             bot_work_kind: None,
+            google_workspace_connectors: None,
         },
     )
     .unwrap();

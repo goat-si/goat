@@ -2,10 +2,10 @@ import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
 
-/// The New bot create payload follows RN MobileBotProfileSheet.tsx:191-200.
+/// The New bot create payload. The colour on screen always goes with it, unlike RN MobileBotProfileSheet.tsx:196-197.
 @MainActor
 final class NewBotRequestTests: XCTestCase {
-    func testCreateSendsNoColourWhenColourEditingIsOff() async {
+    func testCreateSendsTheColourOnScreen() async {
         let model = NewBotSheetModel(
             openedOnMachineID: "mac-studio",
             machineName: "mac-studio",
@@ -19,7 +19,7 @@ final class NewBotRequestTests: XCTestCase {
         })
         guard case .success = outcome else { return XCTFail("create should succeed") }
         XCTAssertEqual(sent.count, 1)
-        XCTAssertNil(sent.first?.colorHex)
+        XCTAssertEqual(sent.first?.colorHex, model.colorHex)
         XCTAssertEqual(sent.first?.machineID, "mac-studio")
     }
 }

@@ -25,7 +25,7 @@ struct SettingsChecklistSection: View {
                         Button {
                             model.resetChecklistRecovery()
                         } label: {
-                            Text("Reset progress")
+                            Text(GoatL10n.sourceText("Reset progress", locale: effectiveLocale))
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(palette.foreground.color)
                                 .padding(.horizontal, 12)
@@ -55,7 +55,7 @@ struct SettingsChecklistSection: View {
                     }
                         .listRowBackground(SettingsRowSurface())
                         .accessibilityLabel("\(item.localizedTitle(locale: effectiveLocale)), \(item.localizedStatusLabel(locale: effectiveLocale))")
-                        .accessibilityHint(item.description)
+                        .accessibilityHint(item.localizedDescription(locale: effectiveLocale))
                 }
                 if let errored = model.erroredMachine, let errorText = errored.connectionError, !errorText.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
@@ -164,7 +164,7 @@ struct SettingsChecklistSection: View {
                 Text(item.localizedTitle(locale: effectiveLocale))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
-                Text(item.description)
+                Text(item.localizedDescription(locale: effectiveLocale))
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)

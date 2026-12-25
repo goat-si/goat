@@ -467,26 +467,6 @@ impl MediaSpillSink {
         }
     }
 
-    /// Appends a bounded chunk of bytes, spilling to private disk staging past the threshold.
-    pub fn write_chunk(&self, chunk: Vec<u8>) -> Result<u64, MediaSpillError> {
-        let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let written = {
-                let mut guard = self.inner.lock().map_err(|_| MediaSpillError::Poisoned)?;
-                let update = guard.write_chunk(&chunk)?;
-                if let Some(u) = update {
-                    self.dispatcher.enqueue(u);
-                }
-                guard.bytes_written
-            };
-            self.dispatcher.drain(&self.callback_faults);
-            Ok(written)
-        }));
-        match outcome {
-            Ok(res) => res,
-            Err(_) => Err(MediaSpillError::Internal),
-        }
-    }
-
     /// Seals, authenticates persisted bytes & SHA-256, publishes atomically, and verifies receipt.
     pub fn finalize(&self) -> Result<MediaSpillReceipt, MediaSpillError> {
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -533,6 +513,39 @@ impl MediaSpillSink {
         .unwrap_or(0)
     }
 
+    pub fn state(&self) -> MediaSpillState {
+        std::panic::catch_unwind(AssertUnwindSafe(|| {
+            self.inner
+                .lock()
+                .map(|g| g.state)
+                .unwrap_or(MediaSpillState::Failed)
+        }))
+        .unwrap_or(MediaSpillState::Failed)
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl MediaSpillSink {
+    /// Appends a bounded chunk of bytes, spilling to private disk staging past the threshold.
+    pub fn write_chunk(&self, chunk: Vec<u8>) -> Result<u64, MediaSpillError> {
+        let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let written = {
+                let mut guard = self.inner.lock().map_err(|_| MediaSpillError::Poisoned)?;
+                let update = guard.write_chunk(&chunk)?;
+                if let Some(u) = update {
+                    self.dispatcher.enqueue(u);
+                }
+                guard.bytes_written
+            };
+            self.dispatcher.drain(&self.callback_faults);
+            Ok(written)
+        }));
+        match outcome {
+            Ok(res) => res,
+            Err(_) => Err(MediaSpillError::Internal),
+        }
+    }
+
     pub fn is_spilled(&self) -> bool {
         std::panic::catch_unwind(AssertUnwindSafe(|| {
             self.inner.lock().map(|g| g.is_spilled()).unwrap_or(false)
@@ -545,16 +558,6 @@ impl MediaSpillSink {
             self.inner.lock().map(|g| g.in_memory_bytes()).unwrap_or(0)
         }))
         .unwrap_or(0)
-    }
-
-    pub fn state(&self) -> MediaSpillState {
-        std::panic::catch_unwind(AssertUnwindSafe(|| {
-            self.inner
-                .lock()
-                .map(|g| g.state)
-                .unwrap_or(MediaSpillState::Failed)
-        }))
-        .unwrap_or(MediaSpillState::Failed)
     }
 
     pub fn callback_faults(&self) -> u64 {

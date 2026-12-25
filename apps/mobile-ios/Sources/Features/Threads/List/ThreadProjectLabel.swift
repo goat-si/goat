@@ -65,6 +65,8 @@ public struct ThreadProjectOption: Hashable, Sendable {
 
     public let key: String
     public let label: String
+    /// The label as shown: the scratch option in the app's language, every other option by its project's name.
+    public var displayLabel: String { key == Self.noProjectKey ? GoatL10n.sourceText("No project") : label }
     /// All per-machine project keys (`"<env>:<projectID>"`) unified under this option (PR #6936).
     public let memberProjectKeys: Set<String>
     /// Canonical lowercase `repositoryIdentity` when this option unifies checkouts across machines.

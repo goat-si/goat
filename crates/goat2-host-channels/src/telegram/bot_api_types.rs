@@ -120,6 +120,9 @@ pub struct TelegramMessage {
     pub text: Option<String>,
     #[serde(default)]
     pub caption: Option<String>,
+    /// The same in every message of one album.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_group_id: Option<String>,
     #[serde(default)]
     pub document: Option<TelegramDocument>,
     #[serde(default)]
@@ -153,6 +156,9 @@ pub struct TelegramUpdate {
     pub callback_query: Option<TelegramCallbackQuery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed_bot: Option<ManagedBotUpdated>,
+    /// The later parts of the album this message starts ([super::album]). Never sent by Telegram.
+    #[serde(skip)]
+    pub album: Vec<TelegramUpdate>,
 }
 
 /// Telegram Bot API 9.6 criteria for requesting creation of a managed bot via a reply keyboard button.

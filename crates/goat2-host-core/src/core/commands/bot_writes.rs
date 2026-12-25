@@ -44,6 +44,7 @@ pub(super) fn protected(host: &Host, frame: &Command) -> Result<bool, CommandErr
         | Command::ClearSession { thread_id, .. }
         | Command::RewindBranch { thread_id, .. }
         | Command::SwitchBranch { thread_id, .. }
+        | Command::PauseThreadAutomations { thread_id, .. }
         | Command::SettleThread { thread_id, .. } => host.is_bot_conversation(thread_id),
         Command::RestoreDeletedThread { receipt_id, .. } => {
             host.receipt_targets_bot_thread(receipt_id)

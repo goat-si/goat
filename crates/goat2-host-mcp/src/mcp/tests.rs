@@ -70,6 +70,8 @@ struct Fake {
     revoked_outside_tokens: std::sync::Mutex<std::collections::HashSet<String>>,
     /// Optional canned response for `thread_replies_read`.
     replies_read_response: std::sync::Mutex<Option<SurfaceResult>>,
+    /// Path and arguments of each result that was screened.
+    screened: std::sync::Mutex<Vec<(String, Value)>>,
     /// Senders created by `thread_replies_watch`, so tests can emit updates and verify drop cleanup.
     replies_watch_senders: std::sync::Mutex<Vec<tokio::sync::mpsc::Sender<()>>>,
     /// What the host's Slack connection turns on (default: not connected).

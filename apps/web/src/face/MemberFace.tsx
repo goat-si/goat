@@ -20,7 +20,7 @@ export function MemberFace({ shape, color, state, size }: {
 }) {
   const uid = useId();
   const id = memberShapeId(shape);
-  const centres = memberEyes(id);
+  const centres = memberEyes(id, state);
   const body = memberBody(id);
   const flat = size <= FLAT_MAX_PX;
   const [head, leftLid, rightLid, nod] = MEMBER_SLEEP[id];

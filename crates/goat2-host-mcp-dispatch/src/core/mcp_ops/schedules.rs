@@ -310,6 +310,11 @@ impl McpSurface {
         } else {
             None
         };
+        if bound_thread_id.is_none()
+            && let Some(refused) = self.routine_text_refusal(&caller.thread_id)
+        {
+            return refused;
+        }
 
         if let Err(refused) = scope_ceiling::refuse_wider_task(
             self,
@@ -481,7 +486,7 @@ impl McpSurface {
         let deleted = (self.bot_state().scheduled_tasks()).delete_task_with_wakes(
             &args.scheduled_task_id,
             Some(&caller_project_id),
-            |task| allow_event_routine(task, person_asked),
+            |task| allow_agent_delete(task, person_asked),
         );
         // The fence goes first: a purge asks the bound thread's actor, which may be this caller.
         drop(fenced);

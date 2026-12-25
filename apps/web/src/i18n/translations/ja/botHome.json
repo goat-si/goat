@@ -137,6 +137,7 @@
   "botHome.proactive.none": "なし",
   "botHome.proactive.openLink": "リンクを開く",
   "botHome.proactive.openPr": "PR を開く",
+  "botHome.proactive.openRule": "監視の設定",
   "botHome.proactive.openSettings": "プロアクティブ設定",
   "botHome.proactive.openThread": "スレッドを開く",
   "botHome.proactive.pause4h": "4時間停止",

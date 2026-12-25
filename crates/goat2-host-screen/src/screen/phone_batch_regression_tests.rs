@@ -164,6 +164,7 @@ async fn issue_6793_observe_and_describe_report_pause_truthfully_and_clear_ephem
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
 
     // 1) describe() queries lock_state when summary lacks locks, latches pause, and reports paused.
@@ -382,6 +383,7 @@ async fn issue_6590_phone_type_uses_safe_focus_fallback_avoiding_inline_attachme
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
 
     let _ = engine

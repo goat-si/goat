@@ -52,6 +52,27 @@ impl Actor {
                 stream_kind,
                 text,
             } => self.stream_delta(&turn_id, &item_id, stream_kind, &text),
+            // An engine that names a message's phase before its text ([EngineEvent::ItemStarted]).
+            // The text itself streams, so it never becomes a running row.
+            EngineEvent::ItemStarted { turn_id, item }
+                if matches!(
+                    item.body,
+                    TurnItemBody::AssistantMessage {
+                        phase: Some(
+                            AssistantMessagePhase::Commentary
+                                | AssistantMessagePhase::PartialAnswer
+                        ),
+                        ..
+                    }
+                ) =>
+            {
+                if let Phase::Running(run) = &mut self.phase
+                    && run.turn_id == turn_id
+                    && self.host.mute_working_note(&self.id, &item.id)
+                {
+                    run.retry_recovery.ignore_stream(&item.id);
+                }
+            }
             EngineEvent::ItemStarted { turn_id, mut item } => {
                 self.note_private_tool(&item);
                 if let Phase::Running(run) = &self.phase
@@ -217,6 +238,9 @@ impl Actor {
                 if active
                     && let TurnItemBody::AssistantMessage { phase, text, .. } = &item.body
                     && !matches!(phase, Some(AssistantMessagePhase::Commentary))
+                    // A bot chat never shows a partial answer, so it is not the bot's reply either.
+                    && !(matches!(phase, Some(AssistantMessagePhase::PartialAnswer))
+                        && self.host.is_bot_conversation(&self.id))
                     // A blank message (an engine closing its turn with an empty final answer after
                     // the real one) never replaces the run's answer.
                     && !text.trim().is_empty()

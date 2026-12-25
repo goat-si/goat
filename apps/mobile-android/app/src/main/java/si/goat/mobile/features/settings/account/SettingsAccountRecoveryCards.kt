@@ -217,7 +217,7 @@ internal object AccountRecoveryLogic {
                 "Subscription, payment methods, and invoices are managed in GOAT Cloud settings on desktop or web."
             }
             SettingsAccountPlan.FREE -> if (ko) {
-                "로컬 및 페어링된 머신 사용은 무료입니다. 플랜 업그레이드와 결제는 GOAT Desktop 또는 웹에서 관리됩니다."
+                "로컬 및 페어링된 기기 사용은 무료입니다. 플랜 업그레이드와 결제는 GOAT Desktop 또는 웹에서 관리됩니다."
             } else {
                 "Local and paired machine usage is free. Plan upgrades and billing are managed on GOAT Desktop or web."
             }
@@ -228,7 +228,7 @@ internal object AccountRecoveryLogic {
             }
         }
         val activeRunsNote = if (account.activeRunsCount > 0) {
-            if (ko) "연결된 머신에서 실행 중인 에이전트 작업 ${account.activeRunsCount}건"
+            if (ko) "연결된 기기에서 실행 중인 에이전트 작업 ${account.activeRunsCount}건"
             else "${account.activeRunsCount} active agent run(s) on paired machine"
         } else null
         val deletionHoldNote = if (account.deletionHold) {

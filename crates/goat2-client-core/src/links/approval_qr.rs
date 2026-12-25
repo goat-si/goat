@@ -184,7 +184,7 @@ fn parse_temp_web(raw: &str, rest: &str, now_sec: u64) -> Result<TempWebQrPayloa
     let nonce = params.take("n", "nonce", |v| is_base64url(v, 22, 22))?;
     let web_pub_key_hash = params.take("p", "webPubKeyHash", |v| is_base64url(v, 43, 43))?;
     let origin = params.get("o");
-    validate_origin(origin).map_err(Refusal::Invalid)?;
+    check_temp_web_origin(origin, false).map_err(Refusal::Invalid)?;
     Ok(TempWebQrPayload {
         qr_session_id,
         nonce,
@@ -313,7 +313,9 @@ fn parse_expiry(raw: &str) -> Option<u64> {
     raw.parse().ok().filter(|v| *v <= MAX_SAFE_INTEGER)
 }
 
-fn validate_origin(origin: &str) -> Result<(), String> {
+/// Whether a temporary login may name this web origin, or why not. `allow_loopback` also takes a local test server and is
+/// never set by a release.
+pub fn check_temp_web_origin(origin: &str, allow_loopback: bool) -> Result<(), String> {
     if origin.is_empty() {
         return Err("Origin must be a non-empty string".into());
     }
@@ -326,12 +328,41 @@ fn validate_origin(origin: &str) -> Result<(), String> {
     if origin.contains(['@', '?', '#', '\\']) {
         return Err("Origin must not contain userinfo, query, fragment, or backslash".into());
     }
-    if !TEMP_WEB_ALLOWED_ORIGINS.contains(&origin) {
-        return Err(format!(
-            "Origin \"{origin}\" is not in the allowed HTTPS origin allowlist"
-        ));
+    if TEMP_WEB_ALLOWED_ORIGINS.contains(&origin) {
+        return Ok(());
     }
-    Ok(())
+    match loopback_port(origin).filter(|_| allow_loopback) {
+        Some(None | Some(1..=65535)) => Ok(()),
+        Some(_) => Err("Loopback origin port must be within 1..=65535".into()),
+        None => Err(format!(
+            "Origin \"{origin}\" is not in the allowed HTTPS origin allowlist"
+        )),
+    }
+}
+
+/// The port of an `http(s)` origin on this machine (`None` without one), or `None` for any other origin.
+fn loopback_port(origin: &str) -> Option<Option<u32>> {
+    let rest = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))?;
+    let after = ["localhost", "127.0.0.1", "[::1]"]
+        .iter()
+        .find_map(|host| rest.strip_prefix(host))?;
+    if after.is_empty() {
+        return Some(None);
+    }
+    let port = after.strip_prefix(':')?;
+    let is_port = (1..=5).contains(&port.len())
+        && !port.starts_with('0')
+        && port.bytes().all(|b| b.is_ascii_digit());
+    port.parse().ok().filter(|_| is_port).map(Some)
+}
+
+/// Whether a link from outside the app asks for an approval. Those are refused everywhere: only the in-app scanner reads
+/// approval codes.
+pub fn is_blocked_approval_link(raw: &str) -> bool {
+    let trimmed = raw.trim_matches(is_js_whitespace);
+    strip_scheme(trimmed).is_some() || is_external_approval_link(trimmed)
 }
 
 fn strip_scheme(raw: &str) -> Option<&str> {

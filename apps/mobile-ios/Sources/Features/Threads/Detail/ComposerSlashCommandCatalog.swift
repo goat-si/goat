@@ -51,43 +51,43 @@ public struct ComposerSlashContext: Sendable, Equatable {
 public enum ComposerSlashCommandCatalog {
     public static func commands(_ context: ComposerSlashContext) -> [ComposerSlashCommand] {
         var result: [ComposerSlashCommand] = [
-            ComposerSlashCommand(name: "model", description: "Switch model", action: .openModelPicker),
+            ComposerSlashCommand(name: "model", description: GoatL10n.sourceText("Switch model"), action: .openModelPicker),
         ]
         if context.canOpenStatus {
-            result.append(ComposerSlashCommand(name: "status", description: "Show session status", action: .openStatus))
+            result.append(ComposerSlashCommand(name: "status", description: GoatL10n.sourceText("Show session status"), action: .openStatus))
         }
         let offersBoard = context.hasThread && context.canOpenBoard
         if offersBoard {
-            result.append(ComposerSlashCommand(name: "board", description: "Open the board", action: .openBoard))
+            result.append(ComposerSlashCommand(name: "board", description: GoatL10n.sourceText("Open the board"), action: .openBoard))
         }
         if context.offersSecret {
             result.append(ComposerSlashCommand(name: "secret", description: SecretVaultL10n.pick("비공개 키 추가", "Add a private key"), action: .addSecret))
         }
         if ComposerPlanMode.isEnabled && context.providerOffersPlan {
             result.append(
-                ComposerSlashCommand(name: "plan", description: "Switch to plan mode", action: .setInteractionMode(.plan))
+                ComposerSlashCommand(name: "plan", description: GoatL10n.sourceText("Switch to plan mode"), action: .setInteractionMode(.plan))
             )
             result.append(
                 ComposerSlashCommand(
                     name: "default",
-                    description: "Switch to default mode",
+                    description: GoatL10n.sourceText("Switch to default mode"),
                     action: .setInteractionMode(.build)
                 )
             )
         }
         if context.atMessageStart {
             if context.sideChatAllowed {
-                result.append(ComposerSlashCommand(name: "side", description: "Ask a side question", action: .insert("/side ")))
-                result.append(ComposerSlashCommand(name: "btw", description: "Same as /side", action: .insert("/btw ")))
+                result.append(ComposerSlashCommand(name: "side", description: GoatL10n.sourceText("Ask a side question"), action: .insert("/side ")))
+                result.append(ComposerSlashCommand(name: "btw", description: GoatL10n.sourceText("Same as /side"), action: .insert("/btw ")))
             }
             if context.offersFork {
-                result.append(ComposerSlashCommand(name: "fork", description: "Fork this thread", action: .fork))
+                result.append(ComposerSlashCommand(name: "fork", description: GoatL10n.sourceText("Fork this thread"), action: .fork))
             }
             if context.canClear {
                 result.append(
                     ComposerSlashCommand(
                         name: "clear",
-                        description: "Clear context and start a fresh session",
+                        description: GoatL10n.sourceText("Clear context and start a fresh session"),
                         action: .clear
                     )
                 )

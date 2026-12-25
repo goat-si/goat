@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Generated from RN apps/mobile/src/i18n/translations by w11f_strings.py; edit the spec, not this file. -->
 <resources>
-    <string name="w11f_device_live_access_off">이 머신은 휴대폰과 시뮬레이터를 다른 기기와 공유하지 않습니다.</string>
-    <string name="w11f_device_live_access_view_only">보기만 가능합니다. 이 머신은 다른 기기가 휴대폰과 시뮬레이터를 볼 수는 있지만 제어할 수는 없게 합니다.</string>
+    <string name="w11f_device_live_access_off">이 컴퓨터는 휴대폰과 시뮬레이터를 다른 기기와 공유하지 않습니다.</string>
+    <string name="w11f_device_live_access_view_only">보기만 가능합니다. 이 컴퓨터는 다른 기기가 휴대폰과 시뮬레이터를 볼 수는 있지만 제어할 수는 없게 합니다.</string>
     <string name="w11f_device_could_not_send_action">기기 동작을 보내지 못했어요. 다시 시도해 주세요.</string>
     <string name="w11f_device_could_not_shut_down">기기를 종료하지 못했어요</string>
     <string name="w11f_device_hide_controls">기기 제어 숨기기</string>
     <string name="w11f_device_close_preview">기기 미리보기 닫기</string>
-    <string name="w11f_device_devices">기기</string>
+    <string name="w11f_device_devices">모바일 기기</string>
     <string name="w11f_device_home">홈</string>
     <string name="w11f_device_show_controls">기기 제어 보기</string>
     <string name="w11f_device_options">기기 옵션</string>
@@ -65,20 +65,20 @@
     <string name="w11f_remote_unavailable_app_not_approved">이 앱은 에이전트 사용이 승인되지 않았습니다.</string>
     <string name="w11f_remote_unavailable_browser_not_enabled">이 호스트에서는 라이브 브라우저 뷰가 활성화되어 있지 않습니다.</string>
     <string name="w11f_remote_unavailable_not_supported">이 호스트에서는 라이브 뷰가 지원되지 않습니다.</string>
-    <string name="w11f_remote_unavailable_remote_unsupported">원격 머신의 라이브 화면을 보려면 페어링된 호스트를 업데이트하세요.</string>
-    <string name="w11f_remote_unavailable_permission_denied">이 기기에는 라이브 화면을 볼 권한이 없습니다.</string>
-    <string name="w11f_remote_live_access_off_desktop">이 머신은 데스크톱을 다른 기기와 공유하지 않습니다.</string>
-    <string name="w11f_remote_live_access_off_browser">이 머신은 브라우저 탭을 다른 기기와 공유하지 않습니다.</string>
-    <string name="w11f_remote_live_access_view_only_desktop">보기만 가능합니다. 이 머신은 다른 기기가 데스크톱을 볼 수는 있지만 제어할 수는 없게 합니다.</string>
-    <string name="w11f_remote_live_access_view_only_browser">보기만 가능합니다. 이 머신은 다른 기기가 브라우저 탭을 볼 수는 있지만 제어할 수는 없게 합니다.</string>
-    <string name="w11f_remote_live_access_revoked">이 머신의 라이브 접근 설정이 바뀌었습니다. 라이브 뷰를 다시 여세요.</string>
+    <string name="w11f_remote_unavailable_remote_unsupported">원격 기기의 라이브 화면을 보려면 페어링된 호스트를 업데이트하세요.</string>
+    <string name="w11f_remote_unavailable_permission_denied">이 앱에는 라이브 화면을 볼 권한이 없습니다.</string>
+    <string name="w11f_remote_live_access_off_desktop">이 컴퓨터는 데스크톱을 다른 기기와 공유하지 않습니다.</string>
+    <string name="w11f_remote_live_access_off_browser">이 컴퓨터는 브라우저 탭을 다른 기기와 공유하지 않습니다.</string>
+    <string name="w11f_remote_live_access_view_only_desktop">보기만 가능합니다. 이 컴퓨터는 다른 기기가 데스크톱을 볼 수는 있지만 제어할 수는 없게 합니다.</string>
+    <string name="w11f_remote_live_access_view_only_browser">보기만 가능합니다. 이 컴퓨터는 다른 기기가 브라우저 탭을 볼 수는 있지만 제어할 수는 없게 합니다.</string>
+    <string name="w11f_remote_live_access_revoked">이 컴퓨터의 라이브 접근 설정이 바뀌었습니다. 라이브 뷰를 다시 여세요.</string>
     <string name="w11f_remote_unavailable_disconnected">브라우저 뷰어가 중지되었어요. 다시 연결해서 시도하세요.</string>
     <string name="w11f_remote_unavailable_load_failed">브라우저 뷰어를 불러오지 못했어요. 다시 연결해서 시도하세요.</string>
     <string name="w11f_remote_browser_control_stopped">브라우저 제어를 정지했어요. 대화는 계속 이어져요. 데스크톱에서 재개하세요.</string>
-    <string name="w11f_remote_stop_disclosure_local">정지하면 이 머신에서 에이전트의 브라우저·화면·기기 제어가 모두 바로 멈춰요. 대화는 계속 이어져요. 데스크톱에서 재개하세요.</string>
-    <string name="w11f_remote_stop_disclosure_machine">정지하면 %1$s에서 에이전트의 브라우저·화면·기기 제어가 모두 바로 멈춰요. 대화는 계속 이어져요. 데스크톱에서 재개하세요.</string>
+    <string name="w11f_remote_stop_disclosure_local">정지하면 이 컴퓨터에서 에이전트의 브라우저·화면·모바일 기기 제어가 모두 바로 멈춰요. 대화는 계속 이어져요. 데스크톱에서 재개하세요.</string>
+    <string name="w11f_remote_stop_disclosure_machine">정지하면 %1$s에서 에이전트의 브라우저·화면·모바일 기기 제어가 모두 바로 멈춰요. 대화는 계속 이어져요. 데스크톱에서 재개하세요.</string>
     <string name="w11f_remote_another_viewer_in_control">다른 뷰어가 제어 중입니다.</string>
-    <string name="w11f_remote_no_permission_take_control">이 기기에는 제어를 가져올 권한이 없습니다.</string>
+    <string name="w11f_remote_no_permission_take_control">이 앱에는 제어를 가져올 권한이 없습니다.</string>
     <string name="w11f_remote_live_control_not_enabled">이 호스트에서는 라이브 제어가 활성화되어 있지 않습니다.</string>
     <string name="w11f_remote_could_not_open_address">이 주소를 열 수 없었어요</string>
     <string name="w11f_remote_could_not_stop_browser_control">브라우저 제어를 정지하지 못했어요.</string>

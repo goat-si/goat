@@ -11,7 +11,8 @@ use goat2_contracts::storage_cleanup::{
     WorkspaceRestoreMode,
 };
 use goat2_contracts::{
-    CommandError, ThreadCard, ThreadId, ThreadWorkspace, WorktreeMcpHandoffResult, WorktreeRemoval,
+    BuildOutputCleanup, CommandError, ThreadCard, ThreadId, ThreadWorkspace,
+    WorktreeMcpHandoffResult, WorktreeRemoval,
 };
 use goat2_host_core::core::Host;
 use goat2_host_core::worktree::WorktreeRuntimePort;
@@ -67,6 +68,15 @@ impl WorktreeRuntimePort for WorktreeRuntimeDispatch {
 
     fn cleanup_start_schedule(&self, host: &Host) {
         worktree::cleanup_run::start_schedule(host);
+        worktree::build_reclaim::start(host);
+    }
+
+    async fn clean_build_outputs(
+        &self,
+        host: &Host,
+        dry_run: bool,
+    ) -> Result<BuildOutputCleanup, String> {
+        worktree::build_reclaim::requested(host, dry_run).await
     }
 
     fn handoff_check_interrupt(

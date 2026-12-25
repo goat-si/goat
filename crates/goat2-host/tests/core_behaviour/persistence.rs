@@ -480,6 +480,7 @@ async fn a_paused_child_can_register_its_next_round_on_resume() {
                 request_hash: None,
                 follow_up_mode: goat2_contracts::FollowUpMode::Followup,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();

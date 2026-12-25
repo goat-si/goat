@@ -36,7 +36,7 @@
   "previewSessions.remoteViewer.cutLabel": "원격 제어 끝내기",
   "previewSessions.remoteViewer.detail": "{viewer} · {tabs}",
   "previewSessions.remoteViewer.failed": "원격 제어를 변경하지 못했습니다",
-  "previewSessions.remoteViewer.machine": "다른 머신",
+  "previewSessions.remoteViewer.machine": "다른 기기",
   "previewSessions.remoteViewer.pause": "일시 정지",
   "previewSessions.remoteViewer.paused": "원격 제어 일시 정지됨",
   "previewSessions.remoteViewer.phone": "페어링된 휴대폰",

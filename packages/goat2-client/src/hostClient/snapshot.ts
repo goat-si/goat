@@ -72,11 +72,7 @@ export abstract class HostClientSnapshot extends HostClientState {
       return;
     }
     if (step === "tool_output") {
-      if (this.notifyScheduled || this.toolOutputTimer !== null) return;
-      this.toolOutputTimer = this.platform.timers.setTimeout(() => {
-        this.toolOutputTimer = null;
-        this.notify();
-      }, TOOL_OUTPUT_BATCH_MS);
+      this.scheduleToolOutput();
       return;
     }
     if (!this.platform.hasAnimationFrames()) {
@@ -286,8 +282,20 @@ export abstract class HostClientSnapshot extends HostClientState {
    */
   protected setToolOutput(state: HostState) {
     this.snapshot = { ...this.snapshot, state };
+    this.scheduleToolOutput();
+  }
+  private scheduleToolOutput() {
     if (this.notifyScheduled || this.toolOutputTimer !== null) return;
-    this.toolOutputTimer = this.platform.timers.setTimeout(() => { this.toolOutputTimer = null; this.notify(); }, TOOL_OUTPUT_BATCH_MS);
+    this.toolOutputTimer = this.platform.timers.setTimeout(() => {
+      this.toolOutputTimer = null;
+      if (!this.platform.hasAnimationFrames() || this.platform.documentHidden()) { this.notify(); return; }
+      // The batch joins the next frame, so output and text that arrive around it wake the listeners once in that frame.
+      // A window that hides before the frame runs has no frames: then the same timer, armed once more, tells them.
+      this.toolOutputTimer = this.platform.timers.setTimeout(() => { this.toolOutputTimer = null; this.notify(); }, TOOL_OUTPUT_BATCH_MS);
+      if (this.notifyScheduled) return;
+      this.notifyScheduled = true;
+      this.platform.requestAnimationFrame(() => this.notifyNow());
+    }, TOOL_OUTPUT_BATCH_MS);
   }
   protected setState(state: HostState) { this.set({ state }); }
 

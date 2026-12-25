@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::time::Duration;
 
+use goat2_host_kit::sqlite_journal::Journal;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
@@ -263,8 +264,9 @@ impl KeyStore {
         windows::still_pinned(&pins, &dir, &path).map_err(not_private)?;
         db.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
         // Must be configured before journal_mode=WAL or table creation on a brand-new DB.
+        let journal = Journal::prepare(&db, "mcp-keys")?;
         configure_auto_vacuum(&db)?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
+        journal.apply(&db, "FULL")?;
         db.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value BLOB NOT NULL);

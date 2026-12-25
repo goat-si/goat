@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use goat2_contracts::{ModelSelection, RuntimeMode};
+use goat2_host_kit::sqlite_journal::Journal;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
@@ -381,16 +382,13 @@ impl ScheduleStore {
         conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))
             .map_err(db_err)?;
         // Must be configured before journal_mode=WAL or table creation on a brand-new DB.
+        let journal = Journal::prepare(&conn, "scheduled-tasks").map_err(db_err)?;
         configure_auto_vacuum(&conn).map_err(db_err)?;
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(db_err)?;
+        journal.apply(&conn, "FULL").map_err(db_err)?;
         conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)
             .map_err(db_err)?;
-        conn.execute_batch(
-            "PRAGMA synchronous = FULL;
-             PRAGMA foreign_keys = ON;",
-        )
-        .map_err(db_err)?;
+        conn.execute_batch("PRAGMA foreign_keys = ON;")
+            .map_err(db_err)?;
         conn.execute_batch(SCHEMA_SQL).map_err(db_err)?;
         migrate_columns(&conn).map_err(db_err)?;
         ensure_private_file(&path);
@@ -810,6 +808,36 @@ impl ScheduleStore {
             .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
         Ok(changed)
+    }
+
+    /// Turns off the enabled routines of a thread in one write: (id, whether it is a webhook routine).
+    pub(super) fn pause_tasks_by_bound_thread(
+        &mut self,
+        thread_id: &str,
+        now_ms: i64,
+    ) -> Result<Vec<(String, bool)>, ScheduleError> {
+        let enabled: Vec<_> = (self.list_tasks_by_bound_thread(thread_id)?.into_iter())
+            .filter(|task| task.enabled)
+            .collect();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        for task in &enabled {
+            // A routine on its way to another machine is not this one's to change.
+            transfer_unlocked(&tx, &task.id)?;
+            tx.execute(
+                "UPDATE scheduled_tasks SET enabled = 0, next_run_at_ms = NULL, updated_at_ms = ?2 WHERE id = ?1",
+                params![task.id, now_ms],
+            )
+            .map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)?;
+        self.record_write();
+        Ok(enabled
+            .into_iter()
+            .map(|task| (task.id, task.schedule.is_webhook()))
+            .collect())
     }
 
     /// Atomically mark an enabled scheduled task due for immediate execution without touching

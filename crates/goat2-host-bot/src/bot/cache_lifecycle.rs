@@ -290,6 +290,9 @@ impl HostCachePort {
         if !on || instance_ttl_class(&host, &card) != CacheTtlClass::OneHourSubscription {
             return Err(NOT_SENT);
         }
+        if !host.may_send_thread_to(thread, &card.engine.model_selection) {
+            return Err(NOT_SENT);
+        }
         let engine_ref = card.engine_ref.clone().ok_or(NOT_SENT)?;
         let factory = supporting_factory(&host, card.engine.provider_instance_id.as_str())
             .ok_or(CacheRequestError::Unsupported)?;

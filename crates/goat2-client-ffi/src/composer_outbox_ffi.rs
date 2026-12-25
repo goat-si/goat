@@ -143,6 +143,23 @@ impl ComposerOutboxHandle {
         Ok(())
     }
 
+    /// Resend. The entry keeps its client_request_id, so the host drops a repeat.
+    pub fn resend_uncertain_outbox_entry(
+        &self,
+        entry_id: String,
+        now_ms: u64,
+    ) -> Result<FfiOutboxEntry, FfiOutboxError> {
+        self.mutate_outbox(|outbox| {
+            outbox
+                .resend_uncertain(&entry_id, now_ms)
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl ComposerOutboxHandle {
     /// Entries with an unknown outcome, in send order. Read it again when drain_outbox_changes
     /// reports an entry with wait_reason DeliveryUncertain.
     pub fn list_uncertain_outbox_deliveries(
@@ -186,20 +203,6 @@ impl ComposerOutboxHandle {
         self.mutate_outbox(|outbox| {
             outbox
                 .finish_uncertain_check(&entry_id, &client_request_id, host_has_message, now_ms)
-                .map(Into::into)
-                .map_err(Into::into)
-        })
-    }
-
-    /// Resend. The entry keeps its client_request_id, so the host drops a repeat.
-    pub fn resend_uncertain_outbox_entry(
-        &self,
-        entry_id: String,
-        now_ms: u64,
-    ) -> Result<FfiOutboxEntry, FfiOutboxError> {
-        self.mutate_outbox(|outbox| {
-            outbox
-                .resend_uncertain(&entry_id, now_ms)
                 .map(Into::into)
                 .map_err(Into::into)
         })

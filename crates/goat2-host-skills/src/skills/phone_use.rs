@@ -42,18 +42,19 @@ await phone.tap(obs.ref(4));                         // "@e4" | { ref: "@e4" } |
 await phone.type(obs.ref(5), "서울 날씨");           // TRAP: phone.type(target, text) is TARGET-FIRST!
 await phone.swipe({ x: 200, y: 780 }, { x: 200, y: 360 }, { durationMs: 250, motion: "flick", edge: "bottom" });
 await phone.press("home");                           // "home" | "lock" | "volume_up" | "volume_down" | "back"
-await phone.assert({ text: "General", foregroundBundle: "com.apple.Preferences" }); // one read, all must hold; else assertion_failed
-await phone.pressKey("enter");                       // keyboard key ("enter" | "delete" | "tab") or iOS key chord ("cmd+a", "cmd+c") when keyChords is advertised; press() is hardware
-await phone.waitFor("Sign in", { timeoutMs: 5000 }); // observes until shown (first again after 50 ms, no sleep needed) -> { refId, snapshotId }; sends nothing
-await phone.waitGone("Loading");                     // until gone from a complete, unlocked, uncurtained screen
-await phone.waitStable();                            // until the screen stops changing ({ stableMs?, timeoutMs? })
+await phone.assert({ text: "General", foregroundBundle: "com.apple.Preferences" }); // all must hold, else assertion_failed
+await phone.pressKey("enter");                       // "enter" | "delete" | "tab", or an iOS chord ("cmd+a"); press() is hardware
+await phone.waitFor("Sign in", { timeoutMs: 5000 }); // until shown, no sleep needed -> { refId, snapshotId }
+await phone.waitGone("Loading");                     // until gone from a full, unlocked screen
+await phone.waitStable();                            // until nothing changes ({ stableMs?, timeoutMs? })
 await phone.fillSecret(secretHandle, "text", obs.ref(3)); // mode "keypad" | "ax_press" | "text"; target = the secure field (never echoes)
 await phone.tap({ x: 120, y: 300 }, { holdMs: 800 }); // press and hold a point, never a ref
 const hit = await phone.scrollUntilVisible({ targetText: "Privacy" }); // a miss: { found: false, reason }
 if (hit.found) await phone.tap(hit.matchedRef);
-await phone.openUrl("https://example.com");
+await phone.openUrl("https://example.com");           // { waitPackage? }
+await phone.syslog({ bundleId: "com.example.app" }); // also phone.record({ action }), phone.dnd(), phone.voiceover(), phone.files({ action })
 await phone.pinch({ x: 200, y: 400 }, 2);            // zoom in; phone.rotate(center, angleRadians)
-const run = await phone.batch([                      // 1..16 decided steps, all checked before the first runs
+const run = await phone.batch([                      // 1..16 decided steps, checked before the first runs
   { method: "openApp", args: { bundleId: "설정" } },
   { method: "waitFor", args: { text: "General" } },
   { method: "assert", args: { text: "General" } },

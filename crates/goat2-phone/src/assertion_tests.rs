@@ -153,3 +153,39 @@ fn a_spec_without_a_usable_condition_is_refused() {
         assert!(ScreenAssertion::parse(&spec).is_err(), "{spec}");
     }
 }
+
+#[test]
+fn a_screen_may_be_kept_unless_it_is_protected_or_was_not_read() {
+    let judge = |extra: serde_json::Value| {
+        let mut detail = serde_json::json!({
+            "locked": false, "secureScreenDetected": false, "privacyCurtainActive": false,
+            "elements": [],
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            detail[key] = value.clone();
+        }
+        ScreenAssertion::may_be_kept().judge(&detail)
+    };
+    use serde_json::json;
+    assert_eq!(judge(json!({})), AssertVerdict::Passed, "a game");
+    assert_eq!(
+        judge(json!({ "elementsTruncated": true })),
+        AssertVerdict::Passed
+    );
+    for (extra, code) in [
+        (
+            json!({ "elements": [{ "isSecure": true }] }),
+            "secure_element_blocked",
+        ),
+        (
+            json!({ "hasPasswordField": true }),
+            "secure_element_blocked",
+        ),
+        (json!({ "locked": true }), "device_locked"),
+        (json!({ "locked": null }), "screen_not_readable"),
+        (json!({ "axTreeFailure": true }), "screen_not_readable"),
+        (json!({ "elements": null }), "screen_not_readable"),
+    ] {
+        assert_eq!(judge(extra.clone()), refused(code), "{extra}");
+    }
+}

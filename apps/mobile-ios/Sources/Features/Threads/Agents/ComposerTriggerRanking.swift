@@ -3,8 +3,6 @@ import Foundation
 import GoatClientCore
 #endif
 
-private let hangulChoseong = ["ㄱ","ㄲ","ㄴ","ㄷ","ㄸ","ㄹ","ㅁ","ㅂ","ㅃ","ㅅ","ㅆ","ㅇ","ㅈ","ㅉ","ㅊ","ㅋ","ㅌ","ㅍ","ㅎ"]
-
 private let clearTokenCommands: Set<String> = ["model","status","board","usage-limits","plan","default","clear","fork"]
 private let mentionPrefixMap: [String: ComposerMentionPrefix] = ["bot":.bot,"bots":.bot,"capability":.capability,"capabilities":.capability,"skill":.skill,"skills":.skill,"app":.app,"apps":.app,"file":.file,"files":.file,"thread":.thread,"threads":.thread]
 private let kindPrior: [ComposerTriggerRowKind: Int] = [.bot:7,.capability:7,.skill:6,.app:4,.thread:3,.file:2,.model:1]
@@ -45,128 +43,13 @@ enum ComposerTriggerHeader: CaseIterable {
     }
 }
 
-private func foldSearch(_ value: String) -> String {
-    if value.isEmpty { return "" }
-    let filtered = value.decomposedStringWithCanonicalMapping.unicodeScalars.filter { $0.value < 0x0300 || $0.value > 0x036F }
-    return String(String.UnicodeScalarView(filtered)).precomposedStringWithCanonicalMapping.lowercased(with: posix)
-}
-private func extractChoseong(_ text: String) -> String {
-    var out = ""
-    for unit in text.precomposedStringWithCanonicalMapping.utf16 {
-        let code = Int(unit)
-        if code >= 0xAC00, code <= 0xD7A3 { out += hangulChoseong[(code - 0xAC00) / 588] }
-        else if let scalar = Unicode.Scalar(unit) { out.unicodeScalars.append(scalar) }
-    }
-    return out
-}
-private func isChoseongQuery(_ query: String) -> Bool {
-    let compact = query.replacingOccurrences(of: #"\s+"#, with: "", options: .regularExpression)
-    return !compact.isEmpty && compact.allSatisfy { hangulChoseong.contains(String($0)) }
-}
-private func normalizeQuery(_ query: String, trim: String? = nil) -> String {
-    var trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmed.isEmpty { return "" }
-    if let trim { trimmed = regexReplace(trim, trimmed, "") }
-    let folded = foldSearch(trimmed.lowercased(with: posix))
-    return regexReplace(#"\s+"#, folded, " ").trimmingCharacters(in: .whitespacesAndNewlines)
-}
-private func extractAcronym(_ text: String) -> String {
-    let scalars = Array(text.precomposedStringWithCanonicalMapping.unicodeScalars)
-    var out = ""
-    for (index, scalar) in scalars.enumerated() {
-        let ch = String(scalar)
-        if regexTest(#"[\s\-_./\\:()\[\]]"#, ch) { continue }
-        let prev = index > 0 ? String(scalars[index - 1]) : ""
-        let start = index == 0 || regexTest(#"[\s\-_./\\:()\[\]]"#, prev) || (ch >= "A" && ch <= "Z" && prev >= "a" && prev <= "z")
-        if start, let folded = foldSearch(ch).first { out.append(folded) }
-    }
-    return out
-}
-private func subsequenceScore(_ value: String, _ query: String) -> Int? {
-    if query.isEmpty { return 0 }
-    let values = Array(value.unicodeScalars), queries = Array(query.unicodeScalars)
-    var queryIndex = 0, first = -1, previous = -1, gap = 0
-    for (valueIndex, scalar) in values.enumerated() {
-        if scalar != queries[queryIndex] { continue }
-        if first == -1 { first = valueIndex }
-        if previous != -1 { gap += valueIndex - previous - 1 }
-        previous = valueIndex; queryIndex += 1
-        if queryIndex == queries.count {
-            let span = valueIndex - first + 1 - queries.count
-            return first * 2 + gap * 3 + span + min(64, values.count - queries.count)
-        }
-    }
-    return nil
-}
-private func scoreQueryMatch(value: String, query: String) -> Int? {
-    if value.isEmpty || query.isEmpty { return nil }
-    let penalty = min(64, max(0, value.unicodeScalars.count - query.unicodeScalars.count))
-    if value == query { return 0 }
-    if value.hasPrefix(query) { return 2 + penalty }
-    let markers = [" ", "-", "_", "/", ".", ":", "\\"]
-    var boundary: Int?
-    for marker in markers {
-        if let range = value.range(of: marker + query) {
-            let index = value.distance(from: value.startIndex, to: range.lowerBound) + marker.count
-            boundary = min(boundary ?? index, index)
-        }
-    }
-    if let boundary { return 4 + boundary * 2 + penalty }
-    if let range = value.range(of: query) {
-        return 10 + value.distance(from: value.startIndex, to: range.lowerBound) * 2 + penalty
-    }
-    if let fuzzy = subsequenceScore(value, query) { return 40 + fuzzy }
-    return nil
-}
-private func scoreField(_ raw: String, _ token: String) -> Double? {
-    if raw.isEmpty { return nil }
-    let folded = foldSearch(raw)
-    if folded.isEmpty { return nil }
-    if isChoseongQuery(token) {
-        let compact = token.replacingOccurrences(of: #"\s+"#, with: "", options: .regularExpression)
-        let choseong = extractChoseong(raw).replacingOccurrences(of: #"\s+"#, with: "", options: .regularExpression)
-        if choseong == compact { return 0.92 }
-        if choseong.hasPrefix(compact) { return 0.84 }
-        if choseong.contains(compact) { return 0.72 }
-        return nil
-    }
-    if folded == token { return 1 }
-    if folded.hasPrefix(token) { return 0.92 }
-    var best: Double?
-    if let base = scoreQueryMatch(value: folded, query: token) {
-        if base < 4 { best = 0.9 }
-        else if base < 10 { best = 0.82 }
-        else if base < 40 { best = 0.62 }
-        else { best = max(0.25, 0.5 - Double(base - 40) * 0.005) }
-    }
-    let acronym = extractAcronym(raw)
-    if acronym.count >= 2, acronym.hasPrefix(token) { best = max(best ?? 0, 0.78) }
-    return best
-}
+/// The match quality of a row, 0 to 1, or nil when it does not match. The rule is `composer_scoring.rs`.
 private func scoreText(_ query: String, primary: String, aliases: [String], secondary: [(String, Double)]) -> Double? {
-    let normalized = normalizeQuery(query)
-    if normalized.isEmpty { return 0.5 }
-    func scoreToken(_ token: String) -> Double? {
-        var best = scoreField(primary, token)
-        for alias in aliases {
-            if let score = scoreField(alias, token) { best = max(best ?? -.infinity, score * 0.96) }
-        }
-        for item in secondary {
-            if let score = scoreField(item.0, token) { best = max(best ?? -.infinity, score * item.1) }
-        }
-        return best
-    }
-    let tokens = normalized.split(separator: " ").map(String.init).filter { !$0.isEmpty }
-    if tokens.count <= 1 { return scoreToken(normalized) }
-    let phrase = scoreToken(normalized)
-    var sum = 0.0
-    for token in tokens {
-        guard let score = scoreToken(token) else { return nil }
-        sum += score
-    }
-    let average = (sum / Double(tokens.count)) * 0.94
-    return phrase.map { max($0, average) } ?? average
+    composerScoreTriggerFields(
+        rawQuery: query, primary: primary, aliases: aliases,
+        secondary: secondary.map { FfiWeightedSearchField(text: $0.0, weight: $0.1) })
 }
+
 public func scoreTriggerCandidate(query: String, primary: String, aliases: [String] = [], secondary: [(String, Double)] = []) -> Double? {
     scoreText(query, primary: primary, aliases: aliases, secondary: secondary)
 }
@@ -206,12 +89,13 @@ private func secondaryWeight(_ kind: ComposerTriggerRowKind) -> Double {
     switch kind { case .capability, .skill: 0.6; case .model: 0.55; default: 0.5 }
 }
 
-public let composerBareMentionCategories: [ComposerTriggerCandidate] = [
-    ComposerTriggerCandidate(id: "category:skill", kind: .category, title: "Skills", subtitle: "Browse available skills", symbol: "cube", aliases: [], action: .insertPrefix("@skill:")),
-    ComposerTriggerCandidate(id: "category:app", kind: .category, title: "Apps", subtitle: "Mention a running application", symbol: "desktopcomputer", aliases: [], action: .insertPrefix("@app:")),
-    ComposerTriggerCandidate(id: "category:file", kind: .category, title: "Files", subtitle: "Search files and folders in this workspace", symbol: "folder", aliases: [], action: .insertPrefix("@file:")),
-    ComposerTriggerCandidate(id: "category:thread", kind: .category, title: "Threads", subtitle: "Reference another conversation thread", symbol: "text.bubble", aliases: [], action: .insertPrefix("@thread:")),
-]
+/// Made on each use, so the words follow the language of the app.
+public var composerBareMentionCategories: [ComposerTriggerCandidate] { [
+    ComposerTriggerCandidate(id: "category:skill", kind: .category, title: GoatL10n.sourceText("Skills"), subtitle: GoatL10n.sourceText("Browse available skills"), symbol: "cube", aliases: [], action: .insertPrefix("@skill:")),
+    ComposerTriggerCandidate(id: "category:app", kind: .category, title: GoatL10n.sourceText("Apps"), subtitle: GoatL10n.sourceText("Mention a running application"), symbol: "desktopcomputer", aliases: [], action: .insertPrefix("@app:")),
+    ComposerTriggerCandidate(id: "category:file", kind: .category, title: GoatL10n.sourceText("Files"), subtitle: GoatL10n.sourceText("Search files and folders in this workspace"), symbol: "folder", aliases: [], action: .insertPrefix("@file:")),
+    ComposerTriggerCandidate(id: "category:thread", kind: .category, title: GoatL10n.sourceText("Threads"), subtitle: GoatL10n.sourceText("Reference another conversation thread"), symbol: "text.bubble", aliases: [], action: .insertPrefix("@thread:")),
+] }
 
 public func rankComposerTriggerRows(trigger: ComposerTrigger, candidates: [ComposerTriggerCandidate]) -> [ComposerTriggerRow] {
     switch trigger.kind {
@@ -300,14 +184,14 @@ public func rankComposerTriggerRows(trigger: ComposerTrigger, candidates: [Compo
 }
 
 public func composerTriggerEmptyMessage(kind: ComposerTriggerKind?, isLoading: Bool, query: String) -> String {
-    if isLoading { return kind == .path ? "Searching files…" : "Loading…" }
+    if isLoading { return kind == .path ? GoatL10n.sourceText("Searching files…") : GoatL10n.sourceText("Loading…") }
     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
     switch kind {
-    case .pullRequest: return trimmed.isEmpty ? "No matching pull requests." : "No pull requests matching \"#\(trimmed)\"."
-    case .path: return trimmed.isEmpty ? "No matching mentions." : "No matching mentions for \"@\(trimmed)\"."
-    case .skill: return trimmed.isEmpty ? "No skills found." : "No skills matching \"$\(trimmed)\"."
-    case .slashCommand: return trimmed.isEmpty ? "No matching commands." : "No command or skill matching \"/\(trimmed)\"."
-    case nil: return "No results."
+    case .pullRequest: return trimmed.isEmpty ? GoatL10n.sourceText("No matching pull requests.") : GoatL10n.sourceText("No pull requests matching \"#\(trimmed)\".")
+    case .path: return trimmed.isEmpty ? GoatL10n.sourceText("No matching mentions.") : GoatL10n.sourceText("No matching mentions for \"@\(trimmed)\".")
+    case .skill: return trimmed.isEmpty ? GoatL10n.sourceText("No skills found.") : GoatL10n.sourceText("No skills matching \"$\(trimmed)\".")
+    case .slashCommand: return trimmed.isEmpty ? GoatL10n.sourceText("No matching commands.") : GoatL10n.sourceText("No command or skill matching \"/\(trimmed)\".")
+    case nil: return GoatL10n.sourceText("No results.")
     }
 }
 
@@ -336,21 +220,21 @@ public func composerSlashCommandCandidates(
     func add(_ name: String, _ description: String, provider: Bool = false) {
         entries.append((name, description, provider))
     }
-    add("model", "Switch model")
-    add("status", "Show session status")
-    if offersBoard { add("board", "Open the board") }
+    add("model", GoatL10n.sourceText("Switch model"))
+    add("status", GoatL10n.sourceText("Show session status"))
+    if offersBoard { add("board", GoatL10n.sourceText("Open the board")) }
     // RN use-composer-command-menu.ts:156-157 with providerOffersPlan (legacy-plan-mode.ts:20-21).
     if allowInteractionMode, planModeEnabled, providerShowsInteractionModeToggle {
-        add("plan", "Switch to plan mode")
-        add("default", "Switch to default mode")
+        add("plan", GoatL10n.sourceText("Switch to plan mode"))
+        add("default", GoatL10n.sourceText("Switch to default mode"))
     }
     if atMessageStart {
         if offersSideChat {
-            add("side", "Ask a side question")
-            add("btw", "Same as /side")
+            add("side", GoatL10n.sourceText("Ask a side question"))
+            add("btw", GoatL10n.sourceText("Same as /side"))
         }
-        if offersFork { add("fork", "Fork this thread") }
-        if offersClear { add("clear", "Clear context and start a fresh session") }
+        if offersFork { add("fork", GoatL10n.sourceText("Fork this thread")) }
+        if offersClear { add("clear", GoatL10n.sourceText("Clear context and start a fresh session")) }
         for command in providerCommands {
             let name = command.name
             if name == "compact", !hasCompactableConversation { continue }

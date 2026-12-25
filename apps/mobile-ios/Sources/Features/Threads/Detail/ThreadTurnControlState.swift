@@ -16,6 +16,8 @@ public struct ThreadTurnControlState: Sendable, Equatable {
     public var providerWait: ThreadProviderWait?
     /// Nil when the card names none or names one this app does not know.
     public var followUpMode: FollowUpMode?
+    /// Whether the running turn takes a message now. Nil without a turn, and from an older host, which then decides itself.
+    public var canPromoteToSteer: Bool?
     public var goal: ThreadProviderGoalSnapshot?
     /// The run Persistence mode paused and can still continue.
     public var persistencePausedRunID: String?
@@ -32,6 +34,7 @@ public struct ThreadTurnControlState: Sendable, Equatable {
         }
         if !isFenced { providerWait = (card["providerWait"] as? [String: Any]).flatMap(ThreadProviderWait.init(wire:)) }
         followUpMode = Self.text(card["followUpMode"]).flatMap(FollowUpMode.init(rawValue:))
+        canPromoteToSteer = card["canPromoteToSteer"] as? Bool
         goal = (card["goal"] as? [String: Any]).flatMap(Self.goal(wire:))
         persistencePausedRunID = Self.text(card["persistencePausedRunId"])
         let relationship = Self.text((card["parent"] as? [String: Any])?["relationship"]) ?? Self.text(card["kind"])

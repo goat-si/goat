@@ -385,10 +385,12 @@ val threadGroupsRequiredUniFfiExports = listOf(
 )
 // The keys and the pinch of the terminal (terminal_ergonomics ffi).
 val terminalErgonomicsRequiredUniFfiExports = listOf("func_terminal_key_bar", "func_terminal_pinch_font_size")
+// The approval link and web origin checks (approval_qr ffi).
+val approvalLinkRequiredUniFfiExports = listOf("func_is_blocked_approval_deep_link", "func_approval_temp_web_origin_refusal")
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
     remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports +
     inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + threadGroupsRequiredUniFfiExports +
-    terminalErgonomicsRequiredUniFfiExports
+    terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 fun missingWave20UniFfiExports(file: File?): List<String> {
     if (file == null || !file.isFile) return requiredUniFfiExports
@@ -504,9 +506,16 @@ android {
             // no-op stub seam only when Wave-2 UniFFI bindings are absent (headless CI or pre-Wave-2
             // Rust trees prior to PR #6888).
             java.srcDir(if (useDirectUniFfiBindings) "src/uniffiDirect/java" else "src/uniffiStub/java")
+            // The Kotlin stand-ins for the shared Rust rules ship only in builds without the library.
+            if (!useDirectUniFfiBindings) java.srcDir("src/coreStandIn/java")
             // Compile-time Firebase token provider seam (zero reflection, 100% R8-safe).
             java.srcDir(if (useDirectFirebaseMessaging) "src/firebaseDirect/java" else "src/firebaseStub/java")
         }
+    }
+
+    // A build with the library keeps the stand-ins for its unit tests, which run without it.
+    if (useDirectUniFfiBindings) {
+        sourceSets.getByName("test").java.srcDir("src/coreStandIn/java")
     }
 
     // Play App Signing / Beta keystore continuity: release signing is supplied exclusively via

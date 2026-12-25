@@ -36,6 +36,10 @@ pub(super) async fn handle(host: &Host, caller: &Caller, path: &str, args: Value
     if lacks_allow_wake {
         return would_wake();
     }
+    // Asked again here: the chat can have received data while a person looked at the card.
+    if let Some(refused) = workspace_refusal(host, caller, &request) {
+        return refused;
+    }
     let key = match &client_request_id {
         Some(_) if !extra_write_caller_live(host, caller) => return no_active_run(),
         Some(id) => command_key(caller, path, id),
@@ -76,6 +80,31 @@ fn shorten(answer: &mut Value) {
             *message = clamp_chars(message, LIST_MESSAGE_CHARS);
         }
     }
+}
+
+/// A cloud account is no receiver of the AI-transfer policy, so nobody can agree to it. What a chat
+/// with Google Workspace data writes stays here.
+fn workspace_refusal(
+    host: &Host,
+    caller: &Caller,
+    request: &CloudAgentRequest,
+) -> Option<SurfaceResult> {
+    let sends_text = matches!(
+        request,
+        CloudAgentRequest::Spawn { .. }
+            | CloudAgentRequest::Control {
+                control: CloudAgentControl::Send { .. },
+                ..
+            }
+    );
+    (sends_text && host.may_hold_workspace_data(&caller.thread_id)).then(|| {
+        SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED,
+            "This chat holds Google Workspace data, so it cannot write to a cloud session. Start the session from another chat.",
+            false,
+        )
+    })
 }
 
 fn would_wake() -> SurfaceResult {
@@ -132,6 +161,9 @@ pub(super) async fn authorize(
     let step = parse(path, args).map_err(|refused| *refused)?;
     if step.lacks_allow_wake {
         return Err(would_wake());
+    }
+    if let Some(refused) = workspace_refusal(host, caller, &step.request) {
+        return Err(refused);
     }
     let (ask, policy) = policy(path, &step);
     enforce_extra_write(host, caller, path, policy, ask).await

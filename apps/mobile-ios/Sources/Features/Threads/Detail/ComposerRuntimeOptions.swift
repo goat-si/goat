@@ -17,8 +17,9 @@ public enum ComposerRuntimeOptions {
     }
 
     /// Canonical order: Supervised, Auto-accept edits, Auto, Full access (`thread-settings-options.ts:7-28`).
-    public static let all: [Choice] = ComposerRuntimeMode.allCases.map {
-        Choice(mode: $0, label: $0.label, description: $0.detail)
+    /// Made on each use, so the words follow the language of the app.
+    public static var all: [Choice] {
+        ComposerRuntimeMode.allCases.map { Choice(mode: $0, label: $0.label, description: $0.detail) }
     }
 
     /// Empty `supportedRuntimeModes` means all four (`thread-settings-options.ts:30-36`).

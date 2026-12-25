@@ -834,6 +834,7 @@ html[data-reduced-motion="true"] .bot-active-work-dot {
   width: 100%;
 }
 .bot-transcript-skeleton {
+  container-type: inline-size;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -844,23 +845,38 @@ html[data-reduced-motion="true"] .bot-active-work-dot {
   padding-block: 24px 16px;
   width: 100%;
 }
-.bot-skeleton-bubbles {
+/* The sides of the loaded list: its gutter (lift-entry.css .messages-timeline-scroll) and the room it keeps for a scroll
+   bar on both sides. */
+.bot-skeleton-lane {
+  flex-shrink: 0;
+  overflow: hidden;
+  padding-inline: clamp(16px, 4.5cqi, 48px);
+  scrollbar-gutter: stable both-edges;
+}
+/* 28px between speakers, as between the real messages. */
+.bot-skeleton-messages {
   display: flex;
   flex-direction: column;
-  flex-shrink: 0;
-  gap: 16px;
+  gap: 28px;
   margin-inline: auto;
   max-width: var(--chat-content-max-width, 52rem);
-  width: 100%;
 }
 .bot-skeleton-bubble {
+  align-self: flex-end;
   background: var(--goat2-surface-muted);
   border-radius: var(--radius-bubble);
   display: block;
-  flex-shrink: 0;
+  height: 39px;
 }
-.bot-skeleton-bubble[data-side="user"] {
-  align-self: flex-end;
+/* Each bar stands in the middle of a line of the answer's text (15px on 23.25px), which starts 4px inside the lane. */
+.bot-skeleton-answer {
+  display: flex;
+  flex-direction: column;
+  padding-inline: 4px;
+}
+.bot-skeleton-answer > .goat2-skeleton-bar {
+  height: 14px;
+  margin-block: 4.625px;
 }
 .bot-skeleton-composer-slot {
   box-sizing: border-box;

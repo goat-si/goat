@@ -190,9 +190,18 @@ pub(super) fn spawn_telegram_byob_worker(
                                 }
                                 return Ok::<(), String>(());
                             }
-                            if let Some(ev) =
-                                telegram_update_to_event(&c, &d.holder_id, lease_seq, upd)
-                            {
+                            let delivered = |id| {
+                                let seen = d.telegram.store();
+                                seen.is_duplicate_event(&c, Some(id), None, now_ms())
+                                    .is_ok_and(|seen| seen)
+                            };
+                            if let Some(ev) = telegram_album_to_event(
+                                &c,
+                                &d.holder_id,
+                                lease_seq,
+                                upd,
+                                delivered,
+                            ) {
                                 process_telegram_inbound(&d, &s, lease_seq, ev, origin).await?;
                             }
                             Ok::<(), String>(())
@@ -264,7 +273,38 @@ pub(super) fn spawn_telegram_byob_worker(
     })
 }
 
-pub(super) fn telegram_update_to_event(
+/// One event for an album: the files of every part, the texts under them, and the first part's place. A part an earlier
+/// delivery already recorded (the host stopped before it confirmed the album) is left out.
+pub(super) fn telegram_album_to_event(
+    cid: &str,
+    holder: &str,
+    lease_seq: u64,
+    mut first: TelegramUpdate,
+    delivered: impl Fn(i64) -> bool,
+) -> Option<TelegramInboundEvent> {
+    let later = std::mem::take(&mut first.album);
+    if later.is_empty() {
+        return telegram_update_to_event(cid, holder, lease_seq, first);
+    }
+    let mut parts = std::iter::once(first)
+        .chain(later)
+        .filter(|part| !delivered(part.update_id))
+        .filter_map(|part| telegram_update_to_event(cid, holder, lease_seq, part));
+    let mut event = parts.next()?;
+    for part in parts {
+        event.album_update_ids.extend(part.update_id);
+        event.attachments.extend(part.attachments);
+        if !part.text.is_empty() {
+            if !event.text.is_empty() {
+                event.text.push('\n');
+            }
+            event.text.push_str(&part.text);
+        }
+    }
+    Some(event)
+}
+
+fn telegram_update_to_event(
     cid: &str,
     holder: &str,
     lease_seq: u64,
@@ -327,6 +367,7 @@ pub(super) fn telegram_update_to_event(
             holder_machine_id: holder.to_owned(),
             lease_seq,
             update_id: Some(upd.update_id),
+            album_update_ids: Vec::new(),
             callback_query_id: None,
             chat_id: m.chat.id.to_string(),
             chat_title: m.chat.title,
@@ -349,6 +390,7 @@ pub(super) fn telegram_update_to_event(
         holder_machine_id: holder.to_owned(),
         lease_seq,
         update_id: Some(upd.update_id),
+        album_update_ids: Vec::new(),
         callback_query_id: Some(cb.id.clone()),
         chat_id: chat.map(|c| c.id.to_string()).unwrap_or_default(),
         chat_title: chat.and_then(|c| c.title.clone()),

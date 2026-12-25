@@ -134,19 +134,23 @@ async fn only_an_explicit_confirmation_removes_anything() {
     host.shutdown().await;
 }
 
-/// Native clients open new Google connections on this field alone. This host does not enforce the AI
-/// transfer choice yet, so it says false to every client, also to one that shows the preview.
+/// Native clients open new Google connections on this field alone. The host removes the data and
+/// enforces the AI-transfer choice, so a client that shows the preview may offer them.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_snapshot_keeps_new_google_connections_closed() {
+async fn the_snapshot_opens_new_google_connections_only_to_a_client_that_shows_the_preview() {
     let dir = tempfile::tempdir().unwrap();
     let (host, _) = host(dir.path());
     let ws: Arc<dyn WsHost> = Arc::new(host.clone());
-    assert!(ws.google_disconnect_api().is_some() && !ws.google_ai_transfer_enforced());
+    assert!(ws.google_disconnect_api().is_some() && ws.google_ai_transfer_enforced());
     let guard = HttpGuard::new(HttpGuardConfig::for_server(None));
     let app =
         crate::connectors_http::router(ws, dir.path().to_path_buf(), "ui-token".into(), guard);
     let app = serve(app).await;
-    for query in ["", "?clientCapabilities=googleDisconnectPreview"] {
+    for (query, open) in [
+        ("", false),
+        ("?clientCapabilities=somethingElse", false),
+        ("?clientCapabilities=googleDisconnectPreview", true),
+    ] {
         let snapshot: Value = reqwest::Client::new()
             .get(format!(
                 "{app}{}{query}",
@@ -161,7 +165,7 @@ async fn the_snapshot_keeps_new_google_connections_closed() {
             .unwrap();
         assert_eq!(
             snapshot["googleDisconnectPurgeSupported"],
-            json!(false),
+            json!(open),
             "{query}"
         );
         // A host from before this field leaves it out, which reads as false.

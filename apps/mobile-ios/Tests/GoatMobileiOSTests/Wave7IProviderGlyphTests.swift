@@ -304,14 +304,16 @@ final class Wave7IProviderGlyphTests: XCTestCase {
                     descriptors: [.boolean(id: "fastMode", label: "Fast Mode", currentValue: false)],
                     supportsEffort: true,
                     providerLabel: "Anthropic"
-                )
+                ),
+                isExpanded: true
             )
             ComposerRailPhraseView(
                 phrase: ComposerRailPhrase(
                     config: ComposerConfiguration(modelID: "gpt-6-3-astra", modelLabel: "GPT-6.3 Astra", effort: .medium),
                     supportsEffort: true,
                     providerLabel: "OpenAI"
-                )
+                ),
+                isExpanded: true
             )
         }
         .padding(16)

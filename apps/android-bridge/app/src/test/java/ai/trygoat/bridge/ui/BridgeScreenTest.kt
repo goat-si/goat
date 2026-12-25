@@ -53,6 +53,8 @@ class BridgeScreenTest {
         override fun revokeAll() { calls += "revoke" }
         override fun setAppAllowed(packageName: String, allowed: Boolean) { calls += "allow $packageName $allowed" }
         override fun dismissExitCause() { calls += "dismiss" }
+        override fun setScreenCovered(covered: Boolean) { calls += "cover $covered" }
+        override fun setVolumePause(on: Boolean) { calls += "volume $on" }
         override fun copyPhoneId() { calls += "copy" }
     }
     private val ready = SetupState(true, true, true, true, true)
@@ -141,6 +143,27 @@ class BridgeScreenTest {
         compose.onNodeWithText("다시 시작").performClick()
         assertEquals(listOf("resume"), calls)
         save("paused-dark-ko")
+    }
+
+    private val working = connected.copy(exitCause = null, apps = emptyList(), screenCovered = false, volumePause = true)
+
+    @Test
+    fun theChoicesForWhileTheComputerWorksLight() {
+        show(working)
+        compose.onNodeWithText("Black screen").performScrollTo().performClick()
+        compose.onNodeWithText("Pause with volume down").performScrollTo().performClick()
+        assertEquals(listOf("cover true", "volume false"), calls)
+        save("choices-light")
+    }
+
+    @Test
+    @Config(qualifiers = "ko-w411dp-h891dp-night-420dpi")
+    fun theChoicesForWhileTheComputerWorksDarkKorean() {
+        show(working.copy(screenCovered = null))
+        compose.onNodeWithText("검은 화면").assertDoesNotExist()
+        compose.onNodeWithText("볼륨 작게 버튼으로 일시정지").performScrollTo().performClick()
+        assertEquals(listOf("volume false"), calls)
+        save("choices-dark-ko")
     }
 
     @Test

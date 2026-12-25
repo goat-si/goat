@@ -497,7 +497,6 @@ impl Host {
                     mcp_oauth,
                     goat2_host_ports::connectors::ConnectorService::open(&data_dir_for_remote_mcp)
                         .inspect_err(|err| tracing::error!(%err, "ConnectorService open failed; failing closed"))
-                        .inspect(|svc| goat2_host_ports::core::connector_auto_review::install(svc, &providers, &settings, &data_dir_for_remote_mcp))
                         .ok(),
                     Arc::new(board),
                 ),
@@ -610,6 +609,11 @@ impl Host {
         ));
         host_screen::attach_app_engine_observer(&host);
         mcp_oauth_scope::install(&host);
+        let weak = host.downgrade();
+        (host.inner.mesh.remote_dispatch()).set_workspace_data(Arc::new(move |thread| {
+            weak.upgrade()
+                .is_none_or(|host| host.may_hold_workspace_data(thread))
+        }));
         if let Some(desk) = &host.inner.opts.cua_desk {
             desk.attach(&host);
         }

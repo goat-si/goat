@@ -309,66 +309,6 @@ impl SupervisorHandle {
         self.mutate(|sup| Ok(sup.remove_host(&environment_id)))
     }
 
-    pub fn update_direct_addresses(
-        &self,
-        environment_id: String,
-        addresses: Vec<FfiSupervisorDirectAddressHint>,
-        route_preference: Option<FfiSupervisorRoutePreference>,
-    ) -> Result<Option<FfiSupervisorHostRecord>, FfiSupervisorError> {
-        self.mutate(|sup| {
-            let hints = addresses.into_iter().map(Into::into).collect();
-            let pref = route_preference.map(Into::into);
-            Ok(sup
-                .update_direct_addresses(&environment_id, hints, pref)?
-                .map(Into::into))
-        })
-    }
-
-    pub fn update_host_health(
-        &self,
-        environment_id: String,
-        reachability: FfiSupervisorPeerReachability,
-        drain_state: FfiSupervisorDrainState,
-        server_version: Option<String>,
-        last_seen_ms: Option<u64>,
-    ) -> Result<Option<FfiSupervisorHostRecord>, FfiSupervisorError> {
-        self.mutate(|sup| {
-            Ok(sup
-                .update_host_health(
-                    &environment_id,
-                    reachability.into(),
-                    drain_state.into(),
-                    server_version,
-                    last_seen_ms,
-                )?
-                .map(Into::into))
-        })
-    }
-
-    pub fn export_direct_hints_json(&self) -> Result<String, FfiSupervisorError> {
-        guard_ffi_call(|| {
-            let guard = lock_state(&self.state)?;
-            Ok(guard.supervisor.export_direct_hints_json()?)
-        })
-    }
-
-    pub fn import_direct_hints_json(
-        &self,
-        raw_json: String,
-    ) -> Result<Vec<FfiSupervisorHostRecord>, FfiSupervisorError> {
-        self.mutate(|sup| {
-            Ok(sup
-                .import_direct_hints_json(&raw_json)?
-                .into_iter()
-                .map(Into::into)
-                .collect())
-        })
-    }
-
-    pub fn catalog_entries(&self) -> Result<Vec<FfiSupervisorHostRecord>, FfiSupervisorError> {
-        self.read(|sup| sup.catalog_entries().into_iter().map(Into::into).collect())
-    }
-
     pub fn set_home_host(&self, environment_id: Option<String>) -> Result<(), FfiSupervisorError> {
         self.mutate(|sup| {
             sup.set_home_host(environment_id);
@@ -394,35 +334,6 @@ impl SupervisorHandle {
     ) -> Result<(), FfiSupervisorError> {
         self.mutate(|sup| {
             sup.set_lifecycle_phase(phase.into(), now_ms);
-            Ok(())
-        })
-    }
-
-    pub fn set_tab_visible(&self, visible: bool) -> Result<(), FfiSupervisorError> {
-        self.mutate(|sup| {
-            sup.set_tab_visible(visible);
-            Ok(())
-        })
-    }
-
-    pub fn set_client_surface(
-        &self,
-        surface: FfiClientSurface,
-        now_ms: u64,
-    ) -> Result<(), FfiSupervisorError> {
-        self.mutate(|sup| {
-            sup.set_client_surface(surface.into(), now_ms);
-            Ok(())
-        })
-    }
-
-    pub fn set_network_connectivity(
-        &self,
-        connectivity: FfiSupervisorNetworkConnectivity,
-        now_ms: u64,
-    ) -> Result<(), FfiSupervisorError> {
-        self.mutate(|sup| {
-            sup.set_network_connectivity(connectivity.into(), now_ms);
             Ok(())
         })
     }
@@ -528,10 +439,6 @@ impl SupervisorHandle {
         environment_id: String,
     ) -> Result<FfiSupervisorConnectionStatus, FfiSupervisorError> {
         self.read(|sup| sup.connection_status(&environment_id).into())
-    }
-
-    pub fn subscriptions_frozen(&self) -> Result<bool, FfiSupervisorError> {
-        self.read(ConnectionSupervisor::subscriptions_frozen)
     }
 
     pub fn lifecycle_phase(&self) -> Result<FfiSupervisorLifecyclePhase, FfiSupervisorError> {
@@ -655,5 +562,101 @@ impl SupervisorHandle {
                 levels.into_iter().map(Into::into).collect();
             Ok(fold_machine_interest_levels(&core_levels, hidden).into())
         })
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl SupervisorHandle {
+    pub fn update_direct_addresses(
+        &self,
+        environment_id: String,
+        addresses: Vec<FfiSupervisorDirectAddressHint>,
+        route_preference: Option<FfiSupervisorRoutePreference>,
+    ) -> Result<Option<FfiSupervisorHostRecord>, FfiSupervisorError> {
+        self.mutate(|sup| {
+            let hints = addresses.into_iter().map(Into::into).collect();
+            let pref = route_preference.map(Into::into);
+            Ok(sup
+                .update_direct_addresses(&environment_id, hints, pref)?
+                .map(Into::into))
+        })
+    }
+
+    pub fn update_host_health(
+        &self,
+        environment_id: String,
+        reachability: FfiSupervisorPeerReachability,
+        drain_state: FfiSupervisorDrainState,
+        server_version: Option<String>,
+        last_seen_ms: Option<u64>,
+    ) -> Result<Option<FfiSupervisorHostRecord>, FfiSupervisorError> {
+        self.mutate(|sup| {
+            Ok(sup
+                .update_host_health(
+                    &environment_id,
+                    reachability.into(),
+                    drain_state.into(),
+                    server_version,
+                    last_seen_ms,
+                )?
+                .map(Into::into))
+        })
+    }
+
+    pub fn export_direct_hints_json(&self) -> Result<String, FfiSupervisorError> {
+        guard_ffi_call(|| {
+            let guard = lock_state(&self.state)?;
+            Ok(guard.supervisor.export_direct_hints_json()?)
+        })
+    }
+
+    pub fn import_direct_hints_json(
+        &self,
+        raw_json: String,
+    ) -> Result<Vec<FfiSupervisorHostRecord>, FfiSupervisorError> {
+        self.mutate(|sup| {
+            Ok(sup
+                .import_direct_hints_json(&raw_json)?
+                .into_iter()
+                .map(Into::into)
+                .collect())
+        })
+    }
+
+    pub fn catalog_entries(&self) -> Result<Vec<FfiSupervisorHostRecord>, FfiSupervisorError> {
+        self.read(|sup| sup.catalog_entries().into_iter().map(Into::into).collect())
+    }
+
+    pub fn set_tab_visible(&self, visible: bool) -> Result<(), FfiSupervisorError> {
+        self.mutate(|sup| {
+            sup.set_tab_visible(visible);
+            Ok(())
+        })
+    }
+
+    pub fn set_client_surface(
+        &self,
+        surface: FfiClientSurface,
+        now_ms: u64,
+    ) -> Result<(), FfiSupervisorError> {
+        self.mutate(|sup| {
+            sup.set_client_surface(surface.into(), now_ms);
+            Ok(())
+        })
+    }
+
+    pub fn set_network_connectivity(
+        &self,
+        connectivity: FfiSupervisorNetworkConnectivity,
+        now_ms: u64,
+    ) -> Result<(), FfiSupervisorError> {
+        self.mutate(|sup| {
+            sup.set_network_connectivity(connectivity.into(), now_ms);
+            Ok(())
+        })
+    }
+
+    pub fn subscriptions_frozen(&self) -> Result<bool, FfiSupervisorError> {
+        self.read(ConnectionSupervisor::subscriptions_frozen)
     }
 }

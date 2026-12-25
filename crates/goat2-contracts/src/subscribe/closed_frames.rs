@@ -555,8 +555,8 @@ closed_frame!(closed_measure_storage, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String
 }, |r: Raw| (r.req_id, r.client_request_id));
-/// `compact_storage`: reqId, clientRequestId, dryRun, minIdleDays.
-type CompactStorageFields = (String, String, Option<bool>, Option<u32>);
+/// `compact_storage`: reqId, clientRequestId, dryRun, minIdleDays, buildOutputs.
+type CompactStorageFields = (String, String, Option<bool>, Option<u32>, Option<bool>);
 pub(super) fn closed_compact_storage<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<CompactStorageFields, D::Error> {
@@ -571,14 +571,23 @@ pub(super) fn closed_compact_storage<'de, D: serde::Deserializer<'de>>(
         dry_run: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         min_idle_days: Option<u32>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        build_outputs: Option<bool>,
     }
     let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
     if r.min_idle_days
         .is_some_and(|days| days > crate::STORAGE_COMPACT_MAX_IDLE_DAYS)
+        || (r.build_outputs == Some(true) && r.min_idle_days.is_some())
     {
         return Err(serde::de::Error::custom("invalid client frame"));
     }
-    Ok((r.req_id, r.client_request_id, r.dry_run, r.min_idle_days))
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.dry_run,
+        r.min_idle_days,
+        r.build_outputs,
+    ))
 }
 closed_frame!(closed_keybindings_save, (String, String, Vec<crate::KeybindingEntry>, Option<bool>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,

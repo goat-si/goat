@@ -117,7 +117,7 @@ public enum ThreadGitMenuLogic {
 
     /// RN `currentBranchLabel` (`ThreadGitControls.tsx:190`).
     public static func branchLabel(_ snapshot: ThreadChromeSnapshot) -> String {
-        snapshot.gitStatus?.refName ?? snapshot.currentBranch ?? "Detached HEAD"
+        snapshot.gitStatus?.refName ?? snapshot.currentBranch ?? GitL10n.detachedHead()
     }
 
     /// RN `resolveQuickAction` (`gitActions.ts:119-262`), line for line.

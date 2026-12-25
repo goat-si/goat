@@ -289,6 +289,18 @@ impl UsageAndQueueOpsHandle {
         wrap_envelope("widget_usage_summary", widget)
     }
 
+    pub fn build_client_frame_json(
+        &self,
+        frame_type: String,
+        params_json: String,
+    ) -> Result<FfiWireFrameBuildResult, FfiUsageQueueError> {
+        let built = build_client_frame(&frame_type, &params_json)?;
+        verify_and_convert_wire_frame(built)
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl UsageAndQueueOpsHandle {
     pub fn build_thread_queue_frame_json(
         &self,
         frame_type: String,
@@ -313,15 +325,6 @@ impl UsageAndQueueOpsHandle {
         params_json: String,
     ) -> Result<FfiWireFrameBuildResult, FfiUsageQueueError> {
         let built = build_vcs_memory_frame(&frame_type, &params_json)?;
-        verify_and_convert_wire_frame(built)
-    }
-
-    pub fn build_client_frame_json(
-        &self,
-        frame_type: String,
-        params_json: String,
-    ) -> Result<FfiWireFrameBuildResult, FfiUsageQueueError> {
-        let built = build_client_frame(&frame_type, &params_json)?;
         verify_and_convert_wire_frame(built)
     }
 
@@ -411,7 +414,6 @@ pub fn usage_aggregate_fleet_json(
 }
 
 /// Pure function projecting a home-screen widget snapshot from a JSON array of environments.
-#[uniffi::export]
 pub fn usage_project_widget_summary_json(
     environments_json: String,
     now_epoch_ms: i64,
@@ -474,7 +476,6 @@ pub fn usage_format_widget_timestamp(
 }
 
 /// Pure function building and validating any of the 41 supported `ClientFrame` JSON payloads.
-#[uniffi::export]
 pub fn usage_queue_build_wire_frame_json(
     frame_type: String,
     params_json: String,

@@ -57,6 +57,7 @@ use goat2_contracts::{
     Actor, DeliveryOutcome, LogEvent, LogLine, ProjectId, ThreadCard, ThreadId, ThreadKind,
     ThreadSearchSource, ThreadStatus, TurnItemBody,
 };
+use goat2_host_kit::sqlite_journal::Journal;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::store::{Appended, ThreadStore};
@@ -227,6 +228,9 @@ fn store_err(e: impl std::fmt::Display) -> SearchError {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchRequest {
     pub query: String,
+    /// A person reads the answer. Otherwise another machine leaves out chats that hold Google
+    /// Workspace data.
+    pub for_person: bool,
     /// Only threads in these projects (v1 `projectIds`); None searches every project.
     pub project_ids: Option<Vec<ProjectId>>,
     pub include_archived: bool,
@@ -661,8 +665,11 @@ impl SearchIndex {
         let write = Connection::open(path)?;
         write.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
         // Must be configured before journal_mode=WAL or table creation on a brand-new DB.
+        let journal = Journal::prepare(&write, "search")?;
         let legacy_auto_vacuum = configure_auto_vacuum(&write)?;
-        write.pragma_update(None, "journal_mode", "WAL")?;
+        // A cache: a crash may lose the last writes, and the catch-up at the next start repairs
+        // them from appliedSeq. No fsync on the append path of a local file.
+        journal.apply(&write, "OFF")?;
         write.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
         // A backfill burst or an FTS optimize can grow the WAL far past the autocheckpoint size;
         // the next checkpoint cuts the file back to this limit instead of keeping it.
@@ -671,9 +678,6 @@ impl SearchIndex {
             "journal_size_limit",
             goat2_thread_store::sqlite_space::JOURNAL_SIZE_LIMIT_BYTES,
         )?;
-        // A cache: a crash may lose the last writes, and the catch-up at the next start repairs
-        // them from appliedSeq. No fsync on the append path.
-        write.pragma_update(None, "synchronous", "OFF")?;
         configure_connection(&write)?;
         // A file that has the meta table but lost another table is not trusted: recreating
         // only the lost table would leave `complete` set over an empty one.

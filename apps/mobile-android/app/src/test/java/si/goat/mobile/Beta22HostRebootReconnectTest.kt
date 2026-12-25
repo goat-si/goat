@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore as MemoryStore
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -50,13 +51,6 @@ import java.util.concurrent.ConcurrentHashMap
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class Beta22HostRebootReconnectTest {
-    private class MemoryStore : SecureSecretStore {
-        private val map = ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean { map[key] = value; return true }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     /** The native client keeps its own "revoked" mark after any 4401 and refuses to attach later sockets. */
     private class LatchingBridge(val fake: FakeNativeClientBridge) : NativeClientBridge by fake {

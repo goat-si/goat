@@ -39,5 +39,5 @@ internal object DirectSlashRankingUniFfi : SlashRankingFfi {
     }
 
     private fun score(typed: String, primary: String, aliases: List<String>, description: String, weight: Double?): Double? =
-        ComposerTriggerMenuLogic.scoreRow(typed, primary, aliases, if (weight == null || description.isEmpty()) emptyList() else listOf(description to weight))
+        DirectSharedRuleUniFfi.composerScore(typed, primary, aliases, if (weight == null || description.isEmpty()) emptyList() else listOf(description to weight))
 }

@@ -6,26 +6,34 @@ import "../motion/microMotion.css";
 import "./botChatPolish.css";
 import type { ThreadView } from "../host/store.ts";
 import * as P from "../paper/parts.tsx";
-import { CHAT_LANE_PADDING } from "../timeline/chatLanePadding.ts";
 import { useBotHomeCopy } from "./copy.ts";
 
-/** The last messages of a chat, at the end of the column where the real ones stand. */
-const TRANSCRIPT_BUBBLES: ReadonlyArray<{ readonly side: "user" | "bot"; readonly width: string; readonly height: number }> = [
-  { side: "user", width: "28%", height: 40 },
-  { side: "bot", width: "68%", height: 86 },
-  { side: "user", width: "44%", height: 40 },
-  { side: "bot", width: "76%", height: 64 },
+/** The last messages of a chat, at the end of the column where the real ones stand: the person's in a bubble, the bot's as
+ * lines of text (DESIGN.md 3.4). */
+const TRANSCRIPT_MESSAGES: ReadonlyArray<{ readonly bubble: string } | { readonly lines: readonly string[] }> = [
+  { bubble: "28%" },
+  { lines: ["78%", "72%", "46%"] },
+  { bubble: "44%" },
+  { lines: ["80%", "36%"] },
 ];
 
 export function BotTranscriptSkeleton() {
   const copy = useBotHomeCopy();
   return (
-    <div className="bot-transcript-skeleton" data-bot-transcript-pending="" role="status" aria-busy="true" style={CHAT_LANE_PADDING}>
+    <div className="bot-transcript-skeleton" data-bot-transcript-pending="" role="status" aria-busy="true">
       <span className="bot-visually-hidden">{copy.transcriptLoading}</span>
-      <div className="bot-skeleton-bubbles" data-goat-skeleton-delay="" aria-hidden="true">
-        {TRANSCRIPT_BUBBLES.map((bubble, index) => (
-          <span key={index} className="bot-skeleton-bubble" data-side={bubble.side} style={{ height: bubble.height, width: bubble.width }} />
-        ))}
+      <div className="bot-skeleton-lane" data-goat-skeleton-delay="" aria-hidden="true">
+        <div className="bot-skeleton-messages">
+          {TRANSCRIPT_MESSAGES.map((message, index) =>
+            "bubble" in message ? (
+              <span key={index} className="bot-skeleton-bubble" style={{ width: message.bubble }} />
+            ) : (
+              <span key={index} className="bot-skeleton-answer">
+                {message.lines.map((width) => <span key={width} className="goat2-skeleton-bar" style={{ width }} />)}
+              </span>
+            ),
+          )}
+        </div>
       </div>
     </div>
   );

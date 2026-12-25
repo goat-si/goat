@@ -1,5 +1,5 @@
 {
-  "description": "The order of the / menu of a thread: places of the commands and of the skills to show. Letters that composer_scoring.rs folds differently before and after #7363 (o with a stroke, Vietnamese, Japanese marks) are left out.",
+  "description": "The order of the / menu of a thread: places of the commands and of the skills to show.",
   "sections": {
     "menus": [
       {"name":"nothing typed keeps every row in its order","input":{"query":"","commands":[{"name":"model","description":"Switch model"},{"name":"status","description":"Show session status"},{"name":"fork","description":"Fork this thread"},{"name":"clear","description":"Clear context and start a fresh session"}],"skills":[{"name":"review","displayName":null,"description":"Look at a change","aliases":[]},{"name":"commit","displayName":null,"description":"Write a commit","aliases":[]},{"name":"goat:deploy","displayName":"Ship it","description":"Send a build out","aliases":["release"]}]},"expect":{"commands":[0,1,2,3],"skills":[0,1,2]}},

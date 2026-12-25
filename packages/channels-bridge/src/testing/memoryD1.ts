@@ -116,6 +116,7 @@ interface PendingWebhookDeliveryRecord {
   payload_json: string;
   created_at: number;
   expires_at: number;
+  account_id: string;
   seq: number;
 }
 
@@ -260,7 +261,7 @@ export class MemoryD1Database implements D1Database {
       return { rows: [], changes: 1 };
     }
 
-    if (sql.startsWith("SELECT jti, sub, node_id, revoked_at, expires_at FROM revocations")) {
+    if (sql.startsWith("SELECT jti, sub, node_id, revoked_at, expires_at, reason FROM revocations")) {
       const nowSec = Number(params[0]);
       const jti = String(params[1] ?? "");
       const sub = String(params[2] ?? "");
@@ -279,9 +280,16 @@ export class MemoryD1Database implements D1Database {
             node_id: rec.node_id,
             revoked_at: rec.revoked_at,
             expires_at: rec.expires_at,
+            reason: rec.reason,
           });
         }
       }
+      return { rows, changes: 0 };
+    }
+    if (sql.startsWith("SELECT revocation_id FROM revocations WHERE sub = ? AND reason = 'account_deleted'")) {
+      const rows = [...this.revocations.values()]
+        .filter((rec) => rec.sub === String(params[0]) && rec.reason === "account_deleted")
+        .map((rec) => ({ revocation_id: rec.revocation_id }));
       return { rows, changes: 0 };
     }
     if (sql.startsWith("INSERT INTO revocations ")) {
@@ -402,7 +410,7 @@ export class MemoryD1Database implements D1Database {
       }
       return { rows, changes: 0 };
     }
-    if (sql.startsWith("SELECT r.jti, r.sub, r.node_id, r.revoked_at, r.expires_at FROM pending_terminations")) {
+    if (sql.startsWith("SELECT r.jti, r.sub, r.node_id, r.revoked_at, r.expires_at, r.reason FROM pending_terminations")) {
       const nodeId = String(params[0]);
       const nowSec = Number(params[1]);
       const rows: Record<string, unknown>[] = [];
@@ -410,7 +418,7 @@ export class MemoryD1Database implements D1Database {
         if (pt.node_id !== nodeId) continue;
         const rev = this.revocations.get(pt.revocation_id);
         if (rev === undefined || rev.expires_at <= nowSec) continue;
-        rows.push({ jti: rev.jti, sub: rev.sub, node_id: rev.node_id, revoked_at: rev.revoked_at, expires_at: rev.expires_at });
+        rows.push({ jti: rev.jti, sub: rev.sub, node_id: rev.node_id, revoked_at: rev.revoked_at, expires_at: rev.expires_at, reason: rev.reason });
       }
       return { rows, changes: 0 };
     }
@@ -768,6 +776,10 @@ export class MemoryD1Database implements D1Database {
     }
 
     if (sql.startsWith("INSERT INTO pending_webhook_deliveries ")) {
+      const owner = this.channelBindings.get(`${String(params[6])}\u0000${String(params[7])}`)?.account_id;
+      if (owner !== String(params[8])) {
+        throw new Error("NOT NULL constraint failed: pending_webhook_deliveries.account_id");
+      }
       this.deliverySeq += 1;
       const rec: PendingWebhookDeliveryRecord = {
         delivery_id: String(params[0]),
@@ -776,6 +788,7 @@ export class MemoryD1Database implements D1Database {
         payload_json: String(params[3]),
         created_at: Number(params[4]),
         expires_at: Number(params[5]),
+        account_id: owner,
         seq: this.deliverySeq,
       };
       this.pendingWebhookDeliveries.set(rec.delivery_id, rec);

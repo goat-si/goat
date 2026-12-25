@@ -70,9 +70,10 @@ export interface HubLine {
   /** data-chrome-icon of the icon tile. */
   readonly iconKind: string;
   readonly label: string;
-  readonly status: { readonly text: string; readonly dot: DotState };
+  /** full: the whole sentence for the accessible name, where text is shortened to fit the line. */
+  readonly status: { readonly text: string; readonly dot: DotState; readonly full?: string };
   readonly onOpen?: (() => void) | undefined;
-  /** The line's accessible name; {status} is filled with the status text. */
+  /** The line's accessible name; {status} is filled with the status in full. */
   readonly a11y: string;
 }
 
@@ -100,7 +101,7 @@ export function HubCard({ label, lines, dataAttr }: { readonly label: string; re
               </span>
             </>
           );
-          const a11y = fillCopy(line.a11y, { status: line.status.text });
+          const a11y = fillCopy(line.a11y, { status: line.status.full ?? line.status.text });
           return line.onOpen ? (
             <button key={line.id} type="button" className="bh-hub-row" data-connect-hub-line={line.id} aria-label={a11y} onClick={line.onOpen}>
               {content}
@@ -129,7 +130,7 @@ function multiChannelStatus(
   slack: SlackHubState,
   copy: BotSidebarCopy,
   webT: (key: WebTranslationKey, vars?: Readonly<Record<string, string | number>>) => string,
-): { readonly text: string; readonly dot: DotState } {
+): HubLine["status"] {
   if (!channels || channels.kind !== "ready") return slackStatus(slack, copy);
   if (channels.status === "connected") {
     if (channels.connectedPlatforms.length === 1 && channels.connectedCount === 1) {
@@ -140,9 +141,13 @@ function multiChannelStatus(
           : only === "telegram"
             ? "common.channelsPlatformTelegram"
             : "common.channelsPlatformSlack";
-      return { text: webT("common.channelsHubConnectedOne", { platform: webT(platformKey) }), dot: "on" };
+      return { text: webT("common.channelsHubConnectedShortOne"), full: webT("common.channelsHubConnectedOne", { platform: webT(platformKey) }), dot: "on" };
     }
-    return { text: webT("common.channelsHubConnectedMany", { count: channels.connectedCount }), dot: "on" };
+    return {
+      text: webT("common.channelsHubConnectedShortMany", { count: channels.connectedCount }),
+      full: webT("common.channelsHubConnectedMany", { count: channels.connectedCount }),
+      dot: "on",
+    };
   }
   switch (channels.status) {
     case "connecting":
