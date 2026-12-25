@@ -94,7 +94,9 @@ function readDesktopBusyPort(): number | null {
 const DOWN_REASON_STYLE: CSSProperties = { maxWidth: 480, padding: "8px 12px", borderRadius: "calc(var(--radius-control) - 2px)", border: "1px solid var(--goat2-border, #ECECEC)", background: "var(--goat2-surface-subtle, #FAFAFA)", color: "var(--goat2-ink, #111215)", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12, lineHeight: "17px", overflowWrap: "anywhere" };
 const DOWN_HINT_STYLE: CSSProperties = { maxWidth: 440, fontSize: 12, lineHeight: "17px", color: "var(--goat2-faint, #8F8F8F)" };
 
-/** Shell-level H-41 reconnect & disk-full fallback banner for screens without ThreadColumn or BotChat. */
+/** Shell-level H-41 reconnect & disk-full banner for screens without ThreadColumn or BotChat. It has its own row below the
+ * top bar (Workspace renderTopBar), so it never lies over a page's head, tabs or search. While the host is away the row
+ * keeps the height of the tallest text it shows on the way back, so its turns between lost and reconnecting move nothing. */
 export function WorkspaceStatusBannerFallback() {
   const client = useClient();
   const locale = useWebLocale();
@@ -105,34 +107,41 @@ export function WorkspaceStatusBannerFallback() {
   const intentionallyClosed = useHostSelector((s) => s.intentionallyClosed, Object.is);
   const demo = useHostSelector((s) => s.demo, Object.is);
   const diskFull = useHostDiskCritical(client);
-  const items = deriveStatusBanners({
-    connection,
-    everConnected,
-    disconnectCount,
-    intentionallyClosed,
-    demo,
-    diskFull,
-    locale,
-  });
+  const input = { everConnected, disconnectCount, intentionallyClosed, demo, diskFull, locale };
+  const items = deriveStatusBanners({ ...input, connection });
   if (items.length === 0) return null;
+  const banners = (shown: typeof items) => (
+    <StatusBanners
+      items={shown}
+      onReconnect={() => client.reconnectNow()}
+      onOpenStorage={() => void navigate({ to: "/settings/memory-storage", hash: "storage" })}
+    />
+  );
+  const awayStates = connection !== "open" && everConnected ? (["closed", "connecting"] as const) : [];
   return (
-    <div
-      data-workspace-status-banner-fallback=""
-      style={{
-        position: "fixed",
-        top: 44,
-        insetInline: 0,
-        zIndex: 45,
-        pointerEvents: "none",
-      }}
-    >
-      <div style={{ pointerEvents: "auto" }}>
-        <StatusBanners
-          items={items}
-          onReconnect={() => client.reconnectNow()}
-          onOpenStorage={() => void navigate({ to: "/settings/memory-storage", hash: "storage" })}
-        />
+    <div data-workspace-status-banner-fallback="" style={{ display: "grid", flexShrink: 0, gridTemplateColumns: "minmax(0, 1fr)", paddingTop: 2 }}>
+      <div style={{ gridArea: "1 / 1" }}>{banners(items)}</div>
+      {awayStates.filter((state) => state !== connection).map((state) => (
+        <div key={state} aria-hidden="true" inert data-status-banner-room="" style={{ gridArea: "1 / 1", visibility: "hidden" }}>
+          {banners(deriveStatusBanners({ ...input, connection: state }))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** The host refused this device: why that can be, what helps, and Try again. */
+function RefusedDevice() {
+  const webT = useWebT();
+  const client = useClient();
+  const trying = useHostSelector((s) => s.connection === "connecting", Object.is);
+  return (
+    <div data-device-refused="" style={{ alignItems: "center", display: "flex", flexDirection: "column", gap: 12, maxWidth: 420, textAlign: "center" }}>
+      <div role="alert" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        <div className="goat-boot-title" style={{ color: "var(--goat2-ink)" }}>{webT("app.deviceRefused")}</div>
+        <div style={DOWN_HINT_STYLE}>{webT(readGoat2DesktopBridge() ? "app.deviceRefusedDesktopHint" : "app.deviceRefusedHint")}</div>
       </div>
+      <button type="button" className="goat-boot-button" data-device-refused-retry="" disabled={trying} onClick={bootRetry(client) ?? (() => window.location.reload())}>{webT("app.boot.retry")}</button>
     </div>
   );
 }
@@ -144,7 +153,7 @@ export function Disconnected() {
   const refused = useHostSelector((s) => Boolean(s.accessRefused), Object.is);
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, padding: 24, textAlign: "center", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>
-      <div>{refused ? webT("app.deviceRefused") : connection === "open" ? webT("app.loadingBots") : webT("app.disconnectedBots")}</div>
+      {refused ? <RefusedDevice /> : <div>{connection === "open" ? webT("app.loadingBots") : webT("app.disconnectedBots")}</div>}
       <HostDownDiagnostic />
     </div>
   );
@@ -162,7 +171,7 @@ export function BootDisconnected() {
   const downReason = useSyncExternalStore(subscribeDesktopDownReason, readDesktopDownReason, () => null);
   const hostDown = useSyncExternalStore(subscribeDesktopDownReason, readDesktopHostDown, () => false);
   if (refused) {
-    return <BootScreen busy={false}><p className="goat-boot-text" role="alert">{webT("app.deviceRefused")}</p></BootScreen>;
+    return <BootScreen busy={false}><RefusedDevice /></BootScreen>;
   }
   if (downReason !== null) return <BootScreen busy={false}><HostDownDiagnostic /></BootScreen>;
   if (hostDown) {

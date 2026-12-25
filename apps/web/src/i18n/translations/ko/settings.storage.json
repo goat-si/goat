@@ -66,6 +66,7 @@
   "settings.storage.manualCleanupTitle": "수동 정리",
   "settings.storage.manualCleanupUnavailable": "이 호스트에서는 아직 수동 정리를 쓸 수 없어요.",
   "settings.storage.remotePreviewPending": "확인을 기다리는 워크트리는 {environment}에서 확인해요.",
+  "settings.storage.retention.notSaved": "저장해야 켜져요",
   "settings.storage.unavailable": "이 호스트에서는 저장 공간 설정을 쓸 수 없어요.",
   "settings.storage.worktreeCleanupFailed": "워크트리 정리 설정을 저장하지 못했어요.",
   "settings.storage.worktreeLocationUnavailable": "이 호스트에서는 아직 워크트리 위치를 정할 수 없어요.",

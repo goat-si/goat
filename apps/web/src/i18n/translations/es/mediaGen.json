@@ -163,6 +163,7 @@
   "mediaGen.studio.mode": "Modo",
   "mediaGen.studio.model": "Modelo",
   "mediaGen.studio.modelValue": "Modelo: {model}",
+  "mediaGen.studio.modelsFailed": "No se pudo cargar la lista de modelos.",
   "mediaGen.studio.more": "Más",
   "mediaGen.studio.needsKey": "Necesita clave de API",
   "mediaGen.studio.noHost": "Conecta un host para crear",

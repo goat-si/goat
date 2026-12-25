@@ -346,7 +346,14 @@ fn use_what_makes_folders(data: &Path) {
         .unwrap()
         .ensure_turn_files_dir(&ThreadId::from("thr_a"))
         .unwrap();
-    for name in ["keys", "secret-files", "settings"] {
+    // A person pausing the AI of artifacts (artifact-ai/).
+    goat2_host_assets::artifact_ai::gate::ArtifactAiGate::open(
+        &data.join("artifact-ai/ai.json"),
+        Arc::new(|| 0),
+    )
+    .set_paused(true)
+    .unwrap();
+    for name in ["artifact-ai", "keys", "secret-files", "settings"] {
         assert!(data.join(name).is_dir(), "{name}");
     }
 }

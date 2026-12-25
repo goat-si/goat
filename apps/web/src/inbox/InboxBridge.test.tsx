@@ -176,6 +176,21 @@ describe("before the host has said what waits on the person", () => {
     close();
   });
 
+  it("says the connection is lost instead of that nothing waits", () => {
+    const { transport, host, subId, close } = open();
+    act(() => transport.emit({ type: "inbox", subId: subId("subscribe_inbox"), items: [] }));
+    const waiting = () => host.querySelector("[data-inbox-waiting-count]")?.textContent;
+    expect(waiting()).toBe("Waiting (0)");
+    act(() => {
+      transport.state = "closed";
+      for (const cb of (transport as unknown as { states: Set<(s: ConnectionState) => void> }).states) cb("closed");
+    });
+    expect(waiting()).toBe("Waiting");
+    expect(host.querySelector("[data-inbox-sidebar-offline]")?.textContent).toContain("Not connected to the host");
+    expect(host.textContent).not.toContain("Nothing waiting on you");
+    close();
+  });
+
   it("on a host without the stream, waits for the cards", async () => {
     const { transport, host, subId, close } = open();
     refuseInbox(transport);

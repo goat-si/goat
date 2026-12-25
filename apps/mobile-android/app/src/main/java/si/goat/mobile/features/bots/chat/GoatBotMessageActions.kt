@@ -195,18 +195,7 @@ internal fun GoatBotMessageFooter(
     val more: @Composable () -> Unit = {
         if (actions.isNotEmpty()) {
             MessageMoreButton(onClick = { isOpen = true }, modifier = Modifier.offset(x = if (isOwn) 8.dp else (-8).dp)) {
-                if (isOpen) {
-                    GoatMenu(
-                        expanded = true,
-                        onDismissRequest = { isOpen = false },
-                        items = actions.map { action ->
-                            GoatMenuAction(
-                                id = action.name, title = stringResource(action.label), onClick = { onSelect(action) }, icon = actionIcon(action),
-                                destructive = action.destructive,
-                            )
-                        },
-                    )
-                }
+                if (isOpen) GoatBotMessageMenu(actions, onSelect, onDismiss = { isOpen = false })
             }
         }
     }
@@ -216,6 +205,18 @@ internal fun GoatBotMessageFooter(
         if (isOwn) more()
     }
 }
+
+@Composable
+internal fun GoatBotMessageMenu(actions: List<GoatBotMessageActionKind>, onSelect: (GoatBotMessageActionKind) -> Unit, onDismiss: () -> Unit) = GoatMenu(
+    expanded = true,
+    onDismissRequest = onDismiss,
+    items = actions.map { action ->
+        GoatMenuAction(
+            id = action.name, title = stringResource(action.label), onClick = { onSelect(action) }, icon = actionIcon(action),
+            destructive = action.destructive,
+        )
+    },
+)
 
 /**
  * Full-message selection sheet matching RN `GoatBotSelectTextSheet` (`GoatBotMessageActions.tsx:148-210`)

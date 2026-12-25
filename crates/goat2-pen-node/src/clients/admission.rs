@@ -52,7 +52,7 @@ pub struct ClientTicket {
     pub(crate) kind: Kind,
     /// The account reset generation it was admitted under.
     pub(crate) epoch: u64,
-    /// The slot was taken past the key's cap: the confirmed handshake makes way first.
+    /// The slot was taken past a cap: a session of the key makes way once the handshake is confirmed.
     pub(crate) roam: bool,
 }
 

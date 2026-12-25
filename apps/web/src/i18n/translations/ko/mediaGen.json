@@ -163,6 +163,7 @@
   "mediaGen.studio.mode": "모드",
   "mediaGen.studio.model": "모델",
   "mediaGen.studio.modelValue": "모델: {model}",
+  "mediaGen.studio.modelsFailed": "모델 목록을 불러오지 못했어요.",
   "mediaGen.studio.more": "더 보기",
   "mediaGen.studio.needsKey": "API 키 필요",
   "mediaGen.studio.noHost": "호스트를 연결하면 만들 수 있어요",

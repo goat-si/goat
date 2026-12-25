@@ -401,6 +401,9 @@ struct Aps<'a> {
     thread_id: String,
     #[serde(rename = "interruption-level", skip_serializing_if = "str::is_empty")]
     interruption_level: &'a str,
+    /// Lets the app's notification service extension say the fixed text in the phone's language.
+    #[serde(rename = "mutable-content", skip_serializing_if = "Option::is_none")]
+    mutable_content: Option<u8>,
 }
 
 #[derive(Serialize)]
@@ -493,6 +496,7 @@ fn payload(m: &PushMessage) -> Result<Vec<u8>, ()> {
             badge: m.badge,
             thread_id: String::new(),
             interruption_level: "",
+            mutable_content: None,
         }
     } else {
         let thread_id = if !m.environment_id.is_empty() && !m.thread_id.is_empty() {
@@ -509,6 +513,7 @@ fn payload(m: &PushMessage) -> Result<Vec<u8>, ()> {
             badge: m.badge,
             thread_id,
             interruption_level: interruption_level(&m.kind),
+            mutable_content: Some(1),
         }
     };
     go_json(&Payload {

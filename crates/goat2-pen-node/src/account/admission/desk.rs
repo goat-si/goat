@@ -350,7 +350,10 @@ impl Account {
     pub(crate) fn log_queued(&self, p: &Pending) {
         self.core.log(&format!(
             "queued {} ({}, {}); approve with: goat2-pen approve '{}'",
-            p.name, p.email, p.fingerprint, p.fingerprint
+            p.name,
+            account_name(&p.email),
+            p.fingerprint,
+            p.fingerprint
         ));
     }
 
@@ -378,13 +381,22 @@ impl Account {
             Err(e) => self.core.log(&format!("account join: {e}")),
             Ok(res) => {
                 if let Some(m) = res.admitted {
+                    let account = account_name(&m.email);
                     self.core.log(&format!(
-                        "admitted {} ({}) via Google {}",
-                        m.name, m.node_id, m.email
+                        "admitted {} ({}) via {account}",
+                        m.name, m.node_id
                     ));
                     sec.close(close_code::NORMAL).await;
                 }
             }
         }
     }
+}
+
+/// Names an account in the log by its email, which it may not share (Sign in with Apple; Go `accountName`).
+fn account_name(email: &str) -> String {
+    if email.is_empty() {
+        return "an account without an email".into();
+    }
+    format!("Google {email}")
 }

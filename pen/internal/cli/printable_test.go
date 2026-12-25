@@ -37,3 +37,15 @@ func TestLoginBindQuestionsPrintWithoutControlCharacters(t *testing.T) {
 		}
 	}
 }
+
+// An account may share no email (Sign in with Apple): the output says so where it names one.
+func TestAnAccountWithoutAnEmailIsNamedInWords(t *testing.T) {
+	var w bytes.Buffer
+	printPending(&w, daemon.Pending{ID: "1234", Name: "n", NodeID: "abcdefgh"})
+	if !strings.Contains(w.String(), "signed in as an account without an email at ") {
+		t.Fatalf("printed %q", w.String())
+	}
+	if q := bindAgainQuestion("m", nil, mesh.Account{Sub: "2"}, ""); !strings.Contains(q, "an account without an email") {
+		t.Fatalf("asked %q", q)
+	}
+}

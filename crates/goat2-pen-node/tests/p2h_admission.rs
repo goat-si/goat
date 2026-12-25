@@ -9,9 +9,14 @@
 #[path = "p2h_support.rs"]
 mod support;
 
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
 use goat2_pen_net::conn::Link as _;
+use goat2_pen_node::clients::activity::{PHONE_GONE_AFTER, PHONE_SILENT_AFTER};
 use goat2_pen_proto::identity::{PenIdentity, encode_b64url};
 use goat2_pen_proto::noise::{KIND_JOIN, KIND_SESSION, SessionPayload, pair_sas};
+use goat2_pen_proto::stream::StreamRecord;
 use goat2_pen_proto::wire::close_code;
 use support::*;
 use support::{Gate, RustPhone};
@@ -317,6 +322,95 @@ async fn a_phone_past_its_four_slots_replaces_its_oldest_session() {
     fifth.send_data(b"new").await.unwrap();
     assert_eq!(fifth.recv_data().await.unwrap(), b"new");
     assert_eq!(h.clients.phone_slots().of_key(&phone.noise_pub_b64()), 4);
+    h.node.stop().await;
+}
+
+/// A daemon whose clock of phones' silence the returned function moves.
+async fn clocked() -> (H, impl Fn(Duration)) {
+    let at = Arc::new(Mutex::new(Instant::now()));
+    let clock = Arc::clone(&at);
+    let h =
+        H::start_with(move |cfg| cfg.phone_now = Arc::new(move || *clock.lock().unwrap())).await;
+    (h, move |d| *at.lock().unwrap() += d)
+}
+
+async fn answers(phones: &[&RustPhone]) {
+    for p in phones {
+        p.send_data(b"here").await.unwrap();
+        assert_eq!(p.recv_data().await.unwrap(), b"here");
+    }
+}
+
+/// `activity_test.go`: a phone's silent session makes way before its oldest one, which may be its live one, and on a
+/// full path (every link here is on one) a phone is refused 4429 only while its own session there is not silent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phones_silent_session_makes_way_for_its_new_one() {
+    let (h, pass) = clocked().await;
+    let [a, b, c] = std::array::from_fn(|_| PenIdentity::generate().unwrap());
+    h.regs.list(vec![H::entry(&a), H::entry(&b), H::entry(&c)]);
+    let mut open = Vec::new();
+    for i in 0..4 {
+        open.push(h.open(&a, KIND_SESSION, &goat2(), None).await.unwrap());
+        h.program.line(i).await;
+    }
+    pass(PHONE_SILENT_AFTER);
+    answers(&[&open[0], &open[1], &open[3]]).await;
+    let fifth = h.open(&a, KIND_SESSION, &goat2(), None).await.unwrap();
+    assert_eq!(open[2].closed().await, close_code::REPLACED);
+    answers(&[&open[0], &open[1], &open[3], &fifth]).await;
+
+    // Four of a's, three of b's and one of c's fill the path.
+    let mut others = Vec::new();
+    for p in [&b, &b, &b, &c] {
+        others.push(h.open(p, KIND_SESSION, &goat2(), None).await.unwrap());
+    }
+    answers(&others.iter().collect::<Vec<_>>()).await;
+    assert_eq!(h.clients.phone_slots().total(), 8);
+    let busy = h.open(&c, KIND_SESSION, &goat2(), None).await;
+    assert_eq!(busy.err(), Some(Refused::Code(close_code::CAPS)));
+    pass(PHONE_SILENT_AFTER);
+    let again = h.open(&c, KIND_SESSION, &goat2(), None).await.unwrap();
+    assert_eq!(others[3].closed().await, close_code::REPLACED);
+    answers(&[&again, &others[0], &open[0]]).await;
+    assert_eq!(h.clients.phone_slots().total(), 8);
+    h.node.stop().await;
+}
+
+/// `activity_test.go`: a phone that is gone never answers the end of its program's stream. Its session ends (4408) and
+/// its slot returns 30 s after the later of the program's close and the phone's last record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_whose_program_closed_ends_when_the_phone_stays_silent() {
+    let (h, pass) = clocked().await;
+    let phone = PenIdentity::generate().unwrap();
+    h.regs.list(vec![H::entry(&phone)]);
+    let s = h.open(&phone, KIND_SESSION, &goat2(), None).await.unwrap();
+    s.send_data(ANSWER_LATER).await.unwrap();
+    assert!(
+        matches!(
+            StreamRecord::decode(&s.recv_raw().await.unwrap()).unwrap(),
+            StreamRecord::Credit(_)
+        ),
+        "the request reached the program"
+    );
+    // The program took 10 minutes for its answer: the phone has that long after it to take it.
+    pass(Duration::from_secs(600));
+    h.program.later.notify_one();
+    assert_eq!(s.recv_data().await.unwrap(), b"answer");
+    assert_eq!(s.recv_data().await.unwrap(), b"", "the program's end");
+    // A record in between starts the time again: a slow phone still returns credit.
+    let ms = Duration::from_millis(1);
+    pass(PHONE_GONE_AFTER - ms);
+    s.send_raw(&StreamRecord::Credit(6).encode().unwrap())
+        .await
+        .unwrap();
+    let live = h.clients.client_sessions().remove(0);
+    until("the credit", || live.activity.silence().0.is_zero()).await;
+    pass(PHONE_GONE_AFTER - ms);
+    assert_eq!(live.claimed(), None, "the phone still took the answer");
+    pass(ms);
+    assert_eq!(s.closed().await, close_code::TIMEOUT);
+    let c = Arc::clone(&h.clients);
+    until("the slot returned", || c.phone_slots().total() == 0).await;
     h.node.stop().await;
 }
 

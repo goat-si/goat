@@ -32,6 +32,18 @@ impl Drop for UiConnGuard {
     }
 }
 
+/// The running in-thread searches of a connection, by thread. They stop with it, however it ends.
+#[derive(Default)]
+pub(super) struct FindCancels(pub(super) HashMap<ThreadId, Arc<AtomicBool>>);
+
+impl Drop for FindCancels {
+    fn drop(&mut self) {
+        for cancel in self.0.values() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Ends a paired phone's previews of surfaces this host's remote live access no longer lets it watch.
 pub(super) fn drop_unwatchable_previews(
     subs: &mut HashMap<String, Sub>,

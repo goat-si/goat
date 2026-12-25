@@ -13,6 +13,11 @@ export const preparationFailed = (card: Pick<ThreadCard, "workspace"> | null | u
 // The failed-start rule is shared with the phone (@goat2/client failedStart.ts); its web call sites import it from here.
 export { FAILED_START_SUMMARY, isFailedStartHold };
 
+/** A run of the thread is going, starting or waiting for a slot. The host refuses to settle it (settlement_admission) and
+ * stops it when the session is cleared. */
+export const cardRunGoing = (card: { readonly status: string; readonly activeRunId?: string | null | undefined } | null | undefined): boolean =>
+  card != null && (card.status === "running" || card.status === "queued" || card.activeRunId != null);
+
 type RunningCard = Pick<ThreadCard, "status"> & Partial<Pick<ThreadCard, "fenced" | "machine">>;
 type RunningCards = Readonly<Record<string, RunningCard>>;
 interface RunningIndex { counts: { running: number; local: number }; cards: WeakRef<RunningCards> }

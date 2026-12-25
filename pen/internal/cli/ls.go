@@ -73,7 +73,11 @@ func printMembers(w io.Writer, ls daemon.LsReply) {
 	}
 	for _, m := range ls.Members {
 		if m.Via == mesh.ViaGoogle && time.Since(time.UnixMilli(m.Since)) < announceFor {
-			fmt.Fprintf(w, "%s joined via Google %s, fingerprint %s (%s)\n", m.Name, safe(m.Email), m.Fingerprint, ago(m.Since))
+			account := shownEmail(m.Email)
+			if m.Email != "" {
+				account = "Google " + account
+			}
+			fmt.Fprintf(w, "%s joined via %s, fingerprint %s (%s)\n", m.Name, account, m.Fingerprint, ago(m.Since))
 		}
 	}
 }
@@ -147,8 +151,18 @@ func printNotAMember(w io.Writer, ls daemon.LsReply) {
 	fmt.Fprintf(w, "this machine is not a member of mesh %s: %s. To use it again: goat2-pen down, remove %s, then join with an invite or goat2-pen login through a current member.\n", ls.MeshID, why, dir)
 }
 
+// shownEmail names an account by its email, which an account may not share (Sign in with Apple).
+func shownEmail(email string) string {
+	if email == "" {
+		return "an account without an email"
+	}
+	return safe(email)
+}
+
 func via(m mesh.Member) string {
 	switch {
+	case m.Via == mesh.ViaGoogle && m.Email == "":
+		return "account"
 	case m.Via == mesh.ViaGoogle:
 		return "google " + safe(m.Email)
 	case m.AdmittedBy == "":

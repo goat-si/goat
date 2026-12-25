@@ -104,7 +104,7 @@ func RunApprove(args []string, stdout, stderr io.Writer) int {
 	if err := daemon.Call(st, daemon.Request{Op: "approve", Subject: arg}, &r); err != nil {
 		return fail(stderr, err)
 	}
-	fmt.Fprintf(stdout, "approved %s (%s, %s), fingerprint %s; told:\n", r.Member.Name, short(r.Member.NodeID), safe(r.Member.Email), fingerprintOf(r.Member.NoisePub))
+	fmt.Fprintf(stdout, "approved %s (%s, %s), fingerprint %s; told:\n", r.Member.Name, short(r.Member.NodeID), shownEmail(r.Member.Email), fingerprintOf(r.Member.NoisePub))
 	printResults(stdout, r.Results)
 	return 0
 }
@@ -164,6 +164,6 @@ func RunAccount(args []string, stdout, stderr io.Writer) int {
 }
 
 func printPending(w io.Writer, p daemon.Pending) {
-	fmt.Fprintf(w, "request %s: %s (%s), signed in as %s at %s\n  fingerprint %s\n", p.ID, safe(p.Name), short(p.NodeID), safe(p.Email),
+	fmt.Fprintf(w, "request %s: %s (%s), signed in as %s at %s\n  fingerprint %s\n", p.ID, safe(p.Name), short(p.NodeID), shownEmail(p.Email),
 		time.UnixMilli(p.At).Format(time.DateTime), p.Fingerprint)
 }

@@ -1,6 +1,6 @@
 // Dedicated C4 step-by-step Account Deletion Confirmation Dialog (App Store 5.1.1(v) & Play Policy).
-// Zero useEffect hooks, zero raw hex literals (semantic tokens only), full keyboard & ARIA support.
-import { useId, useState, type CSSProperties, type KeyboardEvent } from "react";
+// Zero raw hex literals (semantic tokens only), full keyboard & ARIA support.
+import { useId, useState, type CSSProperties } from "react";
 import { TriangleAlertIcon, XIcon } from "../solarEntry.ts";
 
 function TrashSvg() {
@@ -19,6 +19,7 @@ import {
   type DeleteAccountStep,
 } from "../auth/cloudAccountManage.ts";
 import { useWebT } from "../i18n/index.ts";
+import { modalDialogRef } from "../ui-state/modalDialogRef.ts";
 import { INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import {
   INPUT_STYLE,
@@ -52,6 +53,7 @@ const DIALOG_STYLE: CSSProperties = {
   display: "flex",
   flexDirection: "column",
   gap: 14,
+  outline: "none",
 };
 const HEADER_ROW: CSSProperties = {
   display: "flex",
@@ -171,13 +173,6 @@ export function AccountDeletionDialog({
   const canSubmit = !busy && !inFlight && acknowledged && emailMatches && phraseMatches;
   const hasActiveRuns = typeof activeRunsCount === "number" && activeRunsCount > 0;
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape" && !busy) {
-      event.stopPropagation();
-      onClose();
-    }
-  };
-
   const handleSubmit = () => {
     if (!canSubmit) return;
     void onConfirmDelete({
@@ -190,13 +185,14 @@ export function AccountDeletionDialog({
     <div
       role="presentation"
       data-account-delete-overlay=""
-      onKeyDown={handleKeyDown}
       onClick={(event) => {
         if (event.target === event.currentTarget && !busy) onClose();
       }}
       style={OVERLAY_STYLE}
     >
       <div
+        ref={modalDialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -220,6 +216,7 @@ export function AccountDeletionDialog({
           <button
             type="button"
             data-account-delete-close=""
+            data-provider-action="cancel"
             aria-label={webT("settings.account.cancelAction")}
             disabled={busy}
             onClick={onClose}
