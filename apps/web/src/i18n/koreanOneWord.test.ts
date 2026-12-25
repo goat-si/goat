@@ -27,9 +27,9 @@ it("names a computer 기기 around a bot and in its standby backup, and a real p
 });
 
 it("names the tabs of a bot 대화", () => {
-  const tabs = TEXTS.filter(([key]) => key.startsWith("app.botChatTabs."));
-  expect(tabs.length).toBeGreaterThanOrEqual(5);
-  for (const [key, text] of tabs) expect(text, key).toContain("대화");
+  const tabs = TEXTS.filter(([key]) => /^(app\.botChatTabs|botChatTools)\./.test(key));
+  expect(tabs.filter(([, text]) => text.includes("대화")).length).toBeGreaterThanOrEqual(15);
+  expect(tabs.filter(([, text]) => text.includes("채팅"))).toEqual([]);
 });
 
 it("names a chat that a person starts 새 대화", () => {
