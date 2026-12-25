@@ -192,6 +192,8 @@ delete checks before it stops a run, and `partly_moved` is never replayed from t
 ## Build notes
 - Two changes from the audited text, both above: the project delete uses the workspace reservation in place of a check in
   the actor, and the menu explains a refused move in the picker in place of a disabled item.
+- The native Markdown parser turns a `codex://threads/<uuid>` link into the imported thread's id. The native apps have no
+  `engineRef` fallback and no paste chip for it yet. That belongs to the mobile follow-up with the import and move screens.
 - Builds moved to a Linux lane machine on 2026-12-25 because the development Mac ran out of disk space.
 
 ## Verification proofs

@@ -69,6 +69,16 @@ pub(crate) fn active_writer_message(rpc: &crate::protocol::RpcError) -> Option<&
     is_active_writer_conflict(rpc).then_some(ACTIVE_WRITER_CONFLICT_MESSAGE)
 }
 
+const ARCHIVED_MESSAGE: &str =
+    "This conversation is archived in Codex. Unarchive it in Codex, then send your message again.";
+
+/// What to do about a session the person archived in Codex (#7315): Codex refuses to resume or fork it
+/// with `-32600`, and unarchiving it here would move the person's file.
+pub(crate) fn archived_message(rpc: &crate::protocol::RpcError) -> Option<&'static str> {
+    let archived = rpc.code == -32600 && rpc.message.to_ascii_lowercase().contains("is archived");
+    archived.then_some(ARCHIVED_MESSAGE)
+}
+
 /// True when a `thread/resume` JSON-RPC error represents `ModelProviderError::modelProviderMismatch`
 /// (`schema/codex-0.179.0/v2/ModelProviderError.json`). Structured `error.data` takes precedence
 /// so policy conflicts (`modelProviderPolicyConflict`) or unconfigured providers
