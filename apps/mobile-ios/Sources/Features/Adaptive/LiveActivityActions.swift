@@ -79,7 +79,7 @@ enum LiveActivityApprovalPolicy {
     /// Stands for a line break, so a second command cannot look like the end of the first.
     private static let lineBreak: Character = "⏎"
 
-    /// Every field a decision needs, or nil when the card cannot show them all as they are.
+    /// Everything the computer sent about the request, or nil when the card cannot show them all as they are.
     static func text(of item: InboxDecisionItem) -> String? {
         // Foundation's own set also drops characters that are not drawn, and those must be refused below.
         let blank = CharacterSet(charactersIn: " \t\r\n")

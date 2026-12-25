@@ -31,6 +31,7 @@ extension BootstrapAgentActivityRuntime {
     @MainActor
     private func redrawCard(after action: LiveActivityAction) async {
         if let snapshot = try? await clientProvider()?.loadWorkspaceSnapshot(), await knows(action, snapshot) {
+            mainActorState.lastAction = nil
             await publish(snapshot: snapshot)
             await handleSceneDidEnterBackgroundAsync()
         } else {
@@ -57,13 +58,15 @@ extension BootstrapAgentActivityRuntime {
         // look as if the tap had worked.
         mainActorState.publishCount += 1
         let turn = mainActorState.publishCount
-        if let action = mainActorState.lastAction, liveActivitiesEnabledProvider() != false, !(await knows(action, snapshot)) { return }
+        var isAway = false
+        if let action = mainActorState.lastAction { isAway = !(await knows(action, snapshot)) }
         let card = await cardContext()
         // A newer snapshot came in the meantime.
         guard turn == mainActorState.publishCount else { return }
-        await coordinator.publish(WorkspaceAgentActivityProjector.makeInput(
-            from: snapshot, liveActivitiesEnabled: liveActivitiesEnabledProvider(), now: nowProvider(), card: card
-        ))
+        let enabled = liveActivitiesEnabledProvider(), now = nowProvider()
+        let input = WorkspaceAgentActivityProjector.makeInput(from: snapshot, liveActivitiesEnabled: enabled, now: now, card: card)
+        if isAway, enabled != false, LocalAgentActivity.build(threads: input.threads, now: now) == nil { return }
+        await coordinator.publish(input)
     }
 
     /// The buttons of a card that is drawn now.

@@ -300,12 +300,16 @@ final class LiveActivityActionTests: XCTestCase {
         let finished: [String: Any] = ["type": "run.finished", "seq": 200, "runId": "r1"]
         for (name, lines, stops) in [
             ("running", [started("r1")], 1), ("another run", [started("r2")], 0), ("a long run", items("r1"), 1),
-            ("another long run", items("r2"), 0), ("finished", items("r1") + [finished], 0), ("nothing", [], 0),
+            ("another long run", items("r2"), 0),
+            ("a late line of an earlier run", [started("r2")] + items("r2") + items("r1").suffix(1), 0), ("finished", items("r1") + [finished], 0), ("nothing", [], 0),
         ] {
             let phone = try await phone(asked: nil)
-            let answer = LiveGoatCoreClientProjections.encodeJSON(["page": ["lines": lines]])
-            phone.bridge.rpcStructuredResponder = { method, _ in
-                (true, method == "read_page" ? answer : "{}", nil, nil)
+            let newest = LiveGoatCoreClientProjections.encodeJSON(["page": ["lines": Array(lines.suffix(100))]])
+            let older = LiveGoatCoreClientProjections.encodeJSON(["page": ["lines": Array(lines.dropLast(100))]])
+            phone.bridge.rpcStructuredResponder = { method, params in
+                let before = LiveGoatCoreClientProjections.parseJSONObject(params)?["before"] as? Int ?? 0
+                let answer = before < 1_000 ? older : newest
+                return (true, method == "read_page" ? answer : "{}", nil, nil)
             }
             let runtime = runtime(phone.client)
             await runtime.perform(.stop(environmentID: Self.env, threadID: Self.thread, runID: "r1"))

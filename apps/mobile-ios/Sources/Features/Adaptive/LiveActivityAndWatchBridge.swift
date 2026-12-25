@@ -368,6 +368,7 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
         startOnMainActorIfNeeded()
         guard let coordinator = mainActorState.coordinator else { return }
         mainActorState.lastAction = nil
+        mainActorState.publishCount += 1
         if let client = clientProvider(), let fresh = try? await client.loadWorkspaceSnapshot() {
             guard !mainActorState.stopped else { return }
             mainActorState.lastSnapshot = fresh

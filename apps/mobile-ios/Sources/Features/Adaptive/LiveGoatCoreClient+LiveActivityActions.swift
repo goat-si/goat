@@ -59,18 +59,23 @@ extension LiveGoatCoreClient: LiveActivityActionServing {
 
     private func currentRunID(environmentID: String, threadID: String) async throws -> String? {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: environmentID)
-        let json = try await performCanonicalRPC(
-            environmentID: target.transportEnvironmentID, method: "read_page",
-            paramsJSON: buildReadPageParamsJSON(
-                target: target, before: UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger), limit: ThreadHistoryPageMerger.defaultPageLimit
+        var before = UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger)
+        while true {
+            let json = try await performCanonicalRPC(
+                environmentID: target.transportEnvironmentID, method: "read_page",
+                paramsJSON: buildReadPageParamsJSON(target: target, before: before, limit: ThreadHistoryPageMerger.defaultPageLimit)
             )
-        )
-        let root = LiveGoatCoreClientProjections.parseJSONObject(json) ?? [:]
-        let page = root["page"] as? [String: Any] ?? root
-        let lines = page["lines"] as? [[String: Any]] ?? []
-        if lines.contains(where: { Self.runBoundaries.contains($0["type"] as? String ?? "") }) { return Self.activeRunID(in: lines) }
-        // A long run started before this page and has not finished in it: it is the run of the newest line.
-        return lines.reversed().lazy.compactMap { ($0["runId"] ?? ($0["item"] as? [String: Any])?["runId"]) as? String }.first
+            let root = LiveGoatCoreClientProjections.parseJSONObject(json) ?? [:]
+            let page = root["page"] as? [String: Any] ?? root
+            let lines = page["lines"] as? [[String: Any]] ?? []
+            if lines.contains(where: { Self.runBoundaries.contains($0["type"] as? String ?? "") }) { return Self.activeRunID(in: lines) }
+            // A long run started before this page and has not finished in it. A late item of an earlier run can stand between
+            // its lines, and then only the start of the run tells them apart.
+            let runs = Set(lines.compactMap { ($0["runId"] ?? ($0["item"] as? [String: Any])?["runId"]) as? String })
+            if runs.count == 1 { return runs.first }
+            guard let oldest = lines.compactMap({ ($0["seq"] as? NSNumber)?.uint64Value }).min(), oldest > 1, oldest < before else { return nil }
+            before = oldest
+        }
     }
 
     private static var runBoundaries: Set<String> { ["run.started", "run.finished", "checkpoint"] }
