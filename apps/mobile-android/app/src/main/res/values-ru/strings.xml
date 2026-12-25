@@ -333,7 +333,7 @@
     <string name="notifications_delivery_quiet_hours">Доставка и тихие часы</string>
     <string name="notifications_empty">Нет уведомлений</string>
     <string name="notifications_lock_screen_hide_title">Скрывать содержимое на экране блокировки</string>
-    <string name="notifications_lock_screen_hide_detail">Уведомления на этом устройстве показывают только GOAT и тип события. Выключите, чтобы видеть названия тредов и превью сообщений.</string>
+    <string name="notifications_lock_screen_hide_detail">Если включено, уведомления на этом устройстве показывают только свой тип. Если выключено — название и текст беседы.</string>
     <string name="notifications_agent_alerts_title">Уведомления от агентов</string>
     <string name="notifications_agent_scope_all">Все агенты</string>
     <string name="notifications_agent_scope_all_detail">Ваши треды, ваши боты и агенты, которыми с вами поделились.</string>
@@ -342,9 +342,6 @@
     <string name="notifications_agent_scope_update_host">Обновите этот компьютер, чтобы выбрать, какие агенты вас уведомляют.</string>
     <string name="notifications_generic_bot_reply">Новый ответ бота</string>
     <string name="notifications_generic_needs_attention">Требуется ваше внимание</string>
-    <string name="notifications_generic_turn_finished">Ход завершён</string>
-    <string name="notifications_generic_turn_failed">Ход завершился ошибкой</string>
-    <string name="notifications_generic_sealed">Новое уведомление</string>
     <string name="settings_host_setting_not_saved">Компьютер не сохранил настройку.</string>
 
     <!-- Diagnostics -->

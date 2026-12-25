@@ -333,7 +333,7 @@
     <string name="notifications_delivery_quiet_hours">Entrega e horário silencioso</string>
     <string name="notifications_empty">Sem notificações</string>
     <string name="notifications_lock_screen_hide_title">Ocultar o conteúdo na tela de bloqueio</string>
-    <string name="notifications_lock_screen_hide_detail">Os alertas deste dispositivo mostram só GOAT e o tipo de novidade. Desative para ver nomes de conversas e prévias de mensagens.</string>
+    <string name="notifications_lock_screen_hide_detail">Quando ativado, os alertas deste dispositivo mostram só o tipo. Quando desativado, mostram o nome e o texto da conversa.</string>
     <string name="notifications_agent_alerts_title">Alertas de agentes</string>
     <string name="notifications_agent_scope_all">Todos os agentes</string>
     <string name="notifications_agent_scope_all_detail">Suas conversas, seus bots e os agentes que outras pessoas compartilham com você.</string>
@@ -342,9 +342,6 @@
     <string name="notifications_agent_scope_update_host">Atualize este computador para escolher quais agentes avisam você.</string>
     <string name="notifications_generic_bot_reply">Nova resposta do bot</string>
     <string name="notifications_generic_needs_attention">Precisa da sua atenção</string>
-    <string name="notifications_generic_turn_finished">Turno concluído</string>
-    <string name="notifications_generic_turn_failed">O turno falhou</string>
-    <string name="notifications_generic_sealed">Nova notificação</string>
     <string name="settings_host_setting_not_saved">O computador não salvou a configuração.</string>
 
     <!-- Diagnostics -->

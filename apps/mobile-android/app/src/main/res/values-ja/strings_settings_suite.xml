@@ -119,10 +119,10 @@
     <string name="settings_suite_word_break">折り返し</string>
     <string name="settings_suite_quiet_hours">サイレント時間</string>
     <string name="settings_suite_needs_you_bypasses">確認依頼はサイレント時間をバイパス</string>
-    <string name="settings_suite_only_when_away">離席時のみモバイルに通知</string>
+    <string name="settings_suite_only_when_away">離席中のみモバイルに通知</string>
     <string name="settings_suite_delivery_quiet_hours">配信とサイレント時間</string>
     <string name="settings_suite_finished_turns">完了したターン</string>
-    <string name="settings_suite_desktop_grace">モバイル通知までの猶予時間</string>
+    <string name="settings_suite_desktop_grace">確認依頼を送るまでの待機時間</string>
     <string name="settings_suite_allow_notifications">通知を許可</string>
     <string name="settings_suite_send_test_notification">テスト通知を送信</string>
     <string name="settings_suite_open_system_notifications">システムの通知設定を開く</string>

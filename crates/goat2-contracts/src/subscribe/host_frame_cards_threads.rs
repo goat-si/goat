@@ -13,9 +13,12 @@ macro_rules! host_frame_cards_threads {
             /// `set_client_presence` and may read orchestration; older clients drop the unknown frame type.
             /// `viaPush` is true when the host also sends it to its push relay under the same `eventId`, so a
             /// phone registered there can leave it to the push.
-            /// `preview` is the first line of the reply, answer or ask as plain text (at most 160 characters),
-            /// absent when there is none or the host predates it. It travels only on this end-to-end encrypted
-            /// socket: the push relay's doorbells never carry message text.
+            /// `title` (a thread or bot name) and `subtitle` (a side chat or routine name) are at most 120 bytes.
+            /// `preview` is the summary of the reply or answer, the reason a run ended or the exact text of a request,
+            /// at most 240 bytes. An alert without `title` and `preview` hides its text (`hidePreviews`). `detail` is
+            /// the kind of request or cause, for the phone to word. `bodyCut` says that `preview` is not the whole
+            /// request, so nothing on the phone may approve it. All of it travels only on this end-to-end encrypted
+            /// socket and in sealed pushes: the push relay never reads message text.
             PhoneAlert {
                 event_id: String,
                 kind: crate::PhoneAlertKind,
@@ -28,7 +31,19 @@ macro_rules! host_frame_cards_threads {
                 request_id: Option<crate::RequestId>,
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
+                title: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                subtitle: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
                 preview: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                detail: Option<crate::PhoneAlertDetail>,
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                body_cut: bool,
                 via_push: bool,
             },
             /// The answer to a paired phone's push_seal_key, on its own end-to-end encrypted socket only. confirmed

@@ -276,7 +276,11 @@ final class Build22SettingsUsageAccountTests: XCTestCase {
         let preferences = SettingsPreferences(storage: MemoryPreferenceStorage())
         let privacy = Privacy()
         let center = NotificationCenter()
-        XCTAssertNil(SettingsNotificationPrivacySync.restore(preferences, center: center, update: { try await privacy.update($0) }))
+        // Hidden is sent too: the notification extension hides the content only until it is told, in both directions.
+        preferences.update { $0.goatBotLockScreenPreview = .safeGeneric }
+        await SettingsNotificationPrivacySync.restore(preferences, center: center, update: { try await privacy.update($0) }).value
+        XCTAssertEqual(privacy.sent, [.safeGeneric])
+        privacy.sent = []
 
         preferences.update { $0.goatBotLockScreenPreview = .full }
         privacy.failures = 1
@@ -287,7 +291,7 @@ final class Build22SettingsUsageAccountTests: XCTestCase {
             center.post(name: .goatLiveWorkspaceDidChange, object: nil)
             return !privacy.sent.isEmpty
         }
-        if let restore { await restore.value }
+        await restore.value
         XCTAssertEqual(privacy.sent, [.fullPreview])
     }
 

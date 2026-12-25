@@ -1,5 +1,6 @@
 //! Sibling-preserving partial patch merger for per-environment Notification Preferences.
 
+use goat2_contracts::PhoneDelivery;
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
@@ -213,6 +214,16 @@ pub(super) fn merge_notification_patch(
                         })?;
                     next.turn_complete_mode = mode;
                 }
+                "phoneDelivery" => {
+                    let delivery: PhoneDelivery =
+                        serde_json::from_value(val.clone()).map_err(|_| {
+                            SettingsSuiteDomainError::invalid(
+                                "phoneDelivery",
+                                "expected `always` or `when_away`",
+                            )
+                        })?;
+                    next.phone_delivery = Some(delivery);
+                }
                 "phoneOnlyWhenAway" => {
                     next.phone_only_when_away = val.as_bool().ok_or_else(|| {
                         SettingsSuiteDomainError::invalid("phoneOnlyWhenAway", "expected boolean")
@@ -262,6 +273,17 @@ pub(super) fn merge_notification_patch(
                         )?;
                     }
                 }
+            }
+        }
+        // The two members always say the same. A change that names only the mirror moves the other too, for a host
+        // that has it.
+        if let Some(delivery) = next.phone_delivery {
+            if obj.contains_key("phoneDelivery") || !obj.contains_key("phoneOnlyWhenAway") {
+                next.phone_only_when_away = delivery == PhoneDelivery::WhenAway;
+            } else if next.phone_only_when_away {
+                next.phone_delivery = Some(PhoneDelivery::WhenAway);
+            } else {
+                next.phone_delivery = Some(PhoneDelivery::Always);
             }
         }
     }

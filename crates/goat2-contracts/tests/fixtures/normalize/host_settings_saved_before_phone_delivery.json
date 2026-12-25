@@ -1,0 +1,162 @@
+{
+  "root": "host_settings_file",
+  "input": {
+    "version": 1,
+    "settings": {
+      "notifications": {
+        "turnCompleteMode": "unfocused",
+        "phoneOnlyWhenAway": true,
+        "awayAfterSecs": 60,
+        "heldEscalationSecs": 30,
+        "muteExemptNeedsYou": true
+      }
+    }
+  },
+  "output": {
+    "version": 1,
+    "settings": {
+      "goatBotAlerts": "needs_you",
+      "newWorktreesStartFromOrigin": true,
+      "textGenerationModelSelection": {
+        "instanceId": "codex",
+        "model": "gpt-6-luna",
+        "options": [
+          {
+            "id": "reasoningEffort",
+            "value": "low"
+          }
+        ]
+      },
+      "threadTitleInstructions": "",
+      "disabledGlobalSkills": [],
+      "mcpLazyStartServers": [],
+      "mcpEagerServers": [],
+      "agentToolListing": "core",
+      "enableAgentThemeWrites": false,
+      "disabledBuiltInSkills": [],
+      "mcpServers": {},
+      "snoozePresets": [
+        {
+          "kind": "after",
+          "minutes": 60
+        },
+        {
+          "kind": "after",
+          "minutes": 180
+        },
+        {
+          "kind": "at",
+          "day": "today",
+          "time": "18:00"
+        },
+        {
+          "kind": "at",
+          "day": "tomorrow",
+          "time": "09:00"
+        },
+        {
+          "kind": "at",
+          "day": "monday",
+          "time": "09:00"
+        }
+      ],
+      "snoozeLimitedThreads": false,
+      "autoResumeLimitedThreads": false,
+      "sidebarAutoSettleOnMerge": true,
+      "sidebarAutoSettleKeepPullRequests": false,
+      "tailscaleProxyRouting": false,
+      "cliProxyEnabled": false,
+      "providerOrder": [],
+      "remoteLiveAccess": {
+        "devices": "control",
+        "desktop": "control",
+        "browser": "control"
+      },
+      "keepAwakeWhileAgentsWork": true,
+      "automaticRuntimeUpdates": true,
+      "automaticServerUpdates": true,
+      "computerUseEnabled": true,
+      "cuaStrictInputGuards": false,
+      "finalConfirm": false,
+      "promptSuggestions": true,
+      "defaultExecutionMachine": "last",
+      "enableAgentBrowserAccess": true,
+      "blockedBrowserHosts": [],
+      "showAgentCursor": true,
+      "cursorNameLabel": "minimal",
+      "cursorWindowBorder": true,
+      "memoryEnabled": true,
+      "memorySyncEnabled": true,
+      "memoryEpisodicRetention": "90d",
+      "memoryDreamEnabled": true,
+      "memoryDreamRequireL1Approval": true,
+      "memoryDreamModel": {
+        "mode": "auto"
+      },
+      "memorySemanticEnabled": true,
+      "automaticGitFetchInterval": 30000,
+      "storageCleanup": {
+        "worktreeKeepWhen": "uncommitted-changes",
+        "worktreeAfterDays": 7,
+        "worktreeSettledAfterDays": null,
+        "worktreeOnMerge": true,
+        "worktreeOnDelete": true,
+        "worktreeUnchanged": false,
+        "worktreeOnArchive": true,
+        "worktreeSnapshotChanges": true,
+        "worktreeKeepRecent": 15,
+        "worktreeCleanupPreview": true,
+        "worktreeSnapshotDays": 30
+      },
+      "sourceControlWritingStyle": "repo_conventions",
+      "sourceControlCustomInstructions": "",
+      "followChangeRequestTemplates": true,
+      "githubAccountChoices": {},
+      "pullRequestWatchPolicy": {
+        "checksFailed": "react",
+        "checksPassed": "react",
+        "humanRemarks": "react",
+        "botRemarks": "ignore",
+        "allowedBotLogins": [],
+        "conflicts": "react",
+        "conflictMaxIdleDays": 3
+      },
+      "notifications": {
+        "turnCompleteMode": "unfocused",
+        "phoneDelivery": "always",
+        "phoneOnlyWhenAway": false,
+        "awayAfterSecs": 60,
+        "heldEscalationSecs": 30,
+        "muteExemptNeedsYou": true
+      },
+      "proactiveBot": {
+        "enabled": true,
+        "proactivityLevel": "balanced",
+        "morningBriefingEnabled": true,
+        "morningBriefingTime": "08:30",
+        "morningBriefingWeekdays": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "contextualNudgesEnabled": true,
+        "paused": false,
+        "sources": {
+          "threadsEnabled": true,
+          "githubEnabled": true,
+          "slackEnabled": false,
+          "slackChannelIds": [],
+          "discordEnabled": false,
+          "discordChannelIds": []
+        },
+        "mutedRepos": [],
+        "mutedChannels": [],
+        "mutedProjects": [],
+        "dailyTokenBudget": 50000,
+        "nudgeCooldownMinutes": 30
+      }
+    }
+  }
+}

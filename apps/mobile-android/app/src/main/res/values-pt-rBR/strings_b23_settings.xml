@@ -1108,7 +1108,8 @@
     <string name="b23_set_preview_scale">Mensagens, rótulos e títulos acompanham este tamanho.</string>
     <string name="b23_set_quiet_hours_desc">Silencia alertas não urgentes durante o período de silêncio programado.</string>
     <string name="b23_set_needs_you_desc">Continua avisando sobre aprovações, perguntas e códigos de login.</string>
-    <string name="b23_set_only_away_desc">Evita que o celular vibre enquanto você usa o GOAT no computador.</string>
+    <string name="b23_set_only_away_desc">O celular recebe alertas mesmo com o computador ligado ou em uso.</string>
+    <string name="b23_set_only_away_on_desc">Os alertas esperam enquanto você usa o computador e chegam quando você se afasta.</string>
     <string name="b23_set_hide_previews">Ocultar prévias das notificações</string>
     <string name="b23_set_hide_previews_desc">Oculta trechos de mensagens nas notificações push e do computador, mostrando um aviso genérico.</string>
     <string name="b23_set_themes_light">Temas (claro)</string>

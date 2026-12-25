@@ -140,10 +140,10 @@
     <string name="settings_suite_word_break">Word break</string>
     <string name="settings_suite_quiet_hours">Quiet hours</string>
     <string name="settings_suite_needs_you_bypasses">Needs you bypasses quiet hours</string>
-    <string name="settings_suite_only_when_away">Only notify phone when away</string>
+    <string name="settings_suite_only_when_away">Only notify my phone when I\'m away</string>
     <string name="settings_suite_delivery_quiet_hours">Delivery &amp; quiet hours</string>
     <string name="settings_suite_finished_turns">Finished turns</string>
-    <string name="settings_suite_desktop_grace">Desktop grace before phone alert</string>
+    <string name="settings_suite_desktop_grace">Wait before sending requests</string>
     <string name="settings_suite_allow_notifications">Allow notifications</string>
     <string name="settings_suite_send_test_notification">Send test notification</string>
     <string name="settings_suite_open_system_notifications">Open system notification settings</string>

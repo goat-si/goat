@@ -1108,7 +1108,8 @@
     <string name="b23_set_preview_scale">Сообщения, подписи и заголовки масштабируются вместе с этим размером.</string>
     <string name="b23_set_quiet_hours_desc">Отключает несрочные уведомления в запланированные тихие часы.</string>
     <string name="b23_set_needs_you_desc">Всё равно уведомлять о подтверждениях, вопросах и кодах входа.</string>
-    <string name="b23_set_only_away_desc">Не беспокоить телефон, пока вы работаете в GOAT на компьютере.</string>
+    <string name="b23_set_only_away_desc">Телефон получает уведомления, даже когда компьютер включён или используется.</string>
+    <string name="b23_set_only_away_on_desc">Пока вы за компьютером, уведомления ждут и приходят, когда вы отойдёте.</string>
     <string name="b23_set_hide_previews">Скрывать предпросмотр уведомлений</string>
     <string name="b23_set_hide_previews_desc">Не показывать фрагменты сообщений в push- и настольных уведомлениях, а выводить общее оповещение.</string>
     <string name="b23_set_themes_light">Темы (светлые)</string>

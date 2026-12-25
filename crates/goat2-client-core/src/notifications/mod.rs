@@ -6,9 +6,9 @@
 //! Security & privacy invariants:
 //! - Push registrations are keyed strictly by `(device_id, bundle_id)` so production, native, and
 //!   dev apps coexist side-by-side on the same physical device without overwriting each other.
-//! - Lock-screen projection defaults to [`crate::preferences::NotificationPrivacyMode::SafeGeneric`]
-//!   (`B-18`), ensuring prompt text, code snippets, thread titles, and secrets NEVER appear in
-//!   lock-screen notification copy or Live Activity payloads.
+//! - Under [`crate::preferences::NotificationPrivacyMode::SafeGeneric`] (the person hid the content) prompt text,
+//!   code snippets, thread titles and secrets NEVER appear in lock-screen notification copy or Live Activity payloads.
+//!   Secrets never appear in any mode.
 //! - Local socket alerts and remote APNs/FCM pushes share one bounded event deduplication ring so
 //!   each event alerts the user at most once.
 

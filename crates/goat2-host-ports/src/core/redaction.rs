@@ -19,8 +19,10 @@ pub fn redact_approval_item(values: &ApprovalValues, item: &mut TurnItem) {
             prompt,
             reason,
             options,
+            exact,
             ..
         } => {
+            let shown = (prompt.clone(), reason.clone());
             if let Some(title) = &mut item.title {
                 *title = values.redact(title);
             }
@@ -30,6 +32,7 @@ pub fn redact_approval_item(values: &ApprovalValues, item: &mut TurnItem) {
             if let Some(reason) = reason {
                 *reason = values.redact(reason);
             }
+            *exact &= shown == (prompt.clone(), reason.clone());
             if let Some(options) = options {
                 for option in options {
                     option.label = values.redact(&option.label);

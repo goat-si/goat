@@ -49,11 +49,10 @@ struct SettingsNotificationsAgentScopeTests {
                                        hostSettings: host, onOpenSystemSettings: {})
     }
 
-    // R13-02: absent, invalid or anything but "full" is "safe_generic"; the document keeps the RN key.
-    @Test func lockScreenPreviewFailsClosed() throws {
-        #expect(SettingsPreferenceDocument().resolvedGoatBotLockScreenPreview == .safeGeneric)
+    // Absent shows the text; a value this build does not know hides it.
+    @Test func lockScreenPreviewIsOnUnlessChosenOtherwise() throws {
+        #expect(SettingsPreferenceDocument().resolvedGoatBotLockScreenPreview == .full)
         let invalid = SettingsPreferenceDocument(jsonObject: ["goatBotLockScreenPreview": "everything"])
-        #expect(invalid.goatBotLockScreenPreview == nil)
         #expect(invalid.resolvedGoatBotLockScreenPreview == .safeGeneric)
         let full = SettingsPreferenceDocument(jsonObject: ["goatBotLockScreenPreview": "full"])
         #expect(full.resolvedGoatBotLockScreenPreview == .full)
@@ -74,13 +73,13 @@ struct SettingsNotificationsAgentScopeTests {
         #expect(row.id == "lock-screen-privacy")
         #expect(row.symbol == "eye.slash")
         #expect(row.title == "Hide message content on lock screen")
-        #expect(row.subtitle == "Alerts on this device show only GOAT and the kind of update. Turn off to show thread names and message previews.")
-        #expect(row.kind == .toggle(isOn: true))
+        #expect(row.subtitle == "When on, alerts on this device show only what kind of alert it is. When off, they show the conversation's name and text.")
+        #expect(row.kind == .toggle(isOn: false))
         #expect(!row.isDisabled)
         await view.perform("lock-screen-privacy")
-        #expect(preferences.document.goatBotLockScreenPreview == .full)
-        await view.perform("lock-screen-privacy")
         #expect(preferences.document.goatBotLockScreenPreview == .safeGeneric)
+        await view.perform("lock-screen-privacy")
+        #expect(preferences.document.goatBotLockScreenPreview == .full)
     }
 
     // R13-03: below GOAT Bot, above Delivery & quiet hours, only after the computer answers; the host default is all agents.

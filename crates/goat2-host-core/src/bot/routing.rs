@@ -225,12 +225,14 @@ fn ring_if_person(host: &Host, id: &str) {
     let Some(fold) = host.store().fold(&child) else {
         return;
     };
-    if !fold
+    let Some(request) = fold
         .open_requests
         .iter()
-        .any(|r| r.request_id == request_id)
-        || routed_to(host, id, false).0 != DecisionRoute::Person
-    {
+        .find(|r| r.request_id == request_id)
+    else {
+        return;
+    };
+    if routed_to(host, id, false).0 != DecisionRoute::Person {
         return;
     }
     let fresh = host
@@ -242,8 +244,8 @@ fn ring_if_person(host: &Host, id: &str) {
         .expect("routes")
         .notified
         .insert(id.to_owned());
-    if fresh {
-        host.ring_needs_you(&child);
+    if fresh && let (Some(bell), Some(card)) = (host.doorbell(), host.store().card(&child)) {
+        goat2_host_ports::push::ring::ring_for_request(bell, &card, request, card.applied_seq);
     }
 }
 

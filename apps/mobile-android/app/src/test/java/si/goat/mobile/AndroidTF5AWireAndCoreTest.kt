@@ -1185,7 +1185,6 @@ class AndroidTF5AWireAndCoreTest {
         val poster = PhoneAlertPoster(
             context = ctx,
             foreground = { false },
-            pushRegistered = { false },
         )
         // 1. Standard phone_alert thread notification -> BuildConfig.APP_SCHEME + raw threadId (no double-scoping)
         poster.onFrame(
@@ -1225,7 +1224,7 @@ class AndroidTF5AWireAndCoreTest {
             privacy = NotificationPrivacyMode.SAFE_GENERIC,
         )
 
-        val posted = shadowNm.allNotifications
+        val posted = nm.phoneAlerts().map { it.notification }
         assertEquals("Expected all 3 notifications (including GOAT 2 threadId attention) to post", 3, posted.size)
         val intents = posted.map { org.robolectric.Shadows.shadowOf(it.contentIntent).savedIntent }
         val threadUri = intents.first { it.data?.getQueryParameter("eventId") == "evt-1" }.data!!

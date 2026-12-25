@@ -2025,6 +2025,54 @@ fn concurrent_repairs_of_an_empty_salt_agree_on_the_value_on_disk() {
     }
 }
 
+#[test]
+fn a_read_beside_a_removal_finds_the_value_or_nothing() {
+    let directory = temp_dir();
+    let store = FileSecretStore::open(directory.path().join("secrets")).unwrap();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let refused = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while !done.load(Ordering::SeqCst) {
+                    match store.get("item") {
+                        Ok(None) => {}
+                        Ok(Some(value)) => assert_eq!(value, b"value"),
+                        Err(error) => refused.lock().unwrap().push(format!("{error:?}")),
+                    }
+                }
+            });
+        }
+        let changes: Result<(), _> = (0..500).try_for_each(|_| {
+            store.create("item", b"value")?;
+            store.remove("item")
+        });
+        done.store(true, Ordering::SeqCst);
+        changes.unwrap();
+    });
+    let refused = refused.into_inner().unwrap();
+    assert!(
+        refused.is_empty(),
+        "{} reads failed, first: {}",
+        refused.len(),
+        refused[0]
+    );
+}
+
+/// The Windows reader tries a denied read again; a denial that stays is still an error.
+#[cfg(windows)]
+#[test]
+fn a_read_that_stays_denied_is_an_error() {
+    let directory = temp_dir();
+    let store = FileSecretStore::open(directory.path().join("secrets")).unwrap();
+    // Windows denies opening a folder as a file.
+    std::fs::create_dir(directory.path().join("secrets").join("item.bin")).unwrap();
+    assert!(matches!(
+        store.get("item"),
+        Err(StoreError::Read(e)) if e.kind() == std::io::ErrorKind::PermissionDenied
+    ));
+}
+
 // Final review regressions (7d1dc6e).
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

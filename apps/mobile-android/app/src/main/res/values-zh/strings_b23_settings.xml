@@ -1108,7 +1108,8 @@
     <string name="b23_set_preview_scale">消息、标签和标题会按此大小缩放。</string>
     <string name="b23_set_quiet_hours_desc">在设定的免打扰时段静音非紧急提醒。</string>
     <string name="b23_set_needs_you_desc">审批、提问和登录验证码仍会提醒。</string>
-    <string name="b23_set_only_away_desc">当你正在桌面端使用 GOAT 时，手机不再震动提醒。</string>
+    <string name="b23_set_only_away_desc">即使电脑开着或正在使用，手机也会收到通知。</string>
+    <string name="b23_set_only_away_on_desc">使用电脑时会暂缓通知，离开后再发送。</string>
     <string name="b23_set_hide_previews">隐藏通知预览</string>
     <string name="b23_set_hide_previews_desc">在推送和桌面通知中隐藏消息片段，改为显示通用提示。</string>
     <string name="b23_set_themes_light">主题（浅色）</string>
