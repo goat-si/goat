@@ -271,7 +271,7 @@ extension SettingsPageDestinations {
                 let onlineEnvs = context.machines()
                     .filter(\.isOnline)
                     .map { SettingsVoiceEnvironmentOption(id: $0.id, label: $0.label) }
-                let byokModel = context.isDemoMode ? nil : SettingsLiveVoiceByokModel(
+                let byokModel = SettingsLiveVoiceByokModel(
                     environments: onlineEnvs,
                     service: LiveSettingsLiveVoiceByokService(client: context.client)
                 )

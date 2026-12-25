@@ -206,7 +206,9 @@ extension GoatBotFullViewModel {
             items += [.photoLibrary, .takePhoto]
             if bot.maxUploadBytes != nil { items.append(.chooseFiles) }
         }
-        if chatCanSend { items += [.newRoutine, .resetSession, .resetBotMemory] }
+        if chatCanSend { items.append(.newRoutine) }
+        // The demo has no session and no memory to reset.
+        if chatCanSend, !isDemo { items += [.resetSession, .resetBotMemory] }
         return items
     }
 

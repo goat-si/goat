@@ -70,7 +70,7 @@ extension DemoModeFixtures {
                 GoatBotRoutine(id: "demo-routine", title: "Morning summary", prompt: "Tell me what needs me today.",
                                schedule: .daily(weekdays: [1, 2, 3, 4, 5], timeOfDay: "08:00"), enabled: true, canRunNow: false),
             ],
-            channels: .ready([]), routineAccess: GoatBotRoutineAccess(crud: true, canWrite: true, botThreadID: botID)
+            channels: .ready([]), routineAccess: .readOnly
         )
     }
 }

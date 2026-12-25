@@ -7,10 +7,6 @@ extension WorkspaceViewModel {
     func openPairingAfterDemo() { presentPairing(route: AddEnvironmentRoute(intent: .hub)) }
 }
 
-extension SettingsPageContext {
-    var isDemoMode: Bool { (client as? PreviewGoatCoreClient)?.demoMode != nil }
-}
-
 extension ThreadDetailViewModel {
     /// Live voice and private keys go to a computer and a provider, so the demo does not offer them.
     var isDemoMode: Bool { (client as? PreviewGoatCoreClient)?.demoMode != nil }
@@ -24,7 +20,7 @@ enum DemoModePages {
         .goatBot, .thread, .threadSettingsSheet, .threadModelPicker,
         .notes, .note, .artifactViewer,
         .settings, .settingsNotifications, .settingsAppearance, .settingsLanguage, .settingsNavigation, .settingsKeyboard,
-        .settingsMicrophone, .settingsThreads, .settingsFollowUp, .settingsAbout, .settingsOpenSourceLicenses, .settingsOpenSourceLicense,
+        .settingsThreads, .settingsFollowUp, .settingsAbout, .settingsOpenSourceLicenses, .settingsOpenSourceLicense,
         .settingsLegal,
         // These three end the demo and open the real pairing page.
         .settingsEnvironmentNew, .pair, .connectionsNew,

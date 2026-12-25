@@ -252,7 +252,7 @@ final class DemoModeControllerTests: XCTestCase {
         for name in [GoatRouteName.settingsEnvironmentNew, .pair, .connectionsNew] { XCTAssertTrue(workspace.navigator.canOpen(name)) }
         for name in [GoatRouteName.goatBot, .thread, .notes, .artifactViewer, .settings] { XCTAssertTrue(workspace.navigator.canOpen(name), name.rawValue) }
         XCTAssertTrue(workspace.navigator.registry.registeredNames.isSubset(of: DemoModePages.allowed))
-        for name in [GoatRouteName.pullRequests, .threadTerminal, .threadFiles, .projectFiles, .mediaStudio, .newTaskProject, .decisions] {
+        for name in [GoatRouteName.pullRequests, .threadTerminal, .threadFiles, .projectFiles, .mediaStudio, .newTaskProject, .decisions, .settingsMicrophone] {
             XCTAssertFalse(workspace.navigator.canOpen(name), name.rawValue)
         }
         XCTAssertFalse(workspace.canStartNewTask)
@@ -280,7 +280,9 @@ final class DemoModeControllerTests: XCTestCase {
         await model.start()
         XCTAssertNotNil(model.liveVoiceTarget, "the chat is open, so only the demo hides the call")
         XCTAssertTrue(model.canOpenModelPicker)
+        XCTAssertTrue(model.composerMenuItems.contains(.resetBotMemory))
         model.isDemo = true
+        XCTAssertFalse(model.composerMenuItems.contains(.resetSession) || model.composerMenuItems.contains(.resetBotMemory))
         XCTAssertNil(model.liveVoiceTarget)
         XCTAssertFalse(model.canOpenModelPicker, "the picker would open without models")
     }
@@ -298,11 +300,11 @@ final class DemoModeControllerTests: XCTestCase {
         }
         XCTAssertEqual(aboutRows(PreviewGoatCoreClient()), ["storage", "diagnostics", "licenses", "legal", "version"])
         XCTAssertEqual(aboutRows(client), ["licenses", "legal", "version"])
-        XCTAssertTrue(SettingsPageContext(client: client, preferences: .app, identity: .preview, machines: { [] }).isDemoMode)
         let service = GoatBotRouteScreen.service(for: client)
         for bot in try await service.listBots() {
-            let routines = try await service.loadHome(botID: bot.id).routines
-            XCTAssertFalse(routines.contains(where: \.canRunNow), "no computer runs it")
+            let home = try await service.loadHome(botID: bot.id)
+            XCTAssertFalse(home.routines.contains(where: \.canRunNow), "no computer runs it")
+            XCTAssertEqual(home.routineAccess, .readOnly, "a saved check-in would offer Run now")
         }
     }
 
