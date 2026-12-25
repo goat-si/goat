@@ -131,6 +131,18 @@ Push notifications, `GoatBotPageProjection*.swift`, `GoatBotReplyText.kt`, `apps
   calls drop because the copies are gone. Every test still runs the same checks, and a failure now points at the calling test. The nine
   classes ran on the simulator with PNG output on: 20 tests, 0 failed, 32 feed and 90 Settings images written.
 
+### What fills the library
+
+Measured on the stripped macOS arm64 build of 038974b604 (35,939,976 bytes, `release-mobile`). It is the same Rust code as the Android library, but it is not
+the Android number.
+
+- Machine code is 26.8 MB of it. By crate name in the symbols: `serde` 22.3%, `goat2_contracts` 15.5%, C code and unnamed 12.7%, `goat2_client_core` 9.8%,
+  `serde_core` 7.5%, `goat2_client_ffi` 4.4%. Inlined code counts for the crate that holds it, so these are estimates.
+- The suspected extra crates are small: `regex` with `aho_corasick` about 1.5%, SQLite 1.4%. No symbol group of `schemars` or `ts-rs` showed up among the largest.
+- Most of the weight is generated JSON decoding. Serde first buffers a tagged or untagged message and then decodes the buffer, once per type: 1,130 copies of
+  `visit_content_map` alone take 2.4 MB. Making the wire types cheaper to decode is the way to a large cut. It changes how messages are read, so it needs its own
+  issue and tests and is not part of this work.
+
 ### Exports removed on 2026-12-25
 
 202 of 1,416 functions and methods of `crates/goat2-client-ffi/src` lost `#[uniffi::export]`. Their Rust code and tests stay. No Swift, Kotlin, Gradle,
