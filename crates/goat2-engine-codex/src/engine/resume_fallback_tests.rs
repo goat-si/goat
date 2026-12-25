@@ -587,17 +587,25 @@ async fn live_session_exits_on_turn_start_and_compact_active_writer_decline() {
 }
 
 #[tokio::test]
-async fn resume_of_a_session_archived_in_codex_says_how_to_go_on_and_forks_nothing() {
+async fn resume_of_a_session_put_away_in_codex_says_how_to_go_on_and_forks_nothing() {
     let id = "019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b";
-    let refusal = json!({"code": -32600, "message": format!("session {id} is archived")});
-    let spec = resume_spec("gpt-6.1-terra", id);
-    let (opened, requests, _) =
-        run_resume_script_with_diagnostics(spec, false, refusal, None).await;
-    let (stage, message) = opened.expect_err("Codex refused the resume");
-    assert_eq!(stage, "thread/resume");
-    assert!(message.contains("Unarchive it in Codex"), "{message}");
-    assert!(
-        requests.iter().all(|r| r["method"] != "thread/fork"),
-        "{requests:?}"
-    );
+    for (codex_says, goat_says) in [
+        (format!("session {id} is archived"), "Unarchive it in Codex"),
+        (
+            format!("no rollout found for thread id {id}"),
+            "Start a new thread",
+        ),
+    ] {
+        let refusal = json!({"code": -32600, "message": codex_says});
+        let spec = resume_spec("gpt-6.1-terra", id);
+        let (opened, requests, _) =
+            run_resume_script_with_diagnostics(spec, false, refusal, None).await;
+        let (stage, message) = opened.expect_err("Codex refused the resume");
+        assert_eq!(stage, "thread/resume");
+        assert!(message.contains(goat_says), "{message}");
+        assert!(
+            requests.iter().all(|r| r["method"] != "thread/fork"),
+            "{requests:?}"
+        );
+    }
 }

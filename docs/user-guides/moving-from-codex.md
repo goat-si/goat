@@ -22,15 +22,16 @@ many there are.
 - **Archived conversations** come in archived. When you restore one and send a message, it continues in a new session that
   receives the conversation so far, up to a size limit. The archived original in Codex stays as it is.
 - **Conversations without a project** stay without one. You can file them later.
+- Turns you took back in Codex stay out. If you had added messages to a turn while it ran, the whole turn stays out.
 - Turns you add in Codex after the import do not appear in GOAT 2.
 - If you archive or delete a conversation in Codex after importing it, GOAT 2 can no longer continue that session. Unarchive
-  it in Codex to go on.
+  it in Codex to go on. After a delete, start a new thread.
 
 A conversation that is running in Codex is not imported. Import it again when its turn has ended.
 
 ## File a thread under a project
 
-Open a thread's menu and choose **Move > Move to project…**. Pick a project, or **No project** to take the thread out of its
+Open a thread's menu and choose **Move > Move to project…**, or **Move to project…** in the details panel of an open thread. Pick a project, or **No project** to take the thread out of its
 project. Its side chats go along, the conversation stays, and the working folder changes to the project's folder.
 
 A thread cannot move while it is running or while it works in a worktree. Stop it, or switch it to the project folder first.

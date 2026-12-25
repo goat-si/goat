@@ -277,7 +277,7 @@ export function threadMenuItems(
     ? [{ id: "delete-finished", label: webT("sidebar.menu.deleteFinished"), icon: "trash", destructive: true }]
     : [];
   // #7315: files the thread under a project. A side chat goes with its main thread, a worker with its parent.
-  const move: ContextMenuItem<ThreadActionMenuId>[] = card.kind === "user" && !card.sideChatOf && !card.archivedAt
+  const move: ContextMenuItem<ThreadActionMenuId>[] = threadMayMove(card)
     ? [{ id: THREAD_MENU_MOVE_ID, label: webT("sidebar.menu.move"), icon: "folder-tree", children: [{ id: "move-to-project" as ThreadActionMenuId, label: webT("threadMenu.moveToProject"), icon: "folder" }] }]
     : [];
   return { items: arrangeThreadMenu([...served, ...move, clearItem, ...(popOutItem ? [popOutItem] : []), ...below]), snoozePresets };
@@ -779,6 +779,11 @@ export function openFinishedThreadsBelow(client: Pick<HostClient, "command" | "g
     (chunk) => chunk.openThreadCleanup(client, card),
     () => onError(webT("app.chunkLoadFailed")),
   );
+}
+
+/** A person's own thread; the picker says why one that is running or in a worktree cannot move now. */
+export function threadMayMove(card: Pick<ThreadCard, "kind" | "sideChatOf" | "archivedAt">): boolean {
+  return card.kind === "user" && !card.sideChatOf && !card.archivedAt;
 }
 
 /** The "Move to project" dialog, with its own chunk. */

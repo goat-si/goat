@@ -15,8 +15,8 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use goat2_contracts::{
@@ -247,11 +247,42 @@ fn state(file: &SessionFile) -> Option<(u64, SystemTime)> {
     })
 }
 
+/// Drives whose folders did not answer lately: when, and how many folders.
+type Silent = HashMap<PathBuf, (Instant, u8)>;
+/// A drive is not asked again for this long, after this many of its folders did not answer.
+const SILENT_FOR: Duration = Duration::from_secs(60);
+const SILENT_FOLDERS: u8 = 2;
+
 /// Whether `path` is a folder. One on a drive that does not answer counts as missing, so it cannot hold
-/// up the import.
+/// up the list or the import.
 pub(crate) fn is_folder(path: &Path) -> bool {
+    static SILENT: LazyLock<Mutex<Silent>> = LazyLock::new(Default::default);
     let folder = path.to_owned();
-    goat2_engine_api::fs_gate::probe_blocking(path, move || folder.is_dir()).unwrap_or(false)
+    ask(&SILENT, path, || {
+        goat2_engine_api::fs_gate::probe_blocking(path, move || folder.is_dir()).ok()
+    })
+}
+
+/// `probe` answers nothing when the drive did not answer in time.
+fn ask(silent: &Mutex<Silent>, path: &Path, probe: impl FnOnce() -> Option<bool>) -> bool {
+    // As in /Volumes/share, /mnt/share or /Users/name.
+    let drive: PathBuf = path.components().take(3).collect();
+    let known = || silent.lock().unwrap_or_else(PoisonError::into_inner);
+    let given_up = known()
+        .get(&drive)
+        .is_some_and(|(at, folders)| *folders >= SILENT_FOLDERS && at.elapsed() < SILENT_FOR);
+    if given_up {
+        return false;
+    }
+    let answer = probe();
+    if answer.is_some() {
+        known().remove(&drive);
+    } else {
+        let mut known = known();
+        let entry = known.entry(drive).or_insert((Instant::now(), 0));
+        *entry = (Instant::now(), entry.1.saturating_add(1));
+    }
+    answer.unwrap_or(false)
 }
 
 /// What one reading of the whole session tells.
@@ -270,7 +301,7 @@ fn scan(file: &SessionFile) -> std::io::Result<Scan> {
     rollout::read(&file.path, &mut |line| {
         if let Line::Record(record) = line {
             converter.mark(&record);
-            rewound |= convert::turns_taken_back(&record).is_some();
+            rewound |= convert::takes_back(&record);
         }
         ControlFlow::Continue(())
     })?;
@@ -281,28 +312,16 @@ fn scan(file: &SessionFile) -> std::io::Result<Scan> {
     })
 }
 
-/// The runs, by their place in the file, that the person took back in Codex.
-fn taken_back(file: &SessionFile) -> std::io::Result<HashSet<usize>> {
+/// The runs, counted from 1, that the person took back in Codex.
+fn taken_back(file: &SessionFile) -> std::io::Result<HashSet<u32>> {
     let mut converter = Converter::new(ThreadId::new("scan"), Clock::default());
-    let (mut runs, mut kept, mut gone) = (0usize, Vec::new(), HashSet::new());
     rollout::read(&file.path, &mut |line| {
-        let Line::Record(record) = line else {
-            return ControlFlow::Continue(());
-        };
-        if let Some(run) = converter.record(&record) {
-            kept.push((runs, run.input.is_some()));
-            runs += 1;
-        }
-        let mut turns = convert::turns_taken_back(&record).unwrap_or(0);
-        while turns > 0
-            && let Some((run, from_person)) = kept.pop()
-        {
-            gone.insert(run);
-            turns -= u64::from(from_person);
+        if let Line::Record(record) = line {
+            converter.record(&record);
         }
         ControlFlow::Continue(())
     })?;
-    Ok(gone)
+    Ok(converter.taken_back)
 }
 
 /// Write one conversation into the staging store.
@@ -390,13 +409,13 @@ fn stage(
     let mut counts = Counts::default();
     let mut last: Option<(RunId, String)> = None;
     let mut failed = None;
-    let mut place = 0usize;
+    let mut place = 0u32;
     let mut write = |run: Option<RunPlan>| -> ControlFlow<()> {
         let Some(run) = run else {
             return ControlFlow::Continue(());
         };
         place += 1;
-        if gone.contains(&(place - 1)) {
+        if gone.contains(&place) {
             return ControlFlow::Continue(());
         }
         if let Err(detail) = staging.run(thread, &run, &|_| None, &mut counts) {

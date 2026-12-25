@@ -324,6 +324,65 @@ fn an_active_conversation_keeps_its_session_and_an_archived_one_carries_its_hist
 }
 
 #[test]
+fn a_turn_taken_back_does_not_take_the_one_before_it_along() {
+    let f = Fixture::new();
+    let back = event(T2, json!({"type": "thread_rolled_back", "num_turns": 1}));
+    let asked = |store: &LaneAStore, n: u32| -> Vec<String> {
+        let text = |e: LogEvent| match e {
+            LogEvent::InputAccepted(input) => Some(input.text.clone()),
+            _ => None,
+        };
+        events(store, n).into_iter().filter_map(text).collect()
+    };
+    // Codex compacted before it wrote the message down.
+    let mut compacted = vec![f.meta(&id(1), json!({}))];
+    compacted.extend(Fixture::turn("t1", "keep", "answer"));
+    let mut second = Fixture::turn("t2", "gone", "answer");
+    second.insert(1, item(T0, json!({"type": "ContextCompaction", "id": "c"})));
+    compacted.extend(second);
+    compacted.push(back.clone());
+    f.write(&id(1), true, &compacted);
+    // Only an image, stopped before an answer: a turn that makes no run.
+    let mut image = vec![f.meta(&id(2), json!({}))];
+    image.push(event(
+        T0,
+        json!({"type": "user_message", "message": "keep"}),
+    ));
+    image.push(event(
+        T1,
+        json!({"type": "agent_message", "message": "answer"}),
+    ));
+    image.push(event(
+        T1,
+        json!({"type": "user_message", "message": "", "images": ["x"]}),
+    ));
+    image.push(back);
+    f.write(&id(2), true, &image);
+    let store = f.store();
+    assert_eq!(import_ids(&f, &store, &[id(1), id(2)]).imported, 2);
+    assert_eq!(asked(&store, 1), ["keep"]);
+    assert_eq!(asked(&store, 2), ["keep"]);
+}
+
+#[test]
+fn a_drive_that_does_not_answer_is_not_asked_for_every_folder() {
+    let silent = Mutex::new(Silent::new());
+    let asked = std::cell::Cell::new(0);
+    let folder = |path: &str, answer: Option<bool>| {
+        ask(&silent, Path::new(path), || {
+            asked.set(asked.get() + 1);
+            answer
+        })
+    };
+    for n in 0..20 {
+        assert!(!folder(&format!("/Volumes/share/{n}"), None));
+    }
+    assert_eq!(asked.get(), 2);
+    assert!(folder("/Volumes/disk/project", Some(true)));
+    assert!(folder("/Users/me/project", Some(true)));
+}
+
+#[test]
 fn a_turn_id_named_twice_makes_two_runs() {
     let f = Fixture::new();
     let mut lines = vec![f.meta(&id(1), json!({}))];

@@ -10,7 +10,7 @@ import { StageModeRail, StageModeSurface } from "../preview-sessions/stageModeSu
 import { createContext, useContext, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { deferredSurface } from "../deferredSurface.ts";
 import { EnvironmentId, ProjectId, ThreadId, type ScopedThreadRef } from "@goat2/contracts";
-import type { ThreadCard } from "@goat2/contracts-rs";
+import { cardFolderOf, type ThreadCard } from "@goat2/contracts-rs";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { BranchToolbar } from "../components/BranchToolbar";
@@ -54,6 +54,8 @@ import { ThreadProjectScriptsControl } from "../terminal/ThreadProjectScriptsCon
 import type { ComputerUseAppsSection } from "./ComputerUseAppsSection";
 import { RemoteRunContextRow } from "./RemoteRunContextRow";
 import type { RemoteWorktreeRemove } from "./RemoteWorktreeRemove";
+import { MoveToProjectRow } from "../threads/MoveToProjectRow";
+import { threadMayMove } from "../sidebar/threadMenu";
 import { threadOffersWorktreeHandoff, useWorktreeHandoffFeedback, WorktreeHandoff } from "../threads/WorktreeHandoff";
 import { useNavigate } from "../npm-shims/tanstack-react-router";
 
@@ -195,7 +197,7 @@ function Details({ card, threadId, agents, density, stamp }: {
   const { hostProjects, projectsUnavailable } = useNewThreadDraft();
   const projects = projectsForFeed(hostProjects);
   const [gitSnapshot, setGitSnapshot] = useState<GitStatusSnapshot | null>(null);
-  const byFolder = !card.machine && card.projectId == null ? projectOfFolder(effectiveThreadCwd(card) ?? "", projects) : null;
+  const byFolder = !card.machine && card.projectId == null ? projectOfFolder(cardFolderOf(card), projects) : null;
   const projectId = ProjectId.make(card.projectId ?? byFolder?.id ?? GOAT2_SCRATCH_PROJECT_ID);
   const project = card.machine ? null : (projects.find((item) => item.id === projectId) ?? null);
   const writable = effectiveWritableThreadCwd(card);
@@ -263,6 +265,7 @@ function Details({ card, threadId, agents, density, stamp }: {
         <WorktreeHandoff key={threadId} threadId={threadId} command={(body) => client.command(body)}
           onComplete={(result) => useWorktreeHandoffFeedback.getState().show(threadId, result)} />
       ) : null}
+      {density !== "essential" && client && threadMayMove(card) ? <MoveToProjectRow key={"move-" + threadId} client={client} card={card} /> : null}
     </ThreadDetailsSection>
     {offersGit && <ThreadDetailsSection headingId="thread-details-version-control-heading" title={t("details.versionControl")} showHeading={false} separated={density === "full"}>
       {/* A thread on another machine gets the same controls: the host sends its git, diff and PR frames to the machine

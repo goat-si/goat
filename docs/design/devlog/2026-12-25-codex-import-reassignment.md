@@ -205,6 +205,10 @@ delete checks before it stops a run, and `partly_moved` is never replayed from t
 - P3: the import applies the list's filters, reads receipts after it has the import lock, the dialog sends a repeated move and
   says what a new session means, and the mobile row above is corrected.
 
+**Round 2** (same reviewer, `ff25a5128c`): PASS, 0 P0, 0 P1, 1 P2, 3 P3. Fixed after it: a turn taken back no longer takes the
+turn before it along (P2), a drive that does not answer is given up after two folders, and the Web fallbacks use the thread's
+project folder, so a worktree keeps its scripts. The guide names the limit for messages added to a running turn.
+
 Codex's rollback event was taken from its public source. No session file on the development Mac has one.
 
 ## Verification proofs
