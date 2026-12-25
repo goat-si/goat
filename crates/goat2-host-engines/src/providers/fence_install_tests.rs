@@ -28,6 +28,8 @@ echo '{"name":"@openai/codex"}' > "$package/package.json"
 printf '#!/bin/sh\necho codex-cli %s\n' "$version" > "$package/bin/codex"
 chmod 755 "$package/bin/codex"
 ln -sf "$package/bin/codex" "$HOME/.local/bin/codex"
+# macOS checks a new program at its first start, which takes longer than GOAT waits for a version on a busy machine.
+"$HOME/.local/bin/codex" --version > /dev/null
 "#;
 
 fn name(test: &str) -> String {

@@ -256,7 +256,7 @@ A fenced program there can also end other programs of the same user. Both are re
 NOT RUN: Linux on aarch64, kernels with Landlock below 6, real container and display services, and the packaged app.
 ## 5. Handover (2026-12-25)
 
-The code of SV-6B is complete, and `VAULT_FENCE_READY` is still false. So the setting does nothing yet and no session reports
+The host side of SV-6B is complete, and `VAULT_FENCE_READY` is still false. So the setting does nothing yet and no session reports
 `Enforced`. Section 6 says what has to happen before that changes.
 
 DONE
@@ -307,7 +307,8 @@ REMAINING
 - [x] Phase 4: refusals by tool, `workflow.run`, `project.clone` with a target folder, marks on child threads and schedules, restart
   when the access mode changes, refusal of other providers.
 - [x] Phase 5: fenced sessions end before an update switches links.
-- [x] Phase 6: `automatic_vault_use_allowed` reads the real status, the settings page, live tests. Activation is open.
+- [x] Phase 6: `automatic_vault_use_allowed` reads the real status, live tests. The setting has no switch in the
+  app yet, because it would do nothing. The switch and its text come with the activation (SV-6B-2).
 - [x] An independent review of the whole branch, see section 6.
 
 Verified on macOS 26.6.2 for git, browser and programs: Clippy of the changed crates with `-D warnings`, their tests, 34 tests with the
@@ -374,8 +375,25 @@ started at most four times in a row, and an update of GOAT ends nothing when not
 More consequences while the fence is on: most tools that update themselves have settings that agents can change, so GOAT refuses to
 update them and says to run the update in a terminal. A side chat that a person opens on a fenced thread has to run behind the fence too.
 
+A last reviewer (Opus 5.6, high) read these fixes and found two P1 and four P2 in or beside them. They are fixed as well:
+
+| Found | Fixed |
+|---|---|
+| P1: npm puts `node_modules/.bin` of every folder above a package before `PATH` for its install scripts, so an agent's `node` ran | npm gets a shell from GOAT for these scripts, which sets `PATH` back. bun has no such setting, so every update through bun is left to the person |
+| P1 (Linux): Codex takes `PATH` from `.env` in its home, and an agent could make that file before an update | The update is refused when agents can write or make it |
+| Found beside it (Linux): a settings file that appeared after the fence went on counted for sessions without it | It does not count, because Linux cannot keep a name free |
+| P2: a side chat of a fenced thread without a live session was not marked | It is |
+| P2: updates on this computer and over ssh refused each other | They run one after the other while the fence is on |
+| P2: a request for a goal got no answer when the fence changed during the start | It fails with the reason |
+
+Known limits of installs while the fence is on: a package whose install script loads a module that is missing from the package finds it
+in `node_modules` of a folder above, where agents can write. On Linux an agent that runs at that moment can still make a missing settings
+file between GOAT's check and the start of a session without the fence.
+
 Before `VAULT_FENCE_READY` becomes true:
 
+- [ ] The switch in the settings, with what is lost while it is on.
+- [ ] Linux: the missing settings file above.
 - [ ] The two tests for keyboard and mouse (`vault_fence_macos_input`) on the final code, started from a program with the Accessibility
   permission. They passed at `8e1b8165a4`. On the final code the control without the fence could not send input, because the
   program that ran it has no such permission.

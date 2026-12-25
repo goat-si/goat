@@ -248,6 +248,7 @@ struct SpoolCursor {
     #[cfg(unix)]
     ino: Option<u64>,
     /// A fenced session's folder. It stays open, so that a new folder of the same thread is not taken for this one.
+    #[cfg_attr(not(unix), allow(dead_code))]
     session_folder: Option<File>,
 }
 

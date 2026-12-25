@@ -21,7 +21,7 @@ async fn a_dropped_call_leaves_nothing_running() {
             let dir = held.dir().to_str().unwrap().to_owned();
             let mut args = vec!["-C", dir.as_str()];
             args.extend(held.args());
-            run(&git, &args, env, Duration::from_secs(60), None).await
+            run(&git, &args, env, None, Duration::from_secs(60)).await
         }
     });
     let pid = held.started();
