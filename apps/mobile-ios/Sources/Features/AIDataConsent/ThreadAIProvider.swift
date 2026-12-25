@@ -46,7 +46,8 @@ struct ThreadAIProvider: Equatable, Sendable {
 
     /// All agents of the registry share one driver name. Their own id tells them apart, and a thread's card uses that id too.
     static func driver(_ driver: String?, instanceID: String?, computerID: String, client: (any GoatCoreClientProtocol)?) -> String? {
-        guard let driver, ["acpregistry", "acp"].contains(driver.lowercased()) else { return driver }
+        // Without its model, an account such as "muse-2" still belongs to a driver.
+        if let driver, !["acpregistry", "acp"].contains(driver.lowercased()) { return driver }
         guard let instanceID else { return nil }
         return live(client)?.frames.threadList.mappedDriver(
             forInstanceID: instanceID, environmentID: computerID, transportEnvironmentID: computerID

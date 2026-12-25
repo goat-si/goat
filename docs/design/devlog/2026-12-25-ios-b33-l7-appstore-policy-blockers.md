@@ -50,7 +50,9 @@ removes the saved one (AUDIT-PreLaunch-4, P1-1).
 - Red on the base: the five tests of `Build33StoreBlockersTests` all failed (billing and beta words, report actions, Google apps, the default intent, the + button).
   The consent and report tests cover types that did not exist on the base, so they could not run there.
 - Independent review, Opus 5.6 high. Round 1 at `1b34e0a3f72`: 4 P1 (bot pictures, scheduled tasks, messages to another bot, naming of providers the list does not know), all fixed
-  with a test each. Round 2 at `23e5409931e`: 1 P1 (a live call sent words to a chat provider nobody agreed to), fixed with a test.
+  with a test each. Round 2 at `23e5409931e`: 1 P1 (a live call sent words to a chat provider nobody agreed to), fixed with a test. Round 3 at
+  `137050c6374`: PASS, 0 P0 and 0 P1. Its voice findings are fixed after it: no microphone for a phone that was locked during the check, the old session ends before a move is checked, and
+  a provider set up during a call is named first.
 - `POST /v1/reports` was checked with an invalid category (400 `invalid_category`). No real report was sent to production.
 - `node scripts/check-native-mobile-ratchets.ts --ios` and `node scripts/check-discipline.ts`: 0 findings.
 

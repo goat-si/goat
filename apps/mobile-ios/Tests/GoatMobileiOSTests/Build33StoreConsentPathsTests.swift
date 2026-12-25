@@ -275,6 +275,25 @@ final class Build33StoreConsentPathsTests: XCTestCase {
         await store.endAndDismiss()
     }
 
+    func testALockedPhoneOpensNoMicrophoneAfterTheCheck() async {
+        let rig = Build23VoiceRig(), store = rig.makeStore()
+        rig.consent.accept(environmentID: rig.thread.environmentID)
+        gate.store.agree(to: AIDataRecipient(computerID: rig.thread.environmentID, computerName: nil, drivers: []))
+        store.openOrResume(target: rig.thread, computerName: "Studio", client: rig)
+        XCTAssertEqual(store.noticeProvider, .checking)
+        await store.handleBackgroundTransition()
+        for _ in 0..<500 { await Task.yield() }
+        XCTAssertNil(store.controller)
+        XCTAssertEqual(rig.startedTargets, [])
+        await store.handleForegroundTransition()
+        await rig.waitUntil { store.isConnected }
+        XCTAssertEqual(rig.startedTargets, ["thread:thr-a"], "The call goes on when the person is back")
+        store.followOpenedThread(GoatThreadRef(environmentId: rig.thread.environmentID, threadId: "thr-b"))
+        await rig.waitUntil { rig.startedTargets.count == 2 }
+        XCTAssertEqual(rig.startedTargets.last, "thread:thr-b", "An agreed move still works")
+        await store.endAndDismiss()
+    }
+
     // MARK: Account
 
     func testTheWebPageIsNotOfferedWhileADeletionRuns() async {

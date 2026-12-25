@@ -10,11 +10,13 @@ extension ThreadDetailViewModel {
         }
         let loaded: ThreadSummary? = if case .loaded(let detail) = loadState { detail.summary } else { nil }
         let computerID = ComposerRemoteThreadIDParser.parse(threadID).remoteNodeID ?? loaded.map(ThreadAIProvider.computerID(of:)) ?? resolvedComposerEnvironmentID
-        let picked = ThreadAIProvider.driver(model?.providerDriver, instanceID: model?.providerInstanceID, computerID: computerID, client: client)
+        let picked = ThreadAIProvider.driver(
+            model?.providerDriver, instanceID: model?.providerInstanceID ?? composerConfig.providerInstanceID, computerID: computerID, client: client
+        )
         return AIDataRecipient(
             computerID: computerID, computerName: openMachineName,
             // The provider the thread had says nothing about a model that was picked since.
-            drivers: model == nil ? [composerConfig.providerInstanceID, resolvedThreadProviderDriver] : [picked, model?.providerInstanceID],
+            drivers: model == nil ? [picked, resolvedThreadProviderDriver] : [picked, model?.providerInstanceID],
             label: model?.providerLabel
         )
     }
@@ -42,7 +44,7 @@ extension NewTaskDraftViewModel {
         let model = availableModels.first {
             $0.id == config?.modelID && (config?.providerInstanceID == nil || $0.providerInstanceID == config?.providerInstanceID)
         }
-        let picked = ThreadAIProvider.driver(model?.providerDriver, instanceID: model?.providerInstanceID, computerID: computerID, client: flow.client)
+        let picked = ThreadAIProvider.driver(model?.providerDriver, instanceID: model?.providerInstanceID ?? config?.providerInstanceID, computerID: computerID, client: flow.client)
         return AIDataRecipient(
             computerID: computerID, computerName: environment?.label, drivers: [picked, config?.providerInstanceID],
             label: model?.providerLabel
@@ -74,7 +76,8 @@ extension GoatBotFullViewModel {
             $0.id == config?.modelID && (config?.providerInstanceID == nil || $0.providerInstanceID == config?.providerInstanceID)
         }
         let picked = ThreadAIProvider.driver(
-            model?.providerDriver, instanceID: model?.providerInstanceID, computerID: outboxEnvironmentID, client: liveVoiceClient as? any GoatCoreClientProtocol
+            model?.providerDriver, instanceID: model?.providerInstanceID ?? config?.providerInstanceID, computerID: outboxEnvironmentID,
+            client: liveVoiceClient as? any GoatCoreClientProtocol
         )
         // providerID can be a name the person gave the account, so it only names one that nothing else identifies.
         let drivers = [picked, config?.providerInstanceID].compactMap(\.self)

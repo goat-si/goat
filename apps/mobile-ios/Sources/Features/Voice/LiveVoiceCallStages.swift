@@ -163,7 +163,7 @@ struct LiveVoiceNoticeView: View {
         let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let hears: String
         switch provider {
-        case .checking: return ""
+        case .checking: return LiveVoiceL10n(locale)("Connecting")
         case .unknown: return AppStoreComplianceL10n.voiceProviderUnknown(language)
         case .loading, .notSetUp: return LiveVoiceL10n(locale)(notice(for: target))
         case .computer: hears = AppStoreComplianceL10n.voiceNoticeOnComputer(language)
