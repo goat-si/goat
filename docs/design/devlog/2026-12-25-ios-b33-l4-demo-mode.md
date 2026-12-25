@@ -24,7 +24,7 @@ Status: written, walked through on the Simulator and reviewed twice. The results
 - **Honest.** A bar on top always says that this is a demo. Each message gets one finished reply that calls itself a sample.
   What would claim more is not offered: voice calls, dictation, private keys, the setup
   checklist with its "Done" marks, new tasks, new bots, running or editing
-  a routine, resetting a bot and the bots' model picker. The Microphone page is closed, because its permission would outlast the demo.
+  a routine, resetting a bot and the bots' model picker. The Microphone and Notifications pages are closed, because their permissions would outlast the demo.
 - **A list of allowed pages** (`DemoModePages`). The preview client also fills pull requests, terminals, files, boards and side chats, with internal
   names. Pages that are not on the list are unregistered, and buttons ask the navigator before they show.
 - **The way out has a step of its own.** Screens save drafts while they close. So the demo's shell goes first, then the shared stores

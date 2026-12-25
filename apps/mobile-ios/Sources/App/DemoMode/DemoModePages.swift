@@ -19,7 +19,7 @@ enum DemoModePages {
     static let allowed: Set<GoatRouteName> = [
         .goatBot, .thread, .threadSettingsSheet, .threadModelPicker,
         .notes, .note, .artifactViewer,
-        .settings, .settingsNotifications, .settingsAppearance, .settingsLanguage, .settingsNavigation, .settingsKeyboard,
+        .settings, .settingsAppearance, .settingsLanguage, .settingsNavigation, .settingsKeyboard,
         .settingsThreads, .settingsFollowUp, .settingsAbout, .settingsOpenSourceLicenses, .settingsOpenSourceLicense,
         .settingsLegal,
         // These three end the demo and open the real pairing page.

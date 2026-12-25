@@ -252,7 +252,7 @@ final class DemoModeControllerTests: XCTestCase {
         for name in [GoatRouteName.settingsEnvironmentNew, .pair, .connectionsNew] { XCTAssertTrue(workspace.navigator.canOpen(name)) }
         for name in [GoatRouteName.goatBot, .thread, .notes, .artifactViewer, .settings] { XCTAssertTrue(workspace.navigator.canOpen(name), name.rawValue) }
         XCTAssertTrue(workspace.navigator.registry.registeredNames.isSubset(of: DemoModePages.allowed))
-        for name in [GoatRouteName.pullRequests, .threadTerminal, .threadFiles, .projectFiles, .mediaStudio, .newTaskProject, .decisions, .settingsMicrophone] {
+        for name in [GoatRouteName.pullRequests, .threadTerminal, .threadFiles, .projectFiles, .mediaStudio, .newTaskProject, .decisions, .settingsMicrophone, .settingsNotifications] {
             XCTAssertFalse(workspace.navigator.canOpen(name), name.rawValue)
         }
         XCTAssertFalse(workspace.canStartNewTask)
