@@ -945,7 +945,7 @@ export function useInitialAccountPending(): boolean {
   });
 }
 
-export const accountRetryDue = (): boolean => penRetryTimer !== null;
+export const accountReadUnderWay = (): "asking" | "due" | null => statusRefreshInFlight !== null ? "asking" : penRetryTimer !== null ? "due" : null;
 
 /** Internal bridge for sibling `cloudAccountManage.ts` (keeps `cloudAccountClient.ts` < 1000 lines). */
 export function getCloudAccountHttpBridge(): {
