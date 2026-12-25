@@ -210,6 +210,7 @@ class ThreadViewModel(
             feedbackMessage = chromeState.feedbackMessage?.let(::plain),
             hostCanPromote = chromeState.card.canPromoteToSteer,
         ).copy(
+            feedbackIsGoodNews = chromeState.feedbackMessage != null && chromeState.feedbackMessage == chromeState.goodNews,
             promptSuggestion = projection.promptSuggestion,
             promptSuggestionEnvironmentId = projection.resolvedEnvironmentId,
             promptSuggestionRawThreadId = projection.resolvedRawThreadId,
@@ -395,7 +396,8 @@ class ThreadViewModel(
         }
     }
 
-    fun showFeedback(message: String) = chrome.update { it.copy(feedbackMessage = message) }
+    fun showFeedback(message: String) = chrome.update { it.copy(feedbackMessage = message, goodNews = null) }
+    fun showGoodNews(message: String) = chrome.update { it.copy(feedbackMessage = message, goodNews = message) }
     fun setHasBoard(available: Boolean) = chrome.update { if (it.hasBoard == available) it else it.copy(hasBoard = available) }
     fun applySuggestion(suggestion: ComposerSuggestion) { chrome.update { it.copy(feedbackMessage = null) }; replaceActiveTrigger(suggestion.insertText) }
     fun openModelPicker() { if (uiState.value.hasSnapshot && uiState.value.availableModels.isNotEmpty()) chrome.update { it.copy(showModelPickerSheet = true) } }

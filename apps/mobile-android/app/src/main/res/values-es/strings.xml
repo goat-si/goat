@@ -211,7 +211,7 @@
 
     <!-- Pull Requests -->
     <string name="pr_title">Solicitudes de incorporación</string>
-    <string name="pr_status_open">Abrir</string>
+    <string name="pr_status_open">Abierto</string>
     <string name="pr_status_merged">Fusionado</string>
     <string name="pr_status_closed">Cerrado</string>
     <string name="pr_status_draft">Borrador</string>

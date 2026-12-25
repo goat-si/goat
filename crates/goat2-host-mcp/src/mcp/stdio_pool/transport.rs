@@ -31,6 +31,10 @@ pub(super) fn spawn_stdio_child(
     spec: &StdioServerSpec,
     canon_cwd: &Path,
 ) -> Result<(Child, ChildStdin, ChildStdout), StdioPoolError> {
+    goat2_engine_api::vault_fence::refuse_unasked().map_err(|err| StdioPoolError::SpawnFailed {
+        server_name: spec.server_name.clone(),
+        message: err.to_string(),
+    })?;
     let mut cmd = Command::new(&spec.command);
     cmd.no_console_window();
     cmd.args(&spec.args)

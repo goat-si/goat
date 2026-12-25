@@ -74,7 +74,7 @@
   "settings.account.finishUnbindAction": "Finalizar desvinculación",
   "settings.account.finishUnbindDetail": "Tu cuenta en la nube ya está eliminada. Borra el vínculo local restante de la malla cuando los demás equipos estén en línea.",
   "settings.account.finishUnbindTitle": "Finalizar desvinculación de malla",
-  "settings.account.fleetSummaryRow": "Las máquinas y dispositivos se administran en Flota",
+  "settings.account.fleetSummaryRow": "Los equipos y dispositivos se administran en Flota",
   "settings.account.hideAccountIdAction": "Ocultar ID de cuenta",
   "settings.account.linkedMachinesCount": "Equipos vinculados · {count}",
   "settings.account.loadingBadge": "Comprobando…",

@@ -63,6 +63,9 @@ libc.workspace = true
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+# A Vault fence with fixed answers (vault_fence::FixedFence).
+goat2-engine-api = { workspace = true, features = ["test-support"] }
+async-trait.workspace = true
 goat2-host-testkit.workspace = true
 goat2-host-store = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }

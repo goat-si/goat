@@ -7,6 +7,7 @@
 use goat2_engine_api::{McpEndpoint, SessionRemoval, SessionRemoved};
 use serde_json::json;
 
+use super::fence::Purpose;
 use super::*;
 
 const DATABASES: [&str; 2] = ["thread_history_", "state_"];
@@ -40,8 +41,8 @@ pub(super) async fn remove_thread(
         },
     )
     .with_instance(Some(removal.target.clone()));
-    let (launch, redact) = launch_for(&options, &spec)?;
-    let mut child = ChildProcess::spawn(&launch).map_err(|error| {
+    let (launch, redact) = launch_for(&options, &spec, Purpose::Helper)?;
+    let mut child = ChildProcess::start(&launch).await.map_err(|error| {
         EngineError::StartFailed(redact.diagnostic(&launch.spawn_error_detail(&error)))
     })?;
     let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {

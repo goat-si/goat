@@ -475,14 +475,18 @@ fn read_operation(params: &PrReadParams) -> ForgeOperation {
     match params {
         PrReadParams::CheckoutInfo => ForgeOperation::PullRequestCheckoutInfo,
         PrReadParams::Timeline => ForgeOperation::PullRequestTimeline,
-        PrReadParams::Diff { .. } => ForgeOperation::PullRequestDiff,
+        PrReadParams::Diff { .. } | PrReadParams::DiffBatch { .. } => {
+            ForgeOperation::PullRequestDiff
+        }
         PrReadParams::Contents { .. } => ForgeOperation::PullRequestDiffFileContents,
         PrReadParams::Issue => ForgeOperation::IssueGet,
         PrReadParams::IssueComments { .. } => ForgeOperation::IssueComments,
         PrReadParams::IssueSearch { .. } => ForgeOperation::IssueSearch,
         PrReadParams::ViewedFiles => ForgeOperation::PullRequestViewedFiles,
         PrReadParams::CheckLog { .. } => ForgeOperation::PullRequestCheckLog,
-        PrReadParams::WorkflowRuns { .. } => ForgeOperation::PullRequestWorkflowRuns,
+        PrReadParams::WorkflowRuns { .. } | PrReadParams::BuildArtifacts { .. } => {
+            ForgeOperation::PullRequestWorkflowRuns
+        }
         PrReadParams::Deployments => ForgeOperation::PullRequestDeployments,
     }
 }

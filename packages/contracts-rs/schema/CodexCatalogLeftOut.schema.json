@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Session files the catalog leaves out, by reason.",
+  "properties": {
+    "automated": {
+      "description": "`codex exec` runs.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "inGoat": {
+      "description": "Sessions a GOAT 2 thread already runs on.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "otherApps": {
+      "description": "Sessions another app drove through Codex.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "subagents": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "unreadable": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "subagents",
+    "automated",
+    "otherApps",
+    "inGoat",
+    "unreadable"
+  ],
+  "title": "CodexCatalogLeftOut",
+  "type": "object"
+}

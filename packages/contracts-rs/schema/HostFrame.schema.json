@@ -8472,6 +8472,206 @@
       ],
       "type": "object"
     },
+    "CodexCatalog": {
+      "additionalProperties": false,
+      "description": "One page of `list_codex_threads` (`command_result.value.codexCatalog`), newest first.",
+      "properties": {
+        "alreadyImported": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "homeFound": {
+          "description": "False when this computer has no Codex home.",
+          "type": "boolean"
+        },
+        "leftOut": {
+          "$ref": "#/$defs/CodexCatalogLeftOut"
+        },
+        "next": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CodexCatalogCursor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null on the last page."
+        },
+        "projects": {
+          "description": "The projects the rows of this page name.",
+          "items": {
+            "$ref": "#/$defs/CodexCatalogProject"
+          },
+          "type": "array"
+        },
+        "recentlyDeleted": {
+          "description": "Imported before and deleted in GOAT 2 a short time ago: restore these instead.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threads": {
+          "items": {
+            "$ref": "#/$defs/CodexCatalogThread"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "homeFound",
+        "threads",
+        "projects",
+        "alreadyImported",
+        "recentlyDeleted",
+        "leftOut"
+      ],
+      "type": "object"
+    },
+    "CodexCatalogCursor": {
+      "additionalProperties": false,
+      "description": "Where the next catalog page starts: the last row of the page before it.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "updatedAt",
+        "id"
+      ],
+      "type": "object"
+    },
+    "CodexCatalogLeftOut": {
+      "additionalProperties": false,
+      "description": "Session files the catalog leaves out, by reason.",
+      "properties": {
+        "automated": {
+          "description": "`codex exec` runs.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inGoat": {
+          "description": "Sessions a GOAT 2 thread already runs on.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "otherApps": {
+          "description": "Sessions another app drove through Codex.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subagents": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unreadable": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "subagents",
+        "automated",
+        "otherApps",
+        "inGoat",
+        "unreadable"
+      ],
+      "type": "object"
+    },
+    "CodexCatalogProject": {
+      "additionalProperties": false,
+      "description": "A Codex project, or the folder its conversations ran in.",
+      "properties": {
+        "exists": {
+          "description": "The folder is still there. Without it the conversations come without a project.",
+          "type": "boolean"
+        },
+        "folder": {
+          "type": "string"
+        },
+        "key": {
+          "description": "Stable within one Codex home; rows name it in `projectKey`.",
+          "type": "string"
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The GOAT 2 project of the same folder, when there is one already."
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "title",
+        "folder",
+        "exists"
+      ],
+      "type": "object"
+    },
+    "CodexCatalogThread": {
+      "additionalProperties": false,
+      "description": "A Codex conversation that is not in GOAT 2 yet.",
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "projectKey": {
+          "description": "Absent (null) for a conversation without a project.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sizeBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "archived",
+        "updatedAt",
+        "sizeBytes"
+      ],
+      "type": "object"
+    },
     "CodexHookErrorInfo": {
       "description": "One error reported by Codex while loading hooks for a working directory.",
       "properties": {
@@ -8757,6 +8957,110 @@
           "type": "string"
         }
       ]
+    },
+    "CodexImportProblem": {
+      "additionalProperties": false,
+      "description": "One conversation the import did not bring over. No path and no message text.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/CodexImportProblemReason"
+        }
+      },
+      "required": [
+        "id",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "CodexImportProblemReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "in_use",
+            "not_found",
+            "too_large",
+            "unreadable",
+            "recently_deleted",
+            "folder_not_responding",
+            "not_written"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CodexImportReport": {
+      "additionalProperties": false,
+      "description": "Answer of `import_codex_threads` (`command_result.value.codexImport`).",
+      "properties": {
+        "alreadyPresent": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "imported": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "itemsImported": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "itemsSkipped": {
+          "description": "Lines and items that could not be read or have no GOAT 2 item.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "notReached": {
+          "description": "Ids the batch stopped before; send them again. The first id is always handled.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "problems": {
+          "description": "At most one for each requested id.",
+          "items": {
+            "$ref": "#/$defs/CodexImportProblem"
+          },
+          "type": "array"
+        },
+        "projectsCreated": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runsImported": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "imported",
+        "alreadyPresent",
+        "projectsCreated",
+        "runsImported",
+        "itemsImported",
+        "itemsSkipped",
+        "problems",
+        "notReached"
+      ],
+      "type": "object"
     },
     "CommandAction": {
       "description": "v1 `OrchestrationV2CommandAction`: what a read-only shell command does.",
@@ -9105,9 +9409,17 @@
           "$ref": "#/$defs/CodeJoinStarted",
           "description": "Result of `code_join_start`."
         },
+        "codexCatalog": {
+          "$ref": "#/$defs/CodexCatalog",
+          "description": "Result of `list_codex_threads`. Absent-only."
+        },
         "codexHooks": {
           "$ref": "#/$defs/CodexHooksResult",
           "description": "Result of `codex_hooks` (`list` or `update`)."
+        },
+        "codexImport": {
+          "$ref": "#/$defs/CodexImportReport",
+          "description": "Result of `import_codex_threads`. Absent-only."
         },
         "computerUseApps": {
           "$ref": "#/$defs/ComputerUseApps",
@@ -9260,6 +9572,10 @@
         "goat1Import": {
           "$ref": "#/$defs/Goat1ImportReport",
           "description": "Result of `import_goat1_threads` (local UI only). Absent-only."
+        },
+        "groupRead": {
+          "$ref": "#/$defs/GroupReadResult",
+          "description": "Result of `mark_group_read`."
         },
         "handoffTakeOver": {
           "$ref": "#/$defs/HandoffTakeOverResult",
@@ -9707,6 +10023,10 @@
         "providerAccounts": {
           "$ref": "#/$defs/ProviderAccounts",
           "description": "Result of patch_provider_accounts: the driver's account settings right after the edit."
+        },
+        "providerNotice": {
+          "description": "set_provider_instance: the change is saved, and this is why GOAT does not use something of it while the Vault\nfence is on. A sentence for the person. Absent when everything counts.",
+          "type": "string"
         },
         "publishRepository": {
           "$ref": "#/$defs/PublishRepositoryResult",
@@ -15947,6 +16267,198 @@
       ],
       "type": "object"
     },
+    "GroupKind": {
+      "description": "What a group's threads have in common.",
+      "oneOf": [
+        {
+          "const": "thread",
+          "description": "Threads under one thread: its launches, delegated tasks, side chats and threads moved there.",
+          "type": "string"
+        },
+        {
+          "const": "bot",
+          "description": "Threads of one bot that are under no thread.",
+          "type": "string"
+        },
+        {
+          "const": "project",
+          "description": "Top-level threads of one project.",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "Top-level threads without a project.",
+          "type": "string"
+        }
+      ]
+    },
+    "GroupReadResult": {
+      "additionalProperties": false,
+      "description": "The answer to `mark_group_read`.",
+      "properties": {
+        "groupKey": {
+          "type": "string"
+        },
+        "latestSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "marked": {
+          "description": "Threads this read changed from unread to read.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unread": {
+          "description": "The group's unread count afterwards.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "groupKey",
+        "marked",
+        "unread",
+        "latestSeq"
+      ],
+      "type": "object"
+    },
+    "GroupRollupCounts": {
+      "additionalProperties": false,
+      "description": "Counts over threads that are not archived. A thread that needs the person is not also running.",
+      "properties": {
+        "failedUnread": {
+          "description": "Failed threads the person has not read.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needsYou": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "description": "Running or queued.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unread": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "running",
+        "needsYou",
+        "failedUnread",
+        "unread"
+      ],
+      "type": "object"
+    },
+    "GroupRollupSummary": {
+      "additionalProperties": false,
+      "description": "One group's row. It replaces the row with the same machine and `groupKey`; `total` 0 removes it.",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "failedUnread": {
+          "description": "Failed threads the person has not read.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "groupKey": {
+          "description": "Opaque; unique on one machine.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/GroupKind"
+        },
+        "latestActivityAt": {
+          "description": "Newest update of a counted thread, RFC 3339.",
+          "type": "string"
+        },
+        "latestSeq": {
+          "description": "The rollup sequence of the group's last change: what `mark_group_read` takes as `untilSeq`.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needsYou": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ownerMissing": {
+          "description": "The owner belongs on this machine but is archived or deleted. Omitted when false.",
+          "type": "boolean"
+        },
+        "ownerNodeId": {
+          "description": "The owner's machine when these threads were launched from another one.",
+          "type": "string"
+        },
+        "ownerThreadId": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "The thread these threads are under (kind `thread`)."
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "running": {
+          "description": "Running or queued.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unread": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "groupKey",
+        "kind",
+        "total",
+        "running",
+        "needsYou",
+        "failedUnread",
+        "unread",
+        "latestSeq"
+      ],
+      "type": "object"
+    },
     "HandoffPending": {
       "description": "[ThreadCard::handoff_pending]: the pending move's handoff id.",
       "properties": {
@@ -16096,6 +16608,48 @@
             "deviceId"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An external MCP server on this host that needs the person to sign in again. The host opens it when a call of the\nthread is refused, and closes it when that sign-in is done.",
+          "properties": {
+            "accountId": {
+              "description": "The connector account to sign in, absent for a server with one sign-in.",
+              "maxLength": 256,
+              "minLength": 1,
+              "not": {
+                "pattern": "://"
+              },
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "mcp_sign_in",
+              "type": "string"
+            },
+            "moreAccess": {
+              "description": "The sign-in works, and the server asks for more permissions.",
+              "type": "boolean"
+            },
+            "server": {
+              "description": "The server's name in the host's settings.",
+              "maxLength": 256,
+              "minLength": 1,
+              "not": {
+                "pattern": "://"
+              },
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "server"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -16109,7 +16663,8 @@
             "enum": [
               "browser",
               "desktop",
-              "phone"
+              "phone",
+              "mcp_sign_in"
             ]
           },
           "type": "string"
@@ -17134,6 +17689,10 @@
           "description": "Extra instructions for generated thread titles (v1 `threadTitleInstructions`,\nsettings.ts:1331, a TrimmedString defaulting to \"\"). Trimmed of ECMAScript whitespace on\nread like v1; at most [THREAD_TITLE_INSTRUCTIONS_MAX_UTF16] UTF-16 units after trimming\n(a GOAT 2 bound; the schema's maxLength counts code points and applies before trimming, so\na padded value serde accepts can fail the schema; serde is authoritative).",
           "maxLength": 4096,
           "type": "string"
+        },
+        "vaultFenceEnabled": {
+          "description": "Whether agents start behind the Vault fence, where they cannot read GOAT's data folders or the\nKeychain. Off by default, and then nothing changes. Turning it on takes these away from a fenced\nagent: Git sign-ins that are only in the Keychain, Docker, Podman and tmux, changes to shell\nstartup files and login items, and synthetic keyboard and pointer input. A session can then not\nbe handed to the provider's own terminal UI. Sessions that GOAT cannot fence run as before, and\nGOAT goes on asking before it uses a saved secret for them. A person's setting, changed in this\ncomputer's window or on a paired phone. Left out of the JSON while off.",
+          "type": "boolean"
         },
         "worktreeCleanup": {
           "$ref": "#/$defs/WorktreeCleanup",
@@ -25496,6 +26055,12 @@
             "null"
           ]
         },
+        "groupKey": {
+          "description": "The group a `projectPage.group` read answers ([crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]).\nOmitted on other pages.",
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string"
+        },
         "nodeId": {
           "maxLength": 256,
           "minLength": 1,
@@ -28297,6 +28862,148 @@
       ],
       "type": "object"
     },
+    "PullRequestArtifact": {
+      "additionalProperties": false,
+      "properties": {
+        "createdAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expired": {
+          "type": "boolean"
+        },
+        "expiresAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "runId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sizeBytes": {
+          "description": "The size of the archive.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "runId",
+        "name",
+        "sizeBytes",
+        "expired"
+      ],
+      "type": "object"
+    },
+    "PullRequestArtifactEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "isDirectory": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        },
+        "sizeBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "sizeBytes",
+        "isDirectory"
+      ],
+      "type": "object"
+    },
+    "PullRequestArtifactText": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "text": {
+          "description": "With known secret patterns masked.",
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "text",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "PullRequestArtifactView": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/PullRequestArtifact"
+        },
+        "detail": {
+          "description": "Why the archive or the named entry is not shown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/PullRequestArtifactEntry"
+          },
+          "type": "array"
+        },
+        "entryCount": {
+          "description": "All entries of the archive, also those `entries` leaves out.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestArtifactText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "artifact",
+        "entries",
+        "entryCount",
+        "truncated"
+      ],
+      "type": "object"
+    },
     "PullRequestAssigneeCandidate": {
       "properties": {
         "avatarUrl": {
@@ -28448,6 +29155,16 @@
         "reviewers"
       ],
       "type": "object"
+    },
+    "PullRequestChangeType": {
+      "enum": [
+        "change",
+        "rename-pure",
+        "rename-changed",
+        "new",
+        "deleted"
+      ],
+      "type": "string"
     },
     "PullRequestCheck": {
       "properties": {
@@ -28848,6 +29565,47 @@
       ],
       "type": "object"
     },
+    "PullRequestDiffFile": {
+      "additionalProperties": false,
+      "description": "One changed file of a `patchesDeferred` read.",
+      "properties": {
+        "additions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "changeType": {
+          "$ref": "#/$defs/PullRequestChangeType"
+        },
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "patchDeferred": {
+          "description": "`patch` does not hold this file.",
+          "type": "boolean"
+        },
+        "path": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "previousPath": {
+          "description": "The old path of a renamed file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "changeType",
+        "additions",
+        "deletions",
+        "patchDeferred"
+      ],
+      "type": "object"
+    },
     "PullRequestDiffFileContentsResult": {
       "additionalProperties": false,
       "properties": {
@@ -28867,6 +29625,12 @@
     "PullRequestDiffResult": {
       "additionalProperties": false,
       "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/PullRequestDiffFile"
+          },
+          "type": "array"
+        },
         "mergeProof": {
           "$ref": "#/$defs/PullRequestMergeProof",
           "description": "The merge hazard report for this page, when the read asked for it (`mergeProof`)."
@@ -28886,6 +29650,14 @@
         },
         "patch": {
           "type": "string"
+        },
+        "patchesCursor": {
+          "description": "Send it as `cursor` with `paths` to read the patches this page left out.",
+          "type": "string"
+        },
+        "patchesDeferred": {
+          "description": "For a `patchesDeferred` read: whether `patch` leaves out any of `files`. Absent when the\nforge has no file list, and `patch` is then an ordinary page.",
+          "type": "boolean"
         },
         "revision": {
           "$ref": "#/$defs/PullRequestDiffRevision"
@@ -30273,6 +31045,17 @@
     "PullRequestWorkflowRuns": {
       "additionalProperties": false,
       "properties": {
+        "artifact": {
+          "$ref": "#/$defs/PullRequestArtifactView",
+          "description": "The contents of the one artifact the read named."
+        },
+        "artifacts": {
+          "description": "The build artifacts of the pull request's runs, when the read asked for them.",
+          "items": {
+            "$ref": "#/$defs/PullRequestArtifact"
+          },
+          "type": "array"
+        },
         "jobs": {
           "items": {
             "$ref": "#/$defs/WorkflowJob"
@@ -32413,11 +33196,11 @@
           "type": "boolean"
         },
         "blockedBrowserHosts": {
-          "description": "Normalized hosts ([crate::blocked_browser_hosts]); each blocks itself and its subdomains.",
+          "description": "Normalized hosts ([crate::blocked_browser_hosts]); each blocks itself and its subdomains. An entry \":<port>\" blocks that\nport on every host.",
           "items": {
             "type": "string"
           },
-          "maxItems": 256,
+          "maxItems": 272,
           "type": "array"
         },
         "generation": {
@@ -39873,6 +40656,15 @@
             "null"
           ]
         },
+        "projectId": {
+          "description": "The project the thread moved to, null for no project (#7315). A changed working folder is\nin workspace, on the same line.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "providerInstanceId": {
           "anyOf": [
             {
@@ -46124,6 +46916,10 @@
         "workspaceFilesThreadScope": {
           "description": "This host accepts thread and machine scope on workspace file frames.",
           "type": "boolean"
+        },
+        "zeroIdleBootstrap": {
+          "description": "[crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]: `projectPage.initial.zeroIdleChildren`. Omitted when false.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -46826,6 +47622,83 @@
         "type",
         "subId",
         "pages"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Exact thread counts per group of one machine (capability [crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]).\nA row replaces the row with the same `nodeId` and `groupKey`; `total` 0 removes it. `totals` and\n`groupCount` cover every group, also those without a row here. At most\n[crate::GROUP_ROLLUP_ROWS_MAX] rows.",
+      "properties": {
+        "epoch": {
+          "$ref": "#/$defs/Epoch",
+          "description": "The store epoch `seq` and every `latestSeq` belong to. A new epoch always comes with `reset`."
+        },
+        "groupCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nodeId": {
+          "description": "The linked machine these rows belong to; absent for this host.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "omittedCount": {
+          "description": "Threads of a machine without this capability that these counts miss. Omitted when zero.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reset": {
+          "description": "Drop this machine's rows first. Omitted when false.",
+          "type": "boolean"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/GroupRollupSummary"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stale": {
+          "description": "The machine is offline: these are its last known counts. Omitted when false.",
+          "type": "boolean"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "totals": {
+          "$ref": "#/$defs/GroupRollupCounts"
+        },
+        "type": {
+          "const": "group_rollups",
+          "type": "string"
+        },
+        "unreadPending": {
+          "description": "Threads whose unread state is not known yet. Omitted when zero.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "epoch",
+        "seq",
+        "rows",
+        "totals",
+        "groupCount"
       ],
       "type": "object"
     },

@@ -297,6 +297,7 @@ pub async fn acp_initialize_only(
 ) -> Result<Value, String> {
     // Resolved against the child's PATH so std keeps posix_spawn (crate::process module docs).
     // On Windows an npm shim is followed to what it runs (crate::process::resolve_launch).
+    goat2_engine_api::vault_fence::refuse_unasked().map_err(|e| format!("spawn: {e}"))?;
     let (resolved, lead_args) = crate::process::resolve_launch(
         program,
         &|name| crate::probe::support::env_get(env, name).map(std::ffi::OsString::from),

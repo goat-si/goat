@@ -1,6 +1,7 @@
 //! Single desktop app calls through the app engine.
 use super::*;
 use crate::screen;
+use goat2_host_kit::locked::Locked as _;
 
 impl CellState<'_> {
     /// A desktop app method; batch members go to [`Self::on_app_batch`].
@@ -46,7 +47,7 @@ impl CellState<'_> {
                 .await;
         }
 
-        actions.lock().unwrap().note_app(method);
+        actions.locked().note_app(method);
         if method.is_effecting()
             && let Some(halted_id) = cell_halted_by
         {
@@ -84,10 +85,7 @@ impl CellState<'_> {
                     .unwrap_or_else(|| json!({}));
                 let target = frame.get("targetRef");
                 let argument_target = args.get("targetRef");
-                let binding = bindings
-                    .lock()
-                    .unwrap()
-                    .resolve(turn_id, target, argument_target);
+                let binding = bindings.locked().resolve(turn_id, target, argument_target);
                 let targetless = matches!(
                     method,
                     screen::app_port::AppMethod::ListApps
@@ -114,8 +112,8 @@ impl CellState<'_> {
                 }
                 let shot_source = binding.as_ref().map(shot_dedupe::app_source);
                 {
-                    let held = images.lock().unwrap();
-                    bindings.lock().unwrap().settle_skip_unchanged(
+                    let held = images.locked();
+                    bindings.locked().settle_skip_unchanged(
                         shot_source.as_deref(),
                         &mut args,
                         &held,
@@ -141,8 +139,7 @@ impl CellState<'_> {
                         .unwrap_or(thread)
                         .to_owned();
                     bindings
-                        .lock()
-                        .unwrap()
+                        .locked()
                         .record_cursor_target(crate::cursor::ScreenTargetRef {
                             thread_id: thread_id.clone(),
                             id: target_id.to_owned(),
@@ -188,7 +185,7 @@ impl CellState<'_> {
                 // a read-only call (e.g. WaitFor) cancelled mid-await
                 // must never report possibleCommit.
                 if method.is_effecting() {
-                    landed.lock().unwrap().insert(call_id);
+                    landed.locked().insert(call_id);
                 }
                 let fresh_read = fresh_window_read(method, &args);
                 let target_id = accepted
@@ -202,17 +199,14 @@ impl CellState<'_> {
                     Err(error) => error.effect(),
                 };
                 if effect.may_have_landed() {
-                    landed.lock().unwrap().insert(call_id);
+                    landed.locked().insert(call_id);
                 } else {
-                    landed.lock().unwrap().remove(&call_id);
+                    landed.locked().remove(&call_id);
                 }
                 match result {
                     Ok(mut reply) => {
                         windows_opened.collect(&reply.value);
-                        bindings
-                            .lock()
-                            .unwrap()
-                            .learn(accepted.as_ref(), &reply.value);
+                        bindings.locked().learn(accepted.as_ref(), &reply.value);
                         // Only record app display labels on successful
                         // bind/launch replies (GOAT 1 parity: never
                         // read window or element names from other app
@@ -242,10 +236,7 @@ impl CellState<'_> {
                             let target_name = reply_app_name.or(req_app_name.as_deref());
                             let target_bundle = reply_bundle_id.or(req_bundle_id.as_deref());
                             if target_name.is_some() {
-                                actions
-                                    .lock()
-                                    .unwrap()
-                                    .note_app_target(target_name, target_bundle);
+                                actions.locked().note_app_target(target_name, target_bundle);
                             }
                         }
                         if needs_binding {
@@ -256,10 +247,7 @@ impl CellState<'_> {
                                 Ok(binding) => {
                                     let id = crate::util::new_id("target");
                                     let reference = json!({"kind":"app","environmentId":thread,"runId":run_id,"turnId":turn_id,"id":id,"generation":1});
-                                    bindings
-                                        .lock()
-                                        .unwrap()
-                                        .mint(id, reference.clone(), binding);
+                                    bindings.locked().mint(id, reference.clone(), binding);
                                     if let Some(object) = reply.value.as_object_mut() {
                                         object.insert("targetRef".into(), reference);
                                     }
@@ -301,7 +289,7 @@ impl CellState<'_> {
                             // cell and fit the cell's image budget; a refusal
                             // keeps the call's effect.
                             let landed = reply.effect.may_have_landed();
-                            let mut held = images.lock().unwrap();
+                            let mut held = images.locked();
                             let total: usize = held.iter().map(|i| i.bytes.len()).sum();
                             let named = reply.value.get("imageRef").and_then(Value::as_str)
                                 == Some(image.image_ref.as_str());
@@ -331,7 +319,7 @@ impl CellState<'_> {
                     }
                     Err(error) => {
                         if error.code() == PERMISSION_PENDING {
-                            actions.lock().unwrap().permission_pending = true;
+                            actions.locked().permission_pending = true;
                         }
                         if method.is_effecting() && error.effect().may_have_landed() {
                             *cell_halted_by = Some(call_id);

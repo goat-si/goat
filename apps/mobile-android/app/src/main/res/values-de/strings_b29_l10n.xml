@@ -234,6 +234,7 @@
         <item>Nutzungsdaten konnten nicht geladen werden.</item>
         <item>Thread konnte nicht als gelesen markiert werden</item>
         <item>Thread konnte nicht verschoben werden</item>
+        <item>Thread konnte nicht verschoben werden</item>
         <item>Link konnte nicht geöffnet werden</item>
         <item>Seitenchat konnte nicht geöffnet werden.</item>
         <item>Die Anmeldeseite konnte nicht geöffnet werden.</item>
@@ -483,6 +484,7 @@
         <item>Weitere Pull Requests werden geladen</item>
         <item>Gekoppelte Geräte werden geladen…</item>
         <item>Projekte werden aus der gespeicherten Umgebung geladen.</item>
+        <item>Projekte werden geladen…</item>
         <item>Nutzung wird geladen…</item>
         <item>Lokal</item>
         <item>Gerät hat diesen Schlüssel abgelehnt. Scanne den QR-Code erneut.</item>
@@ -512,6 +514,8 @@
         <item>Es treffen mehr Prüfer zu, als der Anbieter zurückgegeben hat. Tippe weiter, um die Suche einzugrenzen.</item>
         <item>Nach unten</item>
         <item>Entwurf auf diese Zeile verschieben</item>
+        <item>In Projekt verschieben</item>
+        <item>In Projekt verschieben…</item>
         <item>Auf oberste Ebene verschieben</item>
         <item>Unter Thread verschieben</item>
         <item>Unter Thread verschieben…</item>
@@ -554,6 +558,7 @@
         <item>Kein QR-Code zum Koppeln erkannt.</item>
         <item>Kein Projekt</item>
         <item>Keine Projekte gefunden</item>
+        <item>Keine passenden Projekte</item>
         <item>Keine Projekte auf {0}</item>
         <item>Noch keine Projekte</item>
         <item>Kein Anbieter in den ausgewählten Umgebungen meldet Abonnementlimits.</item>
@@ -775,6 +780,7 @@
         <item>Labels suchen…</item>
         <item>Personen und Teams mit Zugriff auf dieses Repository suchen.</item>
         <item>Suche auf den Hosts der Repositorys nach Name oder Benutzername.</item>
+        <item>Projekte suchen</item>
         <item>Pull Requests durchsuchen</item>
         <item>Prüfer suchen</item>
         <item>Durchsuche die Labels der Repositorys in dieser Liste.</item>
@@ -827,6 +833,7 @@
         <item>Thread wird gestartet…</item>
         <item>Status</item>
         <item>Stopp</item>
+        <item>Stoppen Sie diesen Thread, bevor Sie ihn verschieben.</item>
         <item>Nicht mehr beobachten</item>
         <item>Mit Fehler gestoppt</item>
         <item>Wird gestoppt…</item>
@@ -867,6 +874,7 @@
         <item>Die Umgebung konnte nicht aktualisiert werden.</item>
         <item>Der Ordnerpfad darf nicht leer sein.</item>
         <item>Der Host hat nicht geantwortet. Versuche es gleich noch einmal.</item>
+        <item>Die Nachrichten bleiben erhalten. Der Arbeitsordner wechselt zum Ordner des Projekts. Andere Agenten als Codex machen mit dem jüngsten Verlauf in einer neuen Sitzung weiter.</item>
         <item>Der neue Computer kann nun Ihrem GOAT2-Mesh beitreten. Sie können den Zugriff jederzeit unter Einstellungen &gt; Konto widerrufen.</item>
         <item>Der neue Hub ist verbunden. {0*}</item>
         <item>Der Prompt öffnet sich in einer neuen Aufgabe, sobald das Klonen beginnt.</item>
@@ -921,6 +929,7 @@
         <item>Dieser QR-Code für die temporäre Web-Anmeldung ist abgelaufen. Fordern Sie im Browser einen neuen QR-Code an und scannen Sie erneut.</item>
         <item>Dieser Thread startet noch. Versuche es erneut, sobald er läuft.</item>
         <item>Dieser Thread wartet auf dich. Beantworte die offene Anfrage, bevor du ihn zurückstellst.</item>
+        <item>Dieser Thread arbeitet in einem Worktree seines Projekts. Wechseln Sie zuerst zum Projektordner.</item>
         <item>Dieser Website-Ursprung ist für die temporäre Web-Anmeldung nicht zulässig.</item>
         <item>Diese Woche</item>
         <item>Diese und alle archivierten Threads werden aus GOAT gelöscht. Anbietersitzungen bleiben erhalten.</item>
@@ -1010,6 +1019,7 @@
         <item>An {0} arbeiten</item>
         <item>Worker</item>
         <item>Arbeitet</item>
+        <item>Arbeitet im Standardordner</item>
         <item>Worktree</item>
         <item>Kommentar schreiben …</item>
         <item>Feedback zu dieser Zeile schreiben…</item>
@@ -1096,5 +1106,9 @@
         <item>„{0}“ wird auf dem zugehörigen Rechner gelöscht. Nur dieser Rechner kann den Thread wiederherstellen, und zwar aus der Liste „Zuletzt gelöscht“, falls er eine führt.</item>
         <item>{0} ist nur über {1} erreichbar und wird deshalb samt Entwürfen und nicht gesendeten Nachrichten ebenfalls entfernt.</item>
         <item>{0} sind nur über {1} erreichbar und werden deshalb samt Entwürfen und nicht gesendeten Nachrichten ebenfalls entfernt.</item>
+        <item>Für dieses Projekt wurde kein unterstütztes Git-Remote gefunden.</item>
+        <item>Für dieses Projekt wurde kein unterstütztes Git-Remote gefunden.</item>
+        <item>Dieser Computer hat das Gerät entfernt. Kopple es erneut.</item>
+        <item>Es ist kein gekoppelter Computer verbunden.</item>
     </string-array>
 </resources>

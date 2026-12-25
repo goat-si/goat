@@ -14,6 +14,7 @@ use goat2_contracts::{
 };
 use goat2_engine_api::ProviderTarget;
 use goat2_engine_api::path_env::resolve_program;
+use goat2_host_kit::fenced_start::sign_in_hint_for;
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStderr, ChildStdout};
@@ -76,10 +77,11 @@ impl Checkout {
         quiet_git(&mut git);
         git.env("LC_ALL", "C");
         let left = until.saturating_duration_since(Instant::now());
-        match cli::run(git, None, left).await {
+        match cli::run_for_work(git, left).await {
             Ok(output) => Ok(output),
             Err(RunError::NotStarted) => Err(cli::missing("Git")),
             Err(RunError::TimedOut) => Err(too_slow()),
+            Err(RunError::Fenced(reason)) => Err(refused(reason)),
         }
     }
 
@@ -121,12 +123,13 @@ impl Checkout {
         args.extend(asked.map(|name| format!("--branch={name}")));
         args.extend(["--".to_owned(), cli::address(repo), "repo".to_owned()]);
         let cloned = Self::git(program, &args, checkout.scratch.path(), until).await?;
+        let is_on = goat2_engine_api::vault_fence::installed().is_some();
         if cloned.code != Some(0) {
             return Err(refused(if cloned.stderr.contains("Remote branch ") {
                 "The branch is not on GitHub. Nothing was started."
             } else {
                 "Git on this machine could not read the repository, so nothing was started. Check that git can clone it here without a question."
-            }));
+            }.to_owned() + sign_in_hint_for(is_on, &cloned.stderr)));
         }
         let git = folder.join(".git");
         // A name no repository can hold, so nothing of it is written here.

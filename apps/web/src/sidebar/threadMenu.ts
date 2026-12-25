@@ -276,7 +276,11 @@ export function threadMenuItems(
   const below: ContextMenuItem<ThreadActionMenuId>[] = options.threadsBelow
     ? [{ id: "delete-finished", label: webT("sidebar.menu.deleteFinished"), icon: "trash", destructive: true }]
     : [];
-  return { items: arrangeThreadMenu([...served, clearItem, ...(popOutItem ? [popOutItem] : []), ...below]), snoozePresets };
+  // #7315: files the thread under a project. A side chat goes with its main thread, a worker with its parent.
+  const move: ContextMenuItem<ThreadActionMenuId>[] = threadMayMove(card)
+    ? [{ id: THREAD_MENU_MOVE_ID, label: webT("sidebar.menu.move"), icon: "folder-tree", children: [{ id: "move-to-project" as ThreadActionMenuId, label: webT("threadMenu.moveToProject"), icon: "folder" }] }]
+    : [];
+  return { items: arrangeThreadMenu([...served, ...move, clearItem, ...(popOutItem ? [popOutItem] : []), ...below]), snoozePresets };
 }
 
 /** The id of the row menu's "Move" submenu (a container merging section + parent actions). */
@@ -452,6 +456,7 @@ export interface ThreadMenuActions {
   readonly archive: () => void;
   readonly delete: () => void;
   readonly deleteFinished?: (() => void) | undefined;
+  readonly moveToProject?: (() => void) | undefined;
   readonly copy: (text: string, what: string) => void;
   readonly openProjectSettings: (projectId: string | null) => void;
   readonly fork?: ((mode: "current" | "worktree") => void) | undefined;
@@ -529,6 +534,7 @@ export function runThreadMenuPick(
     case "archive": return actions.archive();
     case "delete": return actions.delete();
     case "delete-finished": return actions.deleteFinished?.();
+    case "move-to-project": return actions.moveToProject?.();
     case "copy-path": {
       const cwd = effectiveThreadCwd(card);
       if (cwd) actions.copy(cwd, "path");
@@ -775,6 +781,20 @@ export function openFinishedThreadsBelow(client: Pick<HostClient, "command" | "g
   );
 }
 
+/** A person's own thread; the picker says why one that is running or in a worktree cannot move now. */
+export function threadMayMove(card: Pick<ThreadCard, "kind" | "sideChatOf" | "archivedAt">): boolean {
+  return card.kind === "user" && !card.sideChatOf && !card.archivedAt;
+}
+
+/** The "Move to project" dialog, with its own chunk. */
+export function openMoveToProject(client: Pick<HostClient, "command" | "getSnapshot"> | null, card: ThreadCard, onError: (message: string) => void): void {
+  if (!client || client.getSnapshot().connection !== "open") return onError(webT("sidebar.toast.notConnected"));
+  void import("./projectMove.tsx").then(
+    (chunk) => chunk.openProjectMove(client as HostClient, card),
+    () => onError(webT("app.chunkLoadFailed")),
+  );
+}
+
 type MenuClient = Pick<HostClient, "command" | "getSnapshot"> & Partial<Pick<HostClient, "remoteThreadCommands" | "remoteSideChatFork">>;
 
 /** Shows the sidebar thread context menu for a card and executes the picked action (v1 Sidebar.tsx:2436-2690). */
@@ -920,6 +940,7 @@ export function openSidebarThreadMenu(input: {
       },
       delete: () => input.onDelete(id),
       deleteFinished: () => openFinishedThreadsBelow(hostClient, card, input.onError),
+      moveToProject: () => openMoveToProject(hostClient, card, input.onError),
       archive: () => input.onArchive(id),
       copy: (text, what) => copySidebarText(text, what, input.onError),
       openProjectSettings: input.onOpenProjectSettings,

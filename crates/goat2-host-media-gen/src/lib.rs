@@ -23,6 +23,8 @@ pub mod validate;
 
 #[cfg(test)]
 mod byos_tests;
+#[cfg(all(test, unix))]
+mod fenced_tests;
 #[cfg(test)]
 mod options_tests;
 #[cfg(test)]

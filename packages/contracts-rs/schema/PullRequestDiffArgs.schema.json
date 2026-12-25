@@ -58,10 +58,23 @@
       "description": "Also scan this page's patch for merge hazards (conflict markers, secrets, debug\nartifacts, binary or generated files) and return the report as `mergeProof`.",
       "type": "boolean"
     },
+    "patchesDeferred": {
+      "description": "List this page's files with their sizes, and leave large patches out\n(`PullRequestDiffResult.files`). Cannot be combined with a commit, a path or `mergeProof`.",
+      "type": "boolean"
+    },
     "path": {
       "maxLength": 4096,
       "minLength": 1,
       "type": "string"
+    },
+    "paths": {
+      "description": "Read the patches of these listed files. `cursor` is the `patchesCursor` of their page.",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 20,
+      "minItems": 1,
+      "type": "array"
     },
     "reference": {
       "$ref": "#/$defs/PullRequestRef"

@@ -23,13 +23,15 @@ pub(in crate::forge) fn decode_pr_read(
         PrReadParams::Timeline => serde_json::from_value(value).map(ForgeRead::Timeline),
         PrReadParams::ViewedFiles => serde_json::from_value(value).map(ForgeRead::ViewedFiles),
         PrReadParams::CheckLog { .. } => serde_json::from_value(value).map(ForgeRead::CheckLog),
-        PrReadParams::WorkflowRuns { .. } => {
+        PrReadParams::WorkflowRuns { .. } | PrReadParams::BuildArtifacts { .. } => {
             serde_json::from_value(value).map(ForgeRead::WorkflowRuns)
         }
         PrReadParams::Deployments => {
             serde_json::from_value(value).map(|v| ForgeRead::Deployments(Box::new(v)))
         }
-        PrReadParams::Diff { .. } => serde_json::from_value(value).map(ForgeRead::Diff),
+        PrReadParams::Diff { .. } | PrReadParams::DiffBatch { .. } => {
+            serde_json::from_value(value).map(ForgeRead::Diff)
+        }
         PrReadParams::Contents { .. } => {
             serde_json::from_value(value).map(ForgeRead::DiffFileContents)
         }

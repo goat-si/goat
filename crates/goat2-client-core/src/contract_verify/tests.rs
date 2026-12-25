@@ -89,6 +89,16 @@ fn p0_26_validates_phone_client_frames_against_real_policy_and_envelope_rules() 
             "delete_finished_threads must be refused: {params}"
         );
     }
+    // Moving a thread is open to a phone; the Codex import is not.
+    let moved = json!({"threadId":"thr_1","projectId":null}).to_string();
+    assert!(validate_phone_client_frame("set_thread_project", &moved).valid);
+    for m in ["list_codex_threads", "import_codex_threads"] {
+        assert_eq!(
+            validate_phone_client_frame(m, "{}").error_code.as_deref(),
+            Some("local_ui_only"),
+            "{m} must be refused"
+        );
+    }
     assert_eq!(
         validate_phone_client_frame("update_settings", r#"{"goatBotHome":"a"}"#)
             .error_code

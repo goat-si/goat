@@ -187,6 +187,21 @@ impl From<FfiSlashSkillInput> for core::SlashSkillInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSlashMenuRanking {
+    pub commands: Vec<u32>,
+    pub skills: Vec<u32>,
+}
+
+impl From<core::SlashMenuRanking> for FfiSlashMenuRanking {
+    fn from(v: core::SlashMenuRanking) -> Self {
+        Self {
+            commands: v.commands,
+            skills: v.skills,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiComposerSlashContext {
     pub surface: FfiComposerSurface,
     pub has_thread: bool,

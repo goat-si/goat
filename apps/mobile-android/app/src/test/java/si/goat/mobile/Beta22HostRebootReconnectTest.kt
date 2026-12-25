@@ -105,6 +105,9 @@ class Beta22HostRebootReconnectTest {
 
         fun connect(id: String = HUB): String = lastSocket(id).also { state(id, it, connected = true) }
 
+        /** What a computer says first on every connection. The phone asks for cards after it. */
+        fun hello() = frame(JSONObject().put("type", "phone_hello").put("environmentId", HUB).put("hello", JSONObject().put("capabilities", JSONArray())))
+
         /** The close as the app sees it: the detail callback first, then the socket state change. */
         fun close(id: String, socketId: String, code: Int, refusal: String? = null) {
             bridge.emitCloseDetail(id, socketId, code, "", refusal)
@@ -190,6 +193,7 @@ class Beta22HostRebootReconnectTest {
 
         val fresh = phone.connect()
         assertTrue(phone.isOnline())
+        phone.hello()
         assertTrue("the new session must carry the card list",
             phone.subscriptionsOn(fresh).any { it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS })
         phone.bridge.rpcResponder = { true to "{}" }
@@ -311,6 +315,7 @@ class Beta22HostRebootReconnectTest {
         advanceTimeBy(200L)
         runCurrent()
         assertEquals(CoreActionResult.Accepted, result.await())
+        phone.hello()
         assertTrue(phone.subscriptionsOn(fresh).any { it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS })
     }
 
@@ -332,6 +337,7 @@ class Beta22HostRebootReconnectTest {
     @Test
     fun pullingKeepsALinkThatAnswers() = phoneTest { phone ->
         val live = phone.connect()
+        phone.hello()
         val cards = phone.subscriptionsOn(live).count { it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS }
         val result = phone.pull()
         phone.answerStatusQuestions(live)

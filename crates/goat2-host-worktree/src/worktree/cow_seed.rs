@@ -21,7 +21,9 @@
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
+use super::blocking::{self, Hold, Stop};
 use super::git::{Git, GitCommandError, GitOptions, LineSink, WORKTREE_ADD_STALL};
 
 const OP: &str = "worktree.cow_seed";
@@ -34,6 +36,8 @@ pub struct CowFallbackCheckoutConfig<'a> {
     pub workers: &'a str,
     pub env: &'a [(String, String)],
     pub on_line: Option<LineSink<'a>>,
+    /// What keeps others out of the new worktree; the clone and the purge hold it until they end.
+    pub hold: Option<Hold>,
 }
 
 impl Default for CowFallbackCheckoutConfig<'_> {
@@ -42,6 +46,7 @@ impl Default for CowFallbackCheckoutConfig<'_> {
             workers: "0",
             env: &[],
             on_line: None,
+            hold: None,
         }
     }
 }
@@ -101,9 +106,10 @@ pub trait CowCloner: Send + Sync {
 
     /// Clones a clean directory entry `src` (never `.git`) into a new path `dst`.
     /// On macOS APFS this performs an O(1) `clonefile` subtree clone; on Linux it walks the
-    /// directory tree cloning regular files via `FICLONE` and recreating symlinks/dirs.
-    fn clone_dir_entry(&self, src: &Path, dst: &Path) -> Result<usize, CowCloneError> {
-        clone_dir_walk(self, src, dst)
+    /// directory tree cloning regular files via `FICLONE` and recreating symlinks/dirs, and ends at
+    /// the next file once `stop` is set.
+    fn clone_dir_entry(&self, src: &Path, dst: &Path, stop: &Stop) -> Result<usize, CowCloneError> {
+        clone_dir_walk(self, src, dst, stop)
     }
 }
 
@@ -116,15 +122,16 @@ impl CowCloner for OsCowCloner {
         os_clone_file(src, dst)
     }
 
-    fn clone_dir_entry(&self, src: &Path, dst: &Path) -> Result<usize, CowCloneError> {
+    fn clone_dir_entry(&self, src: &Path, dst: &Path, stop: &Stop) -> Result<usize, CowCloneError> {
         #[cfg(target_os = "macos")]
         {
+            let _ = stop;
             os_macos_clonefile(src, dst)?;
             Ok(1)
         }
         #[cfg(not(target_os = "macos"))]
         {
-            clone_dir_walk(self, src, dst)
+            clone_dir_walk(self, src, dst, stop)
         }
     }
 }
@@ -261,6 +268,7 @@ fn clone_dir_walk<C: CowCloner + ?Sized>(
     cloner: &C,
     src_dir: &Path,
     dst_dir: &Path,
+    stop: &Stop,
 ) -> Result<usize, CowCloneError> {
     #[cfg(unix)]
     let meta = fs::symlink_metadata(src_dir).map_err(CowCloneError::Io)?;
@@ -275,6 +283,7 @@ fn clone_dir_walk<C: CowCloner + ?Sized>(
         if name == ".git" {
             continue;
         }
+        stop.check().map_err(CowCloneError::Io)?;
         let child_src = entry.path();
         let child_dst = dst_dir.join(&name);
         let child_meta = fs::symlink_metadata(&child_src).map_err(CowCloneError::Io)?;
@@ -282,7 +291,7 @@ fn clone_dir_walk<C: CowCloner + ?Sized>(
             clone_symlink(&child_src, &child_dst)?;
             count += 1;
         } else if child_meta.file_type().is_dir() {
-            count += clone_dir_walk(cloner, &child_src, &child_dst)?;
+            count += clone_dir_walk(cloner, &child_src, &child_dst, stop)?;
         } else if child_meta.file_type().is_file() {
             cloner.clone_file(&child_src, &child_dst)?;
             count += 1;
@@ -376,7 +385,8 @@ pub struct CowSeedPlan {
     pub template_root: PathBuf,
     pub target_commit: String,
     pub cleanliness: TemplateCleanliness,
-    _lock: TemplateLockGuard,
+    /// Shared with the clone step, which can outlive a dropped caller by one file.
+    lock: Arc<TemplateLockGuard>,
 }
 
 /// Inspects `template_root` against `start_ref`, acquires the advisory template lock, and returns
@@ -469,7 +479,7 @@ pub async fn plan_cow_seed(
         template_root,
         target_commit: target_commit.to_owned(),
         cleanliness,
-        _lock: lock,
+        lock: Arc::new(lock),
     })
 }
 
@@ -584,6 +594,7 @@ fn seed_pure_clean<C: CowCloner + ?Sized>(
     template_root: &Path,
     worktree: &Path,
     cloner: &C,
+    stop: &Stop,
 ) -> Result<usize, CowCloneError> {
     let mut count = 0usize;
     let entries = fs::read_dir(template_root).map_err(CowCloneError::Io)?;
@@ -593,6 +604,7 @@ fn seed_pure_clean<C: CowCloner + ?Sized>(
         if name == ".git" {
             continue;
         }
+        stop.check().map_err(CowCloneError::Io)?;
         let src = entry.path();
         let dst = worktree.join(&name);
         let meta = fs::symlink_metadata(&src).map_err(CowCloneError::Io)?;
@@ -600,7 +612,7 @@ fn seed_pure_clean<C: CowCloner + ?Sized>(
             clone_symlink(&src, &dst)?;
             count += 1;
         } else if meta.file_type().is_dir() {
-            count += cloner.clone_dir_entry(&src, &dst)?;
+            count += cloner.clone_dir_entry(&src, &dst, stop)?;
         } else if meta.file_type().is_file() {
             cloner.clone_file(&src, &dst)?;
             count += 1;
@@ -609,12 +621,8 @@ fn seed_pure_clean<C: CowCloner + ?Sized>(
     Ok(count)
 }
 
-async fn seed_tracked_only<C: CowCloner + ?Sized>(
-    git: &Git,
-    template_root: &Path,
-    worktree: &Path,
-    cloner: &C,
-) -> Result<usize, CowCloneError> {
+/// The tracked paths of the template (`git ls-files -z`).
+async fn tracked_paths(git: &Git, template_root: &Path) -> Result<String, CowCloneError> {
     let out = git
         .run(
             OP,
@@ -632,8 +640,19 @@ async fn seed_tracked_only<C: CowCloner + ?Sized>(
             "git ls-files output was truncated; falling back to standard checkout",
         )));
     }
+    Ok(out.stdout)
+}
+
+fn seed_tracked_only<C: CowCloner + ?Sized>(
+    listing: &str,
+    template_root: &Path,
+    worktree: &Path,
+    cloner: &C,
+    stop: &Stop,
+) -> Result<usize, CowCloneError> {
     let mut count = 0usize;
-    for raw in out.stdout.split('\0').filter(|s| !s.is_empty()) {
+    for raw in listing.split('\0').filter(|s| !s.is_empty()) {
+        stop.check().map_err(CowCloneError::Io)?;
         let rel = Path::new(raw);
         if !is_safe_relative_tracked_path(rel) {
             return Err(CowCloneError::Io(std::io::Error::new(
@@ -684,7 +703,14 @@ fn make_dir_tree_removable(dir: &Path) -> std::io::Result<()> {
 /// Removes every file, symlink, and directory inside `worktree` EXCEPT `.git` so a fallback
 /// `git checkout --force HEAD` starts from a guaranteed clean slate with zero leaked files.
 pub fn purge_worktree_except_git(worktree: &Path) -> std::io::Result<()> {
+    purge_until(worktree, &Stop::default())
+}
+
+fn purge_until(worktree: &Path, stop: &Stop) -> std::io::Result<()> {
+    #[cfg(test)]
+    blocking::step_probe::hit("purge", worktree);
     for entry in fs::read_dir(worktree)? {
+        stop.check()?;
         let entry = entry?;
         if entry.file_name() == ".git" {
             continue;
@@ -708,7 +734,15 @@ async fn fallback_checkout(
     reason: CowFallbackReason,
     fallback_cfg: CowFallbackCheckoutConfig<'_>,
 ) -> Result<CowSeedOutcome, GitCommandError> {
-    if let Err(err) = purge_worktree_except_git(worktree) {
+    let purged = {
+        let (worktree, hold) = (worktree.to_path_buf(), fallback_cfg.hold.clone());
+        blocking::bulk(move |stop| {
+            let _hold = hold;
+            purge_until(&worktree, stop)
+        })
+        .await
+    };
+    if let Err(err) = purged.and_then(std::convert::identity) {
         return Err(GitCommandError::new(
             OP,
             worktree,
@@ -733,41 +767,69 @@ async fn fallback_checkout(
     Ok(CowSeedOutcome::Fallback(reason))
 }
 
+/// Clones the template into `worktree` on the blocking pool. The step holds the template lock until it ends.
+async fn clone_template<C: CowCloner + ?Sized + 'static>(
+    git: &Git,
+    plan: &CowSeedPlan,
+    worktree: &Path,
+    cloner: Arc<C>,
+    hold: Option<Hold>,
+) -> Result<usize, CowCloneError> {
+    let listing = match plan.cleanliness {
+        TemplateCleanliness::PureClean => None,
+        TemplateCleanliness::CleanWithIgnored => {
+            Some(tracked_paths(git, &plan.template_root).await?)
+        }
+    };
+    let template_root = plan.template_root.clone();
+    let worktree = worktree.to_path_buf();
+    let lock = Arc::clone(&plan.lock);
+    blocking::bulk(move |stop| {
+        let (_lock, _hold) = (lock, hold);
+        match listing {
+            None => seed_pure_clean(&template_root, &worktree, &*cloner, stop),
+            Some(listing) => seed_tracked_only(&listing, &template_root, &worktree, &*cloner, stop),
+        }
+    })
+    .await
+    .map_err(CowCloneError::Io)?
+}
+
 /// Seeds a freshly created `--no-checkout` worktree using `cloner`, re-verifies the locked
 /// template for TOCTOU stability, populates & refreshes the new worktree's index, and verifies
 /// zero status drift. Any error, unsupported filesystem, or TOCTOU mismatch transparently purges
 /// non-`.git` files and runs `git checkout --force HEAD` with `fallback_cfg`.
-pub async fn execute_cow_seed_or_fallback<C: CowCloner + ?Sized>(
+pub async fn execute_cow_seed_or_fallback<C: CowCloner + ?Sized + 'static>(
     git: &Git,
     plan: &CowSeedPlan,
     worktree: &Path,
-    cloner: &C,
+    cloner: Arc<C>,
     fallback_cfg: CowFallbackCheckoutConfig<'_>,
 ) -> Result<CowSeedOutcome, GitCommandError> {
-    let cloned = match plan.cleanliness {
-        TemplateCleanliness::PureClean => seed_pure_clean(&plan.template_root, worktree, cloner),
-        TemplateCleanliness::CleanWithIgnored => {
-            seed_tracked_only(git, &plan.template_root, worktree, cloner).await
-        }
-    };
-    let cloned_entries = match cloned {
-        Ok(n) => n,
-        Err(CowCloneError::UnsupportedFilesystem) => {
-            return fallback_checkout(
-                git,
-                worktree,
-                CowFallbackReason::UnsupportedFilesystem,
-                fallback_cfg,
-            )
-            .await;
-        }
-        Err(CowCloneError::Io(_)) => {
-            return fallback_checkout(git, worktree, CowFallbackReason::CloneIoError, fallback_cfg)
+    let cloned_entries =
+        match clone_template(git, plan, worktree, cloner, fallback_cfg.hold.clone()).await {
+            Ok(n) => n,
+            Err(CowCloneError::UnsupportedFilesystem) => {
+                return fallback_checkout(
+                    git,
+                    worktree,
+                    CowFallbackReason::UnsupportedFilesystem,
+                    fallback_cfg,
+                )
                 .await;
-        }
-    };
+            }
+            Err(CowCloneError::Io(_)) => {
+                return fallback_checkout(
+                    git,
+                    worktree,
+                    CowFallbackReason::CloneIoError,
+                    fallback_cfg,
+                )
+                .await;
+            }
+        };
 
-    // TOCTOU re-check while holding `plan._lock`: verify template HEAD and cleanliness never moved.
+    // TOCTOU re-check while holding `plan.lock`: verify template HEAD and cleanliness never moved.
     let head_now = git
         .lenient(
             OP,

@@ -39,7 +39,9 @@ import type { CloudAgentResult } from "./CloudAgentResult.ts";
 import type { CodeJoinAnswer } from "./CodeJoinAnswer.ts";
 import type { CodeJoinResult } from "./CodeJoinResult.ts";
 import type { CodeJoinStarted } from "./CodeJoinStarted.ts";
+import type { CodexCatalog } from "./CodexCatalog.ts";
 import type { CodexHooksResult } from "./CodexHooksResult.ts";
+import type { CodexImportReport } from "./CodexImportReport.ts";
 import type { ComputerUseApps } from "./ComputerUseApps.ts";
 import type { ComputerUseControlState } from "./ComputerUseControlState.ts";
 import type { ComputerUseDriverInstall } from "./ComputerUseDriverInstall.ts";
@@ -68,6 +70,7 @@ import type { GitStatusResult } from "./GitStatusResult.ts";
 import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
 import type { GoalControlResult } from "./GoalControlResult.ts";
 import type { Goat1ImportReport } from "./Goat1ImportReport.ts";
+import type { GroupReadResult } from "./GroupReadResult.ts";
 import type { HandoffTakeOverResult } from "./HandoffTakeOverResult.ts";
 import type { InputId } from "./InputId.ts";
 import type { IssueCommentPage } from "./IssueCommentPage.ts";
@@ -786,7 +789,15 @@ devImport?: DevImportReport,
 /**
  * Result of `import_goat1_threads` (local UI only). Absent-only.
  */
-goat1Import?: Goat1ImportReport, pullRequestTimeline?: PullRequestActivity, pullRequestViewedFiles?: PullRequestViewedFiles, pullRequestCheckLog?: PullRequestCheckLog, pullRequestWorkflowRuns?: PullRequestWorkflowRuns, pullRequestAction?: PullRequestActionResult, pullRequestCapabilities?: PullRequestPermissionsResult, pullRequestReviewerCandidates?: PullRequestReviewerCandidateList, pullRequestLabelCandidates?: PullRequestLabelCandidateList, pullRequestBaseCandidates?: Array<string>, pullRequestAssigneeCandidates?: PullRequestAssigneeCandidateList, pullRequestMilestoneCandidates?: PullRequestMilestoneCandidateList, pullRequestDiff?: PullRequestDiffResult, pullRequestDiffFileContents?: PullRequestDiffFileContentsResult, pullRequestLinkedThreads?: PullRequestLinkedThreads,
+goat1Import?: Goat1ImportReport,
+/**
+ * Result of `list_codex_threads`. Absent-only.
+ */
+codexCatalog?: CodexCatalog,
+/**
+ * Result of `import_codex_threads`. Absent-only.
+ */
+codexImport?: CodexImportReport, pullRequestTimeline?: PullRequestActivity, pullRequestViewedFiles?: PullRequestViewedFiles, pullRequestCheckLog?: PullRequestCheckLog, pullRequestWorkflowRuns?: PullRequestWorkflowRuns, pullRequestAction?: PullRequestActionResult, pullRequestCapabilities?: PullRequestPermissionsResult, pullRequestReviewerCandidates?: PullRequestReviewerCandidateList, pullRequestLabelCandidates?: PullRequestLabelCandidateList, pullRequestBaseCandidates?: Array<string>, pullRequestAssigneeCandidates?: PullRequestAssigneeCandidateList, pullRequestMilestoneCandidates?: PullRequestMilestoneCandidateList, pullRequestDiff?: PullRequestDiffResult, pullRequestDiffFileContents?: PullRequestDiffFileContentsResult, pullRequestLinkedThreads?: PullRequestLinkedThreads,
 /**
  * Result of `live_view_take_control` and `live_view_release_control`.
  */
@@ -854,6 +865,11 @@ boardAction?: BoardWsActionResult,
  */
 providerAccounts?: ProviderAccounts,
 /**
+ * set_provider_instance: the change is saved, and this is why GOAT does not use something of it while the Vault
+ * fence is on. A sentence for the person. Absent when everything counts.
+ */
+providerNotice?: string,
+/**
  * Result of `delete_finished_threads`.
  */
 threadCleanup?: ThreadCleanupResult,
@@ -865,6 +881,10 @@ threadOffload?: ThreadOffloadResult,
  * Result of `cloud_agent`.
  */
 cloudAgent?: CloudAgentResult,
+/**
+ * Result of `mark_group_read`.
+ */
+groupRead?: GroupReadResult,
 /**
  * Result of mark_read_many.
  */

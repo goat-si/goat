@@ -6,6 +6,7 @@ use crate::channel_tools::ManagedTools;
 use goat2_contracts::{
     AgentSurfaceErrorCode as Code, ChannelConnectionMode as Mode, TelegramToolGate,
 };
+use goat2_host_kit::fenced_files::FencedCaller;
 use serde_json::{Value, json};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +65,8 @@ impl TelegramToolError {
 pub struct TelegramToolRuntime<'a> {
     pub(super) manager: &'a TelegramChannelManager,
     pub(super) managed: &'a dyn ManagedTools,
+    /// The caller, when it is an agent behind the Vault fence.
+    pub(super) fenced: Option<FencedCaller>,
 }
 
 pub(super) struct Request<'a> {
@@ -159,8 +162,17 @@ fn validate<'a>(path: &'a str, args: &Value) -> ToolResult<&'a str> {
 }
 
 impl<'a> TelegramToolRuntime<'a> {
+    /// For the agent that calls. Its uploads then go through the guard of the Vault fence.
+    pub fn for_caller(mut self, fenced: Option<FencedCaller>) -> Self {
+        self.fenced = fenced;
+        self
+    }
     pub(crate) fn new(manager: &'a TelegramChannelManager, managed: &'a dyn ManagedTools) -> Self {
-        Self { manager, managed }
+        Self {
+            manager,
+            managed,
+            fenced: None,
+        }
     }
 
     fn connections(&self) -> Vec<StoredTelegramConnection> {

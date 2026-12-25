@@ -130,6 +130,11 @@ pub struct CardsOptions {
     #[ts(optional)]
     #[schemars(with = "KnownCards")]
     pub known: Option<KnownCards>,
+    /// A linked host asks for this host's `group_rollups` beside its cards. Sent only to a peer whose hello lists
+    /// the mesh capability `group_rollups/1`: an older one refuses the field. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub group_rollups: bool,
 }
 
 impl CardsOptions {

@@ -339,6 +339,7 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
         json!(goat2_contracts::DESCENDANT_PAGES_CAPABILITY),
         json!(goat2_contracts::FLEET_THREAD_PAGES_CAPABILITY),
         json!(goat2_contracts::ARCHIVED_PAGES_CAPABILITY),
+        json!(goat2_contracts::ZERO_IDLE_BOOTSTRAP_CAPABILITY),
     ]);
     if goat2_host::ws::push_from_env(std::env::var("GOAT2_PUSH").ok().as_deref()) {
         caps.as_array_mut().unwrap().push(json!("push/1"));

@@ -1,9 +1,18 @@
+import { uiTextLocale } from "./uiText.ts";
+
 function formatScaled(value: number): string {
   const twoDecimals = value.toFixed(2);
   if (Number(twoDecimals) < 10) return twoDecimals;
   const oneDecimal = value.toFixed(1);
   if (Number(oneDecimal) < 100) return oneDecimal;
   return value.toFixed(0);
+}
+
+/** "18.6" with the decimal sign of the interface language ("18,6" in German). */
+function localDecimal(text: string): string {
+  const digits = text.split(".")[1]?.length ?? 0;
+  if (digits === 0) return text;
+  return new Intl.NumberFormat(uiTextLocale(), { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false }).format(Number(text));
 }
 
 export function formatBytes(value: number): string {
@@ -16,5 +25,5 @@ export function formatBytes(value: number): string {
     next /= 1_024;
     unitIndex += 1;
   }
-  return `${formatScaled(next)} ${units[unitIndex]}`;
+  return `${localDecimal(formatScaled(next))} ${units[unitIndex]}`;
 }

@@ -6,6 +6,7 @@ use crate::files::{
     policy::{AccessPurpose, is_sensitive_path},
 };
 use goat2_contracts::{McpServerConfig, MemoryScope, ProjectSearchEntriesInput, ProjectText};
+use goat2_host_kit::fenced_files::FencedCaller;
 use goat2_host_ports::mcp::workspace_path::PrivateData;
 use goat2_host_search::repo_map::{RepoMapRequest, RepoMapService, cache_dir};
 
@@ -362,7 +363,9 @@ impl Bridge {
         let cwd = card.resolved_cwd_option().ok_or(Code::NotAllowed)?;
         let data = self.host.options().data_dir.clone();
         let files = self.host.files();
-        let (root, private) = tokio::task::spawn_blocking(move || {
+        // The words of a person's call can come from what the thread's agent wrote, so its fence holds here too.
+        let fence = FencedCaller::of(card.id.as_str());
+        let (root, private, fenced) = tokio::task::spawn_blocking(move || {
             let root = file_io::canonical_workspace_cwd(&cwd).ok_or(Code::NotAllowed)?;
             let private = PrivateData::new(&data).map_err(|_| Code::NotAllowed)?;
             if root.parent().is_none()
@@ -372,7 +375,14 @@ impl Bridge {
             {
                 return Err(Code::NotAllowed);
             }
-            Ok((root, private))
+            let fenced = match fence {
+                None => None,
+                Some(caller) => {
+                    let files = caller.files().map_err(|_| Code::NotAllowed)?;
+                    Some(files.work_folder(&root).map_err(|_| Code::NotAllowed)?)
+                }
+            };
+            Ok((root, private, fenced))
         })
         .await
         .map_err(|_| Code::HostOffline)??;
@@ -387,9 +397,18 @@ impl Bridge {
                 exclude_unranked: false,
                 max_files: Some(10),
             };
+            let hidden = match fenced {
+                None => None,
+                Some(work) => {
+                    let hidden = tokio::task::spawn_blocking(move || work.skip_list()).await;
+                    let hidden = hidden.map_err(|_| Code::HostOffline)?;
+                    Some(hidden.map_err(|_| Code::NotAllowed)?)
+                }
+            };
             let deny = Arc::new(move |p: &std::path::Path, dir: bool| {
                 is_sensitive_path(p, AccessPurpose::WorkspaceConfined)
                     || (dir && private.contains(&root, p))
+                    || hidden.as_ref().is_some_and(|hidden| hidden.skips(p))
             });
             let result = RepoMapService::shared()
                 .map(req, deny, &cache_dir(&data))
@@ -409,9 +428,14 @@ impl Bridge {
                         &arg, true,
                     ) && safe(&arg) =>
                 {
-                    let out = files
-                        .list_excluding(cwd, &arg, Some(&data))
-                        .map_err(|_| Code::NotAllowed)?;
+                    let out = match &fenced {
+                        Some(work) => files
+                            .list_fenced(work, &arg)
+                            .map_err(|_| Code::NotAllowed)?,
+                        None => files
+                            .list_excluding(cwd, &arg, Some(&data))
+                            .map_err(|_| Code::NotAllowed)?,
+                    };
                     Ok((
                         "workspace.list",
                         out.entries
@@ -431,9 +455,11 @@ impl Bridge {
                         kind: None,
                         image_only: None,
                     };
-                    let out = files
-                        .search_entries_excluding(&req, Some(&data))
-                        .map_err(|_| Code::NotAllowed)?;
+                    let out = match &fenced {
+                        Some(work) => files.search_entries_fenced(&req, work),
+                        None => files.search_entries_excluding(&req, Some(&data)),
+                    }
+                    .map_err(|_| Code::NotAllowed)?;
                     Ok((
                         "workspace.search",
                         out.entries
@@ -462,7 +488,17 @@ impl Bridge {
                         offset: 0,
                         length: 1024,
                     };
-                    let out = file_io::read_anchored(&root, &arg, Some(range), Some(&data), 4096)
+                    let out = match &fenced {
+                        None => file_io::read_anchored(&root, &arg, Some(range), Some(&data), 4096),
+                        Some(work) => {
+                            // Links are not followed here, as without the fence.
+                            let mut file = work
+                                .read(std::path::Path::new(&arg))
+                                .map_err(|_| Code::NotAllowed)?;
+                            file_io::read_opened(&mut file, &arg, Some(range), 4096)
+                        }
+                    };
+                    let out = out
                         .and_then(file_io::checked_preview)
                         .map_err(|_| Code::NotAllowed)?;
                     Ok(("workspace.read", out.contents))

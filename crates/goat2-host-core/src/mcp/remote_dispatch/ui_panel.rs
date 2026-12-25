@@ -3,6 +3,9 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 5); items keep their `remote_dispatch::` paths.
 
 use super::*;
+pub(super) use goat2_host_peer::machine_surface::{
+    RemoteMachineSurface, accepted_rerun_count, strip_peer_review_hunks,
+};
 
 /// Route a person's Files, terminal, or Git/Version Control panel frame to the device bound to
 /// its machine id. Preserves the owning host's reply, idempotency, and refusal details.
@@ -369,42 +372,6 @@ pub(crate) async fn ui_thread_panel(
     })
 }
 
-pub(super) fn accepted_rerun_count(details: Option<&Value>) -> Option<u64> {
-    let object = details?.as_object()?;
-    if object.len() != 1 {
-        return None;
-    }
-    object
-        .get("acceptedRuns")?
-        .as_u64()
-        .filter(|count| *count <= 50)
-}
-
-// Old peers deserialize review comments with deny_unknown_fields. Only send the additive
-// hunk fields when the requesting peer explicitly opted in after capability negotiation.
-pub(super) fn strip_peer_review_hunks(value: &mut Value) {
-    let Some(timeline) = value.get_mut("pullRequestTimeline") else {
-        return;
-    };
-    for key in ["reviewThreads", "overviewThreads"] {
-        let Some(threads) = timeline.get_mut(key).and_then(Value::as_array_mut) else {
-            continue;
-        };
-        for thread in threads {
-            let Some(comments) = thread.get_mut("comments").and_then(Value::as_array_mut) else {
-                continue;
-            };
-            for comment in comments {
-                if let Some(object) = comment.as_object_mut() {
-                    for field in ["diffHunk", "originalStartLine", "originalLine"] {
-                        object.remove(field);
-                    }
-                }
-            }
-        }
-    }
-}
-
 /// Route a machine-scoped settings or provider frame (`update_settings`, `set_provider_instance`,
 /// `delete_provider_instance`, `refresh_providers`, or unary `subscribe_settings` /
 /// `subscribe_providers` snapshot) to the bound peer. Never logs secret values.
@@ -467,6 +434,8 @@ pub async fn ui_remote_settings(
         RemoteMachineSurface::ComputerUse
     } else if goat2_host_peer::remote_settings::is_codex_hooks_frame(&frame) {
         RemoteMachineSurface::CodexHooks
+    } else if goat2_host_peer::remote_settings::is_codex_import_frame(&frame) {
+        RemoteMachineSurface::CodexImport
     } else if goat2_host_peer::remote_settings::is_mcp_edit_frame(&frame) {
         RemoteMachineSurface::McpEdit
     } else if goat2_host_peer::remote_settings::is_skills_mcp_frame(&frame) {
@@ -736,142 +705,6 @@ pub(crate) async fn ui_remote_provider_flow(
     .await
 }
 
-/// Which machine-scoped surface a [ui_remote_machine_rpc] call serves: decides the owner capability
-/// it needs and the sentence an older owner gets.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum RemoteMachineSurface {
-    Settings,
-    /// Install, cancel and sign-out (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP]).
-    ProviderSetup,
-    /// Settings > Skills & MCP (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP]).
-    SkillsMcp,
-    /// Add or change an MCP server (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MCP_EDIT]).
-    McpEdit,
-    /// Settings > Providers > Codex hooks (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_CODEX_HOOKS]).
-    CodexHooks,
-    WatchPolicy,
-    /// Remote live access in Settings (`update_settings.remoteLiveAccess`, [goat2_contracts::LIVE_ACCESS_CAPABILITY]).
-    LiveAccess,
-    /// Settings > Source Control (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SOURCE_CONTROL]).
-    SourceControl,
-    /// Settings > Computer use (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_COMPUTER_USE]).
-    ComputerUse,
-    /// Settings > Devices (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_DEVICES]).
-    Devices,
-    /// A device's picture and input for the remote Device tab (`UiSettings`,
-    /// [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PHONE_RELAY]).
-    PhoneRelay,
-    /// Fleet > Routing's Remote MCP Connect (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_FLEET_ROUTING]).
-    FleetRouting,
-    /// Settings > Memory (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MEMORY]).
-    Memory,
-    /// Settings > Bots & Channels (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_BOTS]).
-    BotsChannels,
-    /// A Hub bot write requiring its own capability in addition to remote bots.
-    HubBot(&'static str),
-    /// Settings > Security & System > Secrets (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SECRETS]).
-    Secrets,
-    /// The 1Password accounts there ([goat2_host_peer::peer::MESH_CAP_UI_SECRET_PROVIDERS]).
-    SecretProviders,
-    ProviderFlows,
-    CloudAgents,
-    /// Settings > Storage (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE]).
-    Storage,
-    /// One account edit ([goat2_host_peer::peer::MESH_CAP_MULTI_ACCOUNT_SETTINGS]).
-    ProviderAccounts,
-}
-
-impl RemoteMachineSurface {
-    pub(super) fn outdated_message(self, label: &str) -> String {
-        match self {
-            Self::Settings
-            | Self::ProviderSetup
-            | Self::SkillsMcp
-            | Self::Storage
-            | Self::WatchPolicy => {
-                format!("{label} runs an older GOAT 2; update it to change its settings")
-            }
-            Self::LiveAccess => format!(
-                "{label} runs an older GOAT 2; update it to choose what other devices may watch and control there"
-            ),
-            Self::SourceControl => format!(
-                "{label} runs an older GOAT 2; update it to check its git tools or sign in to GitHub there from this machine"
-            ),
-            Self::Devices => format!(
-                "{label} runs an older GOAT 2; update it to set up its devices from this machine"
-            ),
-            Self::PhoneRelay => format!(
-                "{label} runs an older GOAT 2; update it to see and control its phones from this machine"
-            ),
-            Self::FleetRouting => format!(
-                "{label} runs an older GOAT 2; update it to set up its Remote MCP Connect from this machine"
-            ),
-            Self::Memory => format!(
-                "{label} runs an older GOAT 2; update it to open its memory from this machine"
-            ),
-            Self::BotsChannels | Self::HubBot(_) => format!(
-                "{label} runs an older GOAT 2; update it to set up its bots and channels from this machine"
-            ),
-            Self::Secrets | Self::SecretProviders => format!(
-                "{label} runs an older GOAT 2; update it to manage its secrets from this machine"
-            ),
-            Self::ComputerUse => format!(
-                "{label} runs an older GOAT 2; update it to see its computer use permissions from this machine"
-            ),
-            Self::McpEdit => format!(
-                "{label} runs an older GOAT 2; update it to add or change its MCP servers from this machine"
-            ),
-            Self::CodexHooks => format!(
-                "{label} runs an older GOAT 2; update it to manage its Codex hooks from this machine"
-            ),
-            Self::ProviderAccounts => format!(
-                "{label} runs an older GOAT 2; update it to change its provider accounts from this machine"
-            ),
-            Self::CloudAgents => {
-                format!("{label} runs an older GOAT 2; update it to use its cloud agents")
-            }
-            Self::ProviderFlows => format!(
-                "{label} runs an older GOAT 2; update it to install or sign in to providers there from this machine"
-            ),
-        }
-    }
-
-    pub(super) fn supported(self, client: &PeerRpcClient) -> bool {
-        if !client.supports_ui_remote_settings && self != Self::ProviderFlows {
-            return false;
-        }
-        match self {
-            Self::Settings => true,
-            Self::ProviderSetup => client.supports_ui_remote_provider_setup,
-            Self::SkillsMcp => client.supports_ui_remote_skills_mcp,
-            Self::SourceControl => client.supports_ui_remote_source_control,
-            Self::ComputerUse => client.supports_ui_remote_computer_use,
-            Self::Devices => client.supports_ui_remote_devices,
-            Self::PhoneRelay => {
-                client.supports_ui_remote_devices && client.supports_ui_remote_phone_relay
-            }
-            Self::FleetRouting => client.supports_ui_remote_fleet_routing,
-            Self::Memory => client.supports_ui_remote_memory,
-            Self::BotsChannels => client.supports_ui_remote_bots,
-            Self::HubBot(cap) => client.supports_ui_remote_bots && client.supports(cap),
-            Self::Secrets => client.supports_ui_remote_secrets,
-            Self::SecretProviders => {
-                client.supports(goat2_host_peer::peer::MESH_CAP_UI_SECRET_PROVIDERS)
-            }
-            Self::McpEdit => {
-                client.supports_ui_remote_skills_mcp && client.supports_ui_remote_mcp_edit
-            }
-            Self::CodexHooks => client.supports_ui_remote_codex_hooks,
-            Self::WatchPolicy => client.supports_ui_watch_policy,
-            Self::LiveAccess => client.supports_live_access,
-            Self::ProviderFlows => client.supports_ui_remote_provider_flows,
-            Self::Storage => client.supports_ui_remote_storage,
-            Self::CloudAgents => client.supports_cloud_agents,
-            Self::ProviderAccounts => client.supports_multi_account_settings,
-        }
-    }
-}
-
 pub(super) async fn ui_remote_machine_rpc(
     host: &Host,
     machine: &MachineRef,
@@ -933,6 +766,13 @@ pub(super) async fn ui_remote_machine_rpc(
     if let Some(ended) = caller_authority_ended() {
         return Err(ended);
     }
+    let mut allowed = host.inner.mesh.remote_dispatch().rpc_timeout();
+    if surface == RemoteMachineSurface::CodexImport {
+        // Reading a large Codex home takes longer than a settings step. A little below the
+        // client's own limits (60 s for the list, 180 s for a batch).
+        allowed = Duration::from_secs(if mutating { 170 } else { 55 });
+        client.deadline = tokio::time::Instant::now() + allowed;
+    }
     let answer_by = client.deadline;
     let (response, _, _) = Box::pin(send_peer_rpc(client, body))
         .await
@@ -948,7 +788,7 @@ pub(super) async fn ui_remote_machine_rpc(
                 error.retryable = true;
                 error
             } else if tokio::time::Instant::now() >= answer_by {
-                unanswered_read(label, host.inner.mesh.remote_dispatch().rpc_timeout())
+                unanswered_read(label, allowed)
             } else {
                 goat2_contracts::CommandError {
                     code: ErrorCode::Unavailable,

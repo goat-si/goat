@@ -1210,3 +1210,39 @@ async fn an_older_owner_is_asked_again_without_skip_unchanged() {
     assert_eq!(error.code(), "live_access_off");
     assert_eq!(transport.sent.lock().unwrap().len(), 1);
 }
+
+/// A simulator runs without the fence and shares this computer's network.
+#[tokio::test]
+async fn an_agent_behind_the_vault_fence_uses_no_phone_here_or_elsewhere() {
+    use goat2_engine_api::vault_fence::{FenceDecision, FixedFence, fence_for_this_thread};
+    let local = Arc::new(FakeEngine::default());
+    let transport = FakeTransport::ok();
+    let engine = router(Some(local.clone()), Some(transport.clone()));
+    let _seen = fence_for_this_thread(FixedFence::new(FenceDecision::Plain).shared());
+    let calls = [
+        (None, PhoneMethod::PhoneBind, json!({"deviceId": "auto"})),
+        (
+            None,
+            PhoneMethod::PhoneBind,
+            json!({"deviceId": "auto", "host": "mac-b"}),
+        ),
+        (
+            Some(remote_binding()),
+            PhoneMethod::PhoneTap,
+            json!({"x": 1, "y": 2}),
+        ),
+    ];
+    for (binding, method, args) in calls {
+        let mut fenced = ctx(binding.clone());
+        fenced.thread = ThreadId::new("fenced");
+        let error = engine.call(fenced, method, args.clone()).await.unwrap_err();
+        assert_eq!(error.code(), "vault_fence");
+        assert!(error.nothing_sent());
+        assert!(
+            local.calls.lock().unwrap().is_empty() && transport.sent.lock().unwrap().is_empty()
+        );
+        engine.call(ctx(binding), method, args).await.unwrap();
+        local.calls.lock().unwrap().clear();
+        transport.sent.lock().unwrap().clear();
+    }
+}

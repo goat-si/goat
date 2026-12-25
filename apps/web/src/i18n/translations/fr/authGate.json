@@ -71,7 +71,7 @@
   "authGate.rail.connect": "Connexion",
   "authGate.rail.ready": "Prêt",
   "authGate.rail.signIn": "Se connecter",
-  "authGate.readySubtitle": "Vos ordinateurs sont liés et prêts à travailler.",
+  "authGate.readySubtitle": "Vos machines sont liées et prêtes à travailler.",
   "authGate.readyTitle": "Connecté",
   "authGate.recovery.admitHint": "Refusez si vous ne vous êtes pas connecté sur cet ordinateur.",
   "authGate.recovery.bindingHint": "L'ordinateur qui a répondu utilise un autre compte ou une autre connexion. Reconnectez-vous avec le bon compte.",

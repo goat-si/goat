@@ -20,13 +20,11 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,7 +40,9 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatFaceChoice
+import si.goat.mobile.designsystem.components.GoatFormSheetBack
 import si.goat.mobile.designsystem.components.GoatRosterTextInput
+import si.goat.mobile.designsystem.components.rememberGoatFormSheet
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.bots.BotFaceContractBridge
@@ -85,7 +85,7 @@ internal fun MemberBotEditorSheet(snapshot: GoatBotFullSnapshot, onClose: () -> 
     val text = rememberBotText()
     val colors = GoatTheme.colors
     val busy = saving || picturePending
-    val dismissable by rememberUpdatedState(!busy)
+    val sheet = rememberGoatFormSheet(isDirty = form.changesFrom(initial).length() > 0, isBusy = busy, onClose = onClose)
     val canSave = !busy && snapshot.isOnline && form.name.isNotBlank() && !form.instructionsTooLong && form.tools.isValid
 
     fun save() {
@@ -115,13 +115,15 @@ internal fun MemberBotEditorSheet(snapshot: GoatBotFullSnapshot, onClose: () -> 
 
     ModalBottomSheet(
         onDismissRequest = { if (!busy) onClose() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { dismissable }),
+        sheetState = sheet.state,
+        properties = sheet.properties,
         containerColor = colors.screen,
         contentColor = colors.foreground,
     ) {
+        GoatFormSheetBack(sheet)
         Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 16.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onClose, enabled = !busy) { Text(text.of("Cancel", "취소"), color = colors.foreground) }
+                TextButton(onClick = sheet.close, enabled = !busy) { Text(text.of("Cancel", "취소"), color = colors.foreground) }
                 Text(
                     stringResource(R.string.bot_home_edit_bot),
                     style = MaterialTheme.typography.titleMedium,

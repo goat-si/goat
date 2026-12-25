@@ -4,6 +4,7 @@
 //! requested project on the requested host. The helper checked this before each glab child; native
 //! checks it once, before the call's first request.
 
+use crate::forge::fenced_starts;
 use std::{path::Path, process::Stdio, time::Duration};
 
 use tokio::io::AsyncReadExt;
@@ -179,29 +180,36 @@ pub(crate) fn remote_destination(raw: &str) -> Option<(String, String)> {
 
 /// `git remote -v` in `cwd` with a credential-free environment; any failure is `unavailable`.
 async fn remotes(cwd: &Path) -> Result<String, ForgeError> {
-    let mut cmd = Command::new("git");
-    goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut cmd);
-    // Never a repository laid out in the folder itself, which a sandboxed program can make.
-    cmd.args(["-c", "safe.bareRepository=explicit", "remote", "-v"])
-        .current_dir(cwd)
-        .env_clear()
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    for name in GIT_ENV
-        .into_iter()
-        .chain(crate::forge::child_env::WINDOWS_BASE_ENV)
-    {
-        if let Some(value) = std::env::var_os(name) {
-            cmd.env(name, value);
+    let configure = |cmd: &mut std::process::Command| {
+        goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(cmd);
+        // Never a repository laid out in the folder itself, which a sandboxed program can make.
+        cmd.args(["-c", "safe.bareRepository=explicit", "remote", "-v"])
+            .current_dir(cwd)
+            .env_clear();
+        for name in GIT_ENV
+            .into_iter()
+            .chain(crate::forge::child_env::WINDOWS_BASE_ENV)
+        {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
         }
-    }
-    // Windows: git on PATH is a wrapper, so the real git below it ends with this call through its job.
-    let (mut child, _tree) = goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut cmd, |cmd| {
-        goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
-    })
-    .map_err(|_| ForgeError::Unavailable)?;
+    };
+    let plain = |cmd: &mut Command| {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        // Windows: git on PATH is a wrapper, so the real git below it ends with this call through its job.
+        goat2_engine_api::spawn_guard::ProcessTree::spawn(cmd, |cmd| {
+            goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+        })
+    };
+    let started = fenced_starts::start(Path::new("git"), cwd, &[], false, configure, plain)
+        .await
+        .map_err(|_| ForgeError::Unavailable)?
+        .ignore_errors();
+    let (mut child, _tree) = (started.child, started.tree);
     let stdout = child.stdout.take().ok_or(ForgeError::Unavailable)?;
     let read = async {
         let mut bytes = Vec::new();

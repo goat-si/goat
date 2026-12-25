@@ -73,6 +73,8 @@ goat2-host-scheduler.workspace = true
 goat2-host-slack = { workspace = true, features = ["test-support"] }
 goat2-host-store = { workspace = true, features = ["test-support"] }
 goat2-host-testkit.workspace = true
+# The clock of the Raft metrics (auto_hub tests). The version goat2-control pins.
+openraft = { version = "=0.10.1", default-features = false }
 tempfile.workspace = true
 tokio-tungstenite.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

@@ -23,7 +23,9 @@ mod connect;
 mod domains;
 mod history;
 mod host;
+mod offline;
 mod provider;
+mod pull_request;
 mod repl;
 mod service;
 mod slot;
@@ -42,7 +44,11 @@ use connect::*;
 use domains::*;
 use history::*;
 use host::*;
+pub use offline::{ReceiptCommand, SchemaArgs, SchemaFormat};
+use offline::{parse_receipt, parse_schema};
 use provider::*;
+pub use pull_request::PrCommand;
+use pull_request::parse_pr;
 use repl::*;
 use service::*;
 use slot::*;
@@ -108,6 +114,11 @@ Commands:
   computer-use install-driver
   computer-use snapshot --pid <pid> --window-id <id> [--app <bundle_id_or_path>] [--since <snapshot_id>] [--compact] [--read-only]
   usage [--window today|7d|30d|all] [--refresh]
+  usage receipt [--window today|7d|30d|90d|all]    (works without a running host; save the --json output to keep one)
+  usage receipt --verify <file>
+  schema [--list] [<name>...] [--format json|typescript]    (GOAT's contract types; works without a running host)
+  pr files <url|owner/repo#number> [--cursor <cursor>] [--patch <path>]...
+  pr artifacts <url|owner/repo#number> [--id <artifact_id> [--entry <path>]]
   service install [--dry-run] [--platform launchd|systemd] [--host-bin <path>] [--label <label>]
   service uninstall [--dry-run] [--platform launchd|systemd] [--label <label>]
   service status [--platform launchd|systemd] [--label <label>]
@@ -129,6 +140,7 @@ Commands:
   secret list
   secret set <name> (--stdin | --from-env <ENV_VAR>)
   secret delete <name>
+  secret discover --provider <id> [--vault <name>]    (1Password items as references; reads no secret)
   schedule list
   schedule status
   schedule run <id>
@@ -279,6 +291,11 @@ pub enum SecretCommand {
     },
     Delete {
         name: String,
+    },
+    /// The items of a 1Password account as references.
+    Discover {
+        provider: String,
+        vault: Option<String>,
     },
 }
 
@@ -481,6 +498,9 @@ pub enum CliCommand {
         window: UsageLedgerWindow,
         refresh: bool,
     },
+    UsageReceipt(ReceiptCommand),
+    Schema(SchemaArgs),
+    Pr(PrCommand),
     /// `goat2 host restart` (#7237).
     HostRestart {
         force: bool,
@@ -737,6 +757,8 @@ fn parse_command(
         "machines" | "machine" => parse_machines(tail, json),
         "computer-use" => parse_computer_use(tail, json),
         "usage" => parse_usage(tail, json),
+        "schema" => parse_schema(tail, json),
+        "pr" => parse_pr(tail, json),
         "service" => parse_service(tail, json),
         "uninstall" => parse_uninstall(tail, json),
         "host" => parse_host(tail, json),

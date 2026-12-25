@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PauseCircleOutline
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -78,13 +79,14 @@ import si.goat.mobile.designsystem.theme.iconMuted
 // Space between a 48dp touch slot edge and the 38dp floating circle inside it (matches GoatHeader.kt).
 private val HeaderSlotInset = (GoatLayout.MinTouchTarget - GoatLayout.HeaderActionButtonSize) / 2
 private val HeaderPillSlotWidth = 40.dp
+private const val STACKED_TITLE_MAX_FONT_SCALE = 1.2f
 private val HeaderPillIconSize = 19.dp
 
 /**
  * Thread detail header shaped after the native iOS/RN thread header:
  * - Floating circular back button ([GoatHeaderCircleButton]).
- * - Two-line title ([GoatHeaderTitle]) and muted caption subtitle; collapses to one row while the
- *   composer IME is active (`compact = true`, RN `AndroidScreenHeader.tsx:237-256`).
+ * - Two-line title ([GoatHeaderTitle]) and muted caption subtitle. With large text it collapses to one row while the
+ *   composer IME is active (`compact = true`).
  * - Unified floating trailing pill in RN order `[actions (...), terminal, folder, branch]` when
  *   available, overflowing excess actions into the anchored "Thread actions" menu on narrow widths.
  * - Edge-to-edge [windowInsets] (status bars by default) and zero bottom border (`ThreadHeader.tsx:239`).
@@ -121,8 +123,9 @@ fun ThreadHeaderBar(
         )
         val mergedOverflow = mergeAndroidHeaderOverflowMenu(
             overflowActions = split.overflowActions,
-            menuTitle = THREAD_ACTIONS_MENU_TITLE,
+            menuTitle = stringResource(R.string.w11f_mount_thread_actions),
             menuItems = menuItems,
+            moreLabel = stringResource(R.string.b34_more_actions),
         )
 
         Row(
@@ -147,7 +150,8 @@ fun ThreadHeaderBar(
             ThreadHeaderTitleBlock(
                 title = title,
                 subtitle = subtitle,
-                compact = compact,
+                // Title and project fit above each other in the same bar. Side by side they cut each other short, so that is for large text only.
+                compact = compact && fontScale > STACKED_TITLE_MAX_FONT_SCALE,
                 modifier = Modifier
                     .weight(1f)
                     .padding(
@@ -314,7 +318,7 @@ private fun ThreadActionsMenuItem.toGoatMenuAction(): GoatMenuAction = GoatMenuA
     id = id,
     title = title,
     onClick = onClick,
-    icon = menuItemIcon(id, title),
+    icon = icon?.toMenuVector() ?: menuItemIcon(id, title),
     subtitle = subtitle,
     enabled = !disabled,
     selected = selected,
@@ -342,9 +346,14 @@ private fun menuItemIcon(id: String, title: String): ImageVector? = when {
     id == "goal-clear" || title == "Clear goal" -> Icons.Rounded.DeleteOutline
     id == "resume-queue" || title == "Resume queue" -> Icons.Rounded.FastForward
     id == "revert-checkpoint" || title == "Revert last checkpoint" -> Icons.AutoMirrored.Rounded.Undo
-    title == "Open files" || title == "Close files" -> Icons.Rounded.Folder
-    title.startsWith("Open terminal") -> Icons.Rounded.Terminal
-    title == "Open git controls" -> Icons.Rounded.AccountTree
-    title == "Merge back to source" -> Icons.AutoMirrored.Rounded.CallMerge
+    id == OPEN_BROWSER_ITEM_ID -> Icons.Rounded.Language
     else -> null
+}
+
+private fun ThreadHeaderIcon.toMenuVector(): ImageVector = when (this) {
+    ThreadHeaderIcon.RETURN_TO_CHAT -> Icons.AutoMirrored.Rounded.KeyboardArrowLeft
+    ThreadHeaderIcon.FILES -> Icons.Rounded.Folder
+    ThreadHeaderIcon.TERMINAL -> Icons.Rounded.Terminal
+    ThreadHeaderIcon.GIT -> Icons.Rounded.AccountTree
+    ThreadHeaderIcon.MERGE_BACK -> Icons.AutoMirrored.Rounded.CallMerge
 }

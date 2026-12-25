@@ -28,7 +28,7 @@
   "onboardingDiag.local_network_denied.title": "本地网络权限已关闭",
   "onboardingDiag.machine_unlisted.guidance": "这台电脑不再列出此手机。请在 设置 › 设备 › 可连接的设备 › 配对设备 中重新配对。",
   "onboardingDiag.machine_unlisted.title": "已从电脑移除",
-  "onboardingDiag.non_solo_mesh_conflict.guidance": "此设备已加入其他 GOAT 集群。请在“设置 > 机器”中退出当前网格后再加入新网格。",
+  "onboardingDiag.non_solo_mesh_conflict.guidance": "此设备已加入其他 GOAT 集群。请在“设置 > 设备”中退出当前网格后再加入新网格。",
   "onboardingDiag.non_solo_mesh_conflict.title": "设备已属于其他网格",
   "onboardingDiag.offline.guidance": "请重新连接 Wi-Fi 或以太网后重试。",
   "onboardingDiag.offline.title": "设备似乎处于离线状态",

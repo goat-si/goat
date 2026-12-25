@@ -62,7 +62,7 @@ impl Refusal {
     /// repeat may run again: the line whose write failed is only dropped by the thread's recovery,
     /// and a host that dies before that can still find it in the log.
     pub fn nothing_written(&self) -> bool {
-        self.passing && self.code != Reason::RestartRequired
+        self.passing && !matches!(self.code, Reason::RestartRequired | Reason::PartlyMoved)
     }
 }
 
@@ -70,6 +70,7 @@ impl Refusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Reason {
     ThreadNotFound,
+    ProjectNotFound,
     RequestNotFound,
     RunNotFound,
     NoActiveRun,
@@ -146,6 +147,9 @@ pub enum Reason {
     /// A provider move whose context handoff has not settled yet (G16, C5-24): a second move
     /// waits for it.
     HandoffPending,
+    /// A move of a thread to a project stopped after some of its side chats had moved; the same
+    /// move again takes the rest.
+    PartlyMoved,
     /// A thread's workspace folder did not answer a disk check in time (a stuck disk, network
     /// share or macOS permission prompt); the request failed and the host keeps serving.
     WorkspaceNotResponding,
@@ -159,6 +163,7 @@ impl Reason {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::ThreadNotFound => "thread_not_found",
+            Self::ProjectNotFound => "project_not_found",
             Self::RequestNotFound => "request_not_found",
             Self::RunNotFound => "run_not_found",
             Self::NoActiveRun => "no_active_run",
@@ -202,6 +207,7 @@ impl Reason {
             Self::InviteAlreadyCreated => "invite_already_created",
             Self::UnknownOutcome => "unknown_outcome",
             Self::HandoffPending => "handoff_pending",
+            Self::PartlyMoved => "partly_moved",
             Self::WorkspaceNotResponding => "workspace_not_responding",
             Self::BrainFenced => "brain_fenced",
             Self::Internal => "internal",
@@ -214,6 +220,7 @@ impl Reason {
     pub fn code(self) -> AgentSurfaceErrorCode {
         match self {
             Self::ThreadNotFound
+            | Self::ProjectNotFound
             | Self::RequestNotFound
             | Self::BotNotFound
             | Self::AttachmentNotFound
@@ -241,6 +248,7 @@ impl Reason {
             | Self::NotesChanged
             | Self::IdentityChanged
             | Self::HandoffPending
+            | Self::PartlyMoved
             | Self::AlreadyAnswered
             | Self::ScheduledTaskBusy
             | Self::InviteAlreadyCreated => AgentSurfaceErrorCode::Conflict,
@@ -268,6 +276,7 @@ impl Reason {
             self,
             Self::ChildBudget
                 | Self::QueueRevisionMismatch
+                | Self::PartlyMoved
                 | Self::PhonesNotRevokedAtNode
                 | Self::SearchBusy
                 | Self::ScheduledTaskBusy

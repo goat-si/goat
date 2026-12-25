@@ -86,6 +86,7 @@ If an element-resolution failure happens after the input already started, the br
   - `control_disabled`, `operator_only`: the person keeps this phone read-only, or only the human operator may control it; ask them.
   - `human_input_active`: a person is using the phone; wait `retryAfterMs`, then observe.
   - `device_support_disabled`, `device_agent_access_disabled`, `device_control_unapproved`, `phone_access_policy_unconfigured`: the host's device settings do not allow this; ask the person, or call `device.open` first.
+  - `vault_fence`: this agent runs behind the Vault fence, and phones are not behind it. Do not retry here or on another machine; ask the person to do that step.
   - `policy_denied` and the fallback `phone_refused`: denied by a policy guard or for a reason the driver did not name; observe, and ask the person when the cause stays unclear.
 - **Screen, app and element**:
   - `privacy_curtain_active`: privacy curtain is active. The message names why: GOAT's emergency stop, a protected step such as a secret fill, the phone paused in GOAT (the person resumes it in Devices), or the phone itself reporting a person or a protected step. `await phone.observe()` reports the same curtain as `privacyCurtainActive` (with `privacyCurtainTrigger` when GOAT raised it); continue once it is `false`.

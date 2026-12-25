@@ -218,10 +218,20 @@ impl Contained {
         env: &[(&str, &str)],
         capture_stderr: bool,
     ) -> Result<Self, RunFailure> {
+        // op and aws need the person's sign-in, so they run without the Vault fence, and only when agents cannot change them.
+        let start = goat2_engine_api::vault_fence::unfenced_start(program.as_ref(), &[]);
+        let start = start.map_err(|refusal| RunFailure::Failed {
+            stderr: refusal.to_string(),
+        })?;
+        let (program, first) = match start {
+            Some(start) => (start.program, start.args),
+            None => (program.into(), Vec::new()),
+        };
         let mut command = tokio::process::Command::new(program);
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
         command.no_console_window();
         command
+            .args(first)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

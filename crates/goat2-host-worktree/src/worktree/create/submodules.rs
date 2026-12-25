@@ -164,17 +164,17 @@ pub async fn release_worktree(git: &Git, cwd: &Path, created: &CreatedWorktree) 
         return;
     };
     // Armed until the unlock finished, so a cancelled release still unlocks.
-    let mut guard = LockGuard {
+    let guard = LockGuard {
         git: git.clone(),
         cwd: cwd.to_path_buf(),
         path: created.path.clone(),
         reason: reason.clone(),
-        armed: true,
+        armed: AtomicBool::new(true),
     };
     unlock_if_ours(git, cwd, &created.path, reason).await;
     ACTIVE_LOCKS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(reason);
-    guard.armed = false;
+    guard.disarm();
 }

@@ -12,6 +12,7 @@ pub(super) fn closed_pr_workflow_runs<'de, D: serde::Deserializer<'de>>(
         crate::PullRequestRef,
         Option<u64>,
         Option<bool>,
+        Option<PullRequestArtifactQuery>,
         Option<ThreadId>,
         Option<crate::MachineRef>,
     ),
@@ -31,6 +32,8 @@ pub(super) fn closed_pr_workflow_runs<'de, D: serde::Deserializer<'de>>(
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         include_workflows: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        artifacts: Option<PullRequestArtifactQuery>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         thread_id: Option<ThreadId>,
         #[serde(default, deserialize_with = "closed_optional_machine_ref")]
         machine: Option<crate::MachineRef>,
@@ -38,6 +41,9 @@ pub(super) fn closed_pr_workflow_runs<'de, D: serde::Deserializer<'de>>(
     let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
     if !valid_pr_ref(&r.pull_request)
         || (r.include_workflows == Some(true) && r.run_id.is_some())
+        || r.artifacts.as_ref().is_some_and(|query| {
+            !query.is_valid() || r.run_id.is_some() || r.include_workflows == Some(true)
+        })
         || r.run_id
             .is_some_and(|id| id == 0 || id > 9_007_199_254_740_991)
     {
@@ -50,6 +56,7 @@ pub(super) fn closed_pr_workflow_runs<'de, D: serde::Deserializer<'de>>(
         r.pull_request,
         r.run_id,
         r.include_workflows,
+        r.artifacts,
         r.thread_id,
         r.machine,
     ))
@@ -171,6 +178,8 @@ pub(super) fn closed_pr_diff<'de, D: serde::Deserializer<'de>>(
         Option<String>,
         Option<crate::PullRequestDiffRevision>,
         Option<bool>,
+        Option<bool>,
+        Option<Vec<String>>,
         Option<ThreadId>,
         Option<crate::MachineRef>,
     ),
@@ -220,6 +229,18 @@ pub(super) fn closed_pr_diff<'de, D: serde::Deserializer<'de>>(
             skip_serializing_if = "Option::is_none",
             deserialize_with = "crate::serde_util::present_nonnull"
         )]
+        patches_deferred: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        paths: Option<Vec<String>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
         thread_id: Option<ThreadId>,
         #[serde(
             default,
@@ -232,12 +253,14 @@ pub(super) fn closed_pr_diff<'de, D: serde::Deserializer<'de>>(
     if !valid_pr_ref(&r.pull_request) {
         return Err(serde::de::Error::custom("invalid client frame"));
     }
-    let mut args = serde_json::json!({"reference": r.pull_request.clone(), "commit": r.commit.clone(), "cursor": r.cursor.clone(), "path": r.path.clone(), "revision": r.revision.clone(), "mergeProof": r.merge_proof});
+    let mut args = serde_json::json!({"reference": r.pull_request.clone(), "commit": r.commit.clone(), "cursor": r.cursor.clone(), "path": r.path.clone(), "revision": r.revision.clone(), "mergeProof": r.merge_proof, "patchesDeferred": r.patches_deferred, "paths": r.paths.clone()});
     if let Some(obj) = args.as_object_mut() {
         obj.retain(|_, value| !value.is_null());
     }
     serde_json::from_value::<crate::PullRequestDiffArgs>(args)
-        .map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+        .ok()
+        .filter(crate::PullRequestDiffArgs::options_agree)
+        .ok_or_else(|| serde::de::Error::custom("invalid client frame"))?;
     Ok((
         r.req_id,
         r.client_request_id,
@@ -248,6 +271,8 @@ pub(super) fn closed_pr_diff<'de, D: serde::Deserializer<'de>>(
         r.path,
         r.revision,
         r.merge_proof,
+        r.patches_deferred,
+        r.paths,
         r.thread_id,
         r.machine,
     ))

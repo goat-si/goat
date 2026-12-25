@@ -1,0 +1,13 @@
+{
+  "projectMove.blockedRunning": "Pare esta conversa antes de movê-la.",
+  "projectMove.blockedWorktree": "Esta conversa trabalha em um worktree do projeto. Mude primeiro para a pasta do projeto.",
+  "projectMove.close": "Fechar",
+  "projectMove.failed": "Não foi possível mover a conversa",
+  "projectMove.loading": "Carregando projetos…",
+  "projectMove.noMatch": "Nenhum projeto corresponde",
+  "projectMove.none": "Sem projeto",
+  "projectMove.noneDetail": "Trabalha na pasta padrão",
+  "projectMove.note": "As mensagens são mantidas. A pasta de trabalho passa a ser a do projeto. Agentes que não são o Codex continuam em uma nova sessão com o histórico recente.",
+  "projectMove.search": "Buscar projetos",
+  "projectMove.title": "Mover para um projeto"
+}

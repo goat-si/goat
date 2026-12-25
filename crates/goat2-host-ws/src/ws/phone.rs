@@ -1083,6 +1083,19 @@ impl PhoneSession {
                 if !self.mobile_live_view.admits(frame) {
                     return false;
                 }
+                // A web session of the same account has the owner's scopes, but it is no device that the person
+                // paired with this host, so it cannot take the Vault fence away from agents.
+                if c.account_verified
+                    && matches!(
+                        frame,
+                        ClientFrame::UpdateSettings {
+                            vault_fence_enabled: Some(_),
+                            ..
+                        }
+                    )
+                {
+                    return false;
+                }
                 phone_frame_allowed_for_grant(frame, trust_level, &scopes)
             }
         }

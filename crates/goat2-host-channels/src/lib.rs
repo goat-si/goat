@@ -11,6 +11,7 @@ mod channel_tools;
 pub mod discord;
 pub mod discord_passive;
 pub mod email_trigger;
+mod fenced_upload;
 mod live_progress;
 pub mod sidecar;
 pub mod sidecar_bridge;

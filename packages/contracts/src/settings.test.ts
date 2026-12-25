@@ -1,3 +1,4 @@
+import { SETTINGS_ACCESS } from "./agentSurface/settingsAccess.ts";
 import { MemoryHubSettings, MemoryHubSettingsUpdateInput } from "./memory.ts";
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
@@ -106,6 +107,20 @@ it("defaults strict computer-use input guards off (opt-in), as the GOAT 2 host d
   // crates/goat2-contracts/src/settings.rs: a missing key decodes as guards off; true opts in.
   expect(decodeServerSettings({}).cuaStrictInputGuards).toBe(false);
   expect(decodeServerSettings({ cuaStrictInputGuards: true }).cuaStrictInputGuards).toBe(true);
+});
+
+it("keeps the Vault fence off until a person turns it on", () => {
+  // crates/goat2-contracts/src/settings.rs: a missing key decodes as off.
+  expect(decodeServerSettings({}).vaultFenceEnabled).toBe(false);
+  for (const vaultFenceEnabled of [true, false]) {
+    expect(decodeServerSettings({ vaultFenceEnabled }).vaultFenceEnabled).toBe(vaultFenceEnabled);
+    expect(decodeServerSettingsPatch({ vaultFenceEnabled })).toEqual({ vaultFenceEnabled });
+  }
+  expect(decodeServerSettingsPatch({})).toEqual({});
+  for (const invalid of [null, "true", 1]) {
+    expect(() => decodeServerSettingsPatch({ vaultFenceEnabled: invalid })).toThrow();
+  }
+  expect(SETTINGS_ACCESS.vaultFenceEnabled.access).toBe("person");
 });
 
 describe("Connect hub standing consent", () => {

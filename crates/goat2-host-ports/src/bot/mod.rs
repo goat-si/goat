@@ -15,6 +15,7 @@ pub mod fast_tier;
 pub mod hub_files;
 pub mod model_policy;
 pub mod models;
+pub mod pool_sync;
 pub mod prompts;
 pub mod registry;
 pub mod reply_sink;

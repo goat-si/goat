@@ -130,6 +130,12 @@ pub(super) async fn handle_install(host: &Host, caller: &Caller, args: Value) ->
         }
     };
     let action = decoded.action.as_deref().unwrap_or("start");
+    // A cancelled install leaves a program half written.
+    if action != "status"
+        && let Some(refused) = super::refused_by_fence()
+    {
+        return refused;
+    }
     let wait_ms = decoded.wait_ms.unwrap_or(0).min(MAX_INSTALL_WAIT_MS);
     let target =
         match crate::control::remote_settings::resolve_target(host, decoded.host.as_deref()) {

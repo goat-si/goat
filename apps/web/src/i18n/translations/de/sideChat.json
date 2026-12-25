@@ -16,7 +16,7 @@
   "sideChat.parentNeedsApproval": "Freigabe nötig",
   "sideChat.parentNeedsInput": "Braucht Input",
   "sideChat.parentStarting": "Wird gestartet",
-  "sideChat.remoteUpdateNeeded": "Aktualisiere GOAT 2 auf diesem Gerät, um Nebenchats auf {machine} zu öffnen.",
+  "sideChat.remoteUpdateNeeded": "Aktualisiere GOAT 2 auf dieser Maschine, um Nebenchats auf {machine} zu öffnen.",
   "sideChat.restoreFailed": "Nebenchat konnte nicht wiederhergestellt werden.",
   "sideChat.startFailed": "Nebenchat konnte nicht gestartet werden.",
   "sideChat.toast.archivedMany": "{count} Nebenchats archiviert",

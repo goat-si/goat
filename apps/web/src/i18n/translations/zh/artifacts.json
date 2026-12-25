@@ -98,7 +98,7 @@
   "artifacts.library.layout.grid": "卡片",
   "artifacts.library.layout.list": "列表",
   "artifacts.library.less": "收起",
-  "artifacts.library.limited": "{machines} 上只能浏览最新的 2,000 个产物。更新那台机器上的 GOAT 即可查看全部。",
+  "artifacts.library.limited": "{machines} 上只能浏览最新的 2,000 个产物。更新那台设备上的 GOAT 即可查看全部。",
   "artifacts.library.loading": "正在加载产物…",
   "artifacts.library.more": "再显示 {count} 项",
   "artifacts.library.new": "新增或更改：{count}",
@@ -128,10 +128,10 @@
   "artifacts.library.selected": "已选择 {count} 个",
   "artifacts.library.selection": "所选产物",
   "artifacts.library.tab": "产物",
-  "artifacts.library.trouble.many": "有 {count} 台机器没有响应，它们的产物未显示。",
+  "artifacts.library.trouble.many": "有 {count} 台设备没有响应，它们的产物未显示。",
   "artifacts.library.trouble.one": "{machine} 没有响应，它的产物未显示。",
   "artifacts.library.undo": "撤销",
-  "artifacts.library.unsearched": "无法在 {machines} 上搜索内容。更新那台机器上的 GOAT 即可一并搜索。",
+  "artifacts.library.unsearched": "无法在 {machines} 上搜索内容。更新那台设备上的 GOAT 即可一并搜索。",
   "artifacts.library.view.all": "全部",
   "artifacts.library.view.archived": "已归档",
   "artifacts.library.view.opened": "最近打开",
@@ -190,5 +190,5 @@
   "artifacts.viewer.viewportAria": "预览宽度",
   "artifacts.viewer.viewportDesktop": "桌面",
   "artifacts.viewer.viewportMobile": "手机",
-  "artifacts.well.body": "产物是智能体保存的页面、文档和图表。请在对话中让智能体创建一个产物。"
+  "artifacts.well.body": "产物是智能体保存的页面、文档和图表。请在线程中让智能体创建一个产物。"
 }

@@ -169,7 +169,7 @@
   "settings.channels.sidecars.error.tokenRequired": "Für einen neuen Slot ist ein Bearer-Token erforderlich.",
   "settings.channels.sidecars.failedCredentials": "Anmeldedaten abgelehnt",
   "settings.channels.sidecars.lastError": "Letzter Fehler",
-  "settings.channels.sidecars.openDm": "Open DM",
+  "settings.channels.sidecars.openDm": "Direktnachricht öffnen",
   "settings.channels.sidecars.openDmLimited": "Open DM wirkt nicht, solange Absender eingetragen sind. Nur die eingetragenen Absender werden akzeptiert.",
   "settings.channels.sidecars.openDmOff": "Aus",
   "settings.channels.sidecars.openDmOn": "Open DM an",

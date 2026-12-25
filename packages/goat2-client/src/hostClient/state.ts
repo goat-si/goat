@@ -1,6 +1,7 @@
 import { createChunkedCowMap, createStreamingDeltaDraft, type ChunkedCowMap, type StreamingDeltaDraft } from "../chunkedCow.ts";
 import type { ThreadView } from "../hostStore.ts";
 import { ThreadGroupsFeedController } from "../threadGroups.ts";
+import { GroupRollupsFeed } from "../groupRollups.ts";
 // HostClient layer 0: every piece of client state (fields in their original order) and the transport, cache and outbox.
 import { HostCapabilityFeed } from "../computerUsePermissions.ts";
 import { RemoteSettingsFeedRegistry } from "../remoteSettingsFeeds.ts";
@@ -167,6 +168,8 @@ export abstract class HostClientState {
   protected readonly attentionFeed = new AttentionFeedController(this.sendFrame, this.nextSubId);
   /** Another machine's projects (remoteProjectsFeed.ts): subscribed only while host_status.remoteProjects says the host routes them. */
   protected readonly threadGroupsFeed = new ThreadGroupsFeedController(this.sendFrame, this.nextSubId, this.hostStatusFeed);
+  /** Exact counts per group (groupRollups.ts): rows come with a zero-idle cards subscription and with group pages. */
+  protected readonly groupRollupsFeed = new GroupRollupsFeed((body) => this.command(body));
   protected readonly remoteProjectsFeed = new RemoteProjectsFeedController(this.sendFrame, this.nextSubId, this.hostStatusFeed);
   /** Per-machine remote settings & providers feeds (P1 machine-scoped settings). */
   protected readonly remoteSettingsFeeds = new RemoteSettingsFeedRegistry<ServerProviderEntry>({

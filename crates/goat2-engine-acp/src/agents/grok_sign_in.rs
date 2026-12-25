@@ -518,6 +518,7 @@ async fn run_official_grok_login_with_timeout(
     flow: &crate::sign_in::FlowHandle,
     timeout: Duration,
 ) -> Result<(), String> {
+    goat2_engine_api::vault_fence::refuse_unasked().map_err(|error| error.to_string())?;
     let (resolved, lead_args) = crate::process::resolve_launch(
         program,
         &|name| crate::probe::support::env_get(env, name).map(std::ffi::OsString::from),

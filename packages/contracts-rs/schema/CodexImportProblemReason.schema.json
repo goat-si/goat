@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "enum": [
+        "in_use",
+        "not_found",
+        "too_large",
+        "unreadable",
+        "recently_deleted",
+        "folder_not_responding",
+        "not_written"
+      ],
+      "type": "string"
+    },
+    {
+      "type": "string"
+    }
+  ],
+  "title": "CodexImportProblemReason"
+}

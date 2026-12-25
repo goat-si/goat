@@ -65,6 +65,10 @@ pub const EXPLICIT_CARD_PATHS: [&str; 11] = [
     "hostkeychanged",
 ];
 
+/// Ids of the cards an external MCP server's request opens. An outside party wrote their text, so they need a tap. The
+/// first part is a grant request's prefix: the end of the run closes them.
+pub const MCP_PROMPT_PREFIX: &str = "grant_mcp_";
+
 /// Whether `token` names an [EXPLICIT_CARD_PATHS] entry in any of its spellings.
 fn names_explicit_card_path(token: &str) -> bool {
     let lower = token.to_ascii_lowercase();
@@ -241,6 +245,9 @@ pub fn ineligible_reason(
     // ask (`request.ask`) and any origin this build does not know need a tap.
     if !matches!(&request.origin, None | Some(RequestOrigin::Engine)) {
         return Some("an agent's own ask needs a tap");
+    }
+    if request.request_id.as_str().starts_with(MCP_PROMPT_PREFIX) {
+        return Some("a request of an external server needs a tap");
     }
     // Phone authentication waits are `handoff` requests, excluded above.
     if request.computer_use_app.is_some() {

@@ -15,6 +15,14 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+/// The Cursor program that this process's environment names, and the variable that does.
+pub const CURSOR_PROGRAM: &str = goat2_engine_cursor::BIN_ENV;
+pub fn cursor_program() -> Option<std::path::PathBuf> {
+    std::env::var_os(CURSOR_PROGRAM)
+        .filter(|value| !value.is_empty())
+        .map(Into::into)
+}
+
 /// The SDK engines a host registers, keyed by driver kind, with the retired switches read from
 /// this process's environment.
 pub fn host_sdk_factories(data_dir: &Path) -> BTreeMap<String, Arc<dyn EngineFactory>> {
@@ -41,9 +49,6 @@ pub fn sdk_factories_checked(
             factories.insert(kind, Arc::new(factory));
         }
     }
-    let binary = std::env::var_os(goat2_engine_cursor::BIN_ENV)
-        .filter(|value| !value.is_empty())
-        .map(Into::into);
     let guarded = |switch: &str, factory: Arc<dyn EngineFactory>| -> Arc<dyn EngineFactory> {
         match check(switch) {
             Ok(()) => factory,
@@ -55,7 +60,7 @@ pub fn sdk_factories_checked(
         guarded(
             retired_switch::CURSOR,
             Arc::new(
-                goat2_engine_cursor::factory::CursorFactory::new(binary)
+                goat2_engine_cursor::factory::CursorFactory::new(cursor_program())
                     .with_data_dir(data_dir.to_path_buf())
                     .with_attachment_resolver(resolver.clone()),
             ),

@@ -369,6 +369,7 @@ impl MediaLibrary {
             workspace_root: None,
             thread_blobs_dir: (item.origin != MediaLibraryOrigin::Studio).then_some(expected_root),
             data_dir: Some(self.data_dir.clone()),
+            fenced: None,
         })
     }
     pub fn read_item(&self, item: &MediaLibraryItem) -> Result<Vec<u8>, MediaGenError> {
@@ -439,6 +440,7 @@ impl MediaLibrary {
                         workspace_root: None,
                         thread_blobs_dir: None,
                         data_dir: Some(self.data_dir.clone()),
+                        fenced: None,
                     };
                     let input = crate::inputs::read_image_input(
                         &path.to_string_lossy(),

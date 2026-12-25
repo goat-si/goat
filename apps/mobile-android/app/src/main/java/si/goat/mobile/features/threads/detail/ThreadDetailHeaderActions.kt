@@ -343,7 +343,7 @@ internal fun ThreadHeaderSlot(
     )
     val followScope = rememberCoroutineScope()
     val followController = remember(coreClient, ref, viewModel) {
-        ThreadBotFollowController(coreClient, ref, followScope, viewModel::showFeedback)
+        ThreadBotFollowController(coreClient, ref, followScope, viewModel::showFeedback, viewModel::showGoodNews)
     }
     val followBots = workspace.bots
     val navigator = LocalGoatNavigator.current

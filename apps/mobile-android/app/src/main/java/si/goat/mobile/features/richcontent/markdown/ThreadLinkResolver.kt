@@ -1,6 +1,7 @@
 package si.goat.mobile.features.richcontent.markdown
 
 import si.goat.mobile.core.media.HeldThreadRef
+import si.goat.mobile.core.models.CodexThreadLink
 import si.goat.mobile.features.threads.board.decodeRemoteMachineThreadId
 import si.goat.mobile.features.threads.board.encodeRemoteMachineThreadId
 import java.io.ByteArrayOutputStream
@@ -72,6 +73,7 @@ fun percentDecodedThreadLinkId(threadId: String): String? {
  * 2. the thread on the same other machine, when the link sits in a thread relayed from one;
  * 3. the thread of the link's environment;
  * 4. the one held thread with that id on any environment or machine (two or more are ambiguous);
+ *    A Codex link names an imported thread. Without one it means the one thread that runs on that session ([codexThreads], web `codexThreadLinkKey`);
  * 5. the machine the feed's turns place it on ([placeTurnThread]; an unresolved placement opens nothing);
  * 6. else the link's machine: the relaying machine of a relayed context thread, or the environment's own.
  * Each step tries the id as written and then percent-decoded.
@@ -82,6 +84,7 @@ fun resolveThreadLink(
     contextThreadId: String?,
     refs: List<HeldThreadRef>,
     placeTurnThread: ((String) -> ThreadLinkPlacement?)?,
+    codexThreads: (session: String) -> List<HeldThreadRef> = { emptyList() },
 ): ThreadLinkTarget {
     val ids = listOfNotNull(threadId, percentDecodedThreadLinkId(threadId))
     val contextNodeId = contextThreadId?.let { decodeRemoteMachineThreadId(it)?.nodeId }
@@ -109,6 +112,11 @@ fun resolveThreadLink(
             ambiguous = true
             break
         }
+    }
+    CodexThreadLink.sessionOfThreadId(threadId)?.takeUnless { ambiguous }?.let { session ->
+        val running = codexThreads(session)
+        if (running.size > 1) return ThreadLinkTarget.Ambiguous
+        running.singleOrNull()?.let { return target(it, true) }
     }
     var unplaced = false
     for (id in ids) {

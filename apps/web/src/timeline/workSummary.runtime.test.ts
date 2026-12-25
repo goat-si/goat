@@ -9,7 +9,7 @@ describe('localized GOAT tool summaries', () => {
     ['ko', [
       ['goat_project_create', 2, 'completed', '프로젝트 등록: 2'],
       ['goat_thread_send', 2, 'completed', '메시지 전송: 2'],
-      ['goat_worktree_status', 2, 'completed', '작업 트리 상태 확인: 2'],
+      ['goat_worktree_status', 2, 'completed', '워크트리 상태 확인: 2'],
       ['goat_project_create', 1, 'failed', '프로젝트 등록: 1 시도'],
     ]],
     ['ru', [
