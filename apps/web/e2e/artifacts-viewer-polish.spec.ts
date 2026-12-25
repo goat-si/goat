@@ -10,11 +10,11 @@ async function openStudio(page: Page, scheme: "light" | "dark") {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?fake=artifacts-gallery");
   await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
-  await expect(page.locator("[data-artifacts-sidebar] [data-artifact-row]").first()).toBeVisible();
+  await expect(page.locator("[data-artifact-row]").first()).toBeVisible();
 }
 
 async function openArtifact(page: Page, title: string) {
-  await page.locator("[data-artifacts-sidebar]").getByRole("button", { name: new RegExp(title) }).first().click();
+  await page.locator("[data-artifact-row]").filter({ hasText: title }).first().click();
   await expect(page.locator("[data-artifact-viewer] [data-artifact-title]")).toHaveText(title);
 }
 

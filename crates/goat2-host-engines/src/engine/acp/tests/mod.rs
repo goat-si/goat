@@ -645,6 +645,7 @@ async fn a_cancelled_reload_still_invalidates_every_agent() {
 }
 
 mod factories;
+mod quota_redirects;
 
 /// A caller that runs an account's program itself gets the one the account uses. An agent that is not installed stays that way.
 #[cfg(unix)]

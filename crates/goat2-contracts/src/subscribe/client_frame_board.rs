@@ -5,7 +5,7 @@
 
 macro_rules! client_frame_board {
     ($($variants:tt)*) => {
-        client_frame_enum! {
+        client_frame_artifacts! {
             $($variants)*
             /// Watch a board: answered by a `command_result` whose `boardSubscription` carries the board's
             /// summary (absent when the owner has none yet; nothing is created), then `board_update` frames for

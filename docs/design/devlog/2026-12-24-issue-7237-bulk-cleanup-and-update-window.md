@@ -111,6 +111,23 @@ Round 2 on `e2045c8ad1`: 0 P0, 0 P1, 2 P3, both left open:
 
 After round 2, #7288 added a check of up to 15 s to provider installs. The admission lock is now taken only when the installer starts.
 
+## Follow-up, 2026-12-25: two tests and one count that #7312 left behind
+#7312 (`a0ded6bad1`) left `delete_finished_threads` out of two tables in `crates/goat2-client-core`. On `abccdd52f9` two library
+tests failed (781 passed, 2 failed):
+- `contract_verify::tests::golden_contract_fixtures_client_frame_and_host_frame_all_parse_and_classify`
+- `rpc::tests_remote_gates::exhaustive_client_frame_contract_parity_across_all_344_variants`
+
+The frame is now in `STRICTLY_LOCAL_UI_ONLY_METHODS`, as `phone_policy.rs` refuses it on phones, and in
+`CLIENT_FRAME_OPTIONAL_MACHINE_REF`, as it carries an optional `machine`. The phone apps do not send it, so they do not change.
+
+Full CI on `e51e708f62` (run 51692058649) also failed `part5_catalog_examples_describe_validate_and_route_to_real_handlers` in
+`crates/goat2-host/tests/mcp_part5_ops.rs`. It still expected 8 entries in `catalog/part5_ops.json`. #7312 added
+`thread.delete_finished` as the ninth. The test now expects 9 and checks that the entry is destructive, keyed and not routed to
+other machines. It was the only `goat2-host` test that failed in that run.
+
+Independent Opus 5.6 (high), 2026-12-25, both fixes: 0 P0, 0 P1. Left open, P3: the Android fallback tables in `MobileWireFfi.kt` lack
+eight entries of the Rust table, seven of them from before this fix. They are used only when the Rust library is unavailable.
+
 ## Known failures on macOS, also on unmodified `goat2` (`f7e13ecfc0` or `f11179d7b3`)
 - Seven `goat2-host-mcp` `stdio_pool` tests (their fake server needs GNU `sed`).
 - `scheduled_cleanup_snapshots_removes_restores_and_expires_managed_bare_repo_worktree` (at `f7e13ecfc0`).

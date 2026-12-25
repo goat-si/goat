@@ -19,6 +19,9 @@ pub enum PhoneFramePolicy {
     LocalUiOnly,
 }
 
+#[path = "phone_policy_artifacts.rs"]
+mod artifacts;
+use artifacts::artifact_policy;
 #[path = "phone_policy_routines.rs"]
 mod routines;
 pub use routines::ROUTINE_WRITE_SCOPES;
@@ -113,56 +116,26 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 &["orchestration:read"]
             })
         }
-        // Durable artifacts (ART-UX, Build 19 Hub-pivoted alignment):
-        // - Local reads stay open to orchestration:read (including read-only TemporaryWeb);
-        // - Hub-pivoted (`machine: Some(_)`) reads & safe mutations require an Owner pairing holding
-        //   the corresponding scope (`OwnerScopes`), keeping TemporaryWeb strictly local-only;
-        // - ArtifactCreate requires Owner + orchestration:operate; ArtifactPromote reads from a
-        //   thread workspace into the artifact store and requires Owner + orchestration:operate +
-        //   filesystem:read; ArtifactSaveToWorkspace writes host disk directly and stays LocalUiOnly.
-        ClientFrame::SubscribeArtifacts { machine: None, .. }
-        | ClientFrame::ArtifactList { machine: None, .. }
-        | ClientFrame::ArtifactGet { machine: None, .. }
-        | ClientFrame::ArtifactReadText { machine: None, .. }
-        | ClientFrame::ArtifactRenderOpen { machine: None, .. } => {
-            PhoneFramePolicy::Scope("orchestration:read")
-        }
-        ClientFrame::SubscribeArtifacts {
-            machine: Some(_), ..
-        }
-        | ClientFrame::ArtifactList {
-            machine: Some(_), ..
-        }
-        | ClientFrame::ArtifactGet {
-            machine: Some(_), ..
-        }
-        | ClientFrame::ArtifactReadText {
-            machine: Some(_), ..
-        }
-        | ClientFrame::ArtifactRenderOpen {
-            machine: Some(_), ..
-        } => PhoneFramePolicy::OwnerScopes(&["orchestration:read"]),
-        ClientFrame::ArtifactSaveToWorkspace { .. } => PhoneFramePolicy::LocalUiOnly,
-        ClientFrame::ArtifactSetPinned { machine: None, .. }
-        | ClientFrame::ArtifactDelete { machine: None, .. }
-        | ClientFrame::ArtifactRename { machine: None, .. }
-        | ClientFrame::ArtifactRestore { machine: None, .. }
-        | ClientFrame::ArtifactUpdate { machine: None, .. }
-        | ClientFrame::ArtifactSetStarred { machine: None, .. } => {
-            PhoneFramePolicy::Scope("orchestration:operate")
-        }
-        ClientFrame::ArtifactSetPinned { machine: Some(_), .. }
-        | ClientFrame::ArtifactDelete { machine: Some(_), .. }
-        | ClientFrame::ArtifactRename { machine: Some(_), .. }
-        | ClientFrame::ArtifactRestore { machine: Some(_), .. }
-        | ClientFrame::ArtifactUpdate { machine: Some(_), .. }
-        | ClientFrame::ArtifactSetStarred { machine: Some(_), .. }
-        | ClientFrame::ArtifactCreate { .. } => {
-            PhoneFramePolicy::OwnerScopes(&["orchestration:operate"])
-        }
-        ClientFrame::ArtifactPromote { .. } => {
-            PhoneFramePolicy::OwnerScopes(&["orchestration:operate", "filesystem:read"])
-        }
+        ClientFrame::SubscribeArtifacts { .. }
+        | ClientFrame::ArtifactList { .. }
+        | ClientFrame::ArtifactGet { .. }
+        | ClientFrame::ArtifactReadText { .. }
+        | ClientFrame::ArtifactRenderOpen { .. }
+        | ClientFrame::ArtifactSaveToWorkspace { .. }
+        | ClientFrame::ArtifactSetPinned { .. }
+        | ClientFrame::ArtifactDelete { .. }
+        | ClientFrame::ArtifactRename { .. }
+        | ClientFrame::ArtifactRestore { .. }
+        | ClientFrame::ArtifactUpdate { .. }
+        | ClientFrame::ArtifactSetStarred { .. }
+        | ClientFrame::ArtifactCreate { .. }
+        | ClientFrame::ArtifactPromote { .. }
+        | ClientFrame::ArtifactQuery { .. }
+        | ClientFrame::ArtifactFacets { .. }
+        | ClientFrame::ArtifactPreviews { .. }
+        | ClientFrame::ArtifactSetArchived { .. }
+        | ClientFrame::ArtifactSetPurpose { .. }
+        | ClientFrame::ArtifactMarkOpened { .. } => artifact_policy(frame),
         // Hub-pivoted project feed (`subscribe_projects` with `machine: Some(_)`) requires Owner +
         // `orchestration:read`; remote MCP app execution stays desktop-only.
         ClientFrame::SubscribeProjects { machine: Some(_), .. } => {
@@ -640,6 +613,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             auto_resume_limited_threads,
             keep_awake_while_agents_work,
             keep_awake_display,
+            artifact_storage_limit_gib,
             hub_standby_replication,
             hub_standby_machines,
             lan_connections,
@@ -716,6 +690,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && auto_resume_limited_threads.is_none()
                 && keep_awake_while_agents_work.is_none()
                 && keep_awake_display.is_none()
+                && artifact_storage_limit_gib.is_none()
                 && hub_standby_replication.is_none()
                 && hub_standby_machines.is_none()
                 && lan_connections.is_none()

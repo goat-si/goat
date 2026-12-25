@@ -505,7 +505,7 @@ mod tests {
         let home = goat2_engine_api::home::protected_homes()
             .next()
             .unwrap_or_else(|| PathBuf::from("/Users/test"));
-        for blocked in [
+        let in_home = [
             home.join(".ssh"),
             home.join(".aws"),
             home.join(".gnupg"),
@@ -513,26 +513,53 @@ mod tests {
             home.join(".goat2/state.db"),
             home.join(".goat/desktop-nightly/state.db"),
             home.join("Library/Keychains"),
-            PathBuf::from("/etc"),
-            PathBuf::from("/etc/passwd"),
-            PathBuf::from("/private/etc/hosts"),
-            PathBuf::from("/proc"),
-            PathBuf::from("/proc/self/environ"),
-            PathBuf::from("/sys"),
-            PathBuf::from("/sys/kernel"),
-            PathBuf::from("/dev"),
-            PathBuf::from("/run"),
-            PathBuf::from("/run/secrets"),
-            PathBuf::from("/tmp/repo/.git"),
-            PathBuf::from("/tmp/repo/.env"),
-            PathBuf::from("/tmp/repo/.env.local"),
-            PathBuf::from("/tmp/repo/id_rsa"),
-        ] {
+        ];
+        let unix = [
+            "/etc",
+            "/etc/passwd",
+            "/private/etc/hosts",
+            "/proc",
+            "/proc/self/environ",
+            "/sys",
+            "/sys/kernel",
+            "/dev",
+            "/run",
+            "/run/secrets",
+            "/tmp/repo/.git",
+            "/tmp/repo/.env",
+            "/tmp/repo/.env.local",
+            "/tmp/repo/id_rsa",
+        ];
+        let windows = [
+            r"C:\Windows",
+            r"c:\WINDOWS\System32\config\SAM",
+            r"C:\Windows.\System32",
+            r"C:\ProgramData\ssh",
+            r"C:\ProgramData\Microsoft\Crypto\RSA",
+            "C:/repo/.git",
+            r"C:\repo\.env",
+            r"C:\repo\.env.local",
+            r"C:\repo\id_rsa",
+        ];
+        let (here, elsewhere) = if cfg!(windows) {
+            (&windows[..], &unix[..])
+        } else {
+            (&unix[..], &windows[..])
+        };
+        for blocked in in_home.into_iter().chain(here.iter().map(PathBuf::from)) {
             let res = precheck_outside_path(&blocked.display().to_string());
             assert!(
                 matches!(res, Err(OutsidePathError::SensitivePathBlocked(_))),
                 "expected SensitivePathBlocked for {}, got {res:?}",
                 blocked.display()
+            );
+        }
+        // Not an absolute path on this system, so refused before anything looks at it.
+        for foreign in elsewhere {
+            let res = precheck_outside_path(foreign);
+            assert!(
+                matches!(res, Err(OutsidePathError::OutsideAllowedRoot(_))),
+                "expected OutsideAllowedRoot for {foreign}, got {res:?}"
             );
         }
     }

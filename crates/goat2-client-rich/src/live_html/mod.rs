@@ -23,10 +23,10 @@ pub const DEFAULT_MAX_CONTENT_HEIGHT: u32 = 20_000;
 pub const STREAM_HEIGHT_STEP_PX: u32 = 64;
 
 /// Strict zero-egress CSP for interactive `live-html` / `html.render` / `mcp-app` documents.
-pub const STRICT_INTERACTIVE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+pub const STRICT_INTERACTIVE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; webrtc 'block'";
 
 /// Strict non-scriptable CSP for static `.svg` documents (`script-src 'none'`).
-pub const STRICT_STATIC_SVG_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; img-src data: blob:; font-src data:; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+pub const STRICT_STATIC_SVG_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; img-src data: blob:; font-src data:; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; webrtc 'block'";
 
 const DEFAULT_SANS_FONT: &str = r#"-apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", system-ui, sans-serif"#;
 const DEFAULT_MONO_FONT: &str = r#""SF Mono", "SFMono-Regular", Menlo, Consolas, monospace"#;
