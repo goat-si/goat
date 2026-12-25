@@ -38,7 +38,9 @@ final class ComposerScoringVectorTests: XCTestCase {
 
 final class ApprovalQrVectorTests: XCTestCase {
     private struct Input: Decodable { var raw: String?, nowMs: Int64?, origin: String?, allowLoopback: Bool? }
-    private struct Scan: Decodable, Equatable { var scan: String, id: String?, expSec: Int64?, target: String?, reason: String? }
+    private struct Scan: Decodable, Equatable {
+        var scan: String, id: String? = nil, expSec: Int64? = nil, target: String? = nil, reason: String? = nil
+    }
     /// A section expects a scan or a yes or no.
     private enum Answer: Decodable, Equatable {
         case scan(Scan), flag(Bool)
