@@ -45,6 +45,7 @@ impl World {
             from_thread: None,
             from_external: ext.0,
             to_external: ext.1,
+            to_ordinary: false,
             now_ms: self.now,
         })?;
         Ok((delivery, admitted))
@@ -199,6 +200,7 @@ fn a_retry_keeps_its_hop_and_a_failed_send_leaves_nothing() {
         from_external: false,
         to_external: false,
         now_ms: 5,
+        to_ordinary: false,
     };
     let first = w.ledger.admit(&request("k")).unwrap();
     let again = w
@@ -237,9 +239,13 @@ fn flows_age_out_are_bounded_and_survive_a_save() {
 #[test]
 fn a_board_root_counts_from_zero_and_a_lost_flow_never_restarts() {
     let mut w = World::new();
-    let root = w
-        .ledger
-        .open_root(&bot("a"), &thread("a"), "root", false, w.now);
+    let root = w.ledger.open_board(
+        &bot("a"),
+        &thread("a"),
+        "root",
+        BoardStart::default(),
+        w.now,
+    );
     assert_eq!(root.hop, 0);
     let a = w.deliver("a", "root");
     assert_eq!(a.hop, 0);
@@ -318,6 +324,10 @@ async fn hand_offs_fence_the_boundary_unknown_flows_and_own_conversations() {
         Refusal::ExternalBoundary
     );
     // Board work from a person's run there is fenced the same way.
+    let input = InputId::new("in_run-person-ext");
+    let root = Some(Cursor::root(&input));
+    origin::place(&host, &external, &input, root);
+    bound(&host, &RunId::new("run-person-ext"), &[input]);
     assert_eq!(
         ext_to_owner("k-ext-2", &RunId::new("run-person-ext"), true).unwrap_err(),
         Refusal::ExternalBoundary
@@ -352,6 +362,10 @@ async fn hand_offs_fence_the_boundary_unknown_flows_and_own_conversations() {
     );
     assert_eq!(input_marks(dir.path()), 1, "no refusal marked anything");
 
+    let input = InputId::new("in_run-owner");
+    let root = Some(Cursor::root(&input));
+    origin::place(&host, &owner.session_thread_id, &input, root);
+    bound(&host, &RunId::new("run-owner"), &[input]);
     // The owner's person run hands work out as board work: hop 1 of a new flow, marked before
     // it is sent; unsent, nothing stays.
     let hop = prepare(
@@ -390,11 +404,10 @@ async fn hand_offs_fence_the_boundary_unknown_flows_and_own_conversations() {
         owner_to_member(&untraced).unwrap_err().code(),
         "unknown_origin"
     );
-    for run in ["run-person", "run-person-ext"] {
-        let input = InputId::new(format!("in_{run}"));
-        origin::place(&host, &input, Some(Cursor::root(&input)));
-        bound(&host, &RunId::new(run), &[input]);
-    }
+    let input = InputId::new("in_run-person");
+    let root = Some(Cursor::root(&input));
+    origin::place(&host, &owner.session_thread_id, &input, root);
+    bound(&host, &RunId::new("run-person"), &[input]);
     // A person's run that is not board work starts a conversation: counted from hop 1 and never marked internal.
     let hop = prepare(
         &host,
@@ -571,6 +584,7 @@ fn a_run_with_both_kinds_of_work_is_internal_at_the_higher_hop() {
         sent_at_ms: 0,
         answers: false,
         ret: Return::Open,
+        to_ordinary: false,
     };
     let flow = |id: &str, visibility: Visibility, at: u32| Flow {
         id: format!("flow_{id}"),
@@ -580,6 +594,7 @@ fn a_run_with_both_kinds_of_work_is_internal_at_the_higher_hop() {
         external: false,
         halted: false,
         linked: 0,
+        sealed: false,
         hops: vec![hop(id, at)],
         updated_at_ms: 1,
     };
@@ -613,6 +628,7 @@ fn board_work_from_a_conversation_is_internal_and_goes_on_counting() {
             from_thread: None,
             from_external: false,
             to_external: false,
+            to_ordinary: false,
             now_ms: 1_000,
         })
     };
@@ -666,6 +682,7 @@ fn everything_a_person_started_shares_one_budget() {
             from_thread: None,
             from_external: false,
             to_external: false,
+            to_ordinary: false,
             now_ms: w.now,
         })
     };

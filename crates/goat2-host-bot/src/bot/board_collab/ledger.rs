@@ -97,6 +97,9 @@ pub struct Hop {
     pub answers: bool,
     #[serde(default, skip_serializing_if = "Return::is_open")]
     pub ret: Return,
+    /// `to_thread` belongs to no bot. Nothing it writes is hidden, whatever flow the work belongs to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub to_ordinary: bool,
 }
 
 /// One collaboration between bots.
@@ -117,6 +120,9 @@ pub struct Flow {
     /// The hop cap stopped it: nothing more passes in it.
     #[serde(default)]
     pub halted: bool,
+    /// Its cause is not known, so its work is done and nothing is handed on from it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sealed: bool,
     /// Hand-offs of the board flows that go on with this one. They use up the same budget.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub linked: usize,
@@ -150,6 +156,9 @@ pub struct Placed<Id> {
     pub id: Id,
     pub at: Cursor,
     pub at_ms: i64,
+    /// Its thread belongs to no bot, so nothing the thread writes is hidden.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ordinary: bool,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -316,8 +325,45 @@ pub struct HopRequest<'a> {
     pub from_thread: Option<&'a ThreadId>,
     pub from_external: bool,
     pub to_external: bool,
+    /// `to_thread` belongs to no bot, so it is no bot that serves its owner.
+    pub to_ordinary: bool,
     pub now_ms: i64,
 }
+
+/// Where the work of a board delivery starts.
+#[derive(Debug, Clone, Default)]
+pub struct BoardStart {
+    pub hop: u32,
+    /// The exchange that pays for what it hands on (None: it is a new one).
+    pub continues: Option<String>,
+    pub external: bool,
+    pub sealed: bool,
+}
+
+/// Who wrote a post on a board: its board, request key and thread, the run, and where that run stood when it posted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostedBy {
+    pub board: goat2_contracts::BoardId,
+    pub key: String,
+    pub thread: ThreadId,
+    pub run: RunId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Cursor>,
+    /// The run was internal work.
+    #[serde(default)]
+    pub internal: bool,
+    pub at_ms: i64,
+}
+
+impl PostedBy {
+    pub fn is(&self, board: &goat2_contracts::BoardId, key: &str, thread: &ThreadId) -> bool {
+        self.board == *board && self.key == key && self.thread == *thread
+    }
+}
+
+/// Posts whose writing run is kept (the oldest go first). A wake of a post without it is refused.
+pub const POSTS_MAX: usize = 1024;
 
 /// A hand-off that passed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -343,6 +389,8 @@ pub struct Ledger {
     /// Where waits, background processes and pull request watches go on when they wake their thread.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub work: Vec<Placed<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub posts: Vec<PostedBy>,
 }
 
 impl Ledger {
@@ -352,21 +400,8 @@ impl Ledger {
         self.prune(r.now_ms);
         // The first hand-off of a person's work opens its exchange.
         let opened = (r.cursor)
-            .filter(|c| c.is_root() && !self.flows.iter().any(|f| f.id == c.flow))
+            .filter(|c| c.is_root() && self.open_exchange(&c.flow, r.from, r.now_ms))
             .map(|c| c.flow.clone());
-        if let Some(id) = &opened {
-            self.flows.push(Flow {
-                id: id.clone(),
-                origin: r.from.clone(),
-                visibility: Visibility::Conversation,
-                continues: None,
-                external: false,
-                halted: false,
-                linked: 0,
-                hops: Vec::new(),
-                updated_at_ms: r.now_ms,
-            });
-        }
         let result = self.admit_known(r);
         if let Some(id) = &opened
             && result.is_err()
@@ -399,6 +434,9 @@ impl Ledger {
             )),
             None => None,
         };
+        if (found.as_ref()).is_some_and(|(index, _)| self.flows[*index].sealed) {
+            return Err(Refusal::FlowUnknown);
+        }
         // Board work that starts in a conversation gets a hidden flow of its own that goes on with the count.
         let linked = found.as_ref().is_some_and(|(index, _)| {
             r.visibility.is_internal() && !self.flows[*index].visibility.is_internal()
@@ -416,6 +454,7 @@ impl Ledger {
                     continues: None,
                     external: false,
                     halted: false,
+                    sealed: false,
                     linked: 0,
                     hops: Vec::new(),
                     updated_at_ms: r.now_ms,
@@ -481,6 +520,7 @@ impl Ledger {
             continues: Some(from.id.clone()),
             external: from.external,
             halted: false,
+            sealed: false,
             linked: 0,
             hops: Vec::new(),
             updated_at_ms: r.now_ms,
@@ -502,7 +542,7 @@ impl Ledger {
     }
 
     /// `input` stands at `at`. The first place it got stays.
-    pub fn place(&mut self, input: &InputId, at: Cursor, now_ms: i64) -> bool {
+    pub fn place(&mut self, input: &InputId, at: Cursor, ordinary: bool, now_ms: i64) -> bool {
         if self.inputs.iter().any(|p| &p.id == input) {
             return false;
         }
@@ -510,11 +550,34 @@ impl Ledger {
             id: input.clone(),
             at,
             at_ms: now_ms,
+            ordinary,
         });
         if self.inputs.len() > PLACES_MAX {
             self.inputs.remove(0);
         }
         true
+    }
+
+    /// A further wake was joined to the queued `input`: the higher hop of the two holds.
+    pub fn join(&mut self, input: &InputId, at: Cursor, ordinary: bool, now_ms: i64) -> bool {
+        match self.inputs.iter_mut().find(|p| &p.id == input) {
+            Some(known) if known.at.hop >= at.hop => false,
+            Some(known) => {
+                known.at = at;
+                true
+            }
+            None => self.place(input, at, ordinary, now_ms),
+        }
+    }
+
+    /// Whether `inputs` carry work whose run must stay hidden: some of it is internal and its thread is a bot's.
+    pub fn hides(&self, inputs: &[InputId]) -> bool {
+        let hop = (self.flows.iter().filter(|f| f.visibility.is_internal()))
+            .flat_map(|f| &f.hops)
+            .any(|h| !h.to_ordinary && h.input.as_ref().is_some_and(|i| inputs.contains(i)));
+        let placed = (self.inputs.iter())
+            .any(|p| !p.ordinary && inputs.contains(&p.id) && self.is_internal(&p.at.flow));
+        hop || placed
     }
 
     /// `run` stands at `at`.
@@ -528,6 +591,7 @@ impl Ledger {
             id: run.clone(),
             at: at.clone(),
             at_ms: now_ms,
+            ordinary: false,
         });
         if self.stood.len() > PLACES_MAX {
             self.stood.remove(0);
@@ -549,6 +613,7 @@ impl Ledger {
             id: work.to_owned(),
             at,
             at_ms: now_ms,
+            ordinary: false,
         });
         if self.work.len() > WORK_MAX {
             self.work.remove(0);
@@ -576,7 +641,7 @@ impl Ledger {
             }
         }
         if let Some(known) = self.inputs.iter().find(|p| &p.id == original).cloned() {
-            changed |= self.place(again, known.at, known.at_ms);
+            changed |= self.place(again, known.at, known.ordinary, known.at_ms);
         }
         changed
     }
@@ -700,49 +765,97 @@ impl Ledger {
         changed
     }
 
-    /// A board delivery starts a flow at `to` (hop 0): the run that takes it is the flow's root.
-    /// The same delivery again keeps its flow.
-    pub fn open_root(
+    /// A board delivery starts a flow at `to`, where `start` says: the run that takes it stands there. The same delivery
+    /// again keeps its flow.
+    pub fn open_board(
         &mut self,
         to: &BotId,
         to_thread: &ThreadId,
         delivery: &str,
-        external: bool,
+        start: BoardStart,
         now_ms: i64,
     ) -> Admitted {
         self.prune(now_ms);
         let id = format!("flow_{delivery}");
-        if !self.flows.iter().any(|f| f.id == id) {
-            self.flows.push(Flow {
-                id: id.clone(),
-                origin: to.clone(),
-                visibility: Visibility::Internal,
-                continues: None,
-                external,
-                halted: false,
-                linked: 0,
-                hops: vec![Hop {
-                    delivery: delivery.to_owned(),
-                    from: to.clone(),
-                    to: to.clone(),
-                    to_thread: to_thread.clone(),
-                    hop: 0,
-                    parent: None,
-                    input: None,
-                    taken: false,
-                    carried: false,
-                    from_run: None,
-                    taken_by: None,
-                    from_thread: None,
-                    sent_at_ms: now_ms,
-                    answers: false,
-                    ret: Return::Open,
-                }],
-                updated_at_ms: now_ms,
-            });
-            self.prune(now_ms);
+        if let Some(known) = self.flows.iter().find(|f| f.id == id) {
+            let hop = known.hop(delivery).map_or(0, |h| h.hop);
+            return Admitted { flow: id, hop };
         }
-        Admitted { flow: id, hop: 0 }
+        self.flows.push(Flow {
+            id: id.clone(),
+            origin: to.clone(),
+            visibility: Visibility::Internal,
+            continues: start.continues,
+            external: start.external,
+            halted: false,
+            sealed: start.sealed,
+            linked: 0,
+            hops: vec![Hop {
+                delivery: delivery.to_owned(),
+                from: to.clone(),
+                to: to.clone(),
+                to_thread: to_thread.clone(),
+                hop: start.hop,
+                parent: None,
+                input: None,
+                taken: false,
+                // No hand-off: it uses up nothing of the budget.
+                carried: start.hop > 0,
+                from_run: None,
+                taken_by: None,
+                from_thread: None,
+                sent_at_ms: now_ms,
+                answers: false,
+                ret: Return::Open,
+                to_ordinary: false,
+            }],
+            updated_at_ms: now_ms,
+        });
+        self.prune(now_ms);
+        Admitted {
+            flow: id,
+            hop: start.hop,
+        }
+    }
+
+    /// How a board delivery starts that goes on with the work at `at` of the same bot: hidden, at the same hop, and paid
+    /// for by the same exchange. None: that exchange is gone.
+    pub fn continue_on_board(
+        &mut self,
+        at: &Cursor,
+        bot: &BotId,
+        now_ms: i64,
+    ) -> Option<BoardStart> {
+        if at.is_root() {
+            self.open_exchange(&at.flow, bot, now_ms);
+        }
+        let flow = self.flows.iter().find(|f| f.id == at.flow)?;
+        Some(BoardStart {
+            hop: at.hop,
+            continues: flow.continues.clone().or_else(|| Some(flow.id.clone())),
+            external: flow.external,
+            sealed: flow.sealed,
+        })
+    }
+
+    /// Opens the exchange `id` of a person's work, if it is not open yet. True when this call opened it.
+    fn open_exchange(&mut self, id: &str, origin: &BotId, now_ms: i64) -> bool {
+        if self.flows.iter().any(|f| f.id == id) {
+            return false;
+        }
+        self.flows.push(Flow {
+            id: id.to_owned(),
+            origin: origin.clone(),
+            visibility: Visibility::Conversation,
+            continues: None,
+            external: false,
+            halted: false,
+            sealed: false,
+            linked: 0,
+            hops: Vec::new(),
+            updated_at_ms: now_ms,
+        });
+        true
     }
 
     fn admit_in(
@@ -766,7 +879,7 @@ impl Ledger {
                 max: MAX_AUTO_HOPS,
             });
         }
-        if (flow.external || r.from_external) && !r.to_external {
+        if (flow.external || r.from_external) && !r.to_external && !r.to_ordinary {
             return Err(Refusal::ExternalBoundary);
         }
         let answers = parent
@@ -805,6 +918,7 @@ impl Ledger {
             sent_at_ms: r.now_ms,
             answers: back,
             ret: Return::Open,
+            to_ordinary: r.to_ordinary,
         });
         Ok(Admitted {
             flow: flow.id.clone(),
@@ -957,6 +1071,7 @@ impl Ledger {
             sent_at_ms: now_ms,
             answers: false,
             ret: Return::Open,
+            to_ordinary: false,
         });
         true
     }
@@ -1007,6 +1122,8 @@ impl Ledger {
             .retain(|p| now_ms.saturating_sub(p.at_ms) < FLOW_TTL_MS);
         self.work
             .retain(|p| now_ms.saturating_sub(p.at_ms) < WORK_TTL_MS);
+        self.posts
+            .retain(|p| now_ms.saturating_sub(p.at_ms) < FLOW_TTL_MS);
     }
 
     /// Read them; a missing file is none.

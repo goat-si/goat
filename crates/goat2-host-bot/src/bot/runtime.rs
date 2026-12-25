@@ -157,10 +157,10 @@ impl BotRuntime for BotService {
         host: &Host,
         wake: &goat2_host_ports::thread_rules::BoardWake,
     ) -> BoardWakeAdmit {
-        // Only a bot's conversation takes board work through a flow: every other wake goes in as
-        // before, with no lock and no read (the actor's own request-id check keeps it one input).
+        // Only a bot's conversation takes board work through a flow. Every other thread only gets its place, with no lock
+        // (the actor's own request-id check keeps it one input).
         if !super::board_collab::is_bot_conversation(host, &wake.thread) {
-            return BoardWakeAdmit::Deliver(None);
+            return super::board_collab::admit_board_wake(host, wake).await;
         }
         let lock = {
             let mut locks = self

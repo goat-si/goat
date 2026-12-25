@@ -22,7 +22,9 @@ use crate::core::Host;
 /// What caused `run` of `thread`: its place in an exchange, at the hop of the highest answer it already has. None: the
 /// host does not know.
 pub(super) fn of_run(host: &Host, thread: &ThreadId, run: &RunId) -> Option<Cursor> {
-    let at = run_cursor(host, run).or_else(|| person_in_log(host, thread, run))?;
+    let at = run_cursor(host, run)
+        .or_else(|| person_in_log(host, thread, run))
+        .or_else(|| ordinary_work(host, thread))?;
     let answered = with_flows(host, |f| {
         let highest = f.ledger.reached_by(run, |hop| is_answered(host, hop));
         (false, highest)
@@ -58,6 +60,21 @@ fn person_in_log(host: &Host, thread: &ThreadId, run: &RunId) -> Option<Cursor> 
     (accepted.into_iter().rev())
         .find(|i| taken.contains(&i.input_id) && starts_afresh(i))
         .map(|i| Cursor::root(&first_sent(&i.input_id)))
+}
+
+/// Where a run of a thread that is no bot's stands when its cause is not known. All such runs since a person last wrote
+/// there share one exchange, so they may ask bots and still have an end.
+fn ordinary_work(host: &Host, thread: &ThreadId) -> Option<Cursor> {
+    if host.store().card(thread).is_none() || owning_bot(host, thread).is_some() {
+        return None;
+    }
+    let lines = host.store().read_after(thread, 0).ok()?;
+    let written = lines.iter().rev().find_map(|line| match &line.event {
+        LogEvent::InputAccepted(i) if starts_afresh(i) => Some(i.input_id.as_str()),
+        _ => None,
+    });
+    let since = format!("{thread}:{}", written.unwrap_or_default());
+    Some(Cursor::root(&InputId::new(since)))
 }
 
 /// The id `input` had before a usage limit made the host send it again. It is the same message, not a new one.
@@ -100,7 +117,7 @@ pub(super) fn accepted(host: &Host, thread: &ThreadId, input: &InputAccepted) {
             let stood = with_flows(host, |f| (false, f.ledger.stood(&run))).0;
             stood.or_else(|| of_run(host, thread, &run))
         });
-        return place(host, &input.input_id, at);
+        return place(host, thread, &input.input_id, at);
     }
     if input.from == InputSource::System {
         // The host asks for the reply a person's message is still owed. The key names that message.
@@ -109,38 +126,41 @@ pub(super) fn accepted(host: &Host, thread: &ThreadId, input: &InputAccepted) {
             .map(|(message, _)| Cursor::root(&first_sent(&InputId::new(message))));
         let at = owed.or_else(|| work_behind(host, thread, key));
         if at.is_some() {
-            return place(host, &input.input_id, at);
+            return place(host, thread, &input.input_id, at);
         }
     }
     let sender = match (&input.created_by, &input.sender_thread_id) {
         (Some(Actor::Agent), Some(sender)) => sender,
         _ => return,
     };
-    // Checked hand-offs and results are on record under their key. Threads without any bot are not counted.
-    if with_flows(host, |f| (false, f.ledger.has_delivery(thread, key))).0
-        || (owning_bot(host, thread).is_none() && owning_bot(host, sender).is_none())
-    {
+    // Checked hand-offs and results are on record under their key.
+    if with_flows(host, |f| (false, f.ledger.has_delivery(thread, key))).0 {
         return;
     }
     let Some(run) = host.runtime_of(sender).and_then(|rt| rt.active_run) else {
         return;
     };
-    let at = of_run(host, sender, &run);
-    place(host, &input.input_id, at);
+    let at = match owning_bot(host, thread).is_none() && owning_bot(host, sender).is_none() {
+        // Between two threads without a bot only work of an exchange is followed.
+        true => run_cursor(host, &run).filter(|at| !at.is_root() || at.hop > 0),
+        false => of_run(host, sender, &run),
+    };
+    place(host, thread, &input.input_id, at);
 }
 
 /// `input` stands at `at`. None: its cause is not known, and it gets no place.
-pub(super) fn place(host: &Host, input: &InputId, at: Option<Cursor>) {
+pub(super) fn place(host: &Host, thread: &ThreadId, input: &InputId, at: Option<Cursor>) {
     let Some(at) = at else { return };
+    let ordinary = owning_bot(host, thread).is_none();
     let now_ms = chrono::Utc::now().timestamp_millis();
-    with_flows(host, |f| (f.ledger.place(input, at, now_ms), ()));
+    with_flows(host, |f| (f.ledger.place(input, at, ordinary, now_ms), ()));
 }
 
-/// `run` of `thread` set up `work` that wakes the thread later: a wait (`wait_...`), a background process (`proc_...`) or a
+/// `run` of `thread` set up `work` that wakes the thread later: a wait (`wait_...`), a wait on a board (its waiter id), a background process (`proc_...`) or a
 /// pull request watch (`pr-watch_...`). Its wakes go on from where the run stands now, also after a restart. Without a run
 /// a person set it up, and it is the start of an exchange of its own.
 pub fn work_started(host: &Host, thread: &ThreadId, run: Option<&RunId>, work: &str) {
-    if !crate::bot::runtime::installed(host) || owning_bot(host, thread).is_none() {
+    if !crate::bot::runtime::installed(host) {
         return;
     }
     let at = match run {
@@ -168,6 +188,9 @@ fn work_behind(host: &Host, thread: &ThreadId, key: &str) -> Option<Cursor> {
         (rest.split(':').next()?, true)
     } else if let Some(rest) = key.strip_prefix("bgproc:") {
         (rest.split(':').next()?, rest.ends_with(":done"))
+    } else if key.starts_with(goat2_board::wake::BOARD_WAKE_REQUEST_PREFIX) {
+        // Saved for this very wake when it was admitted.
+        (key, true)
     } else {
         return None;
     };
