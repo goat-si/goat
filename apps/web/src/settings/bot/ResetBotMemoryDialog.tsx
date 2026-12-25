@@ -1,7 +1,7 @@
 // Explicit confirmation dialog for Bot Memory Reset (`reset_bot_memory`).
 // Neutral L3 overlay (--surface-popover) with destructive accent reserved strictly for the final
 // confirmed wipe button (FE-COLOR-RESTRAINT-01).
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { BotMemoryResetResult, MachineRef } from "@goat2/contracts-rs";
 import { newId } from "../../host/client.ts";
@@ -18,6 +18,9 @@ export interface ResetBotMemoryDialogProps {
   readonly onClose: () => void;
   readonly onReset?: ((result: BotMemoryResetResult) => void) | undefined;
 }
+
+/** The keyboard belongs to the open dialog, on Cancel first, and goes back where it was when the dialog closes. */
+const holdFocus = (dialog: HTMLDivElement | null) => (dialog ? attachModalFocusTrap(dialog) : undefined);
 
 export function ResetBotMemoryDialog({
   botId,
@@ -49,10 +52,6 @@ export function ResetBotMemoryDialog({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [busy, onClose]);
-
-  const dialog = useRef<HTMLDivElement | null>(null);
-  // oxlint-disable-next-line goat/react-effect-budget -- The keyboard belongs to the open dialog, on Cancel first.
-  useEffect(() => (dialog.current ? attachModalFocusTrap(dialog.current) : undefined), []);
 
   const confirmReset = () => {
     if (busy) return;
@@ -106,7 +105,7 @@ export function ResetBotMemoryDialog({
       }}
     >
       <div
-        ref={dialog}
+        ref={holdFocus}
         tabIndex={-1}
         role="alertdialog"
         aria-modal="true"
