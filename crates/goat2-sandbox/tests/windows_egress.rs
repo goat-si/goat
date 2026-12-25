@@ -619,6 +619,113 @@ fn a_launch_is_refused_where_every_container_can_get_around_it() {
     assert!(refusal(&masked, &bench.program).contains("open it to every container"));
 }
 
+/// Give a file or folder exactly the list that "sddl" describes.
+fn set_list(path: &Path, sddl: &str) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+    use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, SetFileSecurityW};
+
+    let wide = |text: &std::ffi::OsStr| text.encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (name, text) = (wide(path.as_os_str()), wide(sddl.as_ref()));
+    let mut descriptor = std::ptr::null_mut();
+    // SAFETY: NUL-terminated texts and an out pointer. The descriptor is freed once.
+    unsafe {
+        let read = ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            text.as_ptr(),
+            1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        );
+        assert_ne!(read, 0, "{}", std::io::Error::last_os_error());
+        let set = SetFileSecurityW(name.as_ptr(), DACL_SECURITY_INFORMATION, descriptor);
+        assert_ne!(set, 0, "{}", std::io::Error::last_os_error());
+        LocalFree(descriptor);
+    }
+}
+
+/// Everybody outside has full access, containers may read, and more under a condition that always holds.
+const OPEN_IF: &str =
+    "D:P(A;OICI;FA;;;WD)(A;OICI;0x1200a9;;;AC)(XA;OICI;FA;;;AC;(!(Member_of {SID(BG)})))";
+/// The same with an entry of the type that directories of users have.
+const OPEN_OBJECT: &str =
+    "D:P(A;OICI;FA;;;WD)(OA;OICI;FA;bf967a86-0de6-11d0-a285-00aa003049e2;;AC)";
+
+#[test]
+fn entries_of_other_types_open_nothing_that_is_protected() {
+    let deny = || json!({"mode": "deny"});
+    let bench = Bench::new();
+    git(&bench.ws, &["init", "-q"]);
+    // As if a program had made them in the workspace and the user moved them here.
+    let settings = bench.ws.join(".claude/skill");
+    let hook = bench.ws.join(".git/hooks/post-commit");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("SKILL.md"), "").unwrap();
+    std::fs::write(&hook, "").unwrap();
+    for path in [&settings, &settings.join("SKILL.md"), &hook] {
+        set_list(path, OPEN_IF);
+    }
+    let steps = [
+        "append|.claude/skill/SKILL.md",
+        "write|.claude/skill/new",
+        "append|.git/hooks/post-commit",
+        "read|.git/hooks/post-commit",
+    ];
+    assert_eq!(
+        bench.run(bench.policy(deny()), &steps),
+        [DENIED, DENIED, DENIED, "done"]
+    );
+    set_list(&hook, OPEN_OBJECT);
+    assert!(refusal(&bench.policy(deny()), &bench.program).contains("unusual type"));
+
+    for list in [OPEN_IF, OPEN_OBJECT] {
+        let bench = Bench::new();
+        set_list(&bench.ws, list);
+        let said = refusal(&bench.policy(deny()), &bench.program);
+        assert!(said.contains("let every container change it"), "{said}");
+        let left = std::fs::read_dir(&bench.ws).unwrap().count();
+        assert_eq!(left, 0, "a refused launch made something");
+    }
+}
+
+#[test]
+fn what_a_launch_may_only_read_is_not_open_to_every_container() {
+    let bench = Bench::new();
+    let outside = bench.ws.with_file_name("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let mut policy = bench.policy(json!({"mode": "deny"}));
+    policy["read_paths"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(outside));
+    assert_eq!(bench.run(policy.clone(), &["write|../outside/x"]), [DENIED]);
+    icacls(&outside, &["/grant", &format!("{ALL_CONTAINERS}M")]);
+    assert!(refusal(&policy, &bench.program).contains("let every container change it"));
+
+    // The git folder that a linked worktree shares lies outside, and no path of the policy names it.
+    for open in ["main", "main/.git", "main/.git/hooks", "main/.git/config"] {
+        let bench = Bench::new();
+        let root = bench.ws.parent().unwrap();
+        let main = root.join("main");
+        std::fs::create_dir(&main).unwrap();
+        git(&main, &["init", "-q"]);
+        std::fs::create_dir_all(main.join(".git/hooks")).unwrap();
+        let own = main.join(".git/worktrees/ws");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("commondir"), "../..\n").unwrap();
+        std::fs::write(own.join("HEAD"), "ref: refs/heads/x\n").unwrap();
+        std::fs::write(bench.ws.join(".git"), "gitdir: ../main/.git/worktrees/ws\n").unwrap();
+        let policy = bench.policy(json!({"mode": "deny"}));
+        assert_eq!(bench.run(policy.clone(), &["write|file"]), ["done"]);
+        icacls(&root.join(open), &["/grant", "*S-1-15-2-1:(WD)"]);
+        let said = refusal(&policy, &bench.program);
+        assert!(
+            said.contains("let every container change it"),
+            "{open}: {said}"
+        );
+    }
+}
+
 #[test]
 fn a_launch_leaves_a_workspace_inside_its_settings_folder_to_the_other() {
     let bench = Bench::new();

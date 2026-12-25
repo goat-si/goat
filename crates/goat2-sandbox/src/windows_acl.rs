@@ -20,7 +20,7 @@ use std::rc::Rc;
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows_sys::Win32::Security::Authorization::{
-    EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, SE_FILE_OBJECT, SetEntriesInAclW,
+    EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW,
     SetNamedSecurityInfoW, TRUSTEE_IS_SID,
 };
 use windows_sys::Win32::Security::{
@@ -53,6 +53,12 @@ const WRITE: u32 = 0x0013_01BF;
 const DELETE: u32 = 0x0001_0000;
 const READ_CONTROL: u32 = 0x0002_0000;
 const INHERIT: u32 = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
+/// The types of entries that are understood here: allow and deny, and the same two with a condition. All have a mask
+/// and a SID behind their header. No other type is usual on files.
+const ALLOW: u8 = 0;
+const DENY: u8 = 1;
+const ALLOW_IF: u8 = 9;
+const DENY_IF: u8 = 10;
 /// Folders that a launch with a writable workspace protects.
 const PROTECTED_NAMES: [&str; 4] = [".git", ".goat2", ".claude", ".cursor"];
 /// How long a launch waits for another one that changes permissions.
@@ -198,6 +204,18 @@ struct Allowed {
     mask: u32,
     /// Without the mark that it was inherited.
     flags: u32,
+    /// Whether it holds only under a condition. What that says is not looked at.
+    condition: bool,
+}
+
+impl Allowed {
+    fn always(mask: u32, flags: u32) -> Self {
+        Self {
+            mask,
+            flags,
+            condition: false,
+        }
+    }
 }
 
 impl FileAcl {
@@ -259,25 +277,40 @@ impl FileAcl {
 
     /// Whether a container may do more than read, whichever launch it belongs to.
     fn lets_containers_write(&self) -> bool {
-        let entries = self.allowed_where(is_of_containers);
-        entries.iter().any(|entry| entry.mask & !READ != 0)
+        self.allows_beyond(READ, is_of_containers)
+    }
+
+    /// Whether "wanted" may do more than "limit". An entry that is not understood may allow anything.
+    fn allows_beyond(&self, limit: u32, wanted: impl Fn(PSID) -> bool) -> bool {
+        let entries = self.allowed_where(wanted);
+        self.has_unknown() || entries.iter().any(|entry| entry.mask & !limit != 0)
+    }
+
+    fn has_unknown(&self) -> bool {
+        // SAFETY: entries come from a valid list.
+        let mut kinds = self.entries().map(|entry| unsafe { (*entry).AceType });
+        kinds.any(|kind| !matches!(kind, ALLOW | DENY | ALLOW_IF | DENY_IF))
     }
 
     fn allowed_where(&self, wanted: impl Fn(PSID) -> bool) -> Vec<Allowed> {
         self.entries()
             .filter_map(|entry| {
-                // SAFETY: entries come from a valid list. Type 0 allows and has a mask and a SID behind its header.
+                // SAFETY: entries come from a valid list, and these types have a mask and a SID behind their header.
                 unsafe {
-                    ((*entry).AceType == 0 && wanted(entry_sid(entry))).then(|| Allowed {
-                        mask: entry_mask(entry).read(),
-                        flags: u32::from((*entry).AceFlags) & !INHERITED_ACE,
+                    let kind = (*entry).AceType;
+                    (matches!(kind, ALLOW | ALLOW_IF) && wanted(entry_sid(entry))).then(|| {
+                        Allowed {
+                            mask: entry_mask(entry).read(),
+                            flags: u32::from((*entry).AceFlags) & !INHERITED_ACE,
+                            condition: kind == ALLOW_IF,
+                        }
                     })
                 }
             })
             .collect()
     }
 
-    /// The list with one more entry, in the order Windows wants.
+    /// The list with this entry for "sid" and no other that allows it something, in the order Windows wants.
     fn with_entry(
         &self,
         path: &Path,
@@ -288,7 +321,7 @@ impl FileAcl {
         // SAFETY: all zeroes is a valid value of this plain struct.
         let mut entry: EXPLICIT_ACCESS_W = unsafe { std::mem::zeroed() };
         entry.grfAccessPermissions = mask;
-        entry.grfAccessMode = GRANT_ACCESS;
+        entry.grfAccessMode = SET_ACCESS;
         entry.grfInheritance = flags;
         entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
         entry.Trustee.ptstrName = sid.as_ptr().cast();
@@ -310,6 +343,11 @@ impl FileAcl {
         keep: impl Fn(PSID, u32) -> u32,
         added: &[(&Sid, Allowed)],
     ) -> Result<Vec<u64>, SandboxError> {
+        if self.has_unknown() {
+            return Err(failed(format!(
+                "{path:?} has a permission of an unusual type, which cannot be judged"
+            )));
+        }
         // A SID has at most 68 bytes, an entry 8 more.
         // SAFETY: "acl" is valid.
         let bytes = usize::from(unsafe { (*self.acl).AclSize }) + 80 * added.len() + 8;
@@ -327,14 +365,15 @@ impl FileAcl {
                 // Without the mark an inherited deny behind an allow of the file's own is out of order. Tools that sort
                 // it again would change who has access, so that is left to the user.
                 let inherited = u32::from((*entry).AceFlags) & INHERITED_ACE != 0;
-                if (*entry).AceType == 1 && inherited && allows {
+                let allow = matches!((*entry).AceType, ALLOW | ALLOW_IF);
+                if !allow && inherited && allows {
                     return Err(failed(format!(
                         "a folder above denies something that {path:?} itself allows, which cannot be kept"
                     )));
                 }
-                allows |= (*entry).AceType == 0 && !inherited;
+                allows |= allow && !inherited;
                 let sid = entry_sid(entry);
-                let of_containers = (*entry).AceType == 0 && is_of_containers(sid);
+                let of_containers = allow && is_of_containers(sid);
                 let mask = if of_containers {
                     keep(sid, entry_mask(entry).read())
                 } else {
@@ -386,12 +425,12 @@ impl FileAcl {
     }
 }
 
-/// The SID of an entry of type 0 (allow) or 1 (deny), behind its header and mask.
+/// The SID of an entry of a type that is understood, behind its header and mask.
 fn entry_sid(entry: *mut ACE_HEADER) -> PSID {
     entry.cast::<u8>().wrapping_add(8).cast()
 }
 
-/// The rights in an entry of type 0 (allow), behind its header.
+/// The rights in such an entry, behind its header.
 fn entry_mask(entry: *mut ACE_HEADER) -> *mut u32 {
     entry.wrapping_add(1).cast()
 }
@@ -470,9 +509,11 @@ pub(crate) fn lets_all_containers(path: &Path, rights: u32) -> bool {
     };
     FileAcl::read(path).is_ok_and(|now| {
         let entries = now.allowed_where(all);
-        entries
-            .iter()
-            .any(|entry| entry.flags & INHERIT_ONLY_ACE == 0 && entry.mask & rights != 0)
+        let here = |entry: &Allowed| entry.flags & INHERIT_ONLY_ACE == 0;
+        now.has_unknown()
+            || entries
+                .iter()
+                .any(|entry| here(entry) && entry.mask & rights != 0)
     })
 }
 
@@ -564,19 +605,35 @@ pub(crate) fn apply(
     changeable: impl Fn(&Path) -> Result<bool, SandboxError>,
 ) -> Result<Vec<Sid>, SandboxError> {
     let _lock = Lock::take()?;
-    let protection = protect_missing(policy)?;
-    // Who can move a folder can put another one in its place, with control files of his own.
-    let mut fixed: BTreeSet<PathBuf> = protection.pinned_dirs.iter().cloned().collect();
-    for root in &policy.write_paths {
-        fixed.extend(real_root(root)?.ancestors().map(Path::to_path_buf));
-    }
-    for path in fixed {
-        if changeable(&path)? {
-            return Err(failed(format!(
-                "the permissions of {path:?} let every container change it, so nothing in it can be protected"
-            )));
+    let refuse_open = |paths: BTreeSet<PathBuf>| {
+        for path in paths {
+            if changeable(&path)? {
+                return Err(failed(format!(
+                    "the permissions of {path:?} let every container change it, so nothing in it can be protected"
+                )));
+            }
         }
+        Ok(())
+    };
+    // Who can move a folder can put another one in its place, with control files of his own.
+    let with_above = |path: &Path| path.ancestors().map(Path::to_path_buf).collect::<Vec<_>>();
+    let mut open = BTreeSet::new();
+    for root in &policy.write_paths {
+        open.extend(with_above(&real_root(root)?));
     }
+    for path in &policy.read_paths {
+        open.insert(real_root(path)?);
+    }
+    refuse_open(open)?;
+    // Only now, because this creates folders.
+    let protection = protect_missing(policy)?;
+    let mut open: BTreeSet<PathBuf> = protection.pinned_dirs.iter().cloned().collect();
+    // Nothing is changed in a git folder outside, such as the one a linked worktree shares.
+    for git in &protection.git_dirs_outside {
+        open.extend(with_above(git));
+        open.extend(["hooks", "config"].map(|name| git.join(name)));
+    }
+    refuse_open(open)?;
     let mut write: Vec<(PathBuf, Sid)> = Vec::new();
     for path in &policy.write_paths {
         let path = real_root(path)?;
@@ -596,8 +653,9 @@ pub(crate) fn apply(
         }
     }
     // Parents come first, so an outer folder never undoes an inner one.
+    let carried: Vec<&Sid> = read.iter().chain(&write).map(|(_, sid)| sid).collect();
     for folder in &protection.pinned_dirs {
-        pin(folder, &writers(folder, &write))?;
+        pin(folder, &writers(folder, &write), &carried)?;
     }
     for entry in protection
         .read_only
@@ -624,14 +682,15 @@ fn grant(usage: &str, path: &Path, mask: u32) -> Result<Sid, SandboxError> {
         .map_err(|error| failed(format!("cannot look at {path:?}: {error}")))?
         .is_dir();
     let flags = if is_dir { INHERIT } else { 0 };
-    let wanted = Allowed { mask, flags };
+    let wanted = Allowed::always(mask, flags);
     let now = FileAcl::read(path)?;
-    if now.allowed(&sid).contains(&wanted) && !now.allowed(&complete).is_empty() {
+    // Exactly that: a program may have made the folder, and given its next launch more.
+    if now.allowed(&sid) == [wanted] && !now.allowed(&complete).is_empty() {
         return Ok(sid);
     }
     write_acl(path, now.with_entry(path, &sid, mask, flags)?.0, false)?;
     let now = FileAcl::read(path)?;
-    if !now.allowed(&sid).contains(&wanted) {
+    if now.allowed(&sid) != [wanted] {
         return Err(failed(format!("{path:?} does not keep permissions")));
     }
     write_acl_here(
@@ -648,30 +707,25 @@ fn writers<'a>(path: &Path, write: &'a [(PathBuf, Sid)]) -> Vec<&'a Sid> {
     above.map(|(_, sid)| sid).collect()
 }
 
-/// Keep a folder where it is. What is in it stays writable.
-fn pin(path: &Path, writers: &[&Sid]) -> Result<(), SandboxError> {
+/// Keep a folder where it is. What is in it stays writable. The other capabilities that this launch carries have
+/// nothing to change here, whatever a program that made the folder gave them.
+fn pin(path: &Path, writers: &[&Sid], carried: &[&Sid]) -> Result<(), SandboxError> {
     let wanted = [
-        Allowed {
-            mask: WRITE & !DELETE,
-            flags: 0,
-        },
-        Allowed {
-            mask: WRITE,
-            flags: INHERIT | INHERIT_ONLY_ACE,
-        },
+        Allowed::always(WRITE & !DELETE, 0),
+        Allowed::always(WRITE, INHERIT | INHERIT_ONLY_ACE),
     ];
+    let is_in = |sids: &[&Sid], sid| {
+        // SAFETY: both are valid.
+        sids.iter()
+            .any(|own| unsafe { EqualSid(own.as_ptr(), sid) != 0 })
+    };
     let kept = |now: &FileAcl| {
         now.is_protected()
+            && !now.allows_beyond(READ, |sid| is_in(carried, sid) && !is_in(writers, sid))
             && writers.iter().all(|sid| {
                 let allowed = now.allowed(sid);
                 allowed.len() == wanted.len() && wanted.iter().all(|entry| allowed.contains(entry))
             })
-    };
-    // SAFETY: both are valid.
-    let ours = |sid| {
-        writers
-            .iter()
-            .any(|own| unsafe { EqualSid(own.as_ptr(), sid) != 0 })
     };
     let added: Vec<_> = writers
         .iter()
@@ -679,7 +733,11 @@ fn pin(path: &Path, writers: &[&Sid]) -> Result<(), SandboxError> {
         .collect();
     protect(
         path,
-        |sid, mask| if ours(sid) { 0 } else { mask },
+        |sid, mask| match (is_in(writers, sid), is_in(carried, sid)) {
+            (true, _) => 0,
+            (_, true) => mask & READ,
+            _ => mask,
+        },
         &added,
         kept,
     )
@@ -742,12 +800,12 @@ fn close(
         // SAFETY: both are valid.
         let theirs = |sid| unsafe { EqualSid(own.as_ptr(), sid) != 0 };
         let kept = |now: &FileAcl| {
-            let others = now.allowed_where(|sid| is_of_containers(sid) && !theirs(sid));
-            others.iter().all(|entry| entry.mask & !READ == 0)
+            !now.allows_beyond(READ, |sid| is_of_containers(sid) && !theirs(sid))
+                && !now.allows_beyond(WRITE, theirs)
         };
         protect(
             path,
-            |sid, mask| if theirs(sid) { mask } else { mask & READ },
+            |sid, mask| mask & if theirs(sid) { WRITE } else { READ },
             &[],
             kept,
         )?;
@@ -755,7 +813,7 @@ fn close(
         let flags = if meta.is_dir() { INHERIT } else { 0 };
         let missing = writers.iter().filter(|sid| now.allowed(sid).is_empty());
         let added: Vec<_> = missing
-            .map(|sid| (*sid, Allowed { mask: READ, flags }))
+            .map(|sid| (*sid, Allowed::always(READ, flags)))
             .collect();
         let kept = |now: &FileAcl| {
             now.is_protected()
@@ -811,5 +869,76 @@ fn protect(
         Ok(())
     } else {
         Err(failed(format!("{path:?} does not keep permissions")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A program can make a folder in its workspace and mark it, and the user can move it into a protected folder.
+    #[test]
+    fn a_forged_mark_of_another_workspace_keeps_only_that_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = real_root(root.path()).unwrap().join("forged");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("file"), "").unwrap();
+        let own = Sid::for_path("write", &folder).unwrap();
+        let complete = Sid::for_path("write-complete", &folder).unwrap();
+        let other = Sid::capability("goat2.sandbox.test").unwrap();
+        let all = 0x001F_01FF;
+        for sid in [&own, &complete, &other] {
+            let list = FileAcl::read(&folder).unwrap();
+            let list = list.with_entry(&folder, sid, all, INHERIT).unwrap();
+            write_acl(&folder, list.0, false).unwrap();
+        }
+        let mut left = vec![(folder.clone(), Place::Inside)];
+        while let Some((path, place)) = left.pop() {
+            let (inside, place) = close(&path, place, &[]).unwrap();
+            left.extend(inside.into_iter().map(|path| (path, place.clone())));
+        }
+        for path in [folder.clone(), folder.join("file")] {
+            let masks = |sid| {
+                let entries = FileAcl::read(&path).unwrap().allowed(sid);
+                entries.iter().map(|entry| entry.mask).collect::<Vec<_>>()
+            };
+            assert_eq!(masks(&own), [WRITE]);
+            assert_eq!(masks(&complete), [READ]);
+            assert_eq!(masks(&other), [READ]);
+        }
+    }
+
+    #[test]
+    fn a_grant_takes_back_what_a_program_added_to_it() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = real_root(root.path()).unwrap();
+        let sid = grant("write", &folder, WRITE).unwrap();
+        let list = FileAcl::read(&folder).unwrap();
+        let more = list
+            .with_entry(&folder, &sid, 0x001F_01FF, INHERIT)
+            .unwrap();
+        write_acl(&folder, more.0, false).unwrap();
+        grant("write", &folder, WRITE).unwrap();
+        let now = FileAcl::read(&folder).unwrap();
+        assert_eq!(now.allowed(&sid), [Allowed::always(WRITE, INHERIT)]);
+    }
+
+    #[test]
+    fn a_folder_that_stays_is_not_moved_with_another_capability_of_the_launch() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = real_root(root.path()).unwrap();
+        let own = Sid::capability("goat2.sandbox.test.own").unwrap();
+        let other = Sid::capability("goat2.sandbox.test.other").unwrap();
+        let list = FileAcl::read(&folder).unwrap();
+        let list = list.with_entry(&folder, &other, WRITE, INHERIT).unwrap();
+        write_acl(&folder, list.0, false).unwrap();
+        pin(&folder, &[&own], &[&own, &other]).unwrap();
+        let now = FileAcl::read(&folder).unwrap();
+        assert_eq!(now.allowed(&other), [Allowed::always(READ, INHERIT)]);
+        let own = now.allowed(&own);
+        assert!(
+            own.contains(&Allowed::always(WRITE & !DELETE, 0)),
+            "{own:?}"
+        );
     }
 }

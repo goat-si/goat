@@ -70,6 +70,9 @@ pub struct WorkspaceProtection {
     pub read_only: Vec<ProtectedPath>,
     /// Parents before children. None lies in a read-only folder.
     pub pinned_dirs: Vec<PathBuf>,
+    /// Git folders that the writable roots use and that lie in none of them, such as the one a linked worktree
+    /// shares. Nothing here grants access to them.
+    pub git_dirs_outside: Vec<PathBuf>,
 }
 
 impl WorkspaceProtection {
@@ -686,9 +689,11 @@ impl Resolver {
             .filter(|entry| !covered(&entry.path))
             .cloned()
             .collect();
+        let outside = self.git_dirs.iter().filter(|dir| !self.writable(dir));
         Ok(WorkspaceProtection {
             read_only,
             pinned_dirs,
+            git_dirs_outside: outside.cloned().collect(),
         })
     }
 }
