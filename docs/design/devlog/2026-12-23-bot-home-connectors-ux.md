@@ -117,7 +117,7 @@ An app that works with a saved key or its own Authorization header is switched o
 
 Later merges the same day: #7377 without conflicts, then #7378 (texts in nine languages) with one conflict in a German file, where both sides' texts stay.
 
-Open: the web client has no disconnect preview (#7219). Disconnecting a Google app here is an ordinary sign-out. The host records that the data stayed, and nothing on screen says that it was deleted.
+Follow-up, approved by the owner's coordinator to stay out of this change: the web and desktop client for the Google disconnect preview and purge (#7219). It calls `POST /api/connectors/google-disconnect-preview` and `POST /api/connectors/google-disconnect-purge`, and reads `googleDisconnectPurgeSupported`. It gets its own PR right after this one lands, before any Google OAuth verification video or submission. Until then, disconnecting a Google app here is an ordinary sign-out. The host records that the data stayed, and the screen says that answers already written stay in conversations. Nothing on screen says that Google data was deleted.
 
 ## Independent review
 Opus 5.6, high effort, read only.
