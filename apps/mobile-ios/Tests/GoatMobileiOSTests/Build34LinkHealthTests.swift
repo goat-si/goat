@@ -205,22 +205,38 @@ final class Build34LinkHealthTests: XCTestCase {
         let host = try await SlowNetHost(), core = host.bridge.core
         core.grantsPing = true
         host.client.setForegroundProbeTimeoutForTesting(30)
+        func pong(_ id: String) { host.emit(["type": "client_pong", "id": id, "clientTsMs": 1, "hostTsMs": 2]) }
         wake(host)
         await eventually("It pings") { core.pings == 1 }
-        host.emit(["type": "client_pong", "id": "p0", "clientTsMs": 1, "hostTsMs": 2])
+        XCTAssertFalse(host.bridge.rawTexts.contains { probeSubID(ofQuestion: $0) != nil }, "A ping is the whole question")
+        // The app is suspended before the pong comes. It arrives after the next ping left.
+        wake(host)
+        await eventually("It pings again") { core.pings == 2 }
+        pong("1")
         host.sendCard()
+        host.emit(["type": "host_status", "subId": "hs"])
         await quiet(host)
         XCTAssertTrue(host.client.hasActiveForegroundProbeForTesting)
         XCTAssertEqual(core.pongs, [])
-        host.emit(["type": "client_pong", "id": "p1", "clientTsMs": 1, "hostTsMs": 2])
+        pong("2")
         await eventually("The probe ends") { !host.client.hasActiveForegroundProbeForTesting }
         XCTAssertEqual(core.pongs, [host.socketID])
+        XCTAssertFalse(host.bridge.inner.closedSockets.contains(host.socketID))
+        host.client.handleSceneDidEnterBackground()
+    }
 
-        let asked = host.bridge.rawTexts.filter { $0.contains("subscribe_host_status") && $0.contains("probe-fg-") }.count
+    /// The host's grant arrives a moment after the socket opened.
+    func testAGrantThatComesLateIsUsedByTheNextProbe() async throws {
+        let host = try await SlowNetHost(), core = host.bridge.core
+        host.client.setForegroundProbeTimeoutForTesting(30)
         wake(host)
-        await eventually("It pings again") { core.pings == 2 }
-        await quiet(host)
-        XCTAssertEqual(host.bridge.rawTexts.filter { $0.contains("subscribe_host_status") && $0.contains("probe-fg-") }.count, asked, "A pong is enough now")
+        await eventually("It asks as an older host needs it") { host.bridge.rawTexts.contains { probeSubID(ofQuestion: $0) != nil } }
+        core.grantsPing = true
+        host.answerProbes()
+        await eventually("Its answer still counts") { core.pongs == [host.socketID] }
+        XCTAssertEqual(core.pings, 0)
+        wake(host)
+        await eventually("The next probe is a ping") { core.pings == 1 }
         host.client.handleSceneDidEnterBackground()
     }
 

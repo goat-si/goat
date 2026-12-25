@@ -54,7 +54,7 @@ final class LiveReconnectRoamingState: @unchecked Sendable {
     private var probeSequence: UInt64 = 0
     private var probeTimeoutSeconds: TimeInterval = defaultForegroundProbeTimeoutSeconds
     private var activeProbesByEnv: [String: ActiveProbe] = [:]
-    /// The last `client_pong` of each socket. A host that sent one answers pings.
+    /// The last `client_pong` of each socket.
     private var lastPongBySocket: [String: UInt32] = [:]
     /// Why the last second socket was dialed, and old sockets that stay only until it is connected.
     private var replacementReasonByEnv: [String: ReplacementReason] = [:]
@@ -234,7 +234,7 @@ final class LiveReconnectRoamingState: @unchecked Sendable {
         lock.withLock {
             guard let probe = activeProbesByEnv[environmentID], probe.subID == subID else { return false }
             activeProbesByEnv[environmentID]?.pingID = pingID
-            return lastPongBySocket[probe.socketID] == pingID
+            return (lastPongBySocket[probe.socketID] ?? 0) >= pingID
         }
     }
 
@@ -244,8 +244,6 @@ final class LiveReconnectRoamingState: @unchecked Sendable {
             lastPongBySocket[socketID] = pingID
         }
     }
-
-    func answersPings(socketID: String) -> Bool { lock.withLock { lastPongBySocket[socketID] != nil } }
 
     func noteReplacement(environmentID: String, reason: ReplacementReason) { lock.withLock { replacementReasonByEnv[environmentID] = reason } }
     func replacementReason(environmentID: String) -> ReplacementReason? { lock.withLock { replacementReasonByEnv[environmentID] } }

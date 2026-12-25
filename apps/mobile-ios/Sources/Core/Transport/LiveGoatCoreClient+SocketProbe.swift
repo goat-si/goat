@@ -32,18 +32,18 @@ extension LiveGoatCoreClient {
         )
         if let prev = roamingState.installProbe(environmentID: envID, probe: probe) { cancelProbeEntries([prev]) }
         reportLink(.probeSent, environmentID: envID, socketID: socketID)
-        let ping = linkBridge.flatMap { $0.isClientPingGranted(socketID: socketID) ? $0.sendClientPing(socketID: socketID) : nil }
-        if let ping, roamingState.notePing(ping, environmentID: envID, subID: subID) {
-            return handleProbeAnswered(environmentID: envID, socketID: socketID, subID: subID)
-        }
-        // A host that is known to answer pings needs no second question.
-        guard ping == nil || !roamingState.answersPings(socketID: socketID) else {
-            reconnectQueue.asyncAfter(deadline: .now() + timeout, execute: probe.timeoutItem)
+        // The host grants pings a moment after the socket opened, so this is asked each time.
+        if let core = linkBridge, core.isClientPingGranted(socketID: socketID), let ping = core.sendClientPing(socketID: socketID) {
+            if roamingState.notePing(ping, environmentID: envID, subID: subID) {
+                handleProbeAnswered(environmentID: envID, socketID: socketID, subID: subID, isPong: true)
+            } else {
+                reconnectQueue.asyncAfter(deadline: .now() + timeout, execute: probe.timeoutItem)
+            }
             return
         }
         LiveSubscriptionHub.shared.register(client: self, environmentID: envID, subID: subID, acceptedFrameTypes: ["host_status"]) { [weak self] _, _, root, _ in
             guard root["subId"] as? String == subID else { return }
-            self?.handleProbeAnswered(environmentID: envID, socketID: socketID, subID: subID)
+            self?.handleProbeAnswered(environmentID: envID, socketID: socketID, subID: subID, isPong: false)
         }
         do {
             try bridge.sendRawText(socketID: socketID, text: LiveGoatCoreClientProjections.encodeJSON(["type": "subscribe_host_status", "subId": subID]))
@@ -61,30 +61,30 @@ extension LiveGoatCoreClient {
         DispatchWorkItem { [weak self] in self?.handleProbeTimeout(environmentID: environmentID, subID: subID, timeout: timeout) }
     }
 
-    /// A `client_pong` repeats the number of its ping, alone or behind a prefix.
+    /// A `client_pong` repeats the number of its ping. An older one was on its way before the app was suspended, or before the network
+    /// changed, and says nothing about the socket now.
     func handleClientPong(environmentID: String, socketID: String, rawJSON: String) {
-        guard let id = LiveGoatCoreClientProjections.parseJSONObject(rawJSON)?["id"] as? String,
-              let ping = id.split(whereSeparator: { !$0.isNumber }).last.flatMap({ UInt32($0) }) else { return }
-        roamingState.notePong(ping, socketID: socketID)
-        guard let probe = roamingState.activeProbe(environmentID: environmentID), probe.socketID == socketID, probe.pingID == ping else { return }
-        handleProbeAnswered(environmentID: environmentID, socketID: socketID, subID: probe.subID)
+        guard let id = LiveGoatCoreClientProjections.parseJSONObject(rawJSON)?["id"],
+              let pong = String(describing: id).split(whereSeparator: { !$0.isNumber }).last.flatMap({ UInt32($0) }) else { return }
+        roamingState.notePong(pong, socketID: socketID)
+        guard let probe = roamingState.activeProbe(environmentID: environmentID), probe.socketID == socketID,
+              let ping = probe.pingID, pong >= ping else { return }
+        handleProbeAnswered(environmentID: environmentID, socketID: socketID, subID: probe.subID, isPong: true)
     }
 
-    private func handleProbeAnswered(environmentID: String, socketID: String, subID: String) {
+    private func handleProbeAnswered(environmentID: String, socketID: String, subID: String, isPong: Bool) {
         guard let taken = roamingState.takeProbe(environmentID: environmentID, subID: subID) else { return }
         cancelProbeEntries([taken])
         defer { signalRecoveryProgress() }
         guard lock.withLock({ socketIDByEnv[environmentID] == socketID }) else { return }
         let rttMs = (DispatchTime.now().uptimeNanoseconds &- taken.startedNs) / 1_000_000
         reportLink(.answered(rttMs: rttMs), environmentID: environmentID, socketID: socketID)
+        // The answer to this very question: the pong of its ping, or the host_status with its number.
         linkBridge?.onKeepalivePong(environmentID: environmentID, socketID: socketID, nowMs: Self.epochMs())
         reconnectQueue.async { [weak self] in self?.cancelNeedlessReplacement(environmentID: environmentID) }
-        endHostStatusFeed(of: taken)
-    }
-
-    private func endHostStatusFeed(of probe: LiveReconnectRoamingState.ActiveProbe) {
-        guard probe.pingID == nil || !roamingState.answersPings(socketID: probe.socketID) else { return }
-        try? bridge.sendRawText(socketID: probe.socketID, text: LiveGoatCoreClientProjections.encodeJSON(["type": "unsubscribe", "subId": probe.subID]))
+        if !isPong {
+            try? bridge.sendRawText(socketID: socketID, text: LiveGoatCoreClientProjections.encodeJSON(["type": "unsubscribe", "subId": subID]))
+        }
     }
 
     private func handleProbeTimeout(environmentID: String, subID: String, timeout: TimeInterval) {

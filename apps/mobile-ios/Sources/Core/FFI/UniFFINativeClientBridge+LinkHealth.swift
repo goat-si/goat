@@ -49,9 +49,6 @@ extension PenTransportManager: PenLinkStandIn {}
 
 private extension PenLinkStandIn {
     @_disfavoredOverload func socketLinkHealth(socketId: String) throws -> LinkStandIn.SocketHealth? { throw LinkHealthNotInCore() }
-    @_disfavoredOverload func offerTransportCapabilitiesWithPing(
-        socketId: String, reqId: String, includeZstd: Bool, includeSchemaBinary: Bool, includeTerminalBinary: Bool, includeClientPing: Bool
-    ) throws { throw LinkHealthNotInCore() }
     @_disfavoredOverload func isClientPingGranted(socketId: String) throws -> Bool { throw LinkHealthNotInCore() }
     @_disfavoredOverload func sendClientPing(socketId: String) throws -> UInt32 { throw LinkHealthNotInCore() }
 }
@@ -173,18 +170,7 @@ extension UniFFINativeClientBridge: NativeLinkHealthBridge {
         return health.map { NativePenSocketLinkHealth(idleMs: $0.idleMs, uplinkBusy: $0.uplinkBusy) }
     }
 
-    /// The host accepts one offer per socket. A core that offers by itself when the socket opens refuses this one.
-    func offerClientPing(socketID: String, generation: UInt64) {
-        do {
-            try handle.penTransport().offerTransportCapabilitiesWithPing(
-                socketId: socketID, reqId: "ios-\(generation)", includeZstd: true, includeSchemaBinary: includeSchemaBinary,
-                includeTerminalBinary: false, includeClientPing: true
-            )
-        } catch is LinkHealthNotInCore {} catch {
-            GoatCoreLog.info("client-ping/1 was not offered again socketId=\(socketID): \(error)")
-        }
-    }
-
+    /// The core offers `client-ping/1` itself when a managed socket opens, and the host accepts one offer per socket.
     public func isClientPingGranted(socketID: String) -> Bool { (try? handle.penTransport().isClientPingGranted(socketId: socketID)) ?? false }
     public func sendClientPing(socketID: String) -> UInt32? { try? handle.penTransport().sendClientPing(socketId: socketID) }
 
