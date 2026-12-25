@@ -76,8 +76,11 @@ it("stays closed when the question has an item that is not loaded, or questions 
 it("takes the person's words in the dock and sends them as text and as the answer", async () => {
   const sent: Goat2ResolveRequest[] = [];
   let dock!: V1RequestDock;
+  // The composer's text outlives its page.
+  let stored = "";
   function Dock({ open }: { open: ReadonlyArray<Goat2OpenRequest> }) {
-    const [draft, setDraft] = useState("");
+    const [draft, setDraftState] = useState(stored);
+    const setDraft = (text: string) => { stored = text; setDraftState(text); };
     dock = useV1RequestDock({ threadId: "t-1", openRequests: open, requestItems: {}, draft, setDraft, resolve: async (body) => { sent.push(body); return null; } });
     return <>{dock.drawer}<div data-primary="">{dock.primary}</div><output>{draft}</output></>;
   }
