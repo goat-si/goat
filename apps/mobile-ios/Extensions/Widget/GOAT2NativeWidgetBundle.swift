@@ -99,7 +99,7 @@ private struct GoatAgentStatusWidgetView: View {
                     HStack(spacing: 6) {
                         Image(systemName: row.phase.symbolName)
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(phaseColor(row.phase))
+                            .foregroundStyle(row.phase.color)
                         Text(row.threadTitle)
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(.primary)
@@ -107,7 +107,7 @@ private struct GoatAgentStatusWidgetView: View {
                         Spacer(minLength: 4)
                         Text(row.status)
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(phaseColor(row.phase))
+                            .foregroundStyle(row.phase.color)
                             .lineLimit(1)
                     }
                 }
@@ -132,17 +132,6 @@ private struct GoatAgentStatusWidgetView: View {
         }
         return activity.activeCount == 1 ? "1 active agent" : "\(activity.activeCount) active agents"
     }
-
-    private func phaseColor(_ phase: WidgetAgentActivityPhase) -> Color {
-        switch phase {
-        case .waitingForApproval: return .orange
-        case .waitingForInput: return .indigo
-        case .failed: return .red
-        case .completed: return .green
-        case .stale: return .secondary
-        case .starting, .running: return .cyan
-        }
-    }
 }
 
 // MARK: - Lock Screen & Dynamic Island Live Activity
@@ -160,23 +149,7 @@ private struct GoatAgentActivityLiveActivity: Widget {
                         .lineLimit(1)
                     Spacer(minLength: 0)
                 }
-                ForEach(state.activities.prefix(4)) { row in
-                    HStack(spacing: 6) {
-                        Text(row.threadTitle)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Text(row.projectTitle)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Spacer(minLength: 6)
-                        Text(row.status)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(livePhaseColor(row.phase))
-                            .layoutPriority(1)
-                    }
-                }
+                GoatAgentActivityRows(state: state, maxRows: 4, maxHeight: 108)
             }
             .padding(14)
             .widgetURL(state.resolvedDeepLinkURL())
@@ -198,23 +171,11 @@ private struct GoatAgentActivityLiveActivity: Widget {
                     if let hero {
                         Text(hero.status)
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(livePhaseColor(hero.phase))
+                            .foregroundStyle(hero.phase.color)
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(state.activities.prefix(3)) { row in
-                            HStack(spacing: 6) {
-                                Text(row.threadTitle)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                Text(row.status)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(livePhaseColor(row.phase))
-                            }
-                        }
-                    }
+                    GoatAgentActivityRows(state: state, maxRows: 3, maxHeight: 100)
                     .widgetURL(state.resolvedDeepLinkURL())
                 }
             } compactLeading: {
@@ -223,11 +184,11 @@ private struct GoatAgentActivityLiveActivity: Widget {
             } compactTrailing: {
                 Image(systemName: hero?.phase.symbolName ?? "circle.dashed")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(livePhaseColor(hero?.phase ?? .running))
+                    .foregroundStyle((hero?.phase ?? .running).color)
             } minimal: {
                 Image(systemName: hero?.phase.symbolName ?? "terminal")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(livePhaseColor(hero?.phase ?? .running))
+                    .foregroundStyle((hero?.phase ?? .running).color)
             }
             .widgetURL(state.resolvedDeepLinkURL())
         }
@@ -243,17 +204,6 @@ private struct GoatAgentActivityLiveActivity: Widget {
             return "Agent status out of date"
         }
         return state.activeCount == 1 ? "1 active agent" : "\(state.activeCount) active agents"
-    }
-
-    private func livePhaseColor(_ phase: WidgetAgentActivityPhase) -> Color {
-        switch phase {
-        case .waitingForApproval: return .orange
-        case .waitingForInput: return .indigo
-        case .failed: return .red
-        case .completed: return .green
-        case .stale: return .secondary
-        case .starting, .running: return .cyan
-        }
     }
 }
 #endif

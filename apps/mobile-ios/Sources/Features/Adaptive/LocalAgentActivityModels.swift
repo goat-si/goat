@@ -31,6 +31,10 @@ public struct AgentActivityRow: Codable, Hashable, Sendable {
     public var status: String
     public var updatedAt: Date
     public var deepLink: String
+    /// The request the card can answer. Optional, so a card that an older build started still decodes.
+    public var approval: AgentActivityApproval?
+    /// The run the card can stop.
+    public var runID: String?
 
     public init(
         environmentID: String,
@@ -41,8 +45,12 @@ public struct AgentActivityRow: Codable, Hashable, Sendable {
         phase: AgentActivityPhase,
         status: String,
         updatedAt: Date,
-        deepLink: String
+        deepLink: String,
+        approval: AgentActivityApproval? = nil,
+        runID: String? = nil
     ) {
+        self.approval = approval
+        self.runID = runID
         self.environmentID = environmentID
         self.threadID = threadID
         self.projectTitle = projectTitle
@@ -88,6 +96,8 @@ public struct AgentActivityContent: Codable, Hashable, Sendable {
             var stale = row
             stale.phase = .stale
             stale.status = Self.staleHeaderStatus
+            stale.approval = nil
+            stale.runID = nil
             return stale
         }
         return copy
@@ -106,6 +116,9 @@ public struct LocalActivityThread: Hashable, Sendable {
     public var runStatus: String?
     public var runEndedAt: Date?
     public var updatedAt: Date
+    /// What the card can answer or stop. Set after the threads are collected.
+    public var approval: AgentActivityApproval?
+    public var runID: String?
 
     public init(
         environmentID: String,
@@ -242,6 +255,8 @@ public struct LocalAgentActivityInput: Hashable, Sendable {
 public enum LocalAgentActivity {
     public static let recentEndInterval: TimeInterval = 600
     public static let maxRows = 4
+    /// ActivityKit allows 4 KB for the content and the attributes together.
+    static let maxEncodedBytes = 3_800
 
     public static func statusLabel(_ phase: AgentActivityPhase) -> String {
         switch phase {
@@ -290,7 +305,9 @@ public enum LocalAgentActivity {
                     phase: phase,
                     status: statusLabel(phase),
                     updatedAt: thread.updatedAt,
-                    deepLink: deepLink(environmentID: thread.environmentID, threadID: thread.threadID)
+                    deepLink: deepLink(environmentID: thread.environmentID, threadID: thread.threadID),
+                    approval: phase == .waitingForApproval ? thread.approval : nil,
+                    runID: phase == .running ? thread.runID : nil
                 )
             )
         }
@@ -307,13 +324,36 @@ public enum LocalAgentActivity {
             return left.offset < right.offset
         }.map(\.element)
         let activeCount = ranked.filter { activePhases.contains($0.phase) }.count
-        return AgentActivityContent(
+        return fitted(AgentActivityContent(
             title: "GOAT",
             subtitle: "Agent work in progress",
             activeCount: activeCount,
             updatedAt: now,
-            activities: Array(ranked.prefix(maxRows))
-        )
+            activities: withOneActionRow(Array(ranked.prefix(maxRows)))
+        ))
+    }
+
+    /// The system refuses a larger card. The last rows without buttons go first.
+    private static func fitted(_ content: AgentActivityContent) -> AgentActivityContent {
+        var content = content
+        while content.activities.count > 1, let size = try? JSONEncoder().encode(content).count, size > maxEncodedBytes,
+              let last = content.activities.lastIndex(where: { $0.approval == nil && $0.runID == nil }) {
+            content.activities.remove(at: last)
+        }
+        return content
+    }
+
+    /// The card has room for the buttons of one row: a request, or a run while nothing waits for the person.
+    private static func withOneActionRow(_ rows: [AgentActivityRow]) -> [AgentActivityRow] {
+        let waits = rows.contains { $0.phase == .waitingForApproval || $0.phase == .waitingForInput }
+        let action = rows.firstIndex { $0.approval != nil } ?? (waits ? nil : rows.firstIndex { $0.runID != nil })
+        return rows.enumerated().map { index, row in
+            guard index != action else { return row }
+            var plain = row
+            plain.approval = nil
+            plain.runID = nil
+            return plain
+        }
     }
 
     /// `encodeURIComponent`: percent-encode every UTF-8 byte outside the unreserved set.

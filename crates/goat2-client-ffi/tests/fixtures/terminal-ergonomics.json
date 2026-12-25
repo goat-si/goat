@@ -1,0 +1,75 @@
+{
+ "description": "Key bar and pinch rules of the terminal. Replayed by Rust, Swift and Kotlin.",
+ "keyBars": [
+  {
+   "isMac": false,
+   "keys": [
+    { "id": "up", "bytes": "\u001b[A" },
+    { "id": "down", "bytes": "\u001b[B" },
+    { "id": "left", "bytes": "\u001b[D" },
+    { "id": "right", "bytes": "\u001b[C" },
+    { "id": "escape", "bytes": "\u001b" },
+    { "id": "ctrl", "bytes": null },
+    { "id": "alt", "bytes": null },
+    { "id": "tab", "bytes": "\t" },
+    { "id": "ctrl_c", "bytes": "\u0003" },
+    { "id": "paste", "bytes": null },
+    { "id": "clear", "bytes": null },
+    { "id": "tilde", "bytes": "~" },
+    { "id": "pipe", "bytes": "|" },
+    { "id": "slash", "bytes": "/" },
+    { "id": "dash", "bytes": "-" },
+    { "id": "home", "bytes": "\u001b[H" },
+    { "id": "end", "bytes": "\u001b[F" },
+    { "id": "page_up", "bytes": "\u001b[5~" },
+    { "id": "page_down", "bytes": "\u001b[6~" },
+    { "id": "shift_tab", "bytes": "\u001b[Z" },
+    { "id": "shift_left", "bytes": "\u001b[1;2D" },
+    { "id": "compose", "bytes": null },
+    { "id": "browse", "bytes": null }
+   ]
+  },
+  {
+   "isMac": true,
+   "keys": [
+    { "id": "up", "bytes": "\u001b[A" },
+    { "id": "down", "bytes": "\u001b[B" },
+    { "id": "left", "bytes": "\u001b[D" },
+    { "id": "right", "bytes": "\u001b[C" },
+    { "id": "escape", "bytes": "\u001b" },
+    { "id": "cmd", "bytes": null },
+    { "id": "ctrl", "bytes": null },
+    { "id": "tab", "bytes": "\t" },
+    { "id": "ctrl_c", "bytes": "\u0003" },
+    { "id": "paste", "bytes": null },
+    { "id": "clear", "bytes": null },
+    { "id": "tilde", "bytes": "~" },
+    { "id": "pipe", "bytes": "|" },
+    { "id": "slash", "bytes": "/" },
+    { "id": "dash", "bytes": "-" },
+    { "id": "home", "bytes": "\u001b[H" },
+    { "id": "end", "bytes": "\u001b[F" },
+    { "id": "page_up", "bytes": "\u001b[5~" },
+    { "id": "page_down", "bytes": "\u001b[6~" },
+    { "id": "shift_tab", "bytes": "\u001b[Z" },
+    { "id": "shift_left", "bytes": "\u001b[1;2D" },
+    { "id": "compose", "bytes": null },
+    { "id": "browse", "bytes": null }
+   ]
+  }
+ ],
+ "pinches": [
+  { "start": 10.5, "scale": 1, "size": 10.5 },
+  { "start": 10.5, "scale": 1.02, "size": 10.5 },
+  { "start": 10.5, "scale": 1.2, "size": 12.5 },
+  { "start": 10, "scale": 1.225, "size": 12.5 },
+  { "start": 12, "scale": 0.8, "size": 9.5 },
+  { "start": 10.5, "scale": 3, "size": 14 },
+  { "start": 10.5, "scale": 0.1, "size": 6 },
+  { "start": 14, "scale": 0.999, "size": 14 },
+  { "start": 10.5, "scale": 0, "size": 10.5 },
+  { "start": 10.5, "scale": -2, "size": 10.5 },
+  { "start": 20, "scale": 1, "size": 14 },
+  { "start": 2, "scale": 1, "size": 6 }
+ ]
+}

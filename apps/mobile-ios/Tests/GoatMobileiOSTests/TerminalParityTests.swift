@@ -38,8 +38,8 @@ final class TerminalParityTests: XCTestCase {
         XCTAssertEqual(copy.message, "This stops their running processes and clears their histories: \"One\", \"Two\".")
     }
     func testKeyOrderAndModifierLatch() {
-        XCTAssertEqual(terminalToolbarKeys(isMac: false), ["↑", "↓", "←", "→", "esc", "ctrl", "alt", "tab", "paste", "clear", "~", "|", "/", "-", "home", "end", "pgup", "pgdn", "compose", "browse"])
-        XCTAssertEqual(Array(terminalToolbarKeys(isMac: true)[5...6]), ["cmd", "ctrl"])
+        XCTAssertEqual(terminalKeyBarKeys(isMac: false), ["↑", "↓", "←", "→", "esc", "ctrl", "alt", "tab", "Ctrl+C", "paste", "clear", "~", "|", "/", "-", "home", "end", "pgup", "pgdn", "⇧tab", "⇧←", "compose", "browse"])
+        XCTAssertEqual(Array(terminalKeyBarKeys(isMac: true)[5...6]), ["cmd", "ctrl"])
         var modifier = TerminalPendingModifier()
         modifier.toggle(.ctrl)
         XCTAssertEqual(modifier.consume("c"), "\u{3}")
