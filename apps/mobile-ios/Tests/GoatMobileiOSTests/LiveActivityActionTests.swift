@@ -155,8 +155,11 @@ final class LiveActivityActionTests: XCTestCase {
     private final class Lists: @unchecked Sendable {
         private let lock = NSLock()
         private var value: [[String: Any]]?
+        private var count = 0
         init(_ value: [[String: Any]]?) { self.value = value }
         var items: [[String: Any]]? { get { lock.withLock { value } } set { lock.withLock { value = newValue } } }
+        var answered: Int { lock.withLock { count } }
+        func noteAnswer() { lock.withLock { count += 1 } }
     }
 
     private nonisolated static func request(_ id: String = "a1", prompt: String? = "make") -> [String: Any] {
@@ -192,6 +195,10 @@ final class LiveActivityActionTests: XCTestCase {
         return Phone(client: client, bridge: bridge, socket: socket, lists: lists)
     }
 
+    private static func pause() async {
+        try? await Task.sleep(for: .milliseconds(20)) // discipline-allow: test-fixed-sleep the step of a loop that waits for a condition
+    }
+
     /// Plays the computer: answers each list that the phone asks for on purpose, until the test is over.
     private func serve(_ phone: Phone) -> Task<Void, Never> {
         Task { @MainActor in
@@ -204,8 +211,9 @@ final class LiveActivityActionTests: XCTestCase {
                     phone.bridge.emitInboundFrame(environmentID: Self.env, socketID: phone.socket, rawJSON: LiveGoatCoreClientProjections.encodeJSON([
                         "type": "inbox", "subId": subID, "items": items,
                     ]))
+                    phone.lists.noteAnswer()
                 }
-                try? await Task.sleep(for: .milliseconds(20))
+                await Self.pause()
             }
         }
     }
@@ -266,7 +274,9 @@ final class LiveActivityActionTests: XCTestCase {
         defer { server.cancel() }
         await runtime(phone.client).perform(answer(), timeLimit: .milliseconds(300))
         phone.lists.items = [Self.request()]
-        try await Task.sleep(for: .milliseconds(300))
+        for _ in 0..<500 where phone.lists.answered == 0 { await Self.pause() }
+        XCTAssertEqual(phone.lists.answered, 1, "the list came after the time limit")
+        await phone.client.waitForDrainIdle()
         XCTAssertEqual(phone.sent("resolve_request").count, 0)
         XCTAssertEqual(phone.bridge.outboxEntries.count, 0, "an answer from the card never waits in the outbox")
     }
