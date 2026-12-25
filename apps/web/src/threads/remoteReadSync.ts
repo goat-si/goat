@@ -16,7 +16,7 @@ export const REMOTE_READ_RETRY_MS = 30_000;
 /** Commands with remote read marks on the way at once, across machines: each opens a Pen stream to its machine. */
 export const MAX_REMOTE_READS_IN_FLIGHT = 4;
 
-/** Remote reads that no person made (attendedRead.ts): sent as such, and never in one command with a person's own. */
+/** Remote reads that no person made (readByPerson): sent as such, and never in one command with a person's own. */
 const unattended = new Set<string>();
 export function attendRemoteReads(keys: readonly string[], attended: boolean): void {
   for (const key of keys) if (attended) unattended.delete(key); else unattended.add(key);

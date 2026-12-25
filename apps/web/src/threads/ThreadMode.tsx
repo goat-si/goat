@@ -37,13 +37,14 @@ import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextThreadRedirect } from "../ui-state/history.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useNeedsYouCount } from "../requests/inboxCountFeed.ts";
-import { readByPerson, useAttendedRead } from "./attendedRead.ts";
 import { markThreadsRead } from "./markThreadsRead.ts";
 import { ReadVisits, type ReadPosition } from "./readState.ts";
 import {
   getManualUnreadThreadIds,
   isThreadManuallyUnread,
   markThreadUnread,
+  readByPerson,
+  useAttendedRead,
   useManualUnreadThreads,
 } from "./useReadBaselines.ts";
 import { runWithThreadConfirmation } from "./threadConfirmations.ts";

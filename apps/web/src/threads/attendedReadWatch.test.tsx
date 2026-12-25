@@ -4,10 +4,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CommandBody, CommandResult } from "../host/wire.ts";
 
-const state = vi.hoisted(() => ({ client: null as unknown, manual: false }));
+const state = vi.hoisted(() => ({ client: null as unknown }));
 vi.mock("../host/HostProvider.tsx", () => ({ useClient: () => state.client }));
-vi.mock("./useReadBaselines.ts", () => ({ isThreadManuallyUnread: () => state.manual }));
-import { useAttendedRead } from "./attendedRead.ts";
+import { markThreadUnread, resetManualUnreadForTests, useAttendedRead } from "./useReadBaselines.ts";
 import "./attendedReadWatch.ts";
 
 const sent: CommandBody[] = [];
@@ -37,7 +36,7 @@ beforeEach(() => {
   vi.spyOn(window, "addEventListener").mockImplementation((type: string, heard: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
     if (type === "pointerdown") listeners.push(heard as (event: Event) => void); else add(type, heard, options);
   });
-  sent.length = 0; seq = 5; answer = { ok: true }; attends = true; machine = undefined; state.manual = false;
+  sent.length = 0; seq = 5; answer = { ok: true }; attends = true; machine = undefined; resetManualUnreadForTests();
   state.client = {
     getSnapshot: () => ({ state: { cards: { t1: { id: "t1", appliedSeq: seq, machine } } } }),
     readAttended: () => attends,
@@ -94,9 +93,9 @@ it("does nothing without focus, for a thread marked unread by hand, or for a hos
   vi.mocked(document.hasFocus).mockReturnValue(false);
   input();
   vi.mocked(document.hasFocus).mockReturnValue(true);
-  state.manual = true;
+  markThreadUnread("t1");
   input();
-  state.manual = false;
+  resetManualUnreadForTests();
   attends = false;
   input();
   expect(sent).toEqual([]);

@@ -45,8 +45,7 @@ import { hasVisibleBotChatActivity, localizeAskAnswer } from "../bot-home/botCha
 import { addComposerFolders, notifyFileAttachmentsUnavailable } from "../surfaces.ts";
 import { Face } from "../bot-home/Face.tsx";
 import { executeReturnToBotAction, sendComputerUseControl } from "../threads/thread-mode/computerUse.ts";
-import { readByPerson, useAttendedRead } from "../threads/attendedRead.ts";
-import { clearThreadManualUnread, isThreadManuallyUnread } from "../threads/useReadBaselines.ts";
+import { clearThreadManualUnread, isThreadManuallyUnread, readByPerson, useAttendedRead } from "../threads/useReadBaselines.ts";
 import { QueuedMessages } from "../threads/QueuedMessages.tsx";
 import { buildGoalControlCommand } from "@goat2/client/goal-control";
 import { isQueueRevisionMismatch } from "@goat2/client/queue-rpc";

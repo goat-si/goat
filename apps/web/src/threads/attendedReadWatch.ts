@@ -1,5 +1,5 @@
 // Sends an attended read on the first input after something arrived in the open conversation, at most every 3 s
-// (attendedRead.ts loads this after the first frame).
+// (useAttendedRead loads this after the first frame).
 import type { HostClient } from "../host/client.ts";
 import type { CommandBody } from "../host/wire.ts";
 import { isThreadManuallyUnread } from "./useReadBaselines.ts";

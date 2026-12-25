@@ -203,3 +203,19 @@ export function useReadBaselines(ui: UiState, setUi: UiStore["set"]): void {
     return stop;
   }, [client, ui.hostReadState, ui.firstSeenAnswers, ui.readPositions, ui.readBaselineDone, ui.readMarks, setUi]);
 }
+
+/** The browser is handling an input of the person right now (a click that opened the conversation, say). A window that
+ * marks its open conversation read without one moves the unread dot and leaves the phone's alert alone. */
+export const readByPerson = (): boolean => !!navigator.userActivation?.isActive;
+
+/** Reads the open conversation once the person is really there: the first real input clears the phone. */
+export function useAttendedRead(key: string | null | undefined): void {
+  const client = useClient();
+  // ratchet-allow react-effect-hooks -- Listens to window input for as long as a conversation is open.
+  useEffect(() => {
+    if (!key) return;
+    let stop: (() => void) | null | undefined;
+    void import("./attendedReadWatch.ts").then((m) => { if (stop !== null) stop = m.watchAttendedReads(client, key); });
+    return () => { stop?.(); stop = null; };
+  }, [client, key]);
+}
