@@ -208,6 +208,12 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             if let Some(stamp) = &e.bot_api_origin {
                 card.bot_api_origin = Some(stamp.clone());
             }
+            if let Some(client) = &e.origin_client {
+                card.origin_client = Some(client.clone());
+            }
+            if let Some(job) = &e.external_job_id {
+                card.external_job_id = Some(job.clone());
+            }
         }
         LogEvent::InputAccepted(e) => {
             card.persistence_paused_run_id = None;

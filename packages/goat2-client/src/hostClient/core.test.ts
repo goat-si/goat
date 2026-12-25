@@ -117,6 +117,27 @@ describe("desktop push and launch paging", () => {
     }
   });
 
+  it("leaves the threads of external jobs out of project pages only on a host that serves jobs", () => {
+    const { client, sent, deliver, transition } = setup();
+    const statusId = () => sent.filter((f) => f.type === "subscribe_host_status").at(-1)!.subId;
+    const cards = () => sent.filter((f) => f.type === "subscribe_cards").at(-1)! as { subId: string; projectPage?: object };
+    deliver({ type: "host_status", subId: statusId(), launchPages: true, externalJobs: true });
+    expect(cards().projectPage).toEqual({ kind: "initial", launchChildren: true, foldExternalJobs: true });
+    deliver({ type: "card_page", subId: cards().subId, pages: [{ projectId: "p", before: "c1", totalCount: 9, remaining: 5 }] });
+    deliver({ type: "cards_caught_up", subId: cards().subId, cardSeq: 1 });
+    void client.projectPages.next(client.projectPages.getSnapshot()[0]!);
+    expect(cards().projectPage).toMatchObject({ kind: "next", projectId: "p", foldExternalJobs: true });
+    // Every page is here, and the host still holds job threads: search and an opened thread ask it.
+    client.projectPages.replace([]);
+    expect(client.projectPages.partial).toBe(true);
+    void client.projectPages.search("billing");
+    expect(cards().projectPage).toEqual({ kind: "search", query: "billing" });
+    transition("closed");
+    transition("open");
+    deliver({ type: "host_status", subId: statusId(), launchPages: true });
+    expect(cards().projectPage).toEqual({ kind: "initial", launchChildren: true });
+  });
+
   it("opts into crossMachineLaunchChildren when advertised and falls back cleanly on bad_frame", () => {
     const { sent, deliver, transition } = setup();
     const statusId = () => sent.filter((f) => f.type === "subscribe_host_status").at(-1)!.subId;

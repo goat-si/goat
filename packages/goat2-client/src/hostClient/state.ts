@@ -9,7 +9,7 @@ import { HostStatusFeed } from "../hostStatus.ts";
 import { ArtifactsFeedController } from "../artifactsFeed.ts";
 import { Outbox } from "../outbox.ts";
 import type { CardWatcherEntry } from "../snapshotCache.ts";
-import type { HostClientOptions, HostClientPlatform, HostClientTransport, HostTimer } from "./platform.ts";
+import type { HostClientOptions, HostClientPlatform, HostClientTransport, HostTimer, JoinedFeed } from "./platform.ts";
 import type { TimerPort } from "../ports.ts";
 import { VcsReadGates } from "../vcsReadGate.ts";
 import type { CommandBody, CommandResult, FrameOf } from "../wire.ts";
@@ -115,7 +115,13 @@ export abstract class HostClientState {
   protected usageWatchers = 0;
   protected usageSubId: string | null = null;
   protected usagePending = new Map<string, import("../feedCommands.ts").UsagePendingEntry<UsageLedgerSnapshot, HostTimer>>();
-  protected readonly hostStatusFeed = new HostStatusFeed((frame) => this.send(frame), () => "host-status-" + (++this.subCounter));
+  /** What a feed that follows the connection needs: a way to send, and subscription ids of its own. */
+  protected readonly sendFrame = (frame: ClientFrame) => this.send(frame);
+  protected readonly connectionOpen = (): boolean => this.snapshot.connection === "open";
+  protected readonly nextSubId = (prefix: string) => `${prefix}-${++this.subCounter}`;
+  /** Feeds whose code loads after the client (HostClientConnection.joinFeed). */
+  protected readonly joinedFeeds: JoinedFeed[] = [];
+  protected readonly hostStatusFeed = new HostStatusFeed(this.sendFrame, () => this.nextSubId("host-status"));
   /** Remote thread views whose machine could not be reached: each subscribes again from its cursor after a backoff. */
   protected readonly remoteThreadRecovery = new RemoteThreadRecovery<HostTimer>(this.timers, (threadId) => this.resumeRemoteThreadView(threadId));
   /** The latest host_status flags (@goat2/client readHostStatusFlags), published in stages by the status watcher. */
@@ -145,39 +151,39 @@ export abstract class HostClientState {
   protected readonly tempWebAlertListeners = new Set<(alert: import("@goat2/contracts-rs").TemporaryWebSessionAlert) => void>();
   protected previewDisconnectEpoch = 0;
   /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
-  protected readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
+  protected readonly phonesFeed = new PhonesFeedController(this.sendFrame, this.nextSubId, this.hostStatusFeed);
   /** Pull request refresh epochs (C-3b, pullRequestRefreshes.ts): subscribed while host_status says threadPrTracking. */
-  protected readonly pullRequestRefreshesFeed = new PullRequestRefreshesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
+  protected readonly pullRequestRefreshesFeed = new PullRequestRefreshesFeedController(this.sendFrame, this.nextSubId, this.hostStatusFeed);
   /** Durable artifacts per machine (GOAT Artifacts P1-D, artifacts.ts): subscribed while a view uses a machine. */
-  protected readonly artifactsFeed = new ArtifactsFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed, (frame) => this.command(frame), {
+  protected readonly artifactsFeed = new ArtifactsFeedController(this.sendFrame, this.nextSubId, this.hostStatusFeed, (frame) => this.command(frame), {
     setTimeout: (run, ms) => this.platform.timers.setTimeout(run, ms),
     clearTimeout: (timer) => this.platform.timers.clearTimeout(timer),
   });
   /** Live memory status feed (MS-H subscribe_memory -> memory_status). */
-  protected readonly memoryFeed = new MemoryStatusFeedController((frame) => this.send(frame), () => `memory-${++this.subCounter}`, this.timers);
+  protected readonly memoryFeed = new MemoryStatusFeedController(this.sendFrame, () => this.nextSubId("memory"), this.timers);
   /** Every machine's provider limits (fleetUsageFeed.ts): subscribed only while host_status.fleetUsage says the host serves it. */
-  protected readonly fleetUsageFeed = new FleetUsageFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
+  protected readonly fleetUsageFeed = new FleetUsageFeedController(this.sendFrame, this.nextSubId, this.hostStatusFeed);
   /** The host's bot attention events (attentionFeed.ts): one cursor-resumed subscription while anything watches. */
-  protected readonly attentionFeed = new AttentionFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`);
+  protected readonly attentionFeed = new AttentionFeedController(this.sendFrame, this.nextSubId);
   /** Another machine's projects (remoteProjectsFeed.ts): subscribed only while host_status.remoteProjects says the host routes them. */
-  protected readonly threadGroupsFeed = new ThreadGroupsFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
-  protected readonly remoteProjectsFeed = new RemoteProjectsFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);
+  protected readonly threadGroupsFeed = new ThreadGroupsFeedController(this.sendFrame, this.nextSubId, this.hostStatusFeed);
+  protected readonly remoteProjectsFeed = new RemoteProjectsFeedController(this.sendFrame, this.nextSubId, this.hostStatusFeed);
   /** Per-machine remote settings & providers feeds (P1 machine-scoped settings). */
   protected readonly remoteSettingsFeeds = new RemoteSettingsFeedRegistry<ServerProviderEntry>({
-    isOpen: () => this.snapshot.connection === "open",
+    isOpen: this.connectionOpen,
     capability: () => this.hostFlags.remoteSettingsSupported,
-    send: (frame) => this.send(frame),
-    nextSubId: (prefix) => `${prefix}-${++this.subCounter}`,
+    send: this.sendFrame,
+    nextSubId: this.nextSubId,
   }, {
     sanitizeProviders: (raw) => this.platform.sanitizeProviders(raw),
     onWatcherError: (error) => this.platform.error("Remote host settings watcher failed", error),
   });
   /** Per-machine Settings > Storage cleanup feeds and runs (R2 remote parity S4). */
   protected readonly remoteStorage = new RemoteStorageCleanupRegistry({
-    isOpen: () => this.snapshot.connection === "open",
+    isOpen: this.connectionOpen,
     capability: () => this.hostFlags.remoteStorageSupported,
-    send: (frame) => this.send(frame),
-    nextSubId: (prefix) => `${prefix}-${++this.subCounter}`,
+    send: this.sendFrame,
+    nextSubId: this.nextSubId,
     newKey: () => newId(),
     command: (frame, clientRequestId) => this.command(frame, clientRequestId),
   }, this.timers);

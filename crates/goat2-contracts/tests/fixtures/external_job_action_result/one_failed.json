@@ -1,0 +1,14 @@
+{
+  "jobId": "job_5f0c1d2e3b4a49687a8b9c0d1e2f3a4b",
+  "affected": 1,
+  "failed": [
+    {
+      "threadId": "thr_ci",
+      "machine": {
+        "nodeId": "build-box",
+        "name": "Build Box"
+      },
+      "message": "Build Box is not reachable."
+    }
+  ]
+}
