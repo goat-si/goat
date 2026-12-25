@@ -189,6 +189,13 @@ impl LoopbackPenWsServer {
                                     .any(|t| t.as_str() == Some(CODEC_SCHEMA_BINARY_V1))
                             });
                             let mut granted = vec![goat2_contracts::CLIENT_WS_ZSTD_CAP];
+                            let offered_ping = v["offer"].as_array().is_some_and(|arr| {
+                                arr.iter()
+                                    .any(|t| t.as_str() == Some(goat2_contracts::CLIENT_PING_CAP))
+                            });
+                            if offered_ping {
+                                granted.push(goat2_contracts::CLIENT_PING_CAP);
+                            }
                             if grant_schema_binary && offered_sb {
                                 granted.push(CODEC_SCHEMA_BINARY_V1);
                                 granted.push(FLOW_CREDIT_WINDOW_V1);
@@ -446,6 +453,18 @@ fn r18a_send_text_auto_routes_gsb1_when_negotiated_and_falls_back_to_utf8_text()
     grant_rx2
         .recv_timeout(Duration::from_secs(5))
         .expect("fallback grant observed");
+    assert!(
+        handle
+            .pen_transport()
+            .is_client_ping_granted("sock-fallback".into()),
+        "a managed socket offers client-ping/1 by itself"
+    );
+    assert_eq!(
+        handle
+            .pen_transport()
+            .send_client_ping("sock-fallback".into()),
+        Ok(1)
+    );
 
     let fallback_msg = r#"{"type":"subscribe_cards","subId":"sub-fallback"}"#.to_owned();
     handle
@@ -491,6 +510,18 @@ fn r18a_send_text_auto_routes_gsb1_when_negotiated_and_falls_back_to_utf8_text()
     grant_rx3
         .recv_timeout(Duration::from_secs(5))
         .expect("optout grant observed");
+    assert!(
+        handle
+            .pen_transport()
+            .is_client_ping_granted("sock-optout".into()),
+        "a managed socket offers client-ping/1 by itself"
+    );
+    assert_eq!(
+        handle
+            .pen_transport()
+            .send_client_ping("sock-optout".into()),
+        Ok(1)
+    );
 
     let optout_msg = r#"{"type":"subscribe_cards","subId":"sub-optout"}"#.to_owned();
     handle
