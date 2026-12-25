@@ -1,3 +1,5 @@
+import { localizeDurationText } from "../durationText.ts";
+import type { WebLocale } from "../i18n/index.ts";
 import { uiText } from "./uiText.ts";
 import { uiDateTimeFormat } from "../uiDateTime.ts";
 
@@ -22,4 +24,8 @@ export function duration(fromIso: string, toIso: string): string {
   if (m < 60) return r ? `${m}m ${r}s` : `${m}m`;
   const h = Math.floor(m / 60);
   return `${h}h ${m % 60}m`;
+}
+/** duration() with its units in the interface language ("4분 12초" in Korean). */
+export function localDuration(fromIso: string, toIso: string, locale: WebLocale): string {
+  return localizeDurationText(duration(fromIso, toIso), locale);
 }
