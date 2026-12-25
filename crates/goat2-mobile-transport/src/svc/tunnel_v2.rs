@@ -19,6 +19,7 @@
 //! Phone dials never send a relay entitlement, so none is attached here.
 
 use super::{Cancel, ClockReading, SvcClock, SystemSvcClock, lock};
+use crate::liveness::Liveness;
 use crate::pen::wire::{
     CHANNEL_CONTROL, CHANNEL_PARAM, DIAL_RACE_TIMEOUT, FRAME_CLOSE, FRAME_DATA, HEADER_LEN,
     INBOUND_SILENCE_WATCHDOG, MAX_RELAY_MESSAGE, MuxFrame, PING_INTERVAL,
@@ -78,6 +79,8 @@ pub struct TunnelConfig {
     pub ping_interval: Duration,
     /// A socket that receives nothing for this long ends with 4408.
     pub inbound_silence: Duration,
+    /// Tells every socket when the app is in the foreground (shorter times) and when to check at once.
+    pub liveness: Liveness,
 }
 
 impl Default for TunnelConfig {
@@ -93,6 +96,7 @@ impl Default for TunnelConfig {
             retry_after_failure: PING_INTERVAL,
             ping_interval: PING_INTERVAL,
             inbound_silence: INBOUND_SILENCE_WATCHDOG,
+            liveness: Liveness::process(),
         }
     }
 }
@@ -243,6 +247,22 @@ impl Tunnels {
         }
     }
 
+    /// [Self::retire] for the tunnels that are stale now: silent for too long, or their last message lies across a device
+    /// sleep. Returns how many there were.
+    pub fn retire_stale(&self) -> usize {
+        let socks: Vec<_> = lock(&self.inner.state).socks.values().cloned().collect();
+        let now = self.inner.clock.now();
+        let stale: Vec<_> = socks
+            .into_iter()
+            .filter(|s| s.is_stale(now, lock(&s.state).last_recv))
+            .collect();
+        for s in &stale {
+            s.forget_in_map();
+            s.retire();
+        }
+        stale.len()
+    }
+
     /// A session to `node_id` through `relay_url`: a tunnel session where the relay is known to offer tunnels, a
     /// `/v1/client` socket otherwise (starting a background probe when one is due). `cancel` abandons the dial; a
     /// tunnel upgrade shared with other dials goes on for them.
@@ -376,15 +396,31 @@ fn process_tunnels() -> &'static Mutex<Vec<Weak<TunnelsInner>>> {
 /// network path change or a long background stay no open tunnel takes a new session; each ends with its last one.
 /// Returns how many sets were reached.
 pub fn retire_process_tunnels() -> usize {
-    let live: Vec<Tunnels> = lock(process_tunnels())
-        .iter()
-        .filter_map(Weak::upgrade)
-        .map(|inner| Tunnels { inner })
-        .collect();
+    let live = live_tunnels();
     for t in &live {
         t.retire();
     }
     live.len()
+}
+
+fn live_tunnels() -> Vec<Tunnels> {
+    lock(process_tunnels())
+        .iter()
+        .filter_map(Weak::upgrade)
+        .map(|inner| Tunnels { inner })
+        .collect()
+}
+
+/// Tunnels open now in every set of the process.
+pub fn open_process_tunnels() -> usize {
+    live_tunnels().iter().map(Tunnels::open_tunnels).sum()
+}
+
+/// [Tunnels::retire_stale] on every set of tunnels in the process: how many sets there are and how many tunnels were
+/// stale.
+pub fn retire_stale_process_tunnels() -> (usize, usize) {
+    let live = live_tunnels();
+    (live.len(), live.iter().map(Tunnels::retire_stale).sum())
 }
 
 fn tunnel_url(
@@ -554,6 +590,11 @@ impl TunnelSock {
         self.ready.send_replace(Some(r));
     }
 
+    fn is_stale(&self, now: ClockReading, last_recv: ClockReading) -> bool {
+        let stale_after = self.cfg.liveness.stale_after(self.cfg.stale_after);
+        now.stale(last_recv, stale_after, self.cfg.sleep_gap)
+    }
+
     fn retire(self: &Arc<Self>) {
         lock(&self.state).retired = true;
         if matches!(*self.ready.borrow(), Some(Ok(()))) {
@@ -680,10 +721,7 @@ impl TunnelSock {
         let (sid, rx) = {
             let mut st = lock(&self.state);
             let now = self.clock.now();
-            if st.ended
-                || st.retired
-                || now.stale(st.last_recv, self.cfg.stale_after, self.cfg.sleep_gap)
-            {
+            if st.ended || st.retired || self.is_stale(now, st.last_recv) {
                 st.retired = true;
                 drop(st);
                 self.end_if_retired_and_empty();
@@ -956,3 +994,45 @@ impl Drop for TunnelStream {
         self.close_now(close_code::NORMAL);
     }
 }
+
+/// A running [Link] for the tests of [crate::liveness], over any stream.
+#[cfg(test)]
+pub(crate) struct TestLink(Link);
+
+#[cfg(test)]
+impl TestLink {
+    pub(crate) fn stats(&self) -> crate::liveness::LinkSnapshot {
+        self.0.stats.snapshot()
+    }
+
+    pub(crate) async fn write(&self, data: Vec<u8>) {
+        let len = data.len();
+        self.0
+            .send_data(Message::Binary(data.into()), len)
+            .await
+            .expect("the link runs");
+    }
+}
+
+/// Starts `ws` and reports the code it ends with.
+#[cfg(test)]
+pub(crate) fn test_link<S>(
+    ws: WebSocketStream<S>,
+    cfg: &TunnelConfig,
+) -> (TestLink, tokio::sync::oneshot::Receiver<u16>)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut tx = Some(tx);
+    let link = Link::start(ws, cfg, move |ev| {
+        if let LinkEvent::End(code) = ev {
+            let _ = tx.take().expect("one end").send(code);
+        }
+        true
+    });
+    (TestLink(link), rx)
+}
+
+#[cfg(test)]
+mod stale_tests;

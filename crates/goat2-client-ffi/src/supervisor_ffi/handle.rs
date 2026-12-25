@@ -129,14 +129,17 @@ fn guard_ffi_call<T>(
 }
 
 impl SupervisorHandle {
-    fn read<R>(&self, f: impl FnOnce(&ConnectionSupervisor) -> R) -> Result<R, FfiSupervisorError> {
+    pub(super) fn read<R>(
+        &self,
+        f: impl FnOnce(&ConnectionSupervisor) -> R,
+    ) -> Result<R, FfiSupervisorError> {
         guard_ffi_call(|| {
             let guard = lock_state(&self.state)?;
             Ok(f(&guard.supervisor))
         })
     }
 
-    fn mutate<R>(
+    pub(super) fn mutate<R>(
         &self,
         f: impl FnOnce(&mut ConnectionSupervisor) -> Result<R, FfiSupervisorError>,
     ) -> Result<R, FfiSupervisorError> {
@@ -332,6 +335,7 @@ impl SupervisorHandle {
         phase: FfiSupervisorLifecyclePhase,
         now_ms: u64,
     ) -> Result<(), FfiSupervisorError> {
+        super::link_recovery::follow_lifecycle(phase);
         self.mutate(|sup| {
             sup.set_lifecycle_phase(phase.into(), now_ms);
             Ok(())
@@ -346,6 +350,7 @@ impl SupervisorHandle {
     }
 
     pub fn on_background_quiesce(&self, now_ms: u64) -> Result<(), FfiSupervisorError> {
+        super::link_recovery::follow_lifecycle(FfiSupervisorLifecyclePhase::Background);
         self.mutate(|sup| {
             sup.on_background_quiesce(now_ms);
             Ok(())
