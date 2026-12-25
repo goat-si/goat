@@ -106,6 +106,11 @@ impl World {
 
     /// The same data folder on a new host, as after an app restart.
     pub async fn restart(self) -> Self {
+        self.restart_after(0).await
+    }
+
+    /// A restart after the host was off for `hours`.
+    pub async fn restart_after(self, hours: i64) -> Self {
         let Self {
             host,
             fake,
@@ -115,6 +120,14 @@ impl World {
         } = self;
         host.shutdown().await;
         drop(host);
+        let path = dir.path().join(FLOWS_FILE);
+        if hours > 0 {
+            let mut ledger = Ledger::load(&path).unwrap();
+            for flow in &mut ledger.flows {
+                flow.updated_at_ms -= hours * 60 * 60 * 1000;
+            }
+            ledger.save(&path).unwrap();
+        }
         Self::open(dir, fake, prs, generation + 1).await
     }
 

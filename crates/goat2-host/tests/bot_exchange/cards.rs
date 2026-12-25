@@ -295,3 +295,45 @@ async fn an_ordinary_thread_shows_no_card() {
     assert!(lines(&w, &thread).is_empty() && lines(&w, &b).is_empty());
     w.host.shutdown().await;
 }
+
+/// The host was off for two days with a request open. The asker still hears how it ended, and may go on.
+#[tokio::test]
+async fn an_open_request_outlives_the_age_of_an_exchange() {
+    let w = World::new().await;
+    let (a, b, c) = w.bots();
+    w.person(&a, "what does it cost").await;
+    ok(&w.send(&w.caller(&a).await, &b, "look up the price").await);
+    w.finish(&a, "I asked Scout.").await;
+    w.read(&b, "look up the price").await;
+    card_in(&w, &a, BotExchangeState::Active).await;
+    let w = w.restart_after(48).await;
+    w.read(&a, "ended without an answer").await;
+    ok(&w.send(&w.caller(&a).await, &c, "then you look it up").await);
+    assert_eq!(w.flows().len(), 1, "one exchange and one count");
+    w.host.shutdown().await;
+}
+
+/// The host forgets an exchange after a day. Its card then offers nothing that cannot be done any more.
+#[tokio::test]
+async fn the_card_of_an_old_exchange_has_no_buttons() {
+    let w = World::new().await;
+    let (a, b, _) = w.bots();
+    w.person(&a, "compare the prices").await;
+    let (ca, text) = (w.caller(&a).await, ["one", "two", "three", "four"]);
+    for (turn, text) in text.into_iter().enumerate() {
+        let (from, to) = if turn % 2 == 0 { (&a, &b) } else { (&b, &a) };
+        ok(&w.send(&w.caller(from).await, to, text).await);
+        w.read(to, text).await;
+    }
+    assert_eq!(outcome(&w.send(&ca, &b, "five").await), "hop_limit");
+    w.finish(&b, "Done.").await;
+    w.finish(&a, "Done.").await;
+    let card = card_in(&w, &a, BotExchangeState::LimitReached).await;
+    assert_eq!(card.actions, [BotExchangeAction::Continue]);
+    let w = w.restart_after(48).await;
+    eventually("a card without buttons", || {
+        (lines(&w, &a).last()).is_some_and(|(_, _, card)| card.actions.is_empty())
+    })
+    .await;
+    w.host.shutdown().await;
+}

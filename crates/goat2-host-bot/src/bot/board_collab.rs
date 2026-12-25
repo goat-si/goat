@@ -22,7 +22,7 @@
 //!   or read what only it may read.
 //!
 //! An internal run never messages another conversation of its own bot (one a channel mirrors
-//! would carry internal work out). Flows are stored (`<dataDir>/bot-board-flows.json`) before the
+//! would carry internal work out). Flows are stored (`<dataDir>/bot-exchanges.json`) before the
 //! input is sent, so a restart keeps every count (host start re-reads inputs accepted just before
 //! a stop), and the target input's internal mark is stored before the send too
 //! ([reply_sink::mark_request]); when either cannot be stored, or the stored flows cannot be read,

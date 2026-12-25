@@ -224,7 +224,7 @@ fn ms(at: i64) -> u64 {
 
 /// Every request of `flow`, the oldest first, refused ones included.
 pub(super) fn legs(host: &Host, flow: &Flow) -> Vec<BotExchangeLeg> {
-    let open = flow.stopped_at_ms.is_none();
+    let open = flow.stopped_at_ms.is_none() && flow.over_at_ms.is_none();
     let sent = flow.hops.iter().filter(|h| is_request(h)).map(|h| {
         let parent = (h.parent.as_ref()).filter(|p| flow.hops.iter().any(|h| &&h.delivery == p));
         let (state, reason) = match &h.machine {
@@ -360,7 +360,9 @@ pub(super) fn summary(host: &Host, flow: &Flow) -> Option<BotExchangeSummary> {
         }
         _ => Vec::new(),
     };
-    if legs.iter().any(|leg| leg.can_resend) {
+    if flow.over_at_ms.is_some() {
+        actions.clear();
+    } else if legs.iter().any(|leg| leg.can_resend) {
         actions.push(BotExchangeAction::Resend);
     }
     Some(BotExchangeSummary {
@@ -387,6 +389,16 @@ pub(super) fn start(host: &Host) {
     let on = host.clone();
     let task = tokio::spawn(async move {
         loop {
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            with_flows(&on, |f| {
+                let sizes = |f: &Flows| {
+                    let over = f.ledger.flows.iter().filter(|f| f.over_at_ms.is_some());
+                    (f.ledger.flows.len(), over.count())
+                };
+                let before = sizes(f);
+                f.ledger.prune(now_ms);
+                (sizes(f) != before, ())
+            });
             publish(&on);
             resend::sweep(&on);
             // Another machine that goes away or comes back changes nothing here, so cards that wait for one are looked

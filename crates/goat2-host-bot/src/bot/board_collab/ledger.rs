@@ -9,7 +9,10 @@ use goat2_contracts::{BotId, InputId, RunId, ThreadId};
 use serde::{Deserialize, Serialize};
 
 /// The file the host keeps flows in.
-pub const FLOWS_FILE: &str = "bot-board-flows.json";
+pub const FLOWS_FILE: &str = "bot-exchanges.json";
+/// Where an older GOAT keeps them. It takes every flow for hidden board work, so it must not read the ones a person sees.
+/// This file is read once, when [FLOWS_FILE] does not exist yet, and never written.
+pub const OLD_FLOWS_FILE: &str = "bot-board-flows.json";
 /// Flows kept at most (the least recently active go first).
 pub const FLOWS_MAX: usize = 256;
 /// Hops kept per flow at most: the hop cap bounds a chain, this bounds the fan-out of one flow.
@@ -266,6 +269,9 @@ pub struct Flow {
     /// Machines that have not said yet that their part has stopped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unconfirmed: Vec<String>,
+    /// Past its age: its card offers nothing any more, and then the flow goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over_at_ms: Option<i64>,
     pub updated_at_ms: i64,
 }
 
@@ -322,6 +328,9 @@ const ROOT_PREFIX: &str = "root_";
 /// Places kept at most, for inputs and for runs (the oldest go first). What lost its place hands nothing on.
 pub const PLACES_MAX: usize = 4096;
 
+/// How long a flow past its age stays, so its card can say so.
+const CARD_CLOSES_MS: i64 = 60 * 60 * 1000;
+
 /// Waits, processes and watches whose place is kept, at most, and for how long. A wait or a watch can take weeks.
 pub const WORK_MAX: usize = 1024;
 pub const WORK_TTL_MS: i64 = 90 * FLOW_TTL_MS;
@@ -330,6 +339,18 @@ pub const WORK_TTL_MS: i64 = 90 * FLOW_TTL_MS;
 pub const WORKERS_MAX: usize = 1024;
 
 impl Flow {
+    /// Whether the result of a request in it is still to come. Hidden board work is answered on the board.
+    pub fn has_open_request(&self) -> bool {
+        !self.visibility.is_internal()
+            && self.hops.iter().any(|h| {
+                !h.carried
+                    && !h.answers
+                    && matches!(h.ret, Return::Open | Return::Owed)
+                    && h.about.purpose != Some(goat2_contracts::BotMessagePurposeKnown::Status)
+                    && !h.machine.as_ref().is_some_and(|m| m.unknown)
+            })
+    }
+
     /// The id all machines know the exchange by.
     pub fn name(&self) -> &str {
         self.peer.as_ref().map_or(&self.id, |p| &p.exchange)
@@ -727,6 +748,7 @@ impl Ledger {
                     refused: Vec::new(),
                     peer: None,
                     unconfirmed: Vec::new(),
+                    over_at_ms: None,
                     hops: Vec::new(),
                     updated_at_ms: r.now_ms,
                 });
@@ -799,6 +821,7 @@ impl Ledger {
             refused: Vec::new(),
             peer: None,
             unconfirmed: Vec::new(),
+            over_at_ms: None,
             hops: Vec::new(),
             updated_at_ms: r.now_ms,
         };
@@ -1036,13 +1059,21 @@ impl Ledger {
 
     /// `delivery` is settled, with or without an answer. The first word stands.
     pub fn settle(&mut self, delivery: &str, answered: bool, now_ms: i64) -> bool {
-        let found = (self.flows.iter_mut().flat_map(|f| f.hops.iter_mut()))
-            .find(|h| h.delivery == delivery && !h.carried);
-        let Some(hop) = found.filter(|h| h.answered.is_none()) else {
-            return false;
-        };
-        (hop.answered, hop.settled_at_ms) = (Some(answered), Some(now_ms));
-        true
+        for flow in &mut self.flows {
+            let hop = flow
+                .hops
+                .iter_mut()
+                .find(|h| h.delivery == delivery && !h.carried);
+            let Some(hop) = hop else { continue };
+            if hop.answered.is_some() {
+                return false;
+            }
+            (hop.answered, hop.settled_at_ms) = (Some(answered), Some(now_ms));
+            // The asker goes on with the result, however long it took.
+            flow.updated_at_ms = flow.updated_at_ms.max(now_ms);
+            return true;
+        }
+        false
     }
 
     /// Whether a person stopped the exchange `flow` belongs to.
@@ -1294,6 +1325,7 @@ impl Ledger {
             refused: Vec::new(),
             peer: None,
             unconfirmed: Vec::new(),
+            over_at_ms: None,
             hops: vec![Hop {
                 delivery: delivery.to_owned(),
                 from: to.clone(),
@@ -1368,6 +1400,7 @@ impl Ledger {
             refused: Vec::new(),
             peer: None,
             unconfirmed: Vec::new(),
+            over_at_ms: None,
             hops: Vec::new(),
             updated_at_ms: now_ms,
         });
@@ -1684,13 +1717,25 @@ impl Ledger {
         out
     }
 
-    /// Flows past their age go; past [FLOWS_MAX] the least recently active go.
+    /// Flows past their age go, except one a request is still open in. One with a card first offers nothing on it any
+    /// more. Past [FLOWS_MAX] the least recently active go, those with nothing open first.
     pub fn prune(&mut self, now_ms: i64) {
-        self.flows
-            .retain(|f| now_ms.saturating_sub(f.updated_at_ms) < FLOW_TTL_MS);
+        for flow in &mut self.flows {
+            let age = now_ms.saturating_sub(flow.updated_at_ms);
+            let ttl = match flow.has_open_request() {
+                true => WORK_TTL_MS,
+                false => FLOW_TTL_MS,
+            };
+            flow.over_at_ms = (age >= ttl).then(|| flow.over_at_ms.unwrap_or(now_ms));
+        }
+        self.flows.retain(|f| match (f.over_at_ms, &f.shown_in) {
+            (Some(over), Some(_)) => now_ms.saturating_sub(over) < CARD_CLOSES_MS,
+            (Some(_), None) => false,
+            (None, _) => true,
+        });
         if self.flows.len() > FLOWS_MAX {
-            self.flows
-                .sort_by_key(|f| std::cmp::Reverse(f.updated_at_ms));
+            (self.flows)
+                .sort_by_key(|f| std::cmp::Reverse((f.has_open_request(), f.updated_at_ms)));
             self.flows.truncate(FLOWS_MAX);
         }
         self.workers
@@ -1711,7 +1756,13 @@ impl Ledger {
     pub fn load(path: &Path) -> std::io::Result<Self> {
         match std::fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                match std::fs::read(path.with_file_name(OLD_FLOWS_FILE)) {
+                    Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+                    Err(err) => Err(err),
+                }
+            }
             Err(err) => Err(err),
         }
     }

@@ -481,6 +481,9 @@ Phase B, contracts and host, on Linux. The counts are from runs on 2026-12-25.
 | Boards and ordinary threads | Six tests. A board wake began at hop 0, messages through an ordinary thread had no limit, and a wait that timed out hid the bot's answer | 23 of 23 `bot_exchange`, 14 ledger, 11 `board_bot_collab` and 13 `board_mcp` tests pass, Clippy is clean on the changed crates |
 | Hidden and visible work | One hidden message steered into a run hid the answer the person was waiting for | The hidden message waits for its own run. 397 `core_behaviour` and 127 `bot_runtime` tests pass |
 | Card, Stop, Continue | Eight tests on the card, its place, Stop, Continue and the three frames | 32 of 32 `bot_exchange` tests passed at this step. Clippy is clean on the whole workspace. Contracts, client core and thread store suites pass |
+| Other machines | Hop five reached the other machine, and results and Stop did not cross | 9 exchange tests in `remote_dispatch_pen2` at this step, 160 of 160 in the file now. They cover an older machine, a sleeping one, a lost receipt, a restart with a result owed, `waitForReply` and Stop over a circle of three machines |
+| Launched threads | A bot woken by the end of a thread it had launched got `unknown_origin` when it asked another bot | Passes for a launch on this machine and on another |
+| Old exchanges | None written first. The gap was found while reading the plan again | A request that is open for two days still brings its result, and the card of a forgotten exchange has no buttons |
 | When a request is answered | A background command, a wait and a queued wake let an interim word pass for the result, and an explicit answer was not noticed until the run ended | 40 of 40 `bot_exchange` tests pass |
 
 Tests that failed in long runs and what was found.
@@ -518,17 +521,34 @@ Also decided while building.
 
 - An `answer` that reaches a run waiting for the reply is delivered as a message. The waiting call then says so and repeats
   nothing. D4 step 3 delivers it through the waiter.
-- All exchanges are still in `bot-board-flows.json`. D1 asks for one file per exchange so that an older GOAT never reads a
-  visible one as hidden. This is open.
-- The card leaves out the link to the quoted answer until the shared quote type is pushed.
-- A card of an exchange GOAT no longer has is not marked yet. D8 asks for `attention` in that case.
+- All exchanges are in one new file, `bot-exchanges.json`, and not in one file each as D1 says. An older GOAT does not know
+  the file, so it cannot read a visible exchange as hidden. Its own `bot-board-flows.json` is read once and never written.
+- An exchange with an open request is kept for up to 90 days, any other for one day. The card of a forgotten one keeps its last
+  state and loses its buttons. D8 asked for `attention`, which would have called finished work a problem.
+- The card leaves out the link to the quoted answer until the quote type of pull request 7404 is on `goat2`. Its fields are the
+  ones in D11, and the exchange already holds what is needed to fill them.
 
-Next: other machines (D10), then the independent review of contracts and host, then client core and the screens.
+Other machines, built differently from D10.
 
-NOT RUN: ratchets after these slices, the whole `goat2-host` suite after the card slice, messages from another machine, and
-everything on web, iOS and Android.
+- A machine tells the end of each request to the machine that asked. It does not pass on the list of its own further requests,
+  so the card shows the direct requests of its machine only.
+- The ring check looks at one machine. Work that goes round over several machines ends at the fourth hop.
+- When a thread of another machine posts on a board, the woken bot may hand work on only if it launched that thread.
+- Each machine counts the 64 requests of its own part.
+- Stop on a machine with an older GOAT stays at `stopping` with the reason `remote_outdated`, because nobody can confirm it.
+- The text of a message that did not arrive is kept for Send again only when it holds no secret, has no attachments, and the
+  thread holds no private connector output.
+
+Next: the independent review of contracts and host, then client core and the screens.
+
+Whole `goat2-host` suite on 2026-12-26 at `87d5f7fc3a` plus lint fixes: 2286 tests in 200 files passed and two failed.
+`uninstall_keepalive` passes since `goat2` was merged. `phone_ws` fails in one test because `goat2` added the capability
+`ui_thread_control.set_project/1` to the phone hello (#7376) and not to the test. This work does not touch either.
+
+NOT RUN: ratchets after these slices, the whole `goat2-host` suite after the merge of `goat2`, and everything on web, iOS and
+Android.
 
 ## Open Gaps
 
-- The shared quote type is not pushed yet.
+- The shared quote type is in pull request 7404, which is held until the merge freeze ends.
 - iOS and Android builds, tests and captures need a Mac and run after the pull request is open.

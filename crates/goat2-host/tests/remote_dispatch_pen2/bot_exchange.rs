@@ -441,7 +441,7 @@ async fn a_run_that_waits_gets_the_result_of_the_other_machine_and_no_wake() {
     leg_when(&p.a, &p.bot_a, BotExchangeLegState::Answered).await;
     until("the result is read for good on both machines", || {
         [&p.a, &p.b].iter().all(|peer| {
-            let flows = std::fs::read_to_string(peer._dir.path().join("bot-board-flows.json"));
+            let flows = std::fs::read_to_string(peer._dir.path().join("bot-exchanges.json"));
             flows.is_ok_and(|f| !f.contains("\"owed\"") && !f.contains("\"read\""))
         })
     })
@@ -506,7 +506,7 @@ async fn a_result_survives_a_sleeping_asker_and_a_restart_of_the_other_machine()
         .set_peer_dialer(LoopbackMeshDialer::new("peer-b", "peer-b"));
     assert!(p.b.fake.finish_turn(&p.bot_b, "It costs 42."));
     until("the result is owed", || {
-        let flows = std::fs::read_to_string(p.b._dir.path().join("bot-board-flows.json"));
+        let flows = std::fs::read_to_string(p.b._dir.path().join("bot-exchanges.json"));
         flows.is_ok_and(|f| f.contains("\"owed\""))
     })
     .await;

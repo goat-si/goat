@@ -612,6 +612,7 @@ fn a_run_with_both_kinds_of_work_is_internal_at_the_higher_hop() {
         refused: Vec::new(),
         peer: None,
         unconfirmed: Vec::new(),
+        over_at_ms: None,
         shown: Shown::default(),
         shown_in: None,
         stopped_at_ms: None,
@@ -769,4 +770,21 @@ async fn hidden_and_visible_work_never_share_a_run() {
     assert!(may_join(&host, &seen, &visible) && may_join(&host, &board, &hidden));
     assert!(may_join(&host, &seen, &person) && may_join(&host, &board, &person));
     host.shutdown().await;
+}
+
+/// An older GOAT takes every flow for hidden work, so visible ones are in a file it does not know.
+#[test]
+fn the_flows_of_an_older_version_are_taken_over_and_its_file_stays_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join(OLD_FLOWS_FILE);
+    let flows = r#"{"flows":[{"id":"f1","origin":"a","hops":[],"updatedAtMs":1}]}"#;
+    std::fs::write(&old, flows).unwrap();
+    let path = dir.path().join(FLOWS_FILE);
+    let mut ledger = Ledger::load(&path).unwrap();
+    assert_eq!(ledger.flows.len(), 1);
+    assert!(ledger.flows[0].visibility.is_internal());
+    ledger.flows.clear();
+    ledger.save(&path).unwrap();
+    assert!(Ledger::load(&path).unwrap().flows.is_empty());
+    assert_eq!(std::fs::read_to_string(&old).unwrap(), flows);
 }
