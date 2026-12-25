@@ -60,12 +60,15 @@ pub(in crate::ws) mod policy;
 #[path = "phone_roster.rs"]
 pub(crate) mod roster;
 pub use roster::{ModelChange as HubBotModelChange, relay_hub_bot_model};
+#[path = "phone_sockets.rs"]
+mod sockets;
 #[path = "phone_voice.rs"]
 mod voice;
 use live_view::phone_hello_for_live_view;
 pub use live_view::*;
 use live_voice::*;
 pub use policy::*;
+pub(super) use sockets::{challenged, send_ping};
 use voice::*;
 
 /// The WebSocket path paired mobile clients open on the Pen `goat2` service
@@ -391,6 +394,7 @@ struct PhoneApp {
     gate: PhoneGate,
     options: WsOptions,
     inbox_wires: Arc<InboxWires>,
+    sockets: Arc<sockets::PhoneSockets>,
     services: PhoneServices,
     /// Read once when the router is built; the hello and the per-frame gate use this same value.
     mobile_live_view: MobileLiveView,
@@ -557,6 +561,7 @@ pub fn phone_router_with_services_and_mode(
         phones,
         temp_web,
         gate,
+        sockets: sockets::PhoneSockets::new(options.phone_answer_wait),
         options,
         inbox_wires: Arc::default(),
         services,
@@ -977,6 +982,8 @@ pub(super) struct PhoneSession {
     gate: watch::Receiver<bool>,
     mobile_live_view: MobileLiveView,
     seal_target: Option<SealTarget>,
+    /// This socket's part in the check that a newer socket of the phone starts (phone_sockets.rs).
+    challenge: Option<sockets::Challenge>,
     _guard: Option<PhoneConnectionGuard>,
     _temp_guard: Option<TemporaryWebSessionGuard>,
 }
@@ -999,6 +1006,11 @@ fn still_active(
 }
 
 impl PhoneSession {
+    /// For the connection, once.
+    pub(super) fn take_challenge(&mut self) -> Option<sockets::Challenge> {
+        self.challenge.take()
+    }
+
     /// Whether this remote session may hold a keep-awake activity lease. Ephemeral read-only
     /// temporary web guest sessions are excluded so they never pin the host awake.
     pub(super) fn allows_keep_awake_lease(&self) -> bool {
@@ -1345,6 +1357,7 @@ async fn phone_connection(
             account_id: target.account_id.clone(),
             environment_id: environment_id.clone(),
         }),
+        challenge: None,
         _guard: guard,
         _temp_guard: temp_guard,
     };
@@ -1427,14 +1440,26 @@ async fn phone_connection(
         return;
     }
     let sender = session.sealed_sender();
-    Box::pin(connection(
+    // This socket works, so older ones of the same phone have to show that they still do.
+    let noise_pub = match client.as_ref() {
+        PhoneDeliveryClient::Client(c) => &c.noise_pub,
+        PhoneDeliveryClient::TemporaryWeb(t) => &t.noise_pub,
+    };
+    let listed = app.sockets.opened(client.log_id(), noise_pub);
+    session.challenge = Some(listed.challenge());
+    let connection = Box::pin(connection(
         socket,
         None,
         phone_app(app.host, app.options, app.inbox_wires),
         Some(session),
         sender,
-    ))
-    .await;
+    ));
+    tokio::select! {
+        () = connection => {}
+        () = listed.abandoned() => {
+            tracing::info!(phone = %client.log_id(), "an older phone stream was silent after a newer one opened: closing it");
+        }
+    }
 }
 
 #[cfg(test)]

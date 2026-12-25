@@ -7,6 +7,12 @@ use goat2_host_ports::push::phone_alerts::{PhoneAlert, PhoneAlertHub};
 #[path = "push_seal_tests.rs"]
 mod push_seal_tests;
 
+thread_local! {
+    /// What [QuietHost] was asked on this test's thread, so a test can wait until the host got that far.
+    static THREADS_REPLAYED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static COMMANDS_RUN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 struct QuietHost {
     dismissals: Arc<goat2_host_kit::notification_dismiss::DismissHub>,
     store: Arc<dyn crate::store::ThreadStore>,
@@ -90,7 +96,19 @@ impl WsHost for QuietHost {
     ) -> bool {
         false
     }
+    fn watch_cursor(
+        &self,
+        _id: &goat2_contracts::ThreadId,
+    ) -> (
+        Vec<goat2_contracts::AgentCursorSnapshot>,
+        tokio::sync::mpsc::UnboundedReceiver<goat2_contracts::AgentCursorSnapshot>,
+    ) {
+        // A thread subscription asks this after it queued its replay.
+        THREADS_REPLAYED.set(THREADS_REPLAYED.get() + 1);
+        (Vec::new(), tokio::sync::mpsc::unbounded_channel().1)
+    }
     async fn command(&self, _command: crate::api::Command) -> crate::api::CommandReply {
+        COMMANDS_RUN.set(COMMANDS_RUN.get() + 1);
         Err(crate::api::command_error(
             crate::api::Reason::NotAvailable,
             "unused",

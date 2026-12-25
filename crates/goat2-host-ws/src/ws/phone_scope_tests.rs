@@ -303,6 +303,7 @@ fn only_a_listed_reader_can_request_the_hub_roster() {
         gate: gate.subscribe(),
         mobile_live_view: MobileLiveView::Off,
         seal_target: None,
+        challenge: None,
         _guard: None,
         _temp_guard: None,
     };
