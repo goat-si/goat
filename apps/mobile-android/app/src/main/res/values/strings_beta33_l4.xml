@@ -9,6 +9,10 @@
     <string name="b33_notification_answer_in_app">Nothing was sent. Tap to answer in GOAT.</string>
     <!-- Removing the old computer after "Change machine". -->
     <string name="b33_pair_remove_body">The new computer is connected. If you remove %1$s, its drafts, unsent messages and tasks are deleted from this phone.</string>
+    <!-- Signing out of the account on this phone (LiveCloudAuthAndQrController.signOutAccount). -->
+    <string name="b33_sign_out_title">Sign out of GOAT?</string>
+    <string name="b33_sign_out_body">Computers you added through this account are removed from this phone, with their drafts, unsent messages and tasks. Computers paired with a QR code stay.</string>
+    <string name="b33_sign_out_confirm">Sign out and remove</string>
     <!-- Plan note on the account page. It names no place to buy, change or pay for a plan. -->
     <string name="b33_account_plan_free">Local and paired machine usage is free.</string>
     <string name="b33_account_plan_paid">This plan belongs to your GOAT account.</string>

@@ -6,7 +6,10 @@
     <string name="b33_notification_failed">No se pudo enviar la respuesta. Toca para abrir GOAT.</string>
     <string name="b33_notification_answer_in_app">No se envió nada. Toca para responder en GOAT.</string>
     <string name="b33_pair_remove_body">El equipo nuevo está conectado. Si quitas %1$s, se eliminan de este teléfono sus borradores, mensajes sin enviar y tareas.</string>
-    <string name="b33_account_plan_free">El uso local y en equipos emparejados es gratuito.</string>
+    <string name="b33_sign_out_title">¿Cerrar sesión en GOAT?</string>
+    <string name="b33_sign_out_body">Los equipos que añadiste con esta cuenta se quitan de este teléfono, con sus borradores, mensajes sin enviar y tareas. Los equipos vinculados con un código QR se conservan.</string>
+    <string name="b33_sign_out_confirm">Cerrar sesión y quitar</string>
+    <string name="b33_account_plan_free">El uso local y en equipos vinculados es gratuito.</string>
     <string name="b33_account_plan_paid">Este plan pertenece a tu cuenta de GOAT.</string>
     <string name="b33_report_intro">¿Qué problema tiene esta respuesta?</string>
     <string name="b33_report_reason_harmful">Dañina o peligrosa</string>

@@ -6,6 +6,9 @@
     <string name="b33_notification_failed">无法发送回复。点按以打开 GOAT。</string>
     <string name="b33_notification_answer_in_app">未发送任何内容。点按以在 GOAT 中回答。</string>
     <string name="b33_pair_remove_body">新电脑已连接。如果移除 %1$s，其草稿、未发送的消息和任务会从此手机中删除。</string>
+    <string name="b33_sign_out_title">退出登录 GOAT？</string>
+    <string name="b33_sign_out_body">通过此账户添加的电脑会从此手机移除，其草稿、未发送的消息和任务也会一并删除。通过二维码配对的电脑会保留。</string>
+    <string name="b33_sign_out_confirm">退出并移除</string>
     <string name="b33_account_plan_free">本地和已配对设备的使用是免费的。</string>
     <string name="b33_account_plan_paid">此方案属于你的 GOAT 账户。</string>
     <string name="b33_report_intro">此回复有什么问题？</string>

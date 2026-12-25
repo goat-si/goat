@@ -6,6 +6,9 @@
     <string name="b33_notification_failed">Antwort konnte nicht gesendet werden. Tippen Sie, um GOAT zu öffnen.</string>
     <string name="b33_notification_answer_in_app">Es wurde nichts gesendet. Tippen Sie, um in GOAT zu antworten.</string>
     <string name="b33_pair_remove_body">Der neue Computer ist verbunden. Wenn Sie %1$s entfernen, werden seine Entwürfe, nicht gesendeten Nachrichten und Aufgaben von diesem Telefon gelöscht.</string>
+    <string name="b33_sign_out_title">Von GOAT abmelden?</string>
+    <string name="b33_sign_out_body">Computer, die Sie über dieses Konto hinzugefügt haben, werden samt Entwürfen, nicht gesendeten Nachrichten und Aufgaben von diesem Telefon entfernt. Per QR-Code gekoppelte Computer bleiben.</string>
+    <string name="b33_sign_out_confirm">Abmelden und entfernen</string>
     <string name="b33_account_plan_free">Die Nutzung lokaler und gekoppelter Geräte ist kostenlos.</string>
     <string name="b33_account_plan_paid">Dieser Tarif gehört zu Ihrem GOAT-Konto.</string>
     <string name="b33_report_intro">Was stimmt mit dieser Antwort nicht?</string>

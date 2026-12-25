@@ -6,6 +6,9 @@
     <string name="b33_notification_failed">返信を送信できませんでした。タップして GOAT を開いてください。</string>
     <string name="b33_notification_answer_in_app">何も送信されていません。タップして GOAT で回答してください。</string>
     <string name="b33_pair_remove_body">新しいコンピューターに接続しました。%1$s を削除すると、その下書き、未送信メッセージ、タスクもこの端末から削除されます。</string>
+    <string name="b33_sign_out_title">GOAT からログアウトしますか？</string>
+    <string name="b33_sign_out_body">このアカウントで追加したコンピューターは、下書き、未送信メッセージ、タスクとともにこの端末から削除されます。QR コードでペアリングしたコンピューターは残ります。</string>
+    <string name="b33_sign_out_confirm">ログアウトして削除</string>
     <string name="b33_account_plan_free">ローカルおよびペアリング済みマシンでの利用は無料です。</string>
     <string name="b33_account_plan_paid">このプランはお使いの GOAT アカウントのものです。</string>
     <string name="b33_report_intro">この回答の問題点を選んでください。</string>

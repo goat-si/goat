@@ -8,6 +8,7 @@ import si.goat.mobile.features.inbox.InboxQueueClient
 import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.inbox.InboxResponseCapability
+import si.goat.mobile.navigation.RustWave2WireAndFindAdapter
 
 /**
  * A request that a notification button can answer. There is none for a secret, a sign-in, a decision or a request this phone does not
@@ -30,6 +31,15 @@ enum class NotificationRequestKind(internal val wire: String) {
 internal fun listedNotificationRequest(client: GoatCoreClient?, environmentId: String, requestId: String): InboxQueueItem? =
     (client as? InboxQueueClient)?.let { runCatching { it.inboxQueue.value }.getOrNull() }?.items
         ?.firstOrNull { it.requestId == requestId && (it.environmentId == environmentId || it.machineId == environmentId) }
+
+/** Whether the thread waits for a secret or a sign-in. What a person types into a notification of it now may be meant for that. */
+internal fun threadAwaitsPrivateInput(client: GoatCoreClient?, environmentId: String, threadId: String): Boolean {
+    fun raw(id: String) = RustWave2WireAndFindAdapter.unwrapThreadId(id, environmentId)
+    return (client as? InboxQueueClient)?.let { runCatching { it.inboxQueue.value }.getOrNull() }?.items.orEmpty().any {
+        (it.kind == InboxQueueKind.SECRET || it.kind == InboxQueueKind.HANDOFF) &&
+            (it.environmentId == environmentId || it.machineId == environmentId) && raw(it.threadId) == raw(threadId)
+    }
+}
 
 /** The buttons this request takes. Null for every request that has to be answered in the app. */
 internal fun InboxQueueItem.notificationRequestKind(): NotificationRequestKind? {

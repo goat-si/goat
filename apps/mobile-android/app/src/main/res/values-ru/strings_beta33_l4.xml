@@ -6,6 +6,9 @@
     <string name="b33_notification_failed">Не удалось отправить ответ. Нажмите, чтобы открыть GOAT.</string>
     <string name="b33_notification_answer_in_app">Ничего не отправлено. Нажмите, чтобы ответить в GOAT.</string>
     <string name="b33_pair_remove_body">Новый компьютер подключён. Если удалить %1$s, его черновики, неотправленные сообщения и задачи будут удалены с этого телефона.</string>
+    <string name="b33_sign_out_title">Выйти из GOAT?</string>
+    <string name="b33_sign_out_body">Компьютеры, добавленные через этот аккаунт, будут удалены с телефона вместе с черновиками, неотправленными сообщениями и задачами. Компьютеры, связанные по QR-коду, останутся.</string>
+    <string name="b33_sign_out_confirm">Выйти и удалить</string>
     <string name="b33_account_plan_free">Использование локально и на связанных компьютерах бесплатно.</string>
     <string name="b33_account_plan_paid">Этот тариф относится к вашему аккаунту GOAT.</string>
     <string name="b33_report_intro">Что не так с этим ответом?</string>
@@ -17,7 +20,7 @@
     <string name="b33_report_reason_other">Другое</string>
     <string name="b33_report_details">Подробности (необязательно)</string>
     <string name="b33_report_details_hint">Необязательно. Опишите проблему или вставьте нужный фрагмент.</string>
-    <string name="b33_report_consent">Я согласен поделиться этой жалобой с командой GOAT.</string>
+    <string name="b33_report_consent">Разрешаю поделиться этой жалобой с командой GOAT.</string>
     <string name="b33_report_create">Создать жалобу</string>
     <string name="b33_report_ready_title">Жалоба готова</string>
     <string name="b33_report_ready_body">Пока ничего не отправлено: GOAT не может отправлять жалобы из приложения. Скопируйте жалобу и отправьте её на %1$s.</string>

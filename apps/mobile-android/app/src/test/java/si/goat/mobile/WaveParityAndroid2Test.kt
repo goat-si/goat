@@ -572,6 +572,7 @@ class WaveParityAndroid2Test {
         // 4. Direct Reply to plain thread (no requestId) -> send_input via sendMessage
         val replyThreadIntent = Intent(NotificationReplyActionReceiver.ACTION_DIRECT_REPLY).apply {
             `package` = context.packageName
+            putExtra(NotificationReplyActionReceiver.EXTRA_ALERT_KIND, "bot_reply")
             putExtra(NotificationReplyActionReceiver.EXTRA_ENVIRONMENT_ID, "env-1")
             putExtra(NotificationReplyActionReceiver.EXTRA_THREAD_ID, "thr-9")
         }
@@ -807,6 +808,7 @@ class WaveParityAndroid2Test {
             putExtra(NotificationReplyActionReceiver.EXTRA_ENVIRONMENT_ID, "env-1")
             putExtra(NotificationReplyActionReceiver.EXTRA_THREAD_ID, "thr-9")
             putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_ID, "req-last-1")
+            putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_KIND, "approval")
             putExtra(NotificationReplyActionReceiver.EXTRA_ALERT_KIND, "needs_you")
             putExtra(NotificationReplyActionReceiver.EXTRA_NOTIFICATION_TAG, postedTag)
             putExtra(NotificationReplyActionReceiver.EXTRA_NOTIFICATION_ID, 0)

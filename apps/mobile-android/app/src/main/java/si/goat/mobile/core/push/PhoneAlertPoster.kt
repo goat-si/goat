@@ -294,7 +294,8 @@ internal class PhoneAlertPoster(
                 context = context,
                 environmentId = env,
                 threadId = normalizedThreadId,
-                requestId = request,
+                // An id that is there but unusable still says that this is about a request.
+                requestId = request ?: frame.opt("requestId")?.takeIf { it != JSONObject.NULL }?.toString(),
                 alertKind = kind,
                 notificationTag = key,
                 notificationId = 0,

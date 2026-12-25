@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.content.res.XmlResourceParser
 import android.os.Bundle
 import androidx.compose.runtime.Composable
@@ -36,12 +37,14 @@ import org.robolectric.shadows.ShadowChoreographer
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.auth.HostConnectionSummary
+import si.goat.mobile.core.auth.NotificationPrivacyMode
 import si.goat.mobile.core.ffi.InboxPhase
 import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.push.NotificationQuickActionBuilder
 import si.goat.mobile.core.push.NotificationReplyActionReceiver
 import si.goat.mobile.core.push.NotificationRequestKind
+import si.goat.mobile.core.push.PhoneAlertPoster
 import si.goat.mobile.core.push.notificationRequestKind
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
 import si.goat.mobile.core.storage.SecureSecretStore
@@ -49,6 +52,7 @@ import si.goat.mobile.core.transport.FleetSelectionStore
 import si.goat.mobile.core.transport.HostDialFailure
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.designsystem.l10n.CopyTranslator
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.inbox.InboxApprovalOption
 import si.goat.mobile.features.inbox.InboxQuestion
@@ -59,10 +63,17 @@ import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.inbox.InboxQueueSnapshot
 import si.goat.mobile.features.inbox.InboxRequestRef
 import si.goat.mobile.features.inbox.InboxResponseCapability
+import si.goat.mobile.features.library.projects.CloudAccount
+import si.goat.mobile.features.library.projects.CloudAccountSnapshot
+import si.goat.mobile.features.library.projects.CloudAccountStatus
+import si.goat.mobile.features.library.projects.GoatAccountCallbacks
+import si.goat.mobile.features.library.projects.GoatAccountCard
 import si.goat.mobile.features.pairing.flow.ConnectionDiagnosisDetails
+import si.goat.mobile.features.pairing.flow.MobileAccountSignInCard
 import si.goat.mobile.features.pairing.flow.PairingDialog
 import si.goat.mobile.features.pairing.flow.PairingDialogs
 import si.goat.mobile.features.pairing.flow.connectionHelpCopy
+import si.goat.mobile.features.pairing.pairing.AccountSessionSnapshot
 import si.goat.mobile.features.pairing.pairing.HostConnectionFailure
 import si.goat.mobile.features.pairing.pairing.diagnoseHostConnection
 import si.goat.mobile.features.settings.SettingsAccountPlan
@@ -314,6 +325,10 @@ class Beta33PairingAndPlayBlockersTest {
         assertEquals("A request without an id", emptyList<String>(), buttons(null, requestId = null))
         assertEquals("An unusable id is no chat message", emptyList<String>(), buttons(null, requestId = "a b", alertKind = "bot_reply"))
         assertEquals("A bot reply about a secret", emptyList<String>(), buttons(item(InboxQueueKind.SECRET), alertKind = "bot_reply"))
+        for (waiting in listOf(InboxQueueKind.SECRET, InboxQueueKind.HANDOFF)) {
+            assertEquals("The thread waits for a $waiting", emptyList<String>(), buttons(item(waiting), requestId = null, alertKind = "bot_reply"))
+        }
+        assertEquals("Another thread waits", listOf("답장"), buttons(item(InboxQueueKind.SECRET).copy(threadId = "other"), requestId = null, alertKind = "bot_reply"))
     }
 
     @Test
@@ -355,8 +370,10 @@ class Beta33PairingAndPlayBlockersTest {
         assertEquals("An ask without its request", refused, reply(unknown, kind = null, requestId = null))
         assertEquals("An unusable request id", refused, reply(unknown, kind = "question", requestId = "a b"))
         assertEquals("An approval takes no words", refused, reply(unknown, kind = "approval"))
+        assertEquals("An alert of an unknown kind", refused, reply(unknown, kind = null, requestId = null, alertKind = ""))
         assertEquals(emptyList<String>(), unknown.sent)
         val secret = Client(listOf(item(InboxQueueKind.SECRET)))
+        assertEquals("A bot reply in the thread that waits for the secret", refused, reply(secret, kind = null, requestId = null, alertKind = "bot_reply"))
         assertEquals("The inbox says that it is a secret", refused, reply(secret, kind = "question"))
         assertEquals(emptyList<String>(), secret.sent)
 
@@ -365,6 +382,54 @@ class Beta33PairingAndPlayBlockersTest {
         assertEquals(listOf("req=hunter2"), question.sent)
         assertNull(reply(unknown, kind = null, requestId = null, alertKind = "bot_reply"))
         assertEquals(listOf("message=hunter2"), unknown.sent)
+    }
+
+    @Test
+    fun anAlertWithAnUnusableRequestIdHasNoReply() {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        org.robolectric.Shadows.shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        NotificationReplyActionReceiver.clientOverrideForTests = { Client(emptyList()) }
+        fun buttonsOf(event: String, request: String): List<String> {
+            PhoneAlertPoster(context, foreground = { false }).onFrame(
+                "env", """{"type":"phone_alert","eventId":"$event","kind":"bot_reply","threadId":"thr","viaPush":false$request}""", NotificationPrivacyMode.SAFE_GENERIC,
+            )
+            return manager.activeNotifications.single { it.tag == "env/$event" }.notification.actions.orEmpty().map { it.title.toString() }
+        }
+        assertEquals(listOf("답장"), buttonsOf("e1", ""))
+        assertEquals(listOf("답장"), buttonsOf("e2", ""","requestId":null"""))
+        assertEquals(emptyList<String>(), buttonsOf("e3", ""","requestId":"a b""""))
+        assertEquals(emptyList<String>(), buttonsOf("e4", ""","requestId":7"""))
+    }
+
+    // ---- Signing out removes the computers of the account ----
+
+    @Test
+    fun signingOutOfTheAccountAsksFirst() {
+        var signedOut = 0
+        val session = AccountSessionSnapshot(accountId = "acc-1", email = "a@example.com")
+        screen(content = { MobileAccountSignInCard(session, false, {}, {}, {}, {}, onSignOut = { signedOut += 1 }) }) {
+            click("로그아웃")
+            assertTrue("${texts()}", texts().any { "보내지 않은 메시지, 작업" in it })
+            assertEquals("Not before the person says so", 0, signedOut)
+            click("취소")
+            assertEquals(0, signedOut)
+            clickTag("mobile-account-signout")
+            click("로그아웃하고 제거")
+            assertEquals(1, signedOut)
+            assertFalse(texts().any { "보내지 않은 메시지, 작업" in it })
+        }
+    }
+
+    @Test
+    fun signingOutInCloudProjectsAsksFirst() {
+        var signedOut = 0
+        val callbacks = GoatAccountCallbacks({}, { signedOut += 1 }, {}, {}, {}, {})
+        screen(content = { GoatAccountCard(CloudAccountSnapshot(CloudAccountStatus.SIGNED_IN, CloudAccount("acc-1", "a@example.com", emptyList())), callbacks) }) {
+            click("로그아웃")
+            assertEquals(0, signedOut)
+            click("로그아웃하고 제거")
+            assertEquals(1, signedOut)
+        }
     }
 
     // ---- Connection help in the language of the phone ----
@@ -390,6 +455,22 @@ class Beta33PairingAndPlayBlockersTest {
             assertEquals(english, "Studio" in english, "Studio" in korean)
         }
         assertEquals("연결됨 · Pen 릴레이", translated[sentences.indexOf("Connected · Pen Relay")])
+    }
+
+    /** A list of another length stops the connection pages, so every language is read. */
+    @Test
+    fun connectionHelpFitsInEveryLanguage() {
+        val sentences = diagnoses.flatMap { d -> listOf(d.headline) + d.hops.map { it.label } + d.steps }.toSet()
+        for (tag in listOf("en", "de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh")) {
+            val local = context.createConfigurationContext(Configuration(context.resources.configuration).apply { setLocale(Locale.forLanguageTag(tag)) }).resources
+            val help = CopyTranslator(local.getStringArray(R.array.b33_connection_source).asList(), local.getStringArray(R.array.b33_connection_text).asList())
+            for (sentence in sentences) {
+                val shown = help(sentence)
+                assertEquals("$tag $sentence", tag == "en", shown == sentence)
+                assertEquals("$tag $shown", "Studio" in sentence, "Studio" in shown)
+                assertFalse("$tag $shown", "{" in shown)
+            }
+        }
     }
 
     @Test

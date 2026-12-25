@@ -6,6 +6,9 @@
     <string name="b33_notification_failed">Impossible d’envoyer la réponse. Touchez pour ouvrir GOAT.</string>
     <string name="b33_notification_answer_in_app">Rien n’a été envoyé. Touchez pour répondre dans GOAT.</string>
     <string name="b33_pair_remove_body">Le nouvel ordinateur est connecté. Si vous retirez %1$s, ses brouillons, messages non envoyés et tâches sont supprimés de ce téléphone.</string>
+    <string name="b33_sign_out_title">Se déconnecter de GOAT ?</string>
+    <string name="b33_sign_out_body">Les ordinateurs ajoutés avec ce compte sont retirés de ce téléphone, avec leurs brouillons, messages non envoyés et tâches. Les ordinateurs associés par code QR restent.</string>
+    <string name="b33_sign_out_confirm">Se déconnecter et retirer</string>
     <string name="b33_account_plan_free">L’utilisation en local et sur les machines associées est gratuite.</string>
     <string name="b33_account_plan_paid">Ce forfait est associé à votre compte GOAT.</string>
     <string name="b33_report_intro">Quel est le problème avec cette réponse ?</string>

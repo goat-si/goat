@@ -6,6 +6,9 @@
     <string name="b33_notification_failed">응답을 보내지 못했어요. 눌러서 GOAT를 여세요.</string>
     <string name="b33_notification_answer_in_app">아무것도 보내지 않았어요. 눌러서 GOAT에서 답하세요.</string>
     <string name="b33_pair_remove_body">새 컴퓨터가 연결됐어요. %1$s을(를) 제거하면 이 휴대전화에 있는 초안, 보내지 않은 메시지, 작업도 삭제돼요.</string>
+    <string name="b33_sign_out_title">GOAT에서 로그아웃할까요?</string>
+    <string name="b33_sign_out_body">이 계정으로 추가한 컴퓨터는 초안, 보내지 않은 메시지, 작업과 함께 이 휴대전화에서 제거돼요. QR 코드로 연결한 컴퓨터는 그대로 있어요.</string>
+    <string name="b33_sign_out_confirm">로그아웃하고 제거</string>
     <string name="b33_account_plan_free">로컬 및 페어링된 컴퓨터 사용은 무료예요.</string>
     <string name="b33_account_plan_paid">이 플랜은 내 GOAT 계정에 속해 있어요.</string>
     <string name="b33_report_intro">이 응답에 어떤 문제가 있나요?</string>

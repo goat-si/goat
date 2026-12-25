@@ -47,7 +47,7 @@ object NotificationQuickActionBuilder {
     /**
      * Builds inline notification actions for [alertKind]:
      * - an approval: `[Approve, Deny]`
-     * - a question that takes words of one's own, or a bot reply without a request: `[Reply (RemoteInput)]`
+     * - a question that takes words of one's own, or a bot reply without a request in a thread that waits for no secret: `[Reply (RemoteInput)]`
      * - everything else, a secret or an unknown request above all: empty list, so a tap opens the request in the app.
      */
     fun buildActions(
@@ -69,7 +69,7 @@ object NotificationQuickActionBuilder {
         val keyBase = "${notificationTag ?: "$env/$tid"}/$kind"
         val actions = ArrayList<Notification.Action>(2)
         // A request id that is there but unusable is an unknown request, not a chat message.
-        val takesReply = if (requestId == null) kind == "bot_reply" else req != null && requestKind == NotificationRequestKind.QUESTION
+        val takesReply = if (requestId == null) kind == "bot_reply" && !threadAwaitsPrivateInput(notificationClient(context), env, tid) else req != null && requestKind == NotificationRequestKind.QUESTION
         if (takesReply) actions.add(replyAction(context, env, tid, req, kind, notificationTag, notificationId, keyBase))
 
         if (req != null && requestKind == NotificationRequestKind.APPROVAL) {
@@ -300,7 +300,7 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
         // Also for a notification that an older version of the app left in the shade: it carries no kind, so its text goes nowhere.
         val requestKind = NotificationRequestKind.fromWire(intent.getStringExtra(EXTRA_REQUEST_KIND))
         // A request id that is there but unusable names a request nobody can check, so it is not a chat message either.
-        if ((rawRequestId != null && requestId == null) || !takesAnswer(client, action, envId, requestId, requestKind, alertKind)) {
+        if ((rawRequestId != null && requestId == null) || !takesAnswer(client, action, envId, threadId, requestId, requestKind, alertKind)) {
             postFailureRecoveryNotification(
                 context, envId, threadId, requestId, notificationTag, notificationId, R.string.b33_notification_answer_in_app,
             )
@@ -362,9 +362,9 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
 
     /** Whether the button fits the request, as the notification was made and as the inbox lists it now. */
     private fun takesAnswer(
-        client: GoatCoreClient?, action: String, envId: String, requestId: String?, kind: NotificationRequestKind?, alertKind: String,
+        client: GoatCoreClient?, action: String, envId: String, threadId: String, requestId: String?, kind: NotificationRequestKind?, alertKind: String,
     ): Boolean {
-        if (requestId == null) return action == ACTION_DIRECT_REPLY && alertKind != "needs_you"
+        if (requestId == null) return action == ACTION_DIRECT_REPLY && alertKind == "bot_reply" && !threadAwaitsPrivateInput(client, envId, threadId)
         val needed = if (action == ACTION_DIRECT_REPLY) NotificationRequestKind.QUESTION else NotificationRequestKind.APPROVAL
         val listed = listedNotificationRequest(client, envId, requestId)
         return kind == needed && (listed == null || listed.notificationRequestKind() == needed)
