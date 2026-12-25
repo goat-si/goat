@@ -491,8 +491,7 @@ impl View {
                         ..row.clone()
                     }),
             );
-            if rows.is_empty() && self.stale == !answer.reachable && self.omitted == answer.omitted
-            {
+            if rows.is_empty() && self.stale != answer.reachable && self.omitted == answer.omitted {
                 return;
             }
         }
