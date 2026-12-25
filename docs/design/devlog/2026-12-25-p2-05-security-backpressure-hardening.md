@@ -57,7 +57,7 @@ Linux x86_64. Each new test was run on the unchanged code first.
 | `goat2-host-engines` `quota_redirects` | pass, records existing behavior | pass, and fails with the policy removed |
 | Live visual shell in Chromium | pass, records the existing lockdown | pass |
 
-Run after merging `goat2` (`aa43d2b51b` or later) into the branch:
+Run after merging `goat2` `aa43d2b51b` into the branch:
 
 - `cargo fmt --all --check`; `cargo clippy --all-targets -- -D warnings` for the eight touched crates: clean.
 - `cargo test`: `goat2-host-cua` desktop 307, `goat2-host-screen` control media and engines 106 (1 ignored, needs a signed-in Aside),
@@ -67,5 +67,5 @@ Run after merging `goat2` (`aa43d2b51b` or later) into the branch:
 - CSP suites: client 6, shared 32, desktop 18, web unit 55, Chromium 51: 0 failures.
 
 NOT RUN: workspace-wide clippy and tests, and the opt-in CI jobs (the lane brief asks for no `ci:*` label). They are due before merge.
-NOT RUN: macOS and Windows. The guard's Windows launch route and the Mach-O cases ran only as byte tests on Linux.
+NOT RUN: macOS and Windows. The PE and Mach-O cases ran as byte tests on Linux; the guard's Windows launch route was not run.
 NOT RUN: a real Aside, a packaged desktop app, and Safari or Firefox for the `webrtc` directive.
