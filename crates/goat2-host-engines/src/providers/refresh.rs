@@ -532,6 +532,7 @@ impl Providers {
                             .record_probe(&id, &probe, catalog_cache::now_unix_ms());
                         state.probes.insert(id.clone(), probe);
                         state.host_skills.insert(id.clone(), machine_skills);
+                        session_catalogs::probe_landed(&mut state, &id);
                         state.row_gens.insert(id.clone(), generation);
                         if turned_off {
                             self.forget_registry_sign_in(&mut state, i);
@@ -939,6 +940,7 @@ pub(super) fn invalidate_row(state: &mut State, instance_id: &str) {
         .entry(instance_id.to_owned())
         .or_default() += 1;
     state.live_catalogs.retain(|(id, _), _| id != instance_id);
+    state.session_catalogs.forget(instance_id);
     state.probe_catalog_epochs.remove(instance_id);
     state.workspaces.remove(instance_id);
     state

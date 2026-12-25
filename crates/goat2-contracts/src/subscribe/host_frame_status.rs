@@ -539,6 +539,12 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 thread_groups: bool,
+                /// This host keeps external jobs and serves `subscribe_external_jobs` and the `external_job_*` frames
+                /// (capability [crate::EXTERNAL_JOBS_CAPABILITY]). Omitted when false, which is also what a host
+                /// before it sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                external_jobs: bool,
                 /// This host serves `codex_hooks` (`list` and `update`) for Codex hook approval and management.
                 /// Omitted when false, which is also what a host before this field sends.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -4,7 +4,7 @@ import { openPaletteProject, startWorkspaceFocus, openArtifactInThreadPanel, use
 import { HintTooltip } from "../HintTooltip.tsx";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { threadKey } from "../host/threadIdentity.ts";
-import { openThreadPatch } from "../notifications/openThreadPatch.ts";
+import { openThreadPatch, sourceThreadPatch } from "../notifications/openThreadPatch.ts";
 import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useShallow } from "zustand/react/shallow";
@@ -21,7 +21,7 @@ import { useBotChatSelection } from "../bot-home/BotChatTabs.tsx";
 import { runBotTabCommand } from "../ui-state/botTabCommands.ts";
 import { rememberBotChat } from "../bot-home/botChatTabs.ts";
 import { botNavigationIds, stepBotId } from "../ui-state/botNavigation.ts";
-import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiState, type UiStore } from "../ui-state/uiState.ts";
+import { addToRail, moveRailItem, panelKeyOf, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiState, type UiStore } from "../ui-state/uiState.ts";
 import { useResponsiveSidebar } from "../ui-state/useNarrowViewport.ts";
 import { NARROW_DESKTOP_QUERY } from "@goat2/client";
 import { bindUiHistory } from "../ui-state/history.ts";
@@ -128,9 +128,9 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     return () => { stopLink(); stopShelf(); stopFollowing(); };
   }, [setUi, client]);
   // ratchet-allow react-effect-hooks -- Route source-thread requests to the owning machine.
-  useEffect(() => onOpenArtifactSourceThread((id, machine) => setUi({ mode: "threads", threadId: id && machine ? threadKey(id, machine) : id })), [setUi]);
+  useEffect(() => onOpenArtifactSourceThread((id, machine) => setUi(sourceThreadPatch(id, machine))), [setUi]);
   // ratchet-allow react-effect-hooks -- Apply a revision request to the composer before navigating to its thread.
-  useEffect(() => onRequestArtifactRevision((id, machine, prompt) => { appendArtifactRevisionDraft(id, prompt); setUi({ mode: "threads", threadId: id && machine ? threadKey(id, machine) : id }); }), [setUi]);
+  useEffect(() => onRequestArtifactRevision((id, machine, prompt) => { appendArtifactRevisionDraft(id, prompt); setUi(sourceThreadPatch(id, machine)); }), [setUi]);
   // Media Studio: "Open in Studio" / Edit / Reuse from a chat card or the right panel switches to the Media page.
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to the module-level open-in-Media-Studio requests for the app's lifetime.
   useEffect(() => onOpenMediaStudio(() => setUi({ mode: "media" })), [setUi]);
@@ -718,11 +718,11 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       bots={paletteBots}
       cwd={activePaletteCwd}
       activeThreadId={activePaletteThreadId}
-      isNewChatOpen={() => { const current = shortcutStateRef.current().ui; return current.mode === "threads" && current.threadId === null; }}
+      isNewChatOpen={() => { const current = shortcutStateRef.current().ui; return current.mode === "threads" && current.threadId === null && !current.externalJobId; }}
       onToggleRightPanel={() => {
         const current = shortcutStateRef.current().ui;
         if (current.mode === "threads") {
-          toggleThreadRightPanel(current.threadId);
+          toggleThreadRightPanel(panelKeyOf(current));
         } else {
           toggleBotRightPanel();
         }

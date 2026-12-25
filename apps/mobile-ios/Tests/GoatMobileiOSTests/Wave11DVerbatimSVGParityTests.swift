@@ -788,7 +788,7 @@ final class Wave11DVerbatimSVGParityTests: XCTestCase {
         XCTAssertEqual(keys.count, 15, "Expected all 15 CONTEXT_CHIP_ICON_SOURCES keys")
         XCTAssertEqual(GoatContextChipIconKind.allCases.count, 15)
 
-        let solarGen = try readRepoFile("apps/web/src/components/solar/solar.generated.ts")
+        let solarGen = try readRepoFile("apps/web/src/lib/solar/solar.generated.ts")
         func assertSolarIconMatches(exportName: String, asset: GoatSVGVectorAsset) throws {
             let jsonLiteral = try firstRegexCapture(#"export const "# + exportName + #": IconNode = ([^;]+);"#, in: solarGen)
             let raw = try JSONSerialization.jsonObject(with: Data(jsonLiteral.utf8))
@@ -829,8 +829,8 @@ final class Wave11DVerbatimSVGParityTests: XCTestCase {
         try assertSolarIconMatches(exportName: "cursorSquare", asset: GoatContextChipIconKind.mousePointerClick.vectorAsset)
         try assertSolarIconMatches(exportName: "box", asset: GoatContextChipIconKind.skill.vectorAsset)
 
-        // Terminal prompt node from apps/web/src/components/solar/nodes.ts (1.5px stroke prompt)
-        let nodesTs = try readRepoFile("apps/web/src/components/solar/nodes.ts")
+        // Terminal prompt node from apps/web/src/lib/solar/nodes.ts (1.5px stroke prompt)
+        let nodesTs = try readRepoFile("apps/web/src/lib/solar/nodes.ts")
         let termBlock = try firstRegexCapture(#"export const TERMINAL_PROMPT_NODE: IconNode = \[([\s\S]*?)\];"#, in: nodesTs)
         let termDs = try allRegexCaptures(#"\bd:\s*"([^"]+)""#, in: termBlock)
         let termAsset = GoatContextChipIconKind.terminal.vectorAsset

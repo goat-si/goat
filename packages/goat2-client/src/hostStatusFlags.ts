@@ -13,6 +13,8 @@ export interface HostStatusFlags {
   readonly crossMachineLaunchPages: boolean;
   readonly descendantPages: boolean;
   readonly fleetThreadPages: boolean;
+  /** host_status.externalJobs: jobs that outside agents started, and project pages without their threads. */
+  readonly externalJobs: boolean;
   /** host_status.archivedPages: the host serves archived threads in pages (archived_pages/1). */
   readonly archivedPages: boolean;
   /** host_status.workspaceFilesThreadScope: workspace file frames may name a thread. */
@@ -115,16 +117,19 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
   const errorFalse = (flag: keyof RemoteHostCapabilities) => (caps ? caps[flag] : event === "error" ? false : null);
   const nullable = (flag: keyof RemoteHostCapabilities) => caps?.[flag] ?? null;
   const known = (field: string) => (event === "status" ? s?.[field] === true : null);
+  const on = (field: string) => known(field) === true;
+  const has = (flag: keyof RemoteHostCapabilities) => caps?.[flag] === true;
   const remotePanelsSupported = errorFalse("remotePanels");
   const remoteSettingsSupported = errorFalse("remoteSettings");
   const methods = s?.pullRequestMethods;
   return {
-    push: known("push") === true,
-    launchPages: known("launchPages") === true,
-    crossMachineLaunchPages: known("crossMachineLaunchPages") === true,
-    descendantPages: known("descendantPages") === true,
-    fleetThreadPages: known("fleetThreadPages") === true,
-    archivedPages: known("archivedPages") === true,
+    push: on("push"),
+    launchPages: on("launchPages"),
+    crossMachineLaunchPages: on("crossMachineLaunchPages"),
+    descendantPages: on("descendantPages"),
+    fleetThreadPages: on("fleetThreadPages"),
+    externalJobs: on("externalJobs"),
+    archivedPages: on("archivedPages"),
     workspaceFilesThreadScope: s?.workspaceFilesThreadScope === true,
     remoteCaps: caps,
     remotePanels: remotePanelsSupported === true,
@@ -132,30 +137,30 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
     vcsLiveStatusSupported: event === "status" ? s?.vcsLiveStatus === true : event === "error" ? false : null,
     remoteSettings: remoteSettingsSupported === true,
     remoteSettingsSupported,
-    remoteProviderSetup: caps?.remoteProviderSetup === true,
+    remoteProviderSetup: has("remoteProviderSetup"),
     remoteProviderFlowsSupported: errorFalse("remoteProviderFlows"),
     remoteStorageSupported: errorFalse("remoteStorage"),
-    remoteSkillsMcp: caps?.remoteSkillsMcp === true,
-    remoteMcpEdit: caps?.remoteMcpEdit === true,
-    remoteSourceControl: caps?.remoteSourceControl === true,
-    remoteComputerUse: caps?.remoteComputerUse === true,
-    remoteDevices: caps?.remoteDevices === true,
-    remoteBoard: caps?.remoteBoard === true,
-    remoteMemory: caps?.remoteMemory === true,
-    remoteSecrets: caps?.remoteSecrets === true,
-    remoteArtifacts: caps?.remoteArtifacts === true,
-    remoteBots: caps?.remoteBots === true,
-    remoteFleetRouting: caps?.remoteFleetRouting === true,
-    cloudAgents: known("cloudAgents") === true,
-    markReadMany: known("markReadMany") === true,
+    remoteSkillsMcp: has("remoteSkillsMcp"),
+    remoteMcpEdit: has("remoteMcpEdit"),
+    remoteSourceControl: has("remoteSourceControl"),
+    remoteComputerUse: has("remoteComputerUse"),
+    remoteDevices: has("remoteDevices"),
+    remoteBoard: has("remoteBoard"),
+    remoteMemory: has("remoteMemory"),
+    remoteSecrets: has("remoteSecrets"),
+    remoteArtifacts: has("remoteArtifacts"),
+    remoteBots: has("remoteBots"),
+    remoteFleetRouting: has("remoteFleetRouting"),
+    cloudAgents: on("cloudAgents"),
+    markReadMany: on("markReadMany"),
     remoteThreadContextSupported: errorFalse("remoteThreadContext"),
     botModelPolicySupported: event === "status" ? hostStatusBotModelPolicy(s) : event === "error" ? false : null,
     remoteMarkReadSupported: nullable("remoteMarkRead"),
     remoteThreadCommandsSupported: nullable("remoteThreadCommands"),
     remoteDeleteArchiveSupported: nullable("remoteDeleteArchive"),
     softDeleteReceipts: event === "status" && typeof s?.softDeleteReceipts === "boolean" ? s.softDeleteReceipts : null,
-    botChatTabs: known("botChatTabs") === true,
-    executionMachineDefaults: known("executionMachineDefaults") === true,
+    botChatTabs: on("botChatTabs"),
+    executionMachineDefaults: on("executionMachineDefaults"),
     remoteSecretAnswersSupported: nullable("remoteSecretAnswers"),
     remoteAssetsSupported: nullable("remoteAssets"),
     remoteSkillsSupported: nullable("remoteSkills"),
@@ -165,7 +170,7 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
     remoteMergeAndReceiptsSupported: nullable("remoteMergeAndReceipts"),
     remoteRemoveWorktreeSupported: nullable("remoteRemoveWorktree"),
     remoteWorktreeScriptsSupported: nullable("remoteWorktreeScripts"),
-    storageCleanupBackgroundSupported: known("storageCleanupBackground") === true,
+    storageCleanupBackgroundSupported: on("storageCleanupBackground"),
     checkpointRevertMarkersSupported: known("checkpointRevertMarkers"),
     checkpointRestorePlanSupported: known("checkpointRestorePlan"),
     remotePreviewSupported: nullable("remotePreview"),

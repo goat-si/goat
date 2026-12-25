@@ -229,6 +229,11 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
             }
             return out;
         }
+        Some(CliCommand::Dispatch(_)) => {
+            if let Some(text) = super::domains::dispatch_cmd::render(value) {
+                return text;
+            }
+        }
         Some(CliCommand::Board(BoardCommand::Status { .. })) => {
             if let Some(rendered) = super::domains::board_cmd::render_status_human_value(value) {
                 return rendered;

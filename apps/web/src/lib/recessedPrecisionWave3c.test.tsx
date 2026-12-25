@@ -19,7 +19,7 @@ import {
   SquareSplitVerticalIcon,
   TerminalIcon,
 } from "../components/solar/index.tsx";
-import * as solar from "../components/solar/solar.generated.ts";
+import * as solar from "./solar/solar.generated.ts";
 import {
   SIDEBAR_SPINNER_STEP_MS,
   SIDEBAR_SPINNER_STEPS,
@@ -77,7 +77,7 @@ describe("GOAT 2 Recessed Precision — Wave 3C invariants", () => {
     expect(terminalPaths.every((p) => p.sw === "1.5")).toBe(true);
     expect(terminalSvg.innerHTML).not.toContain(solar.command[0]?.[1]?.d ?? "__missing__");
 
-    const solarIndex = readWeb("components/solar/index.tsx");
+    const solarIndex = readWeb("lib/solar/index.tsx");
     expect(solarIndex).not.toContain("solar.command");
     expect(solarIndex).not.toContain("solar.ghost");
     expect(solarIndex).not.toContain("solar.brain");

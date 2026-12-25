@@ -146,7 +146,7 @@ export abstract class HostClientSettings extends HostClientWatches {
     return this.lastSettingsReadIssue;
   }
   protected subscribeSettings() {
-    this.settingsSubId = `settings-${++this.subCounter}`;
+    this.settingsSubId = this.nextSubId("settings");
     this.send({ type: "subscribe_settings", subId: this.settingsSubId });
   }
 

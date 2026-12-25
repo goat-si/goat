@@ -68,6 +68,20 @@ pub fn is_google_workspace_source(
         })
 }
 
+/// Whether a connector reads content that stays out of automatic long-term memory: Google Workspace, and Microsoft 365
+/// (Outlook, OneNote and Teams all use Microsoft Graph).
+pub fn is_private_content_source(
+    server: &str,
+    upstream_url: Option<&str>,
+    preset: Option<&str>,
+) -> bool {
+    let on_graph = upstream_url
+        .and_then(|raw| url::Url::parse(raw).ok())
+        .and_then(|url| url.host_str().map(crate::policy::normalized_host))
+        .is_some_and(|host| host == "graph.microsoft.com");
+    on_graph || is_google_workspace_source(server, upstream_url, preset)
+}
+
 /// Whether an engine's tool name names a Google Workspace connector, GOAT's or the engine's own.
 pub fn names_google_workspace_tool(tool_name: &str) -> bool {
     let folded: String = tool_name

@@ -3,7 +3,7 @@
 // beside GOAT 2's own files, so no folder, alias or config may bring the old lift folder back, and
 // apps/web/v1-lift-manifest.json (read by postcss.config.js and the ratchets) must name real files. Replaces the retired
 // check-v1-graph.mjs, and keeps two of its guards the flattening dropped (devlog 2026-12-11-wave18-regression-audit):
-//   - a Base UI part that renders a Portal is imported only through its shim in src/popup/base-ui, which mounts the
+//   - a Base UI part that renders a Portal is imported only through its shim in src/lib/base-ui, which mounts the
 //     portal into the [data-v1][data-v1-portal] root (check-v1-graph.mjs rule 4);
 //   - Tailwind generates every class a source file uses: postcss.config.js scans only the manifest's lifted and seam
 //     files, so a new file outside the manifest silently loses the v1 utilities it uses unless a listed file uses them.
@@ -53,7 +53,7 @@ export const BASE_UI_PORTAL_PARTS = Object.freeze([
   "popover", "preview-card", "select", "toast", "tooltip",
 ]);
 /** The shims that answer each portal part with its Portal mounted into the v1 portal root (portalRoot.ts). */
-export const PORTAL_SHIM_DIR = "apps/web/src/popup/base-ui/";
+export const PORTAL_SHIM_DIR = "apps/web/src/lib/base-ui/";
 const WEB_SRC = "apps/web/src/";
 const CODE = /\.(?:[cm]?[jt]sx?)$/;
 const BASE_UI_SPECIFIER = /["'\x60]@base-ui\/react(?:\/([a-z-]+))?(?:\/[^"'\x60]*)?["'\x60]/g;
@@ -97,13 +97,13 @@ function portalProblems(file, line, lineNumber) {
     if (part === undefined) {
       problems.push(at + "imports the @base-ui/react root, which bypasses the portal shims; import the part (@base-ui/react/<part>)");
     } else if (BASE_UI_PORTAL_PARTS.includes(part)) {
-      problems.push(at + "imports @base-ui/react/" + part + " directly; import ~/popup/base-ui/" + part +
+      problems.push(at + "imports @base-ui/react/" + part + " directly; import ~/lib/base-ui/" + part +
         ".ts, whose Portal mounts into the v1 portal root (add that shim if it is missing)");
     }
   }
   for (const [, part] of line.matchAll(BASE_UI_FILE_PATH)) {
     if (BASE_UI_PORTAL_PARTS.includes(part)) {
-      problems.push(at + "reaches @base-ui/react/" + part + " by file path outside " + PORTAL_SHIM_DIR + "; import ~/popup/base-ui/" + part + ".ts");
+      problems.push(at + "reaches @base-ui/react/" + part + " by file path outside " + PORTAL_SHIM_DIR + "; import ~/lib/base-ui/" + part + ".ts");
     }
   }
   return problems;

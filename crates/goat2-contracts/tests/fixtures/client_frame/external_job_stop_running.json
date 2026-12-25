@@ -1,0 +1,6 @@
+{
+  "type": "external_job_stop_running",
+  "reqId": "r3",
+  "clientRequestId": "external_job_stop_running-1",
+  "jobId": "job_5f0c1d2e3b4a49687a8b9c0d1e2f3a4b"
+}

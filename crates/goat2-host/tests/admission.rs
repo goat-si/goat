@@ -1253,6 +1253,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         artifact_shares: false,
         artifact_ai: false,
         thread_groups: false,
+        external_jobs: false,
         codex_hooks: false,
         board_ws: false,
         board_ws_v2: false,

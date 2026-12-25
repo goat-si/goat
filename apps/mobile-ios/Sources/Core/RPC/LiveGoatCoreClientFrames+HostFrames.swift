@@ -18,7 +18,7 @@ extension Notification.Name {
     public static let goatLiveStorageCleanupDidChange = Notification.Name("si.goat.native.liveStorageCleanupDidChange")
 }
 
-// MARK: - Exhaustive 87-HostFrame Discriminants (R-19C Parity)
+// MARK: - Exhaustive 90-HostFrame Discriminants (R-19C Parity)
 
 public enum HostFrameDomain: String, Sendable, Equatable, CaseIterable {
     case projects, threadGroups = "thread_groups", providers, inbox, attention, settings, cards, handshake
@@ -28,9 +28,10 @@ public enum HostFrameDomain: String, Sendable, Equatable, CaseIterable {
     case hostStatus = "host_status", phones, notifications, vcs, checkpoints, protocolFrame = "protocol"
     case bots, proactive, terminal, workspace, screenRelay = "screen_relay", pullRequests = "pull_requests"
     case computerUse = "computer_use", clientPreferences = "client_preferences", liveView = "live_view", board
+    case externalJobs = "external_jobs"
 }
 
-/// Exhaustive 87-variant `HostFrame` route discriminant (`crates/goat2-client-core/src/ingest/types.rs`).
+/// Exhaustive 90-variant `HostFrame` route discriminant (`crates/goat2-client-core/src/ingest/types.rs`).
 public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
     case projects = "projects", threadGroups = "thread_groups", providers = "providers", inbox = "inbox"
     case attention = "attention", settings = "settings", cardsReset = "cards_reset", cardChanged = "card_changed"
@@ -69,6 +70,7 @@ public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
     case signInChanged = "sign_in_changed", previewFrame = "preview_frame"
     case liveViewControlChanged = "live_view_control_changed"
     case liveViewRemoteChanged = "live_view_remote_changed", boardUpdate = "board_update"
+    case externalJobs = "external_jobs"
 
     public var domain: HostFrameDomain {
         switch self {
@@ -94,6 +96,7 @@ public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
         case .pullRequestChanged, .pullRequestRefreshes: .pullRequests; case .computerUseState: .computerUse
         case .appearanceUpdated, .keybindingsUpdated, .signInChanged: .clientPreferences
         case .previewFrame, .liveViewControlChanged, .liveViewRemoteChanged: .liveView; case .boardUpdate: .board
+        case .externalJobs: .externalJobs
         }
     }
 }
@@ -264,6 +267,8 @@ public enum HostFrameRouter {
             count = UInt32(clamping: ((root["updated"] as? [Any])?.count ?? 0) + ((root["removed"] as? [Any])?.count ?? 0))
         } else if kind == .cardChanged || kind == .threadEvent {
             count = 1
+        } else if kind == .externalJobs {
+            count = UInt32(clamping: (root["active"] as? [Any])?.count ?? 0)
         } else if kind == .notificationDismissed {
             count = (u64(root["badgeCount"]) ?? u64(root["threadOpenAsks"])).map { UInt32(clamping: $0) }
         } else {
@@ -343,6 +348,7 @@ public enum HostFrameRouter {
         case .bots: .bots; case .proactive: .proactive; case .terminal: .terminal; case .workspace: .workspace
         case .screenRelay: .screenRelay; case .pullRequests: .pullRequests; case .computerUse: .computerUse
         case .clientPreferences: .clientPreferences; case .liveView: .liveView; case .board: .board
+        case .externalJobs: .externalJobs
         }
     }
 
@@ -385,6 +391,7 @@ public enum HostFrameRouter {
         case .signInChanged: .signInChanged; case .previewFrame: .previewFrame
         case .liveViewControlChanged: .liveViewControlChanged
         case .liveViewRemoteChanged: .liveViewRemoteChanged; case .boardUpdate: .boardUpdate
+        case .externalJobs: .externalJobs
         }
     }
     #endif

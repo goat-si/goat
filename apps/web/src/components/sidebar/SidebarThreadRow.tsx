@@ -1,5 +1,6 @@
 import { observeSidebarSpinner } from "./sidebarSpinner";
 import { useSidebarBranch, withoutRemovedCheckout } from "./useSidebarBranch";
+import { ROW_ACTIVE, ROW_CARD_BODY, ROW_CARD_RADIUS, ROW_DETAIL_LINE, ROW_FRAME, ROW_IDLE, ROW_LINE_1, ROW_LINE_2, ROW_SLIM, ROW_SLIM_RADIUS, rowCardHeight } from "../../sidebar/sidebarRowFrame.ts";
 import { JumpHintBadge } from "./SidebarJumpHintBadge";
 import { sidebarWorkingLabel } from "./sidebarWorkingLabel";
 import { ThreadHoverCard, ThreadHoverCardPopup } from "../ThreadHoverCard";
@@ -864,17 +865,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   // opacity sits over its turning spinner (PERF-P0-04, docs/parity/sidebar-row-recede.md).
   const isRowSelected = isSelected || props.sweepAction !== null;
   const rowSurfaceClassName = cn(
-    "group/sidebar-row @container/sidebar-row relative w-full cursor-pointer overflow-hidden text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-    variant === "card" ? "rounded-(--radius-row)" : "rounded-(--radius-control)",
+    ROW_FRAME,
+    variant === "card" ? ROW_CARD_RADIUS : ROW_SLIM_RADIUS,
     props.isActive
-      ? "bg-sidebar-row-active text-sidebar-foreground"
+      ? ROW_ACTIVE
       : isRowSelected
         ? "bg-sidebar-row-selected text-sidebar-foreground"
         : hasUnsentDraft
           ? cn(draftSurfaceClassName, "text-sidebar-foreground")
           : shouldRecede
             ? "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-            : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
+            : ROW_IDLE,
     "data-[thread-parent-over]:outline-2 data-[thread-parent-over]:-outline-offset-2 data-[thread-parent-over]:outline-(--fg-primary) data-[thread-parent-over]:bg-sidebar-row-selected",
     isFileDragOver && "ring-1 ring-inset ring-primary/70",
     isFileDragOver && !props.isActive && !isSelected && "bg-sidebar-row-hover",
@@ -1072,7 +1073,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 aria-busy={isRegeneratingTitle || undefined}
                 className={cn(
                   rowSurfaceClassName,
-                  "flex h-9 items-center gap-2.5 px-2.5 [content-visibility:auto] [contain-intrinsic-size:auto_36px]",
+                  ROW_SLIM,
+                  "[content-visibility:auto] [contain-intrinsic-size:auto_36px]",
                 )}
                 onClick={handleClick}
                 onDoubleClick={handleDoubleClick}
@@ -1494,7 +1496,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     : sidebarFolderName(props.project?.workspaceRoot) ?? props.projectDisplayName;
   const rowLines = (
     <>
-      <div className="flex h-5 min-w-0 items-center gap-1.5">
+      <div className={ROW_LINE_1}>
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {providerIcon}
           {draftIndicator}
@@ -1511,7 +1513,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         </div>
         {statusCluster}
       </div>
-      <div className="mt-0.5 flex h-4 min-w-0 items-center gap-1.5 text-xs text-secondary-label">
+      <div className={ROW_LINE_2}>
         <span className="min-w-0 flex-1 truncate">
           {projectLabel}
         </span>
@@ -1548,7 +1550,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       {props.detailLine ? (
         <div
           data-sidebar-row-detail=""
-          className="mt-0.5 flex h-4 min-w-0 items-center gap-1.5 text-xs text-secondary-label"
+          className={ROW_DETAIL_LINE}
         >
           {thread.branch ? (
             <>
@@ -1605,8 +1607,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         >
           <div
             className={cn(
-              "relative z-10 px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)",
-              props.rowSlots ? "min-h-9" : props.detailLine ? "h-[4.625rem]" : "h-[3.375rem]",
+              ROW_CARD_BODY,
+              props.rowSlots ? "min-h-9" : rowCardHeight(props.detailLine),
             )}
           >
             {props.rowSlots ? (

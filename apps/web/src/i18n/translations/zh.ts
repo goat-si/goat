@@ -50,6 +50,7 @@ import ns_diskWarning from "./zh/diskWarning.json";
 import ns_dock from "./zh/dock.json";
 import ns_drawerView from "./zh/drawerView.json";
 import ns_editFromHere from "./zh/editFromHere.json";
+import ns_externalJobs from "./zh/externalJobs.json";
 import ns_featureSlots from "./zh/featureSlots.json";
 import ns_fileView from "./zh/fileView.json";
 import ns_files from "./zh/files.json";
@@ -241,6 +242,7 @@ const catalog = {
   ...ns_dock,
   ...ns_drawerView,
   ...ns_editFromHere,
+  ...ns_externalJobs,
   ...ns_featureSlots,
   ...ns_fileView,
   ...ns_files,

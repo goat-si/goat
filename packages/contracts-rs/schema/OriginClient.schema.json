@@ -1,0 +1,66 @@
+{
+  "$defs": {
+    "OriginClientKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "claude_code",
+            "codex",
+            "cursor",
+            "gemini",
+            "opencode",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "OriginClientTransport": {
+      "anyOf": [
+        {
+          "enum": [
+            "mcp",
+            "cli"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The outside client that started a thread. For display and grouping only: no field is a credential and none is\nread by an access check.",
+  "properties": {
+    "agentHint": {
+      "description": "What the client says it is: the `agent` argument, else its header, else MCP `clientInfo.name`.\nUnverified, at most [ORIGIN_AGENT_HINT_MAX_CHARS] characters.",
+      "type": "string"
+    },
+    "key": {
+      "description": "Opaque id of the client token on the host that keeps the job (`oc_` and 32 hex digits). Compare it for\nequality only. It is not the token, its id or a hash either can be recovered from.",
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/OriginClientKind"
+    },
+    "label": {
+      "description": "The client token's name.",
+      "type": "string"
+    },
+    "transport": {
+      "$ref": "#/$defs/OriginClientTransport"
+    }
+  },
+  "required": [
+    "key",
+    "label",
+    "kind",
+    "transport"
+  ],
+  "title": "OriginClient",
+  "type": "object"
+}

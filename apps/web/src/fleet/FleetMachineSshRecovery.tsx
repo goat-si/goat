@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import { v1PortalRoot } from "../popup/base-ui/portalRoot.ts";
+import { v1PortalRoot } from "../lib/base-ui/portalRoot.ts";
 import { attachModalFocusTrap } from "../settings/memory/memoryPageHelpers.ts";
 import { getClientSettings } from "../hooks/useSettings";
 import { formatFullTimestamp } from "../timestampFormat.ts";

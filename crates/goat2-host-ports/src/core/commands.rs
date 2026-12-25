@@ -413,6 +413,12 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::ScreenTabFavicon { .. }
         | Command::SubscribeThreadGroups { .. }
         | Command::OrchestrationChange { .. }
+        | Command::SubscribeExternalJobs { .. }
+        | Command::ExternalJobList { .. }
+        | Command::ExternalJobDetail { .. }
+        | Command::ExternalJobMarkRead { .. }
+        | Command::ExternalJobStopRunning { .. }
+        | Command::ExternalJobArchive { .. }
         | Command::CodexHooks { .. }
         | Command::SubscribeBoard { .. }
         | Command::UnsubscribeBoard { .. }
