@@ -12,6 +12,7 @@ import { BootDisconnected } from "./app/workspaceParts.tsx";
 import { BootScreen } from "./shell/BootScreen.tsx";
 import { preloadHostedViews } from "./app/hostedGate.tsx";
 import { preloadWorkspaceRoute, preloadWorkspaceRoutes } from "./app/workspaceRoutes.tsx";
+import { preloadStartContent } from "./app/startContent.ts";
 import { preloadStartTerminals } from "./terminal/deferredThreadTerminals.tsx";
 import { OlderHostBanner } from "./desktop/OlderHostBanner.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
@@ -89,7 +90,7 @@ function mount(host: HostContextValue, sceneState: Partial<UiState>) {
   // first paint; a hosted ?fake= scene draws its view at once, so it waits for it. P14-4b: a terminal the threads start
   // draws (its thread's open drawer, a restored Space's pane) loads with the route (terminal/deferredThreadTerminals.tsx).
   const hostedOrigin = isHostedBrowserOrigin() && !scene;
-  const loads = [preloadWorkspaceRoute(ui.get()), preloadStartTerminals(ui.get()), hostedOrigin || scene?.startsWith("hosted") ? preloadHostedViews() : null];
+  const loads = [preloadWorkspaceRoute(ui.get()), preloadStartTerminals(ui.get()), preloadStartContent(host.client, ui.get()), hostedOrigin || scene?.startsWith("hosted") ? preloadHostedViews() : null];
   if (hostedOrigin) for (const load of loads) load?.catch(() => undefined);
   afterLoads(hostedOrigin ? [language] : [language, ...loads], () => render(host, ui));
 }

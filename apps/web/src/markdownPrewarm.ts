@@ -15,7 +15,12 @@ const PREWARM_FALLBACK_DELAY_MS = 1_000;
 let scheduled = false;
 
 async function prewarmMarkdown(): Promise<void> {
-  const { prewarmChatMarkdown } = await import("./components/ChatMarkdown.tsx");
+  const [{ prewarmChatMarkdown }, { TIMELINE_PARTS }] = await Promise.all([
+    import("./components/ChatMarkdown.tsx"),
+    import("./components/chat/deferredTimelineParts.tsx"),
+  ]);
+  // A part whose chunk did not load is fetched again when a row draws it.
+  for (const part of TIMELINE_PARTS) part.preload().catch(() => undefined);
   await prewarmChatMarkdown();
 }
 

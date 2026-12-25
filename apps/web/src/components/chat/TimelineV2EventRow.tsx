@@ -9,7 +9,7 @@ import { memo, use, useState } from "react";
 import ChatMarkdown from "../ChatMarkdown";
 import { ChevronDownIcon } from "~/components/solar";
 import { cn } from "~/lib/utils";
-import { V2ItemInspector } from "./V2ItemInspector";
+import { V2ItemInspector } from "./deferredTimelineParts";
 import { Collapsible, CollapsibleTrigger, CollapsiblePanel } from "../ui/collapsible";
 import {
   isV2LifecycleItem,

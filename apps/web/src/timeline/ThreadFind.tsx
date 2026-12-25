@@ -11,6 +11,7 @@ import { Button } from "../components/ui/button";
 import { TextSearchIcon } from "../components/solar";
 import { useWebT } from "../i18n/index.ts";
 const loadHistorySearch = () => import("../historySearch/historySearch.ts");
+import { useMarkdownHtmlParserState } from "../components/chat/markdownHtmlParserState.tsx";
 import { ThreadFindTimelineContext } from "../components/chat/ThreadFindProvider.tsx";
 import { closeThreadFind, setThreadFindQuery, useThreadFindStore } from "../components/chat/threadFindStore.ts";
 import { stepThreadFindIndex } from "../components/chat/threadFind.ts";
@@ -49,6 +50,8 @@ export function findProjectedMatches(
   query: string,
   cwd?: string,
   skills?: readonly InlineSkill[],
+  // Text inside HTML counts only once the HTML parser is there: the caller passes its state to count again.
+  _htmlParser?: ReturnType<typeof useMarkdownHtmlParserState>,
 ) {
   if (!query.trim()) return [];
   const foldedAnswers = new Set(items.flatMap(({ item }) => item.type === "user_input_request" && item.questionAnswer ? [`async-answer:${item.questionAnswer.requestId}`] : []));
@@ -88,6 +91,7 @@ export function ThreadFind({
   onLoadOlder, onLoadOlderBatch, onExpandFoldedTurn, onFindInThread, foldedTurns, oldestLoadedSeq, composedThreadId, connected, children, onContextChange,
 }: ThreadFindProps) {
   const tr = useWebT();
+  const htmlParser = useMarkdownHtmlParserState();
   const stored = useThreadFindStore(useShallow((state) => ({
     threadKey: state.threadKey,
     query: state.query,
@@ -116,7 +120,7 @@ export function ThreadFind({
   const hostLoading = hasHost && hostKey !== null && connected && !hostUnsupported && (hs === "idle" || hs === "loading");
   const hostFailed = hs === "error";
 
-  const loadedMatches = findProjectedMatches(items, query, cwd, skills);
+  const loadedMatches = findProjectedMatches(items, query, cwd, skills, htmlParser);
   const startAnchor = stored.start ? findStartAnchor(items, stored.start) : -1;
   const view = hs === "ready" && hostFind.result && hostFind.mod
     ? hostFind.mod.resolveHostFindView({ open, trimmed, connected, hasOlder, items, loadedMatches, hostResult: hostFind.result, selected, scopeChanged, start: stored.start, foldedTurns, oldestLoadedSeq, composedThreadId, initialIndex: initialFindIndex, startAnchor })

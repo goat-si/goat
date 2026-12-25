@@ -17,7 +17,6 @@ import type {
 import { remarkKeepWindowsPaths } from "./markdownWindowsPaths.ts";
 import { unified, type PluggableList, type Processor, type Transformer } from "unified";
 import { find, html } from "property-information";
-import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkBreaks from "remark-breaks";
 import { remarkCjkEmphasis } from "./markdownCjkEmphasis.ts";
@@ -39,6 +38,7 @@ import { absoluteFilePathMatches, isWindowsDrivePathHref } from "./markdownLinks
 import { isWindowsAbsolutePath } from "./path.ts";
 import { trimEndChars } from "@goat2/client/linear-text";
 import { trimTrailingMarkdownLineBreak } from "./markdownPipelineLinear.ts";
+import { runMarkdownHtmlParser } from "./markdownHtmlParser.ts";
 
 export { remarkEnableOrderedListNumbers } from "./markdownOrderedListNumbers.ts";
 
@@ -383,14 +383,35 @@ function needsHtmlParser(node: MarkdownImageHastNode, scope: HtmlScope): boolean
 
 const TOP_SCOPE: HtmlScope = { anchor: false, paragraph: false, heading: false };
 
-/** rehype-raw reparses the whole tree through an HTML parser, which most trees can skip. */
+/** Set in the data of a file whose tree needed the HTML parser before it was loaded (markdownHtmlParser.ts). */
+export const HTML_PARSER_MISSING = "goatHtmlParserMissing";
+
+function dropRawNodes(node: MarkdownImageHastNode): void {
+  if (!node.children) return;
+  node.children = node.children.filter((child) => child.type !== "raw");
+  node.children.forEach(dropRawNodes);
+}
+
+function parseHtmlWhenPresent(
+  processor: Processor,
+  tree: MarkdownImageHastNode,
+  file: { readonly data: Record<string, unknown> },
+): MarkdownImageHastNode | undefined {
+  if (!needsHtmlParser(tree, TOP_SCOPE)) return undefined;
+  const parsed = runMarkdownHtmlParser(processor, tree, file);
+  if (parsed !== null) return parsed;
+  dropRawNodes(tree);
+  file.data[HTML_PARSER_MISSING] = true;
+  return undefined;
+}
+
+/**
+ * rehype-raw reparses the whole tree through an HTML parser, which most trees can skip. While the parser loads, the raw
+ * tags are left out and the file is marked, so nobody keeps that result.
+ */
 function rehypeRawWhenPresent(this: Processor) {
-  const transform = rehypeRaw.call(this) as unknown as (
-    tree: MarkdownImageHastNode,
-    file: unknown,
-  ) => unknown;
-  return (tree: MarkdownImageHastNode, file: unknown) =>
-    needsHtmlParser(tree, TOP_SCOPE) ? transform(tree, file) : undefined;
+  return (tree: MarkdownImageHastNode, file: { readonly data: Record<string, unknown> }) =>
+    parseHtmlWhenPresent(this, tree, file);
 }
 
 export const CHAT_MARKDOWN_REHYPE_PLUGINS: PluggableList = [
