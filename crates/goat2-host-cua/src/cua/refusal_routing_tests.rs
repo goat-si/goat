@@ -358,3 +358,11 @@ fn a_disabled_menu_item_has_its_own_guidance() {
     // Its driver counterpart carries a next_call of its own.
     assert!(host_next_call_preferred("menu_item_disabled"));
 }
+
+/// An open sheet or panel keeps the key focus on macOS, so bringing the window forward is not the way.
+#[test]
+fn window_not_key_names_an_open_sheet_first_on_macos_only() {
+    let next = pass_through_guidance("window_not_key").next_step;
+    assert_eq!(next.contains("sheet"), cfg!(target_os = "macos"), "{next}");
+    assert!(next.contains("await app.bringToFront()"), "{next}");
+}

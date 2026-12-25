@@ -418,6 +418,7 @@ impl CellRecovery {
                     action: ex.action.or(recovered.action),
                     action_count: ex.action_count.or(recovered.action_count),
                     duration_ms: ex.duration_ms.or(recovered.duration_ms),
+                    waited_ms: ex.waited_ms.or(recovered.waited_ms),
                     steps: ex.steps.or(recovered.steps),
                     calls: recovered.calls.or(ex.calls),
                     targets: ex.targets.or(recovered.targets),

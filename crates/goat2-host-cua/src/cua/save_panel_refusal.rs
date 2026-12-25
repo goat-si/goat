@@ -51,7 +51,15 @@ pub fn save_panel_sub_reason_text(sub_reason: &str) -> Option<(&'static str, &'s
         )),
         "unreadable_panel_folder" => Some((
             "The Open/Save panel's current folder could not be read to check it; nothing was sent.",
-            "Move the panel to a known folder with Go to Folder (cmd+shift+g), observe, and try again; ask the person if the folder stays unreadable.",
+            "Try Go to Folder (cmd+shift+g) once and observe. Some panels never show their folder, so if the same answer comes back, press Escape and ask the person to choose the file.",
+        )),
+        "unreadable_panel_selection" => Some((
+            "Not every item selected in the Open panel could be read to check it; nothing was sent.",
+            "Select fewer items or a single file, use Go to Folder (cmd+shift+g), or press Escape.",
+        )),
+        "private_key_file" => Some((
+            "The Open/Save panel refused a file that holds a private key; nothing was sent.",
+            "Choose another file, or press Escape and ask the person to handle that file themselves.",
         )),
         "executable_extension" => Some((
             "The Open/Save panel refused a file name with an executable extension; nothing was sent.",
@@ -145,6 +153,8 @@ mod tests {
             "dotfile_or_traversal",
             "unreadable_panel_folder",
             "executable_extension",
+            "unreadable_panel_selection",
+            "private_key_file",
         ] {
             let guidance = save_panel_sub_reason_guidance(known).unwrap();
             assert_eq!(guidance.recovery_action, RecoveryAction::UseDifferentTool);
