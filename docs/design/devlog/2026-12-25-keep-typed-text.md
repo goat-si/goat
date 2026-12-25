@@ -1,0 +1,25 @@
+# Typed text stays until it is sent or thrown away
+
+Branch `fix/sweep-keep-typed-text`, base `696a6fb18ce`, code complete at `0a8c0ebcfa9`.
+
+## Decision
+
+One store, `apps/web/src/ui-state/keptText.ts`, extended from the pull request discussion store. Text is kept per place
+and thing (`keptPlace`) for one owner (`keptOwner`), in memory only.
+
+- With a confirmed owner, text goes on to that owner's next host client. Without one it ends with its client.
+- Secret values never enter the store. The MCP server form can hold credentials, so it asks before it closes.
+- An edit remembers the saved text it began from. When that changed, the form says so and the person chooses.
+- An open thread that is gone asks the host where it is (`locate_thread`) before the app says that it was deleted.
+
+## Proof
+
+- Each new regression test failed on the base code and passes on the branch.
+- Unit and browser tests of the touched folders: 8,089 passed, 9 failed in the full run. Two came from this change and are
+  fixed in the test's fake answer. Six passed when run alone. `MediaStudioSilhouette.browser.test.tsx` also fails on the base.
+
+## Open
+
+- Connect `keptOwner` to the owner scope of `fix/keep-text-over-host-restart` after it lands, and carry over what was typed
+  before the account was confirmed.
+- NOT RUN: a real host restart, a second real device, the packaged desktop app.
