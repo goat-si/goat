@@ -16027,7 +16027,7 @@
               "type": "null"
             }
           ],
-          "description": "What running sessions do when a person switches their driver's account; absent while not chosen."
+          "description": "What running sessions do when a person switches their driver's account; absent while not chosen, which\nmeans restart ([Self::effective_running_session_switch_policy])."
         },
         "showAgentCursor": {
           "default": true,
@@ -25260,6 +25260,16 @@
     "ProviderAccounts": {
       "description": "The account settings of one driver right after a patch_provider_accounts edit.",
       "properties": {
+        "affectedThreads": {
+          "description": "How many running or limit-stopped threads use another account of the driver, after a set_default that\nchanged the default and after move_threads. With the policy restart they are moving, with ask they wait for\nthe person's answer. Absent when there are none, with keep, and for the other edits.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "defaultInstanceId": {
           "anyOf": [
             {
@@ -30307,7 +30317,7 @@
       "type": "object"
     },
     "RunningSessionSwitchPolicy": {
-      "description": "What happens to running sessions of a driver when a person switches its account.",
+      "description": "What happens to a driver's running and limit-stopped threads when a person switches its default account.",
       "oneOf": [
         {
           "const": "ask",
@@ -30316,12 +30326,12 @@
         },
         {
           "const": "restart",
-          "description": "Restart running sessions on the new account.",
+          "description": "Move them to the new account, where they go on. What an unset policy means.",
           "type": "string"
         },
         {
           "const": "keep",
-          "description": "Keep running sessions on the account they started with.",
+          "description": "Keep them on the account they started with.",
           "type": "string"
         }
       ]

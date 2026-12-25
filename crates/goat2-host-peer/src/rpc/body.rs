@@ -104,7 +104,8 @@ pub enum PeerRpcBody {
     /// One change to this machine's account settings from another machine
     /// ([crate::peer::MESH_CAP_MULTI_ACCOUNT_SETTINGS]). This machine applies it to its present settings, so
     /// edits from several machines never undo each other. Sent only to a peer with the capability, since an
-    /// older one refuses the operation. Requires [crate::peer::PeerCapability::ManageSettings] (full peers only).
+    /// older one refuses the operation. Requires [crate::peer::PeerCapability::ManageSettings] (full peers only),
+    /// and move_threads [crate::peer::PeerCapability::ControlThreads].
     UiPatchProviderAccounts {
         client_request_id: String,
         driver: String,

@@ -252,6 +252,12 @@ impl HostSettings {
         self.direct_mode = Some(mode);
         self.lan_connections = Some(mode == DirectMode::Lan);
     }
+
+    /// What happens to running and limit-stopped threads when a driver's default account changes: the person's
+    /// choice, else they move to the new account (goat-si/goat#7245).
+    pub fn effective_running_session_switch_policy(&self) -> crate::RunningSessionSwitchPolicy {
+        self.running_session_switch_policy.unwrap_or_default()
+    }
 }
 
 /// Policy settings for mobile and physical device automation (`Settings -> Devices`). Every guard
@@ -694,7 +700,8 @@ pub struct HostSettings {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub codex_allow_extra_credits: bool,
-    /// What running sessions do when a person switches their driver's account; absent while not chosen.
+    /// What running sessions do when a person switches their driver's account; absent while not chosen, which
+    /// means restart ([Self::effective_running_session_switch_policy]).
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

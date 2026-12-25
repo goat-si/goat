@@ -245,23 +245,10 @@ pub async fn handle_deliver_origin_report(
         source,
     );
     let wake = NewInput {
-        context_records: Vec::new(),
-        caller_run: None,
         from: InputSource::Child {
             thread_id: remote_thread_id,
         },
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        text: framed,
-        attachments: Vec::new(),
-        mode: None,
-        client_request_id: req_key,
-        model_override: None,
+        ..NewInput::system(framed, req_key)
     };
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return refused;
