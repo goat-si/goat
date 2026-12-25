@@ -23,6 +23,7 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
         var closedSockets: [String] = []
         var rawFramesSent: [(socketID: String, text: String)] = []
         var subscribedTopics: [(environmentID: String, topic: String, paramsJSON: String?)] = []
+        var cardsRequests: [(socketID: String, cursor: String?, paramsJSON: String?)] = []
         var recordedRPCs: [RecordedRPC] = []
         var pairHttpCalls: [(method: String, path: String, body: String?)] = []
         var closedPairingHandles: [String] = []
@@ -90,6 +91,7 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
         get { lock.withLock { state.rawFramesSent } }
         set { lock.withLock { state.rawFramesSent = newValue } }
     }
+    var cardsRequests: [(socketID: String, cursor: String?, paramsJSON: String?)] { lock.withLock { state.cardsRequests } }
     var subscribedTopics: [(environmentID: String, topic: String, paramsJSON: String?)] {
         get { lock.withLock { state.subscribedTopics } }
         set { lock.withLock { state.subscribedTopics = newValue } }
@@ -359,7 +361,10 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     }
 
     func subscribeTopic(socketID: String, environmentID: String, topic: String, paramsJSON: String?, cursor: String?) throws {
-        lock.withLock { state.subscribedTopics.append((environmentID, topic, paramsJSON)) }
+        lock.withLock {
+            state.subscribedTopics.append((environmentID, topic, paramsJSON))
+            if topic == "subscribe_cards" { state.cardsRequests.append((socketID, cursor, paramsJSON)) }
+        }
     }
 
     func newPhoneIdentity() throws -> PenPhoneIdentityRecord {
@@ -632,4 +637,13 @@ final class MutableProtectedDataProvider: ProtectedDataAvailabilityProvider, @un
 final class NoOpBgTaskRunner: SuspensionBackgroundTaskRunner, @unchecked Sendable {
     func begin(name: String, expiration: @escaping @Sendable () -> Void) -> Int? { 1 }
     func end(_ taskID: Int) {}
+}
+
+extension FakeNativeClientBridge {
+    /// What a host says first on every connection. The phone asks for cards after it.
+    func sayHello(environmentID: String, socketID: String, capabilities: [String] = []) {
+        emitInboundFrame(environmentID: environmentID, socketID: socketID, rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+            "type": "phone_hello", "environmentId": environmentID, "hello": ["capabilities": capabilities],
+        ]))
+    }
 }

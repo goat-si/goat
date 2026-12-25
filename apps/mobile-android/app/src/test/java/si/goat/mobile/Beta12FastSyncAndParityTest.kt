@@ -138,6 +138,10 @@ class Beta12FastSyncAndParityTest {
         store.putString(LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS, arr.toString())
     }
 
+    /** What a computer says first on every connection. The phone asks for cards after it. */
+    private fun FakeNativeClientBridge.sayHello(envId: String, socketId: String) =
+        emitInboundFrame(envId, socketId, """{"type":"phone_hello","environmentId":"$envId","hello":{"capabilities":[]}}""")
+
     private fun cardChangedFrame(idx: Int, subId: String = "sub-cards-1"): String =
         JSONObject()
             .put("type", "card_changed")
@@ -193,6 +197,8 @@ class Beta12FastSyncAndParityTest {
                 connected = true,
             ),
         )
+        runCurrent()
+        bridge.sayHello("env-zstd", sockId)
         runCurrent()
 
         assertEquals(1, bridge.offeredZstdSockets.size)
@@ -374,6 +380,8 @@ class Beta12FastSyncAndParityTest {
             ),
         )
         runCurrent()
+        bridge1.sayHello("env-mbp", sock1)
+        runCurrent()
 
         val initialSub = bridge1.sentSubscriptions.first { it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS }
         assertNull("Cold install with no baseline must not send after cursor", initialSub.cursor)
@@ -419,6 +427,8 @@ class Beta12FastSyncAndParityTest {
                 connected = true,
             ),
         )
+        runCurrent()
+        bridge2.sayHello("env-mbp", sock2)
         runCurrent()
 
         val resumedSub = bridge2.sentSubscriptions.first { it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS }
@@ -510,6 +520,8 @@ class Beta12FastSyncAndParityTest {
                 connected = true,
             ),
         )
+        runCurrent()
+        bridge3.sayHello("env-mbp", sock3)
         runCurrent()
         val afterResetSub = bridge3.sentSubscriptions.first { it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS }
         assertNull("cards_reset must clear persisted cursor", afterResetSub.cursor)

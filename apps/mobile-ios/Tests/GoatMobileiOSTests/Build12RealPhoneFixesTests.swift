@@ -185,6 +185,7 @@ final class Build12RealPhoneFixesTests: XCTestCase {
         )
 
         client.emitInitialHostSubscriptions(environmentID: envID, socketID: "sock-1")
+        client.sendHeldFirstCards(environmentID: envID, socketID: "sock-1") // The wait for the hello is over.
 
         let initialCardsSub = try XCTUnwrap(
             bridge.subscriptions.first(where: { $0.envID == envID && $0.topic == "subscribe_cards" }),
@@ -221,6 +222,7 @@ final class Build12RealPhoneFixesTests: XCTestCase {
         )
         bridge.resetSubscriptions()
         client.emitInitialHostSubscriptions(environmentID: envID, socketID: "sock-2")
+        client.sendHeldFirstCards(environmentID: envID, socketID: "sock-2") // The wait for the hello is over.
 
         let replayedCardsSub = try XCTUnwrap(
             bridge.subscriptions.first(where: { $0.envID == envID && $0.topic == "subscribe_cards" })

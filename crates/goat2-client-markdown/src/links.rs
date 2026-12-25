@@ -88,6 +88,7 @@ pub fn classify_link(href: &str) -> LinkTarget {
                 address: percent_decode(rest.split(['?', '#']).next().unwrap_or_default()),
             },
             "goat-thread" | "t3-thread" => thread_target(rest),
+            "codex" => codex_thread_target(rest),
             "thread" => mentioned_thread(rest),
             "goat-artifact" if is_artifact_link(href) => LinkTarget::Context { href: cleaned },
             "goat2" | "goat" if is_place_in_app(rest) => LinkTarget::Context { href: cleaned },
@@ -165,6 +166,26 @@ fn thread_target(rest: &str) -> LinkTarget {
     }
     LinkTarget::Thread {
         thread_id: id.to_string(),
+    }
+}
+
+/// `codex://threads/<session uuid>`, the Codex app's own link (#7315): the thread an import made of that
+/// conversation. Its other links (`codex://threads/new`) mean nothing here.
+fn codex_thread_target(rest: &str) -> LinkTarget {
+    let session = rest.strip_prefix("//threads/").unwrap_or_default();
+    let mut groups = session.split('-');
+    let uuid = [8, 4, 4, 4, 12].iter().all(|len| {
+        groups
+            .next()
+            .is_some_and(|g| g.len() == *len && g.bytes().all(|b| b.is_ascii_hexdigit()))
+    }) && groups.next().is_none();
+    if !uuid {
+        return LinkTarget::Blocked {
+            reason: BlockedReason::UnsupportedScheme,
+        };
+    }
+    LinkTarget::Thread {
+        thread_id: format!("codex-{}", session.to_ascii_lowercase()),
     }
 }
 
