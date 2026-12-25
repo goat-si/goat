@@ -54,6 +54,14 @@ impl Reservation {
         if spec.resume.is_some() {
             return None;
         }
+        // These settings can change with the program's version, which a warm start does not read.
+        let args = instance_options(&factory.options, spec.launch()).extra_args;
+        if !crate::launch_control::split(&args, Path::new(""))
+            .1
+            .is_empty()
+        {
+            return None;
+        }
         let permit = CAPACITY.try_acquire().ok()?;
         let (mut launch, _) = launch_for(&factory.options, spec).ok()?;
         launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;

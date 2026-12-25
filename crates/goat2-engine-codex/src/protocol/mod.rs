@@ -208,6 +208,7 @@ pub mod methods {
     pub const REASONING_SUMMARY_DELTA: &str = "item/reasoning/summaryTextDelta";
     pub const REASONING_TEXT_DELTA: &str = "item/reasoning/textDelta";
     pub const COMMAND_OUTPUT_DELTA: &str = "item/commandExecution/outputDelta";
+    pub const MCP_TOOL_CALL_PROGRESS: &str = "item/mcpToolCall/progress";
     pub const FILE_CHANGE_OUTPUT_DELTA: &str = "item/fileChange/outputDelta";
     pub const SERVER_REQUEST_RESOLVED: &str = "serverRequest/resolved";
     pub const TOKEN_USAGE_UPDATED: &str = "thread/tokenUsage/updated";
