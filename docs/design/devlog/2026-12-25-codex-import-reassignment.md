@@ -196,6 +196,9 @@ delete checks before it stops a run, and `partly_moved` is never replayed from t
   `engineRef` fallback and no paste chip for it yet. That belongs to the mobile follow-up with the import and move screens.
 - Builds moved to a Linux lane machine on 2026-12-25 because the development Mac ran out of disk space.
 
+- After `goat2` grew on 2026-12-25, `goat2-host-core` would have passed its line cap. The queue calls moved unchanged to
+  `goat2-host-ports/src/core/queue_ops.rs` behind a small trait, and the refusals of a project move moved next to its rules. No cap was raised.
+
 ## Code review
 **Round 1** (independent, code reading only, `df36f35107`): FAIL, 0 P0, 1 P1, 3 P2, 5 P3. All nine were accepted.
 - P1: a fork whose session ends with its folder would lose the history it started with. The move is refused before anything is

@@ -36,13 +36,7 @@ impl Host {
             let round = self.move_round(id, &target, ceiling.as_ref(), &mut moved);
             if let Err(refusal) = round.await {
                 return Err(if moved {
-                    let why = refusal.message;
-                    Refusal::passing(
-                        Reason::PartlyMoved,
-                        format!(
-                            "Some of this thread's chats did not move yet: {why} Move it again to finish."
-                        ),
-                    )
+                    rules::partly(refusal)
                 } else {
                     refusal
                 });
@@ -56,25 +50,11 @@ impl Host {
             None => self.options().default_cwd.clone(),
             Some(id) => {
                 let projects = self.inner.forge.projects().as_ref().map_err(internal)?;
-                let found = projects.get(id, false).ok_or_else(|| {
-                    Refusal::passing(Reason::ProjectNotFound, "project not found")
-                })?;
-                if found.archived_at.is_some() {
-                    return Err(Refusal::passing(
-                        Reason::NotAllowed,
-                        "Project is archived. Restore it before moving threads to it.",
-                    ));
-                }
-                found.workspace_root.as_str().to_owned()
+                rules::project_root(projects.get(id, false))?
             }
         };
-        canonical_bounded(Path::new(&root)).await.map_err(|e| {
-            if e.kind() == std::io::ErrorKind::TimedOut {
-                Refusal::passing(Reason::WorkspaceNotResponding, e.to_string())
-            } else {
-                Refusal::passing(Reason::NotAvailable, "The project's folder is unavailable.")
-            }
-        })?;
+        let there = canonical_bounded(Path::new(&root)).await;
+        there.map_err(rules::folder_unavailable)?;
         Ok(MoveTarget {
             project_id: project.cloned(),
             root,
@@ -141,10 +121,7 @@ impl Host {
                 .get(id)
                 .is_some_and(|rt| rt.fenced.is_some());
             if out_of_use {
-                return Err(Refusal::passing(
-                    Reason::RestartRequired,
-                    "The thread log failed to write; restart the host.",
-                ));
+                return Err(rules::log_failed());
             }
             let mut decided = Ok(true);
             let mut append = || {
@@ -202,10 +179,7 @@ impl Host {
         id: &ThreadId,
     ) -> Result<(), Refusal> {
         let Some(_reserved) = WorkspaceChangeGuard::acquire(self, id) else {
-            return Err(Refusal::passing(
-                Reason::ThreadRunning,
-                "A thread of this project is changing its folder. Try again.",
-            ));
+            return Err(rules::changing_folder());
         };
         match self.inner.store.card(id) {
             Some(card) if card.project_id.as_ref() == Some(project) => self.delete_thread(id).await,

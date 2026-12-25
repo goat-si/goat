@@ -3,7 +3,7 @@
 use super::{LogEvent, ProjectId, Reason, Refusal, ThreadCard, ThreadChanged};
 use crate::core::cross_thread::runtime_mode_exceeds;
 use goat2_contracts::{
-    BranchExecutionMode, BranchSwitched, EngineDriver, RunId, RuntimeMode, ThreadEnvMode,
+    BranchExecutionMode, BranchSwitched, EngineDriver, Project, RunId, RuntimeMode, ThreadEnvMode,
     ThreadKind, ThreadWorkspace,
 };
 
@@ -36,6 +36,46 @@ pub fn busy() -> Refusal {
 
 pub fn internal(error: impl std::fmt::Display) -> Refusal {
     Refusal::new(Reason::Internal, error.to_string())
+}
+
+/// `refusal` came after some of the thread's chats were written. The same move again finishes it.
+pub fn partly(refusal: Refusal) -> Refusal {
+    let why = refusal.message;
+    Refusal::passing(
+        Reason::PartlyMoved,
+        format!("Some of this thread's chats did not move yet: {why} Move it again to finish."),
+    )
+}
+
+/// The folder threads of `project` work in.
+pub fn project_root(project: Option<Project>) -> Result<String, Refusal> {
+    let missing = || Refusal::passing(Reason::ProjectNotFound, "project not found");
+    let project = project.ok_or_else(missing)?;
+    if project.archived_at.is_some() {
+        return Err(refuse(
+            "Project is archived. Restore it before moving threads to it.",
+        ));
+    }
+    Ok(project.workspace_root.as_str().to_owned())
+}
+
+pub fn folder_unavailable(error: std::io::Error) -> Refusal {
+    if error.kind() == std::io::ErrorKind::TimedOut {
+        Refusal::passing(Reason::WorkspaceNotResponding, error.to_string())
+    } else {
+        Refusal::passing(Reason::NotAvailable, "The project's folder is unavailable.")
+    }
+}
+
+pub fn log_failed() -> Refusal {
+    let why = "The thread log failed to write; restart the host.";
+    Refusal::passing(Reason::RestartRequired, why)
+}
+
+/// A project delete met a thread that is moving or changing its workspace.
+pub fn changing_folder() -> Refusal {
+    let why = "A thread of this project is changing its folder. Try again.";
+    Refusal::passing(Reason::ThreadRunning, why)
 }
 
 /// Whether `card` may move. `with_main` is a side chat that goes along with its main thread; an
