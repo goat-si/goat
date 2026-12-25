@@ -23,7 +23,16 @@ fn make_git_dir(dir: &Path) {
     std::fs::write(dir.join("config"), "").unwrap();
 }
 
+/// "path" in the one form the resolver answers with.
+fn in_answer(path: &Path) -> PathBuf {
+    real_root(path).unwrap()
+}
+
 fn state_of(protection: &WorkspaceProtection, path: &Path) -> Option<ProtectedState> {
+    #[cfg(windows)]
+    let real = in_answer(path);
+    #[cfg(windows)]
+    let path = real.as_path();
     protection
         .read_only
         .iter()
@@ -125,8 +134,11 @@ fn a_main_checkout_protects_control_files_and_pins_the_folders_above_them() {
         &git.join("worktrees"),
         &entry,
     ];
-    assert_eq!(pins, expected.into_iter().cloned().collect());
-    assert_eq!(found.pinned_dirs[0], git, "parents come first");
+    assert_eq!(
+        pins,
+        expected.into_iter().map(|path| in_answer(path)).collect()
+    );
+    assert_eq!(found.pinned_dirs[0], in_answer(&git), "parents come first");
     // Git keeps working: none of its own files is read-only.
     for name in ["HEAD", "index", "objects", "refs", "logs"] {
         assert_eq!(state_of(&found, &git.join(name)), None);
@@ -259,6 +271,36 @@ fn scratch_folders_are_exact_write_paths() {
     assert!(resolve_workspace_protection(&run).unwrap().is_empty());
     std::fs::create_dir(base.join(".claude")).unwrap();
     assert!(resolve_workspace_protection(&run).is_err());
+}
+
+/// One folder has several names on Windows. Whichever the policy and git use, the same files are protected.
+#[cfg(windows)]
+#[test]
+fn every_way_to_write_a_windows_path_protects_the_same_files() {
+    let (_dir, base) = tempdir();
+    let ws = base.join("Work");
+    let kept = base.join("Work/Kept.git");
+    make_git_dir(&kept);
+    let plain = in_answer(&ws);
+    assert!(!plain.to_str().unwrap().starts_with(r"\\?\"), "{plain:?}");
+    let shouted = PathBuf::from(plain.to_str().unwrap().to_uppercase());
+    let pointers = [kept.clone(), in_answer(&kept), shouted.join("KEPT.GIT")];
+    for pointer in &pointers {
+        std::fs::write(ws.join(".git"), format!("gitdir: {}\n", pointer.display())).unwrap();
+        for root in [&ws, &plain, &shouted] {
+            let run = policy(std::slice::from_ref(root));
+            let found = resolve_workspace_protection(&run).unwrap();
+            for name in ["hooks", "config"] {
+                let state = state_of(&found, &kept.join(name));
+                assert_eq!(state, Some(ProtectedState::Present), "{pointer:?} {root:?}");
+            }
+            // In a container the folder is protected as a whole, whatever its name is.
+            let found = resolve_container_protection(&run).unwrap();
+            assert_eq!(state_of(&found, &kept), Some(ProtectedState::Present));
+            assert_eq!(state_of(&found, &kept.join("config")), None);
+        }
+    }
+    assert!(resolve_container_protection(&policy(&[kept])).is_err());
 }
 
 #[cfg(not(windows))]

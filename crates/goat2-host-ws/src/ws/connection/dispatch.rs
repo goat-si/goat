@@ -46,8 +46,8 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             let mut zero = None;
             let pages = match project_page {
                 None => None,
-                Some(goat2_contracts::ProjectCardRequest::Initial { sort, launch_children, cross_machine_launch_children, zero_idle_children: true, initial_budget, fold_descendants, archived_pages }) => {
-                    match project_pages_rollups::ZeroIdle::new(&*app.host, sort.as_deref(), launch_children || cross_machine_launch_children || fold_descendants || archived_pages, initial_budget) {
+                Some(goat2_contracts::ProjectCardRequest::Initial { sort, launch_children, cross_machine_launch_children, zero_idle_children: true, initial_budget, fold_descendants, archived_pages, fold_external_jobs }) => {
+                    match project_pages_rollups::ZeroIdle::new(&*app.host, sort.as_deref(), launch_children || cross_machine_launch_children || fold_descendants || archived_pages || fold_external_jobs, initial_budget) {
                         Ok(asked) => { zero = Some(asked); None }
                         Err(reason) => { error(tx,Some(sub_id),None,"bad_frame",reason); return; }
                     }
@@ -56,8 +56,8 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                     error(tx,Some(sub_id),None,"bad_frame","initialBudget needs zeroIdleChildren");
                     return;
                 }
-                Some(goat2_contracts::ProjectCardRequest::Initial { sort, launch_children, cross_machine_launch_children, fold_descendants, archived_pages, .. }) => {
-                    match project_pages::ProjectFeed::new(sort.as_deref(), launch_children, cross_machine_launch_children, fold_descendants, app.host.this_machine().map(|m| m.node_id)) {
+                Some(goat2_contracts::ProjectCardRequest::Initial { sort, launch_children, cross_machine_launch_children, fold_descendants, archived_pages, fold_external_jobs, .. }) => {
+                    match project_pages::ProjectFeed::new(sort.as_deref(), launch_children, cross_machine_launch_children, fold_descendants, fold_external_jobs, app.host.this_machine().map(|m| m.node_id)) {
                         Ok(pages) => Some(pages.with_archived_pages(archived_pages)),
                         Err(reason) => { error(tx,Some(sub_id),None,"bad_frame",reason); return; }
                     }
@@ -350,7 +350,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                     Some(rx) => Ok(rx),
                     None => {
                         let recovered = host.wait_operational().await;
-                        host.watch_inbox().ok_or_else(|| recovered.err().unwrap_or_else(|| Unshipped::Feed.message().to_owned()))
+                        host.watch_inbox().ok_or_else(|| recovered.err().unwrap_or_else(|| "this host has no inbox feed".to_owned()))
                     }
                 };
                 match feed {
@@ -393,6 +393,16 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             match super::thread_groups::store(app.options.orchestration.as_deref()) {
                 Ok(store) => { let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let handle=tokio::spawn(async move { super::thread_groups::feed(store,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live)); }
                 Err(reason) => error(&tx,Some(sub_id),None,"not_available",&reason),
+            }
+        }
+        ClientFrame::SubscribeExternalJobs { sub_id } => {
+            subs.remove(&sub_id);
+            match super::external_jobs::store(app.options.orchestration.as_deref()) {
+                Ok(store) => {
+                    let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let host=app.host.clone();
+                    let handle=tokio::spawn(async move { super::external_jobs::feed(host,store,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                }
+                Err(refused) => error(&tx,Some(sub_id),None,&refused.reason,&refused.message),
             }
         }
         ClientFrame::SubscribeSettings { sub_id, .. } => {

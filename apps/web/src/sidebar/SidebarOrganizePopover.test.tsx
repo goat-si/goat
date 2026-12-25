@@ -21,6 +21,7 @@ import {
   DeferredSidebarFlatView,
   DeferredSidebarStatusView,
 } from "./deferredGroupedViews.ts";
+import { SidebarOrganizePanel } from "./deferredOrganizePanel.ts";
 import {
   __resetSidebarOrganizeStateForTests,
   SIDEBAR_GROUP_MODE_STORAGE_KEY,
@@ -34,6 +35,7 @@ beforeAll(async () => {
     DeferredSidebarArchivedView.preload(),
     DeferredSidebarStatusView.preload(),
     DeferredSidebarFlatView.preload(),
+    SidebarOrganizePanel.preload(),
   ]);
 });
 

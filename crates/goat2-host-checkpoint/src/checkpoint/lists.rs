@@ -362,7 +362,7 @@ impl CheckpointService {
             _ => {
                 list.state = DiffListState::Unavailable;
                 list.message = Some(format!(
-                    "The {} scope is not available yet.",
+                    "This host does not support the {} diff scope.",
                     scope.as_str()
                 ));
                 Ok(())

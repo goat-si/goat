@@ -6,6 +6,8 @@ use goat2_contracts::{
 
 fn card(id: &str, updated_at: &str) -> ThreadCard {
     ThreadCard {
+        origin_client: None,
+        external_job_id: None,
         has_delivered_conversation: None,
         goal: None,
         queue_held: false,

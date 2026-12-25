@@ -374,7 +374,9 @@ pub(in crate::ws) fn terminal(
                     node_id,
                     project_id,
                     before,
+                    fold_external_jobs,
                 } => {
+                    let counted = |c: &ThreadCard| !fold_external_jobs || !folded_job(c);
                     let order = Order::parse(sort.as_deref())?;
                     let key = before
                         .as_deref()
@@ -423,6 +425,7 @@ pub(in crate::ws) fn terminal(
                             .copied()
                             .filter(|c| {
                                 ordinary(c)
+                                    && counted(c)
                                     && !family.contains(&(node_id.clone(), c.id.0.clone()))
                                     && c.project_id.as_ref().map(|id| id.as_str())
                                         == project_id.as_deref()
@@ -432,7 +435,9 @@ pub(in crate::ws) fn terminal(
                     } else {
                         roots(&cards)
                             .filter(|c| {
-                                c.project_id.as_ref().map(|id| id.as_str()) == project_id.as_deref()
+                                counted(c)
+                                    && c.project_id.as_ref().map(|id| id.as_str())
+                                        == project_id.as_deref()
                             })
                             .map(|card| order.key(card))
                             .collect()

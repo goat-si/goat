@@ -277,6 +277,7 @@ async fn requests_that_do_not_fit_together_are_refused() {
         json!({"kind":"initial","zeroIdleChildren":true,"crossMachineLaunchChildren":true}),
         json!({"kind":"initial","zeroIdleChildren":true,"foldDescendants":true}),
         json!({"kind":"initial","zeroIdleChildren":true,"archivedPages":true}),
+        json!({"kind":"initial","zeroIdleChildren":true,"foldExternalJobs":true}),
         json!({"kind":"initial","zeroIdleChildren":true,"sort":"created_at"}),
         json!({"kind":"group","groupKey":"thread:o07","nodeId":"elsewhere","before":null}),
     ] {

@@ -101,6 +101,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   command_result: true,
   computer_use_state: true,
   error: true,
+  external_jobs: true,
   fleet: true,
   fleet_delta: true,
   fleet_summary: true,

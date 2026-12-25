@@ -41,7 +41,7 @@ impl ZeroIdle {
     ) -> Result<Self, &'static str> {
         if other_answer {
             return Err(
-                "zeroIdleChildren cannot be combined with launch, descendant or archived pages",
+                "zeroIdleChildren cannot be combined with launch, descendant, external job or archived pages",
             );
         }
         if !matches!(sort, None | Some("updated_at")) {

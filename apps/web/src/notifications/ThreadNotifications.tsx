@@ -9,6 +9,9 @@ import { botThreadKey } from "../host/cardSelectors.ts";
 import { botRows, type HostState } from "../host/store.ts";
 import { poolMainReaderFor, poolMainRows, type PoolSnapshot } from "../bot-home/poolMainBot.ts";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
+import { deferredDialog } from "../deferredDialog.ts";
+import { alertBursts } from "./alertBurst.ts";
+import type { AlertBurstBannerProps } from "./AlertBurstBanner.tsx";
 import { startThreadNotifications, type NotificationEnv } from "./coordinator.ts";
 import { startClientPresence } from "./clientPresence.ts";
 import { activeInboxThreadId } from "../inbox/inboxSelection.ts";
@@ -105,6 +108,9 @@ function domEnv(open: (threadId: string) => void): { readonly env: NotificationE
   return { env, dispose: () => stopClicks?.() };
 }
 
+const AlertBurstBanner = deferredDialog<AlertBurstBannerProps>(
+  () => import("./AlertBurstBanner.tsx").then((m) => m.AlertBurstBanner), (props) => props.burst !== null, (props) => alertBursts.dismiss(props.now()));
+
 const HIDDEN = { position: "absolute", width: 1, height: 1, margin: -1, padding: 0, overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap", border: 0 } as const;
 
 export function ThreadNotifications({ ui }: { ui: UiStore }) {
@@ -112,6 +118,7 @@ export function ThreadNotifications({ ui }: { ui: UiStore }) {
   // One region for the component's lifetime (v1 useLiveRegion keeps it in state the same way).
   const [region] = useState(() => v1Notifications.createLiveRegion());
   const { attach: attachRegion } = region;
+  const burst = useSyncExternalStore(alertBursts.subscribe, alertBursts.get, alertBursts.get);
   const mode = useSyncExternalStore(v1Notifications.subscribe, v1Notifications.mode, v1Notifications.mode);
 
   useEffect(() => notificationPrefs.attach(client), [client]);
@@ -192,5 +199,10 @@ export function ThreadNotifications({ ui }: { ui: UiStore }) {
   }, [client, mode]);
 
   // No role="status": Orca maps it to a status bar in Chromium and drops its updates (v1 BackgroundThreadAnnouncer.tsx:90).
-  return <div ref={attachRegion} aria-live="polite" data-thread-announcer="" style={HIDDEN} />;
+  return (
+    <>
+      <div ref={attachRegion} aria-live="polite" data-thread-announcer="" style={HIDDEN} />
+      <AlertBurstBanner burst={burst} now={Date.now} />
+    </>
+  );
 }

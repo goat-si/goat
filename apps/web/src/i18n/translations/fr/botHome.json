@@ -183,6 +183,7 @@
   "botHome.routineSucceeded": "Dernière exécution réussie",
   "botHome.routineSwitchLabel": "Exécuter {title} selon le calendrier",
   "botHome.routineToggleFailed": "Impossible de mettre à jour {title} : {reason}",
+  "botHome.routinesCompleted": "Terminées ({count})",
   "botHome.routinesError": "Impossible de charger les routines.",
   "botHome.routinesLoading": "Chargement des routines",
   "botHome.routinesNew": "Nouvelle routine",

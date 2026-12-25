@@ -331,7 +331,7 @@ impl Steps {
             client: CardsClient {
                 local_management: false,
                 pages: Some(
-                    crate::ws::project_pages::ProjectFeed::new(None, true, true, true, None)
+                    crate::ws::project_pages::ProjectFeed::new(None, true, true, true, false, None)
                         .ok()
                         .unwrap(),
                 ),

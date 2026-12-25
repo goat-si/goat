@@ -49,6 +49,7 @@ targets:
       Release: Configs/Preview.xcconfig
     sources:
       - path: Sources/AppEntry
+      - path: Extensions/LiveActivityIntents
       - path: Resources/Assets.xcassets
       - path: Resources/Localizable.xcstrings
       - path: Resources/PrivacyInfo.xcprivacy
@@ -94,6 +95,7 @@ targets:
       Release: Configs/Dev.xcconfig
     sources:
       - path: Sources/AppEntry
+      - path: Extensions/LiveActivityIntents
       - path: Resources/Assets.xcassets
       - path: Resources/Localizable.xcstrings
       - path: Resources/LinkIcons
@@ -121,6 +123,7 @@ targets:
       Release: Configs/ProductionCutover.xcconfig
     sources:
       - path: Sources/AppEntry
+      - path: Extensions/LiveActivityIntents
       - path: Resources/Assets.xcassets
       - path: Resources/Localizable.xcstrings
       - path: Resources/PrivacyInfo.xcprivacy
@@ -150,6 +153,7 @@ targets:
       Release: Configs/DevCutover.xcconfig
     sources:
       - path: Sources/AppEntry
+      - path: Extensions/LiveActivityIntents
       - path: Resources/Assets.xcassets
       - path: Resources/Localizable.xcstrings
       - path: Resources/LinkIcons
@@ -177,11 +181,13 @@ targets:
         excludes:
           - Info.plist
           - "*.entitlements"
+      - path: Extensions/LiveActivityIntents
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: si.goat.goat2.native.widgets
         INFOPLIST_FILE: Extensions/Widget/Info.plist
         CODE_SIGN_ENTITLEMENTS: Extensions/Widget/GOAT2NativeWidgets.entitlements
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) GOAT_WIDGET_EXTENSION"
         SKIP_INSTALL: YES
         APPLICATION_EXTENSION_API_ONLY: YES
         GENERATE_INFOPLIST_FILE: NO

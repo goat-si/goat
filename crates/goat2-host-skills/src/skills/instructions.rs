@@ -24,6 +24,9 @@ use sha2::{Digest, Sha256};
 /// Default maximum byte size for a single workspace instruction markdown file.
 pub const WORKSPACE_INSTRUCTION_MAX_BYTES: usize = 20_000;
 
+/// Most bytes of one instruction file that go into a prompt, the notice of a cut included.
+pub const WORKSPACE_INSTRUCTION_CLIP_BYTES: usize = 24 * 1024;
+
 /// Standard workspace instruction file names checked by [`discover_workspace_instruction_files`].
 pub const DEFAULT_WORKSPACE_INSTRUCTION_FILES: &[&str] = &["AGENTS.md", "CLAUDE.md", "GEMINI.md"];
 
@@ -231,6 +234,86 @@ fn open_confined_regular_file(
         return Err(InstructionLoadError::SymlinkEscape);
     }
     Ok(file)
+}
+
+/// The beginning of a workspace instruction file, where its most important rules are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstructionHead {
+    /// The whole file, or its beginning up to the end of a line.
+    pub text: String,
+    pub total_bytes: u64,
+}
+
+impl InstructionHead {
+    pub fn is_clipped(&self) -> bool {
+        (self.text.len() as u64) < self.total_bytes
+    }
+
+    /// The text, and after a clipped one a notice of how much is missing.
+    pub fn into_prompt_text(mut self) -> String {
+        if self.is_clipped() {
+            let notice = clip_notice(self.text.len() as u64, self.total_bytes);
+            self.text.push_str(&notice);
+        }
+        self.text
+    }
+}
+
+fn clip_notice(kept: u64, total: u64) -> String {
+    format!(
+        "\n\n[Truncated by GOAT: the first {kept} of {total} bytes are shown. The rest was left out.]"
+    )
+}
+
+/// Reads the beginning of a workspace instruction file with the checks of
+/// [read_workspace_instruction_file]. A file over `max_bytes` is cut so that the text and its notice stay
+/// within `max_bytes`; at most `max_bytes` + 1 bytes of it are read.
+pub fn read_workspace_instruction_head(
+    workspace_root: &Path,
+    path: &Path,
+    max_bytes: usize,
+) -> Result<InstructionHead, InstructionLoadError> {
+    let (canon_root, canon_target) = resolve_confined_workspace_path(workspace_root, path)?;
+    let file = open_confined_regular_file(&canon_root, &canon_target)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(InstructionLoadError::NotAFile);
+    }
+    read_head(file, meta.len(), max_bytes)
+}
+
+fn read_head(
+    reader: impl Read,
+    size: u64,
+    max_bytes: usize,
+) -> Result<InstructionHead, InstructionLoadError> {
+    let mut bytes = Vec::new();
+    reader
+        .take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    // The file may have grown since its size was read.
+    let total_bytes = if bytes.len() > max_bytes {
+        size.max(bytes.len() as u64)
+    } else {
+        bytes.len() as u64
+    };
+    if bytes.len() > max_bytes {
+        bytes.truncate(max_bytes.saturating_sub(clip_notice(total_bytes, total_bytes).len()));
+        // Only a character cut in two at the end is dropped; broken text before it is refused below.
+        if let Err(error) = std::str::from_utf8(&bytes)
+            && error.error_len().is_none()
+        {
+            bytes.truncate(error.valid_up_to());
+        }
+        // End on a whole line, unless that would drop most of a file of very long lines.
+        if let Some(end) = bytes.iter().rposition(|b| *b == b'\n')
+            && end >= bytes.len() / 2
+        {
+            bytes.truncate(end);
+        }
+    }
+    let text = String::from_utf8(bytes).map_err(|_| InstructionLoadError::InvalidUtf8)?;
+    Ok(InstructionHead { text, total_bytes })
 }
 
 /// Reads a workspace instruction file (`AGENTS.md`, etc.) fail-closed:

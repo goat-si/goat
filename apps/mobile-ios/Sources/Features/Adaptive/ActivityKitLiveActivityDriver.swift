@@ -57,6 +57,10 @@ public final class ActivityKitLiveActivityDriver: LiveActivityDriving {
         }
     }
 
+    public func currentContent(_ id: String) -> AgentActivityContent? {
+        Activity<GoatAgentActivityAttributes>.activities.first { $0.id == id }?.content.state
+    }
+
     public func dismissEnded() async {
         let finished = Activity<GoatAgentActivityAttributes>.activities.filter {
             $0.activityState == .ended || $0.activityState == .dismissed

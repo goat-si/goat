@@ -1,7 +1,7 @@
 import { EnvironmentId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 
-import type { DraftThreadEnvMode } from "~/composerDraftStore";
+import type { DraftThreadEnvMode } from "./draftIdentity";
 
 export const DraftSshDestinationSchema = Schema.Struct({
   connectionId: Schema.String.check(Schema.isMinLength(1)),

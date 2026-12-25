@@ -364,6 +364,7 @@ fn caught_up_frame(
         native_agents: Vec::new(),
         native_agents_truncated: 0,
         native_agents_from: None,
+        last_settled_turn_id: None,
         replay_rule: 2,
         card: None,
         fold: None,

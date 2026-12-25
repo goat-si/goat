@@ -8,7 +8,7 @@ import { createPortal } from "react-dom";
 import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey, type WebTranslationVars } from "../i18n/index.ts";
 import { GlobeIcon } from "../components/solar";
 import { ThreadHoverCard } from "../components/ThreadHoverCard";
-import { v1PortalRoot } from "../popup/base-ui/portalRoot";
+import { v1PortalRoot } from "../lib/base-ui/portalRoot";
 import { FaviconImage } from "../components/preview/PreviewFaviconIcon";
 import { getCuaCopy } from "../cua/cuaCopy";
 import { spaceThreadKey, type ThreadSpacePreview } from "./spacePreviewModel";

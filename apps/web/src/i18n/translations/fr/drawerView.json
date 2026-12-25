@@ -15,6 +15,7 @@
   "drawerView.handBackBrowserFailed": "Impossible de rendre le contrôle du navigateur.",
   "drawerView.invalidLocalPreview": "L’app de bureau a renvoyé une URL d’aperçu local non valide.",
   "drawerView.jumpToLatest": "Aller au plus récent",
+  "drawerView.linkOpenHint": "Cliquer pour ouvrir",
   "drawerView.linksUnavailable": "L’ouverture de liens n’est pas disponible dans ce navigateur.",
   "drawerView.localPreviewDesktopOnly": "L’aperçu des fichiers locaux est disponible dans l’app de bureau GOAT.",
   "drawerView.moveCursorFailed": "Impossible de déplacer le curseur",

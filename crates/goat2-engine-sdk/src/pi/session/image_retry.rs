@@ -21,6 +21,15 @@ pub(super) fn rejected(record: &Value) -> bool {
             || error["code"] == 413)
 }
 
+/// The refusal's message, which may state the size limit.
+pub(super) fn refusal(record: &Value) -> &str {
+    let error = &record["error"];
+    error
+        .as_str()
+        .or_else(|| error["message"].as_str())
+        .unwrap_or_default()
+}
+
 impl PendingPrompt {
     fn image_slot(&mut self) -> Option<&mut Option<Box<ImagePrompt>>> {
         match self {
@@ -88,13 +97,14 @@ impl ImagePrompt {
     pub(super) async fn retry(
         mut self,
         id: &str,
+        refusal: &str,
         shared: &Mutex<Shared>,
         client: &Client,
         tx: &mpsc::UnboundedSender<EngineEvent>,
     ) -> Result<Option<String>, RetryFailure> {
         self.request = self
             .recovery
-            .shrink(self.request)
+            .shrink(self.request, refusal)
             .await
             .map_err(|e| e.to_string())?;
         // Keep the pending slot while resizing. The caller

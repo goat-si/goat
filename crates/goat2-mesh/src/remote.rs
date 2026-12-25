@@ -28,14 +28,16 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{
-    Epoch, GroupRollupSummary, MachineRef, RemoteCardCursor, RemoteCardsTruncated, ResetReason,
-    ThreadCard, ThreadId,
+    Epoch, MachineRef, RemoteCardCursor, RemoteCardsTruncated, ResetReason, ThreadCard, ThreadId,
 };
 use tokio::sync::{broadcast, watch};
 
 use crate::cards::{CardChange, MachineCards, MirrorChange};
 pub use crate::cards::{InboxParentMeta, MAX_HOT_CARDS};
-use crate::rollups::{MachineRollups, MachineRows, RollupFrame};
+use crate::rollups::MachineRollups;
+
+#[path = "remote_groups.rs"]
+mod groups;
 
 /// Enqueues owned source-frame changes; implementations must not perform disk I/O here.
 pub trait CardMirror: Send + Sync {
@@ -218,9 +220,50 @@ pub struct RemoteCards {
     /// Feed tokens and detach order (both only move forward; 0 is never handed out).
     tokens: std::sync::atomic::AtomicU64,
     mirror: Option<Arc<dyn CardMirror>>,
+    labels: Arc<std::sync::OnceLock<crate::cards::CardLabels>>,
 }
 
 impl RemoteCards {
+    /// Set this host's labels for remote cards, once, and label every held card. False when they were set before.
+    pub fn set_card_labels(&self, labels: crate::cards::CardLabels) -> bool {
+        if self.labels.set(labels).is_err() {
+            return false;
+        }
+        let mut machines = self.lock();
+        for entry in machines.values_mut() {
+            let changes = entry.cards.relabel_all();
+            self.publish_relabeled(entry, changes);
+        }
+        true
+    }
+
+    /// Label one card again: this host learned about the thread after its card came.
+    pub fn relabel(&self, node_id: &str, id: &ThreadId) {
+        let mut machines = self.lock();
+        if let Some(entry) = machines.get_mut(node_id) {
+            let changes = entry.cards.relabel(id);
+            self.publish_relabeled(entry, changes);
+        }
+    }
+
+    fn publish_relabeled(&self, entry: &mut Entry, changes: Vec<CardChange>) {
+        if let Some(mirror) = &self.mirror {
+            for op in entry.cards.take_mirror() {
+                mirror.enqueue(op);
+            }
+        }
+        if !changes.is_empty() {
+            self.publish(RemoteEvent::Changes {
+                machine: entry.machine.clone(),
+                generation: entry.cards.generation().clone(),
+                seq: entry.cards.seq(),
+                changes: changes.into(),
+                synced: entry.synced,
+                omitted: entry.cards.omitted(),
+            });
+        }
+    }
+
     /// Roster invalidations carry the authenticated source only, never a profile.
     pub fn watch_bots(&self) -> broadcast::Receiver<Arc<MachineRef>> {
         self.bots.subscribe()
@@ -262,6 +305,7 @@ impl RemoteCards {
             machine_cap,
             tokens: std::sync::atomic::AtomicU64::new(0),
             mirror,
+            labels: Arc::default(),
         })
     }
 
@@ -296,78 +340,6 @@ impl RemoteCards {
         let rx = self.inbox_seq.subscribe();
         self.subscriber_seq.send_modify(|n| *n = n.wrapping_add(1));
         rx
-    }
-
-    /// Bumped whenever [RemoteCards::rollups] may answer something new for a machine.
-    pub fn watch_rollups(&self) -> watch::Receiver<u64> {
-        self.rollup_seq.subscribe()
-    }
-
-    /// The group rows of `node_id` that changed after `at`, at most `max`; none when the machine reported none.
-    pub fn rollups(&self, node_id: &str, at: u64, max: usize) -> Option<MachineRows> {
-        let machines = self.lock();
-        let entry = machines.get(node_id)?;
-        Some(entry.rollups.as_ref()?.since(at, max, !entry.reachable))
-    }
-
-    /// The first rows of a reader ([MachineRollups::first]); none when the machine reported none.
-    pub fn first_rollups(
-        &self,
-        node_id: &str,
-        owners: &[ThreadId],
-        max: usize,
-    ) -> Option<MachineRows> {
-        let machines = self.lock();
-        let entry = machines.get(node_id)?;
-        Some(entry.rollups.as_ref()?.first(owners, max, !entry.reachable))
-    }
-
-    /// The rows a machine reported for the groups under `owners`.
-    pub fn owner_rollups(&self, node_id: &str, owners: &[ThreadId]) -> Vec<GroupRollupSummary> {
-        self.lock()
-            .get(node_id)
-            .and_then(|entry| entry.rollups.as_ref())
-            .map(|rollups| rollups.under(owners))
-            .unwrap_or_default()
-    }
-
-    /// A linked machine by its id.
-    pub fn machine(&self, node_id: &str) -> Option<Arc<MachineRef>> {
-        self.lock().get(node_id).map(|entry| entry.machine.clone())
-    }
-
-    /// Report later changes of these threads also while the projection leaves them out.
-    pub fn watch_threads(&self, node_id: &str, ids: impl IntoIterator<Item = ThreadId>) {
-        if let Some(entry) = self.lock().get_mut(node_id) {
-            entry.cards.watch(ids);
-        }
-    }
-
-    /// Whether the machine has this thread and its projection leaves it out: a removal told for it is only the
-    /// projection staying under its cap.
-    pub fn leaves_out(&self, node_id: &str, id: &ThreadId) -> bool {
-        self.lock()
-            .get(node_id)
-            .is_some_and(|entry| entry.cards.leaves_out(id))
-    }
-
-    /// The held card of a thread. None when the machine is not linked.
-    pub fn held_card(&self, node_id: &str, id: &ThreadId) -> Option<Option<Arc<ThreadCard>>> {
-        Some(self.lock().get(node_id)?.cards.card(id))
-    }
-
-    /// Whether the machine told of a later change than its own `remote_seq` to a thread that is left out.
-    pub fn is_behind(&self, node_id: &str, id: &ThreadId, remote_seq: u64) -> bool {
-        self.lock()
-            .get(node_id)
-            .is_some_and(|entry| entry.cards.is_behind(id, remote_seq))
-    }
-
-    /// The number of the last change of a machine's cards here: a held card above it changed later.
-    pub fn card_seq(&self, node_id: &str) -> u64 {
-        self.lock()
-            .get(node_id)
-            .map_or(0, |entry| entry.cards.seq())
     }
 
     /// Collects only open `needs_you` cards (plus their immediate parents) across all reachable
@@ -520,6 +492,8 @@ impl RemoteCards {
         if self.mirror.is_some() {
             projection.enable_mirror();
         }
+        projection.share_labels(self.labels.clone());
+        projection.relabel_all();
         machines.insert(
             machine.node_id.clone(),
             Entry {
@@ -577,6 +551,7 @@ impl RemoteCards {
         if self.mirror.is_some() {
             cards.enable_mirror();
         }
+        cards.share_labels(self.labels.clone());
         let replay_wake = Arc::new(tokio::sync::Notify::new());
         machines.insert(
             machine.node_id.clone(),
@@ -610,6 +585,11 @@ impl RemoteCards {
             entry.replay_wake.notify_one();
         }
         true
+    }
+
+    /// One card this hub holds of a machine, by the machine's node id.
+    pub fn card(&self, node_id: &str, id: &ThreadId) -> Option<Arc<ThreadCard>> {
+        self.lock().get(node_id)?.cards.card(id)
     }
 
     /// Machines in this hub and whether each currently holds the requested thread card.
@@ -856,39 +836,6 @@ impl Feed {
             .is_some_and(|e| e.owner == self.owner)
         {
             let _ = self.hub.bots.send(self.machine.clone());
-        }
-    }
-
-    /// The machine runs a build that reports no rows: the ones it sent before would stay as they are for good.
-    pub(crate) fn forget_rollups(&self) {
-        let mut machines = self.hub.lock();
-        if let Some(e) = machines
-            .get_mut(&self.machine.node_id)
-            .filter(|e| e.owner == self.owner)
-            && e.rollups.take().is_some()
-        {
-            self.hub.rollup_seq.send_modify(|n| *n = n.wrapping_add(1));
-        }
-    }
-
-    /// Take the machine's own counts per group.
-    pub fn rollups(&self, frames: Vec<RollupFrame>) {
-        if frames.is_empty() {
-            return;
-        }
-        let mut machines = self.hub.lock();
-        let Some(e) = machines
-            .get_mut(&self.machine.node_id)
-            .filter(|e| e.owner == self.owner)
-        else {
-            return;
-        };
-        let mut moved = false;
-        for frame in frames {
-            moved |= MachineRollups::apply(&mut e.rollups, frame);
-        }
-        if moved {
-            self.hub.rollup_seq.send_modify(|n| *n = n.wrapping_add(1));
         }
     }
 

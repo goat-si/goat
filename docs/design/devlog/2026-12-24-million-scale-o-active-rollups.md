@@ -81,7 +81,7 @@ It covers everything below. Never send these fields to a host without it.
 
 - `initialBudget` is 1..=200, default 50. It is valid only with `zeroIdleChildren`.
 - `sort` must be absent or `updated_at`. `launchChildren`, `crossMachineLaunchChildren`,
-  `foldDescendants` and `archivedPages` must be absent. Their pages can still be read on their own (`projectPage.archived`).
+  `foldDescendants`, `archivedPages` and `foldExternalJobs` must be absent. Their pages can still be read on their own (`projectPage.archived`).
 - Answer order: `card_changed` for active cards and the window, bots as today, `group_rollups` with `reset: true` once
   for this host and once per linked machine, `card_page` with no pages, `cards_caught_up`.
 - Active means running, queued, needs you, failed and unread, or pinned, and not archived. Each bot's session thread is always sent.

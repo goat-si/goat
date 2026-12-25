@@ -29,6 +29,12 @@ crossMachineLaunchChildren?: boolean,
  */
 archivedPages?: boolean,
 /**
+ * Leave quiet threads of an external job ([crate::ThreadCard::external_job_id]) out of the first answer and its
+ * counts: the client lists them under their job. Send it only to a host with `host_status.externalJobs`: an
+ * older host refuses the field. Omitted when false.
+ */
+foldExternalJobs?: boolean,
+/**
  * Also hold back finished subagents and quiet launched threads whose descendants are all
  * quiet ([DESCENDANT_PAGES_CAPABILITY]). Implies `crossMachineLaunchChildren`. Running and
  * waiting threads, unread failures and everything above them are always sent. Omitted when false.
@@ -37,7 +43,8 @@ foldDescendants?: boolean,
 /**
  * Send no idle thread beyond `initialBudget`: active cards, a recent window and
  * `group_rollups` ([crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]). Not together with the
- * launch, descendant or archived fields, nor with a `sort` other than updated_at. Omitted when false.
+ * launch, descendant, external job or archived fields, nor with a `sort` other than updated_at. Omitted when
+ * false.
  */
 zeroIdleChildren?: boolean,
 /**
@@ -64,7 +71,13 @@ before: string | null, } | { "kind": "next", projectId: string | null, nodeId?: 
 /**
  * Opaque page cursor. Pass null to start a different sort order.
  */
-before: string | null, sort?: string, } | { "kind": "lookup", threadIds: Array<string>, nodeId?: string, } | { "kind": "search", query: string,
+before: string | null, sort?: string,
+/**
+ * Leave quiet threads of an external job ([crate::ThreadCard::external_job_id]) out of the page and its
+ * counts: the client lists them under their job. Send it only to a host with `host_status.externalJobs`: an
+ * older host refuses the field. Omitted when false.
+ */
+foldExternalJobs?: boolean, } | { "kind": "lookup", threadIds: Array<string>, nodeId?: string, } | { "kind": "search", query: string,
 /**
  * Continue this query from the previous card_page's opaque cursor.
  */

@@ -29,7 +29,9 @@ import { resolveThreadPriorityRank, selectPriorityClear, selectPriorityMarkReadT
 import { SidebarSearchResultRow, SortableThreadRow, ThreadRenameInput } from "../components/sidebar/SidebarThreadRow.tsx";
 import { SidebarOpenSubagent } from "../components/sidebar/SidebarOpenSubagent.tsx";
 import { createLaunchScrollAnchor } from "./launchScrollAnchor.ts";
-import { useLaunchGroupShowMore } from "./launchGroupShowMore.ts";
+import { heldPinOrder } from "./heldPinOrder.ts";
+export { heldPinOrder };
+import { useSidebarLaunchGroups } from "./useSidebarLaunchGroups.ts";
 import { planPinnedReorder } from "@goat2/client/thread-sort";
 import { snoozeWakeLabel, type SnoozePreset } from "@goat2/client/snooze-presets";
 import { nextShownOrder, threadSearchMatchKey, threadSearchSubject, type ShownOrder } from "~/threads/threadSearch.ts";
@@ -78,6 +80,8 @@ import { buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SEC
 import { useWebT } from "../i18n/index.ts";
 export { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, SIDEBAR_VIRTUALIZE_THRESHOLD, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider };
 import { CloudSessionsSlot } from "../cloud-agents/CloudSlots.tsx";
+import { jobsCode } from "../external-jobs/jobsCode.ts";
+import { jobCardId } from "../external-jobs/model.ts";
 import { SidebarEmptyList } from "./SidebarEmptyList.tsx";
 import "./sidebar.css";
 
@@ -89,22 +93,12 @@ const PIN_DROP_SETTLE_MS = 10_000;
 /** A pinned drop still being written (v1 optimisticDrop): the shown order and the keys it writes. */
 interface PinDrop { readonly order: ReadonlyArray<string>; readonly assigned: ReadonlyMap<string, string>; }
 
-/** The pinned rows in a dropped order; rows the drop did not list (pinned since) keep their place after it. */
-export function heldPinOrder<T extends Pick<EnvironmentThreadShell, "environmentId" | "id">>(rows: ReadonlyArray<T>, order: ReadonlyArray<string>): T[] {
-  const at = new Map(order.map((key, index) => [key, index]));
-  const listed = rows
-    .flatMap((row) => {
-      const index = at.get(keyOf(row));
-      return index === undefined ? [] : [{ row, index }];
-    })
-    .sort((a, b) => a.index - b.index)
-    .map(({ row }) => row);
-  return [...listed, ...rows.filter((row) => !at.has(keyOf(row)))];
-}
-
 export interface ThreadSidebarListProps {
   readonly cards: Readonly<Record<string, Goat2SidebarCard>>;
   readonly activeThreadId: string | null;
+  /** The external job open in the main pane, and what a press on a job row does (external-jobs/). */
+  readonly openJobId?: string | null;
+  readonly onOpenJob?: (jobId: string) => void;
   readonly foldOpen: boolean;
   readonly onFoldOpenChange: (open: boolean) => void;
   readonly snoozedOpen: boolean;
@@ -243,7 +237,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const projectScopeKey = scopedKeys === null ? null : JSON.stringify([[...scopedKeys].sort(), admittedThreadKeys ? [...admittedThreadKeys].sort() : []]);
   const scopedProjectIds = widensScope ? undefined : scopedProjectIdsOf(projectGroups, search.scopeKeys);
   const memberPages = scopedKeys === null ? pages : pages.filter(page => scopedKeys.has(pageScope(page)));
-  const launchHeld = launchPages.some((page) => page.remaining > 0);
+  const launchHeld = pager?.foldJobs === true || launchPages.some((page) => page.remaining > 0);
   const threadSearch = usePagedThreadSearch(memberPages.some((page) => page.remaining > 0) || launchHeld ? pager : undefined,
     archivedOnly ? "" : search.query, scopedProjectIds, memberPages, shellsData.shells, scopedKeys, launchHeld);
   useEffect(() => { if (widensScope) clearThreadSidebarScope(); }, [widensScope]);
@@ -289,7 +283,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     now, nowMs, visible, attentionByOwnerKey, sectionByKey,
     priorityRows, sortedPins, snoozedRows, activeRows, threads, urgentKeys,
   } = partition;
-  const { fold, launchSummaryByParentKey, remaining, loadMore } = useLaunchRows(partition, effectiveGroupMode === "project" && !isSearching && !archivedOnly, cardByKey, keyOf, pager, launchPages);
+  const launchRows = useLaunchRows(partition, effectiveGroupMode === "project" && !isSearching && !archivedOnly, cardByKey, keyOf, pager, launchPages);
+  const { fold, launchSummaryByParentKey } = launchRows;
   const childAttentionOf = (key: string) => attentionByOwnerKey.get(key) ?? liftedChildAttention(fold.liftByKey.get(key));
   const activeRootKey = launchRootKey(fold, activeKey);
 
@@ -373,7 +368,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // every row drops its sort transform.
   const [pinContextDrag, setPinContextDrag] = useState(false);
   const settledOrder = props.foldOpen ? shelf.listed : shelf.rendered;
-  const groups = useLaunchGroupShowMore(fold, activeKey, launchSummaryByParentKey, loadMore);
+  const { groups, remaining, summaries, jobs } = useSidebarLaunchGroups({ client: hostClient, fold, launchSummaryByParentKey, activeKey, cardByKey, held: launchRows });
   const shownChildrenOf = groups.shownChildren;
   // PERF-P0-05: the launched threads folded out of sight keep the cards the list has through their routine frames.
   usePublishFoldedOutOfSight({ roots: fold.roots, childrenByParentKey: fold.childrenByParentKey, isExpanded: groups.isExpanded, shownChildrenOf, keyOf, machineOf: (key) => cardByKey.get(key)?.machine, searching: isSearching });
@@ -389,7 +384,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         snoozedOpen: props.snoozedOpen,
         settledRows: shelf.rendered, settledControls: shelf.controls, settledOrder,
         settledCount: shelf.count, foldOpen: props.foldOpen, keyOf, openKey: openKeyOf,
-        launch: { layout: rowLayout, childrenByParentKey: fold.childrenByParentKey, shownChildren: shownChildrenOf, sectionOf: foldedSectionOf, remaining, isExpanded: groups.isExpanded },
+        launch: { layout: rowLayout, childrenByParentKey: fold.childrenByParentKey, shownChildren: shownChildrenOf, sectionOf: foldedSectionOf, remaining, isExpanded: groups.isExpanded, pageOf: (key) => summaries.get(key)?.page },
         isUnread: (key) => cardByKey.get(key)?.unread === true,
       })
     : null;
@@ -513,6 +508,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const openMenu = (key: string, position: { x: number; y: number }, from: boolean | "section" = false) => {
     const card = cardByKey.get(key);
     if (!card) return;
+    const job = jobs.active.find((entry) => jobCardId(entry.id) === card.id);
+    if (job) return hostClient ? void jobsCode()?.openJobMenu({ client: hostClient, job, position, open: () => props.onOpenJob?.(job.id) }) : undefined;
     openSidebarThreadMenu({
       card, position, fromSearch: from === true, isActiveThread: key === selectedKey, threadsBelow: hasThreadsBelow(card, cards), projectGroups, scopeKeys: search.scopeKeys,
       setScopeKeys: setThreadSidebarScopeKeys, hostClient, forkingRef,
@@ -547,13 +544,24 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const handleCancelRename = () => setRenaming(null);
   const providerEntries = providerEntriesOf(props.providers);
 
-  const { control, more } = useLaunchControls(launchSummaryByParentKey, groups, remaining);
+  const PastJobs = jobsCode()?.PastExternalJobs;
+  const { control, more } = useLaunchControls(summaries, groups, remaining);
   const renderRow = (thread: EnvironmentThreadShell, section: SidebarSection, parentKey?: string, parentVariant?: "card" | "slim", depth = 0): ReactNode => {
     const rowVariant = resolveSidebarRowVariant(section, parentVariant, rowLayout);
     const key = keyOf(thread);
     // deriveSidebarShells files every shell's card under its key; a shell without one has nothing to show.
     const card = cardByKey.get(key);
     if (card === undefined) return null;
+    const job = jobs.active.find((entry) => jobCardId(entry.id) === card.id);
+    const jobUi = jobsCode();
+    if (job && jobUi) {
+      return (
+        <jobUi.ExternalJobRow key={key} client={hostClient} job={job} thread={thread} card={card} rowKey={key} projectName={rowProject(thread, card).projectDisplayName || job.repo?.split("/").pop() || null}
+          active={props.openJobId === job.id} slim={rowVariant === "slim"} detailLine={detailLine} navigationParent={parentKey} childAttention={childAttentionOf(key)}
+          expanded={groups.isExpanded(key)} launchGroup={control(key, depth, virtualized ? undefined : (child) => renderRow(child, foldedSectionOf(child), key, rowVariant, depth + 1))}
+          onOpen={() => props.onOpenJob?.(job.id)} onMenu={(position) => openMenu(key, position)} />
+      );
+    }
     const isSnoozed = cardSnoozed(card, nowMs);
     const variantAction = isSnoozed
       ? "unsnooze"
@@ -670,9 +678,11 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       attentionByOwnerKey: new Map(threads.filter((row) => childAttentionOf(keyOf(row))).map((row) => [keyOf(row), true])),
       canOperate: () => true,
     });
+  // A job's row stands for all its threads, loaded or not: the host marks them read in one call.
+  const unreadJobRows = priorityRows.filter((row) => jobs.active.some((job) => job.counts.unread > 0 && jobCardId(job.id) === row.id));
   // Rows marked read leave Priority (a hold would keep them); a failed read restores its row.
   const markReadPlan = () => {
-    const targets = markReadTargetsOf(priorityRows);
+    const targets = [...markReadTargetsOf(priorityRows), ...unreadJobRows];
     return withFolded({ markRead: targets, releaseKeys: targets.map(keyOf) });
   };
   const clearPlan = () => withFolded(clearOf(priorityRows, useUiStateStore.getState().threadLastVisitedAtById));
@@ -697,7 +707,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     clearableCache.set(row, { attention, yes });
     return yes;
   };
-  const canMarkAllRead = priorityRows.some((row) => markable(row) || hasFoldedUnseen(row));
+  const canMarkAllRead = unreadJobRows.length > 0 || priorityRows.some((row) => markable(row) || hasFoldedUnseen(row));
   const canClearRead = priorityRows.some((row) => clearable(row) || (hasFoldedUnseen(row) && ownRank(row) === null));
   const runRead = (base: ThreadPriorityReadPlan<EnvironmentThreadShell>) => {
     const heldRows = priorityRows.flatMap((row) => { const keys = heldUnder(row); return keys.length > 0 ? [{ row, key: keyOf(row), launchers: keys.flatMap((key) => cardByKey.get(key) ?? []) }] : []; });
@@ -889,7 +899,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             renderThreadRow={renderRow}
             launchAnchor={launchAnchor}
             onShowMore={more}
-            extraData={{ rowLayout, detailLine, rowSlots, launchSummaryByParentKey, launchPages, activeKey, openedChildKey: openedChild ? threadKey(openedChild.child.id, openedChild.child.machine) : null, stoppingDelegatedChildKey, renaming, pinDrop, pinContextDrag, canMarkAllRead, canClearRead, providerEntries, timestampFormat, remoteHueKey: remoteHues.key }}
+            extraData={{ rowLayout, detailLine, rowSlots, summaries, launchPages, openJobId: props.openJobId, activeKey, openedChildKey: openedChild ? threadKey(openedChild.child.id, openedChild.child.machine) : null, stoppingDelegatedChildKey, renaming, pinDrop, pinContextDrag, canMarkAllRead, canClearRead, providerEntries, timestampFormat, remoteHueKey: remoteHues.key }}
           />
         ) : (
         <ul ref={attachList} role="presentation" data-goat2-thread-list="" data-sidebar-view="activity" className="relative flex min-w-0 flex-1 flex-col gap-px px-1">
@@ -973,7 +983,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         </div>
       )}
     </DndContext>
-    {isSearching || archivedOnly ? null : <CloudSessionsSlot client={hostClient} />}
+    {isSearching || archivedOnly ? null : <>{PastJobs ? <PastJobs client={hostClient} openJobId={props.openJobId ?? null} onOpenJob={(id) => props.onOpenJob?.(id)} /> : null}<CloudSessionsSlot client={hostClient} /></>}
     {isSearching || isGroupedNonActivity || archivedOnly ? <SidebarThreadUndoNotice className="mx-0.5 mt-1 shrink-0 bg-sidebar surface-grain" /> : null}
     {/* v1's Custom snooze dialog, mounted once for every sidebar row's context menu. */}
     <CustomSnoozeDialogHost />

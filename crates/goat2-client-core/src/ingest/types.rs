@@ -10,6 +10,7 @@ use thiserror::Error;
 pub enum HostFrameDomain {
     Projects,
     ThreadGroups,
+    ExternalJobs,
     Providers,
     Inbox,
     Attention,
@@ -50,9 +51,10 @@ pub enum HostFrameDomain {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HostFrameRouteKind {
-    // host_frame_cards_threads.rs (28 variants)
+    // host_frame_cards_threads.rs (29 variants)
     Projects,
     ThreadGroups,
+    ExternalJobs,
     Providers,
     Inbox,
     Attention,
@@ -146,9 +148,10 @@ pub enum HostFrameRouteKind {
 }
 
 /// All canonical [`HostFrameRouteKind`] variants in contract declaration order.
-pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 90] = [
+pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 91] = [
     HostFrameRouteKind::Projects,
     HostFrameRouteKind::ThreadGroups,
+    HostFrameRouteKind::ExternalJobs,
     HostFrameRouteKind::Providers,
     HostFrameRouteKind::Inbox,
     HostFrameRouteKind::Attention,
@@ -245,6 +248,7 @@ impl HostFrameRouteKind {
         match self {
             Self::Projects => "projects",
             Self::ThreadGroups => "thread_groups",
+            Self::ExternalJobs => "external_jobs",
             Self::Providers => "providers",
             Self::Inbox => "inbox",
             Self::Attention => "attention",
@@ -341,6 +345,7 @@ impl HostFrameRouteKind {
         match self {
             Self::Projects => HostFrameDomain::Projects,
             Self::ThreadGroups => HostFrameDomain::ThreadGroups,
+            Self::ExternalJobs => HostFrameDomain::ExternalJobs,
             Self::Providers => HostFrameDomain::Providers,
             Self::Inbox => HostFrameDomain::Inbox,
             Self::Attention => HostFrameDomain::Attention,

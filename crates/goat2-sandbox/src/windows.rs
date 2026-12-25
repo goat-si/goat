@@ -182,7 +182,8 @@ pub const CAPABILITY_PRIVATE_NETWORK_CLIENT_SERVER: CapabilitySid = CapabilitySi
 pub enum PathAccessMask {
     ReadOnly,
     ReadWrite,
-    /// Refuse every change to the path and what is in it ([WINDOWS_DENY_WRITE_RIGHTS]).
+    /// Refuse every change to the path and what is in it ([WINDOWS_DENY_WRITE_RIGHTS]). Windows ignores deny
+    /// entries for containers, so the launcher leaves the rights out of the path's own list instead.
     DenyWrite,
     /// Refuse only removing or renaming the folder itself ([WINDOWS_DENY_DELETE_RIGHTS]).
     DenyDelete,

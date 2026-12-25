@@ -32,6 +32,7 @@ pub mod private_fs;
 pub mod process;
 pub mod retired_switch;
 pub mod spawn_guard;
+pub mod tagged_section;
 pub mod terminal_text;
 pub mod time;
 pub mod tool_assembler;

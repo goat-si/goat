@@ -68,7 +68,10 @@ pub(super) async fn pump(
                         size_failure = Some(crate::inline_image::SizeError::Payload.to_string());
                         if let Some(prompt) = state.take_image_prompt(id) {
                             drop(state);
-                            match prompt.retry(id, &shared, &client, &tx).await {
+                            match prompt
+                                .retry(id, image_retry::refusal(&record), &shared, &client, &tx)
+                                .await
+                            {
                                 Ok(next) => {
                                     if let Some(next) = next {
                                         watch_start_ack(shared.clone(), tx.clone(), next);

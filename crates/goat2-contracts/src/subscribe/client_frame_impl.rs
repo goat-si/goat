@@ -897,6 +897,15 @@ impl ClientFrame {
             | Self::OrchestrationChange {
                 client_request_id, ..
             }
+            | Self::ExternalJobMarkRead {
+                client_request_id, ..
+            }
+            | Self::ExternalJobStopRunning {
+                client_request_id, ..
+            }
+            | Self::ExternalJobArchive {
+                client_request_id, ..
+            }
             | Self::CodexHooks {
                 client_request_id, ..
             }
