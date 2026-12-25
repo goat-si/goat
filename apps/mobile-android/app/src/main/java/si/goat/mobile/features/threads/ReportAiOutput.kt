@@ -3,8 +3,8 @@ package si.goat.mobile.features.threads
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import android.widget.Toast
-import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,13 +25,16 @@ import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -55,51 +58,63 @@ internal fun openWebPage(context: Context, browser: UriHandler, url: String) {
     if (runCatching { browser.openUri(url) }.isFailure) Toast.makeText(context, R.string.b25_a4_link_failed, Toast.LENGTH_LONG).show()
 }
 
-/** The contact address on https://trygoat.ai/legal/. */
-internal const val AI_REPORT_EMAIL = "pos090001@gmail.com"
+/** The contact address on https://trygoat.ai/support/, for a report that could not be sent. */
+internal const val AI_REPORT_EMAIL = "jun@lidgeai.com"
 
-internal const val MAX_AI_REPORT_DETAILS = 4_000
-
-/** What is wrong with a response. */
-internal enum class AiReportReason(@StringRes val label: Int) {
-    HARMFUL(R.string.b33_report_reason_harmful),
-    HATEFUL(R.string.b33_report_reason_hateful),
-    SEXUAL(R.string.b33_report_reason_sexual),
-    MISLEADING(R.string.b33_report_reason_misleading),
-    PRIVATE_INFORMATION(R.string.b33_report_reason_private),
-    OTHER(R.string.b33_report_reason_other),
-}
-
-/** The text of a report: only what the person chose and typed, and the version of the app. */
-internal fun aiReportText(context: Context, reason: AiReportReason, details: String): String = listOfNotNull(
+/** The report as an email: only what the person chose and typed, the provider and the version of the app. Never the response. */
+internal fun aiReportText(context: Context, reason: AiReportReason, details: String, provider: String?): String = listOfNotNull(
     context.getString(R.string.b28_report_action),
     context.getString(R.string.b33_report_line_reason, context.getString(reason.label)),
-    details.trim().take(MAX_AI_REPORT_DETAILS).takeIf { it.isNotEmpty() }?.let { context.getString(R.string.b33_report_line_details, it) },
+    reportNote(details).takeIf { it.isNotEmpty() }?.let { context.getString(R.string.b33_report_line_details, it) },
+    provider?.let { context.getString(R.string.b33_report_line_provider, it) },
     context.getString(R.string.b33_report_line_app, BuildConfig.VERSION_NAME),
 ).joinToString("\n")
 
+private fun mailLink(subject: String, body: String): String =
+    "mailto:$AI_REPORT_EMAIL?subject=${Uri.encode(subject)}&body=${Uri.encode(body)}"
+
+private enum class ReportPhase { WRITING, SENDING, FAILED, SENT, COPYING }
+
 /** The name the message menus know it by. */
 @Composable
-internal fun ReportAiOutputDialog(onDismiss: () -> Unit) = ReportAiOutputSheet(onDismiss)
+internal fun ReportAiOutputDialog(onDismiss: () -> Unit) {
+    val findProvider = LocalAiReportProvider.current
+    // A model picked later says nothing about the response.
+    val provider = remember { findProvider() }
+    ReportAiOutputSheet(provider, onDismiss)
+}
 
 /**
- * Reporting what an AI wrote, without leaving the app: a reason, words of one's own and consent, then the finished report to copy.
- *
- * No server takes such reports yet, so the last step says that nothing was sent and names the address. It must not say more than that.
- * Google Play's AI-Generated Content policy wants the report to reach us from here. When there is an endpoint, "Create report" sends it.
+ * Reporting what an AI wrote, without leaving the app, as Google Play's AI-Generated Content policy wants it: a reason, words of one's
+ * own and consent. It goes to GOAT. A report that could not be sent keeps its words and can go by email.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ReportAiOutputSheet(onDismiss: () -> Unit) {
+internal fun ReportAiOutputSheet(provider: String?, onDismiss: () -> Unit, sender: AiReportSender = remember { AiReportServer() }) {
     var reason by rememberSaveable { mutableStateOf<AiReportReason?>(null) }
     var details by rememberSaveable { mutableStateOf("") }
     var agrees by rememberSaveable { mutableStateOf(false) }
-    var isReady by rememberSaveable { mutableStateOf(false) }
+    var phase by rememberSaveable { mutableStateOf(ReportPhase.WRITING) }
+    var reportId by rememberSaveable { mutableStateOf(AiOutputReport.newId()) }
+    val context = LocalContext.current
+    val mail = LocalUriHandler.current
     val chosen = reason
+    // The server answers a known id with the first report, so changed words need a new one.
+    fun edit(change: () -> Unit) {
+        change()
+        reportId = AiOutputReport.newId()
+        phase = ReportPhase.WRITING
+    }
+    // A phone that is turned meanwhile sends the same report again, and it counts once.
+    LaunchedEffect(phase) {
+        if (phase != ReportPhase.SENDING || chosen == null) return@LaunchedEffect
+        val isReceived = sender.send(AiOutputReport.of(chosen, details, provider, context.resources, reportId))
+        phase = if (isReceived) ReportPhase.SENT else ReportPhase.FAILED
+    }
     GoatModalSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        title = stringResource(if (isReady) R.string.b33_report_ready_title else R.string.b28_report_action),
+        title = stringResource(if (phase == ReportPhase.COPYING) R.string.b33_report_ready_title else R.string.b28_report_action),
     ) {
         Column(
             modifier = Modifier
@@ -108,14 +123,22 @@ internal fun ReportAiOutputSheet(onDismiss: () -> Unit) {
                 .padding(start = GoatLayout.ScreenHorizontalPadding, end = GoatLayout.ScreenHorizontalPadding, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            if (isReady && chosen != null) {
-                ReportReady(aiReportText(LocalContext.current, chosen, details), onDismiss)
-            } else {
-                ReportForm(
-                    reason = chosen, onReason = { reason = it },
-                    details = details, onDetails = { details = it.take(MAX_AI_REPORT_DETAILS) },
+            when {
+                phase == ReportPhase.SENT -> ReportSent(onDismiss)
+                phase == ReportPhase.COPYING && chosen != null -> ReportReady(aiReportText(context, chosen, details, provider), onDismiss)
+                else -> ReportForm(
+                    phase = phase,
+                    reason = chosen, onReason = { edit { reason = it } },
+                    details = details, onDetails = { edit { details = it.takeCodePoints(MAX_AI_REPORT_DETAILS) } },
                     agrees = agrees, onAgrees = { agrees = it },
-                    onCancel = onDismiss, onCreate = { if (chosen != null && agrees) isReady = true },
+                    onCancel = onDismiss,
+                    onSend = { if (chosen != null && agrees) phase = ReportPhase.SENDING },
+                    onMail = {
+                        if (chosen != null) {
+                            val link = mailLink(context.getString(R.string.b28_report_action), aiReportText(context, chosen, details, provider))
+                            if (runCatching { mail.openUri(link) }.isFailure) phase = ReportPhase.COPYING
+                        }
+                    },
                 )
             }
         }
@@ -124,12 +147,14 @@ internal fun ReportAiOutputSheet(onDismiss: () -> Unit) {
 
 @Composable
 private fun ReportForm(
+    phase: ReportPhase,
     reason: AiReportReason?, onReason: (AiReportReason) -> Unit,
     details: String, onDetails: (String) -> Unit,
     agrees: Boolean, onAgrees: (Boolean) -> Unit,
-    onCancel: () -> Unit, onCreate: () -> Unit,
+    onCancel: () -> Unit, onSend: () -> Unit, onMail: () -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val canEdit = phase != ReportPhase.SENDING
     Text(stringResource(R.string.b33_report_intro), style = GoatType.Body, color = colors.foregroundMuted)
     Column(Modifier.fillMaxWidth().selectableGroup()) {
         for (option in AiReportReason.entries) {
@@ -137,7 +162,7 @@ private fun ReportForm(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = GoatLayout.MinTouchTarget)
-                    .selectable(selected = option == reason, role = Role.RadioButton, onClick = { onReason(option) }),
+                    .selectable(selected = option == reason, enabled = canEdit, role = Role.RadioButton, onClick = { onReason(option) }),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -151,13 +176,14 @@ private fun ReportForm(
     }
     GoatTextField(
         value = details, onValueChange = onDetails, placeholder = stringResource(R.string.b33_report_details_hint),
-        singleLine = false, minLines = 3, maxLines = 6, contentDescription = stringResource(R.string.b33_report_details),
+        enabled = canEdit, singleLine = false, minLines = 3, maxLines = 6, contentDescription = stringResource(R.string.b33_report_details),
     )
+    Text(stringResource(R.string.b33_report_contents), style = GoatType.Caption, color = colors.foregroundMuted)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = GoatLayout.MinTouchTarget)
-            .toggleable(value = agrees, role = Role.Checkbox, onValueChange = onAgrees),
+            .toggleable(value = agrees, enabled = canEdit, role = Role.Checkbox, onValueChange = onAgrees),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -167,10 +193,29 @@ private fun ReportForm(
         )
         Text(stringResource(R.string.b33_report_consent), style = GoatType.Body, color = colors.foreground)
     }
+    if (phase == ReportPhase.FAILED) {
+        Text(
+            stringResource(R.string.b33_report_not_sent), style = GoatType.Body, color = colors.danger,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+    }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        GoatPrimaryButton(stringResource(R.string.b33_report_create), onClick = onCreate, enabled = reason != null && agrees, fullWidth = true)
+        GoatPrimaryButton(
+            stringResource(if (canEdit) R.string.b33_report_send else R.string.b33_report_sending),
+            onClick = onSend, enabled = canEdit && reason != null && agrees, fullWidth = true,
+        )
+        if (phase == ReportPhase.FAILED) GoatSecondaryButton(stringResource(R.string.b33_report_by_mail), onClick = onMail, enabled = agrees, fullWidth = true)
         GoatSecondaryButton(stringResource(R.string.action_cancel), onClick = onCancel, fullWidth = true)
     }
+}
+
+@Composable
+private fun ReportSent(onDone: () -> Unit) {
+    Text(
+        stringResource(R.string.b33_report_sent), style = GoatType.Body, color = GoatTheme.colors.foreground,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+    )
+    GoatSecondaryButton(stringResource(R.string.b33_report_done), onClick = onDone, fullWidth = true)
 }
 
 @Composable

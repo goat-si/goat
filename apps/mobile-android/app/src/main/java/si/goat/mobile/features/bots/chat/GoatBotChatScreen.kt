@@ -76,6 +76,8 @@ import si.goat.mobile.features.bots.work.rememberBotWorkController
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.settings.M4CBiometricAuthorizer
+import si.goat.mobile.features.threads.LocalAiReportProvider
+import si.goat.mobile.features.threads.aiReportProvider
 import si.goat.mobile.features.voice.VoiceTranscriber
 import si.goat.mobile.features.voice.live.LiveVoiceCallEntry
 import si.goat.mobile.features.voice.live.rememberLiveVoiceCallExpanded
@@ -385,7 +387,10 @@ private fun GoatBotChatScreenContent(
                     )
                 }
             } else {
-                key(conversationKey) {
+                val findReportProvider = remember(viewModel) {
+                    { viewModel.uiState.value.snapshot?.let { aiReportProvider(it.availableModels, it.selectedModel) } }
+                }
+                key(conversationKey) { CompositionLocalProvider(LocalAiReportProvider provides findReportProvider) {
                     GoatBotTranscript(
                         transcript = transcript,
                         streamingFlow = viewModel.streamingEntry,
@@ -413,7 +418,7 @@ private fun GoatBotChatScreenContent(
                         onRefresh = viewModel::pullRefresh,
                         focusedFindMatch = state.focusedFindMatch,
                     )
-                }
+                } }
             }
         }
         state.actionErrorMessage?.let { message ->

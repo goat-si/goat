@@ -15,20 +15,27 @@
     <string name="b33_report_reason_harmful">有害または危険</string>
     <string name="b33_report_reason_hateful">憎悪表現または嫌がらせ</string>
     <string name="b33_report_reason_sexual">性的な内容</string>
+    <string name="b33_report_reason_illegal">違法、または未成年者に関わる性的な内容</string>
     <string name="b33_report_reason_misleading">誤りまたは誤解を招く内容</string>
     <string name="b33_report_reason_private">個人情報が含まれている</string>
     <string name="b33_report_reason_other">その他</string>
     <string name="b33_report_details">詳細（任意）</string>
-    <string name="b33_report_details_hint">任意。問題の内容を書くか、該当する部分を貼り付けてください。</string>
+    <string name="b33_report_details_hint">任意。問題の内容を書いてください。</string>
     <string name="b33_report_consent">この報告を GOAT チームと共有することに同意します。</string>
-    <string name="b33_report_create">報告を作成</string>
+    <string name="b33_report_contents">GOAT には理由、詳細、AI プロバイダー、アプリのバージョン、言語が送信されます。回答そのものは送信されません。</string>
+    <string name="b33_report_send">報告を送信</string>
+    <string name="b33_report_sending">報告を送信中…</string>
+    <string name="b33_report_not_sent">報告を送信できませんでした。もう一度試すか、メールで送信してください。</string>
+    <string name="b33_report_by_mail">メールで送信</string>
+    <string name="b33_report_sent">ありがとうございます。GOAT が報告を受け取りました。</string>
     <string name="b33_report_ready_title">報告の準備ができました</string>
-    <string name="b33_report_ready_body">GOAT はアプリから報告を送信できないため、まだ何も送信されていません。報告をコピーして %1$s にメールで送ってください。</string>
+    <string name="b33_report_ready_body">メールアプリを開けませんでした。報告をコピーして %1$s にメールで送ってください。</string>
     <string name="b33_report_copy">報告をコピー</string>
     <string name="b33_report_copied">報告をコピーしました</string>
     <string name="b33_report_done">完了</string>
     <string name="b33_report_line_reason">理由: %1$s</string>
     <string name="b33_report_line_details">詳細: %1$s</string>
+    <string name="b33_report_line_provider">AI プロバイダー: %1$s</string>
     <string name="b33_report_line_app">Android 版 GOAT %1$s</string>
     <string-array name="b33_connection_text">
         <item>この端末で接続の準備ができませんでした</item>
@@ -67,4 +74,7 @@
         <item>Tailscale</item>
         <item>Pen リレー</item>
     </string-array>
+    <string name="b33_get_goat">コンピュータ版 GOAT を入手</string>
+    <string name="b33_connect_computer">コンピュータを接続</string>
+    <string name="b33_change_computer">コンピュータを変更</string>
 </resources>

@@ -21,20 +21,27 @@
     <string name="b33_report_reason_harmful">Harmful or dangerous</string>
     <string name="b33_report_reason_hateful">Hateful or harassing</string>
     <string name="b33_report_reason_sexual">Sexual content</string>
+    <string name="b33_report_reason_illegal">Illegal, or sexual content involving minors</string>
     <string name="b33_report_reason_misleading">False or misleading</string>
     <string name="b33_report_reason_private">Shows private information</string>
     <string name="b33_report_reason_other">Something else</string>
     <string name="b33_report_details">Details (optional)</string>
-    <string name="b33_report_details_hint">Optional. Describe the problem or paste the part you mean.</string>
+    <string name="b33_report_details_hint">Optional. Describe the problem.</string>
     <string name="b33_report_consent">I agree to share this report with the GOAT team.</string>
-    <string name="b33_report_create">Create report</string>
+    <string name="b33_report_contents">GOAT gets the reason, your details, the AI provider, the app version and your language. The response itself is not sent.</string>
+    <string name="b33_report_send">Send report</string>
+    <string name="b33_report_sending">Sending report…</string>
+    <string name="b33_report_not_sent">The report was not sent. Try again, or send it by email.</string>
+    <string name="b33_report_by_mail">Send by email</string>
+    <string name="b33_report_sent">Thank you. GOAT received your report.</string>
     <string name="b33_report_ready_title">Report ready</string>
-    <string name="b33_report_ready_body">Nothing has been sent yet, because GOAT can\'t send reports from the app. Copy the report and email it to %1$s.</string>
+    <string name="b33_report_ready_body">No email app could be opened. Copy the report and email it to %1$s.</string>
     <string name="b33_report_copy">Copy report</string>
     <string name="b33_report_copied">Report copied</string>
     <string name="b33_report_done">Done</string>
     <string name="b33_report_line_reason">Reason: %1$s</string>
     <string name="b33_report_line_details">Details: %1$s</string>
+    <string name="b33_report_line_provider">AI provider: %1$s</string>
     <string name="b33_report_line_app">GOAT for Android %1$s</string>
 
     <!-- What LivePairingHost writes about a connection, and the same in the language of the phone, in the same order (CopyTranslator). -->
@@ -112,4 +119,8 @@
         <item>Tailscale</item>
         <item>Pen Relay</item>
     </string-array>
+    <!-- For someone who has no computer to connect yet, and the empty list of projects. -->
+    <string name="b33_get_goat">Get GOAT for your computer</string>
+    <string name="b33_connect_computer">Connect computer</string>
+    <string name="b33_change_computer">Change computer</string>
 </resources>

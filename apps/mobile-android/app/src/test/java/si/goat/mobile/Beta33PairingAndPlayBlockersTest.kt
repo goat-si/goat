@@ -2,7 +2,6 @@ package si.goat.mobile
 
 import android.app.NotificationManager
 import android.app.RemoteInput
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -78,7 +77,8 @@ import si.goat.mobile.features.pairing.pairing.HostConnectionFailure
 import si.goat.mobile.features.pairing.pairing.diagnoseHostConnection
 import si.goat.mobile.features.settings.SettingsAccountPlan
 import si.goat.mobile.features.settings.account.AccountPlanBillingCard
-import si.goat.mobile.features.threads.AI_REPORT_EMAIL
+import si.goat.mobile.features.threads.AiOutputReport
+import si.goat.mobile.features.threads.AiReportReason
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ReportAiOutputSheet
 import si.goat.mobile.navigation.AccountMenuRow
@@ -252,28 +252,26 @@ class Beta33PairingAndPlayBlockersTest {
 
     // ---- Google Play: reporting what an AI wrote, inside the app ----
 
+    /** Beta33IntegrationTest has the report itself, its retry and the email. */
     @Test
-    fun aReportIsWrittenWithoutLeavingTheAppAndNeverClaimsToBeSent() {
+    fun aReportIsSentWithoutLeavingTheApp() {
         var closed = 0
-        screen(content = { ReportAiOutputSheet { closed += 1 } }) {
+        val sent = mutableListOf<AiOutputReport>()
+        screen(content = { ReportAiOutputSheet(null, { closed += 1 }) { sent += it; true } }) {
             assertTrue("${texts()}", has("유해하거나 위험함") && has("이 신고 내용을 GOAT 팀과 공유하는 데 동의해요."))
-            click("신고 내용 만들기")
-            assertFalse("A reason comes first", has("신고 내용 준비됨"))
+            click("신고 보내기")
             click("거짓이거나 오해를 일으킴")
-            click("신고 내용 만들기")
-            assertFalse("Consent comes first", has("신고 내용 준비됨"))
+            click("신고 보내기")
+            assertEquals("A reason and consent come first", emptyList<AiOutputReport>(), sent)
             click("이 신고 내용을 GOAT 팀과 공유하는 데 동의해요.")
-            click("신고 내용 만들기")
-            assertTrue("${texts()}", has("신고 내용 준비됨"))
-            assertTrue("${texts()}", texts().any { "아직 아무것도 전송되지 않았어요" in it && AI_REPORT_EMAIL in it })
-            click("신고 내용 복사")
-            assertTrue(has("신고 내용 복사됨"))
+            click("신고 보내기")
+            assertTrue("${texts()}", has("고마워요. GOAT가 신고를 받았어요."))
             assertEquals(0, closed)
             click("완료")
         }
         assertEquals(1, closed)
-        val copied = (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip!!.getItemAt(0).text.toString()
-        assertEquals("AI 응답 신고\n사유: 거짓이거나 오해를 일으킴\nAndroid용 GOAT ${BuildConfig.VERSION_NAME}", copied)
+        assertEquals(AiReportReason.MISLEADING, sent.single().reason)
+        assertEquals("ko-KR", sent.single().locale)
         assertEquals("Nothing opens a browser or a mail app", emptyList<String>(), opened)
     }
 

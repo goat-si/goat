@@ -108,11 +108,8 @@ class GoatBotFullViewModel(
                 is M4CResult.Failure -> {
                     if (generation != loadGeneration.get()) return@launch
                     edit { state ->
-                        if (state.snapshot != null) {
-                            state.copy(actionErrorMessage = result.error.message)
-                        } else {
-                            state.copy(loadState = GoatBotLoadState.Failed(result.error.message))
-                        }
+                        if (state.snapshot != null) state.copy(actionErrorMessage = result.error.message)
+                        else state.copy(loadState = GoatBotLoadState.Failed(result.error.message))
                     }
                     ensureLiveUpdatesStarted()
                 }
@@ -127,8 +124,7 @@ class GoatBotFullViewModel(
                     edit { s ->
                         val loaded = s.copy(loadState = GoatBotLoadState.Loaded(result.value), olderHistoryFailed = s.olderHistoryFailed && !isAutoRecovery)
                         reconcileBotFilesWithSnapshot(
-                            loaded.copy(actionErrorMessage = notice ?: s.actionErrorMessage.takeUnless { it == oldError }),
-                            s.snapshot, result.value, explicitReload = true,
+                            loaded.copy(actionErrorMessage = notice ?: s.actionErrorMessage.takeUnless { it == oldError }), s.snapshot, result.value, explicitReload = true,
                         )
                     }
                     ensureLiveUpdatesStarted()

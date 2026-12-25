@@ -15,20 +15,27 @@
     <string name="b33_report_reason_harmful">Вредный или опасный</string>
     <string name="b33_report_reason_hateful">Ненависть или травля</string>
     <string name="b33_report_reason_sexual">Сексуальное содержание</string>
+    <string name="b33_report_reason_illegal">Незаконный или сексуальный контент с участием несовершеннолетних</string>
     <string name="b33_report_reason_misleading">Ложный или вводящий в заблуждение</string>
     <string name="b33_report_reason_private">Раскрывает личные данные</string>
     <string name="b33_report_reason_other">Другое</string>
     <string name="b33_report_details">Подробности (необязательно)</string>
-    <string name="b33_report_details_hint">Необязательно. Опишите проблему или вставьте нужный фрагмент.</string>
+    <string name="b33_report_details_hint">Необязательно. Опишите проблему.</string>
     <string name="b33_report_consent">Разрешаю поделиться этой жалобой с командой GOAT.</string>
-    <string name="b33_report_create">Создать жалобу</string>
+    <string name="b33_report_contents">GOAT получит причину, ваши подробности, провайдера ИИ, версию приложения и язык. Сам ответ не отправляется.</string>
+    <string name="b33_report_send">Отправить жалобу</string>
+    <string name="b33_report_sending">Отправка жалобы…</string>
+    <string name="b33_report_not_sent">Жалоба не отправлена. Попробуйте ещё раз или отправьте её по почте.</string>
+    <string name="b33_report_by_mail">Отправить по почте</string>
+    <string name="b33_report_sent">Спасибо. GOAT получил вашу жалобу.</string>
     <string name="b33_report_ready_title">Жалоба готова</string>
-    <string name="b33_report_ready_body">Пока ничего не отправлено: GOAT не может отправлять жалобы из приложения. Скопируйте жалобу и отправьте её на %1$s.</string>
+    <string name="b33_report_ready_body">Не удалось открыть почтовое приложение. Скопируйте жалобу и отправьте её на %1$s.</string>
     <string name="b33_report_copy">Скопировать жалобу</string>
     <string name="b33_report_copied">Жалоба скопирована</string>
     <string name="b33_report_done">Готово</string>
     <string name="b33_report_line_reason">Причина: %1$s</string>
     <string name="b33_report_line_details">Подробности: %1$s</string>
+    <string name="b33_report_line_provider">Провайдер ИИ: %1$s</string>
     <string name="b33_report_line_app">GOAT для Android %1$s</string>
     <string-array name="b33_connection_text">
         <item>Устройству не удалось подготовить подключение</item>
@@ -67,4 +74,7 @@
         <item>Tailscale</item>
         <item>Ретранслятор Pen</item>
     </string-array>
+    <string name="b33_get_goat">Скачать GOAT для компьютера</string>
+    <string name="b33_connect_computer">Подключить компьютер</string>
+    <string name="b33_change_computer">Сменить компьютер</string>
 </resources>

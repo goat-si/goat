@@ -115,15 +115,15 @@ class Beta33BotTranscriptScrollTest {
         transcript = GoatBotTranscriptState(settledRows = rows(read + (601..700)))
         shown {
             scrollToTheStart()
-            val place = boundsOf("Answer 12").top
+            val place = boundsOf("Answer 5").top
             transcript = transcript.copy(settledRows = rows(read + (401..700)))
             settle()
-            assertTrue("The messages that are read are on screen: ${texts().take(8)}", has("Answer 12"))
-            assertEquals(place, boundsOf("Answer 12").top, 1f)
+            assertTrue("The messages that are read are on screen: ${texts().take(8)}", has("Answer 5"))
+            assertEquals(place, boundsOf("Answer 5").top, 1f)
             transcript = transcript.copy(settledRows = rows(1..700))
             settle()
-            assertTrue("Also after the rest: ${texts().take(8)}", has("Answer 12"))
-            assertEquals(place, boundsOf("Answer 12").top, 1f)
+            assertTrue("Also after the rest: ${texts().take(8)}", has("Answer 5"))
+            assertEquals(place, boundsOf("Answer 5").top, 1f)
             assertFalse("Nothing moved to the end", has("Answer 700"))
         }
     }

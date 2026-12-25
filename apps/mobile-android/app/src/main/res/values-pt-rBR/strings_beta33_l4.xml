@@ -15,20 +15,27 @@
     <string name="b33_report_reason_harmful">Prejudicial ou perigosa</string>
     <string name="b33_report_reason_hateful">Ódio ou assédio</string>
     <string name="b33_report_reason_sexual">Conteúdo sexual</string>
+    <string name="b33_report_reason_illegal">Ilegal ou conteúdo sexual com menores</string>
     <string name="b33_report_reason_misleading">Falsa ou enganosa</string>
     <string name="b33_report_reason_private">Mostra informações privadas</string>
     <string name="b33_report_reason_other">Outro motivo</string>
     <string name="b33_report_details">Detalhes (opcional)</string>
-    <string name="b33_report_details_hint">Opcional. Descreva o problema ou cole o trecho em questão.</string>
+    <string name="b33_report_details_hint">Opcional. Descreva o problema.</string>
     <string name="b33_report_consent">Concordo em compartilhar esta denúncia com a equipe do GOAT.</string>
-    <string name="b33_report_create">Criar denúncia</string>
+    <string name="b33_report_contents">O GOAT recebe o motivo, seus detalhes, o provedor de IA, a versão do app e seu idioma. A resposta em si não é enviada.</string>
+    <string name="b33_report_send">Enviar denúncia</string>
+    <string name="b33_report_sending">Enviando denúncia…</string>
+    <string name="b33_report_not_sent">A denúncia não foi enviada. Tente de novo ou envie por e-mail.</string>
+    <string name="b33_report_by_mail">Enviar por e-mail</string>
+    <string name="b33_report_sent">Obrigado. O GOAT recebeu sua denúncia.</string>
     <string name="b33_report_ready_title">Denúncia pronta</string>
-    <string name="b33_report_ready_body">Nada foi enviado ainda, porque o GOAT não consegue enviar denúncias pelo app. Copie a denúncia e envie por e-mail para %1$s.</string>
+    <string name="b33_report_ready_body">Não foi possível abrir um app de e-mail. Copie a denúncia e envie por e-mail para %1$s.</string>
     <string name="b33_report_copy">Copiar denúncia</string>
     <string name="b33_report_copied">Denúncia copiada</string>
     <string name="b33_report_done">Concluído</string>
     <string name="b33_report_line_reason">Motivo: %1$s</string>
     <string name="b33_report_line_details">Detalhes: %1$s</string>
+    <string name="b33_report_line_provider">Provedor de IA: %1$s</string>
     <string name="b33_report_line_app">GOAT para Android %1$s</string>
     <string-array name="b33_connection_text">
         <item>Este dispositivo não conseguiu preparar a conexão</item>
@@ -67,4 +74,7 @@
         <item>Tailscale</item>
         <item>Relay do Pen</item>
     </string-array>
+    <string name="b33_get_goat">Baixar o GOAT para computador</string>
+    <string name="b33_connect_computer">Conectar computador</string>
+    <string name="b33_change_computer">Trocar de computador</string>
 </resources>

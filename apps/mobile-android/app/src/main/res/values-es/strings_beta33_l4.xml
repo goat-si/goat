@@ -15,20 +15,27 @@
     <string name="b33_report_reason_harmful">Dañina o peligrosa</string>
     <string name="b33_report_reason_hateful">Odio o acoso</string>
     <string name="b33_report_reason_sexual">Contenido sexual</string>
+    <string name="b33_report_reason_illegal">Ilegal o contenido sexual con menores</string>
     <string name="b33_report_reason_misleading">Falsa o engañosa</string>
     <string name="b33_report_reason_private">Muestra información privada</string>
     <string name="b33_report_reason_other">Otro motivo</string>
     <string name="b33_report_details">Detalles (opcional)</string>
-    <string name="b33_report_details_hint">Opcional. Describe el problema o pega la parte a la que te refieres.</string>
+    <string name="b33_report_details_hint">Opcional. Describe el problema.</string>
     <string name="b33_report_consent">Acepto compartir este informe con el equipo de GOAT.</string>
-    <string name="b33_report_create">Crear informe</string>
+    <string name="b33_report_contents">GOAT recibe el motivo, tus detalles, el proveedor de IA, la versión de la app y tu idioma. La respuesta en sí no se envía.</string>
+    <string name="b33_report_send">Enviar informe</string>
+    <string name="b33_report_sending">Enviando informe…</string>
+    <string name="b33_report_not_sent">El informe no se ha enviado. Inténtalo de nuevo o envíalo por correo.</string>
+    <string name="b33_report_by_mail">Enviar por correo</string>
+    <string name="b33_report_sent">Gracias. GOAT ha recibido tu informe.</string>
     <string name="b33_report_ready_title">Informe listo</string>
-    <string name="b33_report_ready_body">Aún no se ha enviado nada, porque GOAT no puede enviar informes desde la app. Copia el informe y envíalo por correo a %1$s.</string>
+    <string name="b33_report_ready_body">No se pudo abrir ninguna app de correo. Copia el informe y envíalo por correo a %1$s.</string>
     <string name="b33_report_copy">Copiar informe</string>
     <string name="b33_report_copied">Informe copiado</string>
     <string name="b33_report_done">Listo</string>
     <string name="b33_report_line_reason">Motivo: %1$s</string>
     <string name="b33_report_line_details">Detalles: %1$s</string>
+    <string name="b33_report_line_provider">Proveedor de IA: %1$s</string>
     <string name="b33_report_line_app">GOAT para Android %1$s</string>
     <string-array name="b33_connection_text">
         <item>Este dispositivo no pudo preparar la conexión</item>
@@ -67,4 +74,7 @@
         <item>Tailscale</item>
         <item>Relay de Pen</item>
     </string-array>
+    <string name="b33_get_goat">Obtener GOAT para tu ordenador</string>
+    <string name="b33_connect_computer">Conectar ordenador</string>
+    <string name="b33_change_computer">Cambiar de ordenador</string>
 </resources>

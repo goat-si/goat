@@ -47,6 +47,8 @@ import si.goat.mobile.core.push.ClientPresenceClient
 import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.bots.chat.botChatOpener
+import si.goat.mobile.features.threads.LocalAiReportProvider
+import si.goat.mobile.features.threads.aiReportProvider
 import si.goat.mobile.features.threads.board.decodeRemoteMachineThreadId
 import si.goat.mobile.features.threads.MachineInterestLevel
 import si.goat.mobile.features.threads.ThreadsListClient
@@ -323,7 +325,10 @@ fun ThreadDetailScreen(
         }
         Wave11FAutomationStripSlot(wave11f)
 
-        CompositionLocalProvider(LocalThreadBranchControls provides branchControls, LocalLiveViewThread provides liveViewThread) {
+        val findReportProvider = remember(viewModel) { { viewModel.uiState.value.let { aiReportProvider(it.availableModels, it.composerSelection) } } }
+        CompositionLocalProvider(
+            LocalThreadBranchControls provides branchControls, LocalLiveViewThread provides liveViewThread, LocalAiReportProvider provides findReportProvider,
+        ) {
             ThreadFeedPane(
                 coreClient = coreClient,
                 ref = ref,

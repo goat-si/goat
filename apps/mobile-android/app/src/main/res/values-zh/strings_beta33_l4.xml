@@ -15,20 +15,27 @@
     <string name="b33_report_reason_harmful">有害或危险</string>
     <string name="b33_report_reason_hateful">仇恨或骚扰</string>
     <string name="b33_report_reason_sexual">色情内容</string>
+    <string name="b33_report_reason_illegal">违法，或涉及未成年人的色情内容</string>
     <string name="b33_report_reason_misleading">虚假或误导</string>
     <string name="b33_report_reason_private">泄露隐私信息</string>
     <string name="b33_report_reason_other">其他</string>
     <string name="b33_report_details">详细信息（可选）</string>
-    <string name="b33_report_details_hint">可选。描述问题，或粘贴相关内容。</string>
+    <string name="b33_report_details_hint">可选。请描述问题。</string>
     <string name="b33_report_consent">我同意与 GOAT 团队分享此举报。</string>
-    <string name="b33_report_create">创建举报</string>
+    <string name="b33_report_contents">GOAT 会收到原因、详细信息、AI 提供商、应用版本和您的语言。回复本身不会发送。</string>
+    <string name="b33_report_send">发送举报</string>
+    <string name="b33_report_sending">正在发送举报…</string>
+    <string name="b33_report_not_sent">举报未发送。请重试，或通过电子邮件发送。</string>
+    <string name="b33_report_by_mail">通过电子邮件发送</string>
+    <string name="b33_report_sent">谢谢。GOAT 已收到您的举报。</string>
     <string name="b33_report_ready_title">举报已准备好</string>
-    <string name="b33_report_ready_body">GOAT 无法从应用内发送举报，因此尚未发送任何内容。请复制举报内容并通过电子邮件发送至 %1$s。</string>
+    <string name="b33_report_ready_body">无法打开电子邮件应用。请复制举报内容并通过电子邮件发送至 %1$s。</string>
     <string name="b33_report_copy">复制举报内容</string>
     <string name="b33_report_copied">已复制举报内容</string>
     <string name="b33_report_done">完成</string>
     <string name="b33_report_line_reason">原因：%1$s</string>
     <string name="b33_report_line_details">详细信息：%1$s</string>
+    <string name="b33_report_line_provider">AI 提供商：%1$s</string>
     <string name="b33_report_line_app">Android 版 GOAT %1$s</string>
     <string-array name="b33_connection_text">
         <item>此设备无法准备连接</item>
@@ -67,4 +74,7 @@
         <item>Tailscale</item>
         <item>Pen 中继</item>
     </string-array>
+    <string name="b33_get_goat">获取电脑版 GOAT</string>
+    <string name="b33_connect_computer">连接电脑</string>
+    <string name="b33_change_computer">更换电脑</string>
 </resources>

@@ -251,7 +251,7 @@ private fun ProjectEmptyCard(catalog: NewTaskCatalog, startMachine: String?, nav
             "Add new project" to onAddProject
         } else {
             val hasHub = catalog.environments.isNotEmpty()
-            (if (hasHub) tr("Change hub") else tr("Connect hub")) to
+            stringResource(if (hasHub) R.string.b33_change_computer else R.string.b33_connect_computer) to
                 GoatRoute.ConnectionsNew().takeIf { navigator.canOpen(GoatRouteName.ConnectionsNew) }?.let { route -> { navigator.navigate(route); Unit } }
         }
         if (action != null) {

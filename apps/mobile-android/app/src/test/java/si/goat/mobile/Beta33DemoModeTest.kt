@@ -30,7 +30,7 @@ import si.goat.mobile.features.demo.DemoModeHost
 import si.goat.mobile.features.demo.DemoModeSession
 import si.goat.mobile.features.demo.LocalDemoModeEntry
 import si.goat.mobile.features.devtools.CoreValueResult
-import si.goat.mobile.features.pairing.flow.FirstConnectionDemoAction
+import si.goat.mobile.features.pairing.flow.FirstConnectionOptions
 import si.goat.mobile.features.pairing.flow.PairingRouteParams
 import si.goat.mobile.features.pairing.flow.PairingRouteScreen
 import si.goat.mobile.features.pairing.flow.PairingRouteUiState
@@ -55,7 +55,7 @@ class Beta33DemoModeTest {
 
     @Test fun enterBrowseAndLeave() {
         val session = DemoModeSession()
-        val screen = Beta25TestScreen { GoatNativeTheme { DemoModeHost(session) { FirstConnectionDemoAction(page()) } } }
+        val screen = Beta25TestScreen { GoatNativeTheme { DemoModeHost(session) { FirstConnectionOptions(page()) } } }
         try {
             with(screen) {
                 val before = saved()
@@ -151,7 +151,7 @@ class Beta33DemoModeTest {
 
     @Test @Config(qualifiers = "ko-rKR-w411dp-h891dp-mdpi") fun theWholeDemoSpeaksKorean() {
         val session = DemoModeSession()
-        val screen = Beta25TestScreen { GoatNativeTheme { DemoModeHost(session) { FirstConnectionDemoAction(page()) } } }
+        val screen = Beta25TestScreen { GoatNativeTheme { DemoModeHost(session) { FirstConnectionOptions(page()) } } }
         try {
             with(screen) {
                 click("데모 둘러보기")
@@ -173,7 +173,7 @@ class Beta33DemoModeTest {
     /** Only the page of a first connection at rest offers it. */
     @Test fun theOfferIsOnlyForAPhoneWithoutAComputer() {
         fun offers(state: PairingRouteUiState, entry: (() -> Unit)? = {}, account: AccountSessionSnapshot = AccountSessionSnapshot()): Boolean {
-            val screen = Beta25TestScreen { GoatNativeTheme { Text("page"); CompositionLocalProvider(LocalDemoModeEntry provides entry) { FirstConnectionDemoAction(state, account) } } }
+            val screen = Beta25TestScreen { GoatNativeTheme { Text("page"); CompositionLocalProvider(LocalDemoModeEntry provides entry) { FirstConnectionOptions(state, account) } } }
             return try { screen.has("Explore demo") } finally { screen.close() }
         }
         assertTrue("signed in without a computer", offers(page(), account = AccountSessionSnapshot(status = AccountSessionStatus.SIGNED_IN)))

@@ -15,20 +15,27 @@
     <string name="b33_report_reason_harmful">Nuisible ou dangereuse</string>
     <string name="b33_report_reason_hateful">Haine ou harcèlement</string>
     <string name="b33_report_reason_sexual">Contenu sexuel</string>
+    <string name="b33_report_reason_illegal">Illégal ou contenu sexuel impliquant des mineurs</string>
     <string name="b33_report_reason_misleading">Fausse ou trompeuse</string>
     <string name="b33_report_reason_private">Révèle des informations privées</string>
     <string name="b33_report_reason_other">Autre chose</string>
     <string name="b33_report_details">Détails (facultatif)</string>
-    <string name="b33_report_details_hint">Facultatif. Décrivez le problème ou collez le passage concerné.</string>
+    <string name="b33_report_details_hint">Facultatif. Décrivez le problème.</string>
     <string name="b33_report_consent">J’accepte de partager ce signalement avec l’équipe GOAT.</string>
-    <string name="b33_report_create">Créer le signalement</string>
+    <string name="b33_report_contents">GOAT reçoit le motif, vos détails, le fournisseur d’IA, la version de l’application et votre langue. La réponse elle-même n’est pas envoyée.</string>
+    <string name="b33_report_send">Envoyer le signalement</string>
+    <string name="b33_report_sending">Envoi du signalement…</string>
+    <string name="b33_report_not_sent">Le signalement n’a pas été envoyé. Réessayez ou envoyez-le par e-mail.</string>
+    <string name="b33_report_by_mail">Envoyer par e-mail</string>
+    <string name="b33_report_sent">Merci. GOAT a reçu votre signalement.</string>
     <string name="b33_report_ready_title">Signalement prêt</string>
-    <string name="b33_report_ready_body">Rien n’a encore été envoyé, car GOAT ne peut pas envoyer de signalement depuis l’application. Copiez-le et envoyez-le par e-mail à %1$s.</string>
+    <string name="b33_report_ready_body">Aucune application de messagerie n’a pu être ouverte. Copiez le signalement et envoyez-le par e-mail à %1$s.</string>
     <string name="b33_report_copy">Copier le signalement</string>
     <string name="b33_report_copied">Signalement copié</string>
     <string name="b33_report_done">Terminé</string>
     <string name="b33_report_line_reason">Motif : %1$s</string>
     <string name="b33_report_line_details">Détails : %1$s</string>
+    <string name="b33_report_line_provider">Fournisseur d’IA : %1$s</string>
     <string name="b33_report_line_app">GOAT pour Android %1$s</string>
     <string-array name="b33_connection_text">
         <item>Cet appareil n’a pas pu préparer la connexion</item>
@@ -67,4 +74,7 @@
         <item>Tailscale</item>
         <item>Relais Pen</item>
     </string-array>
+    <string name="b33_get_goat">Obtenir GOAT pour ordinateur</string>
+    <string name="b33_connect_computer">Connecter un ordinateur</string>
+    <string name="b33_change_computer">Changer d’ordinateur</string>
 </resources>
