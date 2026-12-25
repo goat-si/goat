@@ -44,7 +44,16 @@ Baseline `6542e8a2c3` (2026-12-25). One production run was reported by the coord
 ## Verification Proofs
 
 - Web, before the fix: 6 of the new cases failed. After it: 95 passed in the four touched files, 41 shared vectors passed.
-- Rust, Swift and Android results are in the pull request.
+- Rust at `789eb0abf5`: `bot_runtime` 127 passed, `core_behaviour` 397, `goat2-host-core` 739, `goat2-contracts` 1072. At
+  `c92e66a5ca`: `goat2-host-ports` 680, `goat2-host-scheduler` 158. Clippy with `-D warnings` is clean for the changed crates.
+- Without the fix (source `6542e8a2c3`): 12 of the 127 `bot_runtime` tests and the card excerpt test in `log_and_fold` fail on
+  their assertions. The four tests added after the code review also fail on `8fffc06de8`, the commit that was reviewed.
+- `core_behaviour` found that the first version of the mute took every assistant message that starts, also one without a
+  phase. Fixed in `68bb393c5b`.
+- iOS: `BotCleanChatTests` 9 passed, six related classes 114 passed. Android: four classes, 40 passed. A run of 27 related
+  classes passed 522 of 523. The one failure, a custom avatar check in `LiveTF3AndroidGoatBotParityTest`, also fails in that run
+  at `6542e8a2c3` and passes alone.
+- NOT RUN: the full iOS suite, other Android flavors, and a check on a paired device.
 
 ## Open Gaps
 
