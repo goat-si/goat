@@ -79,13 +79,13 @@
     <string name="threads_hub_action_use">%1$s 사용</string>
     <string name="threads_hub_action_set_as_hub">%1$s을(를) 허브로 설정</string>
     <string name="threads_hub_confirm_title">%1$s을(를) 허브로 설정할까요?</string>
-    <string name="threads_hub_confirm_body">%1$s을(를) 기본 허브로 설정할까요? %2$s은(는) 이 휴대폰에 그대로 유지되며 돌아오면 자동으로 다시 연결돼요.</string>
+    <string name="threads_hub_confirm_body">%1$s을(를) 기본 허브로 설정할까요? %2$s은(는) 이 앱에 그대로 유지되며 돌아오면 자동으로 다시 연결돼요.</string>
     <string name="threads_hub_laptop_warning">노트북은 덮개를 닫으면 잠자기에 들어가요. 허브는 Mac Studio, Mac mini, Linux 서버처럼 항상 켜져 있는 기기에 두는 게 가장 좋아요.</string>
     <string name="threads_hub_action_cancel">취소</string>
     <string name="threads_hub_action_confirm_set">허브로 설정하기</string>
     <string name="threads_hub_action_manage_machines">기기 관리</string>
-    <string name="threads_hub_recovery_offline">%1$s이(가) 오프라인이에요. 다시 연결되면 이 휴대폰이 자동으로 돌아가요.</string>
-    <string name="threads_hub_recovery_checking">%1$s이(가) 돌아왔는지 확인하고 있어요. 이 휴대폰이 자동으로 돌아가요.</string>
+    <string name="threads_hub_recovery_offline">%1$s이(가) 오프라인이에요. 다시 연결되면 이 앱이 그 기기로 자동으로 돌아가요.</string>
+    <string name="threads_hub_recovery_checking">%1$s이(가) 돌아왔는지 확인하고 있어요. 이 앱이 그 기기로 자동으로 돌아가요.</string>
     <string name="threads_hub_recovery_back">%1$s이(가) 돌아왔어요. 곧 다시 전환해요.</string>
     <string name="threads_section_priority">우선순위</string>
     <string name="threads_section_priority_count">우선순위 (%1$d)</string>

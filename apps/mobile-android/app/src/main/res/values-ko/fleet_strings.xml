@@ -32,7 +32,7 @@
     <string name="fleet_hub_switch">지금 %1$s(으)로 전환하거나 기본 허브로 승격할 수 있어요.</string>
     <string name="fleet_hub_set">%1$s을(를) 허브로 설정</string>
     <string name="fleet_hub_question">%1$s을(를) 허브로 설정할까요?</string>
-    <string name="fleet_hub_explanation">%1$s을(를) 기본 허브로 설정할까요? %2$s은(는) 이 휴대폰에 그대로 유지되며 돌아오면 자동으로 다시 연결돼요.</string>
+    <string name="fleet_hub_explanation">%1$s을(를) 기본 허브로 설정할까요? %2$s은(는) 이 앱에 그대로 유지되며 돌아오면 자동으로 다시 연결돼요.</string>
     <string name="fleet_hub_laptop">노트북은 덮개를 닫으면 잠자기에 들어가요. 허브는 Mac Studio, Mac mini, Linux 서버처럼 항상 켜져 있는 기기에 두는 게 가장 좋아요.</string>
     <string name="fleet_hub_confirm">허브로 설정하기</string>
     <string name="fleet_cancel">취소</string>

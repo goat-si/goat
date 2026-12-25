@@ -374,7 +374,7 @@
     <string name="palette_search_placeholder">명령, 프로젝트, 스레드 검색…</string>
     <string name="palette_close">명령 팔레트 닫기</string>
     <string name="palette_open_notes">노트 열기</string>
-    <string name="palette_new_thread_in">프로젝트를 골라 새 대화</string>
+    <string name="palette_new_thread_in">새 대화를 시작할 프로젝트 선택…</string>
     <string name="palette_new_thread_in_project">%1$s에서 새 대화</string>
     <string name="palette_add_project">프로젝트 추가</string>
     <string name="palette_open_settings">설정 열기</string>

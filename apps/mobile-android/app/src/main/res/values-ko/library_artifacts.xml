@@ -122,7 +122,7 @@
     <string name="library_rn_04b4bb600ed315d4" formatted="false">메모리 파일 {count}개</string>
     <string name="library_rn_40e550b2e0295749" formatted="false">작성하는 동안 “{text}”이(가) 바뀌었어요. 새 문구:</string>
     <string name="library_rn_817047065121ef0c" formatted="false">아티팩트</string>
-    <string name="library_rn_a050f678e33cd9b5" formatted="false">아티팩트는 실행 기기에 저장돼요</string>
+    <string name="library_rn_a050f678e33cd9b5" formatted="false">아티팩트는 만든 기기에 저장돼요</string>
     <string name="library_rn_a06bcf36fb37b91d" formatted="false">아티팩트 검색</string>
     <string name="library_rn_b10e0ade06466967" formatted="false">제목으로 아티팩트 필터링</string>
     <string name="library_rn_e3fcb9e22b8fd16d" formatted="false">이 컴퓨터에서는 아티팩트를 볼 수 없어요.</string>

@@ -76,9 +76,9 @@ class KoreanOneWordTest {
 
         fun action(title: String) =
             CommandPaletteItem(key = title, kind = CommandPaletteItemKind.ACTION, title = title, searchTerms = emptyList(), run = {})
-        val items = listOf(action("프로젝트를 골라 새 대화"), action("새 스레드 이름 고치기"), action("사용량"))
+        val items = listOf(action("새 대화를 시작할 프로젝트 선택…"), action("새 스레드 이름 고치기"), action("사용량"))
         fun titles(query: String) = filterCommandPaletteItems(items, query, emptyList()).map { it.item.title }.toSet()
-        assertEquals(setOf("프로젝트를 골라 새 대화", "새 스레드 이름 고치기"), titles("새 스레드"))
-        assertEquals(setOf("프로젝트를 골라 새 대화"), titles("> 새 채팅"))
+        assertEquals(setOf("새 대화를 시작할 프로젝트 선택…", "새 스레드 이름 고치기"), titles("새 스레드"))
+        assertEquals(setOf("새 대화를 시작할 프로젝트 선택…"), titles("> 새 채팅"))
     }
 }
