@@ -556,6 +556,7 @@ extension LiveGoatCoreClientFrames {
         }
         threadList.facts.recordInbox(dismissible: dismissible, environmentID: environmentID)
         let feedChanged = threadList.recordInboxFeed(LiveInboxFeedRecord(unreadable: unreadable, metas: metas), environmentID: environmentID)
+        if let subID = root["subId"] as? String { InboxClientMemory.of(self).noteList(subID: subID) }
         if changed { GoatCoreLog.info("Inbox updated env=\(environmentID) openItems=\(projected.count)") }
         return changed || feedChanged
     }

@@ -12,6 +12,20 @@ final class InboxClientMemory: @unchecked Sendable {
     private var requestOrder: [Key] = []
     private var answerKeys: [String: String] = [:]
     private var answerOrder: [String] = []
+    private var freshLists: Set<String> = []
+
+    // MARK: Lists asked for on purpose
+
+    /// Start of the `subId` of a list that someone waits for.
+    static let freshListPrefix = "fresh-inbox-"
+
+    /// A complete list arrived for this subscription.
+    func noteList(subID: String) {
+        guard subID.hasPrefix(Self.freshListPrefix) else { return }
+        lock.withLock { _ = freshLists.insert(subID) }
+    }
+
+    func takeFreshList(_ subID: String) -> Bool { lock.withLock { freshLists.remove(subID) != nil } }
 
     // MARK: Requests
 

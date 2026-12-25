@@ -297,6 +297,7 @@ extension LiveGoatCoreClientFrames {
             handoff: handoffRequest,
             secret: secretRequest,
             canOperate: canOperate,
+            isShortened: isTruncated || isLegacyClamped,
             createdAt: createdAt
         )
         let meta = InboxResolutionMeta(

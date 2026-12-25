@@ -276,9 +276,13 @@ public final class GoatLiveActivityBridge: LiveActivityPublishing {
     private nonisolated static func urgentTransitionKey(_ snapshot: AgentActivityContent) -> String {
         var parts = [snapshot.activeCount <= 0 ? "zero" : "active"]
         for row in snapshot.activities where isImmediateFlushPhase(row.phase) {
-            parts.append("\(row.environmentID)\u{0}\(row.threadID)\u{0}\(row.phase.rawValue)\u{0}\(row.status)")
+            parts.append("\(row.environmentID)\u{0}\(row.threadID)\u{0}\(row.phase.rawValue)\u{0}\(row.status)\u{0}\(actionKey(row))")
         }
         return parts.joined(separator: "\n")
+    }
+
+    private nonisolated static func actionKey(_ row: AgentActivityRow) -> String {
+        [row.approval?.itemID, row.approval?.text, row.runID].map { $0 ?? "" }.joined(separator: "\u{2}")
     }
 
     private nonisolated static func signature(_ snapshot: AgentActivityContent) -> String {
@@ -294,6 +298,7 @@ public final class GoatLiveActivityBridge: LiveActivityPublishing {
                     row.phase.rawValue,
                     row.status,
                     row.deepLink,
+                    actionKey(row),
                 ].joined(separator: "\u{1}")
             )
         }
