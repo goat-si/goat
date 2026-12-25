@@ -71,8 +71,17 @@ async fn stale_cleanup_keeps_live_pool_and_recent_install() {
     assert!(profile.0.exists());
     assert!(staging.exists());
     let path = profile.0.clone();
+    let before = super::super::browser_install::tests::removals_off_this_thread(&path);
     drop(profile);
-    assert!(!path.exists());
+    // The delete runs on the blocking pool; the profile counts as in use until then.
+    let started = std::time::Instant::now();
+    while path.exists() {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        // discipline-allow: test-fixed-sleep poll interval inside a 10 s deadline
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let removals = super::super::browser_install::tests::removals_off_this_thread(&path);
+    assert_eq!(removals, before + 1);
 }
 
 #[test]

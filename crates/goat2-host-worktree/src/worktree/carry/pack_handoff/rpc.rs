@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 
 use super::staging::{HandoffChunk, HandoffStaging, staging_root};
 use super::{
-    CaptureRequest, HandoffManifest, MAX_DESTINATION_HAVES, RestoreTarget, SensitivePathPolicy,
-    capture_pack, restore_pack,
+    CaptureRequest, HandoffManifest, HandoffRefusal, MAX_DESTINATION_HAVES, RestoreTarget,
+    SensitivePathPolicy, capture_pack, restore_pack,
 };
 use crate::worktree::git::{Git, GitOptions};
 
@@ -351,11 +351,13 @@ async fn restore(
         return Ok(answer);
     }
     let root = staging_root(data_dir);
-    let staging = HandoffStaging::open(&root, req.manifest.clone(), now)
-        .map_err(|e| (e.refusal.code().to_owned(), e.to_string()))?;
-    let verified = staging
-        .finish(now)
-        .map_err(|e| (e.refusal.code().to_owned(), e.to_string()))?;
+    let manifest = req.manifest.clone();
+    let verified = crate::worktree::blocking::off_worker(move || {
+        HandoffStaging::open(&root, manifest, now)?.finish(now)
+    })
+    .await
+    .map_err(|e| (HandoffRefusal::Failed.code().to_owned(), e.to_string()))?
+    .map_err(|e| (e.refusal.code().to_owned(), e.to_string()))?;
     let dest_repo = confine_path_to_roots(Path::new(&req.destination_repo), allowed_roots, true)?;
     let target = match &req.worktree_dir {
         Some(wt) => {
@@ -467,14 +469,18 @@ pub async fn handle_pack_handoff_rpc(
                 )
             })?;
             let root = staging_root(data_dir);
-            let mut staging = HandoffStaging::open(&root, req.manifest, now)
-                .map_err(|e| (e.refusal.code().to_owned(), e.to_string()))?;
-            let chunk = req.chunk.into_chunk()?;
-            let idx = chunk.index;
-            staging
-                .accept(&chunk, now)
-                .map_err(|e| (e.refusal.code().to_owned(), e.to_string()))?;
-            let missing_chunks = staging.missing();
+            // Also removes the folders of transfers that were given up.
+            let (idx, missing_chunks) = crate::worktree::blocking::off_worker(move || {
+                let mut staging = HandoffStaging::open(&root, req.manifest, now)
+                    .map_err(|e| (e.refusal.code().to_owned(), e.to_string()))?;
+                let chunk = req.chunk.into_chunk()?;
+                staging
+                    .accept(&chunk, now)
+                    .map_err(|e| (e.refusal.code().to_owned(), e.to_string()))?;
+                Ok::<_, (String, String)>((chunk.index, staging.missing()))
+            })
+            .await
+            .map_err(|e| (HandoffRefusal::Failed.code().to_owned(), e.to_string()))??;
             let complete = missing_chunks.is_empty();
             serde_json::to_value(StageChunkReceipt {
                 handoff_id: trimmed_id.to_owned(),

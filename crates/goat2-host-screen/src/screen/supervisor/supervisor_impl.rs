@@ -1,5 +1,6 @@
 //! The inherent [`Supervisor`] methods: builders, admission, cancellation and running cells.
 use super::*;
+use goat2_host_kit::locked::Locked as _;
 
 impl Supervisor {
     pub fn new(path: PathBuf) -> Self {
@@ -136,20 +137,20 @@ impl Supervisor {
         self,
         secret_requests: Option<Arc<crate::secrets::SecretRequests>>,
     ) -> Self {
-        *self.secret_requests.lock().unwrap() = secret_requests;
+        *self.secret_requests.locked() = secret_requests;
         self
     }
     /// Attaches the host-owned secret request service after construction (once initialized).
     pub fn set_secret_requests(&self, secret_requests: Arc<crate::secrets::SecretRequests>) {
-        *self.secret_requests.lock().unwrap() = Some(secret_requests);
+        *self.secret_requests.locked() = Some(secret_requests);
     }
     /// Installs the host's per-thread vault authorization check.
     pub fn set_vault_policy(&self, policy: VaultPolicy) {
-        *self.vault_policy.lock().unwrap() = Some(policy);
+        *self.vault_policy.locked() = Some(policy);
     }
     /// Installs the host's per-call check of which screen surfaces are turned off.
     pub fn set_surface_policy(&self, policy: SurfacePolicy) {
-        *self.surface_policy.lock().unwrap() = Some(policy);
+        *self.surface_policy.locked() = Some(policy);
     }
     /// Returns the cursor phase tracker used by screen cells in this supervisor, when attached.
     pub fn cursor_phases(&self) -> Option<&crate::cursor::ScreenCursorPhases> {
@@ -197,10 +198,10 @@ impl Supervisor {
     }
 
     pub fn admit(&self, thread_id: &str) -> Result<Ticket, SupervisorError> {
-        let mut threads = self.threads.lock().unwrap();
+        let mut threads = self.threads.locked();
         prune_dead_threads(&mut threads, Some(thread_id));
         let thread = threads.entry(thread_id.to_owned()).or_default().clone();
-        let mut state = thread.state.lock().unwrap();
+        let mut state = thread.state.locked();
         if state.busy {
             return Err(SupervisorError::PendingLimit);
         }
@@ -233,8 +234,8 @@ impl Supervisor {
     }
 
     pub fn cancel(&self, thread_id: &str) {
-        if let Some(thread) = self.threads.lock().unwrap().get(thread_id) {
-            let _state = thread.state.lock().unwrap();
+        if let Some(thread) = self.threads.locked().get(thread_id) {
+            let _state = thread.state.locked();
             thread.cancel.send_modify(|n| *n = n.wrapping_add(1));
             if let Some(phases) = &self.cursor_phases {
                 let targets: Vec<_> = {
@@ -263,15 +264,14 @@ impl Supervisor {
             .send_modify(|generation| *generation = generation.wrapping_add(1));
         let entries: Vec<(String, Arc<Thread>)> = self
             .threads
-            .lock()
-            .unwrap()
+            .locked()
             .iter()
             .map(|(id, thread)| (id.clone(), thread.clone()))
             .collect();
         let mut cancelled = Vec::new();
         for (thread_id, thread) in entries {
             let cancel_cell = {
-                let state = thread.state.lock().unwrap();
+                let state = thread.state.locked();
                 let is_screen_cell = state.active_mode
                     == Some(super::super::goat_port::CellMode::Screen)
                     || (state.busy
@@ -326,14 +326,14 @@ impl Supervisor {
 
     /// Take the least recently used idle child, retaining its live permit until it is reaped.
     pub(super) fn evict_idle(&self) -> Option<Session> {
-        let mut threads = self.threads.lock().unwrap();
+        let mut threads = self.threads.locked();
         // Inspect each thread sequentially (at most one `thread.state` lock held at a time) so we
         // never hold O(N) mutexes simultaneously. If the selected victim's child is taken or
         // reserved by its own cell between scan and removal, retry to pick the next evictable one.
         let evicted = loop {
             let mut oldest: Option<(Instant, String)> = None;
             for (id, thread) in threads.iter() {
-                let state = thread.state.lock().unwrap();
+                let state = thread.state.locked();
                 if state.reserved {
                     continue;
                 }
@@ -350,7 +350,7 @@ impl Supervisor {
             let Some(victim) = threads.get(&victim_id) else {
                 continue;
             };
-            let mut state = victim.state.lock().unwrap();
+            let mut state = victim.state.locked();
             if state.reserved {
                 continue;
             }
@@ -392,7 +392,7 @@ impl Supervisor {
         if mode == super::super::goat_port::CellMode::Screen && self.is_emergency_stopped() {
             return Err(SupervisorError::EmergencyStopped);
         }
-        ticket.thread.state.lock().unwrap().active_mode = Some(mode);
+        ticket.thread.state.locked().active_mode = Some(mode);
         if mode == super::super::goat_port::CellMode::Screen && self.is_emergency_stopped() {
             return Err(SupervisorError::EmergencyStopped);
         }
@@ -440,7 +440,7 @@ impl Supervisor {
             } else {
                 None
             };
-        ticket.thread.state.lock().unwrap().reserved = true;
+        ticket.thread.state.locked().reserved = true;
         if ticket.cancel.has_changed().unwrap_or(true) {
             return Err(cancel_error());
         }
@@ -448,7 +448,7 @@ impl Supervisor {
             return Err(SupervisorError::EmergencyStopped);
         }
         let mut child = {
-            let mut state = ticket.thread.state.lock().unwrap();
+            let mut state = ticket.thread.state.locked();
             let mut child = state.child.take();
             if let Some(existing) = child.as_mut() {
                 match existing.child().is_alive() {
@@ -519,14 +519,14 @@ impl Supervisor {
         child.child().set_phone_engine(self.phone_engine.clone());
         child
             .child()
-            .set_surface_policy(self.surface_policy.lock().unwrap().clone());
+            .set_surface_policy(self.surface_policy.locked().clone());
         let reset = request.reset;
         let cell_id = request.cell_id.to_owned();
         let secret_requests = match secret_policy {
-            SecretVaultPolicy::Allowed => self.secret_requests.lock().unwrap().clone(),
+            SecretVaultPolicy::Allowed => self.secret_requests.locked().clone(),
             SecretVaultPolicy::Disabled { .. } => None,
         };
-        let vault_policy = self.vault_policy.lock().unwrap().clone();
+        let vault_policy = self.vault_policy.locked().clone();
         let emergency_stop_watch = super::super::child::EmergencyStopWatch {
             state: self.emergency_stop.clone(),
             generation: self.stop_generation.subscribe(),
@@ -575,7 +575,7 @@ impl Supervisor {
                 )
             }
             Err(ChildError::Deadline) => {
-                let has_landed = !ticket.landed.lock().unwrap().is_empty();
+                let has_landed = !ticket.landed.locked().is_empty();
                 let synthetic = if has_landed {
                     serde_json::json!({
                         "t": "result",
@@ -607,7 +607,7 @@ impl Supervisor {
             child.kill().await;
         }
         let (context_reset, generation, state_restored_to) = {
-            let mut state = ticket.thread.state.lock().unwrap();
+            let mut state = ticket.thread.state.locked();
             let context_reset = state.lost && !reset;
             let state_restored_to = if poisoned {
                 state.last_good_cell_id.clone()
@@ -632,8 +632,7 @@ impl Supervisor {
         ticket.finished = true;
         self.idle_ready.notify_waiters();
         drop(permit);
-        let possibly_landed_call_ids: Vec<u64> =
-            ticket.landed.lock().unwrap().iter().copied().collect();
+        let possibly_landed_call_ids: Vec<u64> = ticket.landed.locked().iter().copied().collect();
         let thread_id = ticket.thread_id.clone();
         let thread_arc = ticket.thread.clone();
         drop(ticket);
@@ -648,7 +647,7 @@ impl Supervisor {
                     return;
                 };
                 let child = {
-                    let mut state = thread.state.lock().unwrap();
+                    let mut state = thread.state.locked();
                     if state.idle_generation != generation {
                         return;
                     }
@@ -666,11 +665,11 @@ impl Supervisor {
                 if is_ephemeral_repl_key(&timer_thread_id)
                     && let Some(threads) = threads_weak.upgrade()
                 {
-                    let mut map = threads.lock().unwrap();
+                    let mut map = threads.locked();
                     prune_thread_if_dead(&mut map, &timer_thread_id);
                 }
             });
-            let mut state = thread_arc.state.lock().unwrap();
+            let mut state = thread_arc.state.locked();
             if state.idle_generation == generation {
                 state.timer = Some(timer);
             } else {
@@ -680,7 +679,7 @@ impl Supervisor {
         }
         drop(thread_arc);
         if is_ephemeral_repl_key(&thread_id) {
-            let mut map = self.threads.lock().unwrap();
+            let mut map = self.threads.locked();
             prune_thread_if_dead(&mut map, &thread_id);
         }
         Ok(CellResult {
