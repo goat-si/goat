@@ -170,6 +170,7 @@ impl Studio {
             if self.fake.ran("dumpsys window visible") >= goal {
                 return;
             }
+            // discipline-allow: test-fixed-sleep bounded poll of a condition, never a sleep then read
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         panic!("the recorder stopped looking");
@@ -219,6 +220,28 @@ async fn a_stop_that_was_dropped_can_be_asked_again() {
 }
 
 #[tokio::test]
+async fn a_stop_that_returns_late_leaves_the_next_recording_alone() {
+    let studio = Studio::new(events(&[]));
+    studio.start().await.unwrap();
+    let mut late = Box::pin(studio.stop());
+    assert!(futures_util::poll!(late.as_mut()).is_pending());
+    // Starts again as soon as the first one has finished.
+    let mut again = studio.start().await;
+    for _ in 0..500 {
+        if again.is_ok() {
+            break;
+        }
+        // discipline-allow: test-fixed-sleep bounded poll of a condition, never a sleep then read
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        again = studio.start().await;
+    }
+    again.unwrap();
+    assert_eq!(late.await.unwrap_err().code, "recording_failed");
+    let done = studio.stop().await.unwrap();
+    assert!(Path::new(done["path"].as_str().unwrap()).exists());
+}
+
+#[tokio::test]
 async fn a_protected_app_between_two_looks_deletes_the_recording() {
     let studio = Studio::new(events(&[(BANK, 1001.2), (NOTES, 1001.4)]));
     studio.start().await.unwrap();
@@ -246,6 +269,7 @@ async fn a_lost_lease_ends_the_recorder_without_any_further_call() {
         if studio.fake.ran("rm -f /data/local/tmp/goat-rec-") == 2 && studio.files() == 0 {
             break;
         }
+        // discipline-allow: test-fixed-sleep bounded poll of a condition, never a sleep then read
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(studio.fake.ran("kill -2"), 1);

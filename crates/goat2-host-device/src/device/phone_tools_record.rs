@@ -91,7 +91,8 @@ impl Recordings {
         let (started_tx, started_rx) = oneshot::channel();
         let (stop_tx, stop_rx) = oneshot::channel();
         let (result_tx, result_rx) = watch::channel(None);
-        {
+        let result_seen = result_rx.clone();
+        let own = {
             let mut open = self.open();
             match open.get(&call.device_id) {
                 Some(known) if !known.is_finished() => return Err(refused("recording_active")),
@@ -122,11 +123,12 @@ impl Recordings {
                 let _ = result_tx.send(Some(outcome));
             });
             open.insert(call.device_id.clone(), recording);
-        }
+            result_seen
+        };
         match started_rx.await {
             Ok(Ok(())) => Ok(json!({ "recording": true, "maxMs": max_ms })),
             Ok(Err(err)) => {
-                self.open().remove(&call.device_id);
+                self.take(&call.device_id, &own);
                 Err(err)
             }
             Err(_) => Err(refused("recording_failed")),
@@ -149,8 +151,23 @@ impl Recordings {
             Ok(outcome) => outcome.clone(),
             Err(_) => None,
         };
-        self.open().remove(device_id);
+        if !self.take(device_id, &result) {
+            // A later start deleted this one, together with its file.
+            return Err(refused("recording_failed"));
+        }
         outcome.unwrap_or(Err(refused("recording_failed")))
+    }
+
+    /// Removes the recording whose result this is. False when another one has taken its place.
+    fn take(&self, device_id: &str, result: &watch::Receiver<Option<Outcome>>) -> bool {
+        let mut open = self.open();
+        let same = open
+            .get(device_id)
+            .is_some_and(|r| r.result.same_channel(result));
+        if same {
+            open.remove(device_id);
+        }
+        same
     }
 }
 
@@ -185,7 +202,7 @@ fn prune(folder: &Path) {
             _ => {}
         }
     }
-    kept.sort_by(|a, b| b.0.cmp(&a.0));
+    kept.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
     let mut bytes = 0;
     for (index, (_, len, path)) in kept.into_iter().enumerate() {
         bytes += len;
