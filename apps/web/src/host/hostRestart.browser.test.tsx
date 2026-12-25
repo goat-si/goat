@@ -94,9 +94,12 @@ it("brings a draft's files back after a host restart and uploads them to the new
   host.uploads = true;
   let uploads: ComposerUploads | undefined;
   let owner = "";
+  /** Every file name any render showed, by the client it was for. */
+  const shown = new Map<string, Set<string>>();
   function Composer() {
     uploads = useComposerAttachmentUploads({ threadId: "t-copy" });
     owner = useClient().storageScope ?? "";
+    shown.set(owner, new Set([...(shown.get(owner) ?? []), ...uploads.items.map((item) => item.name)]));
     return null;
   }
   host.start();
@@ -127,16 +130,18 @@ it("brings a draft's files back after a host restart and uploads them to the new
     .toEqual([["first.txt", "ready"], ["second.bin", "ready"], ["third.txt", "ready"]]);
   await flushDraftPersistence();
 
+  const last = owner;
+  const earlier = new Set(shown.keys());
   host.account = "someone-else";
   host.stop();
   host.start();
-  await expect.poll(() => uploads!.available, { timeout: 10_000 }).toBe(true);
-  expect(uploads!.items).toEqual([]);
+  await expect.poll(() => owner !== last && !owner.startsWith("volatile:") && uploads!.available, { timeout: 10_000 }).toBe(true);
   // Their own file went through the same store and an upload: nothing of the owner's came in meanwhile.
   uploads!.add([new File(["theirs"], "theirs.txt", { type: "text/plain" })]);
   await expect.poll(() => uploads!.items.map((item) => [item.name, item.status])).toEqual([["theirs.txt", "ready"]]);
   await flushDraftPersistence();
-  expect(uploads!.items.map((item) => item.name)).toEqual(["theirs.txt"]);
+  // No render for any client since the switch, confirmed or not, showed one of the owner's files.
+  expect([...shown].filter(([scope]) => !earlier.has(scope)).flatMap(([, names]) => [...names])).toEqual(["theirs.txt"]);
   await __releaseComposerAttachmentDraftsForTests();
 });
 it("hands the next client a file whose write is not on disk yet", async () => {
