@@ -14,7 +14,7 @@ import { ScrollArea } from "../components/ui/scroll-area";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { cn } from "../lib/utils";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
-import { useWebT, webT as translate, type WebTranslationKey } from "../i18n/index.ts";
+import { useWebLocale, useWebT, webT as translate, type WebTranslationKey } from "../i18n/index.ts";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
 import {
   pullRequestKey,
@@ -58,7 +58,7 @@ function PullRequestRow({
 }) {
   const t = useWebT();
   const checksPresentation = pr.checksState ? pullRequestChecksStatePresentation(pr.checksState) : null;
-  const updated = formatShortRelativeTime(pr.updatedAt ?? pr.syncedAt);
+  const updated = formatShortRelativeTime(pr.updatedAt ?? pr.syncedAt, useWebLocale());
   const safePrUrl = safeHttpUrl(pr.url);
   return (
     <div

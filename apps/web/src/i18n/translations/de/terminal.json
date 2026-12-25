@@ -2,7 +2,7 @@
   "terminal.loading": "Ladeterminals…",
   "terminal.opening": "Eröffnung des Terminals…",
   "terminal.providerLinkFailed": "Der Anbieterlink konnte nicht geöffnet werden.",
-  "terminal.providerLoadFailed": "Das Anmeldeterminal konnte nicht geladen werden. Brechen Sie die Anmeldung ab und versuchen Sie es erneut.",
+  "terminal.providerLoadFailed": "Das Anmeldeterminal konnte nicht geladen werden. Brich die Anmeldung ab und versuche es erneut.",
   "terminal.providerSignIn": "Anmeldeterminal des Anbieters",
-  "terminal.waitingHost": "Warten auf den Gastgeber…"
+  "terminal.waitingHost": "Warten auf den Host…"
 }

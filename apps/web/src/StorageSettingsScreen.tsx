@@ -9,7 +9,7 @@ import "./i18n/groups/settings.ts";
 import { useState, type ReactNode } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT, useLocale } from "gt-react";
-import { useWebT } from "./i18n/index.ts";
+import { useWebLocale, useWebT } from "./i18n/index.ts";
 import type { HostDiskPressure, HostSettings, StorageCleanupReport, WorktreeCleanupRules } from "@goat2/contracts-rs";
 import { FoldedSettingsSection } from "./components/settings/FoldedSettingsSection";
 import { SettingsGroup } from "./components/settings/SettingsGroup";
@@ -281,6 +281,7 @@ export function StorageSettingsScreen({
 }: StorageSettingsScreenProps) {
   const gt = useGT();
   const t = useWebT();
+  const webLocale = useWebLocale();
   const locale = useLocale();
   const setting = useTranslatedSearchableSetting();
   const nowMinute = useNowMinute();
@@ -308,7 +309,7 @@ export function StorageSettingsScreen({
   const cleanupRules = liveSettings !== null ? effectiveCleanupRules(liveSettings) : null;
   const hasRules = activeRuleLabels(cleanupRules, t).length > 0;
   // The dialog, toasts and results name the one machine a run goes to (this one, or the remote machine shown here).
-  const environmentLabel = isRemoteScope ? (remoteMachine?.name ?? targetLabel) : localMachineLabel();
+  const environmentLabel = isRemoteScope ? (remoteMachine?.name ?? targetLabel) : localMachineLabel(undefined, webLocale);
   // The scope the open confirmation was asked for. Another machine, another host or a lost connection closes it for good.
   const [confirmForEnv, setConfirmForEnv] = useState<string | null>(null);
   const confirmScope = `${scopeKey}#${scopeGeneration}`;

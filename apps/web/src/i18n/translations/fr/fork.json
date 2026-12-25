@@ -3,11 +3,11 @@
   "fork.created": "Fil dupliqué",
   "fork.failed": "Impossible de dupliquer le fil",
   "fork.forking": "Duplication du fil…",
-  "fork.newWorktree": "Dupliquer le fil dans un nouveau worktree",
+  "fork.newWorktree": "Dupliquer le fil dans un nouvel arbre de travail",
   "fork.noResult": "L’hôte n’a renvoyé aucune copie.",
   "fork.open": "Ouvrir la copie",
   "fork.outcomeUnknown": "Résultat de la duplication inconnu",
-  "fork.sameWorktree": "Dupliquer le fil dans le même worktree",
+  "fork.sameWorktree": "Dupliquer le fil dans le même arbre de travail",
   "fork.stillForking": "Duplication toujours en cours…",
   "fork.thread": "Dupliquer le fil"
 }

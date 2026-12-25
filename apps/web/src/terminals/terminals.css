@@ -81,6 +81,10 @@
   outline-offset: -2px;
 }
 
+/* Long labels move to a second line inside the track, so a filter is never cut. */
+.goat-terminals-filters { flex-wrap: wrap; }
+.goat-terminals-filters[data-fill="auto"] > .goat2-segment { flex: 1 0 auto; max-width: 100%; }
+
 .goat-terminals-filter-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* The waiting count is a live Needs-you signal, so it is the one pill text in hue. */

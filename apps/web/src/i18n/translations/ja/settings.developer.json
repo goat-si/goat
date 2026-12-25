@@ -75,6 +75,6 @@
   "settings.developer.waitingToSend": "送信待ち",
   "settings.developer.warningCount": "警告 {count} 件",
   "settings.developer.webPrototype": "Web プロトタイプ",
-  "settings.developer.workingTree": "作業ツリー",
+  "settings.developer.workingTree": "ワークツリー",
   "settings.developer.workspaceRoots": "ワークスペースのルート"
 }

@@ -156,7 +156,7 @@
   "files.rootSwitcher.switchLabel": "Changer le dossier de base",
   "files.rootSwitcher.title": "Parcourir un dossier",
   "files.rootSwitcher.workspaceRoot": "Racine de l’espace de travail",
-  "files.rootSwitcher.worktreeRoot": "Racine du worktree",
+  "files.rootSwitcher.worktreeRoot": "Racine de l'arbre de travail",
   "files.searchFailed": "Impossible de rechercher les éléments de l’espace de travail.",
   "files.searchFiles": "Rechercher des fichiers",
   "files.searchPlaceholder": "Rechercher des fichiers...",

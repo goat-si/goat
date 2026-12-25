@@ -32,7 +32,7 @@
   "rightPanel.pathCopied": "Pfad kopiert",
   "rightPanel.pathCopyFailed": "Pfad konnte nicht kopiert werden",
   "rightPanel.pullRequest": "Pull Request",
-  "rightPanel.remoteActionsReadOnly": "Ändere die Projektaktionen von {machine} in GOAT 2 auf diesem Rechner.",
+  "rightPanel.remoteActionsReadOnly": "Ändere die Projektaktionen von {machine} in GOAT 2 auf dieser Maschine.",
   "rightPanel.remoteScriptsHostOutdated": "Aktualisiere GOAT 2 auf dem verbundenen Host, um die Projektskripte von {machine} anzuzeigen.",
   "rightPanel.rename": "Umbenennen",
   "rightPanel.resize": "Größe des Bereichs ändern",

@@ -9,7 +9,7 @@
   "remoteVault.saved": "この項目は {host} に保存されています。このタスクは {machine} で実行中です。",
   "remoteVault.sendOnce": "{host} から1回だけ送る",
   "remoteVault.sentOnce": "{host} から1回だけ送りました。{machine} には保存しません。",
-  "remoteVault.title": "別のコンピューターに保存された項目",
+  "remoteVault.title": "別のマシンに保存された項目",
   "remoteVault.typeHere": "ここで入力",
   "remoteVault.unknown": "すでに送られた可能性があります。もう一度試す前にタスクを確認してください。"
 }

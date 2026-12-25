@@ -8,7 +8,6 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { checkCatalogLayout } from "./web-i18n-layout.ts";
-import { SEAM_WEB_FILES } from "./web-lift-manifest.ts";
 
 export const WEB_SRC = "apps/web/src";
 export const WEB_I18N_CONFIG = WEB_SRC + "/gt.config.json";
@@ -181,20 +180,36 @@ export function untranslatableGtText(source: string, known: ReadonlySet<string>)
 }
 
 /**
- * English that GOAT 2 seam code (the seam files of apps/web/v1-lift-manifest.json) hands to GOAT 1's gt-react (gt("..."), msg("..."), <T>...</T>)
- * although GOAT 1's lifted catalog has no entry for it: such text stays English in every language. New GOAT 2 text
- * belongs in the GOAT 2 catalog (webT); web-i18n.test.ts caps this list so it only shrinks.
+ * English that web code hands to GOAT 1's gt-react (gt("..."), msg("..."), <T>...</T>) although GOAT 1's lifted catalog has
+ * no entry for it: such text stays English in every language. This reads every file, the lifted ones too: GOAT 2 changes
+ * them, and a text added there was missed while only the seam files were read. New GOAT 2 text belongs in the GOAT 2
+ * catalog (webT); web-i18n.test.ts caps this list so it only shrinks.
  */
 export function untranslatableGtStrings(repoRoot: string): Array<{ readonly file: string; readonly text: string }> {
   const known = new Set(
     Object.values(JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, V1_CATALOGS, "en.json"), "utf8")) as Record<string, string>),
   );
   const out: Array<{ readonly file: string; readonly text: string }> = [];
-  for (const relative of [...SEAM_WEB_FILES].sort()) {
-    if (!/\.tsx?$/.test(relative) || /\.test\.tsx?$|\.d\.ts$/.test(relative)) continue;
-    for (const text of untranslatableGtText(NodeFS.readFileSync(NodePath.join(repoRoot, relative), "utf8"), known)) out.push({ file: relative, text });
+  for (const file of sourceFiles(NodePath.join(repoRoot, WEB_SRC)).sort()) {
+    const relative = NodePath.relative(repoRoot, file).split(NodePath.sep).join("/");
+    for (const text of untranslatableGtText(NodeFS.readFileSync(file, "utf8"), known)) out.push({ file: relative, text });
   }
   return out;
+}
+
+/** Entries of GOAT 1's lifted English catalog that a language lacks or leaves empty: gt-react shows English for them. */
+export function missingLiftedTranslations(repoRoot: string, locales: readonly string[]): string[] {
+  const read = (locale: string) =>
+    JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, V1_CATALOGS, locale + ".json"), "utf8")) as Record<string, string>;
+  const english = read("en");
+  return locales
+    .filter((locale) => locale !== "en")
+    .flatMap((locale) => {
+      const catalog = read(locale);
+      return Object.keys(english)
+        .filter((id) => (catalog[id] ?? "").trim() === "")
+        .map((id) => "missing " + locale + " " + id + " (" + english[id] + ")");
+    });
 }
 
 export function formatWebI18nReport(report: WebI18nReport): string {
