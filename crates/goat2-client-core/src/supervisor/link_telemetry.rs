@@ -4,6 +4,7 @@ use super::coordinator::ConnectionSupervisor;
 use super::events::{GovernorHostState, NetworkConnectivity};
 use super::governor::HostGovernorEntry;
 use super::link_health::{LinkHealth, LinkObservation, LinkPhase, RttEstimator, shows_slow_notice};
+use super::link_probe::LinkProbe;
 use super::types::{
     PEN_OVER_CAP_CLOSE_CODE, PeerReachability, RouteKind, STALE_DIAL_AGE_MS, SupervisorError,
 };
@@ -219,18 +220,21 @@ impl ConnectionSupervisor {
         let mut due = self.host_deadlines();
         due.extend(self.governor.slots.direct_timer.map(|t| t.deadline_ms));
         due.extend(self.interest_folder.next_deadline_ms());
+        if self.hub_failover_enabled {
+            due.extend(self.hub_failover.deadlines_ms());
+        }
         due.into_iter()
             .filter(|at| self.ticked_at_ms.is_none_or(|ticked| *at > ticked))
             .map(|at| at.max(now_ms))
-            .chain(self.hub_failover_next_deadline_ms(now_ms))
             .min()
     }
 
     fn host_deadlines(&self) -> Vec<u64> {
         let governor = &self.governor;
-        if !governor.can_send() {
+        if governor.is_background_restricted() {
             return Vec::new();
         }
+        let online = governor.can_send();
         let interval = governor.keepalive_interval_ms();
         let mut due = Vec::new();
         for (id, entry) in &governor.hosts {
@@ -243,7 +247,15 @@ impl ConnectionSupervisor {
                     last_activity_at_ms,
                     ..
                 } => match &entry.probe {
-                    Some(probe) => due.extend(probe.deadlines(governor.parallel_replacement)),
+                    // It ran out and no other dial is left to wait for.
+                    Some(LinkProbe {
+                        expired_at_ms: Some(at),
+                        holds_to_limit: false,
+                        ..
+                    }) if !self.router.has_racing_sockets(id) => due.push(*at),
+                    Some(probe) => {
+                        due.extend(probe.deadlines(governor.parallel_replacement && online));
+                    }
                     None => due.push(
                         entry
                             .last_keepalive_sent_at_ms
@@ -252,20 +264,25 @@ impl ConnectionSupervisor {
                             .saturating_add(interval),
                     ),
                 },
+                _ if !online => {}
                 GovernorHostState::Connecting { .. } => due.extend(
                     entry
                         .old_path_dial_ms
                         .map(|at| at.saturating_add(STALE_DIAL_AGE_MS)),
                 ),
                 _ if !entry.desired || !governor.has_free_slot_for(id) => {}
-                GovernorHostState::Backoff { retry_at_ms, .. } => {
-                    due.push((*retry_at_ms).max(floor));
-                }
-                GovernorHostState::CircuitOpen {
-                    cooldown_until_ms, ..
-                } => due.push((*cooldown_until_ms).max(floor)),
-                GovernorHostState::Suspended { .. } | GovernorHostState::Disconnected => {
-                    due.push(entry.circuit_open_until_ms.unwrap_or(0).max(floor));
+                waiting => {
+                    let retry = match waiting {
+                        GovernorHostState::Backoff { retry_at_ms, .. } => *retry_at_ms,
+                        GovernorHostState::CircuitOpen {
+                            cooldown_until_ms, ..
+                        } => *cooldown_until_ms,
+                        _ => entry.circuit_open_until_ms.unwrap_or(0),
+                    };
+                    let retry = retry.max(floor);
+                    due.push(retry);
+                    // At that time no route may be allowed. The end of each cooldown is another chance.
+                    due.extend(self.router.cooldown_ends(id).map(|at| at.max(retry)));
                 }
             }
         }

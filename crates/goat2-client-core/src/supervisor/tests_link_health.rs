@@ -4,9 +4,10 @@ use crate::contracts::AppLifecyclePhase;
 
 use super::tests_link_recovery::{connected, host};
 use super::{
-    ConnectionSupervisor, DrainState, GovernorHostState, LinkHealth, LinkObservation, LinkPhase,
-    NetworkConnectivity, PEN_OVER_CAP_BACKOFF_MS, PeerReachability, RouteKind, RoutePreference,
-    RttEstimator, SocketEvictionReason, SupervisorCommand, SupervisorError,
+    ConnectionSupervisor, DrainState, GovernorHostState, HubCandidate, HubHealth, LinkHealth,
+    LinkObservation, LinkPhase, NetworkConnectivity, PEN_OVER_CAP_BACKOFF_MS, PeerReachability,
+    RouteCandidate, RouteKind, RoutePreference, RttEstimator, SocketEvictionReason,
+    SupervisorCommand, SupervisorConfig, SupervisorError,
 };
 
 fn health(sup: &ConnectionSupervisor, id: &str, now: u64) -> LinkHealth {
@@ -409,4 +410,150 @@ fn the_background_reports_only_the_close_of_the_direct_socket() {
             ..
         }
     )));
+}
+
+// ---- Found by the code review ----
+
+/// The jitter of a retry can be zero: the redial is then due in the very tick that closed the socket.
+#[test]
+fn a_silent_socket_is_always_redialed_whatever_the_jitter() {
+    for rng_seed in 0..2_000 {
+        let mut sup = ConnectionSupervisor::new(SupervisorConfig {
+            rng_seed,
+            ..SupervisorConfig::default()
+        })
+        .expect("config");
+        sup.set_foreground_keepalive_enabled(true, 0);
+        sup.upsert_host(host("home")).expect("host");
+        let socket = sup
+            .request_connect("home", vec![], 1_000)
+            .expect("dial")
+            .remove(0);
+        sup.on_socket_connected("home", &socket, None, 1_000);
+        let _ = sup.take_commands();
+        let mut now = 1_000;
+        let mut dialed_at = None;
+        while dialed_at.is_none() {
+            now = sup
+                .next_deadline_ms(now)
+                .unwrap_or_else(|| panic!("seed {rng_seed}: nothing due after {now}"));
+            assert!(now < 20_000, "seed {rng_seed}: no dial until {now}");
+            sup.on_inbound_progress("home", &socket, now - 1_000, false, now);
+            sup.tick(now);
+            dialed_at = sup
+                .take_commands()
+                .iter()
+                .any(|c| matches!(c, SupervisorCommand::DialSocket { .. }))
+                .then_some(now);
+        }
+        assert!(dialed_at <= Some(14_800), "seed {rng_seed}: {dialed_at:?}");
+    }
+}
+
+#[test]
+fn a_host_whose_only_route_cools_down_is_due_when_that_ends() {
+    let mut sup = ConnectionSupervisor::with_default_config();
+    let mut direct = host("home");
+    direct.route_preference = RoutePreference::DirectOnly;
+    sup.upsert_host(direct).expect("host");
+    let lan = RouteCandidate {
+        route_id: "lan".into(),
+        route_kind: RouteKind::DirectLan,
+        endpoint: "192.168.1.9:8443".into(),
+        rtt_estimate_ms: Some(5),
+    };
+    let first = sup
+        .request_connect("home", vec![lan.clone()], 1_000)
+        .expect("dial")
+        .remove(0);
+    sup.on_socket_connected("home", &first, None, 1_000);
+    let second = sup
+        .request_connect("home", vec![lan], 20_000)
+        .expect("dial")
+        .remove(0);
+    sup.on_socket_closed("home", &second, Some(1006), "refused".into(), 21_000);
+    sup.on_socket_closed("home", &first, Some(1006), "gone".into(), 22_000);
+    let _ = sup.take_commands();
+    let mut now = 22_000;
+    for _ in 0..20 {
+        now = sup.next_deadline_ms(now).expect("something is due");
+        sup.tick(now);
+        if sup
+            .take_commands()
+            .iter()
+            .any(|c| matches!(c, SupervisorCommand::DialSocket { .. }))
+        {
+            assert_eq!(now, 321_000, "the cooldown of 300 s is over");
+            return;
+        }
+    }
+    panic!("the timer spins at {now}");
+}
+
+#[test]
+fn an_overdue_hub_failover_is_due_now_until_a_tick_saw_it() {
+    let mut sup = ConnectionSupervisor::with_default_config();
+    for id in ["home", "standby"] {
+        sup.upsert_host(host(id)).expect("host");
+        let socket = sup
+            .request_connect(id, vec![], 1_000)
+            .expect("dial")
+            .remove(0);
+        sup.on_socket_connected(id, &socket, None, 1_000);
+    }
+    let hub = |id: &str| HubCandidate {
+        environment_id: id.into(),
+        desktop_class: true,
+        standby: true,
+    };
+    sup.set_hub_failover_candidates(
+        Some("home".into()),
+        vec![hub("home"), hub("standby")],
+        1_000,
+    )
+    .expect("hubs");
+    sup.report_hub_health("home", HubHealth::Down, 2_000);
+    let grace = sup.hub_failover_next_deadline_ms(2_000).expect("grace");
+    for now in [grace, grace + 1, grace + 500] {
+        assert_eq!(sup.next_deadline_ms(now), Some(now), "still to be done");
+    }
+    sup.tick(grace + 500);
+    assert_eq!(
+        sup.hub_failover_state().active_hub_id.as_deref(),
+        Some("standby")
+    );
+}
+
+#[test]
+fn a_connected_socket_without_a_network_is_due_like_tick_treats_it() {
+    let (mut sup, _) = connected(1_000);
+    sup.set_network_connectivity(NetworkConnectivity::Offline, 2_000);
+    assert_eq!(sup.next_deadline_ms(2_000), Some(11_000));
+    sup.tick(11_000);
+    assert_eq!(sup.take_commands().len(), 1, "tick still pings");
+}
+
+#[test]
+fn an_expired_check_without_another_dial_is_due_now() {
+    let (mut sup, socket) = connected(1_000);
+    sup.on_network_path_change(3_000);
+    let _ = sup.take_commands();
+    sup.on_inbound_progress("home", &socket, 3_500, false, 6_500);
+    sup.tick(6_500);
+    assert_eq!(
+        sup.next_deadline_ms(6_500),
+        Some(16_500),
+        "the other dial has time"
+    );
+    let probe = sup.governor.hosts["home"].probe.as_ref().expect("check");
+    let (racer, _) = probe.replacement.clone().expect("another dial");
+    sup.router.withdraw_racing_socket("home", &racer);
+    sup.ticked_at_ms = None;
+    assert_eq!(sup.next_deadline_ms(6_600), Some(6_600));
+    sup.tick(6_600);
+    assert!(
+        sup.take_commands()
+            .iter()
+            .any(|c| matches!(c, SupervisorCommand::CloseSocket { .. }))
+    );
 }

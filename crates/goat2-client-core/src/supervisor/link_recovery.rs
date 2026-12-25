@@ -103,6 +103,14 @@ impl ConnectionGovernor {
             if let Some(mut probe) = running.clone().filter(LinkProbe::is_recovery) {
                 if path_changed {
                     probe.on_path_changed(now_ms);
+                    // The answer to the question of the old path proves nothing about this one.
+                    if probe.asked_at_ms < now_ms {
+                        probe.asked_at_ms = now_ms;
+                        effects.commands.push(SupervisorCommand::ProbeSocket {
+                            environment_id: env_id.clone(),
+                            socket_id: socket_id.clone(),
+                        });
+                    }
                 }
                 entry.probe = Some(probe);
                 continue;
@@ -112,8 +120,13 @@ impl ConnectionGovernor {
             if path_changed {
                 probe.on_path_changed(now_ms);
             }
-            let asked =
-                running.is_some_and(|old| probe.take_over(&old, PARALLEL_REPLACEMENT_DELAY_MS));
+            // A ping that just left still counts after a wake, not after a path change.
+            let resend_after_ms = if path_changed {
+                0
+            } else {
+                PARALLEL_REPLACEMENT_DELAY_MS
+            };
+            let asked = running.is_some_and(|old| probe.take_over(&old, resend_after_ms));
             if !asked {
                 effects.commands.push(SupervisorCommand::ProbeSocket {
                     environment_id: env_id.clone(),

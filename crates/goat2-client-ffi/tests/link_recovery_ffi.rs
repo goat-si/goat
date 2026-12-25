@@ -51,11 +51,15 @@ async fn every_entry_point_reaches_the_links_and_the_background_asks_nothing() {
     let mode = || Liveness::process().mode();
     assert_eq!(mode(), LivenessMode::Quiet, "until an app says otherwise");
     assert_eq!(pen_retire_stale_tunnels().links_probed, 0);
+    // A handle starts in front, and its first call may well be a path change. The links follow the handle.
     let report = handle.on_network_path_change(1_000).expect("path change");
-    assert_eq!(
-        report.links_probed, 0,
-        "nobody said that the app is in front"
-    );
+    assert_eq!((mode(), report.links_probed), (LivenessMode::Foreground, 1));
+    pinged(&mut pings).await;
+    handle
+        .set_lifecycle_phase(FfiSupervisorLifecyclePhase::Background, 1_500)
+        .expect("background");
+    let report = handle.on_network_path_change(1_600).expect("path change");
+    assert_eq!((mode(), report.links_probed), (LivenessMode::Quiet, 0));
 
     let report = handle.on_foreground_wake(2_000).expect("wake");
     assert_eq!((mode(), report.links_probed), (LivenessMode::Foreground, 1));

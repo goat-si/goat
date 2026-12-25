@@ -234,6 +234,7 @@ struct StatsState {
     smoothed_x8: Option<u64>,
     last_rtt_ms: Option<u64>,
     ping_written_at: Option<Instant>,
+    last_ping_at: Option<Instant>,
     /// Bytes written since the last answered ping was written.
     unanswered: u64,
     /// The part of them written after the ping that waits now.
@@ -267,6 +268,7 @@ impl LinkStats {
                 smoothed_x8: None,
                 last_rtt_ms: None,
                 ping_written_at: None,
+                last_ping_at: None,
                 unanswered: 0,
                 since_ping: 0,
                 last_inbound: Instant::now(),
@@ -303,13 +305,14 @@ impl LinkStats {
         let now = Instant::now();
         let mut st = lock(&self.state);
         let older_ping = st.ping_written_at.is_some();
+        st.last_ping_at = Some(now);
         if !older_ping {
             st.ping_written_at = Some(now);
             st.since_ping = 0;
         }
         if let Some(check) = st.check.as_mut().filter(|c| c.written.is_none()) {
             check.written = Some(now);
-            check.older_ping = older_ping;
+            check.older_ping |= older_ping;
             drop(st);
             self.recheck.notify_one();
         }
@@ -320,11 +323,21 @@ impl LinkStats {
     }
 
     /// Begins the check `seq` of the signal, once.
-    fn follow_check(&self, seq: u64, answer_min: Duration, doublings: u32) {
+    fn follow_check(&self, liveness: &Liveness, seq: u64, answer_min: Duration, doublings: u32) {
         let mut st = lock(&self.state);
-        if seq > st.check_seq {
+        // The mode is read under this lock. When the app left the front meanwhile, the reader takes a check back that
+        // began before, and none begins after.
+        if seq > st.check_seq && liveness.mode() == LivenessMode::Foreground {
             st.check_seq = seq;
             st.begin_check(answer_min, doublings);
+        }
+    }
+
+    /// Begins a check that no signal asked for: the device slept.
+    fn check_after_sleep(&self, liveness: &Liveness) {
+        let mut st = lock(&self.state);
+        if liveness.mode() == LivenessMode::Foreground {
+            st.begin_check(PROBE_ANSWER_MIN, liveness.doublings());
         }
     }
 }
@@ -332,8 +345,12 @@ impl LinkStats {
 impl StatsState {
     fn begin_check(&mut self, answer_min: Duration, doublings: u32) {
         match &mut self.check {
-            // The running check keeps its start; the shorter wait holds.
-            Some(check) => check.answer_min = check.answer_min.min(answer_min),
+            // The running check keeps its start; the shorter wait holds. Its ping is an older one now: the path may have
+            // changed since.
+            Some(check) => {
+                check.answer_min = check.answer_min.min(answer_min);
+                check.older_ping = true;
+            }
             None => {
                 self.check = Some(Check {
                     began: Instant::now(),
@@ -401,42 +418,39 @@ impl Pinger {
     pub(crate) async fn due(&mut self) {
         loop {
             tokio::select! {
-                            biased;
-                            changed = self.signal.changed() => {
-                                if changed.is_err() {
-                                    // Unreachable while this link holds the signal's owner.
-                                    std::future::pending::<()>().await;
-                                }
-                                let now = *self.signal.borrow_and_update();
-                                let entered_front = now.mode != self.mode && now.mode == LivenessMode::Foreground;
-                                if now.mode != self.mode {
-                                    self.mode = now.mode;
-                                    self.tick = Self::interval(self.grid, self.timing.ping_every(now.mode));
-                                }
-                                let asked = now.probe != self.probe;
-                                self.probe = now.probe;
-                                if asked && now.mode == LivenessMode::Foreground {
-                                    self.stats.follow_check(now.probe, now.answer_min, now.doublings);
-                                }
-                                if entered_front || asked {
-                                    self.read_at = self.liveness.0.clock.now();
-                                    return;
-                                }
-                            }
-                            () = self.stats.ask.notified() => return,
-                            _ = self.tick.tick() => {
-                                let read = self.liveness.0.clock.now();
-                                let slept = read
-                                    .elapsed_since(self.read_at)
-                                    .is_some_and(|(mono, wall)| wall.saturating_sub(mono) > SLEEP_GAP);
-                                self.read_at = read;
-                                if slept && self.mode == LivenessMode::Foreground {
-                                    lock(&self.stats.state)
-            .begin_check(PROBE_ANSWER_MIN, self.liveness.doublings());
-                                }
-                                return;
-                            }
-                        }
+                biased;
+                changed = self.signal.changed() => {
+                    if changed.is_err() {
+                        // Unreachable while this link holds the signal's owner.
+                        std::future::pending::<()>().await;
+                    }
+                    let now = *self.signal.borrow_and_update();
+                    let entered_front = now.mode != self.mode && now.mode == LivenessMode::Foreground;
+                    if now.mode != self.mode {
+                        self.mode = now.mode;
+                        self.tick = Self::interval(self.grid, self.timing.ping_every(now.mode));
+                    }
+                    let asked = now.probe != self.probe;
+                    self.probe = now.probe;
+                    if asked && now.mode == LivenessMode::Foreground {
+                        self.stats.follow_check(&self.liveness, now.probe, now.answer_min, now.doublings);
+                    }
+                    if entered_front || asked {
+                        self.read_at = self.liveness.0.clock.now();
+                        return;
+                    }
+                }
+                () = self.stats.ask.notified() => return,
+                _ = self.tick.tick() => {
+                    let read = self.liveness.0.clock.now();
+                    let slept = read
+                        .elapsed_since(self.read_at)
+                        .is_some_and(|(mono, wall)| wall.saturating_sub(mono) > SLEEP_GAP);
+                    self.read_at = read;
+                    if slept { self.stats.check_after_sleep(&self.liveness); }
+                    return;
+                }
+            }
         }
     }
 
@@ -513,7 +527,7 @@ impl Watchdog {
             self.probe_seq = now.probe;
             if now.mode == LivenessMode::Foreground {
                 self.stats
-                    .follow_check(now.probe, now.answer_min, now.doublings);
+                    .follow_check(&self.liveness, now.probe, now.answer_min, now.doublings);
             }
         }
     }
@@ -530,12 +544,11 @@ impl Watchdog {
             }
             // Maybe the answer to the older ping, and then it tells nothing about the network of now.
             Some(Check {
-                written: Some(at),
                 older_ping: older_ping @ true,
                 ..
             }) => {
                 *older_ping = false;
-                st.ping_written_at = Some(*at);
+                st.ping_written_at = st.last_ping_at;
                 self.stats.ask.notify_one();
                 return;
             }

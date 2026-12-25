@@ -130,6 +130,14 @@ impl RouteRaceEngine {
             .and_then(|host| host.fence.active_socket_id.as_deref())
     }
 
+    /// When the routes of a host that are on cooldown may be dialed again.
+    pub(crate) fn cooldown_ends(&self, environment_id: &str) -> impl Iterator<Item = u64> + '_ {
+        self.hosts
+            .get(environment_id)
+            .into_iter()
+            .flat_map(|host| host.cooldowns.values().copied())
+    }
+
     pub fn has_racing_sockets(&self, environment_id: &str) -> bool {
         self.hosts
             .get(environment_id)

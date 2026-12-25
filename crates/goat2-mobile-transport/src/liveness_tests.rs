@@ -345,3 +345,29 @@ async fn the_answer_to_an_older_ping_does_not_end_a_check() {
         assert_eq!(l.pings(), vec![10, 12, 12], "one more ping");
     }
 }
+
+/// A second check, as a path change right after a wake makes one: the answer to the first ping came over the old path.
+#[tokio::test(start_paused = true)]
+async fn a_check_during_a_check_waits_for_an_answer_to_its_own_ping() {
+    for healthy in [false, true] {
+        let liveness = Liveness::new(clock());
+        liveness.set_mode(LivenessMode::Foreground);
+        let mut l = running(&liveness, NO_DELAY).await;
+        l.peer.answers.store(false, Ordering::Relaxed);
+        pass(secs(2)).await;
+        liveness.probe(PROBE_ANSWER_MIN);
+        pass(Duration::from_millis(80)).await;
+        liveness.probe(PROBE_ANSWER_MIN);
+        pass(Duration::from_millis(5)).await;
+        l.peer.answers.store(healthy, Ordering::Relaxed);
+        l.peer.say.send(Message::Text("pong".into())).expect("peer");
+        let ended = l.ends_before(secs(15)).await;
+        if healthy {
+            assert_eq!(ended, None);
+            assert_eq!(l.link.stats().probing_ms, None, "the check is over");
+        } else {
+            let (at, code) = ended.expect("nothing answered on the new path");
+            assert_eq!((at.as_millis(), code), (5_585, close_code::TIMEOUT));
+        }
+    }
+}

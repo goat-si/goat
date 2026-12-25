@@ -861,3 +861,22 @@ fn the_switch_falls_back_to_the_configured_interval_when_the_window_is_hidden() 
     sup.tick(46_000);
     assert!(sup.take_commands().iter().any(is_ping));
 }
+
+/// The answer to a ping from the old path says nothing about the new one, so the app gets a new question to send. The first
+/// deadline stays.
+#[test]
+fn a_path_change_during_a_check_asks_again_and_keeps_the_deadline() {
+    let (mut sup, socket) = connected_single(1_000);
+    sup.on_foreground_wake(60_000);
+    assert_eq!(probes(&sup.take_commands()), 1);
+    sup.on_network_path_change(60_080);
+    assert_eq!(probes(&sup.take_commands()), 1, "a new question");
+    let seen = run(&mut sup, 60_080, 70_000, Some((&socket, 60_000)));
+    assert_eq!(at(&seen, is_timeout), 63_500);
+
+    // The same when the ping before was the core's own.
+    let (mut sup, _) = connected_single(1_000);
+    sup.tick(11_000);
+    sup.on_network_path_change(11_050);
+    assert_eq!(probes(&sup.take_commands()), 1);
+}

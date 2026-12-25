@@ -366,6 +366,8 @@ impl ConnectionSupervisor {
     /// backoff retries, and circuit breaker half-open probes.
     pub fn tick(&mut self, now_ms: u64) {
         self.observe_time(now_ms);
+        // First, because what this tick changes can be due at once (a retry without jitter) and clears the mark again.
+        self.ticked_at_ms = Some(now_ms);
         let mut effects = GovernorEffects::default();
         let racing = self.router.racing_hosts();
         let due_redials = self.governor.tick(now_ms, &racing, &mut effects);
@@ -374,7 +376,6 @@ impl ConnectionSupervisor {
         self.replace_marked_dials(now_ms);
         self.start_replacements(now_ms);
         self.tick_hub_failover_and_interest(now_ms);
-        self.ticked_at_ms = Some(now_ms);
     }
 
     /// Walk ranked eligible hosts and launch races only into currently free slots, so an

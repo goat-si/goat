@@ -108,6 +108,8 @@ impl SupervisorHandle {
         now_ms: u64,
     ) -> Result<FfiLinkRecoveryReport, FfiSupervisorError> {
         self.mutate(|sup| {
+            // A handle starts in front, and no lifecycle call may have come before the first path change.
+            follow_lifecycle(sup.lifecycle_phase().into());
             forget_paths();
             let tunnels_retired = open_process_tunnels();
             retire_process_tunnels();

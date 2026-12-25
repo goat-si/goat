@@ -249,3 +249,15 @@ Found while building, each with a test that failed first:
 - **For the apps:** call `on_keepalive_pong` only for a `client_pong` whose id `send_client_ping` returned at or after the last `ProbeSocket`. The answer to an older ping proves nothing.
 - The fake relay of `r18a_gsb1_tests.rs` closed on a text `ping`. The relay (`relayserver.go` `onText`) and the direct node (`direct.go` `readLoop`) answer one at any time, also before
   the handshake is complete, so the fake does now too.
+
+## Code review (2026-12-26)
+Round 1 on d1c18008b3 (Opus 5.6, high): 0 P0, 1 P1, 4 P2, 4 P3. Each fix below has a test that failed before it.
+
+- **P1. A host could stop redialing.** The jitter of a retry can be 0, so the redial was due in the same tick that closed the socket, and `next_deadline_ms` counted it as already
+  seen. `tick` now sets that mark first, and what it changes clears it. The test runs 2000 seeds.
+- **P2. An answer from the old path ended the check of the new one**, in the supervisor and in the links. A path change during a check now asks again (`ProbeSocket`) and keeps the first deadline. A link
+  waits for the answer to its newer ping.
+- **P2.** `next_deadline_ms` left out the end of a route cooldown and an overdue Hub failover. Both are in it now.
+- **P2.** `on_network_path_change` checked no link when no lifecycle call had come before it. The links now follow the lifecycle of the handle.
+- **P3, fixed.** An expired check without another dial is due at once. While offline, the deadline follows what `tick` does. A check no longer begins when the app left the front meanwhile.
+- **P3, open.** No test runs `run_race_once` with refused relays and a direct address that never answers. The timer, the count of relay legs and the dial that gives up are tested one by one.
