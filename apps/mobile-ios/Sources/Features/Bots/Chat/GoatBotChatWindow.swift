@@ -43,6 +43,11 @@ extension GoatBotPageProjection {
     }
 }
 
+extension GoatBotChatSnapshot {
+    /// The computer has lines and could not decode any of this page. That says nothing about the rows on screen.
+    var hasNoLines: Bool { isWindow && rows.isEmpty && oldestSeq == nil && hasMoreHistory }
+}
+
 extension GoatBotChatRow {
     /// Between the last message read before a hole and the first one after it.
     static func historyGap(after row: GoatBotChatRow) -> GoatBotChatRow {
