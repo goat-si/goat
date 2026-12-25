@@ -185,6 +185,18 @@ final class DemoModeControllerTests: XCTestCase {
         }
     }
 
+    /// No computer tells the page about the reply, so the page has to read the thread again by itself.
+    func testTheThreadPageShowsTheReply() async throws {
+        let model = ThreadDetailViewModel(threadID: "thr-demo-checkout", client: DemoModeFixtures.makeClient())
+        await model.load()
+        model.draftText = "Please add a test"
+        let sent = await model.sendDraft()
+        XCTAssertTrue(sent)
+        XCTAssertNil(model.sendErrorMessage)
+        guard case .loaded(let detail) = model.loadState else { return XCTFail("the thread is open") }
+        XCTAssertEqual(detail.messages.suffix(2).map(\.body), ["Please add a test", DemoModeText.sampleReply.string()])
+    }
+
     func testEveryRequestInTheInboxCanBeAnswered() async throws {
         let client = DemoModeFixtures.makeClient()
         try await client.resolveDecision(decisionID: "dec-demo-tests", action: .approve)
@@ -265,7 +277,7 @@ final class DemoModeControllerTests: XCTestCase {
             XCTAssertEqual(entry != .standardSend, expectsVoice)
         }
         let model = GoatBotFullViewModel(service: GoatBotRouteScreen.service(for: client))
-        model.seed(from: try await client.loadWorkspaceSnapshot())
+        await model.start()
         XCTAssertNotNil(model.liveVoiceTarget, "the chat is open, so only the demo hides the call")
         model.offersLiveVoice = false
         XCTAssertNil(model.liveVoiceTarget)

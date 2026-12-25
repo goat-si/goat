@@ -270,6 +270,8 @@ extension ThreadDetailViewModel {
             confirmSentMessage(optimistic, with: result.message)
             // The answer says only that a turn runs. The card says whether that turn takes a message.
             applyTurnControl()
+            // The demo has answered already, and no computer tells the page so.
+            if isDemoMode { await refreshSilently() }
             return true
         } catch _ where hostHasMessage(requestID) {
             // The host's own copy is in the feed, so the message went out. Sending or queueing it again would run it twice.
