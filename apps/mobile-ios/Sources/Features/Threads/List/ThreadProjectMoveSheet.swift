@@ -83,7 +83,9 @@ struct ThreadProjectMoveSheet: View {
         .buttonStyle(.plain)
         .disabled(movingTo != nil)
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
-        .listRowInsets(ThreadOrganizeSheetHeader.rowInsets)
+        .listRowInsets(EdgeInsets(
+            top: 0, leading: GoatTokens.Layout.screenHorizontalPadding, bottom: 0, trailing: GoatTokens.Layout.screenHorizontalPadding
+        ))
         .listRowBackground(Color.clear)
     }
 
