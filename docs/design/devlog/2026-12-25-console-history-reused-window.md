@@ -119,12 +119,24 @@ Observed with a CDP probe that loads the same scripts and writes down what runs 
 3. A frame of another origin in between has the same effect, because reading its history throws. There the value was
    missing also when nothing was removed, since the read of the page does not go through such a frame.
 
-A history now tells the nearest frame above it that can be read and has a history. That one passes it on, so the page
-at the top gets everything. Values, gaps and "not complete" all go this way.
+A history now tells the nearest frame above it that can be read and has a history, and that one passes it on. Values,
+gaps and "not complete" all go this way.
 
-- The nested page fails on the old script and passes on the new one. So does the new case, a page of another origin in
-  between, when it runs alone: `got:hunter2secret` before, `got:[REDACTED]` after.
-- `cargo test --locked -p goat2-host-screen --lib ops_logs`: 20 passed, 5 of 5 runs on chrome-headless-shell
+Code review by Claude Opus 5.6 (high) in a separate thread, on `93c73d27ae`: 0 P0, 1 P1, 1 P2, 1 P3.
+
+| Finding | Answer |
+|---|---|
+| P1: the page at the top can get its history after the frame did, and what the frame had by then was lost | a history that starts asks every frame below it |
+| P2: an element or a frame of the page with the name of the history stops it, or stops the passing on | only an own property of a readable window counts as a history |
+| P3: this entry claimed that the top gets everything | corrected |
+
+Both leaked on the baseline too, except for the name in the frame itself, which was not run there.
+
+- The nested page fails on the old script and passes on the new one. So does a page of another origin in between, when
+  it runs alone: `got:hunter2secret` before, `got:[REDACTED]` after.
+- The five pages of `a_value_a_frame_held_before_the_page_had_a_history_stays_masked` all showed the value on
+  `93c73d27ae`, and none does now.
+- `cargo test --locked -p goat2-host-screen --lib ops_logs`: 21 passed, 5 of 5 runs on chrome-headless-shell
   159.0.8154.6 and 2 of 2 on Chrome 157.0.8103.38, macOS arm64.
 
 NOT RUN: Windows, and Chrome 159.0.8154.113 from the first part.

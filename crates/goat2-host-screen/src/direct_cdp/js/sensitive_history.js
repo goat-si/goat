@@ -2,7 +2,16 @@
   // Every value a sensitive field of this document held, for masking what the page logged before the
   // console was on. Runs in the isolated world, so the page cannot see or change it.
   var KEY = "__goat2_sensitive_history__";
-  if (globalThis[KEY]) return;
+  // The history of a window, or null when it has none or cannot be read. Elements and frames of the page can
+  // have the same name, but only a history is the window's own property, and only a window of another origin
+  // shows a frame as one.
+  function historyOf(win) {
+    try {
+      void win.document.nodeType;
+      return Object.prototype.hasOwnProperty.call(win, KEY) ? win[KEY] : null;
+    } catch (_) { return null; }
+  }
+  if (historyOf(window)) return;
   var MAX_VALUES = 1024, MAX_CHARS = 1048576, MAX_FIELDS = 500;
   var LOOK_MS = 100, FULL_MS = 1000, FULL_COST_FACTOR = 50, MAX_GAPS = 64;
   var values = new Set(), chars = 0, complete = true;
@@ -33,11 +42,25 @@
     try {
       for (var at = window; at.parent !== at;) {
         at = at.parent;
-        var up = null;
-        try { up = at[KEY]; } catch (_) {}
+        var up = historyOf(at);
         if (up) { tell(up); return; }
       }
     } catch (_) {}
+  }
+  // Chrome may start this script in a page after it did in a frame, which then had nobody to tell. So a
+  // history that starts asks every frame below it for what it has.
+  function ask(win) {
+    for (var i = 0; i < win.length; i += 1) {
+      var below = historyOf(win[i]);
+      if (below) below.tell(globalThis[KEY]);
+      ask(win[i]);
+    }
+  }
+  function tellAll(up) {
+    values.forEach(up.share);
+    gaps.forEach(function (gap) { up.skip(gap[0], gap[1]); });
+    if (coveredFrom > 0) up.skip(0, coveredFrom);
+    if (!complete) up.fail();
   }
   function share(value) {
     add(value);
@@ -51,8 +74,12 @@
   // to keep, that is everything before to. When the clock was set back, no time can be told.
   function skip(from, to) {
     if (from >= to) { fail(); return; }
-    if (from > 0 && gaps.length < MAX_GAPS) gaps.push([from, to]);
-    else { gaps = []; coveredFrom = Math.max(coveredFrom, to); }
+    // A frame may tell the same gap twice, once itself and once through a frame in between.
+    var known = from > 0 && gaps.some(function (gap) { return gap[0] <= from && to <= gap[1]; });
+    if (!known) {
+      if (from > 0 && gaps.length < MAX_GAPS) gaps.push([from, to]);
+      else { gaps = []; coveredFrom = Math.max(coveredFrom, to); }
+    }
     above(function (up) { up.skip(from, to); });
   }
   function watch() {
@@ -161,11 +188,13 @@
   watch();
   watchedAt = Date.now();
   lookOften();
-  globalThis[KEY] = {
+  Object.defineProperty(globalThis, KEY, { configurable: true, value: {
     share: share,
     skip: skip,
     fail: fail,
+    tell: tellAll,
     read: function () { follow(); readAll(); return { values: Array.from(values), complete: complete, at: coveredFrom, gaps: gaps }; }
-  };
+  } });
+  try { ask(window); } catch (_) { fail(); }
   look();
 })
