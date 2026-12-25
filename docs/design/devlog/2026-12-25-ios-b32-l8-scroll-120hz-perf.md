@@ -121,7 +121,33 @@ Verification: `swift build --build-tests` with 0 warnings and 47 focused macOS t
 Review by Claude Opus 5.6 at high effort on `07329435e3`: PASS, no P0 or P1. One P2 (the test of the weak reference proved nothing) and the wording here
 were corrected after it.
 
-NOT RUN: the full `swift test` with this change, a new benchmark, a Release build, and a real iPhone.
+`swift test` on `1d0ca86e26` (load 26 to 82 on the same Mac): 6,906 XCTest tests, 92 skipped, 2 failures, and 904 Swift Testing tests, 0 failures.
+The failures were `testP0_3_…` from the table above and `testARefreshThatGetsAnOlderAnswerCatchesUpByItself`, a history test that was not compared
+with the baseline. A quiet Mac with Xcode still has to show a run without a failure.
+
+NOT RUN: a benchmark against the baseline with this change, a Release build, and a real iPhone.
+
+## What is left to 120 Hz
+
+A profile of the thread of short messages (main thread, app code built with `-O`, without the time of the test itself): about 63 % of the busy time is
+SwiftUI updating its graph, and about 5 % is the creation of text views. More caching of text would not change much.
+
+Two experiments on `1d0ca86e26`, each in three alternating pairs, load 40 to 190. Neither is in the code. Median time over budget, now / experiment, in ms:
+
+| Pass | Rows in groups of about 8 | A hosting controller for each row |
+|---|---|---|
+| mixed, up, cold | 2382 / 2259 | 1747 / 2655 |
+| mixed, down | 2145 / 1865 | 1435 / 1764 |
+| mixed, up again | 1767 / 1686 | 1602 / 1566 |
+| mixed, slow | 186 / 153 | 153 / 134 |
+| short, up, cold | 2859 / 2703 | 2703 / 2205 |
+| short, down | 1928 / 1708 | 1794 / 1940 |
+| short, common speed | 1021 / 907 | 931 / 885 |
+| short, very fast | 1067 / 1043 | 928 / 1223 |
+
+Groups save 2 to 18 %, and separate rows help in some passes and hurt in others. A step with one short row took 11 to 15 ms in all of them, and the limit
+is 8.3 ms. What was not tried is to use a row's views again for another row, or to draw rows without SwiftUI. Both change how the feed works, so they
+need a decision and numbers from an iPhone first.
 
 ## Known limits
 
