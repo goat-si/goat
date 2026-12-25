@@ -384,10 +384,12 @@ val threadGroupsRequiredUniFfiExports = listOf(
 )
 // The keys and the pinch of the terminal (terminal_ergonomics ffi).
 val terminalErgonomicsRequiredUniFfiExports = listOf("func_terminal_key_bar", "func_terminal_pinch_font_size")
+// The approval link and web origin checks (approval_qr ffi).
+val approvalLinkRequiredUniFfiExports = listOf("func_is_blocked_approval_deep_link", "func_approval_temp_web_origin_refusal")
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
     remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports +
     inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + threadGroupsRequiredUniFfiExports +
-    terminalErgonomicsRequiredUniFfiExports
+    terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 fun missingWave20UniFfiExports(file: File?): List<String> {
     if (file == null || !file.isFile) return requiredUniFfiExports
