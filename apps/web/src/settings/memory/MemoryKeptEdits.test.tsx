@@ -83,6 +83,16 @@ const twoEdits = async () => {
   return page;
 };
 
+/** Every save fails until the returned function is called. */
+const fillDisk = (memory: NonNullable<Awaited<ReturnType<typeof renderMemoryPage>>["memory"]>) => {
+  const handle = memory.handleCommand.bind(memory);
+  let full = true;
+  vi.spyOn(memory, "handleCommand").mockImplementation((frame) => full && frame.type === "memory_write_file"
+    ? { type: "command_result", ok: false, error: { code: "internal", reason: "disk_full", message: "The disk is full.", retryable: false } } as never
+    : handle(frame));
+  return () => { full = false; };
+};
+
 it("shows a late conflict only on the file it is about", async () => {
   const { container, fake, memory } = await twoEdits();
   memory?.simulateRemoteEdit("USER.md", "# User Preferences\n\n- From another device\n", "ui");
@@ -110,11 +120,7 @@ it("shows a late conflict only on the file it is about", async () => {
 
 it("names a file whose save failed while another one was open, and gives the reason there", async () => {
   const { container, root, fake, client, memory } = await twoEdits();
-  const handle = memory!.handleCommand.bind(memory);
-  let full = true;
-  vi.spyOn(memory!, "handleCommand").mockImplementation((frame) => full && frame.type === "memory_write_file"
-    ? { type: "command_result", ok: false, error: { code: "internal", reason: "disk_full", message: "The disk is full.", retryable: false } } as never
-    : handle(frame));
+  const freeDisk = fillDisk(memory!);
   const answer = holdFrames(fake as never, "memory_write_file");
   await act(async () => { findButton(container, "Done")?.click(); });
   await openFile(container, "MEMORY.md");
@@ -139,7 +145,7 @@ it("names a file whose save failed while another one was open, and gives the rea
   await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("And more"));
   expect(container.textContent).toContain("The disk is full.");
 
-  full = false;
+  freeDisk();
   await act(async () => { findButton(container, "Done")?.click(); });
   await waitForCondition(() => expect(container.querySelector("[data-memory-editor]")).toBeNull());
   await openFile(container, "MEMORY.md");
@@ -164,4 +170,28 @@ it("never takes the text of one file into the edit of another one that is still 
   expect(container.textContent).toContain("Mine for MEMORY");
   await openFile(container, "USER.md");
   await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("Mine for USER"));
+});
+
+it("does not show the error of a late save in the editor of another file, where nothing is written yet", async () => {
+  const { container, fake, memory } = await renderMemoryPage("memory");
+  fillDisk(memory!);
+  await openFile(container, "USER.md");
+  await waitForCondition(() => expect(findButton(container, "Edit")).toBeTruthy());
+  await openEditor(container);
+  await act(async () => { setEditorMarkdown(container, getEditorMarkdown(container) + "\n- Mine for USER\n"); });
+  const answer = holdFrames(fake as never, "memory_write_file");
+  await act(async () => { findButton(container, "Done")?.click(); });
+  await openFile(container, "MEMORY.md");
+  await waitForCondition(() => expect(findButton(container, "Edit")).toBeTruthy());
+  await openEditor(container);
+  await answer();
+  await waitForCondition(() => expect(notSaved(container)).toEqual(["USER.md"]));
+  expect(container.querySelector("[data-memory-editor]")).not.toBeNull();
+  expect(container.textContent).not.toContain("The disk is full.");
+  // Another view of the page names it too, and leads there.
+  await switchTab(container, "configure");
+  expect(notSaved(container)).toEqual(["USER.md"]);
+  await act(async () => { findButton(container, "Open file")?.click(); });
+  await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("Mine for USER"));
+  expect(container.textContent).toContain("The disk is full.");
 });
