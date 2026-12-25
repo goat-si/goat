@@ -332,6 +332,10 @@
       "types": "./src/shared/htmlRender.ts",
       "import": "./src/shared/htmlRender.ts"
     },
+    "./sandbox-lockdown": {
+      "types": "./src/sandboxLockdown.ts",
+      "import": "./src/sandboxLockdown.ts"
+    },
     "./doc-viewer-sandbox": {
       "types": "./src/docViewerSandbox.ts",
       "import": "./src/docViewerSandbox.ts"

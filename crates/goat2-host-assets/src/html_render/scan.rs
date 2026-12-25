@@ -357,7 +357,9 @@ fn prepend_egress_lockdown(html: &str) -> String {
 ///   markup (immediately after a leading `<!doctype ...>` if present).
 /// - Raw HTML fragments are auto-wrapped into a canonical `<!doctype html><html><head>...`
 ///   document with `<div id="goat-viz-root">{fragment}</div>`.
+/// - Declarative shadow roots are renamed for the frame guard in the lockdown script.
 pub(crate) fn inject_bootstrap(html: &str, bootstrap: &str) -> String {
+    let html = &*crate::artifact_render::neutralize_declarative_shadow(html);
     let scan = blank_non_markup(html);
     let mut markup = String::new();
     if !has_charset(&scan) {
