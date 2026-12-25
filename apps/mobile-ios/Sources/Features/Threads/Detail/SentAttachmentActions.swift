@@ -49,6 +49,7 @@ enum SentFileStatus: Equatable {
     case gone
 
     init(_ error: any Error) {
+        if case .environmentOffline = error as? GoatCoreError { self = .offline; return }
         guard case .rpcFailure(let words) = error as? GoatCoreError else { self = .failed; return }
         // The host's words for attachment_not_found (execute_8_9_14.rs), and its answer to a URL whose file went away.
         let gone = ["attachment is no longer available", "attachment_not_found", "(HTTP 404)", "(HTTP 410)"]
@@ -77,7 +78,7 @@ struct SentAttachmentSaveButton: View {
         Button(action: action) {
             Group {
                 if status == .loading { ProgressView() } else {
-                    Image(systemName: status == .failed ? "arrow.clockwise" : "square.and.arrow.up")
+                    Image(systemName: status == .failed || status == .offline ? "arrow.clockwise" : "square.and.arrow.up")
                         .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -90,19 +91,10 @@ struct SentAttachmentSaveButton: View {
     }
 }
 
-/// A file card while its computer is not connected. Reconnecting puts the working card back in its place.
-struct SentOfflineFileCard<Label: View>: View {
-    let name: String
-    @ViewBuilder let label: (SentFileStatus?) -> Label
-    @State private var status: SentFileStatus?
-
-    var body: some View {
-        Button { status = .offline } label: { label(status) }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open " + name)
-            .overlay(alignment: .trailing) {
-                SentAttachmentSaveButton(name: name, status: status) { status = .offline }
-            }
+/// Stands in while the computer is not connected, so a card keeps its place and says why it cannot open.
+struct OfflineAttachmentLoader: SentAttachmentLoading {
+    func loadSentAttachment(thread: GoatThreadRef, attachment: ThreadMessageAttachment) async throws -> Data {
+        throw GoatCoreError.environmentOffline(environmentID: thread.environmentId)
     }
 }
 
@@ -126,6 +118,7 @@ struct SentAttachmentActions<Label: View>: View {
 
     private var isVideo: Bool { SentAttachmentMediaClassifier.isVideo(item) }
     private var isAudio: Bool { SentAttachmentMediaClassifier.isAudio(item) }
+    private var isOffline: Bool { loader is OfflineAttachmentLoader }
     private var aspectRatio: CGFloat {
         poster?.aspectRatio ?? ThreadMarkdownVideoLayout.defaultAspectRatio
     }
@@ -167,7 +160,7 @@ struct SentAttachmentActions<Label: View>: View {
                 )
             } else {
                 Button {
-                    if playable { operation = .play } else { open() }
+                    if playable { operation = .play } else if isOffline { operation = .share } else { open() }
                 } label: {
                     if isAudio {
                         LabelView(name: item.name, video: false)
@@ -250,6 +243,9 @@ struct SentAttachmentActions<Label: View>: View {
                 guard !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
                 if operation == .share, !isVideo { status = SentFileStatus(error) } else { failed = true }
             }
+        }
+        .onChange(of: isOffline) { _, offline in
+            if !offline, status == .offline { status = nil }
         }
         .onAppear {
             isRowVisible = true

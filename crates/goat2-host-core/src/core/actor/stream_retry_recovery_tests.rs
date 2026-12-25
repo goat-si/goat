@@ -11,7 +11,7 @@ use goat2_contracts::{MessageId, ProviderFailure, ProviderFailureClass, Provider
 use std::sync::Arc;
 use std::time::Duration;
 
-fn retry_fixture(name: &str) -> (tempfile::TempDir, Host, FakeEngine, ThreadId) {
+pub(super) fn retry_fixture(name: &str) -> (tempfile::TempDir, Host, FakeEngine, ThreadId) {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
     let id = ThreadId::new(format!("retry-recovery-{name}"));
@@ -63,7 +63,7 @@ fn retry_fixture(name: &str) -> (tempfile::TempDir, Host, FakeEngine, ThreadId) 
     (dir, host, fake, id)
 }
 
-async fn start_turn_and_get_turn_id(
+pub(super) async fn start_turn_and_get_turn_id(
     host: &Host,
     fake: &FakeEngine,
     id: &ThreadId,
@@ -109,7 +109,7 @@ async fn start_turn_and_get_turn_id(
     .expect("turn started")
 }
 
-async fn wait_run_finished(host: &Host, id: &ThreadId) {
+pub(super) async fn wait_run_finished(host: &Host, id: &ThreadId) {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let finished = host
@@ -151,7 +151,7 @@ fn transient_retry(turn_id: &str, attempt: u32) -> EngineEvent {
     }
 }
 
-fn assistant_completed_item(
+pub(super) fn assistant_completed_item(
     thread_id: &ThreadId,
     turn_id: &str,
     item_id: &str,

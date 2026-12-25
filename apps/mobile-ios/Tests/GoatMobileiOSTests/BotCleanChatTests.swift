@@ -67,7 +67,7 @@ final class BotCleanChatTests: XCTestCase {
         XCTAssertEqual(SentFileStatus(GoatCoreError.rpcFailure(message: "this attachment is no longer available")), .gone)
         XCTAssertEqual(SentFileStatus(GoatCoreError.rpcFailure(message: "Could not load attachment (HTTP 404).")), .gone)
         XCTAssertEqual(SentFileStatus(GoatCoreError.rpcFailure(message: "Could not load attachment (HTTP 503).")), .failed)
-        XCTAssertEqual(SentFileStatus(GoatCoreError.environmentOffline(environmentID: "e")), .failed)
+        XCTAssertEqual(SentFileStatus(GoatCoreError.environmentOffline(environmentID: "e")), .offline)
         XCTAssertEqual(SentFileStatus(URLError(.timedOut)), .failed)
     }
 

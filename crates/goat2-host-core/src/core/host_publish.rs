@@ -925,6 +925,12 @@ impl Host {
     }
 
     /// Whether a tool or other item of the thread is running (live, [Self::item_started]).
+    pub(crate) fn is_item_running(&self, id: &ThreadId, item: &goat2_contracts::ItemId) -> bool {
+        self.live_threads()
+            .get(id)
+            .is_some_and(|entry| entry.running_items.contains_key(item))
+    }
+
     pub(crate) fn has_running_items(&self, id: &ThreadId) -> bool {
         self.live_threads().get(id).is_some_and(|entry| {
             entry

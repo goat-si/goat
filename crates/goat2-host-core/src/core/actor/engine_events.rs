@@ -38,7 +38,9 @@ impl Actor {
             | EngineEvent::ItemStarted { turn_id, .. }
             | EngineEvent::RequestOpened { turn_id, .. } => self.release_held_reply(turn_id),
             EngineEvent::ItemCompleted { turn_id, item, .. }
-                if matches!(item.body, TurnItemBody::AssistantMessage { .. }) =>
+                if matches!(item.body, TurnItemBody::AssistantMessage { .. })
+                    // Codex reports some work only when it is done, so it never had a start.
+                    || !self.host.is_item_running(&self.id, &item.id) =>
             {
                 self.release_held_reply(turn_id);
             }

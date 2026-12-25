@@ -238,6 +238,17 @@ fn fold_turn(
             }
         }
     }
+    // A last message of files alone does not replace the words before it (turnFolds.ts).
+    if let Some((_, _, text)) = answers.last()
+        && text.trim().is_empty()
+        && let Some((index, _, _)) = answers.iter().rev().find(|(_, _, t)| !t.trim().is_empty())
+        && items.iter().any(|(at, body)| {
+            Some(*at) == answers.last().map(|(last, _, _)| *last)
+                && matches!(body, TurnItemBody::AssistantMessage { attachments: Some(files), .. } if !files.is_empty())
+        })
+    {
+        keep.push(*index);
+    }
     keep.extend(question_context(lines, start, end, run, questions));
     let mut digest = FoldedTurnDigest {
         turn_index: u32::try_from(turn).unwrap_or(u32::MAX),

@@ -88,9 +88,13 @@ public struct ThreadMessageAttachmentsView: View {
         threadRef ?? environmentThreadRef ?? Self.activeThreadRef(in: navigator)
     }
 
+    private var fileLoader: (any SentAttachmentLoading)? {
+        sentAttachmentLoader ?? (hostOffline ? OfflineAttachmentLoader() : nil)
+    }
+
     public var body: some View {
         let visible = SentMediaPresentation.visible(attachments, inline: inlineAttachmentIDs)
-        let resolvedEntries = Self.entries(for: visible, navigator: sentAttachmentLoader == nil ? nil : navigator, threadRef: resolvedThreadRef)
+        let resolvedEntries = Self.entries(for: visible, navigator: fileLoader == nil ? nil : navigator, threadRef: resolvedThreadRef)
         let imageEntries = resolvedEntries.filter { $0.attachment.kind == .image }
         let otherEntries = resolvedEntries.filter { $0.attachment.kind != .image }
 
@@ -384,7 +388,7 @@ public struct ThreadMessageAttachmentsView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if entry.tapRoute != nil || showsOffline {
+            if entry.tapRoute != nil {
                 // Room for the save button, which SentAttachmentActions lays over the card.
                 Color.clear.frame(width: SentAttachmentSaveButton.size - 12, height: 1)
             }
@@ -402,7 +406,7 @@ public struct ThreadMessageAttachmentsView: View {
 
     @ViewBuilder
     private func fileCard(_ entry: ThreadMessageAttachmentEntry) -> some View {
-        if let route = entry.tapRoute, let navigator, let thread = resolvedThreadRef, let loader = sentAttachmentLoader {
+        if let route = entry.tapRoute, let navigator, let thread = resolvedThreadRef, let loader = fileLoader {
             SentAttachmentActions(thread: thread, item: entry.attachment, loader: loader) {
                 if Self.isPDF(entry.attachment) { preview = entry.attachment } else {
                     SentAttachmentScreen.opened = entry.attachment
@@ -412,10 +416,6 @@ public struct ThreadMessageAttachmentsView: View {
             .id(SentAttachmentTileIdentity(thread: thread, attachment: entry.attachment, hasLoader: true))
             .padding(.vertical, 4)
             .accessibilityValue(entry.accessibilityValue ?? "")
-        } else if showsOffline {
-            SentOfflineFileCard(name: entry.title) { fileCardFace(entry, status: $0) }
-                .padding(.vertical, 4)
-                .accessibilityValue(entry.accessibilityValue ?? "")
         } else {
             fileCardFace(entry, status: nil)
                 .padding(.vertical, 4)
@@ -423,10 +423,6 @@ public struct ThreadMessageAttachmentsView: View {
                 .accessibilityLabel(entry.accessibilityLabel)
                 .accessibilityValue(entry.accessibilityValue ?? "")
         }
-    }
-
-    private var showsOffline: Bool {
-        sentAttachmentLoader == nil && hostOffline && navigator != nil && resolvedThreadRef != nil
     }
 
     // MARK: - Unknown Attachment Row

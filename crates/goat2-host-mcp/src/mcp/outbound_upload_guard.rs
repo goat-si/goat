@@ -59,10 +59,13 @@ fn check_path_arg(raw: &str) -> Result<(), OutboundUploadViolation> {
     if trimmed.is_empty() {
         return Ok(());
     }
-    let path = Path::new(trimmed);
-    check_outbound_upload_path(path)?;
-    if path.is_file() {
-        check_outbound_upload_file(path)?;
+    // Some tools open the path as given, others without the spaces around it.
+    let given = (raw != trimmed).then_some(raw);
+    for path in [trimmed].into_iter().chain(given).map(Path::new) {
+        check_outbound_upload_path(path)?;
+        if path.is_file() {
+            check_outbound_upload_file(path)?;
+        }
     }
     Ok(())
 }
@@ -141,6 +144,24 @@ pub fn check_mcp_call_outbound_upload(path: &str, args: &Value) -> Option<Surfac
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "notes.txt " with a space at its end was sent unscanned, because the guard looked for "notes.txt".
+    #[cfg(unix)]
+    #[test]
+    fn a_space_around_a_file_name_does_not_skip_the_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.txt ");
+        let key = [
+            "-----BEGIN RSA PRIVATE",
+            " KEY-----\nMIIE\n-----END RSA PRIVATE",
+            " KEY-----",
+        ];
+        std::fs::write(&file, key.concat()).unwrap();
+        let blocked = |args: Value| check_mcp_call_outbound_upload("attachment.deliver", &args);
+        assert!(blocked(json!({"paths": [file.to_str().unwrap()]})).is_some());
+        std::fs::write(&file, "minutes").unwrap();
+        assert!(blocked(json!({"paths": [file.to_str().unwrap()]})).is_none());
+    }
 
     #[test]
     fn mcp_upload_guard_blocks_sensitive_paths_and_secret_files_while_allowing_benign_ones() {

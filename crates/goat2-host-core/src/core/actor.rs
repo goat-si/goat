@@ -918,6 +918,10 @@ mod external_mcp_session_tests;
 mod stream_retry_recovery_tests;
 
 #[cfg(test)]
+#[path = "actor/reply_files_order_tests.rs"]
+mod reply_files_order_tests;
+
+#[cfg(test)]
 mod bot_write_idle_tests;
 
 #[cfg(test)]
