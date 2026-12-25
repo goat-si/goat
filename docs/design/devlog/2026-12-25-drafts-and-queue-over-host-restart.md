@@ -66,7 +66,7 @@ Baseline `origin/goat2` 8d09bebbef (2026-12-25).
 - "The same host" is the app's own host, named by the app's origin as for a signed-in owner. The page has no host id
   before it connects, so a data folder replaced under the same app is not noticed.
 
-## With fix/sweep-urgent-web (merged e61914d2f3)
+## With fix/sweep-urgent-web (e61914d2f3, on goat2 as d4954f11ca)
 - Retry on a boot screen is one more question beside the first read's schedule. It uses no attempt and moves no end, on the
   first start and after a host restart alike. An answer it gets ends the wait at once, one that never comes stops nothing.
 - Someone who chose local use and is in stays in when they start a sign-in while the first read is open. Nobody else gets in.
