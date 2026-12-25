@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { joinKept } from "./joinKept.ts";
+import { joinKept, leftOfKept } from "./joinKept.ts";
 import { keptPlace } from "./keptText.ts";
 
 it("puts the earlier text first, and does not repeat what the other one holds", () => {
@@ -9,6 +9,23 @@ it("puts the earlier text first, and does not repeat what the other one holds", 
   expect(joinKept(place, "first", " ")).toBe("first");
   expect(joinKept(place, "Summary:", "Summary: it fails")).toBe("Summary: it fails");
   expect(joinKept(place, "Summary: it fails", "Summary:")).toBe("Summary: it fails");
+});
+
+it("takes two texts for one only when the longer one goes on from the shorter one", () => {
+  const place = keptPlace("issue-comment", 7);
+  for (const [earlier, sent] of [["ship it", "Do not ship it before Monday"], ["ok", "look"]] as const) {
+    expect(joinKept(place, earlier, sent)).toBe(earlier + "\n\n" + sent);
+    expect(leftOfKept(place, earlier, sent)).toBe(earlier);
+    expect(joinKept(place, sent, earlier)).toBe(sent + "\n\n" + earlier);
+  }
+  expect(leftOfKept(place, "ship it", "ship it on Monday")).toBeUndefined();
+});
+
+it("names every memory file that was not saved, before and after a restart", () => {
+  const place = keptPlace("memory-not-saved", null);
+  expect(joinKept(place, ["USER.md", "MEMORY.md"], ["MEMORY.md", "a.md"])).toEqual(["USER.md", "MEMORY.md", "a.md"]);
+  expect(leftOfKept(place, ["USER.md", "MEMORY.md"], ["MEMORY.md"])).toEqual(["USER.md"]);
+  expect(leftOfKept(place, ["MEMORY.md"], ["MEMORY.md", "a.md"])).toBeUndefined();
 });
 
 it("keeps the version an edit began from, so a newer save is still noticed", () => {

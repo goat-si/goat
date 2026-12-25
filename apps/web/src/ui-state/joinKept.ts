@@ -5,12 +5,12 @@ import { issueRepositoryKey } from "../forge/issueCreateGuard.ts";
 import { joinTyped } from "../host/ownerHandover.ts";
 
 /**
- * What a place holds: one text, one choice (the later one counts), or a form whose written fields are named by path
+ * What a place holds: one text, one choice (the later one counts), a list of names (all count), or a form whose written fields are named by path
  * ("*" is any key). `later`: the later one of its choices counts too, as in the request dock (dock/keptDocks.ts).
  * `target`: the field that says where the text goes, and what makes two of them the same. Two texts for different targets
  * leave it null, and the person chooses.
  */
-type KeptRule = "text" | "choice" | { readonly written: readonly string[]; readonly later?: true; readonly target?: { readonly field: string; readonly key: (target: never) => string } };
+type KeptRule = "text" | "choice" | "names" | { readonly written: readonly string[]; readonly later?: true; readonly target?: { readonly field: string; readonly key: (target: never) => string } };
 const EDIT: KeptRule = { written: ["text"] };
 
 /** Every form that keeps text (the first part of keptPlace). */
@@ -31,7 +31,8 @@ const RULES = {
   "issue-edit": { written: ["title", "body"] },
   "memory-edited-file": "choice",
   "memory-file": EDIT,
-  "memory-not-saved": "choice",
+  "memory-not-saved": "names",
+  "memory-saved-revision": "choice",
   "message-edit": "text",
   "new-bot": { written: ["name", "purpose"] },
   "new-issue": { written: ["title", "body"], target: { field: "repository", key: issueRepositoryKey } },
@@ -51,9 +52,10 @@ export type KeptFormName = keyof typeof RULES;
 const ONE_LINE = new Set(["name", "title"]);
 
 function joinText(earlier: string, typed: string, oneLine: boolean): string {
-  // One of them holds the other: a form filled in from a template, or the same sentence written further.
-  if (earlier.includes(typed.trim())) return earlier;
-  if (typed.includes(earlier.trim())) return typed;
+  // One of them goes on from the other: a form filled in from a template, or the same sentence written further. Standing
+  // somewhere inside the other text says nothing: "ship it" is not part of "Do not ship it before Monday".
+  if (earlier.trim().startsWith(typed.trim())) return earlier;
+  if (typed.trim().startsWith(earlier.trim())) return typed;
   return oneLine ? earlier + " " + typed : joinTyped(earlier, typed);
 }
 
@@ -88,6 +90,7 @@ function sameTarget(rule: KeptRule, earlier: unknown, typed: unknown): boolean {
 export function joinKept(place: string, earlier: unknown, typed: unknown): unknown {
   const rule = ruleOf(place);
   if (rule === "choice") return typed;
+  if (rule === "names") return [...new Set([...earlier as string[], ...typed as string[]])];
   if (rule === "text") return joinFields(earlier, typed, [[]], false, "");
   if (rule.target !== undefined && isGroup(earlier) && isGroup(typed)) {
     const empty = (form: Readonly<Record<string, unknown>>) => rule.written.every((field) => String(form[field] ?? "").trim() === "");
@@ -112,6 +115,10 @@ function textsIn(value: unknown, written: readonly (readonly string[])[], at = "
  */
 export function leftOfKept(place: string, earlier: unknown, sent: unknown): unknown {
   const rule = ruleOf(place);
+  if (rule === "names") {
+    const left = (earlier as string[]).filter((name) => !(sent as string[]).includes(name));
+    return left.length > 0 ? left : undefined;
+  }
   if (rule === "choice") return JSON.stringify(earlier) === JSON.stringify(sent) ? undefined : earlier;
   const written = rule === "text" ? [[]] : rule.written.map((path) => path.split("."));
   if (textsIn(earlier, written).length === 0 || !sameTarget(rule, earlier, sent)) return earlier;

@@ -194,4 +194,100 @@ it("does not show the error of a late save in the editor of another file, where 
   await act(async () => { findButton(container, "Open file")?.click(); });
   await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("Mine for USER"));
   expect(container.textContent).toContain("The disk is full.");
+  // In a narrow window the file stands in place of the list.
+  expect(container.querySelector("[data-settings-list-detail]")?.getAttribute("data-settings-detail-open")).toBe("true");
+});
+
+/** An edit of USER.md whose save is on its way while the person left Memory and came back. */
+const savedAndBack = async () => {
+  const made = await renderMemoryPage("memory");
+  const { container, root, client, fake } = made;
+  const page = (node: ReactNode) => act(async () => {
+    root.render(createElement(HostProvider, { value: { client, rawTransport: fake, now: () => new Date(), desktop: false, build: null }, children: node }));
+  });
+  await openFile(container, "USER.md");
+  await waitForCondition(() => expect(findButton(container, "Edit")).toBeTruthy());
+  await openEditor(container);
+  await write(container, "First line");
+  const answer = holdFrames(fake as never, "memory_write_file");
+  await act(async () => { findButton(container, "Done")?.click(); });
+  await page(createElement("p", null, "Usage"));
+  await page(createElement(MemorySettingsMain));
+  await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("First line"));
+  return { ...made, answer, page };
+};
+const write = (container: HTMLElement, line: string) => act(async () => { setEditorMarkdown(container, getEditorMarkdown(container) + "\n- " + line + "\n"); });
+const saveAndClose = async (container: HTMLElement) => {
+  await act(async () => { findButton(container, "Done")?.click(); });
+  await waitForCondition(() => expect(container.querySelector("[data-memory-editor], [data-memory-conflict-banner]")).toBeNull());
+};
+
+it("goes on from its own save with what was written while it was on its way", async () => {
+  const { container, answer, page } = await savedAndBack();
+  await write(container, "Second line");
+  await answer();
+  expect(getEditorMarkdown(container)).toContain("Second line");
+  // The file still opens with the newer text after another page.
+  await page(createElement("p", null, "Usage"));
+  await page(createElement(MemorySettingsMain));
+  await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("Second line"));
+  await saveAndClose(container);
+  await waitForCondition(() => expect(container.textContent).toContain("Second line"));
+  expect(container.textContent).toContain("First line");
+});
+
+it("sees no other device in its own save when the next one was sent before the answer", async () => {
+  const { container, answer } = await savedAndBack();
+  await write(container, "Second line");
+  await act(async () => { findButton(container, "Done")?.click(); });
+  await answer();
+  await waitForCondition(() => expect(container.querySelector("[data-memory-editor], [data-memory-conflict-banner]")).toBeNull());
+  await waitForCondition(() => expect(container.textContent).toContain("Second line"));
+});
+
+it("closes the editor on a text that was saved meanwhile, and the next edit starts from it", async () => {
+  const { container, answer } = await savedAndBack();
+  await answer();
+  await waitForCondition(() => expect(findButton(container, "Edit")).toBeTruthy());
+  await waitForCondition(() => expect(container.textContent).toContain("First line"));
+  await openEditor(container);
+  await write(container, "Second line");
+  await saveAndClose(container);
+  await waitForCondition(() => expect(container.textContent).toContain("Second line"));
+});
+
+it("still reports a change of another device after its own save", async () => {
+  const { container, answer, memory } = await savedAndBack();
+  await write(container, "Second line");
+  await answer();
+  memory?.simulateRemoteEdit("USER.md", "# User Preferences\n\n- From another device\n", "ui");
+  await act(async () => { findButton(container, "Done")?.click(); });
+  await waitForCondition(() => expect(container.querySelector("[data-memory-conflict-banner]")).not.toBeNull());
+  expect(getEditorMarkdown(container)).toContain("Second line");
+});
+
+it("does not take the revision of one file into the open editor of another when its save asks something late", async () => {
+  const { container, fake, memory } = await renderMemoryPage("memory");
+  const handle = memory!.handleCommand.bind(memory);
+  vi.spyOn(memory!, "handleCommand").mockImplementation((frame) => frame.type === "memory_write_file" && frame.path === "USER.md"
+    ? { type: "command_result", ok: false, error: { code: "failed_precondition", reason: "memory_shrink_refused", message: "Too much is gone.", retryable: false, details: { path: "USER.md", oldBytes: 9000, newBytes: 90, dropPercent: 99 } } } as never
+    : handle(frame));
+  await openFile(container, "USER.md");
+  await waitForCondition(() => expect(findButton(container, "Edit")).toBeTruthy());
+  await openEditor(container);
+  await write(container, "Mine for USER");
+  const answer = holdFrames(fake as never, "memory_write_file");
+  await act(async () => { findButton(container, "Done")?.click(); });
+  await openFile(container, "MEMORY.md");
+  await waitForCondition(() => expect(findButton(container, "Edit")).toBeTruthy());
+  await openEditor(container);
+  await answer();
+  await waitForCondition(() => expect(notSaved(container)).toEqual(["USER.md"]));
+  await write(container, "Mine for MEMORY");
+  await saveAndClose(container);
+  await waitForCondition(() => expect(container.textContent).toContain("Mine for MEMORY"));
+  // The question waits with its own file.
+  await openFile(container, "USER.md");
+  await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("Mine for USER"));
+  expect(findButton(container, "Save anyway")).toBeTruthy();
 });
