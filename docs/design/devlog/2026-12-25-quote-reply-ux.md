@@ -112,6 +112,10 @@ Revision 3, after audit rounds 1 and 2. "F1" to "F22" are round 1 findings, "R2"
 |---|---|---|---|
 | 1 | Opus 5.6, high, independent | FAIL, 6 P1 | F1 to F16 are in revision 2. The report arrived cut off inside F16. |
 | 2 | same reviewer, continued | FAIL, F3 open and 2 new P1 | All in revision 3, with every P2. The reviewer states that coding can start once F3 and the two new P1 are in the plan with the named tests. |
+| Code 1 | Opus 5.6, host, shared rules, web | FAIL, 1 P1 | fixed in the fa039435db commit |
+| Code 1 | Opus 5.6, iOS and Android | FAIL, 2 P1 | fixed in the fa039435db commit |
+| Code 2 | same reviewers | PASS twice, small findings | fixed in 28a1f0e5e7 |
+| Code 3 | Opus 5.6, both merges with goat2 and all later commits, at c4302511430e | PASS, 2 P2 and 2 P3 | fixed in 72f1822bad, which no one else has reviewed |
 
 ## Work order
 | Step | Scope | Failing test first |
@@ -131,8 +135,19 @@ Revision 3, after audit rounds 1 and 2. "F1" to "F22" are round 1 findings, "R2"
 | `8c055a5f83` | B3: shared rules in Rust and TypeScript, FFI, web outbox |
 | `6ae6060958` | B4: web and desktop, threads and bot chat |
 | `f3518dd2a2` | B4: browser test, demo scenes, tone and position of the block |
+| 2e441b48e3, 393c17bce8 | B5 iOS and B6 Android |
+| fa039435db, 28a1f0e5e7, a9a819e9fc | review fixes |
+| 97e64f741d, a8bef1ee0e | merges with goat2 |
+| 413e9462bc | two quote rules moved from goat2-host-core to goat2-contracts, so its line limit holds |
+| 72f1822bad | both quotes stay when two drafts join, and Live Voice gets the quoted words |
 
-B5 (iOS) and B6 (Android) are not committed yet.
+## Merge with goat2
+- goat2 had added Quote reply for selected words on iOS and Android, which pasted > text into the draft. The words now go into
+  the quote as selectedText, with the ID of their message. Four tests asserted the pasted text and now check the quote.
+- goat2 keeps the unsent words of a bot chat on Android apart from the same chat opened as a thread. The quote is now part of
+  that same draft.
+- goat2 moves a web draft to the restarted host. It now takes the quote along. When two drafts with different quotes join, the
+  earlier quote stays and the later one is written above its own words.
 
 ## Verification Proofs
 | Check | Head | Result |
@@ -146,7 +161,23 @@ B5 (iOS) and B6 (Android) are not committed yet.
 | `e2e/quote-reply.spec.ts`, bot chat and thread, Light and Dark | `f3518dd2a2` | 4 pass |
 | full web unit and perf run | before `6ae6060958` | 15 failed. 2 came from this change and are fixed. 1 passed when run alone. 12 (`AccountMeshJoinPanel.recovery`, `notifications.perf`) fail the same way on the baseline |
 
-NOT RUN: web tests that need the bundled Chromium (it is not installed on this machine), native suites on a committed head, code review.
+| workspace Clippy with warnings as errors | a8bef1ee0e | pass |
+| Clippy of goat2-host-mcp-dispatch | 72f1822bad | pass |
+| Rust tests of nine crates | a8bef1ee0e | 6,370 pass, 1 fails on goat2 as well (below) |
+| web unit tests | 72f1822bad | 11,921 pass, 11 fail in AccountMeshJoinPanel.recovery as before this change |
+| typecheck, ratchets, parity | 72f1822bad | pass, no limit raised |
+| e2e/quote-reply.spec.ts | 72f1822bad | 4 pass |
+| iOS, 37 test classes around quotes, drafts, menus, queues and scrolling | c430251143 | 293 pass |
+| Android unit suite, JDK 17 | 72f1822bad | 5,786 run, 1 fails on goat2 as well (below) |
+| iOS app paired with a scratch host, bot chat and thread | 72f1822bad | quote, send, jump and highlight work, and the log holds clean text with the quote beside it |
+
+Failures that come from goat2, in files this change does not alter in substance:
+- perf_r5_stdio_server_reaches_the_engine_through_the_lazy_proxy_by_default expects no --short-lists argument.
+- Beta24IntegrationWiringTest.theKnownHostFramesAreTheOnesOfTheRustClient finds group_rollups in another place of the list.
+
+NOT RUN: a live check on an Android device or emulator (the shared one was paused by a person), so the Android pictures are
+rendered without a device. Also not run: the full iOS suite after the merges, TalkBack, spoken VoiceOver, a real model turn,
+Release builds, and CI jobs behind labels.
 
 ## Found while building
 - The bot chat's own reply chip is gone. Threads and bot chat use the same block and the same draft.
