@@ -1,14 +1,11 @@
-// W3-Chat S2g (Grok Bot hands-on RM-05/11): the bot chat's reply quote and unread tracking state,
-// and the layer around the v1 timeline that holds the message actions and unread pill.
-// BotChat (App.tsx) owns the composer; this hook only tells it what to send with a reply and when a send happened.
+// W3-Chat S2g (Grok Bot hands-on RM-05/11): the bot chat's unread tracking state, and the layer around the v1 timeline
+// that holds the message actions and unread pill. BotChat owns the composer and the quote a reply puts on it.
 import { useReducer, useState, type ReactNode } from "react";
 import type { BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
 import type { LogLine } from "../host/wire.ts";
-import { botAnswers, latestReadUserMessage, replyExcerpt, withReplyQuote, type BotAnswer } from "./botChatText.ts";
+import { botAnswers, latestReadUserMessage, type BotAnswer } from "./botChatText.ts";
 import { initialUnread, unreadReducer, type UnreadAction, type UnreadState } from "./botChatUnread.ts";
 import { BotTimelineOverlay } from "./BotTimelineOverlay.tsx";
-import { BotActionChip, CloseGlyph, ReplyGlyph } from "./BotSvgChips.tsx";
-import { useBotHomeCopy } from "./copy.ts";
 import "./botChatPolish.css";
 import "../motion/microMotion.css";
 
@@ -18,13 +15,10 @@ export interface BotChatPolish {
   readonly latestReadUserMessageId: string | null;
   /** When that message was sent, shown beside its Read receipt; null when the log does not say. */
   readonly latestReadUserMessageSentAt: string | null;
-  readonly reply: BotAnswer | null;
+  /** Quotes an answer on the composer. */
   readonly startReply: (answer: BotAnswer) => void;
-  readonly cancelReply: () => void;
-  /** The text to send: the typed message with the reply's quote above it (slash commands go out unquoted). */
-  readonly quoteOutgoing: (outgoing: string, typed: string) => string;
-  /** Called after a message went out with the reply it quoted (null when none); a reply chosen meanwhile stays. */
-  readonly afterSend: (quoted: BotAnswer | null) => void;
+  /** Called after a message went out. */
+  readonly afterSend: () => void;
   readonly unread: UnreadState;
   readonly dispatchUnread: (action: UnreadAction) => void;
   /** The message ids of the answer under the unread divider: a new bubble group starts there (V1ThreadTimeline botGroupBreakIds). */
@@ -33,19 +27,14 @@ export interface BotChatPolish {
 
 const breakSet = (key: string): ReadonlySet<string> => new Set(key === "" ? [] : key.split("\u0000"));
 
-interface PolishView {
-  readonly threadId: string | null;
-  readonly replyKey: string | null;
-}
-
-export function useBotChatPolish({ threadId, lines, resultSeed, caughtUp, focusComposer }: {
+export function useBotChatPolish({ threadId, lines, resultSeed, caughtUp, onReply }: {
   readonly threadId: string | null;
   readonly lines: readonly LogLine[] | undefined;
   /** What the lines dropped by a thread_reset showed about delivered results (host/botNotifyDedup.ts). */
   readonly resultSeed?: BotResultWatermarkSeed | undefined;
   /** The thread view finished replaying its log; answers before that are history, never new. */
   readonly caughtUp: boolean;
-  readonly focusComposer: () => void;
+  readonly onReply: (answer: BotAnswer) => void;
 }): BotChatPolish {
   const answers = botAnswers(lines, resultSeed);
   const readUserMessage = latestReadUserMessage(lines);
@@ -55,10 +44,6 @@ export function useBotChatPolish({ threadId, lines, resultSeed, caughtUp, focusC
   if (unread.threadId !== threadId) dispatchUnread({ type: "reset", threadId, keys });
   else if (unreadReducer(unread, { type: "answers", keys, baseline: !caughtUp }) !== unread) dispatchUnread({ type: "answers", keys, baseline: !caughtUp });
 
-  const [view, setView] = useState<PolishView>({ threadId, replyKey: null });
-  if (view.threadId !== threadId) setView({ threadId, replyKey: null });
-  const current = view.threadId === threadId ? view : { threadId, replyKey: null };
-  const reply = answers.find((answer) => answer.key === current.replyKey) ?? null;
   // One set per divider position (adjusted while rendering, as above), so the timeline's row pass reruns only when the
   // divider moves.
   const breakKey = unread.dividerKey === null ? "" : (answers.find((answer) => answer.key === unread.dividerKey)?.ids.join("\u0000") ?? "");
@@ -71,20 +56,8 @@ export function useBotChatPolish({ threadId, lines, resultSeed, caughtUp, focusC
     answers,
     latestReadUserMessageId: readUserMessage?.messageId ?? null,
     latestReadUserMessageSentAt: readUserMessage?.sentAt ?? null,
-    reply,
-    startReply: (answer) => {
-      setView((v) => ({ ...v, replyKey: answer.key }));
-      focusComposer();
-    },
-    cancelReply: () => {
-      setView((v) => ({ ...v, replyKey: null }));
-      focusComposer();
-    },
-    quoteOutgoing: (outgoing, typed) => (reply && !typed.trimStart().startsWith("/") ? withReplyQuote(reply.text, outgoing) : outgoing),
-    afterSend: (quoted) => {
-      if (quoted) setView((v) => (v.replyKey === quoted.key ? { ...v, replyKey: null } : v));
-      dispatchUnread({ type: "sent" });
-    },
+    startReply: onReply,
+    afterSend: () => dispatchUnread({ type: "sent" }),
     unread,
     dispatchUnread,
     groupBreakIds,
@@ -108,42 +81,6 @@ export function BotChatTranscriptLayer({ polish, emptyState = null, children }: 
       </div>
       {emptyState}
       <BotTimelineOverlay root={root} polish={polish} />
-    </div>
-  );
-}
-
-/** "Replying to: …" above the composer: a full 1px outline, neutral tint, quoted answer's first words, and a close button. */
-export function BotReplyChip({ polish }: { readonly polish: BotChatPolish }) {
-  const copy = useBotHomeCopy();
-  if (!polish.reply) return null;
-  const excerpt = replyExcerpt(polish.reply.text);
-  return (
-    <div data-composer-lane="" style={{ paddingBottom: 6 }}>
-      <div
-        data-bot-reply-chip=""
-        style={{
-          alignItems: "center",
-          backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F7F7F8))",
-          border: "1px solid var(--border-subtle, var(--goat2-border-strong, #DADADA))",
-          borderRadius: "var(--radius-row)",
-          boxSizing: "border-box",
-          color: "var(--goat2-ink, #0D0D0D)",
-          display: "flex",
-          fontFamily: 'var(--font-sans)',
-          fontSize: 12,
-          gap: 6,
-          lineHeight: "16px",
-          minWidth: 0,
-          padding: "4px 4px 4px 10px",
-        }}
-      >
-        <span style={{ color: "var(--goat2-muted, #5D5D5D)", display: "inline-flex", flexShrink: 0 }}><ReplyGlyph /></span>
-        <span style={{ color: "var(--goat2-muted, #5D5D5D)", flexShrink: 0, fontWeight: 500 }}>{copy.replyingTo}:</span>
-        <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{excerpt}</span>
-        <BotActionChip variant="icon" aria-label={copy.cancelReply} onClick={polish.cancelReply}>
-          <CloseGlyph />
-        </BotActionChip>
-      </div>
     </div>
   );
 }

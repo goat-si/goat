@@ -81,6 +81,7 @@ import { AssistantSelectionToolbar } from "./AssistantSelectionToolbar";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { type AssistantCitationRequest } from "./AssistantCitationSource";
 import { useAssistantCitationTarget } from "./useAssistantCitationTarget";
+import { revealMessage } from "../../quote/revealMessage.ts";
 import { resolveCitationPhase, type CitedHistory } from "./citationProcedure";
 import {
   resolveTimelineIsAtEnd,
@@ -181,6 +182,8 @@ export interface MessagesTimelineHistoryControls {
   readonly onLoadEarlier: (throughEntryId?: string) => void;
 }
 interface MessagesTimelineProps {
+  /** The timeline's id of a message the host names in a quote. */
+  resolveMessageId?: (hostId: string) => string;
   citationRequest?: AssistantCitationRequest | null;
   citationHistory?: CitedHistory;
   onCiteAssistantText?: (
@@ -310,6 +313,7 @@ export function MessagesTimeline(props: MessagesTimelineProps) {
   );
 }
 const ConversationTimeline = memo(function ConversationTimeline({
+  resolveMessageId,
   citationRequest = null,
   citationHistory = CITED_HISTORY_LOADING,
   onCiteAssistantText,
@@ -1214,6 +1218,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const stableForkFromRun = useStableCallback((...args: Parameters<NonNullable<typeof onForkFromRun>>) => onForkFromRun!(...args));
   const stableRollbackCheckpoint = useStableCallback(onRollbackCheckpoint);
   const stableRetryWorkspacePreparation = useStableCallback((...args: Parameters<NonNullable<typeof onRetryWorkspacePreparation>>) => onRetryWorkspacePreparation!(...args));
+  const stableRevealMessage = useStableCallback((messageId: string) =>
+    revealMessage({ rows, messageId: resolveMessageId?.(messageId) ?? messageId, list: listRef.current, container: timelineViewportElement, onNavigate: navigateTimeline, viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET }));
   const sharedState: TimelineRowSharedState = {
     citationRequest: readyCitationRequest,
     listRef,
@@ -1230,6 +1236,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onRevertToTurnCount: stableRevertToTurnCount,
     onRunShellCommand,
     findActive,
+    onRevealMessage: stableRevealMessage,
     onImageExpand,
     onFileOpen,
     onUseArtifactTemplate,

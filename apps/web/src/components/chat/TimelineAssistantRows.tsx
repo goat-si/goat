@@ -19,12 +19,10 @@ import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import ChatMarkdown from "../ChatMarkdown";
 import { DownloadIcon, EyeIcon, GitForkIcon, ReplyIcon } from "~/components/solar";
 import { PierreEntryIcon } from "./PierreEntryIcon";
-import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
-import { responseContextRecord } from "~/lib/composerContextRecords";
-import { readResponseSubagents } from "~/state/responseSubagents";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { replyHolderIsHeld, useReplyToResponseAvailable } from "./composerReply";
 import { replyFromTimeline } from "./composerReplyTarget";
+import { quoteMessage } from "../../quote/quotedMessage.ts";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { ProposedPlanCard } from "./ProposedPlanCard";
@@ -422,31 +420,13 @@ function AssistantReplyButton({
   }
 
   const reply = (button: HTMLButtonElement) => {
-    // The meta row can sit below trailing tool rows, so the message may be virtualized away.
-    const source = [
-      ...document.querySelectorAll<HTMLElement>("[data-assistant-citation-source]"),
-    ].find(
-      (element) =>
-        element.dataset.assistantCitationSource === message.id &&
-        element.dataset.assistantCitationThread === threadRef.threadId &&
-        element.dataset.assistantCitationEnvironment === threadRef.environmentId,
-    );
-    const opening = captureAssistantMessageOpening(source ?? null, message.text);
-    if (!opening) return;
     const outcome = replyFromTimeline(
       button,
-      responseContextRecord({
-        citation: {
-          version: 1,
-          environmentId: threadRef.environmentId,
-          threadId: sourceThreadId,
-          messageId: message.id,
-          ...opening,
-        },
-        itemId,
-        // The server keeps only subagents the holding thread ran, as this thread's projection lists.
-        subagents:
-          sourceThreadId === threadRef.threadId ? readResponseSubagents(threadRef, itemId) : [],
+      quoteMessage({
+        markdown: message.text,
+        messageId: message.id,
+        authorKind: "agent",
+        sourceThreadId: sourceThreadId === threadRef.threadId ? undefined : sourceThreadId,
       }),
     );
     if (outcome === "replying") return;

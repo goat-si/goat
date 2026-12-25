@@ -1388,6 +1388,21 @@ export const OrchestrationV2ModelSwitch = Schema.Struct({
 });
 export type OrchestrationV2ModelSwitch = typeof OrchestrationV2ModelSwitch.Type;
 
+/** The message a user message quotes (GOAT 2's QuotedMessage). legacy: it was saved as a > block above the text. */
+export const QuotedMessageView = Schema.Struct({
+  excerpt: Schema.String,
+  messageId: Schema.optional(Schema.String),
+  selectedText: Schema.optional(Schema.String),
+  authorLabel: Schema.optional(Schema.String),
+  /** person, bot, agent, or a kind a newer host adds. */
+  authorKind: Schema.optional(Schema.String),
+  authorBotId: Schema.optional(Schema.String),
+  sourceThreadId: Schema.optional(Schema.String),
+  sourceMachineId: Schema.optional(Schema.String),
+  legacy: Schema.optional(Schema.Boolean),
+});
+export type QuotedMessageView = typeof QuotedMessageView.Type;
+
 const OrchestrationV2TurnItemBaseFields = {
   /** Wire-only cursor for collapsed work; persisted items keep their complete history. */
   deferredWork: Schema.optionalKey(
@@ -1471,6 +1486,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     ...OrchestrationV2CreationFields,
     type: Schema.Literal("user_message"),
     messageId: MessageId,
+    quotedMessage: Schema.optional(QuotedMessageView),
     scheduledTaskId: Schema.optional(ScheduledTaskId),
     senderThreadId: Schema.optional(ThreadId),
     /** Kept so stored rows and older clients decode; the server no longer writes or reads it. */
@@ -2431,6 +2447,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     ...OrchestrationV2CreationFields,
     type: Schema.Literal("user_message"),
     messageId: MessageId,
+    quotedMessage: Schema.optional(QuotedMessageView),
     scheduledTaskId: Schema.optional(ScheduledTaskId),
     senderThreadId: Schema.optional(ThreadId),
     /** Kept so stored rows and older clients decode; the server no longer writes or reads it. */

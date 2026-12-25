@@ -1,6 +1,7 @@
 import { copyMessageSnapshot } from "./copySnapshot";
 import { useWebT } from "~/i18n/index";
 import { useTimelineBranch } from "../../timeline/threadContext";
+import { SentQuote } from "../../quote/SentQuote.tsx";
 import { BranchSwitcher } from "../../timeline/BranchSwitcher";
 import { EditUserMessageButton, ForkUserMessageButton } from "../../timeline/UserMessageActions";
 import { DeferredUserMessageInlineEditor } from "../../timeline/deferredRewindBranchDialog";
@@ -598,6 +599,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
       {userMessage.standingInstructions ? (
         <UserMessageStandingInstructions block={userMessage.standingInstructions} />
       ) : null}
+      {row.message.quotedMessage ? <SentQuote quote={row.message.quotedMessage} onReveal={ctx.onRevealMessage} /> : null}
       <div onCopyCapture={onBodyCopyCapture}>
         <CollapsibleUserMessageBody
           text={resolvedContext.text}
@@ -727,7 +729,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           </Tooltip>
           <div className="flex items-center gap-0.5">
             {canRewindThisRow ? (
-              <EditUserMessageButton disabled={branchDisabled} editing={editing !== null} onClick={() => branchCtx.onOpenRewind({ runId, messageId: row.message.id, messageText: plainText })} />
+              <EditUserMessageButton disabled={branchDisabled} editing={editing !== null} onClick={() => branchCtx.onOpenRewind({ runId, messageId: row.message.id, messageText: plainText, ...(row.message.quotedMessage?.legacy ? { legacyQuote: row.message.quotedMessage } : {}) })} />
             ) : null}
             {canForkThisRow ? <ForkUserMessageButton messageId={row.message.id} itemId={row.projectedItem ? String(row.projectedItem.item.id) : null} /> : null}
             {copyButton}

@@ -25,6 +25,8 @@ import { GitForkIcon } from "../components/solar/index.tsx";
 import type { MessagesTimelineRow } from "../components/chat/MessagesTimeline.logic.ts";
 import { TimelineRowCtx } from "../components/chat/timelineRowContext.ts";
 import { useComposerReplyTarget } from "../components/chat/composerReplyTarget.ts";
+import { quoteMessage } from "../quote/quotedMessage.ts";
+import { hostInputId, timelineMessageId } from "../quote/revealMessage.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import { useDiffPanelStore } from "../diffPanelStore.ts";
 import { openDiffTab, openPanelTab } from "../rightPanel/openPanelTab.ts"; import { PanelThreadContext } from "../rightPanel/panelThreadContext.ts";
@@ -265,7 +267,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   }, [attachComposerReplyTarget, composerHandleRef, hasActiveComposer, threadId]);
 
   const handleCiteAssistantText = (citation: AssistantCitation): boolean =>
-    composerHandleRef.current?.replyToResponse(citation) ?? false;
+    composerHandleRef.current?.replyToResponse(quoteMessage({ markdown: citation.text, selected: citation.text, messageId: citation.messageId, authorKind: "agent", sourceThreadId: citation.threadId === threadId ? undefined : citation.threadId })) ?? false;
 
   // Close the fork popover and rollback dialog when switching threads (in the render that sees
   // the new thread, so the old thread's popover never paints over it).
@@ -771,7 +773,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const timelineRuns = runsProp ?? deriveHandoffTimelineRuns(projected.runs, lines, card?.engine);
   const branchCtrl = useTimelineBranchController({
     client, threadId, isRemoteThread, remoteMachineKnown: card?.machine != null && card.kind !== "bot", stopped, isWorking, isRevertingCheckpoint, composedRuns: composed?.runs ?? null, branches: projectedLines.branches, runs: projectedLines.runs,
-    readyHostTurns, supportsConversationRollback, threadStartCheckpointAvailable, completedRunCount, onConfirmRestoreFiles: confirmRestoreFiles,
+    readyHostTurns, supportsConversationRollback, threadStartCheckpointAvailable, completedRunCount, hostMessageId: (id) => hostInputId(lines, id), onConfirmRestoreFiles: confirmRestoreFiles,
   });
 
   return (
@@ -813,6 +815,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
             awaitingUser={awaitingUser}
             awaitingRequestId={awaitingRequestId}
             listRef={listRef}
+            resolveMessageId={(id) => timelineMessageId(lines, id)}
             timelineEntries={entries}
             cloudRun={cloudRun}
             latestRun={latestRun}

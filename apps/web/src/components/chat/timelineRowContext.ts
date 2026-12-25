@@ -58,6 +58,8 @@ export interface TimelineRowSharedState {
   onAppFullscreenChange: (rowId: string, fullscreen: boolean) => void;
   onRunShellCommand: ((command: string) => void) | undefined;
   findActive: boolean;
+  /** Scrolls to a message by the host's id for it; false when it has no row now. */
+  onRevealMessage: (messageId: string) => boolean;
   onImageExpand: (preview: ExpandedImagePreview) => void;
   displayThreadKey?: string;
   onOpenTurnDiff: OpenTurnDiff | undefined;

@@ -2,7 +2,6 @@
 // Quoted replies: the plain words of a quote block, messages saved before quotes were a field of their own, and the
 // text an older host gets (docs/design/devlog/2026-12-25-quote-reply-ux.md). Both files work on code points and answer
 // the same, held by crates/goat2-client-core/tests/fixtures/quoted-reply.json.
-import type { QuotedMessage } from "@goat2/contracts-rs";
 import { stripInlineMarks } from "./shared/inlineMarkText.ts";
 
 const EXCERPT_MAX = 600;
@@ -50,7 +49,7 @@ export function isSlashCommand(text: string): boolean {
 }
 
 /** The text with the quote written above it: what a host without host_status.quotedReply receives. */
-export function fallbackText(quote: QuotedMessage, text: string): string {
+export function fallbackText(quote: { readonly excerpt: string; readonly selectedText?: string | undefined }, text: string): string {
   if (isSlashCommand(text)) return text;
   const lines = normal(quote.selectedText ?? quote.excerpt).trim().split("\n");
   return lines.map((line) => (line.trim() === "" ? ">\n" : "> " + line + "\n")).join("") + "\n" + text;
@@ -150,7 +149,7 @@ function blockText(line: string): string {
 const spaced = (line: string): string => line.trim().split(/\s+/).join(" ");
 
 function inline(text: readonly string[], depth = 0): string {
-  let out = "";
+  const out: string[] = [];
   const closers = new Set<number>();
   // A mark whose closer was looked for in vain is not looked for again, so a line of openers stays linear.
   const missing = new Set<string>();
@@ -161,7 +160,7 @@ function inline(text: readonly string[], depth = 0): string {
       continue;
     }
     if (c === "\\" && isPunctuation(text[at + 1])) {
-      out += text[at + 1] ?? "";
+      out.push(text[at + 1] ?? "");
       at += 2;
       continue;
     }
@@ -170,7 +169,7 @@ function inline(text: readonly string[], depth = 0): string {
       const start = at + count;
       const end = missing.has(c + count) ? -1 : closingTicks(text, start, count);
       if (end < 0) missing.add(c + count);
-      out += text.slice(end < 0 ? at : start, end < 0 ? start : end).join("");
+      out.push(text.slice(end < 0 ? at : start, end < 0 ? start : end).join(""));
       at = end < 0 ? start : end + count;
       continue;
     }
@@ -179,7 +178,7 @@ function inline(text: readonly string[], depth = 0): string {
       const open = image ? at + 1 : at;
       const found = link(text, open);
       if (found) {
-        out += inline(text.slice(open + 1, found.label), depth + 1);
+        out.push(inline(text.slice(open + 1, found.label), depth + 1));
         at = found.end;
         continue;
       }
@@ -187,8 +186,8 @@ function inline(text: readonly string[], depth = 0): string {
     const close = c === "<" ? tag(text, at) : -1;
     if (close >= 0) {
       const inner = text.slice(at + 1, close).join("");
-      if (inner.startsWith("http://") || inner.startsWith("https://")) out += inner;
-      else if (inner.toLowerCase().startsWith("br")) out += " ";
+      if (inner.startsWith("http://") || inner.startsWith("https://")) out.push(inner);
+      else if (inner.toLowerCase().startsWith("br")) out.push(" ");
       at = close + 1;
       continue;
     }
@@ -204,14 +203,14 @@ function inline(text: readonly string[], depth = 0): string {
         }
         missing.add(c + count);
       }
-      out += text.slice(at, start).join("");
+      out.push(text.slice(at, start).join(""));
       at = start;
       continue;
     }
-    out += c;
+    out.push(c);
     at++;
   }
-  return out;
+  return out.join("");
 }
 
 function run(text: readonly string[], at: number): number {

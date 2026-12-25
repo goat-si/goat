@@ -2200,7 +2200,6 @@
   "src/state/queries.test.tsx",
   "src/state/queries.ts",
   "src/state/quietThreadShell.test.tsx",
-  "src/state/responseSubagents.ts",
   "src/state/review.reconnect.test.ts",
   "src/state/review.ts",
   "src/state/server.test.ts",

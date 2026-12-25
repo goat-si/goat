@@ -45,7 +45,7 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
   const followUpRef = useLatestRef(followUp);
   const cardRef = useLatestRef(card);
   // Ask's insert goes through the same path as typing (dock.onInput), so an open question's typed answer follows it.
-  const typeRef = useLatestRef({ draft, onInput: dock.onInput });
+  const typeRef = useLatestRef({ draft, onInput: dock.onInput, setQuote: composer.setQuotedMessage, quotes: dock.active !== "question" && !editing });
   // The new-thread page publishes too (under NEW_THREAD_COMPOSER), so a Browser tab's Ask can start a thread about a page;
   // it has no thread to follow up yet, so its send never goes out (only a real thread's composer is asked to send).
   const publishes = card === null ? sideChatOf === undefined && !pending : !card.sideChatOf && sideChatOf === undefined;
@@ -59,10 +59,15 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
           ? followUpRef.current(
               cardRef.current,
               text,
-              options?.contextRecords?.length ? { contextRecords: options.contextRecords } : undefined,
+              { ...(options?.contextRecords?.length ? { contextRecords: options.contextRecords } : {}), ...(options?.quotedMessage ? { quotedMessage: options.quotedMessage } : {}) },
             )
           : Promise.resolve(false),
-      getDraft: () => typeRef.current.draft,
+      quote: (quote) => {
+        if (!typeRef.current.quotes) return false;
+        typeRef.current.setQuote(quote);
+        requestAnimationFrame(() => inputRef.current?.focusAtEnd());
+        return true;
+      },
       focusAtEnd: () => inputRef.current?.focusAtEnd(),
       // P3-B Ask: the text joins the draft and the composer takes focus with the caret at the end.
       insert: (text) => {
@@ -109,10 +114,10 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
     }
     setSendingToMain(true);
     await (async () => {
-      if (await mainComposer.send(`${FROM_SIDE_CHAT_PREFIX} ${text}`, snapshot.contextRecords.length > 0 ? { contextRecords: snapshot.contextRecords } : undefined)) {
+      if (await mainComposer.send(`${FROM_SIDE_CHAT_PREFIX} ${text}`, { ...(snapshot.contextRecords.length > 0 ? { contextRecords: snapshot.contextRecords } : {}), ...(snapshot.quotedMessage ? { quotedMessage: { ...snapshot.quotedMessage, sourceThreadId: snapshot.quotedMessage.sourceThreadId ?? sideChatOf.id } } : {}) })) {
         setError(null);
         void noteSentSecrets(threadKey(sideChatOf.id, sideChatOf.machine), text).catch(() => undefined);
-        composer.clearAfterSend(snapshot.text, snapshot.largePastes);
+        composer.clearAfterSend(snapshot.text, snapshot.largePastes, snapshot.quotedMessage);
       }
     })().finally(() => { if (mounted.current) setSendingToMain(false); });
   };

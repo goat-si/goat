@@ -27,7 +27,7 @@ import { moveNewThreadSecrets } from "../../composer/composerSecretStore.ts";
 import { noteSentSecrets } from "../../composer/composerSecretUi.ts";
 import { pullRequestSearchContext } from "../../composer/pullRequestSearchContext.ts";
 import { hasBlockingOpenRequest } from "../../composer/threadComposerBanners.ts";
-import type { ChatAttachmentInput, ComposerContextRecord, MachineRef } from "@goat2/contracts-rs";
+import type { ChatAttachmentInput, ComposerContextRecord, MachineRef, QuotedMessage } from "@goat2/contracts-rs"; import { fallbackText } from "@goat2/client/quoted-reply"; import { ComposerQuote } from "../../quote/ComposerQuote.tsx";
 import { useProviderEntries, useProvidersRefused } from "../../providers/context.tsx";
 import type { CommandBody, ThreadCard } from "../../host/wire.ts";
 import { FENCED_TEXT, preparationFailed } from "../../host/store.ts";
@@ -314,8 +314,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
     locale,
   });
-  const copyOutboxToComposer = useStableCallback((rawText: string) => {
-    const collapsed = collapseV1CapabilityContextForDraft(rawText);
+  const copyOutboxToComposer = useStableCallback((rawText: string, quote?: QuotedMessage) => {
+    const collapsed = collapseV1CapabilityContextForDraft(rawText); composer.setQuotedMessage(quote ?? null);
     if (editing !== null) {
       setEditing(null);
       setEditingBlocks("");
@@ -383,7 +383,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     options?: {
       readonly alternateModifier?: boolean;
       readonly attachments?: ReadonlyArray<ChatAttachmentInput>;
-      readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
+      readonly contextRecords?: ReadonlyArray<ComposerContextRecord>; readonly quotedMessage?: QuotedMessage;
     },
   ): Promise<boolean> => {
     // Lane C C5-3: the host takes nothing for a fenced thread; the text stays in the composer.
@@ -393,7 +393,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     // roster or Hub), nothing goes out.
     const pinned = hubSend.resolve(target);
     if (!pinned) return false;
-    const chat = await answerFromChat({ client, threadId: target.id, remote: Boolean(target.machine), text, hasExtras: Boolean(options?.attachments?.length || options?.contextRecords?.length), openRequests: thread.openRequests, inFlight: chatApprovalInFlight, confirm: () => hubSend.confirm(target, pinned) !== null, setError });
+    const chat = await answerFromChat({ client, threadId: target.id, remote: Boolean(target.machine), text, hasExtras: Boolean(options?.attachments?.length || options?.contextRecords?.length || options?.quotedMessage), openRequests: thread.openRequests, inFlight: chatApprovalInFlight, confirm: () => hubSend.confirm(target, pinned) !== null, setError });
     if (chat !== "fallback") return chat === "sent";
     if (!(await dock.beforeSend(text))) return false;
     if (modelChangePending(target.id)) return false;
@@ -408,7 +408,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         alternateModifier: options?.alternateModifier,
       }),
       options?.attachments,
-      options?.contextRecords,
+      options?.contextRecords, undefined, options?.quotedMessage,
     );
     return true;
   };
@@ -472,7 +472,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     snapshot: {
       readonly text: string;
       readonly largePastes: typeof composer.largePastes;
-      readonly contextRecords: ReadonlyArray<ComposerContextRecord>;
+      readonly contextRecords: ReadonlyArray<ComposerContextRecord>; readonly quotedMessage: QuotedMessage | null;
     },
     sentAttachments: ReadonlyArray<ChatAttachmentInput>,
     options?: { readonly alternateModifier?: boolean },
@@ -504,13 +504,13 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         lineComments.messageWith(previewAnnotations.messageWith(text, sentAnnotations), sentComments),
         uploads.items,
       );
-      if (refusesInline(outgoingText)) return;
+      if (refusesInline(snapshot.quotedMessage ? fallbackText(snapshot.quotedMessage, outgoingText) : outgoingText)) return;
       // Text typed while the approval was being declined stays; failed sends preserve draft + largePastes.
-      if (await followUp(card, outgoingText, { ...options, ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}), ...(snapshot.contextRecords.length > 0 ? { contextRecords: snapshot.contextRecords } : {}) })) {
+      if (await followUp(card, outgoingText, { ...options, ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}), ...(snapshot.contextRecords.length > 0 ? { contextRecords: snapshot.contextRecords } : {}), ...(snapshot.quotedMessage ? { quotedMessage: snapshot.quotedMessage } : {}) })) {
         if (displayedSelection) rememberFromThread(displayedSelection);
         setError(null);
         if (text) composer.recordSent(text);
-        composer.clearAfterSend(snapshot.text, snapshot.largePastes);
+        composer.clearAfterSend(snapshot.text, snapshot.largePastes, snapshot.quotedMessage);
         if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
         lineComments.remove(card.id, sentComments.map((comment) => comment.id));
         previewAnnotations.remove(card.id, sentAnnotations.map((annotation) => annotation.id));
@@ -973,7 +973,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           triggerMenu={<V1ComposerTriggerMenu issueSearchAvailable={triggers.issueSearchAvailable} open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} errorText={triggers.errorText} onRetrySearch={triggers.onRetrySearch} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}
-          input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor draftIdentity={`${keepsSideDraft ? "side" : "thread"}:${draftKey ?? "new"}:${editing ?? "draft"}`} ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? webT("thread.composerPlaceholder", undefined, locale)} suggestion={promptSuggestion} ariaLabel={webT("thread.composerAria", undefined, locale)} disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
+          input={<>{editing === null && dock.active !== "question" ? <ComposerQuote quote={composer.quotedMessage} onRemove={() => { composer.setQuotedMessage(null); inputRef.current?.focusAtEnd(); }} /> : null}{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor draftIdentity={`${keepsSideDraft ? "side" : "thread"}:${draftKey ?? "new"}:${editing ?? "draft"}`} ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? webT("thread.composerPlaceholder", undefined, locale)} suggestion={promptSuggestion} ariaLabel={webT("thread.composerAria", undefined, locale)} disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
             {...(editing === null ? { contextRecords: composer.contextRecords, onContextRecordsChange: composer.setContextRecords, draftChips: composer.draftChips, onDraftChipsChange: composer.setDraftChips } : {})}
             onChange={editing !== null ? setEditingDraft : changeDraft} onSubmit={submitFromComposer}
             onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown}

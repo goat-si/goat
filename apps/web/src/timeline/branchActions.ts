@@ -2,6 +2,8 @@
 // owns the inline user-message editor (Edit on the hover bar): resend through rewind_branch, or restore files only.
 import { useRef, useState } from "react";
 import type { ThreadBranchProjection } from "@goat2/client";
+import { fallbackText } from "@goat2/client/quoted-reply";
+import type { QuotedMessageView } from "@goat2/contracts";
 import type { TurnCheckpoint } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useHostStatusFlag } from "../host/hostStatusFlag.ts";
@@ -23,6 +25,8 @@ export interface RewindBranchDialogRequest {
   /** The edited user message: one run can carry several queued messages, so the run alone does not name the row. */
   readonly messageId: string;
   readonly messageText: string;
+  /** The quote saved in the message's own text: the edit writes it back above the new text. */
+  readonly legacyQuote?: QuotedMessageView | undefined;
   /** Ready checkpoint turn matching the rewind parent (0 for before Turn 1, or parent run's turn); null if unavailable. */
   readonly checkpointTurn: number | null;
 }
@@ -93,15 +97,18 @@ export async function executeRewindBranch(input: {
   readonly threadId: string;
   readonly targetRunId: string;
   readonly newText?: string | undefined;
+  /** The host's id of the edited message, whose quote the new one keeps. */
+  readonly editedInputId?: string | undefined;
   readonly restoreCheckpointTurn?: number | undefined;
   readonly expectedPlanHash?: string | undefined;
   readonly completedRunCount?: number | undefined;
 }): Promise<RewindBranchOutcome> {
-  const { client, threadId, targetRunId, newText, restoreCheckpointTurn, expectedPlanHash, completedRunCount } = input;
+  const { client, threadId, targetRunId, newText, editedInputId, restoreCheckpointTurn, expectedPlanHash, completedRunCount } = input;
   const body = {
     threadId,
     targetRunId,
     ...(newText !== undefined ? { newText } : {}),
+    ...(editedInputId !== undefined ? { editedInputId } : {}),
     ...(restoreCheckpointTurn !== undefined ? { restoreCheckpointTurn } : {}),
     ...(expectedPlanHash !== undefined ? { expectedPlanHash } : {}),
   };
@@ -182,6 +189,8 @@ export function useTimelineBranchController(input: {
   readonly supportsConversationRollback: boolean;
   readonly threadStartCheckpointAvailable: boolean;
   readonly completedRunCount: number;
+  /** The host's id of a user message in the timeline; undefined when its log line is not loaded. */
+  readonly hostMessageId: (messageId: string) => string | undefined;
   /** Asks before restoring files to `turn` (CheckpointRollbackDialog) when no previewed plan was confirmed inline. */
   readonly onConfirmRestoreFiles: (turn: number) => void;
 }) {
@@ -200,6 +209,7 @@ export function useTimelineBranchController(input: {
     supportsConversationRollback,
     threadStartCheckpointAvailable,
     completedRunCount,
+    hostMessageId,
     onConfirmRestoreFiles,
   } = input;
   const [dialog, setDialog] = useState<EditTarget | null>(null);
@@ -231,9 +241,9 @@ export function useTimelineBranchController(input: {
     }),
   };
 
-  const openRewind = (next: { readonly runId: string; readonly messageId: string; readonly messageText: string }) => {
+  const openRewind = (next: { readonly runId: string; readonly messageId: string; readonly messageText: string; readonly legacyQuote?: QuotedMessageView | undefined }) => {
     if (!enabled || isWorking || isRevertingCheckpoint || inFlightRef.current) return;
-    setDialog({ threadId, targetRunId: next.runId, messageId: next.messageId, messageText: next.messageText, planServed: planSupported });
+    setDialog({ threadId, targetRunId: next.runId, messageId: next.messageId, messageText: next.messageText, legacyQuote: next.legacyQuote, planServed: planSupported });
   };
 
   const switchBranch = (targetRunId: string) => {
@@ -270,7 +280,8 @@ export function useTimelineBranchController(input: {
       client,
       threadId: request.threadId,
       targetRunId: activeDialog.targetRunId,
-      newText: params.newText,
+      newText: request.legacyQuote ? fallbackText(request.legacyQuote, params.newText) : params.newText,
+      editedInputId: hostMessageId(request.messageId),
       restoreCheckpointTurn: params.restoreCheckpointTurn,
       expectedPlanHash: params.expectedPlanHash,
       completedRunCount,
