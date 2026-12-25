@@ -21,11 +21,15 @@ class ArtifactHost implements Transport {
   readonly sent: ClientFrame[] = [];
   versions = [version(2, false), version(1, true)];
   refusePin: string | null = null;
+  /** host_status.artifactLibrary; null: the host has not answered. */
+  library: boolean | null = null;
   private readonly frames = new Set<(frame: HostFrame) => void>();
   send(frame: ClientFrame): void {
     this.sent.push(frame);
     const reply = (value: Record<string, unknown>) => this.emit({ type: "command_result", reqId: (frame as { reqId: string }).reqId, ok: true, value } as HostFrame);
-    if (frame.type === "artifact_get") reply({ artifactDetail: { artifact: record, versions: this.versions } });
+    if (frame.type === "subscribe_host_status" && this.library !== null) this.emit({ type: "host_status", subId: frame.subId, artifacts: true, ...(this.library ? { artifactLibrary: true } : {}) } as unknown as HostFrame);
+    else if (frame.type === "artifact_mark_opened") reply({ artifactDetail: { artifact: { ...record, lastOpenedAtMs: 1 }, versions: this.versions } });
+    else if (frame.type === "artifact_get") reply({ artifactDetail: { artifact: record, versions: this.versions } });
     else if (frame.type === "artifact_read_text") reply({ artifactText: { artifact: record, version: this.versions[0], text: "# Plan" } });
     else if (frame.type === "artifact_delete") reply({ artifactDeleted: { artifact: record, replayed: false } });
     else if (frame.type === "artifact_set_starred") reply({ artifactDetail: { artifact: { ...record, starred: frame.starred }, versions: this.versions } });
@@ -250,5 +254,28 @@ describe("ArtifactViewer retention pins", () => {
     await flush();
     expect(container.querySelector("[data-artifact-notice]")?.textContent).toContain("25");
     expect(pinButton(container)?.getAttribute("aria-pressed")).toBe("false");
+  });
+});
+
+describe("ArtifactViewer opened artifacts", () => {
+  const opened = (host: ArtifactHost) => host.sent.filter((f) => f.type === "artifact_mark_opened");
+
+  it("reports the artifact it shows as opened once, however often it reads it again", async () => {
+    const host = new ArtifactHost();
+    host.library = true;
+    const container = await render(host);
+    expect(opened(host)).toMatchObject([{ artifactId: "art_1" }]);
+    const reads = host.sent.filter((f) => f.type === "artifact_get").length;
+    act(() => pinButton(container)!.click());
+    await flush();
+    expect(host.sent.filter((f) => f.type === "artifact_get").length).toBeGreaterThanOrEqual(reads);
+    expect(opened(host)).toHaveLength(1);
+  });
+
+  it("reports nothing to a host without the library", async () => {
+    const host = new ArtifactHost();
+    host.library = false;
+    await render(host);
+    expect(opened(host)).toEqual([]);
   });
 });

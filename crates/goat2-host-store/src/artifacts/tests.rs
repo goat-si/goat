@@ -40,6 +40,7 @@ pub(super) fn create_req(title: &str, text: &str) -> CreateArtifact {
         thread_id: None,
         origin: Default::default(),
         capabilities: Default::default(),
+        labels: Default::default(),
         text: text.into(),
     }
 }
@@ -1133,6 +1134,7 @@ fn pre_migration_sqlite_safety_backup_captures_v3_snapshot_and_sweeps_stale_temp
     drop(store);
     {
         let conn = rusqlite::Connection::open(&db_path).unwrap();
+        schema_v5::undo(&conn);
         conn.execute_batch(
             "PRAGMA foreign_keys = OFF;
              CREATE TABLE artifacts_v3 (
@@ -1215,6 +1217,7 @@ fn pre_migration_sqlite_safety_backup_captures_v3_snapshot_and_sweeps_stale_temp
     let original_bak_bytes = std::fs::read(&backup_path).unwrap();
     {
         let conn = rusqlite::Connection::open(&db_path).unwrap();
+        schema_v5::undo(&conn);
         conn.execute_batch(
             "PRAGMA foreign_keys = OFF;
              CREATE TABLE artifacts_v3_retry (

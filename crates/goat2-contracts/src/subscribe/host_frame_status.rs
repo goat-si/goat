@@ -513,6 +513,16 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_artifacts: bool,
+                /// This host serves the artifact library: `artifact_query`, `artifact_facets`,
+                /// `artifact_previews`, `artifact_set_archived`, `artifact_set_purpose` and
+                /// `artifact_mark_opened`. Omitted when false, which is also what a host before it sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                artifact_library: bool,
+                /// This host forwards those frames to the machine they name. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_artifact_library: bool,
                 /// This host keeps thread groups and serves `subscribe_thread_groups`, `orchestration_change` and the
                 /// `thread_group.*` and `thread.force_stop` agent tools (capability
                 /// [crate::THREAD_GROUPS_CAPABILITY]). Omitted when false, which is also what a host before it sends.
@@ -958,31 +968,6 @@ macro_rules! host_frame_status {
             /// sessions themselves).
             TemporaryWebSessionAlert {
                 alert: crate::TemporaryWebSessionAlert,
-            },
-            /// An alert the host let through for the phone (capability `phone_alerts/1`): the same decision as
-            /// its push doorbell (output gate, bot alerts, finished-turn mode, quiet hours, desktop hold and
-            /// presence), sent the moment it is admitted, so a `notification_dismissed` for it always comes
-            /// after. Host-wide and unsolicited, sent only to paired phone connections that sent
-            /// `set_client_presence` and may read orchestration; older clients drop the unknown frame type.
-            /// `viaPush` is true when the host also sends it to its push relay under the same `eventId`, so a
-            /// phone registered there can leave it to the push.
-            /// `preview` is the first line of the reply, answer or ask as plain text (at most 160 characters),
-            /// absent when there is none or the host predates it. It travels only on this end-to-end encrypted
-            /// socket: the push relay's doorbells never carry message text.
-            PhoneAlert {
-                event_id: String,
-                kind: crate::PhoneAlertKind,
-                thread_id: crate::ThreadId,
-                #[serde(default, skip_serializing_if = "Option::is_none")]
-                #[ts(optional)]
-                bot_id: Option<String>,
-                #[serde(default, skip_serializing_if = "Option::is_none")]
-                #[ts(optional)]
-                request_id: Option<crate::RequestId>,
-                #[serde(default, skip_serializing_if = "Option::is_none")]
-                #[ts(optional)]
-                preview: Option<String>,
-                via_push: bool,
             },
         }
     };

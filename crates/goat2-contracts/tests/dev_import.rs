@@ -60,6 +60,8 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         zero_idle_bootstrap: false,
         remote_assets: false,
         remote_artifacts: false,
+        artifact_library: false,
+        remote_artifact_library: false,
         thread_groups: false,
         codex_hooks: false,
         board_ws: false,

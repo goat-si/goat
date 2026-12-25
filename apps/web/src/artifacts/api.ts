@@ -2,7 +2,7 @@
 // views, and React access to the artifacts feed (host/artifacts.ts). Every command may name another machine: the
 // connected host forwards it there when it says remoteArtifacts.
 import { useSyncExternalStore } from "react";
-import type { ArtifactDeletedValue, ArtifactSavedValue, ArtifactRecord, ArtifactRender, ArtifactRenderShell, ArtifactVersionRecord, MachineRef } from "@goat2/contracts-rs";
+import type { ArtifactPreviewsValue, ArtifactDeletedValue, ArtifactSavedValue, ArtifactRecord, ArtifactRender, ArtifactRenderShell, ArtifactVersionRecord, MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { EMPTY_ARTIFACTS_FEED, artifactsScopeKey, type ArtifactsFeed } from "../host/artifacts.ts";
 import type { CommandResult } from "../host/wire.ts";
@@ -126,6 +126,30 @@ export function updateArtifactText(client: HostClient, ref: ArtifactRef, expecte
 export function setArtifactStarred(client: HostClient, ref: ArtifactRef, starred: boolean): Promise<ArtifactAnswer<ArtifactDetail>> {
   return send(client, { type: "artifact_set_starred", artifactId: ref.artifactId, starred, ...machineField(ref.machine) })
     .then((r) => answer(r, (v) => v.artifactDetail, webT("appError.artifactStar")));
+}
+
+/** Puts an artifact away or back; its versions and its updated time stay. */
+export function setArtifactArchived(client: HostClient, ref: ArtifactRef, archived: boolean): Promise<ArtifactAnswer<ArtifactDetail>> {
+  return send(client, { type: "artifact_set_archived", artifactId: ref.artifactId, archived, ...machineField(ref.machine) })
+    .then((r) => answer(r, (v) => v.artifactDetail, webT("appError.artifactArchive")));
+}
+
+/** What the artifact is for, as the person says; null returns to the host's own rule. */
+export function setArtifactPurpose(client: HostClient, ref: ArtifactRef, purpose: string | null): Promise<ArtifactAnswer<ArtifactDetail>> {
+  return send(client, { type: "artifact_set_purpose", artifactId: ref.artifactId, purpose, ...machineField(ref.machine) })
+    .then((r) => answer(r, (v) => v.artifactDetail, webT("appError.artifactPurpose")));
+}
+
+/** The readable beginning of up to 40 versions. */
+export function readArtifactPreviews(client: HostClient, machine: MachineRef | null, versionIds: readonly string[]): Promise<ArtifactAnswer<ArtifactPreviewsValue>> {
+  return send(client, { type: "artifact_previews", versionIds, ...machineField(machine) })
+    .then((r) => answer(r, (v) => v.artifactPreviews, webT("appError.artifactOpen")));
+}
+
+/** Says that a person opened the artifact, for the library's recently opened view. */
+export function markArtifactOpened(client: HostClient, ref: ArtifactRef): Promise<ArtifactAnswer<ArtifactDetail>> {
+  return send(client, { type: "artifact_mark_opened", artifactId: ref.artifactId, ...machineField(ref.machine) })
+    .then((r) => answer(r, (v) => v.artifactDetail, webT("appError.artifactOpen")));
 }
 
 export function saveArtifactToWorkspace(client: HostClient, ref: ArtifactRef, input: { readonly threadId: string; readonly path: string; readonly version?: number; readonly overwrite?: boolean }, clientRequestId: string): Promise<ArtifactAnswer<ArtifactSavedValue>> {
