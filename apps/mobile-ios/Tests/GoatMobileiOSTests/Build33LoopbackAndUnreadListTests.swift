@@ -118,6 +118,60 @@ final class Build33LoopbackServerTests: XCTestCase {
         XCTAssertEqual(after, Self.page, "The address on screen works again without a new request to the computer")
     }
 
+    /// A page made in the background opens a listener that iOS takes. In front, the server opens again without being asked.
+    func testAListenerThatDiesInFrontOpensAgainByItself() async throws {
+        let server = LiveLoopbackAssetServer()
+        server.steadyAfter = .zero
+        server.suspend()
+        let url = try register(server), port = try XCTUnwrap(url.port)
+        server.resume()
+        let before = await body(of: url)
+        XCTAssertEqual(before, Self.page)
+        try reclaimListener(on: port)
+        try await poll("Nobody asked for the page, and it is there again") { listener(on: port) != nil }
+        let after = await body(of: url)
+        XCTAssertEqual(after, Self.page)
+        server.suspend()
+        try await waitUntilClosed(port)
+    }
+
+    /// A long suspension also costs the connection to the computer.
+    func testVisualsOutliveALostConnectionAndGoWithTheirComputer() async throws {
+        let env = "env-b33", bridge = FakeNativeClientBridge(), store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        store.savePairedMachines([PersistedPairedMachineRecord(
+            environmentID: env, nodeID: "node-b33", displayName: "Studio", remoteNoisePubB64: Data(repeating: 0x33, count: 32).base64EncodedString(),
+            relays: ["https://relay.example.test"], direct: [], hostAddress: "", routeKindRaw: ConnectionRouteKind.penRelay.rawValue
+        )])
+        let client = LiveGoatCoreClient(
+            bridge: bridge, identity: .preview, machineStore: store, reconnectBaseDelaySeconds: 30, reconnectMaxDelaySeconds: 60, enableNetworkMonitor: false
+        )
+        _ = try await client.loadWorkspaceSnapshot()
+        let socket = try XCTUnwrap(bridge.openedSockets.first).socketID
+        func report(_ state: String) async {
+            bridge.triggerWake(with: NativeChangeBatch(
+                changes: [.socketStateChanged(environmentID: env, socketID: socket, state: state, detail: nil)], hasMore: false
+            ))
+            await client.waitForDrainIdle()
+        }
+        await report("connected")
+        let scope = ThreadFeedAttachmentCacheScope(environmentID: env, threadID: "thr-1"), cache = ThreadFeedAttachmentURLCache()
+        let url = try register(.shared), port = try XCTUnwrap(url.port)
+        cache.store(scope: scope, attachmentID: "att-1", url: url, expiresAt: Date().addingTimeInterval(600))
+
+        client.handleSceneDidEnterBackground()
+        try await waitUntilClosed(port)
+        await report("disconnected")
+        XCTAssertTrue(client.lock.withLock { client.socketIDByEnv.isEmpty })
+        client.handleSceneDidBecomeActive()
+        let kept = await body(of: try XCTUnwrap(cache.validURL(scope: scope, attachmentID: "att-1")))
+        XCTAssertEqual(kept, Self.page, "The card is on screen and its page was already here")
+
+        _ = try await client.removeMachine(id: env)
+        XCTAssertNil(cache.validURL(scope: scope, attachmentID: "att-1"), "A removed computer leaves nothing behind")
+        let gone = await body(of: url)
+        XCTAssertNil(gone)
+    }
+
     /// Another app took the port meanwhile, so the saved address would ask a stranger.
     func testASavedAddressFollowsTheServerToANewPort() async throws {
         let scope = ThreadFeedAttachmentCacheScope(environmentID: "env-b33", threadID: "thr-1"), cache = ThreadFeedAttachmentURLCache()

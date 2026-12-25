@@ -34,7 +34,8 @@ final class Build33TwoWindowPresenceTests: XCTestCase {
                     firstNotificationPrompt: FirstNotificationPrompt(notifications: nil)
                 )
                 .environment(\.scenePhase, scene.phase)
-                .onChange(of: scene.phase) { _, phase in scene.delivered = phase }
+                // Also for a window that is drawn for the first time after its phase was set.
+                .onChange(of: scene.phase, initial: true) { _, phase in scene.delivered = phase }
             }
         }
 

@@ -4,6 +4,9 @@ import Darwin
 #elseif canImport(Glibc)
 import Glibc
 #endif
+#if canImport(UIKit) && !os(watchOS)
+import UIKit
+#endif
 
 /// Thread-safe broker delivering live `HostFrame::BoardUpdate` (`type: "board_update"`) frames
 /// to `LiveThreadBoardService`, scoped by `environmentID` with exact board-to-host ownership tracking.
@@ -348,7 +351,16 @@ final class LiveGitProgressBroker: @unchecked Sendable {
 /// iOS takes the sockets of a suspended app, so the listener closes in the background and opens again when it is needed, on the
 /// same port when that is still free. Addresses on screen then keep working.
 final class LiveLoopbackAssetServer: @unchecked Sendable {
-    static let shared = LiveLoopbackAssetServer()
+    static let shared: LiveLoopbackAssetServer = {
+        let server = LiveLoopbackAssetServer()
+        #if canImport(UIKit) && !os(watchOS)
+        // Before the first window is active: a web view that iOS ended in the background asks for its page again at once.
+        _ = NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { [weak server] _ in
+            server?.resume()
+        }
+        #endif
+        return server
+    }()
     private static let pathPrefix = "/mcp-app/"
 
     private struct Entry {
@@ -365,6 +377,9 @@ final class LiveLoopbackAssetServer: @unchecked Sendable {
     /// The port of the last listener, which the addresses handed out so far name.
     private var lastPort: UInt16 = 0
     private var isSuspended = false
+    private var openedAt = ContinuousClock.now
+    /// A listener that failed sooner than this is opened again only when it is needed, so a failure cannot repeat in a loop.
+    var steadyAfter: Duration = .seconds(1)
     private var entriesByPath: [String: Entry] = [:]
 
     func register(
@@ -433,22 +448,25 @@ final class LiveLoopbackAssetServer: @unchecked Sendable {
 
     /// The app is in front again. Pages that are still valid can be asked for at any moment, without a new registration.
     func resume(now: Date = Date()) {
+        lock.withLock { isSuspended = false }
+        openIfPagesRemain(now: now)
+    }
+
+    private func openIfPagesRemain(now: Date = Date()) {
         lock.withLock {
-            isSuspended = false
-            if entriesByPath.values.contains(where: { $0.expiresAt > now }) { _ = try? ensureStartedLocked() }
+            if !isSuspended, entriesByPath.values.contains(where: { $0.expiresAt > now }) { _ = try? ensureStartedLocked() }
         }
     }
 
     /// Where the page at `url` is served now: the same address, or the one on the new port when the listener had to move.
-    /// Nil when the port changed and the page is gone. Addresses of other servers come back as they are.
+    /// Nil when the page is gone. Addresses of other servers come back as they are.
     func currentURL(for url: URL, now: Date = Date()) -> URL? {
         guard url.scheme == "http", url.host == "127.0.0.1", url.path.hasPrefix(Self.pathPrefix) else { return url }
         return lock.withLock {
             guard !isSuspended else { return url }
-            let isServed = entriesByPath[url.path].map { $0.expiresAt > now } ?? false
-            let current = isServed ? (try? ensureStartedLocked()) ?? 0 : lastPort
-            guard current > 0, url.port != Int(current) else { return url }
-            guard isServed, var moved = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+            guard let entry = entriesByPath[url.path], entry.expiresAt > now else { return nil }
+            guard let current = try? ensureStartedLocked(), url.port != Int(current),
+                  var moved = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
             moved.port = Int(current)
             return moved.url
         }
@@ -462,6 +480,7 @@ final class LiveLoopbackAssetServer: @unchecked Sendable {
         listenerFD = listener.fd
         port = listener.port
         lastPort = listener.port
+        openedAt = .now
         queue.async { [weak self] in
             self?.acceptLoop(listenFD: listener.fd)
         }
@@ -552,10 +571,15 @@ final class LiveLoopbackAssetServer: @unchecked Sendable {
             }
         }
         // Forgotten before it is closed, so a new listener never shares its number with a dead one.
-        lock.withLock {
-            if listenerFD == listenFD { listenerFD = -1; port = 0 }
+        let failedWhileInUse = lock.withLock { () -> Bool in
+            guard listenerFD == listenFD else { return false }
+            listenerFD = -1
+            port = 0
+            return !isSuspended && ContinuousClock.now - openedAt >= steadyAfter
         }
         close(listenFD)
+        // iOS took a listener that was opened in the background, and the app is in front: pages on screen need a new one.
+        if failedWhileInUse { openIfPagesRemain() }
     }
 
     private func handleClient(fd: Int32) {

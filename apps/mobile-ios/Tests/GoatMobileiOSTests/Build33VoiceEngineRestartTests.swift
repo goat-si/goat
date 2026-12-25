@@ -54,7 +54,8 @@ final class Build33VoiceEngineRestartTests: XCTestCase {
             handler.value = onEvent
         }
         func recoverFromConfigurationChange() async throws {
-            restarts.value += 1
+            // Counted last, so a test that saw the count can change `failures`.
+            defer { restarts.value += 1 }
             guard failures.value > 0 else { return }
             failures.value -= 1
             if interruptsOnFailure.value { emit(.interruptionBegan) }

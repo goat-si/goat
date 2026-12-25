@@ -117,6 +117,8 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
     private var isInputTapInstalled = false
     /// The call runs on this engine. It stays true while a restart failed and there is none.
     private var needsEngine = false
+    /// The call started with a microphone, so a restart without one is a failure.
+    private var needsMicrophone = false
     private let startEngine: (@Sendable (AVAudioEngine) throws -> Void)?
     #endif
 
@@ -218,7 +220,9 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
                 needsEngine = withEngine
                 if withEngine {
                     let rate = stateLock.withLock { configuredDownlinkSampleRateHz }
+                    needsMicrophone = false
                     try prepareAndStartAudioEngineOnQueue(sampleRateHz: rate)
+                    needsMicrophone = isInputTapInstalled
                     installEngineConfigurationObserverOnQueue()
                 } else {
                     teardownEngineOnlyOnQueue()
@@ -387,14 +391,13 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
             stateLock.withLock { isPerformingSelfConfig = true }
             defer { stateLock.withLock { isPerformingSelfConfig = false } }
 
-            #if os(iOS) && canImport(AVFoundation)
-            if hardwareMode == .liveHardware {
-                try? configureAndActivateIOSAudioSessionOnQueue(speakerEnabled: snapshot.2, forEngine: true)
-            }
-            #endif
-
             #if canImport(AVFoundation)
             do {
+                #if os(iOS)
+                if hardwareMode == .liveHardware {
+                    try configureAndActivateIOSAudioSessionOnQueue(speakerEnabled: snapshot.2, forEngine: true)
+                }
+                #endif
                 try prepareAndStartAudioEngineOnQueue(sampleRateHz: snapshot.3)
             } catch {
                 GoatCoreLog.warning("Live voice audio engine did not restart: \(error.localizedDescription)")
@@ -537,6 +540,8 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
                     self?.processCapturedInputBuffer(buffer)
                 }
                 tapInstalled = true
+            } else if needsMicrophone {
+                throw LiveVoiceV2Error.transportUnavailable("The microphone did not come back.")
             }
         } else {
             engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
