@@ -34,6 +34,10 @@ Baseline `origin/goat2` 8d09bebbef (2026-12-25).
   a sign-in or a signed-out answer came first. Otherwise it is dropped, as before.
 - An earlier draft and newly typed text for one thread are joined, the earlier one first, with the pastes, chips and
   files of both. The recipient is the newer draft's.
+- A desktop 401/403 counts only when it answers the token the preload gives now and no new one comes for 20 seconds
+  (`apps/web/src/host/hostRefusal.ts`, account read and socket). A host service restarts on its own port and refuses the
+  old token first. The app notices after two health checks 5 seconds apart. Meanwhile the window is "not confirmed".
+  A `?host=` page has no preload and takes a refusal at once, as before.
 - A draft or a kept question over 16 KiB loads from IndexedDB. Until it is there the question dock takes, gives back and
   writes nothing, and typed text waits to be joined to it. Files whose write the disk refused stay the draft in memory.
 - The app quit while a question held the composer: a late confirmation keeps the message set aside, joins the message
@@ -52,7 +56,7 @@ Baseline `origin/goat2` 8d09bebbef (2026-12-25).
 | `fix/keep-text-over-host-restart` | drafts and queue over a host restart | apps/web | see the lane report (2026-12-25) |
 
 ## Verification Proofs
-- `vitest run --project unit src/host/hostRestart.test.tsx`: 47 pass. Of the first 39, 21 failed with the baseline's
+- `vitest run --project unit src/host/hostRestart.test.tsx`: 56 pass. Of the first 39, 21 failed with the baseline's
   sources. The later ones failed before their fix or with their rule removed.
   The isolation tests also pass on the baseline. Each was shown to fail with its rule removed (owner comparison, the
   authoritative answer, the sign-in in between, the `?host=` limit).
@@ -69,5 +73,3 @@ Baseline `origin/goat2` 8d09bebbef (2026-12-25).
 - An earlier draft over 16 KiB is replaced by newer typing when a key is pressed during the few milliseconds of its read
   back, or when the disk does not give it back. That is the present rule of the draft store (its spill browser test).
 - An image still being compressed at the moment of the switch is not carried over.
-- A host run as a service on a fixed port can answer an account read made with the old credential with 401 before the
-  desktop learns of the restart. That is a refusal, so it ends the wait.

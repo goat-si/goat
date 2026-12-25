@@ -5,6 +5,7 @@ import { visibleInterval } from "../lib/visibleInterval.ts";
 import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
 import { resolveHostHttpConfig, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
 import { confirmHostAccount, syncHostAccount } from "../host/hostIdentity.ts";
+import { tokenMayBeOutdated } from "../host/hostRefusal.ts";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { refreshActiveMachineIdentity } from "../identity/machineIdentity.ts";
 import type { AccountSignInFlow } from "../settings/AccountSignInSheet.tsx";
@@ -369,7 +370,7 @@ export async function refreshCloudAccountStatus(opts?: {
     return data;
   } catch (err) {
     if (read !== statusRead || epoch !== accountEpoch) return state.data;
-    if (err instanceof AccountHttpError && (err.status === 401 || err.status === 403)) confirmHostAccount(config, null);
+    if (err instanceof AccountHttpError && (err.status === 401 || err.status === 403) && !tokenMayBeOutdated(config.baseUrl, config.token)) confirmHostAccount(config, null);
     if (err instanceof AccountHttpError && err.status === 404) {
       // Host does not expose /api/account/status: keep local-only flow unblocked (including silent retries after initial 503).
       if (state.data === null && (!opts?.silent || state.phase === "loading")) {

@@ -27,6 +27,10 @@ export class RestartableHost {
   dropNext = false;
   /** Processes take attachment uploads. */
   uploads = false;
+  /** The only token the running process takes; null: any. */
+  private accepts: string | null = null;
+  /** Tokens the process refused: at the account read ("account") and at the socket's ticket ("socket"). */
+  readonly refusals: Array<{ at: "account" | "socket"; token: string }> = [];
   private endpoint: DesktopHostEndpoint = DOWN;
   private readonly listeners = new Set<(next: DesktopHostEndpoint) => void>();
   private readonly sockets = new Set<Socket>();
@@ -74,7 +78,8 @@ export class RestartableHost {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input instanceof Request ? input.url : input);
       if (!url.startsWith("http://127.0.0.1:")) return page(input, init);
-      return url.endsWith("/auth/ws-ticket") ? Response.json({ ticket: "fixture" }) : new Response(null, { status: 404 });
+      if (!url.endsWith("/auth/ws-ticket")) return new Response(null, { status: 404 });
+      return this.refuses("socket", init) ? new Response(null, { status: 401 }) : Response.json({ ticket: "fixture" });
     }));
     window.goat2Host = {
       wsUrl: null, token: null,
@@ -85,6 +90,13 @@ export class RestartableHost {
 
   accountAsked(): void {}
 
+  private refuses(at: "account" | "socket", init?: RequestInit): boolean {
+    const token = (new Headers(init?.headers).get("authorization") ?? "").replace("Bearer ", "");
+    if (this.accepts === null || token === this.accepts) return false;
+    this.refusals.push({ at, token });
+    return true;
+  }
+
   /** The demo host takes uploads on the page's own origin only. */
   private takeUploads(fake: FakeHost) {
     fake.enableComposerAttachments();
@@ -94,8 +106,9 @@ export class RestartableHost {
   }
 
   /** The account store's fetch. */
-  readonly accountFetch: typeof fetch = async () => {
+  readonly accountFetch: typeof fetch = async (_input, init) => {
     this.accountAsked();
+    if (this.refuses("account", init)) return Response.json({ error: "unauthenticated" }, { status: 401 });
     const answer = this.account;
     if (answer === "never") return new Promise<Response>(() => {});
     if (answer === "network-error") throw new TypeError("Failed to fetch");
@@ -118,8 +131,31 @@ export class RestartableHost {
     return token;
   }
 
-  stop() {
+  /**
+   * A host run as a service starts again on its own port: it takes only its new token, and the app has not noticed yet.
+   * Returns the moment the app does.
+   */
+  restartService(): () => void {
+    const token = "service-" + (this.refusals.length + 1) + "-" + this.ports;
+    this.accepts = token;
+    this.dropSockets();
+    return () => this.publish({ ...this.endpoint, token });
+  }
+
+  /** The same process refuses the token the app has, for good. */
+  refuseToken() {
+    this.accepts = "none";
+    this.dropSockets();
+  }
+
+  acceptAgain() { this.accepts = null; }
+
+  private dropSockets() {
     for (const socket of [...this.sockets]) { this.sockets.delete(socket); socket.readyState = 3; socket.onclose?.(); }
+  }
+
+  stop() {
+    this.dropSockets();
     this.publish(DOWN);
   }
 

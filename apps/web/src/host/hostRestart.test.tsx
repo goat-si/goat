@@ -550,7 +550,8 @@ describe("while nobody has said whose account it is", () => {
       await app.pass(60_000);
       app.type("typed since");
       host.account = answer;
-      await app.pass(15_000);
+      // A refusal stands only once no new token came for a while.
+      await app.pass(40_000);
       expect(app.field()?.value).toBe("");
       expect(app.waiting()).toEqual([]);
       expect(notice(app)).toBeNull();
@@ -645,6 +646,137 @@ describe("while nobody has said whose account it is", () => {
     expect(app.field()?.value).toBe("");
   });
 });
+describe("a host service that starts again on its own port, before the app knows its new token", () => {
+  /** An owner with a draft and a waiting message; the new process refuses the old token, at the socket and the account. */
+  async function refusedOldToken() {
+    host.start();
+    const m = await renderer();
+    const app = await editor(m, { children: <m.pending.OwnerPendingNotice /> });
+    app.type("the earlier draft");
+    const noticed = host.restartService();
+    await app.send("waited for the host");
+    const sent = host.accepted(THREAD);
+    await app.pass(1_000);
+    const ask = async () => { await act(async () => { await m.account.refreshCloudAccountStatus({ silent: true, immediate: true }); }); await app.pass(500); };
+    await ask();
+    return { app, m, noticed, ask, sent };
+  }
+  const refusedAt = () => new Set(host.refusals.map((refusal) => refusal.at));
+
+  it("keeps draft and message through the refused old token, shows neither meanwhile, and sends once under the new one", async () => {
+    const { app, noticed, sent } = await refusedOldToken();
+    expect(refusedAt()).toEqual(new Set(["account", "socket"]));
+    expect(app.field()?.value).toBe("");
+    expect(app.waiting()).toEqual([]);
+    expect(app.container.textContent).toContain("not confirmed yet");
+    expect(app.client().getSnapshot().accessRefused ?? null).toBeNull();
+    app.type("typed meanwhile");
+    await app.pass(12_000);
+    expect(host.accepted(THREAD)).toEqual(sent);
+    noticed();
+    await app.pass(3_000);
+    expect(app.field()?.value).toBe("the earlier draft\n\ntyped meanwhile");
+    expect(app.container.textContent).not.toContain("not confirmed yet");
+    expect(host.accepted(THREAD)).toEqual([...sent, "waited for the host"]);
+    await app.pass(60_000);
+    expect(host.accepted(THREAD)).toEqual([...sent, "waited for the host"]);
+  });
+
+  it("keeps them when the old token is refused again and again before the new one comes", async () => {
+    const { app, noticed, ask, sent } = await refusedOldToken();
+    for (let i = 0; i < 3; i += 1) { await ask(); await app.pass(4_000); }
+    expect(host.refusals.filter((refusal) => refusal.at === "account").length).toBeGreaterThan(2);
+    expect(host.refusals.filter((refusal) => refusal.at === "socket").length).toBeGreaterThan(1);
+    noticed();
+    await app.pass(3_000);
+    expect(app.field()?.value).toBe("the earlier draft");
+    expect(host.accepted(THREAD)).toEqual([...sent, "waited for the host"]);
+  });
+
+  it("keeps them when only the socket was refused", async () => {
+    host.start();
+    const app = await editor(await renderer());
+    app.type("the earlier draft");
+    const noticed = host.restartService();
+    await app.send("waited for the host");
+    await app.pass(1_000);
+    expect(refusedAt()).toEqual(new Set(["socket"]));
+    expect(app.field()?.value).toBe("");
+    noticed();
+    await app.pass(3_000);
+    expect(app.field()?.value).toBe("the earlier draft");
+    expect(host.accepted(THREAD).filter((text) => text === "waited for the host")).toHaveLength(1);
+  });
+
+  it("drops them when another account answers under the new token", async () => {
+    const { app, noticed, sent } = await refusedOldToken();
+    app.type("typed meanwhile");
+    host.account = "someone-else";
+    noticed();
+    await app.pass(3_000);
+    expect(app.field()?.getAttribute("data-scope")).not.toMatch(/^volatile:/);
+    expect(app.field()?.value).toBe("");
+    expect(app.waiting()).toEqual([]);
+    expect(host.accepted(THREAD)).toEqual(sent);
+  });
+
+  it("drops them when the token the app has stays refused, also if the owner signs in again later", async () => {
+    host.start();
+    const m = await renderer();
+    const app = await editor(m);
+    app.type("the earlier draft");
+    host.refuseToken();
+    await app.send("waited for the host");
+    const sent = host.accepted(THREAD);
+    await app.pass(15_000);
+    expect(app.client().getSnapshot().accessRefused ?? null).toBeNull();
+    await app.pass(30_000);
+    expect(app.client().getSnapshot().accessRefused).toBe("authentication");
+    expect(m.identity.hostAccountAnswered()).toBe(true);
+    host.restartService()();
+    await app.pass(3_000);
+    expect(app.field()?.getAttribute("data-scope")).not.toMatch(/^volatile:/);
+    expect(app.field()?.value).toBe("");
+    expect(app.waiting()).toEqual([]);
+    expect(host.accepted(THREAD)).toEqual(sent);
+  });
+
+  it("comes back under the same token when that is accepted after all", async () => {
+    host.start();
+    const app = await editor(await renderer());
+    app.type("the earlier draft");
+    host.refuseToken();
+    await app.send("waited for the host");
+    await app.pass(1_000);
+    expect(app.field()?.value).toBe("");
+    host.acceptAgain();
+    await app.pass(15_000);
+    expect(app.field()?.value).toBe("the earlier draft");
+    expect(host.accepted(THREAD).filter((text) => text === "waited for the host")).toHaveLength(1);
+  });
+
+  it("gives text typed on a cold start under an old token to the first account the new one confirms", async () => {
+    host.start();
+    const noticed = host.restartService();
+    const app = await editor(await renderer());
+    await app.pass(3_000);
+    app.type("typed before the answer");
+    noticed();
+    await app.pass(3_000);
+    expect(app.field()?.value).toBe("typed before the answer");
+  });
+
+  it("takes a ?host= page's refusal at once, as before", async () => {
+    host.start();
+    delete window.goat2Host;
+    const app = await editor(await renderer(), { path: "/?host=ws://127.0.0.1:5100/ws&token=page-a" });
+    expect(app.field()?.getAttribute("data-scope")).not.toMatch(/^volatile:/);
+    host.refuseToken();
+    await app.pass(2_000);
+    expect(app.client().getSnapshot().accessRefused).toBe("authentication");
+  });
+});
+
 describe("thread popouts and a second window", () => {
   const REF = { threadId: THREAD, machineId: null };
   /** The main window with a popout of the thread beside it, each its own renderer on one disk. */
@@ -676,6 +808,20 @@ describe("thread popouts and a second window", () => {
     expect(host.inputs.map((input) => input.text).sort()).toEqual(["from the main window", "from the popout"]);
     expect(main.waiting()).toEqual([]);
     expect(popout.waiting()).toEqual([]);
+  });
+
+  it("sends the messages of both once when a host service refused the old token first", async () => {
+    const { main, popout } = await twoWindows();
+    const noticed = host.restartService();
+    await popout.send("from the popout");
+    await main.send("from the main window");
+    await main.pass(8_000);
+    expect(host.refusals.length).toBeGreaterThan(1);
+    expect(host.inputs).toEqual([]);
+    noticed();
+    await main.pass(3_000);
+    expect(host.inputs.map((input) => input.text).sort()).toEqual(["from the main window", "from the popout"]);
+    expect([main.waiting(), popout.waiting()]).toEqual([[], []]);
   });
 
   it("hands the main window what a popout still had when it closed before its account was confirmed again", async () => {

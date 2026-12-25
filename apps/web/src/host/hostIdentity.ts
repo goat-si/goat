@@ -8,6 +8,8 @@ const generationKey = "goat2.session-generation.v1";
 const digest = (parts: readonly unknown[]) => bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(parts))));
 /** `host` names the host's UI fence (uiHostKey); equality is decided by endpoint and account only. */
 let verified: { endpoint: string; account: string; host: string } | null = null;
+/** The host refused the verified owner's token, which may only be out of date (hostRefusal.ts): nobody is confirmed. */
+let suspected = false;
 let blocked = false;
 /** This window has heard something about its account since it loaded (hostAccountAnswered). */
 let answered = false;
@@ -23,7 +25,13 @@ export function confirmHostAccount(config: { baseUrl: string; token: string }, a
   const next = accountId && config.token
     ? { endpoint: digest([config.baseUrl, config.token]), account: digest([accountId]), host: hostKeyOf(config.baseUrl) }
     : null;
-  if (verified?.endpoint === next?.endpoint && verified?.account === next?.account) { answered = true; return; }
+  const wasSuspected = suspected;
+  suspected = false;
+  if (verified?.endpoint === next?.endpoint && verified?.account === next?.account) {
+    if (wasSuspected) notify();
+    answered = true;
+    return;
+  }
   // Only a different owner (another account, or none) starts a new generation. The same account answering on a new
   // credential (the host issues one per server start) keeps it, so the owner's UI state outlives a host restart.
   const changed = verified !== null && verified.account !== next?.account;
@@ -39,6 +47,23 @@ export function confirmHostAccount(config: { baseUrl: string; token: string }, a
  */
 export function hostAccountAnswered(): boolean {
   return answered;
+}
+
+const endpointDigest = (url: string, credential: string) => digest([new URL(url).origin.replace(/^ws/, "http"), credential]);
+
+/**
+ * The verified owner's token was refused and may be out of date. The owner has no scope until the next answer: the same
+ * account keeps its generation and gets its scope back, anything else ends it as usual (confirmHostAccount).
+ */
+export function suspectHostAccount(url: string, credential: string): void {
+  if (suspected || verified?.endpoint !== endpointDigest(url, credential)) return;
+  suspected = true;
+  notify();
+}
+
+/** True while the refusal that took the owner's scope may only be about an old token. */
+export function hostAccountSuspected(): boolean {
+  return suspected;
 }
 
 /** Desktop windows share their app's one host (its port can change between starts); a ?host= page names its host. */
@@ -72,7 +97,7 @@ function fenceSignedOutHost(config: { baseUrl: string; token: string }) {
 }
 
 export function hostStorageScope(desktop: boolean, url: string | null, credential: string | null): string | null {
-  if (!verified || blocked || !url || !credential) return null;
+  if (!verified || suspected || blocked || !url || !credential) return null;
   try {
     const parsed = new URL(url);
     if (parsed.protocol === "wss:") parsed.protocol = "https:";
@@ -135,6 +160,7 @@ function rotate() {
 
 export function invalidateAccount() {
   verified = null;
+  suspected = false;
   rotate();
   notify();
 }

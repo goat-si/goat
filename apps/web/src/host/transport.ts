@@ -141,6 +141,7 @@ export class WebSocketTransport implements Transport {
   private zstdOfferedForWs: WebSocket | null = null;
   private terminalBinaryOfferedForWs: WebSocket | null = null;
   private readonly loadZstdCodec: () => Promise<ClientWsZstdCodec | null>;
+  private readonly mayBeOutdated: ((url: string, token: string) => boolean) | undefined;
 
   constructor(
     url: string | null,
@@ -151,11 +152,14 @@ export class WebSocketTransport implements Transport {
       readonly subscribeEndpoint?: (listener: (endpoint: TransportEndpoint) => void) => () => void;
       /** Test/override hook for loading the lazy `client_ws.zstd/1` codec (defaults to dynamic import). */
       readonly loadZstdCodec?: () => Promise<ClientWsZstdCodec | null>;
+      /** A refusal of this token may only mean that it is out of date (hostRefusal.ts): it is then a failed attempt. */
+      readonly mayBeOutdated?: (url: string, token: string) => boolean;
     },
   ) {
     this.url = url;
     this.token = token ?? "";
     this.loadZstdCodec = options?.loadZstdCodec ?? loadSharedClientWsZstdCodec;
+    this.mayBeOutdated = options?.mayBeOutdated;
     if (url === null) this.state = options?.waiting === "down" ? "closed" : "connecting";
     else this.open();
     if (options?.subscribeEndpoint) {
@@ -277,11 +281,13 @@ export class WebSocketTransport implements Transport {
 
       // Auth failure (401/403), capacity limit (429), or server error (5xx):
       // never silently leak the long-lived token into the WebSocket query string.
-      if (response.status === 401 || response.status === 403) {
+      if ((response.status === 401 || response.status === 403) && this.url !== null && this.mayBeOutdated?.(this.url, this.token) !== true) {
         const reason: AccessRefusal = response.status === 401 ? "authentication" : "permission";
         this.controls.clear();
         for (const cb of this.refusalCbs) cb(reason);
       }
+      // The answer can have retired this transport (the window went on with another client).
+      if (this.closed) return;
       this.setState("closed");
       this.scheduleReconnect();
     } catch {

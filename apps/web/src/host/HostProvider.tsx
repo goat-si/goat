@@ -12,7 +12,8 @@ import type { HostClientActions, MachineOpenState } from "@goat2/client";
 import { captureLocationAuthToken } from "./hostHttpBase.ts";
 import { desktopHostEndpoint, subscribeDesktopHostEndpoint, type DesktopHostEndpoint } from "./desktopHostEndpoint.ts";
 import { ownerStores, snapshotStorage } from "./secureSnapshot.ts";
-import { hostOwnerScopes, hostStorageScope, hostUiScope, hostUiScopes, onAccountBoundary } from "./hostIdentity.ts";
+import { hostAccountSuspected, hostOwnerScopes, hostStorageScope, hostUiScope, hostUiScopes, onAccountBoundary } from "./hostIdentity.ts";
+import { tokenMayBeOutdated } from "./hostRefusal.ts";
 import { memoryStorage, localStorageOutbox } from "./outbox.ts";
 import { createOwnerHandover } from "./ownerHandover.ts";
 import { AskForAccount, OwnerPending } from "./OwnerPending.tsx";
@@ -93,6 +94,7 @@ function createLocalSession(injected: Goat2HostConfig | undefined, url: string |
         if (next.wsUrl) bound = next;
         listener(next);
       }, injected),
+      ...(desktop ? { mayBeOutdated: tokenMayBeOutdated } : {}),
     });
     if (!pending && endpoint.wsUrl && socket instanceof WebSocketTransport) socket.setEndpoint(endpoint.wsUrl, endpoint.token, "pending");
     const storage = scope && endpoint.token ? snapshotStorage(scope, endpoint.token) : null;
@@ -126,7 +128,8 @@ function createLocalSession(injected: Goat2HostConfig | undefined, url: string |
         const initial = scope && previous?.startsWith("volatile:") && !current.client.getSnapshot().everConnected &&
           next.wsUrl === bound?.wsUrl && next.token === bound.token;
         const pending = initial && current.transport instanceof SwitchableTransport ? current.transport.takePendingSocket() : null;
-        replace(next, pending, false);
+        // A refused token that may only be old says nothing about the account: what waits keeps waiting.
+        replace(next, pending, hostAccountSuspected());
       };
       const stop = onAccountBoundary(sync);
       // The account can settle before React commits the route.
