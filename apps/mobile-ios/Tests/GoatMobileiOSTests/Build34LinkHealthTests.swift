@@ -125,6 +125,38 @@ final class Build34LinkHealthTests: XCTestCase {
         XCTAssertEqual(health().phase, .connected)
     }
 
+    /// Its answer says that the socket works, and nothing about how fast the link is.
+    func testAnAnswerWithoutATimeEndsTheProbeAndMeasuresNothing() {
+        let link = LiveLinkMonitor(), now: UInt64 = 1_800_000_000_000
+        link.note(.connected(isRelay: true, rttMs: nil), environmentID: "a", socketID: "s1", nowMs: now)
+        for _ in 0..<5 {
+            link.note(.probeSent, environmentID: "a", socketID: "s1", nowMs: now)
+            link.note(.answered(rttMs: nil), environmentID: "a", socketID: "s1", nowMs: now + 9_000)
+        }
+        let health = link.health(environmentID: "a", nowMs: now + 9_000, isBackgrounded: false)
+        XCTAssertEqual(health.phase, .connected)
+        XCTAssertNil(health.smoothedRttMs)
+    }
+
+    func testTheLinkIsQuietOnlyWhileNothingElseUsesIt() {
+        let link = LiveLinkMonitor()
+        func mark() -> UInt64? { link.quietMark(environmentID: "a") }
+        let before = mark()
+        XCTAssertNotNil(before)
+        XCTAssertEqual(mark(), before)
+        XCTAssertTrue(link.beginSync(environmentID: "a", token: "page", nowMs: 1))
+        XCTAssertNil(mark())
+        XCTAssertTrue(link.endSync(environmentID: "a", token: "page"))
+        let between = mark()
+        XCTAssertNotNil(between)
+        XCTAssertNotEqual(between, before, "A sync ran in between")
+        link.noteUpload(environmentID: "a", begins: true)
+        XCTAssertNil(mark())
+        link.noteUpload(environmentID: "a", begins: false)
+        XCTAssertNotNil(mark())
+        XCTAssertNotEqual(mark(), between)
+    }
+
     func testTheCloseOfAReplacementIsNotAReconnect() {
         let link = LiveLinkMonitor(), now: UInt64 = 1_800_000_000_000
         link.note(.connected(isRelay: true, rttMs: nil), environmentID: "a", socketID: "s1", nowMs: now)
@@ -316,7 +348,111 @@ final class Build34LinkHealthTests: XCTestCase {
         host.client.handleSceneDidEnterBackground()
     }
 
+    /// How long an answer took behind an upload, a sync or a large page is no reason to call the connection slow for minutes.
+    func testOnlyAProbeOnAQuietLinkMeasuresIt() async throws {
+        enum Busy: CaseIterable { case nothing, uploadBefore, syncBetween, uploadOfPen, extended }
+        for busy in Busy.allCases {
+            let host = try await SlowNetHost(), core = host.bridge.core, link = host.client.connectionRecovery.link
+            core.grantsPing = true
+            host.client.setForegroundProbeTimeoutForTesting(busy == .extended ? 0.1 : 30)
+            holdDials(host)
+            if busy == .uploadBefore { link.noteUpload(environmentID: "env-1", begins: true) }
+            if busy == .uploadOfPen { core.pen = .init(idleMs: 20, uplinkBusy: true) }
+            if busy == .extended { core.pen = .init(idleMs: 20, uplinkBusy: false) }
+            wake(host)
+            await eventually("It pings") { core.pings == 1 }
+            switch busy {
+            case .uploadBefore: link.noteUpload(environmentID: "env-1", begins: false)
+            case .uploadOfPen: core.pen = nil
+            case .syncBetween:
+                host.client.beginHostSync(environmentID: "env-1", token: "page")
+                host.client.endHostSync(environmentID: "env-1", token: "page")
+            case .extended: await quiet(host, 300)
+            case .nothing: break
+            }
+            XCTAssertTrue(host.client.hasActiveForegroundProbeForTesting, "\(busy)")
+            host.emit(["type": "client_pong", "id": 1, "clientTsMs": 1, "hostTsMs": 2])
+            await eventually("The probe ends") { core.pongs == [host.socketID] }
+            let isMeasured = core.steps(of: host.socketID).contains { if case .answered = $0 { true } else { false } }
+            XCTAssertEqual(isMeasured, busy == .nothing, "\(busy)")
+            let own = link.health(environmentID: "env-1", nowMs: LiveGoatCoreClient.epochMs(), isBackgrounded: false)
+            XCTAssertEqual(own.phase, .connected, "\(busy)")
+            XCTAssertEqual(own.smoothedRttMs != nil, busy == .nothing, "\(busy)")
+            host.client.handleSceneDidEnterBackground()
+        }
+    }
+
+    func testASyncEndsWithItsSocket() async throws {
+        let host = try await SlowNetHost(), core = host.bridge.core
+        host.client.beginHostSync(environmentID: "env-1", token: "page")
+        XCTAssertEqual(core.syncing, [true])
+        await host.socketState("disconnected")
+        XCTAssertEqual(core.syncing, [true, false])
+        host.client.endHostSync(environmentID: "env-1", token: "page")
+        XCTAssertEqual(core.syncing, [true, false])
+        host.client.handleSceneDidEnterBackground()
+    }
+
     // MARK: Replacements
+
+    /// Rust gives the machine to a socket the moment it connects, and drops what the one before it still brings. When that crosses with
+    /// the end of the replacement, the old socket looks open and hears nothing.
+    func testAReplacementThatConnectedWhileItWasGivenUpEndsBoth() async throws {
+        let host = try await SlowNetHost()
+        holdDials(host)
+        host.client.handleNetworkPathSatisfied(isExpensive: true)
+        await eventually("A second socket is dialed") { dials(host) == 2 }
+        let given = try XCTUnwrap(host.bridge.inner.openedSockets.last?.socketID)
+        host.answerProbes()
+        await eventually("The second one is given up") { host.bridge.inner.closedSockets == [given] }
+        await host.socketState("connected", socketID: given)
+        XCTAssertTrue(host.bridge.inner.closedSockets.contains(host.socketID), "Nothing it brings arrives any more")
+        await eventually("The machine is dialed again") { dials(host) == 3 }
+        let next = try XCTUnwrap(host.bridge.inner.openedSockets.last?.socketID)
+        XCTAssertNotEqual(next, given)
+        await host.socketState("connected", socketID: given)
+        XCTAssertNil(host.client.lock.withLock { host.client.socketIDByEnv["env-1"] }, "It is closed for good")
+        await host.socketState("connected", socketID: next)
+        XCTAssertEqual(host.client.lock.withLock { host.client.socketIDByEnv["env-1"] }, next)
+        XCTAssertFalse(host.bridge.inner.closedSockets.contains(next))
+        host.client.handleSceneDidEnterBackground()
+    }
+
+    /// The machine removed this phone, so it would refuse the second socket too.
+    func testARemovedPhoneGivesUpTheSecondSocketToo() async throws {
+        let host = try await SlowNetHost(), client = host.client
+        holdDials(host)
+        client.handleNetworkPathSatisfied(isExpensive: true)
+        await eventually("A second socket is dialed") { dials(host) == 2 }
+        let next = try XCTUnwrap(host.bridge.inner.openedSockets.last?.socketID)
+        host.bridge.inner.triggerWake(with: NativeChangeBatch(changes: [.socketStateChanged(
+            environmentID: "env-1", socketID: host.socketID, state: "disconnected", detail: "closeCode=4401 refusalReason=unlisted"
+        )], hasMore: false))
+        await quiet(host)
+        XCTAssertTrue(host.bridge.inner.closedSockets.contains(next))
+        XCTAssertNil(client.lock.withLock { client.pendingSocketIDByEnv["env-1"] })
+        XCTAssertEqual(client.socketGovernor.replacementSocketCount, 0)
+        await host.socketState("connected", socketID: next)
+        XCTAssertNil(client.lock.withLock { client.socketIDByEnv["env-1"] })
+        XCTAssertTrue(client.lock.withLock { client.revokedEnvIDs.contains("env-1") })
+        XCTAssertEqual(dials(host), 2)
+        client.handleSceneDidEnterBackground()
+    }
+
+    func testANewAddressKeepsASocketThatCannotBeReplacedYet() async throws {
+        let host = try await SlowNetHost(), link = host.client.connectionRecovery.link
+        link.note(.closed(closeCode: 4430, retryAtMs: nil), environmentID: "env-1", socketID: "beside", nowMs: LiveGoatCoreClient.epochMs())
+        host.client.applyMachineDeviceOverrides(changeKind: .directAddresses, affectedEnvironmentID: "env-1")
+        await quiet(host)
+        XCTAssertEqual(host.client.lock.withLock { host.client.socketIDByEnv["env-1"] }, host.socketID)
+        XCTAssertEqual(host.bridge.inner.closedSockets, [])
+        link.forget(environmentID: "env-1")
+        host.client.applyMachineDeviceOverrides(changeKind: .directAddresses, affectedEnvironmentID: "env-1")
+        await quiet(host)
+        XCTAssertEqual(host.bridge.inner.closedSockets, [host.socketID], "Otherwise it is dialed at the new address")
+        XCTAssertEqual(dials(host), 2)
+        host.client.handleSceneDidEnterBackground()
+    }
 
     func testTheOldSocketThatAnswersFirstStays() async throws {
         let host = try await SlowNetHost()
@@ -327,8 +463,7 @@ final class Build34LinkHealthTests: XCTestCase {
         host.answerProbes()
         await eventually("The second one is given up") { host.bridge.inner.closedSockets == [next] }
         XCTAssertEqual(host.bridge.core.steps(of: next), [.connecting, .closed(closeCode: 1006, retryAtMs: nil)], "The machine is still wanted")
-        // Its last word may still arrive.
-        await host.socketState("connected", socketID: next)
+        await quiet(host)
         XCTAssertEqual(host.client.lock.withLock { host.client.socketIDByEnv["env-1"] }, host.socketID)
         XCTAssertEqual(host.client.socketGovernor.replacementSocketCount, 0)
         host.client.handleSceneDidEnterBackground()

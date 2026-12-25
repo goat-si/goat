@@ -12,8 +12,13 @@ extension LiveGoatCoreClient {
     func reportLink(_ observation: NativeLinkObservation, environmentID: String, socketID: String) {
         guard !socketID.isEmpty else { return }
         let nowMs = Self.epochMs()
-        connectionRecovery.link.note(observation, environmentID: environmentID, socketID: socketID, nowMs: nowMs)
+        let endedSync = connectionRecovery.link.note(observation, environmentID: environmentID, socketID: socketID, nowMs: nowMs)
         guard let core = linkBridge, core.hasCoreLinkHealth else { return }
+        // What the closed socket still had to bring does not come any more, and its own end is not heard.
+        if endedSync { core.setHostSyncing(environmentID: environmentID, syncing: false, nowMs: nowMs) }
+        // The core measures the time itself when it gets none. Until the next answer with a time it takes the probe for open, which is
+        // never called slow.
+        if case .answered(rttMs: nil) = observation { return }
         var step = observation
         // A machine that removed this phone is not one that is being reconnected.
         if case .closed(closeCode: LiveLinkMonitor.unlistedCode, _) = observation { step = .stopped }
@@ -102,6 +107,11 @@ extension LiveGoatCoreClient {
     /// While bytes leave, answers wait behind them, and a second connection would take part of the link.
     func isUploading(environmentID: String, socketID: String) -> Bool {
         connectionRecovery.link.isUploading(environmentID: environmentID) || linkBridge?.socketLinkHealth(socketID: socketID)?.uplinkBusy == true
+    }
+
+    /// As `LiveLinkMonitor.quietMark`, and nil while Pen still has bytes to send on this socket.
+    func quietMark(environmentID: String, socketID: String) -> UInt64? {
+        isUploading(environmentID: environmentID, socketID: socketID) ? nil : connectionRecovery.link.quietMark(environmentID: environmentID)
     }
 
     // MARK: - The supervisor's clock

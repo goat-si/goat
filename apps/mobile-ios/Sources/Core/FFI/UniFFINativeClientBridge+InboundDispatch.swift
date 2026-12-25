@@ -21,6 +21,8 @@ extension UniFFINativeClientBridge {
             "terminal_output", "terminal_resume", "terminal_resized", "terminal_status", "terminal_exited",
             "terminal_state", "preview_frame",
             "live_view_control_changed", "computer_use_state",
+            // It ends a probe, and the time it took is measured. Behind a replay of cards a working socket looks slow, or dead.
+            "client_pong",
         ]
 
         private static let bulkFrameTypes: Set<String> = [

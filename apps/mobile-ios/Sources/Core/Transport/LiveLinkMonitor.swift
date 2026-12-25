@@ -30,6 +30,8 @@ final class LiveLinkMonitor: @unchecked Sendable {
         /// What the host still sends to bring the phone up to date, and since when.
         var syncs: [String: UInt64] = [:]
         var uploads = 0
+        /// How many syncs and uploads have begun.
+        var workBegun: UInt64 = 0
     }
 
     private let lock = NSLock()
@@ -38,9 +40,12 @@ final class LiveLinkMonitor: @unchecked Sendable {
 
     // MARK: Steps
 
-    func note(_ observation: NativeLinkObservation, environmentID: String, socketID: String, nowMs: UInt64) {
+    /// Returns whether a sync ended because its socket is gone.
+    @discardableResult
+    func note(_ observation: NativeLinkObservation, environmentID: String, socketID: String, nowMs: UInt64) -> Bool {
         lock.withLock {
             var link = links[environmentID] ?? Link()
+            let wasSyncing = !link.syncs.isEmpty
             switch observation {
             case .connecting:
                 if link.socketID == nil { link.downSinceMs = link.downSinceMs ?? nowMs }
@@ -55,6 +60,7 @@ final class LiveLinkMonitor: @unchecked Sendable {
             case .answered(let rttMs):
                 guard link.socketID == socketID else { break }
                 link.probeSentAtMs = nil
+                guard let rttMs else { break }
                 let smoothed = link.smoothedRttMs.map { ($0 * 7 + rttMs) / 8 } ?? rttMs
                 link.smoothedRttMs = smoothed
                 link.answers += 1
@@ -76,6 +82,7 @@ final class LiveLinkMonitor: @unchecked Sendable {
                 link.syncs = [:]
             }
             links[environmentID] = link
+            return wasSyncing && link.syncs.isEmpty
         }
     }
 
@@ -141,6 +148,7 @@ final class LiveLinkMonitor: @unchecked Sendable {
         lock.withLock {
             let wasIdle = links[environmentID]?.syncs.isEmpty ?? true
             links[environmentID, default: Link()].syncs[token] = nowMs
+            links[environmentID]?.workBegun &+= 1
             return wasIdle
         }
     }
@@ -150,7 +158,18 @@ final class LiveLinkMonitor: @unchecked Sendable {
     }
 
     func noteUpload(environmentID: String, begins: Bool) {
-        lock.withLock { links[environmentID, default: Link()].uploads += begins ? 1 : -1 }
+        lock.withLock {
+            links[environmentID, default: Link()].uploads += begins ? 1 : -1
+            if begins { links[environmentID]?.workBegun &+= 1 }
+        }
+    }
+
+    /// Nil while a sync or an upload uses the link, and another number once one did. The same number twice means that none ran between.
+    func quietMark(environmentID: String) -> UInt64? {
+        lock.withLock {
+            let link = links[environmentID] ?? Link()
+            return link.syncs.isEmpty && link.uploads == 0 ? link.workBegun : nil
+        }
     }
 
     func isUploading(environmentID: String) -> Bool { lock.withLock { (links[environmentID]?.uploads ?? 0) > 0 } }

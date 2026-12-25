@@ -107,10 +107,32 @@ extension LiveGoatCoreClient {
             guard socketIDByEnv[environmentID] != nil, let socketID = pendingSocketIDByEnv.removeValue(forKey: environmentID) else { return nil }
             return (socketID, socketGenerationByEnv[environmentID] ?? 0)
         }) else { return }
+        giveUpDial(environmentID: environmentID, socketID: pending.socketID, generation: pending.generation)
+    }
+
+    /// Ends a dial that no longer counts as on its way.
+    func giveUpDial(environmentID: String, socketID: String, generation: UInt64) {
         clearPendingDialTimestamp(environmentID: environmentID)
-        socketGovernor.releaseSocket(environmentID: environmentID, socketID: pending.socketID)
-        _ = cancelSupersededPendingDial(socketID: pending.socketID, generation: pending.generation)
-        reportGivenUp(environmentID: environmentID, socketID: pending.socketID)
+        socketGovernor.releaseSocket(environmentID: environmentID, socketID: socketID)
+        _ = cancelSupersededPendingDial(socketID: socketID, generation: generation)
+        reportGivenUp(environmentID: environmentID, socketID: socketID)
+    }
+
+    /// A dial was given up just after it connected. Rust gave it the machine at that moment and drops every later frame of the socket before
+    /// it, so neither can go on, and the machine is dialed again. Returns false when the socket carries the machine after all.
+    func endCancelledDialThatConnected(environmentID: String, socketID: String) -> Bool {
+        let live = lock.withLock { socketIDByEnv[environmentID] }
+        guard live != socketID else { return false }
+        bridge.closeManagedSocket(socketID: socketID, reason: "superseded-pending")
+        guard let live, teardownLiveSocketForReconnect(environmentID: environmentID, socketID: live, reason: "fenced-by-cancelled-dial") else { return true }
+        notifyWorkspaceChanged()
+        retryOfflineMachinesImmediately(reason: "fenced-by-cancelled-dial")
+        return true
+    }
+
+    /// Nothing may be dialed now, so nothing would take the place of the socket that is open.
+    func mustKeepOpenSocket(environmentID: String) -> Bool {
+        dialBlockedUntilMs(environmentID: environmentID) != nil && lock.withLock { socketIDByEnv[environmentID] != nil }
     }
 
     /// The replacement is connected and carries the machine from here on. What still waited on the old socket fails, so its caller

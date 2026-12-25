@@ -8,7 +8,8 @@ public enum NativeLinkObservation: Sendable, Equatable {
     case connecting
     case connected(isRelay: Bool, rttMs: UInt64?)
     case probeSent
-    case answered(rttMs: UInt64)
+    /// Without a time when something else used the link meanwhile: how long that took says nothing about the link.
+    case answered(rttMs: UInt64?)
     case closed(closeCode: UInt16, retryAtMs: UInt64?)
     /// Nobody wants the machine connected any more. It is about the machine, whatever socket it names. A dial that is given up while
     /// another socket stays, or follows, is `closed`.

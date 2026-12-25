@@ -62,3 +62,28 @@ XCTest, and empty bodies for the views that this compiler cannot check. This is 
 
 NOT RUN: `swift build`, `swift test`, `xcodebuild` and the simulator (no Xcode on this machine).
 NOT RUN: the app with the Rust core of `925de8e415` linked, and a real change of networks on a phone.
+
+## Fixes after the review of `cbf998ff37`
+
+- `client_pong` takes the urgent queue. It waited behind replays of cards, and that wait counted as round trip time.
+- An answer measures the link only if no sync and no upload ran since its question and the question was not extended. Otherwise it only
+  ends the probe. The core gets no `answered` then, because it would measure the time itself. It takes the probe for open until the next
+  measured answer, and never calls that slow. A link whose answers always outlast the probe's time is therefore never measured, and
+  never called slow for its round trip.
+- When a replacement connects while it is given up, Rust already dropped the old socket. Both are closed and the machine is dialed again.
+- The rows for "could not update" and "offline", and what VoiceOver says for the first, no longer call confirmed messages saved.
+- The stand-ins throw only where the core's calls do. `try` before the three others was a warning.
+- A socket that closes also ends its syncs in the core. A 4401 on the old socket gives up the one dialed beside it. A new address during
+  the relay's minute keeps the open socket, and the next dial uses the address.
+
+Proofs, on the same kind of build as above:
+
+- Every fix has a test that fails on `cbf998ff37` and passes now, except the warnings, which the type check below covers. 40 of 40
+  Build 34 tests pass, also in 10 more runs.
+- 883 of 907 test files: 6,475 of 6,828 tests pass, against 6,408 of 6,813 with the sources of `cbf998ff37`. Two tests failed only on
+  the new side in that run. Repeated, one fails about as often on both sides and the other passes 150 of 150 times on both.
+- The Rust core of `goat2` at `daf46af20b` was built and its Swift bindings were generated. With warnings as errors, the adapter of
+  `cbf998ff37` fails on exactly the three calls, and the fixed one and the other changed files pass. All 14 calls go to the core. The same
+  files pass against these bindings without the 14 calls.
+
+NOT RUN: `swift build`, `swift test`, `xcodebuild`, the simulator, the app with that core linked, and a real change of networks.

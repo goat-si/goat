@@ -48,8 +48,7 @@ extension LiveGoatCoreClient {
             return found
         }
         connectionRecovery.link.forgetRefusal(environmentID: id)
-        // Nothing would replace the socket that is open now.
-        if dialBlockedUntilMs(environmentID: id) != nil, lock.withLock({ socketIDByEnv[id] != nil }) {
+        if mustKeepOpenSocket(environmentID: id) {
             return machine.toMachineSummary(status: .online, activeThreadCount: 0)
         }
         resetReconnectBackoff(for: id)

@@ -651,7 +651,9 @@ extension LiveGoatCoreClient {
             return machineStore.resolvePreferredHubID(among: eligible, activeMachineID: activeMachineID, overrides: overrides)
         }
         updateHomeSelection(nextHomeID, overrides: overrides)
-        if changeKind == .directAddresses, let targetEnv = affectedEnvironmentID, !overrides.isDisabled(targetEnv) {
+        // An open socket that cannot be replaced yet stays. The next dial uses the new addresses.
+        if changeKind == .directAddresses, let targetEnv = affectedEnvironmentID, !overrides.isDisabled(targetEnv),
+           !mustKeepOpenSocket(environmentID: targetEnv) {
             let redial: (PersistedPairedMachineRecord, [(String, Bool)], LiveMobileSocketGovernor.Demand)? = lock.withLock {
                 guard let rec = pairedMachines[targetEnv], !revokedEnvIDs.contains(targetEnv) else { return nil }
                 var socks: [(String, Bool)] = []

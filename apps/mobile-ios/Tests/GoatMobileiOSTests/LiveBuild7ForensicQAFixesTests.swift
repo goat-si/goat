@@ -108,6 +108,9 @@ final class LiveBuild7ForensicQAFixesTests: XCTestCase {
         XCTAssertEqual(Classifier.classify(rawJSON: #"{"type":"thread_caught_up","threadId":"t1"}"#), .urgent)
         XCTAssertEqual(Classifier.classify(rawJSON: #"{"type":"thread_event","threadId":"t1","line":{}}"#), .urgent)
         XCTAssertEqual(Classifier.classify(rawJSON: #"{"type":"custom_future_rpc","reqId":"rpc-9"}"#), .urgent)
+        // It has an `id` and no `reqId`. A pong behind a replay of cards makes a working socket look dead.
+        XCTAssertEqual(Classifier.classify(rawJSON: #"{"type":"client_pong","id":7,"clientTsMs":1,"hostTsMs":2}"#), .urgent)
+        XCTAssertEqual(Classifier.classify(rawJSON: #"{"id":7,"clientTsMs":1,"hostTsMs":2,"type":"client_pong"}"#), .urgent)
 
         XCTAssertEqual(Classifier.classify(rawJSON: #"{"type":"card_changed","card":{"id":"t1"}}"#), .bulk)
         XCTAssertEqual(Classifier.classify(rawJSON: #"{"type":"cards_changed","cards":[]}"#), .bulk)

@@ -5,7 +5,8 @@ import GoatClientCore
 
 // The Rust core gets its link health calls while this app is already built against the core before them. Each call therefore has a
 // stand-in below. Swift prefers the core's own function over a disfavored one, so the first build against a core that has the call
-// uses it, without a flag to set. Against an older core the stand-in throws, and `LiveLinkMonitor` decides.
+// uses it, without a flag to set. Against an older core the stand-in throws, and `LiveLinkMonitor` decides. A stand-in throws only where
+// the core's own call does: `try` before a call that cannot throw is a warning, and a release build takes warnings for errors.
 
 private struct LinkHealthNotInCore: Error {}
 
@@ -48,14 +49,16 @@ private protocol PenLinkStandIn {}
 extension PenTransportManager: PenLinkStandIn {}
 
 private extension PenLinkStandIn {
-    @_disfavoredOverload func socketLinkHealth(socketId: String) throws -> LinkStandIn.SocketHealth? { throw LinkHealthNotInCore() }
-    @_disfavoredOverload func isClientPingGranted(socketId: String) throws -> Bool { throw LinkHealthNotInCore() }
+    @_disfavoredOverload func socketLinkHealth(socketId: String) -> LinkStandIn.SocketHealth? { nil }
+    @_disfavoredOverload func isClientPingGranted(socketId: String) -> Bool { false }
     @_disfavoredOverload func sendClientPing(socketId: String) throws -> UInt32 { throw LinkHealthNotInCore() }
 }
 
-@_disfavoredOverload private func penRetireStaleTunnels() throws -> LinkStandIn.Done { throw LinkHealthNotInCore() }
-/// Outside the bridge, whose own function of that name would hide the core's.
-private func retireStaleTunnelsInCore() throws { _ = try penRetireStaleTunnels() }
+@_disfavoredOverload private func penRetireStaleTunnels() -> LinkStandIn.Done { LinkStandIn.Done() }
+private func isFromCore(_: LinkStandIn.Done) -> Bool { false }
+private func isFromCore<Report>(_: Report) -> Bool { true }
+/// Outside the bridge, whose own function of that name would hide the core's. False when the core has none.
+private func retireStaleTunnelsInCore() -> Bool { isFromCore(penRetireStaleTunnels()) }
 
 /// The core chooses the width of its numbers and whether one is optional.
 private func ffi<T: BinaryInteger>(_ value: UInt64?) -> T? { value.map { T(clamping: $0) } }
@@ -166,18 +169,14 @@ extension UniFFINativeClientBridge: NativeLinkHealthBridge {
     }
 
     public func socketLinkHealth(socketID: String) -> NativePenSocketLinkHealth? {
-        let health = try? handle.penTransport().socketLinkHealth(socketId: socketID)
-        return health.map { NativePenSocketLinkHealth(idleMs: $0.idleMs, uplinkBusy: $0.uplinkBusy) }
+        handle.penTransport().socketLinkHealth(socketId: socketID).map { NativePenSocketLinkHealth(idleMs: $0.idleMs, uplinkBusy: $0.uplinkBusy) }
     }
 
     /// The core offers `client-ping/1` itself when a managed socket opens, and the host accepts one offer per socket.
-    public func isClientPingGranted(socketID: String) -> Bool { (try? handle.penTransport().isClientPingGranted(socketId: socketID)) ?? false }
+    public func isClientPingGranted(socketID: String) -> Bool { handle.penTransport().isClientPingGranted(socketId: socketID) }
     public func sendClientPing(socketID: String) -> UInt32? { try? handle.penTransport().sendClientPing(socketId: socketID) }
 
-    public func penRetireStaleTunnels() -> Bool {
-        do { try retireStaleTunnelsInCore() } catch { return false }
-        return true
-    }
+    public func penRetireStaleTunnels() -> Bool { retireStaleTunnelsInCore() }
 }
 #else
 extension UniFFINativeClientBridge: NativeLinkHealthBridge {

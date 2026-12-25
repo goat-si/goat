@@ -28,7 +28,8 @@ extension LiveGoatCoreClient {
         let subID = roamingState.nextProbeSubID(environmentID: envID)
         let probe = LiveReconnectRoamingState.ActiveProbe(
             subID: subID, socketID: socketID, startedNs: DispatchTime.now().uptimeNanoseconds, pingID: nil,
-            timeoutItem: probeTimeoutItem(environmentID: envID, subID: subID, timeout: timeout)
+            timeoutItem: probeTimeoutItem(environmentID: envID, subID: subID, timeout: timeout),
+            quietMark: quietMark(environmentID: envID, socketID: socketID)
         )
         if let prev = roamingState.installProbe(environmentID: envID, probe: probe) {
             cancelProbeEntries([prev])
@@ -81,7 +82,8 @@ extension LiveGoatCoreClient {
         defer { signalRecoveryProgress() }
         guard lock.withLock({ socketIDByEnv[environmentID] == socketID }) else { return }
         let rttMs = (DispatchTime.now().uptimeNanoseconds &- taken.startedNs) / 1_000_000
-        reportLink(.answered(rttMs: rttMs), environmentID: environmentID, socketID: socketID)
+        let wasQuiet = taken.quietMark != nil && taken.quietMark == quietMark(environmentID: environmentID, socketID: socketID)
+        reportLink(.answered(rttMs: wasQuiet ? rttMs : nil), environmentID: environmentID, socketID: socketID)
         // The answer to this very question: the pong of its ping, or the host_status with its number.
         linkBridge?.onKeepalivePong(environmentID: environmentID, socketID: socketID, nowMs: Self.epochMs())
         reconnectQueue.async { [weak self] in self?.cancelNeedlessReplacement(environmentID: environmentID) }

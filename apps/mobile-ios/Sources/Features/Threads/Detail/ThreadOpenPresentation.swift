@@ -241,13 +241,13 @@ struct ThreadOpenPresentation: Equatable {
     private static func row(_ link: ThreadLinkState, isConfirmed: Bool, savedAt: Date?, now: Date, copy: ThreadOpenCopy) -> Row? {
         // A page saved before its time was recorded names no age.
         let saved = savedAt.map { copy.saved(age: copy.age(from: $0, to: now)) } ?? copy.showingSaved
+        // Messages the machine confirmed are not called saved ones.
+        func text(_ state: String, _ saved: String) -> String { isConfirmed ? state : "\(state) · \(saved)" }
         return switch link {
         case .quiet, .syncing: nil
-        case .slow:
-            // Messages the machine confirmed are not called saved ones.
-            Row(text: isConfirmed ? copy.slow : "\(copy.slow) · \(copy.showingSaved)", symbolName: nil, showsSpinner: false, showsRetry: true, needsSignIn: false)
-        case .stale: Row(text: "\(copy.couldNotUpdate) · \(saved)", symbolName: nil, showsSpinner: false, showsRetry: true, needsSignIn: false)
-        case .offline: Row(text: "\(copy.isOffline) · \(saved)", symbolName: "wifi.slash", showsSpinner: false, showsRetry: false, needsSignIn: false)
+        case .slow: Row(text: text(copy.slow, copy.showingSaved), symbolName: nil, showsSpinner: false, showsRetry: true, needsSignIn: false)
+        case .stale: Row(text: text(copy.couldNotUpdate, saved), symbolName: nil, showsSpinner: false, showsRetry: true, needsSignIn: false)
+        case .offline: Row(text: text(copy.isOffline, saved), symbolName: "wifi.slash", showsSpinner: false, showsRetry: false, needsSignIn: false)
         case .reconnecting: Row(text: copy.reconnectingToMachine, symbolName: nil, showsSpinner: true, showsRetry: false, needsSignIn: false)
         case .signInRequired: Row(text: copy.signInNeeded, symbolName: nil, showsSpinner: false, showsRetry: false, needsSignIn: true)
         }
@@ -313,7 +313,7 @@ struct ThreadOpenAnnouncer: Equatable {
         switch event {
         case .loading: return copy.announceLoading
         case .slow: hadTrouble = true; return copy.announceSlow
-        case .stale: hadTrouble = true; return copy.announceStale
+        case .stale: hadTrouble = true; return content == .live ? copy.couldNotUpdate : copy.announceStale
         case .offline: hadTrouble = true; return copy.announceOffline
         case .failed: hadTrouble = true; return nil  // Focus moves to the failure, which reads itself.
         case .current: defer { hadTrouble = false }; return hadTrouble ? copy.announceUpdated : nil

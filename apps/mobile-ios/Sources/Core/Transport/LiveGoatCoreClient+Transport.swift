@@ -241,9 +241,7 @@ extension LiveGoatCoreClient {
     private func promoteConnectedSocket(environmentID: String, socketID: String) -> Bool {
         ensureRustFFIBridgesAttached()
         var wasRevoked = false, replaced: String?
-        // It was given up while its last word was on the way. The socket that is up must not make room for it.
-        if connectionRecovery.link.isCancelledDial(socketID: socketID), lock.withLock({ socketIDByEnv[environmentID].map { $0 != socketID } ?? false }) {
-            bridge.closeManagedSocket(socketID: socketID, reason: "superseded-pending")
+        if connectionRecovery.link.isCancelledDial(socketID: socketID), endCancelledDialThatConnected(environmentID: environmentID, socketID: socketID) {
             return false
         }
         let (resolvedSocket, cancelledWatchdog): (String?, DispatchWorkItem?) = lock.withLock {
@@ -419,6 +417,7 @@ extension LiveGoatCoreClient {
         let isRevoked = closeCode == 4401
         reportLink(.closed(closeCode: closeCode ?? 1006, retryAtMs: nil), environmentID: envID, socketID: socketID)
         if endFailedReplacement(environmentID: envID, socketID: socketID, isRevoked: isRevoked) { return }
+        var refusedToo: (socketID: String, generation: UInt64)?
         let (wasActive, wasPending, shouldRetry, allOffline) = lock.withLock { () -> (Bool, Bool, Bool, Bool) in
             let activeMatch = (socketIDByEnv[envID] == socketID || socketID.isEmpty)
             let pendingMatch = (pendingSocketIDByEnv[envID] == socketID)
@@ -433,6 +432,7 @@ extension LiveGoatCoreClient {
             invalidateOfflineShellSummaryLocked(); workspaceStateGeneration &+= 1
             if isRevoked {
                 revokedEnvIDs.insert(envID)
+                refusedToo = pendingSocketIDByEnv.removeValue(forKey: envID).map { ($0, socketGenerationByEnv[envID] ?? 0) }
                 reconnectWorkItemByEnv.removeValue(forKey: envID)?.cancel()
                 reconnectTokenByEnv.removeValue(forKey: envID); reconnectAttemptByEnv.removeValue(forKey: envID)
                 return (activeMatch, pendingMatch, false, socketIDByEnv.isEmpty)
@@ -440,6 +440,8 @@ extension LiveGoatCoreClient {
             return (activeMatch, pendingMatch, wasGoverned && pairedMachines[envID] != nil, socketIDByEnv.isEmpty)
         }
         guard wasActive || wasPending else { return }
+        // The machine would refuse the one that is on its way beside it as well.
+        if let refusedToo { giveUpDial(environmentID: envID, socketID: refusedToo.socketID, generation: refusedToo.generation) }
         if isRevoked {
             (bridge as? any NativeSupervisorBridgeProtocol)?.syncSupervisorRevokeHost(envID)
             syncHubFailoverCatalog()

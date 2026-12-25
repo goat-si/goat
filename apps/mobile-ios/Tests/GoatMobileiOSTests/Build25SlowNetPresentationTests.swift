@@ -134,8 +134,11 @@ final class Build25SlowNetPresentationTests: XCTestCase {
             (.cached, .quiet, nil, nil, nil, nil),
             (.cached, .syncing, "Syncing messages…", nil, "메시지 동기화 중…", nil),
             (.cached, .slow, "Slow connection", "Slow connection · Showing saved messages", "연결 느림", "연결 느림 · 저장된 메시지 표시 중"),
-            (.live, .stale, nil, "Couldn't update · Saved 5 min ago", nil, "업데이트 실패 · 5분 전 저장"),
-            (.live, .offline, "Studio · Offline", "Studio is offline · Saved 5 min ago", "Studio · 오프라인", "Studio 오프라인 · 5분 전 저장"),
+            (.cached, .stale, nil, "Couldn't update · Saved 5 min ago", nil, "업데이트 실패 · 5분 전 저장"),
+            (.cached, .offline, "Studio · Offline", "Studio is offline · Saved 5 min ago", "Studio · 오프라인", "Studio 오프라인 · 5분 전 저장"),
+            // Messages the machine confirmed are not called saved ones.
+            (.live, .stale, nil, "Couldn't update", nil, "업데이트 실패"),
+            (.live, .offline, "Studio · Offline", "Studio is offline", "Studio · 오프라인", "Studio 오프라인"),
             (.cached, .reconnecting, "Reconnecting…", "Reconnecting to Studio…", "다시 연결 중…", "Studio에 다시 연결 중…"),
             (.cached, .signInRequired, nil, "Sign in to Studio again.", nil, "Studio에 다시 로그인하세요."),
             (.skeleton, .quiet, "Loading messages…", nil, "메시지 불러오는 중…", nil),
@@ -224,8 +227,10 @@ final class Build25SlowNetPresentationTests: XCTestCase {
         XCTAssertNil(next(.live, .quiet), "Nothing went wrong, so nothing recovered")
         XCTAssertNil(next(.live, .syncing))
         XCTAssertEqual(next(.live, .slow), "Slow connection")
-        XCTAssertEqual(next(.live, .stale), "Couldn't update. Showing saved messages")
+        XCTAssertEqual(next(.live, .stale), "Couldn't update", "The machine confirmed what is shown")
         XCTAssertNil(next(.live, .stale))
+        var saved = ThreadOpenAnnouncer()
+        XCTAssertEqual(saved.next(content: .cached, link: .stale, copy: copy), "Couldn't update. Showing saved messages")
         XCTAssertEqual(next(.live, .quiet), "Messages updated")
         XCTAssertEqual(next(.live, .offline), "Studio is offline")
         let korean = ThreadOpenCopy(machine: "Studio", locale: Self.ko)

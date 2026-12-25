@@ -43,7 +43,13 @@ final class LiveReconnectRoamingState: @unchecked Sendable {
     static let defaultForegroundWatchdogIntervalSeconds: TimeInterval = LiveFastRecovery.watchdogInterval
     static let defaultPendingDialTimeoutSeconds: TimeInterval = LiveFastRecovery.pendingDialTimeout
 
-    struct ActiveProbe { let subID: String, socketID: String, startedNs: UInt64; var pingID: UInt32?; var timeoutItem: DispatchWorkItem }
+    struct ActiveProbe {
+        let subID: String, socketID: String, startedNs: UInt64
+        var pingID: UInt32?
+        var timeoutItem: DispatchWorkItem
+        /// The link when the question left (`quietMark`). Nil when the time to its answer says nothing about the link.
+        var quietMark: UInt64?
+    }
 
     private let lock = NSLock()
     private var isBackgrounded = false
@@ -225,7 +231,10 @@ final class LiveReconnectRoamingState: @unchecked Sendable {
     func extendProbe(environmentID: String, subID: String, timeoutItem: DispatchWorkItem) -> Bool {
         lock.withLock {
             guard activeProbesByEnv[environmentID]?.subID == subID else { return false }
-            activeProbesByEnv[environmentID]?.timeoutItem = timeoutItem; return true
+            activeProbesByEnv[environmentID]?.timeoutItem = timeoutItem
+            // The answer waited behind what was moving.
+            activeProbesByEnv[environmentID]?.quietMark = nil
+            return true
         }
     }
 
