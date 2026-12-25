@@ -6,6 +6,7 @@ use goat2_host_kit::shell_environment;
 use std::io::Read;
 
 use goat2_host::config::{Command, UpdateCommand};
+use goat2_host::diagnostics::otlp;
 use goat2_host::server::{ALREADY_RUNNING_EXIT, StartError};
 
 /// Runs the calling thread at macOS QoS user-initiated, so the host stays responsive when the
@@ -214,7 +215,9 @@ fn main() {
     }
     // A serving host starts its Claude reaper with its first Claude launch (#5694); only this binary can, never a test.
     goat2_engine_claude::process::orphans::enable_reaper();
-    // All changes here precede runtime threads.
+    // All changes here precede runtime threads. The collector's address and credentials leave the environment before
+    // the login shell or anything else can inherit them.
+    let otlp = otlp::take_env();
     shell_environment::hydrate();
     #[cfg(unix)]
     // SAFETY: setpgid(0, 0) puts this process in its own group so the shell can stop the whole
@@ -226,7 +229,7 @@ fn main() {
     // Tracing is off by default (warnings and errors only); GOAT2_LOG turns more on, except the
     // WebSocket transport's payload lines (goat2_host::logging). Host tracing events also stream
     // into the rotated `<data_dir>/logs/host.jsonl` writer shared with `HostDiagnostics`.
-    {
+    let export = {
         use tracing_subscriber::util::SubscriberInitExt;
         let host_log = match goat2_host::diagnostics::HostLogWriter::open(&cfg.data_dir) {
             Ok(writer) => {
@@ -241,16 +244,27 @@ fn main() {
                 None
             }
         };
-        goat2_host::logging::subscriber_with_host_log(
-            tracing_subscriber::EnvFilter::try_from_env("GOAT2_LOG")
-                .unwrap_or_else(|_| "warn".into()),
-            std::io::stderr,
-            // host.log and the service log are files: colour only on a terminal.
-            std::io::IsTerminal::is_terminal(&std::io::stderr()),
-            host_log,
-        )
-        .init();
-    }
+        let filter = tracing_subscriber::EnvFilter::try_from_env("GOAT2_LOG")
+            .unwrap_or_else(|_| "warn".into());
+        // host.log and the service log are files: colour only on a terminal.
+        let ansi = std::io::IsTerminal::is_terminal(&std::io::stderr());
+        let (config, problem) = match otlp {
+            Ok(config) => (config, None),
+            Err(problem) => (None, Some(problem)),
+        };
+        use goat2_host::logging::{subscriber_with_export, subscriber_with_host_log};
+        let worker = if let Some((layer, worker)) = config.map(otlp::exporter) {
+            subscriber_with_export(filter, std::io::stderr, ansi, host_log, layer).init();
+            Some(worker)
+        } else {
+            subscriber_with_host_log(filter, std::io::stderr, ansi, host_log).init();
+            None
+        };
+        if let Some(problem) = problem {
+            tracing::warn!("telemetry export is off: {problem}");
+        }
+        worker
+    };
     // From the start, not only once a vault key is loaded. Debug builds can be inspected until then.
     if !cfg!(debug_assertions) {
         goat2_host::secrets::harden_process();
@@ -267,6 +281,7 @@ fn main() {
         .build()
         .expect("tokio runtime");
     runtime.block_on(async move {
+        let export = export.and_then(otlp::Worker::spawn);
         let mut waiting = false;
         let running = loop {
             // Keep disabled until the setting and its person-facing switch land.
@@ -322,6 +337,9 @@ fn main() {
         let why = stop_rx.recv().await.unwrap_or("stopped");
         tracing::info!(why, "shutting down");
         running.shutdown().await;
+        if let Some(export) = export {
+            export.shutdown().await;
+        }
     });
     runtime.shutdown_timeout(std::time::Duration::from_secs(2));
 }
