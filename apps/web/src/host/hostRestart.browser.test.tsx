@@ -131,3 +131,24 @@ it("brings a draft's files back after a host restart and uploads them to the new
   expect(uploads!.items).toEqual([]);
   await __releaseComposerAttachmentDraftsForTests();
 });
+it("hands the next client a file whose write is not on disk yet", async () => {
+  const { HostClient } = await import("./client.ts");
+  const { memoryStorage } = await import("./outbox.ts");
+  const { OfflineTransport } = await import("./transport.ts");
+  const { hostOwnerScopes } = await import("./hostIdentity.ts");
+  const drafts = await import("../composerAttachmentDrafts.ts");
+  const client = (run: string) => {
+    const next = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null, storageScope: run });
+    hostOwnerScopes.set(next, "owner-unwritten");
+    return next;
+  };
+  const [before, after] = [client("run-1"), client("run-2")];
+  const key = drafts.composerAttachmentDraftKey(null, "t-copy", null, "owner-unwritten");
+  const file = new File(["just added"], "just-added.txt", { type: "text/plain" });
+  drafts.writeComposerAttachmentDraft(before, key, [{ attachment: { type: "file", id: "just-added", name: file.name, mimeType: file.type, sizeBytes: file.size, file } }]);
+  before.retire();
+  drafts.readComposerAttachmentDraft(after, key);
+  await expect.poll(() => drafts.readComposerAttachmentDraft(after, key).map((entry) => entry.attachment.name)).toEqual(["just-added.txt"]);
+  after.close();
+  await __releaseComposerAttachmentDraftsForTests();
+});

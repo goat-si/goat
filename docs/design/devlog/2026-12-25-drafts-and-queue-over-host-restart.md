@@ -1,0 +1,59 @@
+# Drafts and waiting messages through a host restart
+
+## Goal
+A signed-in desktop user keeps what they typed or sent when the local host restarts: drafts with their files, chips,
+pastes and half-written answers also over an app quit or update, waiting messages while the app stays open. None of it
+ever crosses to another account, a signed-out host, a refused device or another host.
+
+## Baseline & Audit Evidence
+Baseline `origin/goat2` 8d09bebbef (2026-12-25).
+
+- Reported by the owner's lane in the real desktop window: a message sent while the host was down vanished when it came
+  back, and the composer was empty after a host restart and after an app quit.
+- Inferred from code: drafts (`apps/web/src/composer/composerDraftStore.ts`), their files
+  (`apps/web/src/composerDraftIdb.ts`) and the send queue hung on `hostStorageScope`, which hashes the host's credential,
+  new at every host start. The queue is also sealed with it, and `replace()` in `apps/web/src/host/HostProvider.tsx`
+  handed nothing to the next client.
+- Observed in tests on the baseline: while `/api/account/status` answers 503 the boot screen stays about 28 s, then an
+  empty editor opens under an unverified client. What was typed there was lost at the next switch.
+- While a question is open the composer's draft is its answer and the person's message waits in
+  `apps/web/src/dock/keptDocks.ts`, in memory. Keeping only the draft would have brought the answer back as a message.
+
+## Decisions
+- Desktop drafts, files and kept answers use the owner scope of #6223 (`hostUiScope`: account, sign-out generation,
+  host fence; no credential, no port). Cards, the sealed queue and the prompt history keep the credential's scope. A
+  `?host=` page, the hosted browser and a signed-out window keep their present rules.
+- Queue (`apps/web/src/host/ownerHandover.ts`): kept in the window's memory from the restart until an answer about the
+  account, for as long as the window lives. A 503, a timeout, a network error or the next restart ends nothing. Another
+  account, a sign-out, a 401/403 or a moved generation or fence ends it. Nothing new is written to disk.
+- An entry already written to the old host becomes "not confirmed" and is never sent again by itself (the outbox rule).
+  Resend keeps its request id, and the host's check reads its thread log (`accept.rs` `prior_input`).
+- Coordinator decision (2026-12-25): the window is not blocked while Pen does not answer. After the boot screen's present
+  time the app opens under the unverified client, a quiet line says so, and new messages go to the local host as before.
+  What is typed then goes to the account this window had before, or on a cold start to the first confirmed answer unless
+  a sign-in or a signed-out answer came first. Otherwise it is dropped, as before.
+- An earlier draft and newly typed text for one thread are joined, the earlier one first, with the pastes, chips and
+  files of both. The recipient is the newer draft's.
+- Drafts under credential scopes name no provable owner: they are not adopted and nothing is deleted. Text ages out of
+  the store's bounds (50 drafts, 1.5 M characters). Old file records stay in IndexedDB, desktop adds none per restart.
+- The queue over an app quit is a separate decision. No text may claim it.
+
+## Active Branches/SHAs
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `fix/keep-text-over-host-restart` | drafts and queue over a host restart | apps/web | see the lane report (2026-12-25) |
+
+## Verification Proofs
+- `vitest run --project unit src/host/hostRestart.test.tsx`: 21 of 39 fail with the baseline's sources, all pass after.
+  The isolation tests also pass on the baseline. Each was shown to fail with its rule removed (owner comparison, the
+  authoritative answer, the sign-in in between, the `?host=` limit).
+- `vitest run --project browser src/host/hostRestart.browser.test.tsx`: the real thread, remote thread and bot chat, and
+  files through IndexedDB. All fail with the baseline's sources, all pass after.
+- No test of #6023 or #6223 was changed.
+- NOT RUN: the packaged desktop app with a real host and Pen.
+
+## Open Gaps
+- Queue over an app quit: ask before quitting while messages wait, then a sealed queue with Electron `safeStorage`.
+- An image still being compressed at the moment of the switch is not carried over.
+- A host run as a service on a fixed port can answer an account read made with the old credential with 401 before the
+  desktop learns of the restart. That is a refusal, so it ends the wait.

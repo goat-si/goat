@@ -4,6 +4,7 @@
 import { useEffect, type ReactNode } from "react";
 import { refreshCloudAccountStatus, useInitialAccountPending } from "../auth/cloudAccountClient.ts";
 import { useWebT } from "../i18n/index.ts";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { BootScreen } from "../shell/BootScreen.tsx";
 import { desktopHostEndpoint } from "./desktopHostEndpoint.ts";
 import { hostAccountAnswered } from "./hostIdentity.ts";
@@ -35,10 +36,10 @@ export function AskForAccount({ ownerPending }: { readonly ownerPending: boolean
   // oxlint-disable-next-line goat/react-effect-budget -- a timer that asks the host for the account until it answers
   useEffect(() => {
     if (pending || window.goat2Host === undefined) return;
-    const timer = setInterval(() => {
+    // A hidden window asks when it shows again.
+    return visibleInterval(() => {
       if (ownerPending || !hostAccountAnswered()) void refreshCloudAccountStatus({ silent: true });
     }, ASK_AGAIN_MS);
-    return () => clearInterval(timer);
   }, [ownerPending, pending]);
   return null;
 }
