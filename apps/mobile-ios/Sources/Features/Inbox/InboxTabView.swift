@@ -56,6 +56,7 @@ public struct InboxTabView: View {
                 accountInitials: workspace.accountInitials,
                 trailingSymbol: "clock",
                 trailingAccessibilityLabel: MobileFeatureL10n.string(.inboxDecisionHistory, locale: effectiveLocale),
+                trailingVisible: DecisionsRouteScreen.showsHistoryButton(workspace.navigator),
                 onAccountTap: { workspace.presentAccountMenu() },
                 onTrailingTap: { routes.openDecisionInbox?() }
             ) {

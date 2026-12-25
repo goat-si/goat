@@ -244,6 +244,7 @@ final class DemoModeControllerTests: XCTestCase {
             XCTAssertFalse(workspace.navigator.canOpen(name), name.rawValue)
         }
         XCTAssertFalse(workspace.canStartNewTask)
+        XCTAssertFalse(DecisionsRouteScreen.showsHistoryButton(workspace.navigator), "the inbox header offers no history")
         XCTAssertNil(workspace.threadBoardService, "a board would show the design fixtures")
         XCTAssertNil(workspace.liveSurfaceClients.device)
         XCTAssertNil(workspace.liveSurfaceClients.browser)
