@@ -971,8 +971,11 @@ fn display_parent_schema_matches_keyed_organize_actions() {
         json!({"action":"reparent","parentThreadId":"target","clientRequestId":"move"}),
         json!({"action":"unparent","clientRequestId":"top"}),
         json!({"action":"detach","threadId":"child","clientRequestId":"cut"}),
+        json!({"action":"set_project","threadId":"child","projectId":"p","clientRequestId":"in"}),
+        json!({"action":"set_project","projectId":null,"clientRequestId":"out"}),
     ] {
         assert!(schema.is_valid(&args), "{args}");
+        serde_json::from_value::<goat2_contracts::ThreadOrganizeInput>(args.clone()).unwrap();
     }
     for args in [
         json!({"action":"reparent","parentThreadId":"target"}),
@@ -986,6 +989,12 @@ fn display_parent_schema_matches_keyed_organize_actions() {
         json!({"action":"unparent","clientRequestId":"top","parentThreadId":null}),
         json!({"action":"unparent","clientRequestId":"top","parentThreadId":"target"}),
         json!({"action":"pin","clientRequestId":"pin","parentThreadId":"target"}),
+        json!({"action":"set_project","clientRequestId":"in"}),
+        json!({"action":"set_project","projectId":"p"}),
+        json!({"action":"set_project","projectId":" ","clientRequestId":"in"}),
+        json!({"action":"set_project","projectId":"p","clientRequestId":"in","parentThreadId":"target"}),
+        json!({"action":"detach","clientRequestId":"cut","projectId":null}),
+        json!({"action":"pin","clientRequestId":"pin","projectId":"p"}),
     ] {
         assert!(!schema.is_valid(&args), "{args}");
         assert!(serde_json::from_value::<goat2_contracts::ThreadOrganizeInput>(args).is_err());

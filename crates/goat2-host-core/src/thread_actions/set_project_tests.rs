@@ -115,6 +115,14 @@ impl Env {
         self.host.store().card(id).unwrap()
     }
 
+    /// The card without its checkout, which the host adds by itself at any time.
+    fn still(&self, id: &ThreadId) -> ThreadCard {
+        ThreadCard {
+            checkout: None,
+            ..self.card(id)
+        }
+    }
+
     fn change(&self, id: &ThreadId, change: ThreadChanged) {
         let line = LogEvent::ThreadChanged(Box::new(change));
         self.host.append(id, vec![line]).unwrap();
@@ -207,7 +215,7 @@ async fn a_refused_move_leaves_every_thread_as_it_was() {
         t.engine_ref = session(EngineDriver::ClaudeAgent)
     });
     let all = [&main, &side, &worker, &archived, &unsent];
-    let before = all.map(|id| env.card(id));
+    let before = all.map(|id| env.still(id));
     let refused = async |id: &ThreadId, project: &ProjectId, ceiling| {
         let moved = env
             .host
@@ -230,7 +238,7 @@ async fn a_refused_move_leaves_every_thread_as_it_was() {
     let held = WorkspaceChangeGuard::acquire(&env.host, &side).unwrap();
     assert_eq!(refused(&main, &a, None).await, Reason::ThreadRunning);
     drop(held);
-    assert_eq!(all.map(|id| env.card(id)), before);
+    assert_eq!(all.map(|id| env.still(id)), before);
     std::fs::remove_dir(env.tmp.path().join("a")).unwrap();
     assert_eq!(refused(&main, &a, None).await, Reason::NotAvailable);
     env.host.shutdown().await;
@@ -256,7 +264,7 @@ async fn a_thread_at_work_or_in_a_worktree_stays_where_it_is() {
             same_repository: None,
         })
     });
-    let before = [&working, &apart].map(|id| env.card(id));
+    let before = [&working, &apart].map(|id| env.still(id));
     for (id, reason) in [
         (&working, Reason::ThreadRunning),
         (&apart, Reason::NotAllowed),
@@ -264,7 +272,7 @@ async fn a_thread_at_work_or_in_a_worktree_stays_where_it_is() {
         let refused = env.host.set_thread_project(id, Some(&a), None).await;
         assert_eq!(refused.unwrap_err().code, reason, "{id}");
     }
-    assert_eq!([&working, &apart].map(|id| env.card(id)), before);
+    assert_eq!([&working, &apart].map(|id| env.still(id)), before);
     // Once the run ended the same move goes through.
     env.host.append(&working, vec![finished("run")]).unwrap();
     let moved = env.host.set_thread_project(&working, Some(&a), None).await;
@@ -337,10 +345,10 @@ async fn a_fork_that_would_lose_its_first_history_stays_with_its_side_chats() {
     });
     env.host.append(&claude, vec![started("run")]).unwrap();
     env.host.append(&claude, vec![finished("run")]).unwrap();
-    let before = [&claude, &side].map(|id| env.card(id));
+    let before = [&claude, &side].map(|id| env.still(id));
     let refused = env.host.set_thread_project(&claude, Some(&a), None).await;
     assert_eq!(refused.unwrap_err().code, Reason::NotAllowed);
-    assert_eq!([&claude, &side].map(|id| env.card(id)), before);
+    assert_eq!([&claude, &side].map(|id| env.still(id)), before);
     // Its session stays with the folder, and a Codex session goes along to another one.
     let moved = env.host.set_thread_project(&claude, Some(&same), None);
     assert_eq!(moved.await.unwrap().project_id, Some(same));

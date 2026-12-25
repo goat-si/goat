@@ -228,6 +228,18 @@ A later run at the commit that adds this line passed 17 of 17, with the permanen
 
 NOT RUN: a follow-up turn against a real Codex account from an imported thread.
 
+### Final suites on macOS
+- The 16 touched crates, at `6b43589b95`: 7,893 passed, 10 failed. Seven are the `stdio_pool` tests below. Two passed 5 of 5
+  alone. `last_settled` is unreliable on `goat2` too: 19 of 200 runs failed there and 16 of 200 here.
+- After the last merge of the Rust lane, seven of those crates again: 3,253 passed, and only the `stdio_pool` tests failed.
+- `goat2-host` integration: import, project moves with their races, agents, linked and older machines all passed.
+- Web unit: all but 11 tests in `AccountMeshJoinPanel.recovery.test.tsx`, a file this change does not touch. It passes alone.
+  Its first test loads for 2.7 s of a 5 s limit, so a full run on a busy Mac times out and the next ten follow.
+- Entry bundle, threads with a terminal drawer: 2,951,528 B of 2,960,000 B. No cap was changed.
+
+NOT RUN: full Web browser and Playwright suites on the final commit, native iOS and Android builds, Windows, the packaged
+desktop app, and a real linked machine.
+
 ### Known failures on goat2, not from this change
 Seven `stdio_pool` tests in `goat2-host-mcp` fail on macOS. Their mock server uses a GNU-only `sed` pattern, so it answers
 without a request id. The files are the same as on `goat2`.

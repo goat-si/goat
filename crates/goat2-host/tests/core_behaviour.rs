@@ -41,6 +41,8 @@ mod restart_durability;
 mod reused_item_ids;
 #[path = "core_behaviour/send_idle.rs"]
 mod send_idle;
+#[path = "core_behaviour/set_project.rs"]
+mod set_project;
 #[path = "core_behaviour/side_chat.rs"]
 mod side_chat;
 #[path = "core_behaviour/startup_barrier.rs"]
