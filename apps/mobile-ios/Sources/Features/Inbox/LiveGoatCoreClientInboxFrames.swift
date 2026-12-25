@@ -297,6 +297,7 @@ extension LiveGoatCoreClientFrames {
             handoff: handoffRequest,
             secret: secretRequest,
             canOperate: canOperate,
+            isIncomplete: isTruncated || isLegacyClamped || (kind == .approval && (approvalObj?["prompt"] as? String)?.trimmedNonEmpty == nil),
             createdAt: createdAt
         )
         let meta = InboxResolutionMeta(

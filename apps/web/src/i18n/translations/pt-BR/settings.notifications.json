@@ -24,6 +24,8 @@
   "settings.notifications.modeAria": "Estilo do alerta",
   "settings.notifications.modeDescription": "Escolha se este dispositivo mostra banners do sistema, toca um som ou ambos enquanto o GOAT está aberto.",
   "settings.notifications.modeTitle": "Estilo do alerta",
+  "settings.notifications.mutedDescription": "{name} está em silêncio neste app até {time}. Pedidos que precisam de você ainda chegam até você.",
+  "settings.notifications.mutedTitle": "Silenciados por enquanto",
   "settings.notifications.os.appOff": "As notificações do GOAT estão desativadas nas configurações do sistema.",
   "settings.notifications.os.checking": "Verificando o que seu sistema permite…",
   "settings.notifications.os.granted": "Seu sistema permite notificações do GOAT. Foco ou Não perturbe ainda podem segurar os banners.",

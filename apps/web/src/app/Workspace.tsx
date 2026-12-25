@@ -16,7 +16,7 @@ import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenArtifactSourceThread, 
 import { useClient, useHostContext, useHostSelector, useMachineInterest } from "../host/HostProvider.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { botRows, type BotRowData } from "../host/store.ts";
-import { useBotChatSelection } from "../bot-home/BotChatTabs.tsx";
+import { useBotChatSelection } from "../bot-home/useBotChatSelection.tsx";
 import { runBotTabCommand } from "../ui-state/botTabCommands.ts";
 import { rememberBotChat } from "../bot-home/botChatTabs.ts";
 import { botNavigationIds, stepBotId } from "../ui-state/botNavigation.ts";
@@ -34,7 +34,6 @@ import { BotSidebar } from "../bot-home/BotSidebar.tsx";
 import { rosterRows } from "../bot-home/pinnedBots.ts";
 import { botThreadKey } from "../host/cardSelectors.ts";
 import { poolMainRows, usePoolMain, usePoolSelection } from "../bot-home/poolMainBot.ts";
-import { HostConnectHub } from "../bot-home/ConnectHub.tsx";
 import type { InspectorTab, InspectorView } from "../feature-sdk/slots.ts";
 import { FeatureSlot } from "../feature-slots/FeatureSlot.tsx";
 import { DeferredMount } from "../bot-home/deferredMount.tsx";
@@ -82,7 +81,7 @@ import { btn, railTrigger, railCount, useRailDestinationMeta } from "./rail.tsx"
 import { ProactiveDot, useProactiveAttention } from "../bot-home/proactiveAttention.tsx";
 import { HostedFullScreenOverlay, HostedPrimaryHubOfflineBanner, HostedTempSessionCountdown, HostedTopBarActions, hostedAuthGateSnapshot, hostedFullScreenOverlayKind } from "./hostedGate.tsx";
 import { DockedSidebar, WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected, DesktopHostDownBanner, WorkspaceStatusBannerFallback } from "./workspaceParts.tsx";
-import { BotChatRoute, SplitThreadPaneRoute, TerminalsRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
+import { BotChatRoute, ConnectHubRoute, SplitThreadPaneRoute, TerminalsRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
 import { useModeOverlays } from "./modeOverlays.ts";
 import { HelpDocsDialog, ReportProblemDialog } from "../help/deferredHelpDialogs.ts";
 import { openHelpDocs, openReportProblem, useHelpDialogsState } from "../help/helpDialogsStore.ts";
@@ -555,7 +554,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
           onSelectBot={() => {
             if (responsiveSidebar.overlayOpen) responsiveSidebar.closeOverlay();
           }}
-          connectHub={<HostConnectHub
+          connectHub={<ConnectHubRoute
             onOpenComputers={() => leaveBotFor({ mode: "settings", settingsPath: BOT_HOME_MACHINES_SETTINGS_PATH, settingsSearch: {} })}
             onOpenChannels={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: {} })} />}
         />,
@@ -615,6 +614,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
               onOpenMemory: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : {} }),
               // The chat is inert behind a sheet: its name opens one frame after the sheet closes.
               onRenameChat: chatTabs && (() => { closeRightPanelOverlay(); requestAnimationFrame(() => runBotTabCommand("rename")); }),
+              onExportChat: chatTabs && (() => { runBotTabCommand("export"); }),
               onEdit: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: bot.card?.machine ? { botId: bot.botId, scopeMachine: bot.card.machine.nodeId } : { botId: bot.botId } }),
               onOpenMachines: () => leaveBotFor({ mode: "settings", settingsPath: BOT_HOME_MACHINES_SETTINGS_PATH, settingsSearch: {} }),
               onOpenRoutines: () => leaveBotFor({ mode: "routines", routineDraftBotId: bot.botId }),

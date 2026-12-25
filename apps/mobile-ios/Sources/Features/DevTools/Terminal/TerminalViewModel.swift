@@ -27,9 +27,7 @@ public final class TerminalViewModel {
     public var pendingModifier = TerminalPendingModifier()
     public var closeFailed = false
     public private(set) var isClosing = false
-    /// The one terminal text size, shared with Settings > Appearance.
-    public var textSize: Double { preferences.document.resolvedTerminalFontSize }
-    @ObservationIgnored private let preferences: SettingsPreferences
+    @ObservationIgnored let preferences: SettingsPreferences
     public let client: any GoatCoreClientProtocol
     @ObservationIgnored var flushComposition: (() -> String)?
     @ObservationIgnored let terminalStore = RustTerminalStoreBridge()
@@ -385,22 +383,6 @@ public final class TerminalViewModel {
     private func takesQueryReplies(_ session: TerminalSessionItem) -> Bool {
         access.canOperate && session.status == .running && reconnectingSessionID != session.sessionID
             && (reconnectingInputs[session.sessionID]?.isEmpty ?? true)
-    }
-
-    /// RN TerminalHeader.tsx:71-88 adjusts the persistent size in half-point steps. The sum runs inside the update,
-    /// which loads the saved size first when the app has only just started.
-    public func adjustTextSize(_ amount: Double) {
-        preferences.update {
-            $0.terminalFontSize = SettingsAppearanceMath.snapTerminal($0.resolvedTerminalFontSize + amount)
-        }
-    }
-
-    /// Moves a size chosen in an earlier build's terminal into Settings once. A size chosen in Settings wins.
-    public func adoptLegacyTextSize(from legacy: TerminalTextSize = TerminalTextSize()) async {
-        guard let old = legacy.stored else { return }
-        await preferences.waitUntilHydrated()
-        preferences.update { $0.terminalFontSize = $0.terminalFontSize ?? old }
-        legacy.removeStored()
     }
 
     /// RN ThreadTerminalRouteScreen.tsx:600 fits the shared PTY to the phone.
