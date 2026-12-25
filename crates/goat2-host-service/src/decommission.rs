@@ -116,6 +116,7 @@ impl FinalizeEffects for SystemEffects {
     fn wait_for_go(&self, go_file: &Path, deadline_ms: u64) -> bool {
         loop {
             if go_file.exists() {
+                let _ = std::fs::remove_file(go_file);
                 return true;
             }
             if now_ms() >= deadline_ms {
@@ -466,9 +467,13 @@ pub fn start_finalizer(plan: &FinalizePlan) -> Result<Value, String> {
     let plan_path = plan.receipt_path.with_extension("plan.json");
     let text = serde_json::to_vec_pretty(plan).map_err(|e| e.to_string())?;
     let digest = plan_digest(&text);
-    std::fs::write(&plan_path, text)
-        .map_err(|e| format!("cannot write {}: {e}", plan_path.display()))?;
     let log = plan.receipt_path.with_extension("log");
+    // Nobody knows the name yet, so nothing can stand in the way of the log.
+    for (path, text) in [(&log, &[][..]), (&plan_path, &text)] {
+        goat2_engine_api::private_fs::create_private_file(path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, text))
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
     let placement = crate::service::auto_update::start_detached_command(
         &finalize_argv(&exe, &plan_path, &digest),
         &log,

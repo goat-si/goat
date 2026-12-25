@@ -148,9 +148,13 @@ pub mod named_by_git {
     use std::fs::File;
     use std::io::{Error, ErrorKind, Result};
     use std::path::Path;
+    #[cfg(unix)]
+    use std::sync::Arc;
     use std::time::SystemTime;
 
     use super::{FenceRule, FencedCaller, FencedFiles};
+    #[cfg(unix)]
+    use crate::anchored::HeldFolder;
     use crate::data_folders::FolderRefusal;
 
     fn files() -> Result<Option<FencedFiles>> {
@@ -192,6 +196,15 @@ pub mod named_by_git {
         let modified = source.metadata()?.modified()?;
         std::io::copy(&mut source, &mut File::create(to)?)?;
         Ok(modified)
+    }
+
+    /// Hold a folder that agents may write to, before GOAT writes or removes something in it. A hidden one is refused.
+    #[cfg(unix)]
+    pub fn hold(path: &Path) -> Result<Arc<HeldFolder>> {
+        match files()? {
+            None => HeldFolder::at(path).map(Arc::new),
+            Some(files) => (files.folder(path).map(|root| root.held())).map_err(error),
+        }
     }
 
     /// Refuse a file whose folder is hidden, before GOAT makes, replaces or locks it.

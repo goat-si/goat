@@ -493,11 +493,31 @@ Two more places in the temporary folder were closed after that review:
 - **Decommission.** The program that removes GOAT read its plan from the temporary folder and trusted it. It now gets the SHA-256 of the plan as an argument
   and does nothing with another plan. Its receipt replaces what lies at the path and is not written through a link.
 
+A second independent review (Opus 5.6, high) of 1e582d7af3 confirmed the fixes above and found two P1 and four P2. GOAT writes and removes files in folders
+that agents may write to, and a path that was checked can lead elsewhere a moment later. Fixed, all on Unix through folders that are held open:
+
+- **P1, worktrees (older code).** `worktree.remove` and `worktree.restore` read git's entry by path and then removed it by path. An agent could swap
+  `.git/worktrees` for a link in between and have GOAT remove a folder in the data folder. The new test removes that folder with the old code.
+- **P1, build.** The test file of the download folder had an unused import on Windows.
+- **P2, checkpoints (older code).** Restoring files checked the folders and then wrote by path.
+- **P2, decommission.** The file that lets the finalizer go lies in the data folder now. The log and the plan are made as new files.
+
 The list of helper folders belongs to the whole process, so tests that ran side by side saw each other's folders and failed now and then. The
 fence now asks for that list through `HostEnv`, and only tests about these folders set it. Without it `vault_fence_host_folders` fails.
 
 Open, before the fence is made ready:
 
+- [ ] Downloads in the desktop app (`apps/desktop/src/preview/Downloads.ts`) and in the person's Chrome (`apps/chrome-extension/src/downloads.ts`) go to a
+  path that an agent can turn into a link. The review saw this in GOAT's code. Whether Electron and Chrome then write through the link was not
+  tried. If they do, this is a P1.
+- [ ] At most 64 folders of earlier hosts are hidden. An agent can make more with such names, so that after a restart of the host a real one may stay visible.
+  The host should say so and not count the fence as holding.
+- [ ] The log of a decommission is opened again by its path when the finalizer starts, so an agent has a moment to put a link there.
 - [ ] The two tests for keyboard and mouse, see section 6.
 
 NOT RUN: what section 7 lists, a real decommission, a download with the fence on in a real browser, the helpers of real phones with the fence on, and the settings page of a packaged app.
+
+Tests on macOS after the second review: the unit tests of the ten crates that changed most, 17 test files of `goat2-host`, and with the real launcher seven tests in
+`goat2-host-projects` and nine in `goat2-host`. Besides those that section 8 names, three fail on `goat2` at daf46af20b as well, or in code this branch does
+not touch: `the_first_document_of_a_frame_is_watched_from_its_start` (a password of the test page is in the console history that is read, seen on `goat2` too),
+`the_bulk_walk_agrees_with_the_portable_walk` and `perf_r5_stdio_server_reaches_the_engine_through_the_lazy_proxy_by_default`.

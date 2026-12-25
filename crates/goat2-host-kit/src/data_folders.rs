@@ -155,6 +155,11 @@ impl CheckedRoot {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// The folder itself, which stays the same whatever happens to its path.
+    pub fn held(&self) -> Arc<HeldFolder> {
+        self.folder.clone()
+    }
 }
 
 impl DataFolderGuard {

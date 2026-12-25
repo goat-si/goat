@@ -185,6 +185,18 @@ impl HeldFolder {
         Ok(Self(unsafe { OwnedFd::from_raw_fd(fd) }))
     }
 
+    /// The folder at an absolute path. Links on the way are followed once, before anything is held.
+    pub fn at(path: &Path) -> io::Result<Self> {
+        let real = std::fs::canonicalize(path)?;
+        let mut folder = Self::top_of(&real)?;
+        for component in real.components() {
+            if let std::path::Component::Normal(name) = component {
+                folder = folder.child(name)?;
+            }
+        }
+        Ok(folder)
+    }
+
     /// The folder `name` in this one. Fails when it is a link.
     pub fn child(&self, name: &OsStr) -> io::Result<Self> {
         Ok(Self(self.open_at(
@@ -210,9 +222,24 @@ impl HeldFolder {
     /// Make the file `name`. Fails when the name is taken. `private` keeps other users out until its owner
     /// gives it other permissions.
     pub fn create_new(&self, name: &OsStr, private: bool) -> io::Result<File> {
+        self.create_new_as(name, if private { 0o600 } else { 0o666 })
+    }
+
+    /// [Self::create_new] with these permissions, less what the process leaves out.
+    pub fn create_new_as(&self, name: &OsStr, mode: u32) -> io::Result<File> {
         let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
-        let mode = if private { 0o600 } else { 0o666 };
-        Ok(File::from(self.open_at(&c_name(name)?, flags, mode)?))
+        Ok(File::from(self.open_at(
+            &c_name(name)?,
+            flags,
+            mode as _,
+        )?))
+    }
+
+    /// Make the link `name` that leads to `target`. Fails when the name is taken.
+    pub fn make_link(&self, name: &OsStr, target: &[u8]) -> io::Result<()> {
+        let (name, target) = (c_name(name)?, CString::new(target)?);
+        // SAFETY: a valid descriptor and NUL-terminated names.
+        check(unsafe { libc::symlinkat(target.as_ptr(), self.0.as_raw_fd(), name.as_ptr()) })
     }
 
     fn open_at(&self, name: &CStr, flags: libc::c_int, mode: libc::c_uint) -> io::Result<OwnedFd> {
@@ -409,6 +436,62 @@ impl HeldFolder {
         let name = c_name(name)?;
         // SAFETY: a valid descriptor and a NUL-terminated name.
         check(unsafe { libc::unlinkat(self.0.as_raw_fd(), name.as_ptr(), 0) })
+    }
+
+    /// Remove the folder `name`, which must be empty.
+    pub fn remove_empty(&self, name: &OsStr) -> io::Result<()> {
+        let name = c_name(name)?;
+        let code =
+            // SAFETY: a valid descriptor and a NUL-terminated name.
+            unsafe { libc::unlinkat(self.0.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) };
+        check(code)
+    }
+
+    /// Remove `name` with everything in it. Links are removed, never followed.
+    pub fn remove_all(&self, name: &OsStr) -> io::Result<()> {
+        self.remove_below(name, 0)
+    }
+
+    fn remove_below(&self, name: &OsStr, depth: usize) -> io::Result<()> {
+        // Each level holds a descriptor.
+        const DEEPEST: usize = 64;
+        match self.entry(name)?.map(|entry| entry.kind) {
+            None => return Ok(()),
+            Some(EntryKind::Folder) if depth < DEEPEST => {}
+            Some(EntryKind::Folder) => return Err(io::Error::other("too many folders in folders")),
+            Some(_) => return self.remove(name),
+        }
+        let folder = self.child(name)?;
+        for inner in folder.names()? {
+            folder.remove_below(&inner, depth + 1)?;
+        }
+        self.remove_empty(name)
+    }
+
+    /// Move the file `from` of the folder `source` here as `to`. What had that name is dropped. Between disks it is copied.
+    pub fn take(&self, source: &Self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        let (old, new) = (c_name(from)?, c_name(to)?);
+        // SAFETY: valid descriptors and NUL-terminated names.
+        let moved = check(unsafe {
+            let (source, dir) = (source.0.as_raw_fd(), self.0.as_raw_fd());
+            libc::renameat(source, old.as_ptr(), dir, new.as_ptr())
+        });
+        match moved {
+            Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
+                self.copy_from(source, from, to)?;
+                source.remove(from)
+            }
+            moved => moved,
+        }
+    }
+
+    /// Fails when the name `to` is taken. Nothing stays of a copy that failed.
+    pub(super) fn copy_from(&self, source: &Self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        let mut source = source.open_file(from)?;
+        let mut copy = self.create_new(to, true)?;
+        io::copy(&mut source, &mut copy).map(drop).inspect_err(|_| {
+            let _ = self.remove(to);
+        })
     }
 
     /// Make the names in this folder last through a power cut.

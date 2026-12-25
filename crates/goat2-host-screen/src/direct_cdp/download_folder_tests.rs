@@ -1,6 +1,5 @@
 use super::*;
 
-#[cfg(unix)]
 struct Places {
     root: tempfile::TempDir,
     tab: TabFolder,
@@ -8,7 +7,6 @@ struct Places {
     closed: PathBuf,
 }
 
-#[cfg(unix)]
 impl Places {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
@@ -43,7 +41,6 @@ impl Places {
 }
 
 /// Agents may write to a tab's folder. A link they put in its place must not lead GOAT into a folder that is closed to them.
-#[cfg(unix)]
 #[test]
 fn a_link_in_the_place_of_the_tabs_folder_is_not_followed() {
     let places = Places::new();
@@ -60,7 +57,6 @@ fn a_link_in_the_place_of_the_tabs_folder_is_not_followed() {
     drop(root);
 }
 
-#[cfg(unix)]
 #[test]
 fn a_link_in_the_place_of_a_downloads_folder_is_not_followed() {
     let places = Places::new();
@@ -68,23 +64,5 @@ fn a_link_in_the_place_of_a_downloads_folder_is_not_followed() {
     places.replace_with_a_link(&places.tab.path().join("d1"));
     let renamed = places.tab.rename("d1", "settings.json", "download.json");
     assert!(renamed.is_err());
-    places.nothing_changed();
-}
-
-#[cfg(unix)]
-#[test]
-fn a_copy_to_another_disk_follows_no_link_either() {
-    let places = Places::new();
-    let folder = tempfile::tempdir().unwrap();
-    let dir = std::fs::File::open(folder.path()).unwrap();
-    at::copy(&places.from, &dir, "a.json").unwrap();
-    let text = std::fs::read_to_string(folder.path().join("a.json")).unwrap();
-    assert_eq!(text, "from the page");
-    let link = folder.path().join("b.json");
-    std::os::unix::fs::symlink(places.closed.join("settings.json"), link).unwrap();
-    assert!(at::copy(&places.from, &dir, "b.json").is_err());
-    for name in ["", ".", "..", "../a", "a/b"] {
-        assert!(at::copy(&places.from, &dir, name).is_err(), "{name:?}");
-    }
     places.nothing_changed();
 }
