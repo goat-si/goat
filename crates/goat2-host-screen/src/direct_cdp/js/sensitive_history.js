@@ -42,9 +42,10 @@
     above(function (up) { up.fail(); });
   }
   // What was logged in [from, to) may hold a value nobody saw. From 0, and when there are too many gaps
-  // to keep or the clock was set back, that is everything before to.
+  // to keep, that is everything before to. When the clock was set back, no time can be told.
   function skip(from, to) {
-    if (from > 0 && from < to && gaps.length < MAX_GAPS) gaps.push([from, to]);
+    if (from >= to) { fail(); return; }
+    if (from > 0 && gaps.length < MAX_GAPS) gaps.push([from, to]);
     else { gaps = []; coveredFrom = Math.max(coveredFrom, to); }
     above(function (up) { up.skip(from, to); });
   }
@@ -56,10 +57,11 @@
   }
   // A frame keeps its window, and this script with it, when its first empty document makes way for one of
   // the same origin. The script does not start again there, so it moves on to the new document itself.
-  function follow() {
+  function follow(atOnce) {
     if (document !== watched) {
-      // A document without any element yet has not held a value: nobody missed anything.
-      var begun = Boolean(document.documentElement);
+      // Right after the switch a document without any element has not held a value yet: nobody missed
+      // anything. Later it may have been emptied.
+      var begun = !atOnce || Boolean(document.documentElement);
       watch();
       countedAt = performance.now();
       readAll();
@@ -137,7 +139,9 @@
     window.addEventListener(type, onEvent, { capture: true, passive: true });
   });
   // The next document is there right after this event, and still without any field.
-  window.addEventListener("pagehide", function () { setTimeout(look, 0); }, { capture: true });
+  window.addEventListener("pagehide", function () {
+    setTimeout(function () { follow(true); look(); }, 0);
+  }, { capture: true });
   document.addEventListener("DOMContentLoaded", look, { once: true });
   watch();
   watchedAt = Date.now();

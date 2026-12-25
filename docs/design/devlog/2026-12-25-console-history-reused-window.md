@@ -41,7 +41,7 @@ Not a Windows rule: nothing in the cause depends on the system. Which browsers b
    it as a gap and hands it to the readable page around it, as it does with values, since a removed frame takes its
    history along. The gap ends on the next millisecond of the clock, so a line of the same millisecond falls inside.
    At most 64 gaps are kept. One more turns them all into "nothing before now is covered".
-   A new document that has no element yet when it is noticed leaves no gap, as it has held nothing. That was so in 36 of
+   A new document that has no element yet when that timer notices it leaves no gap, as it has held nothing. That was so in 36 of
    36 probed switches. Without this rule a page lost lines it logged itself while its frames loaded:
    `cross_origin_frames_in_the_pages_process_work_the_same` failed in 2 of 51 single runs of the draft.
 3. `js/sensitive_history_read.js` answers the gaps of every document it visited. `ops_logs_console.rs` withholds a
@@ -65,9 +65,21 @@ Claude Opus 5.6 (high), separate thread, 2026-12-25: 0 P0, 2 P1, 2 P2, 3 P3, wit
 | P1: what a frame missed is forgotten when it is removed (19 of 20 lines raw) | step 5, `what_a_removed_frame_could_not_keep_up_with_is_withheld` |
 | P2: a value stored during a gap and logged after it is shown | known limit below |
 | P2: the known limits were too narrow | corrected below |
-| P3: the wait for the next millisecond had no end, a clock set back made an empty gap, `since` was rounded down | bounded, treated as "nothing before now is covered", one millisecond later |
+| P3: the wait for the next millisecond had no end, a clock set back made an empty gap, `since` was rounded down | bounded, treated as an incomplete history, one millisecond later |
 
 Both P1 leak on the baseline too. Their tests failed through the real host on the draft before steps 4 and 5.
+
+## Code review
+
+The same reviewer, 2026-12-25, on `0d270d0a21` with a probe of `bbfcdb4519`: 0 P0, 0 P1, 3 P2, 4 P3.
+
+| Finding | Answer |
+|---|---|
+| P2: a document emptied by its own script left no gap when it was noticed late | only the 0 ms timer may skip the gap, new case `/emptied` |
+| P2: a value set and logged in a `pagehide` handler is shown | known limit below, so on the baseline |
+| P2: two new tests asserted more than a very loaded machine gives | they accept lines that are withheld and counted |
+| P3: a clock set back | the history counts as incomplete |
+| P3: known limits | completed below |
 
 ## Known limits that stay
 
@@ -75,8 +87,9 @@ The history polls and listens, so it does not see every value. These were so bef
 
 - A value put in and taken out within one synchronous turn, with no event (`innerHTML`, `document.write`).
 - A plain field changed by a script without an event and cleared again within 100 ms.
-- An editable element or shadow root field changed or filled by the markup and cleared by a script without an event, in
-  a document that stays, for about 1 s (longer on a heavy page).
+- An editable element or shadow root field changed or filled by the markup and cleared by a script without an event
+  within about 1 s (longer on a heavy page).
+- A value that is set and logged in a `pagehide` handler, after the history has read the fields.
 - Gaps and `since` apply to lines from before the console was on. Later lines are masked with the values known.
 
 New with the gaps: a page that keeps a value from inside a gap in a variable and logs it later is not covered. Gaps were
