@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 1,
+  "id": "home-assistant",
+  "displayName": "Home Assistant",
+  "version": "1.0.0",
+  "description": "Reads devices and runs services of a Home Assistant that has a public https address.",
+  "baseUrl": "https://home.example.com",
+  "auth": {
+    "type": "bearer",
+    "secret": "access_token"
+  },
+  "secrets": [
+    {
+      "name": "access_token",
+      "label": "Long-lived access token"
+    }
+  ],
+  "tools": [
+    {
+      "name": "list_states",
+      "description": "Lists every device and sensor with its state.",
+      "effect": "read",
+      "request": {
+        "method": "GET",
+        "path": "/api/states"
+      },
+      "response": {
+        "items": "$[*]",
+        "fields": {
+          "entityId": "$.entity_id",
+          "name": "$.attributes.friendly_name",
+          "state": "$.state",
+          "changedAt": "$.last_changed"
+        }
+      }
+    },
+    {
+      "name": "get_state",
+      "description": "Reads one device or sensor with all its attributes.",
+      "effect": "read",
+      "input": {
+        "entityId": {
+          "type": "string",
+          "description": "For example light.kitchen.",
+          "required": true
+        }
+      },
+      "request": {
+        "method": "GET",
+        "path": "/api/states/{{entityId}}"
+      }
+    },
+    {
+      "name": "list_services",
+      "description": "Lists the services that can be run, by domain.",
+      "effect": "read",
+      "request": {
+        "method": "GET",
+        "path": "/api/services"
+      }
+    },
+    {
+      "name": "run_service",
+      "description": "Runs a service on one device, for example light and turn_on.",
+      "effect": "write",
+      "input": {
+        "domain": {
+          "type": "string",
+          "description": "For example light.",
+          "required": true
+        },
+        "service": {
+          "type": "string",
+          "description": "For example turn_on.",
+          "required": true
+        },
+        "entityId": {
+          "type": "string",
+          "description": "For example light.kitchen.",
+          "required": true
+        }
+      },
+      "request": {
+        "method": "POST",
+        "path": "/api/services/{{domain}}/{{service}}",
+        "body": {
+          "json": {
+            "entity_id": "{{entityId}}"
+          }
+        }
+      }
+    }
+  ]
+}

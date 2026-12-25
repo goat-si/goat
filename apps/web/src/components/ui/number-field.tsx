@@ -1,5 +1,5 @@
 import { NumberField as NumberFieldPrimitive } from "@base-ui/react/number-field";
-import { MinusIcon, PlusIcon } from "~/components/solar";
+import { MinusIcon, PlusIcon } from "~/lib/solar";
 import * as React from "react";
 import { cn } from "~/lib/utils";
 

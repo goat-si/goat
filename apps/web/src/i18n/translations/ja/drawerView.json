@@ -15,6 +15,7 @@
   "drawerView.handBackBrowserFailed": "ブラウザの操作を戻せませんでした。",
   "drawerView.invalidLocalPreview": "デスクトップアプリから無効なローカルプレビュー URL が返されました。",
   "drawerView.jumpToLatest": "最新へ移動",
+  "drawerView.linkOpenHint": "クリックで開く",
   "drawerView.linksUnavailable": "このブラウザではリンクを開けません。",
   "drawerView.localPreviewDesktopOnly": "ローカルファイルのプレビューは GOAT デスクトップアプリで利用できます。",
   "drawerView.moveCursorFailed": "カーソルを移動できませんでした",

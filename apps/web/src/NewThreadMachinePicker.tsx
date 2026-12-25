@@ -7,7 +7,7 @@ import { localizeHostError } from "./i18n/hostErrors";
 // there is no other machine to pick (BranchToolbar.logic.ts shouldShowEnvironmentIndicator). The owner's 2026-12-05 brief
 // adds the phone Fleet Switcher Sheet's search, status line and Recent picks (newThreadMachines.ts). Picking a machine
 // loads that machine's projects, providers and Git projects over the host (get_machine_new_thread_options), as before.
-import { Combobox as ComboboxPrimitive } from "~/popup/base-ui/combobox.ts";
+import { Combobox as ComboboxPrimitive } from "~/lib/base-ui/combobox.ts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { ComposerControl, ComposerControlChevron } from "./components/chat/ComposerControl";

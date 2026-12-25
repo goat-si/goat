@@ -877,6 +877,15 @@ impl api::OrchestrationUi for McpSurface {
     ) -> Result<CommandValue, CommandError> {
         person_orchestration(self, client_request_id, request).await
     }
+
+    fn external_job_store(
+        &self,
+    ) -> Result<
+        Arc<goat2_host_ports::external_jobs::ExternalJobStore>,
+        goat2_host_ports::external_jobs::JobError,
+    > {
+        super::external_jobs::store(self)
+    }
 }
 
 #[cfg(test)]

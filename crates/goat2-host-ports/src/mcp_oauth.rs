@@ -84,7 +84,26 @@ pub trait McpOAuthApi: Send + Sync + 'static {
     ) -> Result<(), McpOAuthErrorCode> {
         Err(McpOAuthErrorCode::Store)
     }
-    /// Resolves a live upstream Gmail draft via the executing peer's OAuth broker + NetGuard.
+    /// Deletes every saved secret of a removed declarative connector.
+    fn remove_connector_install_secrets(&self, _server: &str) -> Result<(), McpOAuthErrorCode> {
+        Err(McpOAuthErrorCode::Store)
+    }
+    /// Keeps other changes through a declarative connector waiting while the guard lives, so an approved draft is
+    /// checked and sent without an edit in between. `None` when there is nothing to hold.
+    async fn hold_connector_changes(
+        &self,
+        _server: &str,
+        _payload: &serde_json::Value,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        None
+    }
+    /// Checks a connector after an install or a saved secret and records its tools, which connects it once a person
+    /// agreed to them. The error says what is still missing.
+    async fn verify_connector(&self, _server: &str) -> Result<(), String> {
+        Err("Connectors cannot be checked on this host.".to_owned())
+    }
+    /// Resolves a live upstream draft via the executing peer's OAuth broker + NetGuard. `mailbox` is the shared Outlook
+    /// mailbox the draft is in.
     async fn resolve_peer_draft(
         &self,
         _server: &str,
@@ -92,6 +111,7 @@ pub trait McpOAuthApi: Send + Sync + 'static {
         _allow_legacy_fallback: bool,
         _upstream_url: &str,
         _draft_id: &str,
+        _mailbox: Option<&str>,
     ) -> Option<serde_json::Value> {
         None
     }

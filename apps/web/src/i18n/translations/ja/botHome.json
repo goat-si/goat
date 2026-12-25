@@ -183,6 +183,7 @@
   "botHome.routineSucceeded": "前回の実行は成功しました",
   "botHome.routineSwitchLabel": "{title} をスケジュール実行",
   "botHome.routineToggleFailed": "{title} を更新できませんでした：{reason}",
+  "botHome.routinesCompleted": "完了 ({count})",
   "botHome.routinesError": "ルーティンを読み込めませんでした。",
   "botHome.routinesLoading": "ルーティンを読み込み中",
   "botHome.routinesNew": "新しいルーティン",

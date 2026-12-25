@@ -72,6 +72,31 @@
 .bct-tab:not(:has(.bct-close)) { padding-right: 9px; }
 .bct-tab:focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: -2px; }
 .bct-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The colour a person gave a tab (#6571): a small square before the title, also in the tab's menu and the closed chats list.
+   Each shade keeps 3:1 against the tab it stands on, at rest, hovered and raised. */
+.bct-mark {
+  --bct-red: #dc2626; --bct-orange: #c2570c; --bct-yellow: #946800; --bct-green: #15803d;
+  --bct-teal: #0f766e; --bct-blue: #2563eb; --bct-purple: #9333ea; --bct-pink: #db2777;
+  background-color: currentColor;
+  border-radius: 2px;
+  display: block;
+  flex-shrink: 0;
+  height: 8px;
+  width: 8px;
+}
+html.dark .bct-mark {
+  --bct-red: #f87171; --bct-orange: #fb923c; --bct-yellow: #facc15; --bct-green: #4ade80;
+  --bct-teal: #2dd4bf; --bct-blue: #60a5fa; --bct-purple: #c084fc; --bct-pink: #f472b6;
+}
+.bct-mark[data-size="swatch"] { border-radius: 4px; height: 16px; width: 16px; }
+.bct-mark[data-color="red"] { background-color: var(--bct-red); }
+.bct-mark[data-color="orange"] { background-color: var(--bct-orange); }
+.bct-mark[data-color="yellow"] { background-color: var(--bct-yellow); }
+.bct-mark[data-color="green"] { background-color: var(--bct-green); }
+.bct-mark[data-color="teal"] { background-color: var(--bct-teal); }
+.bct-mark[data-color="blue"] { background-color: var(--bct-blue); }
+.bct-mark[data-color="purple"] { background-color: var(--bct-purple); }
+.bct-mark[data-color="pink"] { background-color: var(--bct-pink); }
 .bct-rename {
   background: transparent;
   border: 0;

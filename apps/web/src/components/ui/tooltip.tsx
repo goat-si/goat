@@ -1,4 +1,4 @@
-import { Tooltip as TooltipPrimitive } from "~/popup/base-ui/tooltip.ts";
+import { Tooltip as TooltipPrimitive } from "~/lib/base-ui/tooltip.ts";
 import {
   createContext,
   use,

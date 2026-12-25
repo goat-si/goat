@@ -13,6 +13,8 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate, @preconcur
   let focusTapGesture = UITapGestureRecognizer()
   let scrollPanGesture = UIPanGestureRecognizer()
   let selectionGesture = UILongPressGestureRecognizer()
+  let pinchGesture = UIPinchGestureRecognizer()
+  var isPinching = false
   lazy var selectionMenu = UIEditMenuInteraction(delegate: self)
   static let linkMenuIdentifier = "goat-terminal-link" as NSString
   /// Set by Ghostty while a hover runs (TerminalCoreSupport.swift).
@@ -60,6 +62,10 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate, @preconcur
   }
   public var onResize: (([String: Any]) -> Void)?
   public var onCapture: (([String: Any]) -> Void)?
+  /// The text size a pinch ended with. Without it the terminal cannot be pinched.
+  var onFontSizeChange: ((CGFloat) -> Void)?
+  /// The size a pinch would lead to while it goes on, then nil.
+  var onPinchPreview: ((CGFloat?) -> Void)?
   public var captureRequest: Double = 0 {
     didSet {
       guard captureRequest > 0, captureRequest != oldValue else { return }
@@ -220,11 +226,12 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate, @preconcur
     focusTapGesture.addTarget(self, action: #selector(handleViewportTap))
     terminalViewport.addGestureRecognizer(focusTapGesture)
     scrollPanGesture.addTarget(self, action: #selector(handleViewportPan(_:)))
-    scrollPanGesture.maximumNumberOfTouches = 1
+    scrollPanGesture.maximumNumberOfTouches = 2
     scrollPanGesture.cancelsTouchesInView = false
     terminalViewport.addGestureRecognizer(scrollPanGesture)
     selectionGesture.addTarget(self, action: #selector(handleSelection(_:)))
     terminalViewport.addGestureRecognizer(selectionGesture)
+    installPinchGesture()
     terminalViewport.addInteraction(selectionMenu)
 
     addSubview(terminalViewport)
@@ -404,8 +411,10 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate, @preconcur
     switch gesture.state {
     case .began:
       scrollPanGesture.isEnabled = false
+      pinchGesture.isEnabled = false
     case .ended, .cancelled, .failed:
       scrollPanGesture.isEnabled = true
+      pinchGesture.isEnabled = true
       if gesture.state == .ended && ghostty_surface_has_selection(surface) {
         selectionMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
       }

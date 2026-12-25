@@ -5,6 +5,10 @@ plugins {
 
 android {
   namespace = "si.goat.mobile.threadfeed"
+
+  defaultConfig {
+    consumerProguardFiles("consumer-rules.pro")
+  }
 }
 
 dependencies {

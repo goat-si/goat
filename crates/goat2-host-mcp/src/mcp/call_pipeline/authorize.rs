@@ -31,11 +31,8 @@ impl Service {
             if source_id.is_some_and(|id| id.trim().is_empty() || id.encode_utf16().count() > 256) {
                 return Some(invalid(e, "invalid fork arguments".into()));
             }
-            if matches!(
-                decoded.source_point,
-                api::MergeBackSourcePoint::Checkpoint { .. }
-            ) {
-                return Some(Unshipped::CheckpointFork.surface());
+            if let Err(error) = selected_run(decoded.source_point.clone()) {
+                return Some((*error).into());
             }
             if let Err(error) = self.host.authorize_thread_fork(caller, &decoded).await {
                 return Some(error.into());
@@ -57,11 +54,8 @@ impl Service {
             {
                 return Some(invalid(e, "invalid merge arguments".into()));
             }
-            if matches!(
-                decoded.source_point,
-                api::MergeBackSourcePoint::Checkpoint { .. }
-            ) {
-                return Some(Unshipped::CheckpointMergeBack.surface());
+            if let Err(error) = selected_run(decoded.source_point.clone()) {
+                return Some((*error).into());
             }
             if let Err(error) = self
                 .host

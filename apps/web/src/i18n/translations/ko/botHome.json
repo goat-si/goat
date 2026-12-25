@@ -183,6 +183,7 @@
   "botHome.routineSucceeded": "최근 실행 성공",
   "botHome.routineSwitchLabel": "{title} 예약 실행",
   "botHome.routineToggleFailed": "{title}을(를) 바꾸지 못했어요: {reason}",
+  "botHome.routinesCompleted": "완료됨 ({count})",
   "botHome.routinesError": "루틴을 불러오지 못했어요.",
   "botHome.routinesLoading": "루틴을 불러오는 중",
   "botHome.routinesNew": "새 루틴",

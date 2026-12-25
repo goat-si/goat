@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { webT } from "../../i18n/index.ts";
 import { ArrowUpFromLineIcon, GitBranchIcon, MessagesSquareIcon } from "../solar";
 import { useThreadContextDragGhost } from "./threadContextDrag";
-import { v1PortalRoot } from "../../popup/base-ui/portalRoot";
+import { v1PortalRoot } from "../../lib/base-ui/portalRoot";
 
 export function ThreadContextDragGhost() {
   const ghost = useThreadContextDragGhost();
