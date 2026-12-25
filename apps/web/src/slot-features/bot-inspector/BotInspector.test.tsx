@@ -382,7 +382,7 @@ describe("Reset session asks first", () => {
     const asked = () => { const state = readConfirmDialogState(); return state.status === "confirming" ? state : null; };
     const press = () => click(q(panel, '[data-settings-row="reset-session"]'), "Reset session");
     await press();
-    await flush();
+    await flush(20);
     expect(sent).not.toContain("clear_session");
     expect(asked()?.message).toContain('"Reviewer"');
     expect(asked()?.labels).toEqual({ confirm: "Reset session" });
