@@ -1056,6 +1056,8 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await,
@@ -1081,6 +1083,8 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await,
@@ -1156,6 +1160,8 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await,
@@ -1255,6 +1261,8 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await,
@@ -1478,6 +1486,8 @@ async fn remote_send_respects_mode_and_worker_scope() {
         wait_timeout_ms: None,
         reply_to: None,
         attachments: None,
+        purpose: None,
+        subject: None,
     };
     let denied = a
         .host
@@ -2076,6 +2086,8 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await,
@@ -5141,6 +5153,8 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await,
@@ -7183,6 +7197,8 @@ async fn a_thread_messages_reads_and_checks_a_thread_it_did_not_launch_on_anothe
         wait_timeout_ms: None,
         reply_to: None,
         attachments: None,
+        purpose: None,
+        subject: None,
     };
     let read = || ThreadReadArgs {
         thread_id: target.clone(),
@@ -7333,6 +7349,8 @@ async fn send_while_the_caller_changes(
                         wait_timeout_ms: None,
                         reply_to: None,
                         attachments: None,
+                        purpose: None,
+                        subject: None,
                     },
                 )
                 .await
@@ -7915,6 +7933,8 @@ async fn peer_launch_and_send_text_is_never_authored_for_native_skills() {
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await,
@@ -9098,6 +9118,8 @@ async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_
                         wait_timeout_ms: None,
                         reply_to: None,
                         attachments: None,
+                        purpose: None,
+                        subject: None,
                     },
                 )
                 .await,
@@ -9150,6 +9172,8 @@ async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await,
@@ -9177,6 +9201,8 @@ async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await,
@@ -9285,6 +9311,8 @@ async fn remote_thread_send_steers_by_default_and_keeps_explicit_queue_modes_on_
                         wait_timeout_ms: None,
                         reply_to: None,
                         attachments: None,
+                        purpose: None,
+                        subject: None,
                     },
                 )
                 .await,

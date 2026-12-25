@@ -393,6 +393,7 @@ pub(super) async fn host_status(
                         storage_cleanup_background: host.watch_storage_cleanup_run().is_some(),
                         remote_merge_and_receipts: true,
                         soft_delete_receipts: host.soft_delete_receipts(),
+                        bot_exchanges: host.shows_bot_exchanges(),
                         remote_settings: true,
                         // R2 remote parity S1: provider install, cancel and sign-out for another machine.
                         remote_provider_setup: true,

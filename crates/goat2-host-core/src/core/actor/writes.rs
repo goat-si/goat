@@ -330,7 +330,7 @@ impl Actor {
                 asked: &self.asked,
             },
         );
-        if batch.len() > 1 {
+        if !batch.is_empty() {
             let ids: Vec<_> = batch.iter().map(|q| q.input_id.clone()).collect();
             batch.truncate(self.host.bot_runtime().batch_len(&self.host, &ids));
         }

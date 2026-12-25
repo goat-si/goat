@@ -88,6 +88,11 @@ fn first_sent(input: &InputId) -> InputId {
     InputId::new(id)
 }
 
+/// Whether `run` carries a message of a person, or a routine.
+pub(super) fn has_persons_message(host: &Host, thread: &ThreadId, run: &RunId) -> bool {
+    person_in_log(host, thread, run).is_some()
+}
+
 /// Whether this input alone leads back to a person: their own message, or a routine firing.
 fn starts_afresh(i: &InputAccepted) -> bool {
     is_scheduled_firing_id(&i.client_request_id)
@@ -171,7 +176,12 @@ pub fn work_started(host: &Host, thread: &ThreadId, run: Option<&RunId>, work: &
         return;
     };
     let now_ms = chrono::Utc::now().timestamp_millis();
-    with_flows(host, |f| (f.ledger.start_work(work, at, now_ms), ()));
+    let person = run
+        .and_then(|run| person_in_log(host, thread, run))
+        .filter(|_| !at.is_root());
+    with_flows(host, |f| {
+        (f.ledger.start_work(work, at, thread, person, now_ms), ())
+    });
 }
 
 /// `work` wakes nobody any more.
@@ -188,7 +198,9 @@ fn work_behind(host: &Host, thread: &ThreadId, key: &str) -> Option<Cursor> {
         (rest.split(':').next()?, true)
     } else if let Some(rest) = key.strip_prefix("bgproc:") {
         (rest.split(':').next()?, rest.ends_with(":done"))
-    } else if key.starts_with(goat2_board::wake::BOARD_WAKE_REQUEST_PREFIX) {
+    } else if key.starts_with(goat2_board::wake::BOARD_WAKE_REQUEST_PREFIX)
+        || key.starts_with(super::actions::CONTINUE_KEY)
+    {
         // Saved for this very wake when it was admitted.
         (key, true)
     } else {

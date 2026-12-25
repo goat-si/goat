@@ -25,6 +25,7 @@ import type { BotCachePolicyConfig } from "./BotCachePolicyConfig.ts";
 import type { BotChannelOp } from "./BotChannelOp.ts";
 import type { BotChatTabAction } from "./BotChatTabAction.ts";
 import type { BotConnectorBindings } from "./BotConnectorBindings.ts";
+import type { BotExchangeActionKnown } from "./BotExchangeActionKnown.ts";
 import type { BotFace } from "./BotFace.ts";
 import type { BotFastRoutingConfig } from "./BotFastRoutingConfig.ts";
 import type { BotId } from "./BotId.ts";
@@ -1438,7 +1439,19 @@ attachments?: Array<ChatAttachmentInput>, mode?: StartMode, workspaceStrategy?: 
  * `not_available` (passing: a resend with the same `clientRequestId` runs again),
  * never by starting a thread without its project.
  */
-projectId?: ProjectId, contextRecords?: Array<ComposerContextRecord>, } | { "type": "stop_thread", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, expectedRunId?: RunId, } | { "type": "stop_held_turn", reqId: string, clientRequestId: string, threadId: ThreadId, nativeTurnId: string,
+projectId?: ProjectId, contextRecords?: Array<ComposerContextRecord>, } | { "type": "bot_exchange_list", reqId: string, clientRequestId: string,
+/**
+ * The conversation where the exchange started.
+ */
+threadId: ThreadId, machine?: MachineRef, } | { "type": "bot_exchange_read", reqId: string, clientRequestId: string,
+/**
+ * The conversation where the exchange started.
+ */
+threadId: ThreadId, exchangeId: string, after?: string, machine?: MachineRef, } | { "type": "bot_exchange_action", reqId: string, clientRequestId: string,
+/**
+ * The conversation where the exchange started.
+ */
+threadId: ThreadId, exchangeId: string, action: BotExchangeActionKnown, revision?: number, legId?: string, machine?: MachineRef, } | { "type": "stop_thread", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, expectedRunId?: RunId, } | { "type": "stop_held_turn", reqId: string, clientRequestId: string, threadId: ThreadId, nativeTurnId: string,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteMoreThreadCommands`; a host before it refuses the field).

@@ -383,6 +383,8 @@ async fn plan_sender_cannot_instruct_threads_outside_plan_at_admission() {
         wait_timeout_ms: None,
         reply_to: None,
         attachments: None,
+        purpose: None,
+        subject: None,
     };
     let accepted = |thread_id: &ThreadId, key: &str| {
         host.store()

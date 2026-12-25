@@ -683,6 +683,10 @@ impl Actor {
                 Msg::CancelWatchWakes(ids, reply) => {
                     let _ = reply.send(self.cancel_watch_wakes(Some(&ids)));
                 }
+                Msg::Withdraw(inputs, reply) => {
+                    let _ = reply.send(self.withdraw(&inputs));
+                    self.maybe_start();
+                }
                 Msg::TuiReleased => {
                     self.tui_wait_armed = false;
                     self.maybe_start();

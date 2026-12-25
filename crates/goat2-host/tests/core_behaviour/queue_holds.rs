@@ -177,6 +177,8 @@ async fn an_agents_explicit_followup_send_queues_and_an_omitted_mode_still_steer
                         wait_timeout_ms: None,
                         reply_to: None,
                         attachments: None,
+                        purpose: None,
+                        subject: None,
                     },
                 )
                 .await;

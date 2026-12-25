@@ -11,6 +11,8 @@ fn send(s: &Setup, key: &str, mode: InputMode) -> ThreadSendArgs {
         wait_timeout_ms: None,
         reply_to: None,
         attachments: None,
+        purpose: None,
+        subject: None,
     }
 }
 

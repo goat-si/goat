@@ -23,6 +23,9 @@ import type { BoardSubscription } from "./BoardSubscription.ts";
 import type { BoardWsActionResult } from "./BoardWsActionResult.ts";
 import type { BotApiResult } from "./BotApiResult.ts";
 import type { BotChannelResult } from "./BotChannelResult.ts";
+import type { BotExchangeList } from "./BotExchangeList.ts";
+import type { BotExchangePage } from "./BotExchangePage.ts";
+import type { BotExchangeSummary } from "./BotExchangeSummary.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotMemoryResetResult } from "./BotMemoryResetResult.ts";
 import type { BotProfile } from "./BotProfile.ts";
@@ -664,6 +667,18 @@ appEventAttempts?: Array<AppEventAttemptView>,
  * Result of `test_app_event_task`: the attempt the test event produced.
  */
 appEventAttempt?: AppEventAttemptView,
+/**
+ * Result of `bot_exchange_list`.
+ */
+botExchanges?: BotExchangeList,
+/**
+ * Result of `bot_exchange_read`.
+ */
+botExchangePage?: BotExchangePage,
+/**
+ * Result of `bot_exchange_action`: the exchange after it.
+ */
+botExchange?: BotExchangeSummary,
 /**
  * Result of `list_bot_waits`.
  */

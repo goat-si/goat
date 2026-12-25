@@ -567,17 +567,26 @@ impl McpSurface {
         let client_request_id = key
             .clone()
             .unwrap_or_else(|| format!("mcp:{}:send:{}", caller.thread_id, new_id("call")));
+        let about = goat2_host_bot::bot::board_collab::about(
+            &args.text,
+            args.purpose.or_else(|| {
+                (args.wait_for_reply == Some(true))
+                    .then_some(goat2_contracts::BotMessagePurposeKnown::Question)
+            }),
+            args.subject.as_deref(),
+        );
         // P0-05 (C04): a hand-off between two bots passes its flow's hop, ring, crossing and boundary checks, and board
         // work is marked internal, before anything is uploaded or sent. Dropped unsent, the hop and the mark go.
         let board_hop = match outside_client {
             Some(_) => None,
-            None => match goat2_host_bot::bot::board_collab::prepare(
+            None => match goat2_host_bot::bot::board_collab::prepare_about(
                 self,
                 &caller.thread_id,
                 &caller.run_id,
                 &child.id,
                 &client_request_id,
                 false,
+                &about,
             ) {
                 Ok(hop) => hop,
                 Err(refusal) => return board_hop_refusal(&refusal),
@@ -872,7 +881,9 @@ fn board_hop_refusal(refusal: &goat2_host_bot::bot::board_collab::Refusal) -> Su
         Refusal::RingDetected { .. } => (ErrorCode::FailedPrecondition, false),
         Refusal::Crossed { .. } => (ErrorCode::Conflict, false),
         Refusal::ExternalBoundary => (ErrorCode::PermissionDenied, false),
-        Refusal::FlowUnknown | Refusal::UnknownOrigin => (ErrorCode::FailedPrecondition, false),
+        Refusal::FlowUnknown | Refusal::UnknownOrigin | Refusal::Stopped => {
+            (ErrorCode::FailedPrecondition, false)
+        }
         Refusal::OwnConversation => (ErrorCode::PermissionDenied, false),
         Refusal::Unavailable(_) => (ErrorCode::Unavailable, true),
         Refusal::InConversation(_) => (ErrorCode::FailedPrecondition, false),

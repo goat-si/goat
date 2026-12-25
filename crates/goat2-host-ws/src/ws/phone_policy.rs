@@ -286,6 +286,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ListScheduledTasks { .. }
         | ClientFrame::ListBotProposals { .. }
         | ClientFrame::ListBotWork { .. }
+        | ClientFrame::BotExchangeList { .. }
+        | ClientFrame::BotExchangeRead { .. }
         | ClientFrame::ListQueued { .. }
         | ClientFrame::PushSealKey { .. }
         | ClientFrame::SurfaceIconUrl { .. } => PhoneFramePolicy::Scope("orchestration:read"),
@@ -310,6 +312,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         ClientFrame::SendInput { .. }
         | ClientFrame::StartThread { .. }
         | ClientFrame::StopThread { .. }
+        | ClientFrame::BotExchangeAction { .. }
         | ClientFrame::OrchestrationChange { .. }
         | ClientFrame::ExternalJobMarkRead { .. }
         | ClientFrame::ExternalJobStopRunning { .. }

@@ -2636,6 +2636,8 @@ async fn mcp_keys_survive_a_restart() {
                         wait_timeout_ms: None,
                         reply_to: None,
                         attachments: None,
+                        purpose: None,
+                        subject: None,
                     },
                 )
                 .await;
@@ -2688,6 +2690,8 @@ async fn mcp_keys_survive_a_restart() {
                 wait_timeout_ms: None,
                 reply_to: None,
                 attachments: None,
+                purpose: None,
+                subject: None,
             },
         )
         .await;
@@ -2873,6 +2877,8 @@ async fn keyed_send_is_found_past_the_recent_lines() {
                 wait_timeout_ms: None,
                 reply_to: None,
                 attachments: None,
+                purpose: None,
+                subject: None,
             },
         )
         .await;
@@ -2900,6 +2906,8 @@ async fn keyed_send_is_found_past_the_recent_lines() {
                 wait_timeout_ms: None,
                 reply_to: None,
                 attachments: None,
+                purpose: None,
+                subject: None,
             },
         )
         .await;
@@ -3111,6 +3119,8 @@ async fn an_unreadable_log_refuses_a_keyed_write() {
                 wait_timeout_ms: None,
                 reply_to: None,
                 attachments: None,
+                purpose: None,
+                subject: None,
             },
         )
         .await;
@@ -12451,6 +12461,8 @@ async fn mcp_and_agent_thread_send_steers_by_default_and_keeps_explicit_queue_mo
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await;
@@ -12497,6 +12509,8 @@ async fn mcp_and_agent_thread_send_steers_by_default_and_keeps_explicit_queue_mo
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await;
@@ -12542,6 +12556,8 @@ async fn mcp_and_agent_thread_send_steers_by_default_and_keeps_explicit_queue_mo
                 wait_timeout_ms: None,
                 reply_to: None,
                 attachments: None,
+                purpose: None,
+                subject: None,
             },
         )
         .await;
@@ -12566,6 +12582,8 @@ async fn mcp_and_agent_thread_send_steers_by_default_and_keeps_explicit_queue_mo
                 wait_timeout_ms: None,
                 reply_to: None,
                 attachments: None,
+                purpose: None,
+                subject: None,
             },
         )
         .await;

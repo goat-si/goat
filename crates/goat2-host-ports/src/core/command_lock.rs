@@ -309,6 +309,9 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::MergeBack { .. } => "MergeBack",
         crate::api::Command::StartThread { .. } => "StartThread",
         crate::api::Command::StopThread { .. } => "StopThread",
+        crate::api::Command::BotExchangeList { .. } => "BotExchangeList",
+        crate::api::Command::BotExchangeRead { .. } => "BotExchangeRead",
+        crate::api::Command::BotExchangeAction { .. } => "BotExchangeAction",
         crate::api::Command::WorkStallWait { .. } => "WorkStallWait",
         crate::api::Command::WorkStallStop { .. } => "WorkStallStop",
         crate::api::Command::ListBotWork { .. } => "ListBotWork",
@@ -499,6 +502,8 @@ pub fn runs_off_the_command_lock(frame: &Command) -> bool {
         | Command::TestGateScript { .. }
         // Waits up to stop_agents_wait for runs to end: never under the command lock.
         | Command::StopAgents { .. }
+        // Waits for the thread of every bot that works for the exchange.
+        | Command::BotExchangeAction { .. }
         | Command::CloudAgent { .. } // waits on a provider
         // git, a snapshot and a folder move (P5-W): never under the command lock.
         | Command::RemoveWorktree { .. }

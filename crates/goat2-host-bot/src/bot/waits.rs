@@ -778,6 +778,21 @@ pub fn cancel_wait(
     SurfaceResult::ok(serde_json::json!({ "cancelled":true, "waitId":args.wait_id }))
 }
 
+/// The exchange that set up the wait `id` was stopped: it wakes nobody.
+pub(crate) fn withdraw(host: &Host, id: &str) {
+    let mut state =
+        (host.bot_services().waits.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+    let before = state.entries.len() + state.pending.len();
+    state.entries.retain(|entry| entry.wait_id != id);
+    state.pending.retain(|wake| wake.wait_id != id);
+    if state.loaded
+        && state.entries.len() + state.pending.len() != before
+        && let Err(err) = save(&host.options().data_dir.join("bot-waits.json"), &state)
+    {
+        tracing::warn!(target: "goat2_host_core::bot::waits", %err, "a withdrawn bot wait could not be saved");
+    }
+}
+
 /// UI/WS read hook: lists active durable waits and pending wakes, optionally filtered by botId.
 #[allow(clippy::result_large_err)] // reason: wire command error envelope
 pub fn list_waits_for_ui(

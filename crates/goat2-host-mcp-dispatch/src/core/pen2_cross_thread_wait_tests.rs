@@ -145,6 +145,8 @@ async fn pen2_full_access_person_turn_wait_and_wait_for_reply_local_and_remote()
                 wait_for_reply: Some(true),
                 wait_timeout_ms: Some(5_000),
                 attachments: None,
+                purpose: None,
+                subject: None,
             },
         )
         .await;
@@ -183,6 +185,8 @@ async fn pen2_full_access_person_turn_wait_and_wait_for_reply_local_and_remote()
                 wait_for_reply: Some(true),
                 wait_timeout_ms: Some(5_000),
                 attachments: None,
+                purpose: None,
+                subject: None,
             },
         )
         .await;
@@ -469,6 +473,8 @@ async fn unknown_runtime_mode_recipient_refused_without_escalation_approval() {
                 wait_for_reply: None,
                 wait_timeout_ms: None,
                 attachments: None,
+                purpose: None,
+                subject: None,
             },
         )
         .await;
@@ -590,6 +596,8 @@ async fn live_agent_answered_engine_question_taints_active_run_and_revokes_cross
                 wait_for_reply: None,
                 wait_timeout_ms: None,
                 attachments: None,
+                purpose: None,
+                subject: None,
             },
         )
         .await;
@@ -613,6 +621,8 @@ async fn live_agent_answered_engine_question_taints_active_run_and_revokes_cross
                 wait_for_reply: None,
                 wait_timeout_ms: None,
                 attachments: None,
+                purpose: None,
+                subject: None,
             },
         )
         .await;

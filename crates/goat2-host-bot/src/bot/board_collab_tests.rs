@@ -47,6 +47,8 @@ impl World {
             to_external: ext.1,
             to_ordinary: false,
             now_ms: self.now,
+            about: &About::default(),
+            shown_in: None,
         })?;
         Ok((delivery, admitted))
     }
@@ -201,6 +203,8 @@ fn a_retry_keeps_its_hop_and_a_failed_send_leaves_nothing() {
         to_external: false,
         now_ms: 5,
         to_ordinary: false,
+        shown_in: None,
+        about: Box::leak(Box::default()),
     };
     let first = w.ledger.admit(&request("k")).unwrap();
     let again = w
@@ -585,6 +589,9 @@ fn a_run_with_both_kinds_of_work_is_internal_at_the_higher_hop() {
         answers: false,
         ret: Return::Open,
         to_ordinary: false,
+        about: About::default(),
+        answered: None,
+        settled_at_ms: None,
     };
     let flow = |id: &str, visibility: Visibility, at: u32| Flow {
         id: format!("flow_{id}"),
@@ -597,6 +604,11 @@ fn a_run_with_both_kinds_of_work_is_internal_at_the_higher_hop() {
         sealed: false,
         hops: vec![hop(id, at)],
         updated_at_ms: 1,
+        extra_hops: 0,
+        refused: Vec::new(),
+        shown: Shown::default(),
+        shown_in: None,
+        stopped_at_ms: None,
     };
     let mut ledger = Ledger {
         flows: vec![
@@ -630,6 +642,8 @@ fn board_work_from_a_conversation_is_internal_and_goes_on_counting() {
             to_external: false,
             to_ordinary: false,
             now_ms: 1_000,
+            about: &About::default(),
+            shown_in: None,
         })
     };
     let chat = hand_off(None, "chat", Visibility::Conversation).unwrap();
@@ -684,6 +698,8 @@ fn everything_a_person_started_shares_one_budget() {
             to_external: false,
             to_ordinary: false,
             now_ms: w.now,
+            about: &About::default(),
+            shown_in: None,
         })
     };
     for n in 0..FLOW_HOPS_MAX {

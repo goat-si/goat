@@ -27,6 +27,8 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
     match &line.event {
         LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_) => {}
         // Only grows. A thread of unknown content stays unknown until its history was checked.
+        // The card of a bot-to-bot exchange. Nothing of the thread itself changes.
+        LogEvent::BotExchangeChanged(_) => {}
         LogEvent::GoogleWorkspaceData(e) => {
             if e.history_checked || fold.google_workspace_connectors.is_some() {
                 let set = fold.google_workspace_connectors.get_or_insert_default();
@@ -624,7 +626,10 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
     }
     card.applied_seq = line.seq;
     // Marking what a thread holds is bookkeeping: an old thread keeps its place in every list.
-    if !matches!(line.event, LogEvent::GoogleWorkspaceData(_)) {
+    if !matches!(
+        line.event,
+        LogEvent::GoogleWorkspaceData(_) | LogEvent::BotExchangeChanged(_)
+    ) {
         card.updated_at = line.at.clone();
     }
     refresh_status(card, fold);

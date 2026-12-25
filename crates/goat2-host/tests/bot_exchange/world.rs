@@ -278,6 +278,8 @@ impl World {
                     wait_timeout_ms: wait.then_some(15_000),
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await

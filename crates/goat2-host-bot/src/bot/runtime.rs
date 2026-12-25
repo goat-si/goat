@@ -306,6 +306,35 @@ impl BotRuntime for BotService {
         super::inputs_dropped(host, run, inputs)
     }
 
+    fn shows_exchanges(&self) -> bool {
+        true
+    }
+
+    fn exchanges(&self, host: &Host, thread: &ThreadId) -> goat2_contracts::BotExchangeList {
+        super::board_collab::list(host, thread)
+    }
+
+    fn exchange_page(
+        &self,
+        host: &Host,
+        thread: &ThreadId,
+        exchange: &str,
+        after: Option<&str>,
+    ) -> Result<goat2_contracts::BotExchangePage, crate::api::CommandError> {
+        super::board_collab::read(host, thread, exchange, after)
+    }
+
+    async fn exchange_act(
+        &self,
+        host: &Host,
+        thread: &ThreadId,
+        exchange: &str,
+        action: goat2_contracts::BotExchangeActionKnown,
+        revision: Option<u64>,
+    ) -> Result<goat2_contracts::BotExchangeSummary, crate::api::CommandError> {
+        super::board_collab::act(host, thread, exchange, action, revision).await
+    }
+
     fn may_join(&self, host: &Host, run: &RunId, input: &InputId) -> bool {
         super::board_collab::may_join(host, run, input)
     }

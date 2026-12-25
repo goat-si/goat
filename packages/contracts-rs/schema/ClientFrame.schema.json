@@ -2328,6 +2328,14 @@
       ],
       "type": "object"
     },
+    "BotExchangeActionKnown": {
+      "enum": [
+        "stop",
+        "continue",
+        "resend"
+      ],
+      "type": "string"
+    },
     "BotFace": {
       "description": "A bot's face, drawn by `packages/bot-face` or a host-stored custom avatar image.",
       "properties": {
@@ -21071,6 +21079,133 @@
         "reqId",
         "clientRequestId",
         "kind"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The bot-to-bot exchanges that started in a conversation ([crate::BOT_EXCHANGES_CAPABILITY]).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "The conversation where the exchange started."
+        },
+        "type": {
+          "const": "bot_exchange_list",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The requests of one exchange, at most [crate::BOT_EXCHANGE_PAGE_MAX] from the one after `after`.",
+      "properties": {
+        "after": {
+          "type": "string"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "exchangeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "The conversation where the exchange started."
+        },
+        "type": {
+          "const": "bot_exchange_read",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "exchangeId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Stop or continue a whole exchange, or send one of its requests once more. `continue` needs the `revision` on\nscreen and is refused when it is an old one. `resend` needs the `legId`.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/BotExchangeActionKnown"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "exchangeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "legId": {
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "revision": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "The conversation where the exchange started."
+        },
+        "type": {
+          "const": "bot_exchange_action",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "exchangeId",
+        "action"
       ],
       "type": "object"
     },

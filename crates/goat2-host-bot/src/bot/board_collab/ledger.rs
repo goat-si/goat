@@ -49,6 +49,52 @@ pub enum Return {
         run: RunId,
     },
     Done,
+    /// The exchange was stopped first. The result stays in the thread that wrote it.
+    Dropped,
+}
+
+/// What a message to another bot is about, for the person who follows along. Secrets are hidden already.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct About {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<goat2_contracts::BotMessagePurposeKnown>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+}
+
+/// A hand-off that was refused, for the card. The checks do not look at it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Refused {
+    pub delivery: String,
+    pub from: BotId,
+    pub from_thread: ThreadId,
+    pub to: BotId,
+    pub to_thread: ThreadId,
+    /// Where the sending run stood.
+    pub at: Cursor,
+    pub reason: goat2_contracts::BotExchangeReasonKnown,
+    #[serde(default)]
+    pub about: About,
+    pub at_ms: i64,
+}
+
+/// Refused hand-offs kept per exchange (the oldest go first).
+pub const REFUSED_MAX: usize = 16;
+
+/// What the card of an exchange last showed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shown {
+    pub revision: u64,
+    /// The `seq` of its first line in the log of the conversation where it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_seq: Option<u64>,
+    /// Of everything the card says, without its revision.
+    pub digest: String,
 }
 
 impl Return {
@@ -100,6 +146,14 @@ pub struct Hop {
     /// `to_thread` belongs to no bot. Nothing it writes is hidden, whatever flow the work belongs to.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub to_ordinary: bool,
+    #[serde(default)]
+    pub about: About,
+    /// Settled: whether it was answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered: Option<bool>,
+    /// When it settled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_at_ms: Option<i64>,
 }
 
 /// One collaboration between bots.
@@ -128,6 +182,19 @@ pub struct Flow {
     pub linked: usize,
     #[serde(default)]
     pub hops: Vec<Hop>,
+    /// The bot's conversation where it started, which shows its card. None: it has no card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_in: Option<ThreadId>,
+    #[serde(default)]
+    pub shown: Shown,
+    /// Hand-offs a person allowed beyond the first [MAX_AUTO_HOPS].
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub extra_hops: u32,
+    /// A person stopped it. It never goes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<Refused>,
     pub updated_at_ms: i64,
 }
 
@@ -159,9 +226,19 @@ pub struct Placed<Id> {
     /// Its thread belongs to no bot, so nothing the thread writes is hidden.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ordinary: bool,
+    /// For work that wakes a thread later: that thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<ThreadId>,
+    /// The person's own work the same run carried. It stays theirs when the exchange is stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<Cursor>,
 }
 
 fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+fn is_zero_u32(n: &u32) -> bool {
     *n == 0
 }
 
@@ -179,6 +256,15 @@ pub const WORK_TTL_MS: i64 = 90 * FLOW_TTL_MS;
 pub const WORKERS_MAX: usize = 1024;
 
 impl Flow {
+    pub fn max_hops(&self) -> u32 {
+        MAX_AUTO_HOPS + self.extra_hops
+    }
+
+    /// Whether its budget is used up.
+    pub fn is_spent(&self) -> bool {
+        self.spent() >= FLOW_HOPS_MAX
+    }
+
     /// The hand-offs that count against [FLOW_HOPS_MAX]. Reports of workers and a board delivery do not.
     fn spent(&self) -> usize {
         self.linked + (self.hops.iter().filter(|h| !h.carried && h.hop > 0)).count()
@@ -224,6 +310,11 @@ impl Cursor {
         }
     }
 
+    /// The person's message an exchange with the id `flow` started from.
+    pub fn root_input(flow: &str) -> Option<InputId> {
+        flow.strip_prefix(ROOT_PREFIX).map(InputId::new)
+    }
+
     /// Whether this work leads back to a person with no hand-off in between.
     pub fn is_root(&self) -> bool {
         self.parent.is_none() && self.flow.starts_with(ROOT_PREFIX)
@@ -237,6 +328,8 @@ pub enum Refusal {
     HopLimitExceeded { hop: u32, max: u32 },
     /// The exchange used up its hand-offs, also when no single chain in it got long.
     RequestLimit { max: usize },
+    /// A person stopped the exchange.
+    Stopped,
     /// The target already handed work along this chain: the work would go round.
     RingDetected { to: BotId },
     /// The target's message to the sender in this flow is still on its way.
@@ -261,6 +354,7 @@ impl Refusal {
         match self {
             Self::HopLimitExceeded { .. } => "board_hop_limit_exceeded",
             Self::RequestLimit { .. } => "board_request_limit",
+            Self::Stopped => "exchange_stopped",
             Self::RingDetected { .. } => "board_ring_detected",
             Self::Crossed { .. } => "board_crossed_message",
             Self::ExternalBoundary => "board_external_boundary",
@@ -271,6 +365,7 @@ impl Refusal {
             Self::InConversation(refusal) => match refusal.as_ref() {
                 Self::HopLimitExceeded { .. } => "hop_limit",
                 Self::RequestLimit { .. } => "request_limit",
+                Self::Stopped => "exchange_stopped",
                 Self::RingDetected { .. } => "ring",
                 Self::Crossed { .. } => "crossed",
                 Self::ExternalBoundary => "external_boundary",
@@ -291,6 +386,7 @@ impl Refusal {
             Self::RequestLimit { max } => format!(
                 "This bot-to-bot exchange used all of its {max} hand-offs and is stopped. A new one starts when a person writes."
             ),
+            Self::Stopped => "The person stopped this bot-to-bot exchange. Hand nothing on, and answer in this conversation. A new message of the person starts a new exchange.".to_owned(),
             Self::RingDetected { to } => format!(
                 "Bot {to} already handed work along this exchange; sending it there would go round in a ring. Answer the bot that sent you the work instead."
             ),
@@ -327,6 +423,9 @@ pub struct HopRequest<'a> {
     pub to_external: bool,
     /// `to_thread` belongs to no bot, so it is no bot that serves its owner.
     pub to_ordinary: bool,
+    /// The conversation that shows the exchange this hand-off may open.
+    pub shown_in: Option<&'a ThreadId>,
+    pub about: &'a About,
     pub now_ms: i64,
 }
 
@@ -402,17 +501,64 @@ impl Ledger {
         let opened = (r.cursor)
             .filter(|c| c.is_root() && self.open_exchange(&c.flow, r.from, r.now_ms))
             .map(|c| c.flow.clone());
+        if let Some(flow) = (r.cursor)
+            .filter(|c| c.is_root())
+            .and_then(|c| self.flows.iter_mut().find(|f| f.id == c.flow))
+            && flow.shown_in.is_none()
+        {
+            flow.shown_in = r.shown_in.cloned();
+        }
         let result = self.admit_known(r);
+        if let Err(refusal) = &result {
+            self.note_refused(r, refusal);
+        }
         if let Some(id) = &opened
             && result.is_err()
         {
-            // A refusal opens nothing, except one that stops the exchange.
-            self.flows.retain(|f| &f.id != id || f.halted);
+            // A refusal opens nothing, except one that stops the exchange or that its card shows.
+            (self.flows).retain(|f| &f.id != id || f.halted || !f.refused.is_empty());
         }
         if result.is_ok() {
             self.prune(r.now_ms);
         }
         result
+    }
+
+    /// The card of a visible exchange also shows what was refused, and why.
+    fn note_refused(&mut self, r: &HopRequest<'_>, refusal: &Refusal) {
+        use goat2_contracts::BotExchangeReasonKnown as Reason;
+        let reason = match refusal {
+            Refusal::HopLimitExceeded { .. } => Reason::HopLimit,
+            Refusal::RequestLimit { .. } => Reason::RequestLimit,
+            Refusal::RingDetected { .. } => Reason::Ring,
+            Refusal::Crossed { .. } => Reason::Crossed,
+            Refusal::ExternalBoundary => Reason::ExternalBoundary,
+            _ => return,
+        };
+        let (Some(at), Some(from_thread)) = (r.cursor, r.from_thread) else {
+            return;
+        };
+        let Some(flow) = (self.flows.iter_mut())
+            .find(|f| f.id == at.flow && f.shown_in.is_some() && !r.visibility.is_internal())
+        else {
+            return;
+        };
+        flow.refused.retain(|known| known.delivery != r.delivery);
+        flow.refused.push(Refused {
+            delivery: r.delivery.to_owned(),
+            from: r.from.clone(),
+            from_thread: from_thread.clone(),
+            to: r.to.clone(),
+            to_thread: r.to_thread.clone(),
+            at: at.clone(),
+            reason,
+            about: r.about.clone(),
+            at_ms: r.now_ms,
+        });
+        if flow.refused.len() > REFUSED_MAX {
+            flow.refused.remove(0);
+        }
+        flow.updated_at_ms = r.now_ms;
     }
 
     /// The flow that pays for the hand-offs of `flow`: the conversation it goes on with, else itself. None: that
@@ -434,8 +580,14 @@ impl Ledger {
             )),
             None => None,
         };
-        if (found.as_ref()).is_some_and(|(index, _)| self.flows[*index].sealed) {
-            return Err(Refusal::FlowUnknown);
+        if let Some((index, _)) = &found {
+            if self.flows[*index].sealed {
+                return Err(Refusal::FlowUnknown);
+            }
+            let again = self.flows[*index].hop(r.delivery).is_some();
+            if !again && self.is_stopped(&self.flows[*index].id) {
+                return Err(Refusal::Stopped);
+            }
         }
         // Board work that starts in a conversation gets a hidden flow of its own that goes on with the count.
         let linked = found.as_ref().is_some_and(|(index, _)| {
@@ -456,6 +608,11 @@ impl Ledger {
                     halted: false,
                     sealed: false,
                     linked: 0,
+                    shown_in: None,
+                    shown: Shown::default(),
+                    extra_hops: 0,
+                    stopped_at_ms: None,
+                    refused: Vec::new(),
                     hops: Vec::new(),
                     updated_at_ms: r.now_ms,
                 });
@@ -467,7 +624,8 @@ impl Ledger {
         if !again && self.flows[payer].spent() >= FLOW_HOPS_MAX {
             return Err(self.used_up(payer, r.now_ms));
         }
-        let result = Self::admit_in(&mut self.flows[index], r, hop, parent);
+        let max = self.flows[payer].max_hops();
+        let result = Self::admit_in(&mut self.flows[index], r, hop, parent, max);
         if found.is_none() && result.is_err() {
             self.flows.pop();
         }
@@ -505,13 +663,11 @@ impl Ledger {
         }
         let hop = c.hop.saturating_add(1);
         let from = &mut self.flows[index];
-        if from.halted || hop > MAX_AUTO_HOPS {
+        let max = from.max_hops();
+        if from.halted || hop > max {
             from.halted = true;
             from.updated_at_ms = r.now_ms;
-            return Err(Refusal::HopLimitExceeded {
-                hop,
-                max: MAX_AUTO_HOPS,
-            });
+            return Err(Refusal::HopLimitExceeded { hop, max });
         }
         let mut flow = Flow {
             id,
@@ -522,10 +678,15 @@ impl Ledger {
             halted: false,
             sealed: false,
             linked: 0,
+            shown_in: None,
+            shown: Shown::default(),
+            extra_hops: 0,
+            stopped_at_ms: None,
+            refused: Vec::new(),
             hops: Vec::new(),
             updated_at_ms: r.now_ms,
         };
-        let admitted = Self::admit_in(&mut flow, r, hop, None)?;
+        let admitted = Self::admit_in(&mut flow, r, hop, None, max)?;
         self.flows[index].linked += 1;
         self.flows[index].updated_at_ms = r.now_ms;
         self.flows.push(flow);
@@ -551,6 +712,8 @@ impl Ledger {
             at,
             at_ms: now_ms,
             ordinary,
+            thread: None,
+            person: None,
         });
         if self.inputs.len() > PLACES_MAX {
             self.inputs.remove(0);
@@ -605,6 +768,8 @@ impl Ledger {
             at: at.clone(),
             at_ms: now_ms,
             ordinary: false,
+            thread: None,
+            person: None,
         });
         if self.stood.len() > PLACES_MAX {
             self.stood.remove(0);
@@ -618,7 +783,14 @@ impl Ledger {
     }
 
     /// A run standing at `at` set up `work`. The first place it got stays.
-    pub fn start_work(&mut self, work: &str, at: Cursor, now_ms: i64) -> bool {
+    pub fn start_work(
+        &mut self,
+        work: &str,
+        at: Cursor,
+        thread: &ThreadId,
+        person: Option<Cursor>,
+        now_ms: i64,
+    ) -> bool {
         if self.work.iter().any(|p| p.id == work) {
             return false;
         }
@@ -627,6 +799,8 @@ impl Ledger {
             at,
             at_ms: now_ms,
             ordinary: false,
+            thread: Some(thread.clone()),
+            person,
         });
         if self.work.len() > WORK_MAX {
             self.work.remove(0);
@@ -634,8 +808,13 @@ impl Ledger {
         true
     }
 
+    /// Where `work` goes on. In a stopped exchange that is the person's own work, if its run carried any.
     pub fn work_at(&self, work: &str) -> Option<Cursor> {
-        (self.work.iter().find(|p| p.id == work)).map(|p| p.at.clone())
+        let known = self.work.iter().find(|p| p.id == work)?;
+        match (&known.person, self.is_withdrawn(&known.at)) {
+            (Some(person), true) => Some(person.clone()),
+            _ => Some(known.at.clone()),
+        }
     }
 
     pub fn end_work(&mut self, work: &str) -> bool {
@@ -694,6 +873,99 @@ impl Ledger {
                 _ => None,
             })
             .collect()
+    }
+
+    /// `delivery` is settled, with or without an answer. The first word stands.
+    pub fn settle(&mut self, delivery: &str, answered: bool, now_ms: i64) -> bool {
+        let found = (self.flows.iter_mut().flat_map(|f| f.hops.iter_mut()))
+            .find(|h| h.delivery == delivery && !h.carried);
+        let Some(hop) = found.filter(|h| h.answered.is_none()) else {
+            return false;
+        };
+        (hop.answered, hop.settled_at_ms) = (Some(answered), Some(now_ms));
+        true
+    }
+
+    /// Whether a person stopped the exchange `flow` belongs to.
+    pub fn is_stopped(&self, flow: &str) -> bool {
+        let Some(flow) = self.flows.iter().find(|f| f.id == flow) else {
+            return false;
+        };
+        let payer = flow.continues.as_ref().unwrap_or(&flow.id);
+        (self.flows.iter()).any(|f| &f.id == payer && f.stopped_at_ms.is_some())
+    }
+
+    /// Whether the work at `at` was made by a stopped exchange. Work of the person themselves was not.
+    pub fn is_withdrawn(&self, at: &Cursor) -> bool {
+        !at.is_root() && self.is_stopped(&at.flow)
+    }
+
+    /// Whether `input` carries work of a stopped exchange.
+    pub fn withdrawn(&self, input: &InputId) -> bool {
+        let hop = (self.flows.iter()).any(|f| {
+            (f.hops.iter())
+                .any(|h| h.input.as_ref() == Some(input) && !(h.carried && h.parent.is_none()))
+                && self.is_stopped(&f.id)
+        });
+        hop || (self.inputs.iter()).any(|p| &p.id == input && self.is_withdrawn(&p.at))
+    }
+
+    /// The threads that got work of the exchange `id`.
+    pub fn threads_of(&self, id: &str) -> BTreeSet<ThreadId> {
+        let ours = |flow: &str| {
+            flow == id
+                || (self.flows.iter()).any(|f| f.id == flow && f.continues.as_deref() == Some(id))
+        };
+        let hops = (self.flows.iter().filter(|f| ours(&f.id)))
+            .flat_map(|f| &f.hops)
+            .map(|h| h.to_thread.clone());
+        let workers = (self.workers.iter())
+            .filter(|w| w.flow.as_deref().is_some_and(ours))
+            .map(|w| w.thread.clone());
+        hops.chain(workers).collect()
+    }
+
+    /// Waits, processes and watches stopped exchanges set up, with the thread each would wake. What a run set up that also
+    /// carried a person's message stays theirs.
+    pub fn withdrawn_work(&self) -> Vec<(String, ThreadId)> {
+        (self.work.iter())
+            .filter(|p| p.person.is_none() && self.is_withdrawn(&p.at))
+            .filter_map(|p| Some((p.id.clone(), p.thread.clone()?)))
+            .collect()
+    }
+
+    /// A person stops the exchange `id`: no hand-off passes in it from now on, and no result comes back.
+    pub fn stop(&mut self, id: &str, now_ms: i64) -> bool {
+        let Some(flow) = self.flows.iter_mut().find(|f| f.id == id) else {
+            return false;
+        };
+        if flow.stopped_at_ms.is_some() {
+            return false;
+        }
+        (flow.stopped_at_ms, flow.updated_at_ms) = (Some(now_ms), now_ms);
+        for hop in &mut flow.hops {
+            if !hop.carried && matches!(hop.ret, Return::Open | Return::Owed) {
+                hop.ret = Return::Dropped;
+            }
+        }
+        true
+    }
+
+    /// A person lets the exchange `id` go on after its hop limit: four more hand-offs. The hand-off the limit refused last.
+    pub fn allow_more(&mut self, id: &str, now_ms: i64) -> Option<Refused> {
+        use goat2_contracts::BotExchangeReasonKnown::HopLimit;
+        for flow in &mut self.flows {
+            if flow.id == id || flow.continues.as_deref() == Some(id) {
+                flow.halted = false;
+            }
+        }
+        let flow = self.flows.iter_mut().find(|f| f.id == id)?;
+        flow.extra_hops += MAX_AUTO_HOPS;
+        flow.updated_at_ms = now_ms;
+        let last = flow.refused.iter().rposition(|r| r.reason == HopLimit);
+        let refused = last.map(|at| flow.refused.remove(at));
+        flow.refused.retain(|r| r.reason != HopLimit);
+        refused
     }
 
     pub fn set_return(&mut self, delivery: &str, ret: Return) -> bool {
@@ -803,6 +1075,11 @@ impl Ledger {
             halted: false,
             sealed: start.sealed,
             linked: 0,
+            shown_in: None,
+            shown: Shown::default(),
+            extra_hops: 0,
+            stopped_at_ms: None,
+            refused: Vec::new(),
             hops: vec![Hop {
                 delivery: delivery.to_owned(),
                 from: to.clone(),
@@ -821,6 +1098,9 @@ impl Ledger {
                 answers: false,
                 ret: Return::Open,
                 to_ordinary: false,
+                about: About::default(),
+                answered: None,
+                settled_at_ms: None,
             }],
             updated_at_ms: now_ms,
         });
@@ -865,6 +1145,11 @@ impl Ledger {
             halted: false,
             sealed: false,
             linked: 0,
+            shown_in: None,
+            shown: Shown::default(),
+            extra_hops: 0,
+            stopped_at_ms: None,
+            refused: Vec::new(),
             hops: Vec::new(),
             updated_at_ms: now_ms,
         });
@@ -876,6 +1161,7 @@ impl Ledger {
         r: &HopRequest<'_>,
         hop: u32,
         parent: Option<String>,
+        max: u32,
     ) -> Result<Admitted, Refusal> {
         if let Some(done) = flow.hop(r.delivery) {
             // The same send again (a retry): the hop it made stands.
@@ -884,13 +1170,10 @@ impl Ledger {
                 hop: done.hop,
             });
         }
-        if flow.halted || hop > MAX_AUTO_HOPS {
+        if flow.halted || hop > max {
             flow.halted = true;
             flow.updated_at_ms = r.now_ms;
-            return Err(Refusal::HopLimitExceeded {
-                hop,
-                max: MAX_AUTO_HOPS,
-            });
+            return Err(Refusal::HopLimitExceeded { hop, max });
         }
         if (flow.external || r.from_external) && !r.to_external && !r.to_ordinary {
             return Err(Refusal::ExternalBoundary);
@@ -913,6 +1196,9 @@ impl Ledger {
         let back = (parent.as_deref().and_then(|d| flow.hop(d))).is_some_and(|h| {
             !h.answers && !h.carried && h.from_thread.as_ref() == Some(r.to_thread)
         });
+        // A question back to the bot that asked is a request of its own.
+        let back =
+            back && r.about.purpose != Some(goat2_contracts::BotMessagePurposeKnown::Question);
         flow.external |= r.from_external || r.to_external;
         flow.updated_at_ms = r.now_ms;
         flow.hops.push(Hop {
@@ -932,6 +1218,9 @@ impl Ledger {
             answers: back,
             ret: Return::Open,
             to_ordinary: r.to_ordinary,
+            about: r.about.clone(),
+            answered: None,
+            settled_at_ms: None,
         });
         Ok(Admitted {
             flow: flow.id.clone(),
@@ -959,7 +1248,9 @@ impl Ledger {
     }
 
     fn drop_if_empty(&mut self, flow: &str) {
-        (self.flows).retain(|f| f.id != flow || f.halted || f.linked > 0 || !f.hops.is_empty());
+        (self.flows).retain(|f| {
+            f.id != flow || f.halted || f.linked > 0 || !f.hops.is_empty() || !f.refused.is_empty()
+        });
     }
 
     /// `thread` accepted the input `delivery` made.
@@ -1085,6 +1376,9 @@ impl Ledger {
             answers: false,
             ret: Return::Open,
             to_ordinary: false,
+            about: About::default(),
+            answered: None,
+            settled_at_ms: None,
         });
         true
     }

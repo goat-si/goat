@@ -832,6 +832,40 @@ pub(super) async fn execute_3(
             )
             .await
         }
+        Command::BotExchangeList { thread_id, .. } => Ok(CommandValue {
+            bot_exchanges: Some(Box::new(host.bot_runtime().exchanges(host, &thread_id))),
+            ..CommandValue::default()
+        }),
+        Command::BotExchangeRead {
+            thread_id,
+            exchange_id,
+            after,
+            ..
+        } => {
+            let page = (host.bot_runtime())
+                .exchange_page(host, &thread_id, &exchange_id, after.as_deref())
+                .map_err(Refused::from)?;
+            Ok(CommandValue {
+                bot_exchange_page: Some(Box::new(page)),
+                ..CommandValue::default()
+            })
+        }
+        Command::BotExchangeAction {
+            thread_id,
+            exchange_id,
+            action,
+            revision,
+            ..
+        } => {
+            let exchange = (host.bot_runtime())
+                .exchange_act(host, &thread_id, &exchange_id, action, revision)
+                .await
+                .map_err(Refused::from)?;
+            Ok(CommandValue {
+                bot_exchange: Some(Box::new(exchange)),
+                ..CommandValue::default()
+            })
+        }
         Command::StopThread {
             thread_id,
             expected_run_id,

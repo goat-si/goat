@@ -184,15 +184,15 @@ fn enter_conversation(
         .0;
         return open(start.unwrap_or_else(|| sealed(waited_hop)));
     }
-    prepare_from(
-        host,
-        &author,
-        &post.run,
-        &wake.thread,
-        &wake.request_id,
-        true,
-        (at, post.internal),
-    )
+    let message = Message {
+        from_thread: &author,
+        from_run: &post.run,
+        to_thread: &wake.thread,
+        delivery: &wake.request_id,
+        board: true,
+        about: &About::default(),
+    };
+    prepare_from(host, &message, (at, post.internal))
 }
 
 /// The place of a wake in a thread that is not a bot's conversation: a bot's worker, or a thread of nobody's bot. None: it
@@ -231,7 +231,11 @@ fn keep(host: &Host, wake: &BoardWake, at: Cursor) -> (ThreadId, Cursor) {
     let now_ms = chrono::Utc::now().timestamp_millis();
     let place = at.clone();
     with_flows(host, |f| {
-        (f.ledger.start_work(&wake.request_id, at, now_ms), ())
+        (
+            f.ledger
+                .start_work(&wake.request_id, at, &wake.thread, None, now_ms),
+            (),
+        )
     });
     (wake.thread.clone(), place)
 }

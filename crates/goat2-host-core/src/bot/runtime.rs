@@ -69,6 +69,40 @@ pub trait BotRuntime: Send + Sync + 'static {
     fn inputs_bound(&self, host: &Host, run: &RunId, inputs: &[InputId]);
     fn inputs_unbound(&self, host: &Host, run: &RunId, inputs: &[InputId]);
     fn inputs_dropped(&self, host: &Host, run: &RunId, inputs: &[InputId]);
+    /// Whether this host shows bot-to-bot exchanges ([goat2_contracts::BOT_EXCHANGES_CAPABILITY]).
+    fn shows_exchanges(&self) -> bool {
+        false
+    }
+    /// The bot-to-bot exchanges whose card is in `thread`.
+    fn exchanges(&self, _: &Host, _: &ThreadId) -> goat2_contracts::BotExchangeList {
+        goat2_contracts::BotExchangeList::default()
+    }
+    #[allow(clippy::result_large_err)] // reason: wire command error envelope
+    fn exchange_page(
+        &self,
+        _: &Host,
+        _: &ThreadId,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<goat2_contracts::BotExchangePage, crate::api::CommandError> {
+        Err(crate::api::command_error(
+            crate::api::Reason::NotAvailable,
+            "bots are not enabled on this host",
+        ))
+    }
+    async fn exchange_act(
+        &self,
+        _: &Host,
+        _: &ThreadId,
+        _: &str,
+        _: goat2_contracts::BotExchangeActionKnown,
+        _: Option<u64>,
+    ) -> Result<goat2_contracts::BotExchangeSummary, crate::api::CommandError> {
+        Err(crate::api::command_error(
+            crate::api::Reason::NotAvailable,
+            "bots are not enabled on this host",
+        ))
+    }
     /// Whether the queued `input` may go into the turn of `run`. If not, it waits for a run of its own.
     fn may_join(&self, host: &Host, run: &RunId, input: &InputId) -> bool;
     /// How many of the queued `inputs`, from the first, may share a run.

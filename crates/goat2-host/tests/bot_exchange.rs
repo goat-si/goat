@@ -6,6 +6,8 @@ use goat2_host_testkit as _;
 
 #[path = "bot_exchange/boards.rs"]
 mod boards;
+#[path = "bot_exchange/cards.rs"]
+mod cards;
 #[path = "bot_exchange/prs.rs"]
 mod prs;
 #[path = "bot_exchange/wakes.rs"]

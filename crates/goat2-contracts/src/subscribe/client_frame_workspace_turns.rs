@@ -327,6 +327,96 @@ macro_rules! client_frame_workspace_turns {
                 #[ts(optional)]
                 context_records: Option<Vec<crate::ComposerContextRecord>>,
             },
+            /// The bot-to-bot exchanges that started in a conversation ([crate::BOT_EXCHANGES_CAPABILITY]).
+            #[serde(rename = "bot_exchange_list")]
+            BotExchangeList {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                /// The conversation where the exchange started.
+                thread_id: ThreadId,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// The requests of one exchange, at most [crate::BOT_EXCHANGE_PAGE_MAX] from the one after `after`.
+            #[serde(rename = "bot_exchange_read")]
+            BotExchangeRead {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                /// The conversation where the exchange started.
+                thread_id: ThreadId,
+                #[schemars(length(min = 1, max = 256))]
+                exchange_id: String,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "String")]
+                after: Option<String>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// Stop or continue a whole exchange, or send one of its requests once more. `continue` needs the `revision` on
+            /// screen and is refused when it is an old one. `resend` needs the `legId`.
+            #[serde(rename = "bot_exchange_action")]
+            BotExchangeAction {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                /// The conversation where the exchange started.
+                thread_id: ThreadId,
+                #[schemars(length(min = 1, max = 256))]
+                exchange_id: String,
+                action: crate::BotExchangeActionKnown,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    with = "crate::serde_util::safe_u64_nonnull"
+                )]
+                #[ts(optional, as = "Option<u64>")]
+                #[schemars(with = "u64")]
+                revision: Option<u64>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "String")]
+                leg_id: Option<String>,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
             /// Stop the thread's current run (the explicit Stop button). With `expectedRunId` never another
             /// run than that one: while another one is active the Stop changes nothing and answers
             /// `conflict` / `stale_run`. An older host ignores the field.

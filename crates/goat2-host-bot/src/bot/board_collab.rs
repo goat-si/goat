@@ -37,10 +37,14 @@ use super::HostBots as _;
 use super::guards::reply_sink::{self, ExecutionOrigin, ReplySink};
 use crate::core::Host;
 
+mod actions;
+mod cards;
 mod ledger;
 mod origin;
 mod post_wakes;
 mod returns;
+pub use actions::{act, list, read};
+pub use cards::about;
 pub use ledger::*;
 pub use origin::{work_ended, work_started};
 pub(crate) use post_wakes::admit_board_wake;
@@ -175,6 +179,7 @@ fn with_flows<T>(host: &Host, f: impl FnOnce(&mut Flows) -> (bool, T)) -> (T, bo
     match g.ledger.save(&path) {
         Ok(()) => {
             g.dirty = false;
+            cards::changed(host);
             (out, true)
         }
         Err(err) => {
@@ -294,20 +299,54 @@ pub fn prepare(
     delivery: &str,
     board: bool,
 ) -> Result<Option<Prepared>, Refusal> {
-    // A host without bot services has no flows to read (and no bot conversations).
-    if !super::runtime::installed(host) {
-        return Ok(None);
-    }
-    let standing = run_standing(host, from_thread, from_run);
-    prepare_from(
+    let about = About::default();
+    prepare_about(
         host,
         from_thread,
         from_run,
         to_thread,
         delivery,
         board,
-        standing,
+        &about,
     )
+}
+
+/// [prepare] with what the message is about, which its card shows.
+pub fn prepare_about(
+    host: &Host,
+    from_thread: &ThreadId,
+    from_run: &RunId,
+    to_thread: &ThreadId,
+    delivery: &str,
+    board: bool,
+    about: &About,
+) -> Result<Option<Prepared>, Refusal> {
+    // A host without bot services has no flows to read (and no bot conversations).
+    if !super::runtime::installed(host) {
+        return Ok(None);
+    }
+    let standing = run_standing(host, from_thread, from_run);
+    let message = Message {
+        from_thread,
+        from_run,
+        to_thread,
+        delivery,
+        board,
+        about,
+    };
+    prepare_from(host, &message, standing)
+}
+
+/// A message about to be sent.
+struct Message<'a> {
+    from_thread: &'a ThreadId,
+    from_run: &'a RunId,
+    to_thread: &'a ThreadId,
+    /// The key of the input it becomes.
+    delivery: &'a str,
+    /// A board delivery.
+    board: bool,
+    about: &'a About,
 }
 
 /// Where `run` stands now: its place in a flow and whether it is internal work.
@@ -320,13 +359,17 @@ fn run_standing(host: &Host, thread: &ThreadId, run: &RunId) -> (Option<Cursor>,
 /// had when it posted ([note_post]), which outlives the run.
 fn prepare_from(
     host: &Host,
-    from_thread: &ThreadId,
-    from_run: &RunId,
-    to_thread: &ThreadId,
-    delivery: &str,
-    board: bool,
+    message: &Message<'_>,
     (cursor, internal): (Option<Cursor>, bool),
 ) -> Result<Option<Prepared>, Refusal> {
+    let &Message {
+        from_thread,
+        from_run,
+        to_thread,
+        delivery,
+        board,
+        about,
+    } = message;
     if !super::runtime::installed(host) {
         return Ok(None);
     }
@@ -366,6 +409,7 @@ fn prepare_from(
             false => Refusal::Unavailable("the bot-to-bot exchanges could not be read".to_owned()),
         }));
     }
+    let shown_in = conversation_behind(host, from_thread);
     let request = HopRequest {
         cursor: cursor.as_ref(),
         from: &from.id,
@@ -381,6 +425,8 @@ fn prepare_from(
         from_external: crate::bot::capabilities::is_external_boundary(host, from_thread),
         to_external: crate::bot::capabilities::is_external_boundary(host, to_thread),
         to_ordinary: !to.bot,
+        shown_in: shown_in.as_ref(),
+        about,
         now_ms: chrono::Utc::now().timestamp_millis(),
     };
     let (admitted, stored) = with_flows(host, |f| {
@@ -450,6 +496,19 @@ fn participant(host: &Host, thread: &ThreadId) -> Option<Participant> {
             bot: false,
         },
     })
+}
+
+/// The bot's conversation `thread` is or works for, which shows the card of what starts there.
+fn conversation_behind(host: &Host, thread: &ThreadId) -> Option<ThreadId> {
+    let mut at = thread.clone();
+    // Workers of workers: a bound, so a damaged tree ends.
+    for _ in 0..16 {
+        if conversation_bot(host, &at).is_some() {
+            return Some(at);
+        }
+        at = super::routing::parent_thread_id(host, &host.store().card(&at)?)?;
+    }
+    None
 }
 
 /// The bot a thread works for: its own chat, a worker, or any other thread a bot started.
@@ -581,11 +640,13 @@ pub(crate) fn start(host: &Host) {
         }
     }
     returns::start(host);
+    cards::start(host);
 }
 
 /// Hook (lines appended to a thread): a hand-off's input was accepted; an internal run started a
 /// worker; such a worker's report reached its bot (marked internal before any run takes it).
 pub(crate) fn observed(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
+    let mut accepted: Vec<&InputId> = Vec::new();
     for line in lines {
         match &line.event {
             LogEvent::ChildStarted(started) => {
@@ -601,10 +662,20 @@ pub(crate) fn observed(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
                 if let goat2_contracts::InputSource::Child { thread_id } = &i.from {
                     worker_reported(host, thread, thread_id, &i.input_id);
                 }
+                accepted.push(&i.input_id);
             }
+            // A cancelled input settles its request, and a question or a run's end changes a card.
+            LogEvent::InputChanged(change) if change.cancelled == Some(true) => {
+                recheck(host, thread);
+            }
+            LogEvent::RequestOpened(_)
+            | LogEvent::RequestResolved(_)
+            | LogEvent::RunStarted(_)
+            | LogEvent::RunFinished(_) => cards::changed(host),
             _ => {}
         }
     }
+    let all = accepted;
     let accepted: Vec<(&str, &InputId)> = lines
         .iter()
         .filter_map(|l| match &l.event {
@@ -614,19 +685,23 @@ pub(crate) fn observed(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
             _ => None,
         })
         .collect();
-    if accepted.is_empty() {
-        return;
+    if !accepted.is_empty() {
+        with_flows(host, |f| {
+            if !f.ledger.awaits_input(thread) {
+                return (false, ());
+            }
+            let mut changed = false;
+            for (key, input) in &accepted {
+                changed |= f.ledger.accepted(thread, key, input);
+            }
+            (changed, ())
+        });
     }
-    with_flows(host, |f| {
-        if !f.ledger.awaits_input(thread) {
-            return (false, ());
-        }
-        let mut changed = false;
-        for (key, input) in &accepted {
-            changed |= f.ledger.accepted(thread, key, input);
-        }
-        (changed, ())
-    });
+    // It was on its way when the person stopped the exchange.
+    let late = |f: &Flows| all.iter().any(|input| f.ledger.withdrawn(input));
+    if !all.is_empty() && with_flows(host, |f| (false, late(f))).0 {
+        actions::withdraw_soon(host, thread);
+    }
 }
 
 /// `worker` was started by the tool call `by_item` (`mcp:<run>:...`): when that run is internal
@@ -792,6 +867,10 @@ pub(crate) fn batch_len(host: &Host, inputs: &[InputId]) -> usize {
     with_flows(host, |f| {
         let mut kind = None;
         let other = inputs.iter().position(|input| {
+            // Work of a stopped exchange is about to be taken back ([actions::withdraw]).
+            if f.ledger.withdrawn(input) {
+                return true;
+            }
             let hidden = hidden_input(f, input);
             let differs = kind.is_some() && hidden.is_some() && kind != hidden;
             kind = kind.or(hidden);

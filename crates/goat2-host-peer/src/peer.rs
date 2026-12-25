@@ -148,6 +148,9 @@ pub const MESH_CAP_UI_OFFLOAD: &str = "ui_thread_control.offload/1";
 pub const MESH_CAP_UI_DELETE_FINISHED: &str = "ui_thread_control.delete_finished/1";
 /// Peer moves its own thread to one of its projects or out of one (set_thread_project).
 pub const MESH_CAP_UI_SET_PROJECT: &str = "ui_thread_control.set_project/1";
+/// Peer shows the bot-to-bot exchanges of its own threads to a person on another machine and lets them stop or continue
+/// one (`bot_exchange_list`, `bot_exchange_read`, `bot_exchange_action`).
+pub const MESH_CAP_UI_BOT_EXCHANGES: &str = "ui_thread_control.bot_exchanges/1";
 /// Peer accepts a person's `approve_worktree_script` for its own threads through
 /// [MESH_CAP_UI_THREAD_CONTROL] from a full (owner-trusted) peer ([PeerCapability::ManageThreads]):
 /// only the thread, the refusal's run and the shown digest travel, and this machine records the
@@ -507,6 +510,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_OFFLOAD,
     MESH_CAP_UI_DELETE_FINISHED,
     MESH_CAP_UI_SET_PROJECT,
+    MESH_CAP_UI_BOT_EXCHANGES,
     MESH_CAP_UI_WORKTREE_SCRIPTS,
     MESH_CAP_UI_BRANCH,
     // The owner removes only a checkout whose managed-record folder identity it can verify:

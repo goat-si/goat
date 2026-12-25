@@ -374,6 +374,8 @@ async fn a_replayed_remote_run_end_carries_that_runs_own_report() {
                     wait_timeout_ms: None,
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await,

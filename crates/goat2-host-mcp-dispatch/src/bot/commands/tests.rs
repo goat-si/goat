@@ -135,6 +135,8 @@ async fn mcp_thread_send_is_refused_for_archived_bot_and_succeeds_after_restore(
             wait_timeout_ms: None,
             reply_to: None,
             attachments: None,
+            purpose: None,
+            subject: None,
         },
     )
     .await;
@@ -163,6 +165,8 @@ async fn mcp_thread_send_is_refused_for_archived_bot_and_succeeds_after_restore(
             wait_timeout_ms: None,
             reply_to: None,
             attachments: None,
+            purpose: None,
+            subject: None,
         },
     )
     .await;

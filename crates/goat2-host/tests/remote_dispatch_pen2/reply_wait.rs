@@ -102,6 +102,8 @@ async fn a_remote_send_waits_for_the_reply_to_its_own_message_on_the_other_machi
                     wait_timeout_ms: Some(30_000),
                     reply_to: None,
                     attachments: None,
+                    purpose: None,
+                    subject: None,
                 },
             )
             .await

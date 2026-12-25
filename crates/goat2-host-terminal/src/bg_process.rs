@@ -669,6 +669,13 @@ impl BgProcessManager {
         Ok(entry.snapshot(true, None))
     }
 
+    /// [Self::stop] for the host itself: one that is gone already is as good as stopped.
+    pub async fn stop_quietly(&self, thread_id: &ThreadId, process_id: &str) {
+        if let Ok(entry) = self.find_owned(thread_id, process_id) {
+            stop_entry(&entry).await;
+        }
+    }
+
     /// Stop every running background process owned by `thread_id` (on Stop / Delete / Settle).
     pub async fn end_thread(&self, thread_id: &ThreadId) -> usize {
         let running: Vec<Arc<ProcessEntry>> = {

@@ -505,6 +505,27 @@ impl Actor {
         Ok(())
     }
 
+    /// Cancels those of `inputs` that still wait.
+    pub(super) fn withdraw(&self, inputs: &[InputId]) -> Result<(), Refusal> {
+        let events: Vec<_> = (self.pending().into_iter())
+            .filter(|q| inputs.contains(&q.input_id))
+            .map(|q| {
+                LogEvent::InputChanged(InputChanged {
+                    input_id: q.input_id,
+                    text: None,
+                    mode: None,
+                    cancelled: Some(true),
+                    position: None,
+                    starts_run: None,
+                })
+            })
+            .collect();
+        if !events.is_empty() {
+            self.write_durable(events)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn superseded_message_questions(&self) -> Vec<LogEvent> {
         let open = self
             .host

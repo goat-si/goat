@@ -159,6 +159,15 @@ impl ClientFrame {
             | Self::ApproveWorktreeScript {
                 client_request_id, ..
             }
+            | Self::BotExchangeList {
+                client_request_id, ..
+            }
+            | Self::BotExchangeRead {
+                client_request_id, ..
+            }
+            | Self::BotExchangeAction {
+                client_request_id, ..
+            }
             | Self::StopThread {
                 client_request_id, ..
             }
