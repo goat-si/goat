@@ -559,6 +559,8 @@ private struct AttachmentCachedDecodedTile: View {
     @State private var decodedKey: String?
     @State private var decodeFailedKey: String?
 
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
     var body: some View {
         let key = data.flatMap { $0.isEmpty ? nil : GoatImageCache.dataCacheKey(for: $0, maxPixelDimension: maxPixelDimension) }
         let cached = (key != nil && decodedKey == key ? decodedImage : nil)
@@ -571,7 +573,7 @@ private struct AttachmentCachedDecodedTile: View {
             if let cached {
                 cached.swiftUIImage.resizable().scaledToFill()
             } else if isRemoteLoading || isDecoding {
-                ProgressView().accessibilityLabel(GoatL10n.sourceText("Loading image", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+                ProgressView().accessibilityLabel(GoatL10n.sourceText("Loading image", locale: effectiveLocale))
             } else {
                 Text(ThreadMessageAttachmentsView.imageUnavailableLabel)
                     .font(.system(size: 12, weight: .regular))
@@ -586,10 +588,10 @@ private struct AttachmentCachedDecodedTile: View {
         Group {
             if failed, canRetry {
                 Button(action: onRetry) {
-                    tile.overlay(alignment: .bottom) { Text(GoatL10n.sourceText("Retry", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))).font(.caption).padding(6) }
+                    tile.overlay(alignment: .bottom) { Text(GoatL10n.sourceText("Retry", locale: effectiveLocale)).font(.caption).padding(6) }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(GoatL10n.sourceText("Retry loading \(entry.title)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+                .accessibilityLabel(GoatL10n.sourceText("Retry loading \(entry.title)", locale: effectiveLocale))
             } else if cached != nil, canOpenPreview {
                 Button(action: onPreview) { tile }
                     .buttonStyle(.plain)

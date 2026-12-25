@@ -282,7 +282,7 @@ public enum QRPairingPayloadValidator {
             )
         } catch {
             // Fixed constant error text only — NEVER forward untrusted relays or direct IPs from parser errors.
-            let description = error.localizedDescription.lowercased()
+            let description = error.englishDescription.lowercased()
             if description.contains("has expired") {
                 return .failure(PenValidationError(reason: GoatL10n.sourceText("Pairing QR code has expired.")))
             }

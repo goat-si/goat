@@ -124,6 +124,15 @@ struct FileWebPreview: View {
     @State private var generation = 0
     @Environment(\.openURL) private var openURL
 
+    private func localizedError(_ message: String) -> String {
+        let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        switch message {
+        case "The preview URL is unavailable.": return GoatL10n.sourceText("The preview URL is unavailable.", locale: language)
+        case "The preview process stopped.": return GoatL10n.sourceText("The preview process stopped.", locale: language)
+        default: return message
+        }
+    }
+
     static func makeConfiguration() -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
@@ -141,7 +150,7 @@ struct FileWebPreview: View {
                 if let error {
                     VStack(alignment: .leading) {
                         Text(GoatL10n.sourceText("Preview failed", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))).bold()
-                        Text(error)
+                        Text(localizedError(error))
                         Button(GoatL10n.sourceText("Retry", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) { self.error = nil; generation += 1 }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding()
                 }

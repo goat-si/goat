@@ -142,7 +142,7 @@ struct InboxAnswerError: LocalizedError, Equatable {
         message = switch refusal {
         case .NotFound: InboxRequestCopy.closed(GoatL10n.activeLocale)
         case .RequestChanged: InboxRequestCopy.changed(GoatL10n.activeLocale)
-        default: "Open this thread on its host to respond to this request."
+        default: GoatL10n.sourceText("Open this thread on its host to respond to this request.")
         }
     }
 

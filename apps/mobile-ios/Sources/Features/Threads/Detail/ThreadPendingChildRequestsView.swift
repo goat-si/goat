@@ -2,7 +2,7 @@ import SwiftUI
 
 enum ThreadChildRequestCopy {
     private static func pick(_ locale: Locale, _ english: GoatL10nSourceText, _ korean: String) -> String {
-        GoatL10n.sourceText(english, ko: korean, locale: locale)
+        GoatL10n.sourceText(english, ko: korean, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     static func approvalFrom(_ title: String, _ locale: Locale) -> String {

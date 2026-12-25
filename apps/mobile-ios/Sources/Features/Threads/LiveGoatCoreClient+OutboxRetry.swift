@@ -103,11 +103,11 @@ extension LiveGoatCoreClient {
         #endif
         _ = nowMs
         guard let existing = try persistedOutboxRecord(entryID: entryID, preferredEnvironmentID: nil) else {
-            throw GoatCoreError.rpcFailure(message: "Queued message '\(entryID)' could not be replaced.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Queued message '\(entryID)' could not be replaced."))
         }
         let st = existing.status.lowercased()
         guard st == "failed" || st == "failed_permanent" else {
-            throw GoatCoreError.rpcFailure(message: "Only failed outbox entries can be replaced.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Only failed outbox entries can be replaced."))
         }
         _ = try bridge.cancelOutbox(entryID: entryID)
         let rec: NativeOutboxEntryRecord
@@ -163,9 +163,9 @@ extension LiveGoatCoreClient {
     public func retryOutboxMessage(entryID: String) async throws -> ThreadMessageItem {
         if Self.newThreadMessageID(entryID: entryID) != nil {
             guard let rec = try newThreadOutboxRecord(entryID: entryID), let creation = LiveGoatCoreClientProjections.projectOutboxEntries([rec]).first else {
-                throw GoatCoreError.rpcFailure(message: "The pending thread is no longer available.")
+                throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("The pending thread is no longer available."))
             }
-            guard try bridge.retryOutbox(entryID: entryID) else { throw GoatCoreError.rpcFailure(message: "Queued message '\(entryID)' could not be retried.") }
+            guard try bridge.retryOutbox(entryID: entryID) else { throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Queued message '\(entryID)' could not be retried.")) }
             invalidateOutboxEmptyCache(for: rec.environmentID); notifyPendingOutboxChanged(environmentID: rec.environmentID, threadID: creation.threadID, isNewThreadCreation: true)
             drainOutboxNowIfConnected(environmentID: rec.environmentID)
             let q = OutboxMessageEntry(id: entryID, threadID: creation.threadID, text: creation.text, attachments: creation.attachments, createdAt: creation.createdAt)
@@ -173,15 +173,15 @@ extension LiveGoatCoreClient {
         }
         let tracked = lock.withLock { outboxScopeByEntryID[entryID] }
         let persisted = try persistedOutboxRecord(entryID: entryID, preferredEnvironmentID: tracked?.environmentID)
-        guard persisted != nil || tracked != nil else { throw GoatCoreError.rpcFailure(message: "Queued message '\(entryID)' could not be retried.") }
+        guard persisted != nil || tracked != nil else { throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Queued message '\(entryID)' could not be retried.")) }
         let st = persisted?.status.lowercased()
-        if st == "delivered" { throw GoatCoreError.rpcFailure(message: "Queued message '\(entryID)' was already delivered.") }
+        if st == "delivered" { throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Queued message '\(entryID)' was already delivered.")) }
         if st == "failed" || st == "failed_permanent" || persisted == nil {
-            guard try bridge.retryOutbox(entryID: entryID) else { throw GoatCoreError.rpcFailure(message: "Queued message '\(entryID)' could not be retried.") }
+            guard try bridge.retryOutbox(entryID: entryID) else { throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Queued message '\(entryID)' could not be retried.")) }
         }
         guard let envID = persisted?.environmentID ?? tracked?.environmentID, let tid = persisted?.scopeID ?? tracked?.threadID,
               let cid = persisted?.clientRequestID ?? tracked?.clientRequestID, let pJSON = persisted?.payloadJSON ?? tracked?.payloadJSON else {
-            throw GoatCoreError.rpcFailure(message: "Queued message '\(entryID)' could not be retried.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Queued message '\(entryID)' could not be retried."))
         }
         invalidateOutboxEmptyCache(for: envID)
         let payloadObj = LiveGoatCoreClientProjections.parseJSONObject(pJSON) ?? [:]
@@ -236,7 +236,7 @@ extension LiveGoatCoreClient {
         if !isLocalOnlyOutbox {
             guard let envID = trackedBefore?.environmentID ?? persistedBefore?.environmentID,
                   let tid = trackedBefore?.threadID ?? persistedBefore?.scopeID else {
-                throw GoatCoreError.rpcFailure(message: "The queued message could not be removed.")
+                throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("The queued message could not be removed."))
             }
             guard lock.withLock({ socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID) }) else {
                 throw GoatCoreError.environmentOffline(environmentID: envID)
@@ -262,7 +262,7 @@ extension LiveGoatCoreClient {
         }
 
         guard try bridge.cancelOutbox(entryID: entryID) else {
-            throw GoatCoreError.rpcFailure(message: "The queued message could not be removed.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("The queued message could not be removed."))
         }
         Self.removeLocalOutboxAttachmentPaths(for: entryID)
         if let msgID = Self.newThreadMessageID(entryID: entryID) {

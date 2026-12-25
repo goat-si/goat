@@ -12,6 +12,7 @@ public struct WebhookSecretOnceSheet: View {
     let onCopy: () -> Void
     let onClose: () -> Void
 
+
     public init(secret: String, onCopy: @escaping () -> Void, onClose: @escaping () -> Void) {
         self.secret = secret
         self.onCopy = onCopy
@@ -76,12 +77,13 @@ public struct WebhookSecretOnceSheet: View {
 /// Read-only webhook schedule details and signing-secret rotation controls on GOAT 2 hosts
 /// (RN `WebhookScheduleDetails`, `SettingsScheduledTasksRouteScreen.tsx:1051-1199`).
 struct SettingsScheduledTaskWebhookDetailsRows: View {
+    private static let placeholders = "{{body.a.b}}, {{headers.name}}, {{query.name}}, {{body}}, {{request}}"
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Bindable var model: SettingsScheduledTaskEditorModel
 
     var body: some View {
-        Text(GoatL10n.sourceText("The prompt can use {{body.a.b}}, {{headers.name}}, {{query.name}}, {{body}}, {{request}}. The filled-in prompt is all the agent sees.", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+        Text(GoatL10n.sourceText("The prompt can use \(Self.placeholders). The filled-in prompt is all the agent sees.", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             .font(.footnote)
             .foregroundStyle(palette.foregroundMuted.color)
 

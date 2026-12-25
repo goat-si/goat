@@ -450,7 +450,7 @@ public enum MarkdownBlockParser {
 
     /// The fold's own summary and the rest. A summary after an inner fold's tag belongs to that inner fold.
     private static func splitSummary(_ inner: String) -> (summary: String, body: String) {
-        var body = inner, summary = "Details"
+        var body = inner, summary = GoatL10n.sourceText("Details")
         let ownEnd = inner.range(of: #"(?i)<details\b"#, options: .regularExpression)?.lowerBound ?? inner.endIndex
         if let open = inner.range(of: #"(?is)<summary\b[^>]*>"#, options: .regularExpression, range: inner.startIndex..<ownEnd),
            let close = inner.range(of: "</summary>", options: .caseInsensitive, range: open.upperBound..<inner.endIndex) {

@@ -91,49 +91,66 @@ struct FloatingWorkingStatus: Equatable {
     var cardBackgroundItems: [FloatingWorkingStatusInput.Background.Item] = []
     var backgroundIcon: BackgroundIcon?
 
-    static func resolve(_ input: FloatingWorkingStatusInput) -> Self? {
-        let environment = input.environmentLabel ?? "Environment"
+    static func resolve(_ input: FloatingWorkingStatusInput, locale: Locale? = nil) -> Self? {
+        let environment = input.environmentLabel ?? GoatL10n.sourceText("Environment", locale: locale)
         let connectionLabel: String?
         switch input.connection {
         case .connecting, .reconnecting, .connected: connectionLabel = nil
-        case .offline: connectionLabel = "You are offline"
-        case .unsupported: connectionLabel = "Client not supported"
-        case .available: connectionLabel = "\(environment) is not connected"
+        case .offline: connectionLabel = GoatL10n.sourceText("You are offline", locale: locale)
+        case .unsupported: connectionLabel = GoatL10n.sourceText("Client not supported", locale: locale)
+        case .available: connectionLabel = GoatL10n.sourceText("\(environment) is not connected", locale: locale)
         case .error:
             if let error = input.connectionError, !error.isEmpty {
-                connectionLabel = "Failed to connect to \(environment): \(error)"
-            } else { connectionLabel = "Failed to connect to \(environment)" }
+                connectionLabel = GoatL10n.sourceText("Failed to connect to \(environment): \(error)", locale: locale)
+            } else { connectionLabel = GoatL10n.sourceText("Failed to connect to \(environment)", locale: locale) }
         }
         if let label = connectionLabel, !input.draft {
             return Self(kind: .connection, label: label, accessibilityLabel: label, action: .reconnect)
         }
         if let stop = input.runStop, input.ready {
             let unresponsive = stop == .unresponsive
-            let label = unresponsive ? "Not responding to Stop" : "Stopping…"
+            let label = unresponsive
+                ? GoatL10n.sourceText("Not responding to Stop", locale: locale) : GoatL10n.sourceText("Stopping…", locale: locale)
             let force = unresponsive && input.canForceStop && input.forceStopSupported
             return Self(kind: .stop, label: label, accessibilityLabel: label,
                         action: force ? .forceStop : .none, actionDisabled: force && input.forceStopping,
-                        actionLabel: force ? (input.forceStopping ? "Force stopping..." : "Force stop") : nil,
-                        actionAccessibilityLabel: force ? "Force stop the agent" : nil)
+                        actionLabel: !force ? nil : input.forceStopping
+                            ? GoatL10n.sourceText("Force stopping...", locale: locale) : GoatL10n.sourceText("Force stop", locale: locale),
+                        actionAccessibilityLabel: force ? GoatL10n.sourceText("Force stop the agent", locale: locale) : nil)
         }
         if input.pendingApproval || input.pendingQuestion { return nil }
         if let hold = input.hold, input.ready {
             return Self(kind: .held, label: hold.title, accessibilityLabel: "\(hold.title). \(hold.description)", action: .heldDetails)
         }
         if input.preparing && !input.preparingWorktree {
-            return Self(kind: .preparing, label: "Starting…", accessibilityLabel: "Starting…")
+            let label = GoatL10n.sourceText("Starting…", locale: locale)
+            return Self(kind: .preparing, label: label, accessibilityLabel: label)
         }
         if input.failed { return nil }
         if let child = input.children.first, input.ready, !input.preparing {
             let approvals = input.children.filter(\.hasPendingApprovals).count
-            let need = approvals == 0 ? "input" : approvals == input.children.count ? "approval" : "you"
-            let label = input.children.count == 1 ? "Subagent needs \(need)" : "\(input.children.count) subagents need \(need)"
-            let access = "Open \(child.hasPendingApprovals ? "approval" : "question") from \(child.title)"
+            let count = input.children.count
+            let label = if approvals == 0 {
+                count == 1
+                    ? GoatL10n.sourceText("Subagent needs input", locale: locale)
+                    : GoatL10n.sourceText("\(count) subagents need input", locale: locale)
+            } else if approvals == count {
+                count == 1
+                    ? GoatL10n.sourceText("Subagent needs approval", locale: locale)
+                    : GoatL10n.sourceText("\(count) subagents need approval", locale: locale)
+            } else {
+                GoatL10n.sourceText("\(count) subagents need you", locale: locale)
+            }
+            let access = child.hasPendingApprovals
+                ? GoatL10n.sourceText("Open approval from \(child.title)", locale: locale)
+                : GoatL10n.sourceText("Open question from \(child.title)", locale: locale)
             return Self(kind: .childInput, label: label, accessibilityLabel: access, action: .openChild)
         }
         let pi = input.piTexts.isEmpty ? nil : "Pi · " + input.piTexts.joined(separator: " · ")
         let base = input.ready && !input.preparing ? pi.map { Self(kind: .extensionStatus, label: $0, accessibilityLabel: $0, action: .piDetails) } : nil
-        guard !input.draft, input.ready, let background = backgroundPresentation(input), !background.items.isEmpty else { return base }
+        guard !input.draft, input.ready, let background = backgroundPresentation(input, locale: locale), !background.items.isEmpty else { return base }
+        let stopLabel = input.stopping ? GoatL10n.sourceText("Stopping...", locale: locale) : GoatL10n.sourceText("Stop", locale: locale)
+        let stopAccessibilityLabel = GoatL10n.sourceText("Stop background work", locale: locale)
         guard canFitBackground(input) else {
             if var base {
                 // RN keeps the base status in the capsule and moves only the work to the card
@@ -144,8 +161,8 @@ struct FloatingWorkingStatus: Equatable {
             return Self(kind: .background, label: background.title, accessibilityLabel: background.title,
                         action: .background, secondaryAction: .stop,
                         secondaryActionDisabled: !input.canOperateThread || input.stopping,
-                        secondaryActionLabel: input.stopping ? "Stopping..." : "Stop",
-                        secondaryActionAccessibilityLabel: "Stop background work", placement: .composerCard,
+                        secondaryActionLabel: stopLabel,
+                        secondaryActionAccessibilityLabel: stopAccessibilityLabel, placement: .composerCard,
                         cardBackgroundItems: background.items)
         }
         let primary = background.items.first(where: { $0.kind == "subagent" })
@@ -157,7 +174,7 @@ struct FloatingWorkingStatus: Equatable {
             if let number = value.split(separator: " ").last { name = "PR \(number)" }
         }
         let unnamed = name == primary.kind || (primary.kind == "background_task" && name == "background task")
-        let prefix = background.waiting ? "Waiting" : "Running"
+        let prefix = backgroundPrefix(waiting: background.waiting, locale)
         let suffix = background.items.count > 1 ? " +\(background.items.count - 1)" : ""
         let label = unnamed ? background.title : "\(prefix) · \(name)\(suffix)"
         let accessibility = "\(background.title): \(background.items.map(\.label).joined(separator: ", "))"
@@ -165,8 +182,8 @@ struct FloatingWorkingStatus: Equatable {
         return Self(kind: .background, label: label, accessibilityLabel: accessibility,
                     action: .background, secondaryAction: .stop,
                     secondaryActionDisabled: !input.canOperateThread || input.stopping,
-                    secondaryActionLabel: input.stopping ? "Stopping..." : "Stop",
-                    secondaryActionAccessibilityLabel: "Stop background work",
+                    secondaryActionLabel: stopLabel,
+                    secondaryActionAccessibilityLabel: stopAccessibilityLabel,
                     piSegment: pi, backgroundIcon: icon)
     }
 
@@ -189,7 +206,9 @@ struct FloatingWorkingStatus: Equatable {
         }
     }
 
-    private static func backgroundPresentation(_ input: FloatingWorkingStatusInput) -> FloatingWorkingStatusInput.Background? {
+    private static func backgroundPresentation(
+        _ input: FloatingWorkingStatusInput, locale: Locale?
+    ) -> FloatingWorkingStatusInput.Background? {
         typealias Background = FloatingWorkingStatusInput.Background
         guard !input.activeThreadBusy else { return input.background }
         var items = input.background?.items ?? []
@@ -199,8 +218,9 @@ struct FloatingWorkingStatus: Equatable {
         for pr in input.pullRequests where !pr.automatic && !pr.dismissed && !pr.closed {
             let id = "pull-request-watch:\(pr.host.lowercased())/\(pr.repository.lowercased())#\(pr.number)"
             guard seen.insert(id).inserted else { continue }
-            let suffix = pr.checksPending ? " checks" : pr.reviewRequired ? " review" : ""
-            items.append(Background.Item(taskId: id, kind: "monitor", label: "PR #\(pr.number)\(suffix)"))
+            let label = pr.checksPending ? GoatL10n.sourceText("PR #\(pr.number) checks", locale: locale)
+                : pr.reviewRequired ? GoatL10n.sourceText("PR #\(pr.number) review", locale: locale) : "PR #\(pr.number)"
+            items.append(Background.Item(taskId: id, kind: "monitor", label: label))
             waiting = waiting || pr.checksPending || pr.reviewRequired
             added = true
         }
@@ -211,29 +231,68 @@ struct FloatingWorkingStatus: Equatable {
             let rightOrder = order[right.element.kind] ?? 4
             return leftOrder == rightOrder ? left.offset < right.offset : leftOrder < rightOrder
         }.map(\.element)
-        let title = backgroundTitle(items: items, waiting: waiting)
+        let title = backgroundTitle(items: items, waiting: waiting, locale: locale)
         return Background(title: title, waiting: waiting, items: items)
     }
 
     /// RN threadExecution.ts:823–840: the status title shared by background surfaces.
-    static func backgroundTitle(items: [FloatingWorkingStatusInput.Background.Item], waiting: Bool) -> String {
-        let prefix = waiting ? "Waiting" : "Running"
-        let title: String
+    static func backgroundTitle(
+        items: [FloatingWorkingStatusInput.Background.Item], waiting: Bool, locale: Locale? = nil
+    ) -> String {
         if items.count == 1, let item = items.first {
+            // The computer names a task without a title by its kind, in English.
             let noun = item.kind == "background_task" ? "background task" : item.kind
-            title = item.label == noun ? "\(prefix) \(waiting ? "on " : "")a \(noun)" : "\(prefix) · \(item.label)"
-        } else {
-            var groups: [String] = []
-            for kind in ["subagent", "command", "monitor", "background_task"] {
-                let count = items.filter { $0.kind == kind }.count
-                guard count > 0 else { continue }
-                let noun = kind == "background_task" ? "background task" : kind
-                groups.append("\(count) \(noun)\(count == 1 ? "" : "s")")
-            }
-            let joined = groups.count > 1 ? groups.dropLast().joined(separator: ", ") + " and " + groups.last! : groups.joined()
-            title = "\(waiting ? "Waiting on" : "Running") \(joined)"
+            if item.label == noun, let title = unnamedTaskTitle(kind: item.kind, waiting: waiting, locale) { return title }
+            return "\(backgroundPrefix(waiting: waiting, locale)) · \(item.label)"
         }
-        return title
+        let groups = ["subagent", "command", "monitor", "background_task"].compactMap { kind in
+            taskCount(items.filter { $0.kind == kind }.count, kind: kind, locale)
+        }
+        let joined = joinedGroups(groups, locale)
+        return waiting ? GoatL10n.sourceText("Waiting on \(joined)", locale: locale) : GoatL10n.sourceText("Running \(joined)", locale: locale)
+    }
+
+    private static func backgroundPrefix(waiting: Bool, _ locale: Locale?) -> String {
+        waiting ? GoatL10n.sourceText("Waiting", locale: locale) : GoatL10n.sourceText("Running", locale: locale)
+    }
+
+    private static func unnamedTaskTitle(kind: String, waiting: Bool, _ locale: Locale?) -> String? {
+        switch kind {
+        case "subagent":
+            waiting ? GoatL10n.sourceText("Waiting on a subagent", locale: locale) : GoatL10n.sourceText("Running a subagent", locale: locale)
+        case "command":
+            waiting ? GoatL10n.sourceText("Waiting on a command", locale: locale) : GoatL10n.sourceText("Running a command", locale: locale)
+        case "monitor":
+            waiting ? GoatL10n.sourceText("Waiting on a monitor", locale: locale) : GoatL10n.sourceText("Running a monitor", locale: locale)
+        case "background_task":
+            waiting
+                ? GoatL10n.sourceText("Waiting on a background task", locale: locale)
+                : GoatL10n.sourceText("Running a background task", locale: locale)
+        default: nil
+        }
+    }
+
+    private static func taskCount(_ count: Int, kind: String, _ locale: Locale?) -> String? {
+        guard count > 0 else { return nil }
+        switch kind {
+        case "subagent":
+            return count == 1 ? GoatL10n.sourceText("1 subagent", locale: locale) : GoatL10n.sourceText("\(count) subagents", locale: locale)
+        case "command":
+            return count == 1 ? GoatL10n.sourceText("1 command", locale: locale) : GoatL10n.sourceText("\(count) commands", locale: locale)
+        case "monitor":
+            return count == 1 ? GoatL10n.sourceText("1 monitor", locale: locale) : GoatL10n.sourceText("\(count) monitors", locale: locale)
+        default:
+            return count == 1
+                ? GoatL10n.sourceText("1 background task", locale: locale)
+                : GoatL10n.sourceText("\(count) background tasks", locale: locale)
+        }
+    }
+
+    private static func joinedGroups(_ groups: [String], _ locale: Locale?) -> String {
+        let locale = locale ?? GoatL10n.activeLocale
+        guard GoatSupportedLocale.resolve(from: locale) == .en else { return groups.formatted(.list(type: .and).locale(locale)) }
+        guard groups.count > 1, let last = groups.last else { return groups.joined() }
+        return groups.dropLast().joined(separator: ", ") + " and " + last
     }
 
     /// RN floating-working-status.ts:129–139; threadExecution.ts:850–889.
@@ -248,39 +307,43 @@ struct FloatingWorkingStatus: Equatable {
     }
 
     /// RN turn-settle.ts:6–12 and floating-working-control.tsx:639–675.
-    static func working(startedAt: Date?, now: Date, turnEnded: Bool) -> Self? {
+    static func working(startedAt: Date?, now: Date, turnEnded: Bool, locale: Locale? = nil) -> Self? {
         guard let startedAt, !turnEnded else { return nil }
         let seconds = max(0, Int(now.timeIntervalSince(startedAt).rounded(.down)))
         let duration: String
-        if seconds < 60 { duration = "\(seconds)s" }
-        else if seconds < 3_600 { duration = String(format: "%dm %02ds", seconds / 60, seconds % 60) }
-        else {
-            let hours = seconds / 3_600
-            let minutes = (seconds % 3_600) / 60
-            let rest = seconds % 60
-            var parts = ["\(hours)h"]
-            if minutes > 0 { parts.append("\(minutes)m") }
-            if rest > 0 || minutes > 0 { parts.append("\(rest)s") }
-            duration = parts.joined(separator: " ")
-        }
-        let label = "Working \(duration)"
+        if seconds < 60 { duration = ThreadWorkLogL10n.seconds("\(seconds)", locale) }
+        else if seconds < 3_600 {
+            duration = ThreadWorkLogL10n.minutes(seconds / 60, locale) + " "
+                + ThreadWorkLogL10n.seconds(String(format: "%02d", seconds % 60), locale)
+        } else { duration = hoursMinutesSeconds(seconds, locale) }
+        let label = GoatL10n.sourceText("Working \(duration)", locale: locale)
         return Self(kind: .working, label: label, accessibilityLabel: label)
     }
 
-    /// RN floating-working-control.tsx:401–411.
-    static func compacting() -> Self {
-        Self(kind: .compacting, label: "Compacting…", accessibilityLabel: "Compacting")
+    private static func hoursMinutesSeconds(_ total: Int, _ locale: Locale?) -> String {
+        let hours = total / 3_600, minutes = (total % 3_600) / 60, seconds = total % 60
+        var parts: [String] = []
+        if hours > 0 { parts.append(ThreadWorkLogL10n.hours(hours, locale)) }
+        if minutes > 0 { parts.append(ThreadWorkLogL10n.minutes(minutes, locale)) }
+        if seconds > 0 || minutes > 0 { parts.append(ThreadWorkLogL10n.seconds("\(seconds)", locale)) }
+        return parts.joined(separator: " ")
     }
 
-    static func goal(_ goal: Goal, working: Bool = false) -> Self {
+    /// RN floating-working-control.tsx:401–411.
+    static func compacting(locale: Locale? = nil) -> Self {
+        Self(kind: .compacting, label: GoatL10n.sourceText("Compacting…", locale: locale),
+             accessibilityLabel: GoatL10n.sourceText("Compacting", locale: locale))
+    }
+
+    static func goal(_ goal: Goal, working: Bool = false, locale: Locale? = nil) -> Self {
         let title: String
         switch goal.state {
-        case .active: title = working ? "Pursuing goal" : "Goal set"
-        case .paused: title = "Goal paused"
-        case .blocked: title = "Goal blocked"
-        case .usageLimited: title = "Goal hit a usage limit"
-        case .budgetLimited: title = "Goal reached its token budget"
-        case .complete: title = "Goal complete"
+        case .active: title = working ? GoatL10n.sourceText("Pursuing goal", locale: locale) : GoatL10n.sourceText("Goal set", locale: locale)
+        case .paused: title = GoatL10n.sourceText("Goal paused", locale: locale)
+        case .blocked: title = GoatL10n.sourceText("Goal blocked", locale: locale)
+        case .usageLimited: title = GoatL10n.sourceText("Goal hit a usage limit", locale: locale)
+        case .budgetLimited: title = GoatL10n.sourceText("Goal reached its token budget", locale: locale)
+        case .complete: title = GoatL10n.sourceText("Goal complete", locale: locale)
         }
         func tokens(_ count: Int) -> String {
             if count < 1_000 { return "\(count)" }
@@ -291,19 +354,14 @@ struct FloatingWorkingStatus: Equatable {
         var usage: [String] = []
         if goal.tokensUsed > 0 {
             let used = tokens(goal.tokensUsed)
-            usage.append(goal.tokenBudget.map { "\(used) / \(tokens($0)) tokens" } ?? "\(used) tokens")
+            usage.append(goal.tokenBudget.map { GoatL10n.sourceText("\(used) / \(tokens($0)) tokens", locale: locale) }
+                ?? GoatL10n.sourceText("\(used) tokens", locale: locale))
         }
-        if goal.timeUsedSeconds >= 60 {
-            let hours = goal.timeUsedSeconds / 3600
-            let minutes = (goal.timeUsedSeconds % 3600) / 60
-            let seconds = goal.timeUsedSeconds % 60
-            var parts: [String] = []
-            if hours > 0 { parts.append("\(hours)h") }
-            if minutes > 0 { parts.append("\(minutes)m") }
-            if seconds > 0 || minutes > 0 { parts.append("\(seconds)s") }
-            usage.append(parts.joined(separator: " "))
+        if goal.timeUsedSeconds >= 60 { usage.append(hoursMinutesSeconds(goal.timeUsedSeconds, locale)) }
+        if goal.checks > 0 {
+            usage.append(goal.checks == 1
+                ? GoatL10n.sourceText("1 check", locale: locale) : GoatL10n.sourceText("\(goal.checks) checks", locale: locale))
         }
-        if goal.checks > 0 { usage.append("\(goal.checks) \(goal.checks == 1 ? "check" : "checks")") }
         let label = usage.isEmpty ? title : title + " · " + usage.joined(separator: " · ")
         return Self(kind: .goal, label: label, accessibilityLabel: "\(label): \(goal.objective)")
     }
@@ -327,7 +385,7 @@ struct FloatingWorkingStatus: Equatable {
         var interrupted: Bool = false
         var detail: String?
     }
-    static func backgroundStopSummary(_ outcomes: [StopOutcome]) -> String? {
+    static func backgroundStopSummary(_ outcomes: [StopOutcome], locale: Locale? = nil) -> String? {
         let failures = outcomes.filter { $0.failed && !$0.interrupted }
         guard !failures.isEmpty else { return nil }
         if outcomes.count <= 1 { return failures[0].detail }
@@ -336,7 +394,9 @@ struct FloatingWorkingStatus: Equatable {
             let detail = outcome.detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return detail.isEmpty ? outcome.label : "\(outcome.label): \(detail)"
         }.joined(separator: "; ")
-        return stopped > 0 ? "Stopped \(stopped) of \(outcomes.count); could not stop \(failed)" : "Could not stop \(failed)"
+        return stopped > 0
+            ? GoatL10n.sourceText("Stopped \(stopped) of \(outcomes.count); could not stop \(failed)", locale: locale)
+            : GoatL10n.sourceText("Could not stop \(failed)", locale: locale)
     }
 
     /// RN floating-working-status.ts:333–398; dispatches all targets concurrently.
@@ -360,7 +420,7 @@ struct FloatingWorkingStatus: Equatable {
             parent: parent, tasks: tasks.map { StopTarget(kind: $0.kind, childThreadID: $0.childThreadID) },
             activeThreadBusy: activeThreadBusy
         )
-        var labels = [parent: "this thread"]
+        var labels = [parent: GoatL10n.sourceText("this thread")]
         for task in tasks where task.kind == "subagent" {
             if let id = task.childThreadID {
                 let name = task.description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -387,7 +447,7 @@ struct FloatingWorkingStatus: Equatable {
     /// Resolves the Thread Detail stop / unresponsive force-stop status from live view model state
     /// (`ThreadDetailScreen.tsx:825-853`).
     @MainActor
-    static func runStopStatus(for viewModel: ThreadDetailViewModel) -> Self? {
+    static func runStopStatus(for viewModel: ThreadDetailViewModel, locale: Locale? = nil) -> Self? {
         guard let stop = viewModel.activeRunStopState else { return nil }
         var input = FloatingWorkingStatusInput()
         input.ready = ThreadFloatingControlLogic.isBackgroundReady(viewModel.loadState)
@@ -395,7 +455,7 @@ struct FloatingWorkingStatus: Equatable {
         input.canForceStop = viewModel.canForceStopThread
         input.forceStopSupported = ThreadForceStopClientResolver.resolve(viewModel.client) != nil
         input.forceStopping = viewModel.isForceStoppingRun
-        guard let resolved = resolve(input), resolved.kind == .stop else { return nil }
+        guard let resolved = resolve(input, locale: locale), resolved.kind == .stop else { return nil }
         return resolved
     }
 }
@@ -567,7 +627,7 @@ struct ThreadRunStopBannerView: View {
     var body: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         ThreadComputerUseStopStrip(viewModel: viewModel)
-        if let status = FloatingWorkingStatus.runStopStatus(for: viewModel) {
+        if let status = FloatingWorkingStatus.runStopStatus(for: viewModel, locale: effectiveLocale) {
             let isUnresponsive = viewModel.activeRunStopState == .unresponsive
             HStack(spacing: 10) {
                 if isUnresponsive {
@@ -578,13 +638,13 @@ struct ThreadRunStopBannerView: View {
                     ProgressView()
                         .controlSize(.small)
                 }
-                Text(isUnresponsive ? GoatL10n.sourceText("Not responding to Stop", locale: effectiveLocale) : GoatL10n.sourceText("Stopping…", locale: effectiveLocale))
+                Text(status.label)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 if status.action == .forceStop, let actionLabel = status.actionLabel {
-                    Button(actionLabel == "Force stopping..." ? GoatL10n.sourceText("Force stopping...", locale: effectiveLocale) : GoatL10n.sourceText("Force stop", locale: effectiveLocale)) {
+                    Button(actionLabel) {
                         // Snapshot the stuck runID at tap time so an open alert can never hit a newer run.
                         let pinnedRunID = ThreadRunStopCoordinator.shared.trackedRunID(for: viewModel)
                             ?? viewModel.activeRunIDForStop

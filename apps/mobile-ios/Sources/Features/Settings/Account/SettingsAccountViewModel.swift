@@ -88,8 +88,9 @@ public struct SettingsMeshDevicesPresentation: Equatable, Sendable {
 @MainActor
 public final class SettingsAccountViewModel {
     public private(set) var phase: SettingsAccountPhase = .checking
-    public private(set) var signOutPrompt: SettingsConfirm?
-    public private(set) var unbindPrompt: SettingsConfirm?
+    /// Built when it is read, so it follows a change of language.
+    public var signOutPrompt: SettingsConfirm? { signOutPromptName.map { makeSignOutPrompt($0) } }
+    public var unbindPrompt: SettingsConfirm? { asksToUnbind ? makeUnbindPrompt() : nil }
     public private(set) var webSessions: SettingsWebSessionsPresentation?
     public private(set) var meshDevices: SettingsMeshDevicesPresentation?
     public private(set) var revealedAccountID = false
@@ -113,6 +114,9 @@ public final class SettingsAccountViewModel {
     @ObservationIgnored private let notificationCenter: NotificationCenter
     @ObservationIgnored nonisolated(unsafe) private var tempWebAlertObserver: (any NSObjectProtocol)?
 
+    /// The name in the open sign-out prompt, empty for an account without one. Nil while no prompt is open.
+    private var signOutPromptName: String?
+    private var asksToUnbind = false
     private var status: SettingsAccountStatus?
     private var copiedResetTask: Task<Void, Never>?
     private var webAlertReloadTask: Task<Void, Never>?
@@ -126,7 +130,7 @@ public final class SettingsAccountViewModel {
     private var revokingAll = false
     private var devices: [SettingsMeshDevice] = []
     private var meshError: String?
-    private var meshNotice: String?
+    private var revokedDeviceName: String?
     private var revokingDeviceID: String?
 
     private enum Busy: Equatable { case logout, unbind }
@@ -338,23 +342,27 @@ public final class SettingsAccountViewModel {
     }
 
     public func requestSignOut() {
-        guard let machine, busy == nil, let status else { return }
-        let name = signOutName(status)
-        signOutPrompt = SettingsConfirm(
+        guard machine != nil, busy == nil, let status else { return }
+        signOutPromptName = signOutName(status)
+    }
+
+    private func makeSignOutPrompt(_ accountName: String) -> SettingsConfirm {
+        let name = accountName.isEmpty ? GoatL10n.sourceText("this account") : accountName
+        return SettingsConfirm(
             title: GoatL10n.sourceText("Sign out"),
-            message: GoatL10n.sourceText("Sign out of \(name) on \(machine.label)? Local projects and thread history stay on that computer, while cloud relay and account sync disconnect."),
+            message: GoatL10n.sourceText("Sign out of \(name) on \(machineLabel)? Local projects and thread history stay on that computer, while cloud relay and account sync disconnect."),
             confirmTitle: GoatL10n.sourceText("Sign out"),
             cancelTitle: GoatL10n.sourceText("Cancel"),
             isDestructive: true
         )
     }
 
-    public func cancelSignOut() { signOutPrompt = nil }
+    public func cancelSignOut() { signOutPromptName = nil }
 
     /// Takes the prompt the alert showed: the alert clears `signOutPrompt` before its button's task runs.
     public func confirmSignOut(_ prompt: SettingsConfirm) async {
         guard let machine, let service, busy == nil else { return }
-        signOutPrompt = nil
+        signOutPromptName = nil
         busy = .logout
         actionError = nil
         defer { busy = nil }
@@ -369,22 +377,26 @@ public final class SettingsAccountViewModel {
     }
 
     public func requestUnbind() {
-        guard let machine, busy == nil else { return }
-        unbindPrompt = SettingsConfirm(
+        guard machine != nil, busy == nil else { return }
+        asksToUnbind = true
+    }
+
+    private func makeUnbindPrompt() -> SettingsConfirm {
+        SettingsConfirm(
             title: GoatL10n.sourceText("Unbind mesh from account"),
-            message: GoatL10n.sourceText("Detach this mesh from your GOAT Cloud account and sign out \(machine.label)? Local files stay on each computer, but other machines will stop syncing with this account."),
+            message: GoatL10n.sourceText("Detach this mesh from your GOAT Cloud account and sign out \(machineLabel)? Local files stay on each computer, but other machines will stop syncing with this account."),
             confirmTitle: GoatL10n.sourceText("Unbind mesh"),
             cancelTitle: GoatL10n.sourceText("Cancel"),
             isDestructive: true
         )
     }
 
-    public func cancelUnbind() { unbindPrompt = nil }
+    public func cancelUnbind() { asksToUnbind = false }
 
     /// Takes the prompt the alert showed, as `confirmSignOut` does.
     public func confirmUnbind(_ prompt: SettingsConfirm) async {
         guard let machine, let service, busy == nil else { return }
-        unbindPrompt = nil
+        asksToUnbind = false
         busy = .unbind
         actionError = nil
         defer { busy = nil }
@@ -423,7 +435,7 @@ public final class SettingsAccountViewModel {
         let display = status.account?.displayName.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !display.isEmpty { return display }
         let email = status.account?.email?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return email.isEmpty ? GoatL10n.sourceText("this account") : email
+        return email
     }
 
     private func reload(initial: Bool) async {
@@ -506,7 +518,7 @@ public final class SettingsAccountViewModel {
             intro: GoatL10n.sourceText("1-tap revocation immediately removes a device and rotates account keys."),
             empty: deviceRows.isEmpty ? GoatL10n.sourceText("No other paired phones or mesh computers listed.") : nil,
             error: meshError,
-            notice: meshNotice,
+            notice: revokedDeviceName.map { GoatL10n.sourceText("Revoked \($0).") },
             rows: deviceRows,
             confirm: nil
         )
@@ -577,7 +589,7 @@ public final class SettingsAccountViewModel {
         do {
             try await service.revokeMeshDevice(machineID: machine.id, deviceID: id)
             devices.removeAll { $0.id == id }
-            meshNotice = GoatL10n.sourceText("Revoked \(name).")
+            revokedDeviceName = name
             meshError = nil
         } catch {
             meshError = SettingsHostErrorText.message(error, fallback: "Could not revoke device.")

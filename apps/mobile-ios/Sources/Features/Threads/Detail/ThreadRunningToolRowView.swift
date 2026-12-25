@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// EN/KO copy of the live feed rows: running tools, media cards and the tasks banner.
+/// Copy of the live feed rows: running tools, media cards and the tasks banner.
 enum ThreadLiveFeedL10n {
     private static func pick(_ english: GoatL10nSourceText, _ korean: String) -> String {
         GoatL10n.sourceText(english, ko: korean)

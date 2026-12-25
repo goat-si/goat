@@ -28,13 +28,13 @@ public struct ThreadGitProgressPresentation: Equatable, Sendable {
         case .success(let title, let description, let prUrl):
             return Self(tone: .success, label: title, description: description, prUrl: prUrl)
         case .failure(let message):
-            return Self(tone: .failure, label: message.title, description: message.description, prUrl: nil)
+            return Self(tone: .failure, label: message.title, description: message.description.map { GitL10n.displayedMessage($0, locale: GoatL10n.activeLocale) }, prUrl: nil)
         }
     }
 
     init(tone: Tone, label: String, description: String?, prUrl: String?) {
         let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        let message = trimmed.isEmpty ? GoatL10n.sourceText("Source control") : trimmed
+        let message = trimmed.isEmpty ? GoatL10n.sourceText("Source control") : GitL10n.displayedNotice(trimmed, locale: GoatL10n.activeLocale)
         self.tone = tone
         self.label = message
         if let description, !description.isEmpty { line = "\(message): \(description)" } else { line = message }

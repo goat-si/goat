@@ -168,8 +168,8 @@ enum ThreadContextUsageL10n {
             return pick("\(compact(usage.usedTokens)) tokens used", "\(compact(usage.usedTokens)) 토큰 사용", locale)
         }
         let value = fraction * 100
-        let text = value < 10 ? trimmed(value) : String(Int(value.rounded()))
-        return pick("\(text)% used", "\(text)% 사용", locale)
+        let text = (value < 10 ? trimmed(value) : String(Int(value.rounded()))) + "%"
+        return pick("\(text) used", "\(text) 사용", locale)
     }
 
     static func tokens(_ usage: ThreadContextUsage, locale: Locale) -> String {

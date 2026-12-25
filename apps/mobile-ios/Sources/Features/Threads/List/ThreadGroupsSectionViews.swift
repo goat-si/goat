@@ -113,7 +113,7 @@ public struct ThreadGroupsSectionListView: View {
                                     onSelectThread(thread)
                                 } label: {
                                     HStack(spacing: 8) {
-                                        Text(thread.title)
+                                        Text(GoatThreadTitle.display(thread.title))
                                             .font(.subheadline)
                                             .foregroundStyle(palette.foreground.color)
                                             .lineLimit(1)

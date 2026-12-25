@@ -113,7 +113,7 @@ private struct ThreadGroupPrompts: ViewModifier {
                 Button(GoatL10n.string(.actionCancel, locale: language), role: .cancel) {}
             } message: { prompt in
                 if case .create(_, let thread) = prompt {
-                    Text(text("Starts with “\(thread.title)”.", "“\(thread.title)” 스레드로 시작합니다."))
+                    Text(text("Starts with “\(GoatThreadTitle.display(thread.title))”.", "“\(GoatThreadTitle.display(thread.title))” 스레드로 시작합니다."))
                 }
             }
             .alert(text("Rename thread group", "스레드 그룹 이름 변경"),
@@ -247,7 +247,7 @@ struct ThreadParentPickerSheet: View {
                 ForEach(matches.prefix(limit)) { thread in
                     Button { onPick(thread) } label: {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(thread.title).font(.body).foregroundStyle(palette.foreground.color).lineLimit(1)
+                            Text(GoatThreadTitle.display(thread.title)).font(.body).foregroundStyle(palette.foreground.color).lineLimit(1)
                             if !thread.projectName.isEmpty {
                                 Text(thread.projectName).font(.footnote).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
                             }

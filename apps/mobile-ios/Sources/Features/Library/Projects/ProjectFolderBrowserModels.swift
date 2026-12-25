@@ -315,7 +315,7 @@ public enum ProjectFolderCopy {
     public static var newFolder: String { GoatL10n.sourceText("New folder") }
     public static var folderName: String { GoatL10n.sourceText("Folder name") }
     public static var create: String { GoatL10n.sourceText("Create") }
-    public static var invalidName: String { GoatL10n.sourceText("Use a plain folder name: no \u{201C}..\u{201D}, control characters or reserved names.") }
+    public static var invalidName: String { GoatL10n.sourceText("Use a plain folder name: no “..”, control characters or reserved names.") }
     public static var couldNotCreate: String { GoatL10n.sourceText("The folder could not be created.") }
     public static func newFolderIn(_ location: String) -> String { GoatL10n.sourceText("New folder in \(location)") }
 }

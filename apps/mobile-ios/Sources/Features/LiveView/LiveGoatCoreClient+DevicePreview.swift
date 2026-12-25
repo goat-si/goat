@@ -377,7 +377,7 @@ extension LiveGoatCoreClient {
 
     private static func mapDeviceError(_ error: any Error) -> DevicePreviewError {
         if let existing = error as? DevicePreviewError { return existing }
-        let msg = error.localizedDescription, lower = msg.lowercased()
+        let msg = error.localizedDescription, lower = error.englishDescription.lowercased()
         if lower.contains("unauthorized") || lower.contains("401") || lower.contains("403") { return .unauthorized }
         if lower.contains("local_ui_only") || lower.contains("local ui only") || lower.contains("not allowed over pen") { return .transport(GoatL10n.sourceText("Device streaming is not available on this paired phone connection.")) }
         return .transport(msg)

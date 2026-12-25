@@ -98,7 +98,7 @@ final class Build32VoiceOverTests: XCTestCase {
     }
 
     func testTheSidebarButtonHasATranslatedName() throws {
-        XCTAssertTrue(try code("Navigation/WorkspacePadShell.swift").contains(#".accessibilityLabel(GoatL10n.sourceText("Toggle sidebar"))"#))
+        XCTAssertTrue(try code("Navigation/WorkspacePadShell.swift").contains(#".accessibilityLabel(GoatL10n.sourceText("Toggle sidebar", locale: effectiveLocale))"#))
         XCTAssertEqual(GoatL10n.sourceText("Toggle sidebar"), "사이드바 전환")
         XCTAssertEqual(GoatL10n.sourceText("Dismiss suggestions"), "제안 닫기")
     }

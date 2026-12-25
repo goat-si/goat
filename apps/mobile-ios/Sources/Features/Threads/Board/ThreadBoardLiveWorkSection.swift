@@ -222,9 +222,11 @@ struct ThreadBoardLiveWorkDialogs: ViewModifier {
     @Bindable var model: ThreadBoardLiveWorkModel
 
     func body(content: Content) -> some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let name = model.pendingForceStop?.name ?? GoatL10n.sourceText("thread", locale: effectiveLocale)
         content
             .alert(
-                GoatL10n.sourceText("Force stop \(model.pendingForceStop?.name ?? GoatL10n.sourceText("thread", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))?", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+                GoatL10n.sourceText("Force stop \(name)?", locale: effectiveLocale),
                 isPresented: Binding(get: { model.pendingForceStop != nil }, set: { if !$0 { model.pendingForceStop = nil } }),
                 presenting: model.pendingForceStop
             ) { request in

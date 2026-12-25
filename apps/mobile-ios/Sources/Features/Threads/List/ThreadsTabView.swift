@@ -245,12 +245,13 @@ public struct ThreadsTabView: View {
         var titles: [String: String] = [:]
         titles.reserveCapacity(allThreads.count * 2)
         for thread in allThreads {
+            let title = GoatThreadTitle.display(thread.title)
             if titles[thread.id] == nil {
-                titles[thread.id] = thread.title
+                titles[thread.id] = title
             }
             let raw = HostScopedThreadID.rawThreadID(from: thread.id)
             if titles[raw] == nil {
-                titles[raw] = thread.title
+                titles[raw] = title
             }
         }
         return ThreadsTerminalsView(

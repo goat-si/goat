@@ -319,10 +319,10 @@ final class LiveGitProgressBroker: @unchecked Sendable {
         switch kind {
         case "action_started":
             let phases = (eventObj["phases"] as? [String]) ?? []
-            let firstLabel = phases.first.map { $0.capitalized } ?? "Starting…"
+            let firstLabel = phases.first.map { $0.capitalized } ?? GoatL10n.sourceText("Starting…")
             event = .phaseStarted(label: firstLabel)
         case "phase_started":
-            let label = (eventObj["label"] as? String) ?? (eventObj["phase"] as? String) ?? "Working…"
+            let label = (eventObj["label"] as? String) ?? (eventObj["phase"] as? String) ?? GoatL10n.sourceText("Working…")
             event = .phaseStarted(label: label)
         case "hook_started":
             let name = (eventObj["hookName"] as? String) ?? (eventObj["hook"] as? String) ?? "hook"

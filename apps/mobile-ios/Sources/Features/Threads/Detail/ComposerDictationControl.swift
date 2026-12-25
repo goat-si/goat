@@ -128,21 +128,22 @@ public struct ComposerDictationButtons: Sendable, Equatable {
         if presentation.trailingAction == .confirm {
             primary = .confirm(
                 accessibilityLabel: presentation.confirmationEnabled
-                    ? "Finish dictation"
-                    : (presentation.statusLabel ?? "Preparing voice input"),
+                    ? GoatL10n.sourceText("Finish dictation")
+                    : (presentation.statusLabel ?? GoatL10n.sourceText("Preparing voice input")),
                 enabled: presentation.confirmationEnabled
             )
         } else if isAvailable {
             let opensSettings = opensSettings(state)
             primary = .mic(
-                accessibilityLabel: opensSettings ? "Open microphone settings" : "Start dictation",
+                accessibilityLabel: opensSettings
+                    ? GoatL10n.sourceText("Open microphone settings") : GoatL10n.sourceText("Start dictation"),
                 opensSettings: opensSettings
             )
         } else {
             primary = nil
         }
         return ComposerDictationButtons(
-            cancelAccessibilityLabel: presentation.leadingAction == .cancel ? "Cancel dictation" : nil,
+            cancelAccessibilityLabel: presentation.leadingAction == .cancel ? GoatL10n.sourceText("Cancel dictation") : nil,
             primary: primary,
             showsStopAndSend: !presentation.showsSend && state.phase == .recording,
             showsSend: presentation.showsSend

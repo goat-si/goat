@@ -1,0 +1,225 @@
+#if os(iOS)
+import SwiftUI
+import UIKit
+import XCTest
+@testable import GoatMobileiOSCore
+
+/// An iPad window that goes from two columns to one and back (Slide Over, a narrow Split View, Stage Manager) keeps the pages
+/// that are open, with what someone typed in them.
+@MainActor
+final class Build33PadResizeTests: XCTestCase {
+    /// What the pages of a test did. A page keeps a draft of its own, as the board plan and scheduled task editors do.
+    @MainActor
+    private final class Probe {
+        var made: [String: Set<UUID>] = [:]
+        var drawn: [String: String] = [:]
+        var drafts: [String: Binding<String>] = [:]
+        var onScreen: Set<String> = []
+    }
+
+    private struct Page: View {
+        let name: String
+        let probe: Probe
+        @State private var draft = "saved"
+        @State private var identity = UUID()
+
+        var body: some View {
+            let _ = probe.drawn[name] = draft
+            Text(draft)
+                .onAppear {
+                    probe.made[name, default: []].insert(identity)
+                    probe.drafts[name] = $draft
+                    probe.onScreen.insert(name)
+                }
+                .onDisappear { probe.onScreen.remove(name) }
+        }
+    }
+
+    private var window: UIWindow?
+
+    override func tearDown() async throws {
+        window?.rootViewController = nil
+        window?.isHidden = true
+        window = nil
+    }
+
+    func testAnEditorKeepsItsDraftWhenTheWindowNarrowsAndWidens() async throws {
+        let (navigator, probe) = try await openShell()
+        XCTAssertTrue(navigator.navigate(.goatBot()))
+        await type("half a plan", in: "bot", probe)
+
+        for round in 1...2 {
+            await narrow(navigator)
+            await expectOnScreen("bot", probe, "narrow \(round)")
+            await widen(navigator)
+            await expectOnScreen("bot", probe, "wide \(round)")
+        }
+        XCTAssertEqual(probe.made["bot"]?.count, 1, "the page is made once")
+        XCTAssertEqual(probe.drawn["bot"], "half a plan")
+        XCTAssertEqual(navigator.path.map(\.name), [.goatBot])
+    }
+
+    func testAPageAboveAnotherStaysOpenAndKeepsItsDraft() async throws {
+        let (navigator, probe) = try await openShell()
+        XCTAssertTrue(navigator.navigate(.goatBot()))
+        await type("first", in: "bot", probe)
+        XCTAssertTrue(navigator.navigate(.newTaskProject(defaultMachine: false)))
+        await type("second", in: "task", probe)
+
+        await narrow(navigator)
+        await expectOnScreen("task", probe, "narrow")
+        XCTAssertEqual(navigator.path.map(\.name), [.goatBot, .newTaskProject], "no page is lost")
+        await widen(navigator)
+        await expectOnScreen("task", probe, "wide")
+        XCTAssertEqual(navigator.path.map(\.name), [.goatBot, .newTaskProject])
+        XCTAssertEqual(probe.made.mapValues(\.count), ["bot": 1, "task": 1])
+        XCTAssertEqual(probe.drawn, ["bot": "first", "task": "second"])
+    }
+
+    func testTheNarrowWindowOpensAndLeavesPages() async throws {
+        let (navigator, probe) = try await openShell()
+        await narrow(navigator)
+        XCTAssertTrue(navigator.navigate(.goatBot()))
+        await expectOnScreen("bot", probe, "opened in the narrow window")
+        navigator.popToWorkspace()
+        let left = await wait { probe.onScreen.isEmpty }
+        XCTAssertTrue(left, "the page left the screen")
+        XCTAssertTrue(navigator.path.isEmpty)
+        // Opened again, and the window gets its columns back with the page open.
+        XCTAssertTrue(navigator.navigate(.goatBot()))
+        await expectOnScreen("bot", probe, "opened again")
+        await widen(navigator)
+        await expectOnScreen("bot", probe, "wide")
+        XCTAssertEqual(navigator.path.map(\.name), [.goatBot])
+    }
+
+    /// Back on the first page of the narrow window closes it, and Back on the page above it closes only that one.
+    func testBackInTheNarrowWindowClosesOnePageAtATime() async throws {
+        let (navigator, probe) = try await openShell()
+        XCTAssertTrue(navigator.navigate(.goatBot()))
+        await expectOnScreen("bot", probe, "wide")
+        await narrow(navigator)
+        XCTAssertTrue(navigator.navigate(.newTaskProject(defaultMachine: false)))
+        await expectOnScreen("task", probe, "above")
+
+        try await goBack()
+        await expectOnScreen("bot", probe, "after the first Back")
+        XCTAssertEqual(navigator.path.map(\.name), [.goatBot])
+        try await goBack()
+        let closed = await wait { navigator.path.isEmpty }
+        XCTAssertTrue(closed, "after the second Back: \(navigator.path.map(\.name))")
+        let left = await wait { probe.onScreen.isEmpty }
+        XCTAssertTrue(left, "the list shows")
+    }
+
+    /// Holding Back lists the pages below, and the list of threads closes them all.
+    func testJumpingBackToTheListClosesEveryPage() async throws {
+        for animated in [true, false] {
+            let (navigator, probe) = try await openShell()
+            await narrow(navigator)
+            XCTAssertTrue(navigator.navigate(.goatBot()))
+            await expectOnScreen("bot", probe, "first page")
+            XCTAssertTrue(navigator.navigate(.newTaskProject(defaultMachine: false)))
+            await expectOnScreen("task", probe, "second page")
+
+            try await goBack(toList: true, animated: animated)
+            let closed = await wait { navigator.path.isEmpty && probe.onScreen.isEmpty }
+            XCTAssertTrue(closed, "animated \(animated): \(navigator.path.map(\.name)), on screen \(probe.onScreen)")
+        }
+    }
+
+    // MARK: - Shell
+
+    private static let wide = CGSize(width: 1194, height: 834)
+
+    private func openShell() async throws -> (GoatNavigator, Probe) {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("iPad only") }
+        let probe = Probe()
+        let navigator = GoatNavigator(
+            registry: GoatDestinationRegistry(),
+            effects: GoatNavigatorEffects(dismissKeyboard: {}, selectionHaptic: {}),
+            onUnregisteredRoute: { route in XCTFail("Unregistered route \(route.name.rawValue)") }
+        )
+        navigator.registry.register(.goatBot) { _ in Page(name: "bot", probe: probe) }
+        navigator.registry.register(.newTaskProject) { _ in Page(name: "task", probe: probe) }
+        let suite = "Build33PadResizeTests.\(UUID().uuidString)"
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let workspace = WorkspaceViewModel(
+            client: PreviewGoatCoreClient(), identity: .preview, navigator: navigator,
+            fleetUI: FleetUIStore(defaults: UserDefaults(suiteName: suite)!)
+        )
+        await workspace.refresh()
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
+        window.frame = CGRect(origin: .zero, size: Self.wide)
+        window.traitOverrides.horizontalSizeClass = .regular
+        window.rootViewController = UIHostingController(
+            rootView: WorkspaceShellView(viewModel: workspace).environment(\.locale, Locale(identifier: "en"))
+        )
+        window.makeKeyAndVisible()
+        self.window = window
+        let split = await wait { navigator.usesColumns }
+        XCTAssertTrue(split, "the wide window has columns")
+        return (navigator, probe)
+    }
+
+    private func type(_ text: String, in page: String, _ probe: Probe) async {
+        await expectOnScreen(page, probe, "before typing")
+        probe.drafts[page]?.wrappedValue = text
+        let isDrawn = await wait { probe.drawn[page] == text }
+        XCTAssertTrue(isDrawn, "\(page) shows the draft")
+    }
+
+    private func narrow(_ navigator: GoatNavigator) async {
+        window?.traitOverrides.horizontalSizeClass = .compact
+        window?.frame = CGRect(origin: .zero, size: CGSize(width: 375, height: 834))
+        let done = await wait { !navigator.usesColumns }
+        XCTAssertTrue(done, "the narrow window has one column")
+        await settle()
+    }
+
+    private func widen(_ navigator: GoatNavigator) async {
+        window?.traitOverrides.horizontalSizeClass = .regular
+        window?.frame = CGRect(origin: .zero, size: Self.wide)
+        let done = await wait { navigator.usesColumns }
+        XCTAssertTrue(done, "the wide window has columns again")
+        await settle()
+    }
+
+    private func expectOnScreen(
+        _ page: String, _ probe: Probe, _ moment: String, file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        let isThere = await wait { probe.onScreen.contains(page) }
+        XCTAssertTrue(isThere, "\(moment): \(page) in \(probe.onScreen)", file: file, line: line)
+    }
+
+    /// What the Back button does: pops the navigation stack that shows the page.
+    private func goBack(toList: Bool = false, animated: Bool = true) async throws {
+        func stacks(_ controller: UIViewController) -> [UINavigationController] {
+            ((controller as? UINavigationController).map { [$0] } ?? []) + controller.children.flatMap(stacks)
+        }
+        await settle()
+        let open = window?.rootViewController.map(stacks) ?? []
+        let stack = try XCTUnwrap(open.last { $0.viewControllers.count > 1 && $0.viewIfLoaded?.window != nil }, "a page to leave")
+        if toList { stack.popToRootViewController(animated: animated) } else { stack.popViewController(animated: animated) }
+        await settle()
+    }
+
+    /// UIKit moves the columns after the size changes, and a wrong write to the path comes with that.
+    private func settle() async {
+        // discipline-allow: test-fixed-sleep leaves room for a change that must not come
+        try? await Task.sleep(for: .seconds(0.6))
+        window?.layoutIfNeeded()
+    }
+
+    private func wait(seconds: Double = 8, until isDone: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
+        while !isDone(), ContinuousClock.now < deadline {
+            // discipline-allow: test-fixed-sleep polls the condition with a deadline
+            try? await Task.sleep(for: .milliseconds(50))
+            window?.layoutIfNeeded()
+        }
+        return isDone()
+    }
+}
+#endif

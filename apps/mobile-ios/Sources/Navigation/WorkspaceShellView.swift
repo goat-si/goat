@@ -11,6 +11,7 @@ import UIKit
 /// quiet status pill beside the Threads wordmark.
 public struct WorkspaceShellView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -156,7 +157,7 @@ public struct WorkspaceShellView: View {
     private var cutoverBlockingView: some View {
         VStack(spacing: 16) {
             BotDrawnFace(drawing: .goat(), size: 40)
-            Text("Keychain cutover required")
+            Text(GoatL10n.sourceText("Keychain cutover required", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 .font(GoatTokens.Typography.headerTitle)
                 .foregroundStyle(palette.foreground.color)
             KeychainCutoverMigrationBanner(state: viewModel.cutoverState) {

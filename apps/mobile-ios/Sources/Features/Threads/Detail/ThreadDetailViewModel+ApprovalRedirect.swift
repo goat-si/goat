@@ -87,7 +87,7 @@ extension ThreadDetailViewModel {
     /// (`goat2-host-core/src/core/actor/resolve.rs:134`, "request is not open").
     static func isRequestSettledError(_ error: any Error) -> Bool {
         if isApprovalNoLongerOpenError(error) { return true }
-        let message = error.localizedDescription.lowercased()
+        let message = error.englishDescription.lowercased()
         return message.contains("request is not open") || message.contains("no longer pending")
     }
 

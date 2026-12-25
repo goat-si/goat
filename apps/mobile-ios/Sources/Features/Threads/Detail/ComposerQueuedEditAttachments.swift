@@ -61,9 +61,7 @@ extension ThreadDetailViewModel {
     @discardableResult
     func stageComposerPastedImages(_ payloads: [ComposerPastedImagePayload]) -> Int {
         guard editingQueuedEntry == nil else {
-            sendErrorMessage = GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
-                ? "대기 중인 메시지에는 파일을 새로 붙일 수 없습니다. 메시지를 삭제하고 다시 보내세요."
-                : "A queued message cannot take new files. Remove it and send again."
+            sendErrorMessage = GoatL10n.sourceText("A queued message cannot take new files. Remove it and send again.")
             return 0
         }
         return stagePastedImages(payloads)

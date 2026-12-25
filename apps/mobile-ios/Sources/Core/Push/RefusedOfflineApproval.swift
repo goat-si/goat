@@ -61,7 +61,7 @@ public struct RefusedOfflineApproval: Codable, Sendable, Equatable, Identifiable
             lead = GoatL10n.sourceText("The machine did not take the answer you gave while it was offline.", locale: locale)
         }
         let next = GoatL10n.sourceText("Messages waiting in this thread are sent next.", locale: locale)
-        let detail = reason?.trimmedNonEmpty.map { ".!?。".contains($0.last ?? ".") ? $0 : $0 + "." }
+        let detail = reason?.trimmedNonEmpty.map { GoatCoreErrorText.shown($0, locale: locale) }.map { ".!?。".contains($0.last ?? ".") ? $0 : $0 + "." }
         return [lead, detail, next].compactMap { $0 }.joined(separator: " ")
     }
 }

@@ -315,7 +315,7 @@ public struct MermaidDiagramView: View {
                 fragment: fragment,
                 mode: .svg,
                 chromeStyle: .embedded,
-                title: "Mermaid · \(diagramType.displayName)",
+                title: "Mermaid · \(diagramType.localizedName(locale: effectiveLocale))",
                 slotID: slotKey,
                 minHeight: 88,
                 maxHeight: 480,
@@ -585,10 +585,23 @@ public struct MermaidDiagramView: View {
         .padding(12)
     }
 
+    /// The engine keeps its results, so its own messages are translated here. A syntax error from Mermaid stays as it is.
+    private static func shownError(_ message: String, locale: Locale) -> String {
+        switch message {
+        case "Empty Mermaid diagram.": GoatL10n.sourceText("Empty Mermaid diagram.", locale: locale)
+        case "The diagram could not be rendered.": GoatL10n.sourceText("The diagram could not be rendered.", locale: locale)
+        case "The diagram rendered with invalid dimensions.": GoatL10n.sourceText("The diagram rendered with invalid dimensions.", locale: locale)
+        case "The diagram renderer failed to load.": GoatL10n.sourceText("The diagram renderer failed to load.", locale: locale)
+        case "Diagram source exceeds the \(MermaidPeleEngine.maxSourceCharacters) character limit.":
+            GoatL10n.sourceText("Diagram source exceeds the \(MermaidPeleEngine.maxSourceCharacters) character limit.", locale: locale)
+        default: message
+        }
+    }
+
     /// Explicit syntax/render error banner + source matching RN `MermaidCodeBlock.tsx:141-145`.
     private func errorPreview(message: String, rawSource: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(GoatL10n.sourceText("Unable to render diagram: \(message)", locale: effectiveLocale))
+            Text(GoatL10n.sourceText("Unable to render diagram: \(Self.shownError(message, locale: effectiveLocale))", locale: effectiveLocale))
                 .font(.system(size: 12, weight: .regular))
                 .foregroundStyle(palette.foregroundMuted.color)
             let code = Text(verbatim: rawSource)
@@ -727,7 +740,7 @@ public struct MermaidDiagramView: View {
         }
         if parsed.isFallback {
             if hasPreRenderedSVG || peleResult != nil {
-                return GoatL10n.sourceText("Mermaid \(diagramType.displayName.lowercased()) diagram", locale: effectiveLocale)
+                return GoatL10n.sourceText("Mermaid \(diagramType.spokenName(locale: effectiveLocale)) diagram", locale: effectiveLocale)
             }
             return GoatL10n.sourceText("Mermaid diagram", locale: effectiveLocale)
         }
@@ -740,9 +753,9 @@ public struct MermaidDiagramView: View {
             return GoatL10n.sourceText("Mermaid diagram", locale: effectiveLocale)
         default:
             if parsed.subgraphs.isEmpty {
-                return GoatL10n.sourceText("Mermaid \(parsed.diagramType.displayName.lowercased()) diagram with \(parsed.nodes.count) nodes and \(parsed.edges.count) connections", locale: effectiveLocale)
+                return GoatL10n.sourceText("Mermaid \(parsed.diagramType.spokenName(locale: effectiveLocale)) diagram with \(parsed.nodes.count) nodes and \(parsed.edges.count) connections", locale: effectiveLocale)
             }
-            return GoatL10n.sourceText("Mermaid \(parsed.diagramType.displayName.lowercased()) diagram with \(parsed.subgraphs.count) groups, \(parsed.nodes.count) nodes, and \(parsed.edges.count) connections", locale: effectiveLocale)
+            return GoatL10n.sourceText("Mermaid \(parsed.diagramType.spokenName(locale: effectiveLocale)) diagram with \(parsed.subgraphs.count) groups, \(parsed.nodes.count) nodes, and \(parsed.edges.count) connections", locale: effectiveLocale)
         }
     }
 

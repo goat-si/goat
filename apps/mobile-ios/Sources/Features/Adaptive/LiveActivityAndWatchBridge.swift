@@ -405,7 +405,7 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
             respondToApproval: { ref, hostDecision in
                 guard let client = clientProvider() else {
                     // Retryable transient error (never WatchApprovalClosedError, which permanently suppresses retries).
-                    throw GoatCoreError.rpcFailure(message: "Client not ready to deliver Watch approval.")
+                    throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Client not ready to deliver Watch approval."))
                 }
                 let action: InboxDecisionAction = (hostDecision == "accept") ? .approve : .deny
                 do {
@@ -414,7 +414,7 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
                     )
                     try await client.resolveDecision(decisionID: decisionID, action: action)
                 } catch {
-                    let text = "\(error.localizedDescription) \(String(describing: error))".lowercased()
+                    let text = "\(error.englishDescription) \(String(describing: error))".lowercased()
                     if text.contains("not found") || text.contains("already") || text.contains("closed") || text.contains("settled") {
                         throw WatchApprovalClosedError()
                     }

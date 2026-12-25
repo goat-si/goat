@@ -32,7 +32,7 @@ extension LiveGoatCoreClient: SentAttachmentLoading {
             if let peer = frames.catalog.fleetPeer(nodeID: scope.environmentID), peer.transportEnvironmentID == env {
                 return Self.sentMediaTarget(peer: peer, rawThreadID: rawInner)
             }
-            throw GoatCoreError.rpcFailure(message: "Thread belongs to a different computer.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Thread belongs to a different computer."))
         }
         let rawThreadID = HostScopedThreadID.rawThreadID(from: trimmedThreadID)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -202,7 +202,7 @@ extension LiveGoatCoreClient: SentAttachmentLoading {
         }
         let permission = frames.botSettings.snapshot(for: env)
         guard permission.canOperate(connected: true) else {
-            throw GoatCoreError.rpcFailure(message: "Attachment access is not permitted.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Attachment access is not permitted."))
         }
         var assetParams = GoatMcpAppWire.assetURLParams(threadID: rawThreadID, attachmentID: attachment.id)
         if let remoteMachine = target.remoteMachineWire {

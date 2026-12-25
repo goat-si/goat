@@ -482,8 +482,8 @@ public final class PullRequestDetailViewModel {
         switch action {
         case .merge(let method, _):
             pendingConfirmation = PullRequestActionConfirmation(
-                title: ForgeText.mergeTitle.format(GoatL10n.activeLocale, num), message: ForgeText.mergeBody.format(GoatL10n.activeLocale, singular, method.rawValue.lowercased()),
-                confirmTitle: ForgeText.mergeWith.format(GoatL10n.activeLocale, method.rawValue), isDestructive: false, action: action
+                title: ForgeText.mergeTitle.format(GoatL10n.activeLocale, num), message: ForgeText.mergeBody.format(GoatL10n.activeLocale, singular, method.nameInSentence()),
+                confirmTitle: ForgeText.mergeWith.format(GoatL10n.activeLocale, method.title()), isDestructive: false, action: action
             )
         case .mergeStack(_, let method, let expectedHeads):
             // S1-P1-9: Never ask the user to confirm a stack merge when the environment/transport cannot run it.
@@ -494,14 +494,14 @@ public final class PullRequestDetailViewModel {
             let layersText = expectedHeads.map { "#\($0.number)" }.joined(separator: " → ")
             let base = stack?.baseBranch ?? detail?.entry.baseBranch ?? GoatL10n.sourceText("base")
             let title = expectedHeads.count > 1 ? ForgeText.mergeStackTitle.format(GoatL10n.activeLocale, "\(expectedHeads.count)") : ForgeText.mergeTitle.format(GoatL10n.activeLocale, num)
-            let msg = ForgeText.mergeStackBody.format(GoatL10n.activeLocale, layersText, base, method.rawValue.lowercased(), num)
-            let confirm = expectedHeads.count > 1 ? ForgeText.mergeStackWith.format(GoatL10n.activeLocale, method.rawValue, "\(expectedHeads.count)") : ForgeText.mergeWith.format(GoatL10n.activeLocale, method.rawValue)
+            let msg = ForgeText.mergeStackBody.format(GoatL10n.activeLocale, layersText, base, method.nameInSentence(), num)
+            let confirm = expectedHeads.count > 1 ? ForgeText.mergeStackWith.format(GoatL10n.activeLocale, method.title(), "\(expectedHeads.count)") : ForgeText.mergeWith.format(GoatL10n.activeLocale, method.title())
             pendingConfirmation = PullRequestActionConfirmation(
                 title: title, message: msg, confirmTitle: confirm, isDestructive: false, action: action
             )
         case .enableAutoMerge(let method):
             pendingConfirmation = PullRequestActionConfirmation(
-                title: ForgeText.enableAutoTitle.string(), message: ForgeText.enableAutoBody.format(GoatL10n.activeLocale, num, method.rawValue.lowercased()),
+                title: ForgeText.enableAutoTitle.string(), message: ForgeText.enableAutoBody.format(GoatL10n.activeLocale, num, method.nameInSentence()),
                 confirmTitle: ForgeText.enableAutoMerge.string(), isDestructive: false, action: action
             )
         case .disableAutoMerge:

@@ -267,6 +267,8 @@ struct ThreadMarkdownVideoView: View {
     @State private var playbackFailed = false
     @State private var statusObservation: NSKeyValueObservation?
 
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
     private var title: String {
         ThreadMarkdownVideoLayout.displayTitle(title: item.title, sourcePath: image.source)
     }
@@ -302,7 +304,7 @@ struct ThreadMarkdownVideoView: View {
                         if isPreparingPlayback {
                             ProgressView()
                                 .tint(.white)
-                                .accessibilityLabel(GoatL10n.sourceText("Loading video", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+                                .accessibilityLabel(GoatL10n.sourceText("Loading video", locale: effectiveLocale))
                                 .allowsHitTesting(false)
                         }
                     }
@@ -314,7 +316,7 @@ struct ThreadMarkdownVideoView: View {
             } else {
                 ProgressView()
                     .tint(.white)
-                    .accessibilityLabel(GoatL10n.sourceText("Loading video", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+                    .accessibilityLabel(GoatL10n.sourceText("Loading video", locale: effectiveLocale))
             }
         }
         .frame(maxWidth: ThreadMarkdownVideoLayout.resolveInlineMaxWidth(aspectRatio: aspectRatio))
@@ -362,7 +364,7 @@ struct ThreadMarkdownVideoView: View {
                 if isPreparingPlayback {
                     ProgressView()
                         .tint(.white)
-                        .accessibilityLabel(GoatL10n.sourceText("Loading video", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+                        .accessibilityLabel(GoatL10n.sourceText("Loading video", locale: effectiveLocale))
                 } else {
                     ZStack {
                         Circle()
@@ -380,8 +382,8 @@ struct ThreadMarkdownVideoView: View {
         }
         .buttonStyle(.plain)
         .disabled(isPreparingPlayback)
-        .accessibilityLabel(GoatL10n.sourceText("Play \(title)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
-        .accessibilityHint(GoatL10n.sourceText("Touch and hold for media actions", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+        .accessibilityLabel(GoatL10n.sourceText("Play \(title)", locale: effectiveLocale))
+        .accessibilityHint(GoatL10n.sourceText("Touch and hold for media actions", locale: effectiveLocale))
         .overlay(alignment: .topTrailing) {
             fullscreenButton
         }
@@ -413,7 +415,7 @@ struct ThreadMarkdownVideoView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(GoatL10n.sourceText("Open \(title) fullscreen", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+        .accessibilityLabel(GoatL10n.sourceText("Open \(title) fullscreen", locale: effectiveLocale))
     }
 
     private var unavailableBody: some View {
@@ -421,7 +423,7 @@ struct ThreadMarkdownVideoView: View {
             Image(systemName: "play.slash")
                 .font(.system(size: 22, weight: .medium))
                 .foregroundStyle(.white.opacity(0.75))
-            Text(GoatL10n.sourceText("Video unavailable", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+            Text(GoatL10n.sourceText("Video unavailable", locale: effectiveLocale))
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.85))
                 .multilineTextAlignment(.center)
@@ -431,8 +433,8 @@ struct ThreadMarkdownVideoView: View {
                 } label: {
                     Text(
                         loader.isRetrying(item)
-                            ? GoatL10n.sourceText("Retrying…", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-                            : GoatL10n.sourceText("Retry", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+                            ? GoatL10n.sourceText("Retrying…", locale: effectiveLocale)
+                            : GoatL10n.sourceText("Retry", locale: effectiveLocale)
                     )
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.white)
@@ -442,7 +444,7 @@ struct ThreadMarkdownVideoView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(loader.isRetrying(item))
-                .accessibilityLabel(GoatL10n.sourceText("Retry video", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+                .accessibilityLabel(GoatL10n.sourceText("Retry video", locale: effectiveLocale))
             }
         }
         .padding(16)

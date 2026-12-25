@@ -186,7 +186,7 @@ public enum ThreadRowActionResolver {
     }
 
     private static func localOrRemoteSwipe(_ ctx: ThreadRowActionContext) -> ThreadRowSwipe {
-        let title = ctx.thread.title
+        let title = GoatThreadTitle.display(ctx.thread.title)
         if ctx.life.isRemote {
             if ctx.canStopRemote {
                 return ThreadRowSwipe(primary: ThreadRowSwipeAction(

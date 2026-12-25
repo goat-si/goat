@@ -378,12 +378,12 @@ final class PhoneAlertCoordinator: @unchecked Sendable {
             title = "GOAT"
             body = localizedGenericCopy(kind: alert.kind, localeIdentifier: localeIdentifier)
         case .senderAndTitle:
-            let status = statusLabel(kind: alert.kind)
+            let status = statusLabel(kind: alert.kind, locale: Locale(identifier: localeIdentifier))
             let cleanedTitle = threadTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             title = cleanedTitle.isEmpty ? status : "\(String(cleanedTitle.prefix(36))) · \(status)"
             body = localizedGenericCopy(kind: alert.kind, localeIdentifier: localeIdentifier)
         case .fullPreview:
-            let status = statusLabel(kind: alert.kind)
+            let status = statusLabel(kind: alert.kind, locale: Locale(identifier: localeIdentifier))
             let cleanedTitle = threadTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if cleanedTitle.isEmpty {
                 title = status
@@ -406,12 +406,12 @@ final class PhoneAlertCoordinator: @unchecked Sendable {
         )
     }
 
-    private static func statusLabel(kind: HostPhoneAlertEvent.Kind) -> String {
+    private static func statusLabel(kind: HostPhoneAlertEvent.Kind, locale: Locale) -> String {
         switch kind {
-        case .needsYou: return "Needs your input"
-        case .botReply: return "Bot replied"
-        case .turnCompleted: return "Finished"
-        case .turnFailed: return "Needs attention"
+        case .needsYou: return GoatL10n.sourceText("Needs your input", locale: locale)
+        case .botReply: return GoatL10n.sourceText("Bot replied", locale: locale)
+        case .turnCompleted: return GoatL10n.sourceText("Finished", locale: locale)
+        case .turnFailed: return GoatL10n.sourceText("Needs attention", locale: locale)
         }
     }
 

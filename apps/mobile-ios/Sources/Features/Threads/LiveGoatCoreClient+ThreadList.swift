@@ -141,7 +141,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
 
     public func snoozeThread(threadID: String, until: Date) async throws {
         guard until > Date() else {
-            throw GoatCoreError.rpcFailure(message: "That snooze time has passed. Choose another time.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("That snooze time has passed. Choose another time."))
         }
         let target = try resolveThreadListTarget(for: threadID, remoteCapability: \.remoteThreadCommands)
         var params: [String: Any] = [
@@ -172,7 +172,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
     public func renameThread(threadID: String, title: String) async throws {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            throw GoatCoreError.rpcFailure(message: "Thread title cannot be empty.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Thread title cannot be empty."))
         }
         let target = try resolveThreadListTarget(for: threadID, remoteCapability: \.remoteThreadCommands)
         var params: [String: Any] = [
@@ -288,7 +288,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
         let scoped = HostScopedThreadID.format(environmentID: ownerMachineID, threadID: target.rawThreadID)
         let pinned = frames.pinnedEntriesInOrder(forMachineID: ownerMachineID)
         guard let currentIndex = pinned.firstIndex(where: { $0.scopedID == scoped || $0.scopedID == threadID }) else {
-            throw GoatCoreError.rpcFailure(message: "Only pinned threads can be reordered on this host.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Only pinned threads can be reordered on this host."))
         }
         let targetIndex: Int = switch direction {
         case .up: currentIndex - 1
@@ -440,7 +440,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
     }
 
     public func turnThreadIntoProject(threadID: String) async throws {
-        throw GoatCoreError.rpcFailure(message: "Turning a thread into a project is not exposed on this host protocol.")
+        throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Turning a thread into a project is not exposed on this host protocol."))
     }
 
     // MARK: - Helpers
@@ -465,7 +465,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
                 let hostCaps = frames.threadList.hostStatus(for: rec.transportEnvironmentID)
                 guard hostCaps[keyPath: remoteCapability] else {
                     throw GoatCoreError.rpcFailure(
-                        message: "Update the paired GOAT 2 host to perform this action on threads running on another machine."
+                        message: GoatL10n.sourceText("Update the paired GOAT 2 host to perform this action on threads running on another machine.")
                     )
                 }
                 let name = Self.sanitizedMachineName(rec.remoteMachineName ?? remoteNode, fallback: remoteNode)

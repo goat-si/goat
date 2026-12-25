@@ -271,7 +271,7 @@ extension LiveGoatCoreClient {
         let target = try resolveMediaStudioHttpTarget(environmentId: environmentId)
         if let remoteID = target.remoteMachineNodeID {
             let display = Self.nonEmptyTrimmedMedia(target.remoteMachineLabel) ?? remoteID
-            throw GoatCoreError.rpcFailure(message: "Pair directly with \(display) to use this Media Studio action.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Pair directly with \(display) to use this Media Studio action."))
         }
         return target.transportEnvironmentID
     }
@@ -407,7 +407,7 @@ extension LiveGoatCoreClient {
               let uploadedPath = parsed["path"] as? String, !uploadedPath.isEmpty else {
             let msg = ((parsed["error"] as? [String: Any])?["message"] as? String)
                 ?? (parsed["message"] as? String)
-                ?? "Failed to upload media input (HTTP \(resp.status))."
+                ?? GoatL10n.sourceText("Failed to upload media input (HTTP \(resp.status)).")
             throw GoatCoreError.rpcFailure(message: msg)
         }
         return MediaInputUploadResult(

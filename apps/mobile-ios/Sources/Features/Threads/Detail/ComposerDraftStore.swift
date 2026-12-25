@@ -210,7 +210,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
 
     private func hydrateFromDisk(async: Bool) {
         var loaded: [String: ComposerDraftRecord] = [:]; var readError: String?
-        do { loaded = try readDrafts() } catch { readError = "Composer drafts could not be read: \(error.localizedDescription)" }
+        do { loaded = try readDrafts() } catch { readError = GoatL10n.sourceText("Composer drafts could not be read: \(error.localizedDescription)") }
         let (hydratedKeys, shouldFlush) = lock.withLock { () -> ([String], Bool) in
             if let readError {
                 _hydrationFailed = true; _lastWriteError = readError; isHydrated = true
@@ -380,7 +380,8 @@ public final class ComposerDraftStore: @unchecked Sendable {
                 writeScheduled = false
                 if backgroundIO && !isHydrated { pendingFlushAfterHydration = true; return .deferHydration }
                 if _hydrationFailed {
-                    needsWriteRetry = true; _lastWriteError = "Composer drafts were not saved because the existing drafts file could not be read."
+                    needsWriteRetry = true
+                    _lastWriteError = GoatL10n.sourceText("Composer drafts were not saved because the existing drafts file could not be read.")
                     return .failed
                 }
                 return .ready(drafts)
@@ -397,7 +398,8 @@ public final class ComposerDraftStore: @unchecked Sendable {
                     try enc.encode(FileShape(version: Self.schemaVersion, drafts: clean)).write(to: fileURL, options: .atomic)
                     lock.withLock { needsWriteRetry = false; _lastWriteError = nil }
                 } catch {
-                    lock.withLock { needsWriteRetry = true; _lastWriteError = "Composer drafts could not be saved: \(error.localizedDescription)" }
+                    let message = GoatL10n.sourceText("Composer drafts could not be saved: \(error.localizedDescription)")
+                    lock.withLock { needsWriteRetry = true; _lastWriteError = message }
                 }
                 postErrorChange()
             }
@@ -421,7 +423,10 @@ public final class ComposerDraftStore: @unchecked Sendable {
             if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
             try FileManager.default.copyItem(at: src, to: target)
             return ComposerDraftRecord.Attachment(item, localURI: target.absoluteString)
-        } catch { onError("A draft attachment could not be saved: \(error.localizedDescription)"); return ComposerDraftRecord.Attachment(item) }
+        } catch {
+            onError(GoatL10n.sourceText("A draft attachment could not be saved: \(error.localizedDescription)"))
+            return ComposerDraftRecord.Attachment(item)
+        }
     }
 
     private func pruneDirectory(key: String, keepingIDs ids: Set<String>) {

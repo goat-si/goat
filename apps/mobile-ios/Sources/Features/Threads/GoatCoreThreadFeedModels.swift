@@ -90,13 +90,13 @@ public enum ThreadFeedSubagentStatus: String, Sendable, Equatable, Hashable, Cod
     /// The word a subagent row shows (RN `rowStatusLabel`, `features/threads/threadAgentsPresentation.ts:54-73`).
     public var label: String {
         switch self {
-        case .pending, .running: "Working"
-        case .waiting: "Waiting"
-        case .idle: "Idle"
-        case .completed: "Completed"
-        case .failed: "Failed"
-        case .cancelled: "Cancelled"
-        case .interrupted: "Interrupted"
+        case .pending, .running: GoatL10n.sourceText("Working")
+        case .waiting: GoatL10n.sourceText("Waiting")
+        case .idle: GoatL10n.sourceText("Idle")
+        case .completed: GoatL10n.sourceText("Completed")
+        case .failed: GoatL10n.sourceText("Failed")
+        case .cancelled: GoatL10n.sourceText("Cancelled")
+        case .interrupted: GoatL10n.sourceText("Interrupted")
         }
     }
 }
@@ -655,33 +655,26 @@ public struct ThreadScreenCellData: Sendable, Equatable, Hashable {
 
     /// RN `formatScreenCellInlineRow` (`screenCellPresentation.ts:680-715`).
     public var inlinePrimary: String {
-        if let targetLabel, let activityLabel { return "\(targetLabel) · \(activityLabel)" }
-        if let targetLabel {
-            return (usesActionFallbackTitle || title == targetLabel) ? targetLabel : "\(targetLabel) · \(title)"
+        let activity = activityLabel.map(ThreadScreenCellWords.action)
+        if let target = shownTargetLabel {
+            if let activity { return "\(target) · \(activity)" }
+            return (usesActionFallbackTitle || title == targetLabel) ? target : "\(target) · \(title)"
         }
-        return activityLabel ?? title
+        return activity ?? (usesActionFallbackTitle ? ThreadScreenCellWords.action(title) : title)
     }
 
     public var inlineMeta: String? {
         var parts: [String] = []
-        if let count = actionCount, count > 0 { parts.append(count == 1 ? "1 action" : "\(count) actions") }
+        if let count = actionCount, count > 0 { parts.append(count == 1 ? GoatL10n.sourceText("1 action") : GoatL10n.sourceText("\(count) actions")) }
         let hideSubsecondRunning = status == .running && (durationMs ?? 0) < 1000
-        if !hideSubsecondRunning, let durationLabel { parts.append(Self.compactDuration(durationLabel)) }
+        if !hideSubsecondRunning, let durationLabel { parts.append(ThreadScreenCellWords.duration(durationLabel)) }
         switch status {
-        case .failed: parts.append("Failed")
-        case .blocked: parts.append("Blocked")
-        case .cancelled: parts.append("Cancelled")
+        case .failed: parts.append(GoatL10n.sourceText("Failed"))
+        case .blocked: parts.append(GoatL10n.sourceText("Blocked"))
+        case .cancelled: parts.append(GoatL10n.sourceText("Cancelled"))
         case .running, .completed: break
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
-    /// RN `compactDurationLabel` (`screenCellText.ts:264-270`): removes space before trailing `ms`/`s` only when single-unit (`"420 ms"` -> `"420ms"`, `"2.4 s"` -> `"2.4s"`, keeping `"2m 5s"` intact).
-    private static func compactDuration(_ text: String) -> String {
-        guard !text.contains("m ") else { return text }
-        if text.hasSuffix(" ms") { return String(text.dropLast(3)) + "ms" }
-        if text.hasSuffix(" s") { return String(text.dropLast(2)) + "s" }
-        return text
     }
 }
 

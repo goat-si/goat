@@ -597,7 +597,7 @@ public struct ThreadWorkActivityRowView: View {
     @ViewBuilder
     private func screenCellDetails(_ sc: ThreadScreenCellData) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let note = sc.diagnosticNote {
+            if let note = sc.shownDiagnosticNote {
                 HStack(alignment: .top, spacing: 6) {
                     Image(systemName: sc.status == .blocked ? "hand.raised" : "exclamationmark.triangle")
                         .font(.system(size: 12, weight: .medium))
@@ -656,7 +656,7 @@ public struct ThreadWorkActivityRowView: View {
                         .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
                 )
             }
-            if let engine = sc.engineLabel, let reason = sc.engineReason {
+            if let engine = sc.shownEngineLabel, let reason = sc.engineReason {
                 Text("\(engine) · \(reason)").font(.caption).foregroundStyle(tertiaryInk)
             }
             if let call = fetchedDetail?.callText, !call.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

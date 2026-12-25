@@ -241,7 +241,7 @@ extension GoatBotFullViewModel {
         default: break
         }
         // The error's own words, before any translation.
-        let lowered = ((error as? GoatBotServiceError)?.message ?? error.localizedDescription).lowercased()
+        let lowered = ((error as? GoatBotServiceError)?.message ?? error.englishDescription).lowercased()
         if lowered.contains("larger than 64 kb") || lowered.contains("payload_too_large") {
             return (.tooLarge, nil)
         }

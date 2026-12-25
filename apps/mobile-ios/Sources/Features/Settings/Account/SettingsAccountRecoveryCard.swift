@@ -193,20 +193,6 @@ public struct SettingsAccountPendingDeletionCard: View {
         )
     }
 
-    private func localizedStepStatus(_ raw: String) -> String {
-        guard GoatSupportedLocale.resolve(from: effectiveLocale) != .en else { return raw }
-        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "done", "completed", "ok": return GoatL10n.sourceText("Done", locale: effectiveLocale)
-        case "failed", "error": return GoatL10n.sourceText("Failed", locale: effectiveLocale)
-        case "running", "in_progress", "in-progress":
-            return GoatL10n.string(forKey: "remote_report_in_progress", defaultValue: raw, locale: effectiveLocale)
-        case "pending", "waiting":
-            return GoatL10n.string(forKey: "account_deletion_step_pending", defaultValue: raw, locale: effectiveLocale)
-        case "skipped": return GoatL10n.sourceText("Skipped", locale: effectiveLocale)
-        default: return raw
-        }
-    }
-
     private func stepRow(_ step: SettingsAccountStep) -> some View {
         let lower = step.status.lowercased()
         let isFailed = lower == "failed" || lower == "error"
@@ -215,7 +201,7 @@ public struct SettingsAccountPendingDeletionCard: View {
         let statusColor: Color = isFailed
             ? palette.danger.color
             : (isDone ? palette.statusOnline.color : palette.foregroundMuted.color)
-        let localizedStatus = localizedStepStatus(step.status)
+        let localizedStatus = step.localizedStatus(effectiveLocale)
         let summary = step.detail.map { "\(localizedStatus) · \($0)" } ?? localizedStatus
         return HStack(alignment: .top, spacing: 8) {
             Image(systemName: symbolName)
@@ -230,6 +216,24 @@ public struct SettingsAccountPendingDeletionCard: View {
                 .font(.caption.weight(isFailed ? .semibold : .regular))
                 .foregroundStyle(statusColor)
                 .multilineTextAlignment(.trailing)
+        }
+    }
+}
+
+extension SettingsAccountStep {
+    /// English shows the computer's own word.
+    func localizedStatus(_ locale: Locale) -> String {
+        let raw = status
+        guard GoatSupportedLocale.resolve(from: locale) != .en else { return raw }
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "done", "completed", "ok": return GoatL10n.sourceText("Done", locale: locale)
+        case "failed", "error": return GoatL10n.sourceText("Failed", locale: locale)
+        case "running", "in_progress", "in-progress":
+            return GoatL10n.string(forKey: "remote_report_in_progress", defaultValue: raw, locale: locale)
+        case "pending", "waiting":
+            return GoatL10n.string(forKey: "account_deletion_step_pending", defaultValue: raw, locale: locale)
+        case "skipped": return GoatL10n.sourceText("Skipped", locale: locale)
+        default: return raw
         }
     }
 }

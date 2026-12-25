@@ -73,6 +73,22 @@ public struct ComposerSkillEntry: Identifiable, Sendable, Equatable, Hashable {
         ),
     ]
 
+    /// GOAT writes the descriptions of its own skills. Any other description stays as its author wrote it.
+    func localizedDescription(locale: Locale = GoatL10n.activeLocale) -> String? {
+        guard path.hasPrefix("goat:builtin/") else { return description }
+        return switch description {
+        case "Classify work, prove before claiming, and verify before completion":
+            GoatL10n.sourceText("Classify work, prove before claiming, and verify before completion", locale: locale)
+        case "Inspect and operate web pages in GOAT's built-in browser":
+            GoatL10n.sourceText("Inspect and operate web pages in GOAT's built-in browser", locale: locale)
+        case "See and operate native desktop apps on this computer":
+            GoatL10n.sourceText("See and operate native desktop apps on this computer", locale: locale)
+        case "See and operate a connected iOS Simulator or Android device":
+            GoatL10n.sourceText("See and operate a connected iOS Simulator or Android device", locale: locale)
+        default: description
+        }
+    }
+
     public func localizedScopeBadge(locale: Locale = GoatL10n.activeLocale) -> String? {
         switch scope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "builtin": return GoatL10n.sourceText("Built-in", locale: locale)
@@ -93,6 +109,7 @@ public struct ComposerSkillEntry: Identifiable, Sendable, Equatable, Hashable {
         if let pluginName, !pluginName.isEmpty {
             aliases.append(pluginName)
         }
+        let description = localizedDescription(locale: locale)
         return ComposerTriggerCandidate(
             id: "skill:\(name)",
             kind: .skill,

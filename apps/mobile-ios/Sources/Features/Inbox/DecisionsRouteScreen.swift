@@ -136,7 +136,7 @@ public struct DecisionsRouteScreen: View {
                     .font(.system(size: 14))
                     .foregroundStyle(palette.danger.color)
                     .accessibilityAddTraits(.isStaticText)
-                muted(message, size: 14)
+                muted(GoatCoreErrorText.shown(message), size: 14)
                 GoatCardActionButton(
                     GoatL10n.string(.actionRetry, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
                 ) { Task { await workspace.refresh() } }

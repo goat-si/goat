@@ -17,58 +17,54 @@ public enum GoatCoreError: Error, Sendable, Equatable, LocalizedError {
     case mcpAppRefused(reason: String)
     case remoteOutdated
 
-    public var errorDescription: String? {
+    public var errorDescription: String? { description(locale: nil) }
+
+    func description(locale: Locale?) -> String {
         switch self {
         case .coreBindingNotAttached(let operation):
             return "GOAT native core bridge is not attached for \(operation). Link M1-INT UniFFI + M2-A GoatMobileKit to connect."
         case .environmentOffline(let environmentID):
             let name = GoatMachineNameDirectory.shared.name(for: environmentID)
-            if GoatTypography.isKoreanLocale(GoatL10n.activeLocale) {
-                return name.map { "\($0) 기기가 오프라인 상태입니다." } ?? "기기가 오프라인 상태입니다."
-            }
-            return name.map { "\($0) is offline." } ?? "This machine is offline."
+            return name.map { GoatL10n.sourceText("\($0) is offline.", locale: locale) } ?? GoatL10n.sourceText("This machine is offline.", locale: locale)
         case .authExpired(let environmentID):
             let name = GoatMachineNameDirectory.shared.name(for: environmentID)
-            if GoatTypography.isKoreanLocale(GoatL10n.activeLocale) {
-                return (name.map { "\($0) 세션이" } ?? "이 기기의 세션이") + " 만료되었습니다. 다시 페어링하거나 로그인해 주세요."
-            }
-            return "Your session with \(name ?? "this machine") expired. Pair again or sign in to reconnect."
+            return name.map { GoatL10n.sourceText("Your session with \($0) expired. Pair again or sign in to reconnect.", locale: locale) }
+                ?? GoatL10n.sourceText("Your session with this machine expired. Pair again or sign in to reconnect.", locale: locale)
         case .invalidPairingInput(let reason):
             return reason
         case .rpcFailure(let message):
-            return message
+            return GoatCoreErrorText.shown(message, locale: locale)
         case .transportBackpressure:
-            return GoatTypography.isKoreanLocale(GoatL10n.activeLocale)
-                ? "연결이 잠시 혼잡합니다. 잠시 후 다시 시도해 주세요."
-                : "Connection is busy right now. Please try again in a moment."
+            return GoatL10n.sourceText(GoatCoreErrorText.connectionBusy, locale: locale)
         case .mcpAppRefused(let reason):
             // RN `McpAppRequestError.message` (`packages/contracts/src/mcpApps.ts:78-93`); an unknown reason reads as a failed request.
             switch reason {
-            case "not-an-app": return "This tool call has no MCP app."
-            case "provider-unsupported": return "This thread's provider cannot run MCP app requests."
+            case "not-an-app": return GoatL10n.sourceText("This tool call has no MCP app.", locale: locale)
+            case "provider-unsupported": return GoatL10n.sourceText("This thread's provider cannot run MCP app requests.", locale: locale)
             case "session-stopped":
-                return "The app's thread is not running. Send a message in the thread that created it to use the app again."
-            case "tool-not-callable": return "This app cannot call that tool."
-            case "unsupported-content": return "Only text and structured content are supported."
-            default: return "The app's MCP server request failed."
+                return GoatL10n.sourceText("The app's thread is not running. Send a message in the thread that created it to use the app again.", locale: locale)
+            case "tool-not-callable": return GoatL10n.sourceText("This app cannot call that tool.", locale: locale)
+            case "unsupported-content": return GoatL10n.sourceText("Only text and structured content are supported.", locale: locale)
+            default: return GoatL10n.sourceText("The app's MCP server request failed.", locale: locale)
             }
         case .remoteOutdated:
-            return "The remote machine needs an update."
+            return GoatL10n.sourceText("The remote machine needs an update.", locale: locale)
         }
     }
 
     /// Formats any error (including raw UniFFI `GoatClientCore.FfiNativeClientError.*` debug strings)
     /// into a clean, user-facing message that never exposes internal Swift enum or Rust subsystem names.
-    public static func userFacingMessage(
-        for error: any Error,
-        fallback: String = "Something went wrong. Try again."
-    ) -> String {
+    public static func userFacingMessage(for error: any Error, fallback: String? = nil) -> String {
+        userFacingMessage(for: error, fallback: fallback, locale: nil)
+    }
+
+    static func userFacingMessage(for error: any Error, fallback: String? = nil, locale: Locale?) -> String {
         if let coreError = error as? GoatCoreError {
-            let desc = (coreError.errorDescription ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if case .rpcFailure = coreError {
-                return sanitizeErrorText(desc, fallback: fallback)
+            if case .rpcFailure(let message) = coreError {
+                return sanitizeErrorText(message, fallback: fallback, locale: locale)
             }
-            return desc.isEmpty ? fallback : desc
+            let desc = coreError.description(locale: locale).trimmingCharacters(in: .whitespacesAndNewlines)
+            return desc.isEmpty ? fallback ?? GoatL10n.sourceText(GoatCoreErrorText.somethingWentWrong, locale: locale) : desc
         }
         let localized = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
         let described = String(describing: error).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -76,38 +72,31 @@ public enum GoatCoreError: Error, Sendable, Equatable, LocalizedError {
         let raw = (localized.isEmpty || localized.contains("The operation couldn’t be completed") || localized.contains("The operation couldn't be completed"))
             ? described
             : localized
-        return sanitizeErrorText(raw, fallback: fallback)
+        return sanitizeErrorText(raw, fallback: fallback, locale: locale)
     }
 
     /// Sanitizes an error string so raw UniFFI / Rust transport diagnostics never reach user alerts.
-    public static func sanitizeErrorText(
-        _ raw: String,
-        fallback: String = "Something went wrong. Try again."
-    ) -> String {
+    public static func sanitizeErrorText(_ raw: String, fallback: String? = nil) -> String {
+        sanitizeErrorText(raw, fallback: fallback, locale: nil)
+    }
+
+    static func sanitizeErrorText(_ raw: String, fallback: String? = nil, locale: Locale?) -> String {
+        let fallback = fallback ?? GoatL10n.sourceText(GoatCoreErrorText.somethingWentWrong, locale: locale)
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return fallback }
         let lower = trimmed.lowercased()
-        let isKo = GoatTypography.isKoreanLocale(GoatL10n.activeLocale)
 
         if lower.contains("outbound queue full") || lower.contains("backpressure") {
-            return isKo
-                ? "연결이 잠시 혼잡합니다. 잠시 후 다시 시도해 주세요."
-                : "Connection is busy right now. Please try again in a moment."
+            return GoatL10n.sourceText(GoatCoreErrorText.connectionBusy, locale: locale)
         }
         if lower.contains("not_authorized") || lower.contains("unauthorized") || lower.contains("4401") || lower.contains("auth expired") {
-            return isKo
-                ? "세션이 만료되었습니다. 다시 연결하거나 로그인해 주세요."
-                : "Session expired. Reconnect or sign in again."
+            return GoatL10n.sourceText(GoatCoreErrorText.sessionExpired, locale: locale)
         }
         if lower.contains("timed out") || lower.contains("timeout") || lower.contains("deadline") {
-            return isKo
-                ? "요청 시간이 초과되었습니다. 다시 시도해 주세요."
-                : "The request timed out. Please try again."
+            return GoatL10n.sourceText(GoatCoreErrorText.requestTimedOut, locale: locale)
         }
         if lower.contains("socket closed") || lower.contains("node offline") || lower.contains("4404") || lower.contains("not connected") {
-            return isKo
-                ? "기기가 오프라인 상태입니다. 다시 연결된 후 시도해 주세요."
-                : "Machine is offline. Try again once it reconnects."
+            return GoatL10n.sourceText(GoatCoreErrorText.machineOffline, locale: locale)
         }
 
         let isRawBridgeError = trimmed.contains("FfiNativeClientError")
@@ -118,11 +107,12 @@ public enum GoatCoreError: Error, Sendable, Equatable, LocalizedError {
             || trimmed.contains("The operation couldn’t be completed")
             || trimmed.contains("The operation couldn't be completed")
         if isRawBridgeError {
-            return isKo
+            // Korean says that the connection failed, whatever the caller's fallback is.
+            return GoatL10n.isKoreanLocale(locale ?? GoatL10n.activeLocale)
                 ? "일시적인 연결 오류가 발생했습니다. 잠시 후 다시 시도해 주세요."
                 : fallback
         }
-        return trimmed
+        return GoatCoreErrorText.shown(trimmed, locale: locale)
     }
 
     /// True when an error represents transient Pen outbound queue backpressure (safe to retry with brief backoff).
@@ -130,7 +120,7 @@ public enum GoatCoreError: Error, Sendable, Equatable, LocalizedError {
         if let coreError = error as? GoatCoreError, case .transportBackpressure = coreError {
             return true
         }
-        let combined = "\(error.localizedDescription) \(String(describing: error))".lowercased()
+        let combined = "\(error.englishDescription) \(String(describing: error))".lowercased()
         return combined.contains("outbound queue full")
             || combined.contains("backpressure")
             || combined.contains("connection is busy")
@@ -164,11 +154,13 @@ public final class GoatMachineNameDirectory: @unchecked Sendable {
 /// What a thread without a title is called. Its id means nothing to a person.
 public enum GoatThreadTitle {
     public static var untitled: String {
-        GoatTypography.isKoreanLocale(GoatL10n.activeLocale) ? "제목 없는 스레드" : "Untitled thread"
+        MobileFeatureL10n.string(.threadsUntitled)
     }
 
     public static func display(_ title: String?) -> String {
-        guard let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return untitled }
+        // The projections give a thread without a title this English one.
+        guard let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty,
+              title != "Untitled thread" else { return untitled }
         return title
     }
 }

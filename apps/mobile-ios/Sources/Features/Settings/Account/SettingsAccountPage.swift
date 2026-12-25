@@ -103,7 +103,7 @@ public struct SettingsAccountPage: View {
                             .foregroundStyle(palette.foregroundMuted.color)
                             .fixedSize(horizontal: false, vertical: true)
                         ForEach(Array(deleted.partialWarnings.enumerated()), id: \.offset) { _, warning in
-                            let detailText = warning.detail ?? warning.status
+                            let detailText = warning.detail ?? warning.localizedStatus(effectiveLocale)
                             Text("• \(warning.step): \(detailText)")
                                 .font(.caption)
                                 .foregroundStyle(palette.warning.color)

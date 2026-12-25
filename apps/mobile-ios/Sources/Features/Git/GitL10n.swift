@@ -26,7 +26,67 @@ public enum GitL10n {
         case "Invalid or expired confirmation token.": return GoatL10n.sourceText("Invalid or expired confirmation token.", locale: locale)
         case "Linking pull requests is only available from GOAT on desktop or web.": return GoatL10n.sourceText("Linking pull requests is only available from GOAT on desktop or web.", locale: locale)
         case "Unlinking pull requests is only available from GOAT on desktop or web.": return GoatL10n.sourceText("Unlinking pull requests is only available from GOAT on desktop or web.", locale: locale)
-        default: return message
+        default: return displayedRefusal(message, locale: locale) ?? message
+        }
+    }
+
+    /// Refusals of the local Git checks that name a branch or path, and those of the Rust store, which arrive as
+    /// "GoatClientCore.FfiParityStoreError.Conflict(reason: ...)". Nil in English and for any other text.
+    private static func displayedRefusal(_ message: String, locale: Locale) -> String? {
+        guard GoatSupportedLocale.resolve(from: locale) != .en else { return nil }
+        let quoted = message.split(separator: "`", omittingEmptySubsequences: false).dropFirst().first.map(String.init)
+        if let quoted {
+            switch message {
+            case "Branch `\(quoted)` already exists.": return GoatL10n.sourceText("Branch `\(quoted)` already exists.", locale: locale)
+            case "Invalid git branch name `\(quoted)`.": return GoatL10n.sourceText("Invalid git branch name `\(quoted)`.", locale: locale)
+            case "Invalid repository-relative path `\(quoted)`.": return GoatL10n.sourceText("Invalid repository-relative path `\(quoted)`.", locale: locale)
+            case "Path `\(quoted)` is not in the working tree.": return GoatL10n.sourceText("Path `\(quoted)` is not in the working tree.", locale: locale)
+            default: break
+            }
+        }
+        guard message.contains("FfiParityStoreError."), let start = message.range(of: #"reason: ""#) else { return nil }
+        let reason = message[start.upperBound...]
+        if let quoted, reason.hasPrefix("branch `") { return GoatL10n.sourceText("Branch `\(quoted)` already exists.", locale: locale) }
+        if let quoted, reason.hasPrefix("invalid repository path `") {
+            return GoatL10n.sourceText("Invalid repository-relative path `\(quoted)`.", locale: locale)
+        }
+        if reason.hasPrefix("invalid git branch name") { return GoatL10n.sourceText("The branch name is not valid.", locale: locale) }
+        if reason.hasPrefix("invalid worktree path") { return GoatL10n.sourceText("Invalid worktree path.", locale: locale) }
+        if reason.hasPrefix("git commit message cannot be empty") { return GoatL10n.sourceText("Commit message cannot be empty.", locale: locale) }
+        if reason.hasPrefix("git commit message exceeds limit") { return GoatL10n.sourceText("Commit message exceeds length limit.", locale: locale) }
+        if reason.hasPrefix("git commit rejected: no staged files") { return GoatL10n.sourceText("No staged files to commit.", locale: locale) }
+        if reason.hasPrefix("git write rejected: working tree has unresolved conflicts") {
+            return GoatL10n.sourceText("The working tree has unresolved conflicts.", locale: locale)
+        }
+        return nil
+    }
+
+    /// The title of a running or finished Git action. This app's client and the computer (goat2-host-forge) make these in English.
+    static func displayedNotice(_ title: String, locale: Locale) -> String {
+        switch title {
+        case "Committed changes": return GoatL10n.sourceText("Committed changes", locale: locale)
+        case "Pushed branch": return GoatL10n.sourceText("Pushed branch", locale: locale)
+        case "Created pull request": return GoatL10n.sourceText("Created pull request", locale: locale)
+        case "Updated pull request": return GoatL10n.sourceText("Updated pull request", locale: locale)
+        case "Committed and pushed": return GoatL10n.sourceText("Committed and pushed", locale: locale)
+        case "Committed, pushed, and opened PR": return GoatL10n.sourceText("Committed, pushed, and opened PR", locale: locale)
+        case "Committed, pushed, and updated PR": return GoatL10n.sourceText("Committed, pushed, and updated PR", locale: locale)
+        case "Pulled latest changes": return GoatL10n.sourceText("Pulled latest changes", locale: locale)
+        case "Preparing feature branch...": return GoatL10n.sourceText("Preparing feature branch...", locale: locale)
+        case "Generating commit message...": return GoatL10n.sourceText("Generating commit message...", locale: locale)
+        case "Committing...": return GoatL10n.sourceText("Committing...", locale: locale)
+        case "Pushing...": return GoatL10n.sourceText("Pushing...", locale: locale)
+        case "Preparing PR...": return GoatL10n.sourceText("Preparing PR...", locale: locale)
+        case "Generating PR content...": return GoatL10n.sourceText("Generating PR content...", locale: locale)
+        case "Creating pull request...": return GoatL10n.sourceText("Creating pull request...", locale: locale)
+        case "Starting…": return GoatL10n.sourceText("Starting…", locale: locale)
+        case "Working…": return GoatL10n.sourceText("Working…", locale: locale)
+        // The computer names the first phase before the phase itself has a label.
+        case "Branch": return GoatL10n.sourceText("Branch", locale: locale)
+        case "Commit": return GoatL10n.sourceText("Commit", locale: locale)
+        case "Push": return GoatL10n.sourceText("Push", locale: locale)
+        case "Pr": return GoatL10n.sourceText("Pr", locale: locale)
+        default: return title
         }
     }
 

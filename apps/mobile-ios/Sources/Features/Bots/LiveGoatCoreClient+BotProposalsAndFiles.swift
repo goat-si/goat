@@ -526,7 +526,7 @@ extension LiveGoatCoreClient {
     /// Recognizes unsupported `list_bot_artifacts` / `artifact_list` rejections across both legacy and
     /// GOAT 2 Rust hosts (`connection.rs` emits `code: "bad_frame", message: "not a valid list_bot_artifacts frame"`, `P0-1`).
     private static func isUnsupportedBotArtifactsError(_ error: any Error) -> Bool {
-        let lower = error.localizedDescription.lowercased()
+        let lower = error.englishDescription.lowercased()
         return lower.contains("bad_frame")
             || lower.contains("not a valid ")
             || lower.contains("unknown variant")

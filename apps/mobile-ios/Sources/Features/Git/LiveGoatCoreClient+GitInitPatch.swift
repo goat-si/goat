@@ -181,7 +181,7 @@ extension LiveGoatCoreClient: GoatGitInitPatchClientProtocol {
         }
         guard patch.utf8.count <= Self.gitApplyPatchMaxBytes else {
             throw GoatCoreError.rpcFailure(
-                message: "Patch exceeds the \(Self.gitApplyPatchMaxBytes) byte limit for git_apply_patch."
+                message: GoatL10n.sourceText("Patch exceeds the \(Self.gitApplyPatchMaxBytes) byte limit for git_apply_patch.")
             )
         }
         let resolved = try resolveGitInitPatchTarget(

@@ -385,7 +385,7 @@ struct UsageAccountDetail: View {
                         Text(UsageFormatting.percentLeftLabel(UsageFormatting.percentLeft(usedPercent: window.usedPercent)))
                             .font(.title.bold())
                         if let resetsAt = window.resetsAt {
-                            Text(GoatL10n.sourceText("Resets \(resetsAt.formatted(date: .abbreviated, time: .shortened))"))
+                            Text(GoatL10n.sourceText("Resets \(UsageFormatting.dateTime(resetsAt, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))"))
                         }
                         if let pace = window.evenPaceRemaining(now: now) {
                             Text(GoatL10n.sourceText("Even pace: \("\(pace)%") left by now"))
@@ -444,7 +444,7 @@ struct UsageAccountDetail: View {
                             .listRowBackground(palette.card.color)
                     }
                     if let creditStatus {
-                        Text(creditStatus)
+                        Text(UsageFormatting.resetCreditError(creditStatus, locale: effectiveLocale))
                             .foregroundStyle(creditIsError ? palette.danger.color : palette.foreground.color)
                             .listRowBackground(palette.card.color)
                     }

@@ -438,7 +438,7 @@ public enum ForgeIssuesL10n {
             return GoatL10n.sourceText("Issue title must not be empty.", locale: locale)
         case "Comment body must not be empty.":
             return GoatL10n.sourceText("Comment body must not be empty.", locale: locale)
-        default: return message
+        default: return GoatCoreErrorText.shown(message, locale: locale)
         }
     }
 

@@ -226,7 +226,17 @@ enum SettingsAccountErrorCopy {
             return GoatL10n.sourceText("Unbinding must be done directly on your GOAT desktop app. Paired phones cannot unbind a remote computer to prevent self-lockout.", locale: locale)
         case "This account change must be done directly on your GOAT desktop app to prevent remote self-lockout.":
             return GoatL10n.sourceText("This account change must be done directly on your GOAT desktop app to prevent remote self-lockout.", locale: locale)
-        default: return message
+        default:
+            if let status = failedRequestStatus(message) { return GoatL10n.sourceText("Account request failed (\(status)).", locale: locale) }
+            return GoatCoreErrorText.shown(message, locale: locale)
         }
+    }
+
+    /// The HTTP status in the message LiveSettingsAccountService writes when the computer gives no reason.
+    private static func failedRequestStatus(_ message: String) -> Substring? {
+        let prefix = "Account request failed (", suffix = ")."
+        guard message.hasPrefix(prefix), message.hasSuffix(suffix) else { return nil }
+        let status = message.dropFirst(prefix.count).dropLast(suffix.count)
+        return !status.isEmpty && status.allSatisfy({ $0.isASCII && $0.isNumber }) ? status : nil
     }
 }

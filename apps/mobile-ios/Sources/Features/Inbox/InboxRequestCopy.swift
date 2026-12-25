@@ -16,7 +16,7 @@ enum InboxRequestCopy {
             return GoatL10n.sourceText("Enter valid card details before saving.", locale: locale)
         case "Enter a secret value before saving.":
             return GoatL10n.sourceText("Enter a secret value before saving.", locale: locale)
-        default: return message
+        default: return GoatCoreErrorText.shown(message, locale: locale)
         }
     }
 

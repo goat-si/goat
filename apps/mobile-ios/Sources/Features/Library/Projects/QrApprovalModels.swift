@@ -128,7 +128,7 @@ public enum QrApprovalCopy {
     public static var checkBefore: String { GoatL10n.sourceText("Check before approving") }
     public static var meshWarning: String { GoatL10n.sourceText("Only approve if you just scanned this QR on your own computer right in front of you.") }
     public static var webWarning: String { GoatL10n.sourceText("Never approve a code someone sent you by chat, email, or screenshot.") }
-    public static var verifying: String { GoatL10n.sourceText("Verifying QR request details\u{2026}") }
+    public static var verifying: String { GoatL10n.sourceText("Verifying QR request details…") }
     public static var meshDetailsTitle: String { GoatL10n.sourceText("New computer details") }
     public static var device: String { GoatL10n.sourceText("Device") }
     public static let os = "OS"
@@ -138,7 +138,7 @@ public enum QrApprovalCopy {
     public static var expires: String { GoatL10n.sourceText("Expires") }
     public static var expired: String { GoatL10n.sourceText("Expired") }
     public static var verifiedOrigin: String { GoatL10n.sourceText("Verified website origin") }
-    public static var readOnly: String { GoatL10n.sourceText("Read-only temporary access \u{00B7} 2 hours max") }
+    public static var readOnly: String { GoatL10n.sourceText("Read-only temporary access · 2 hours max") }
     public static var browser: String { GoatL10n.sourceText("Browser") }
     public static var computer: String { GoatL10n.sourceText("Computer") }
     public static var grantAccess: String { GoatL10n.sourceText("Grant access to computer") }
@@ -151,12 +151,12 @@ public enum QrApprovalCopy {
     public static var wrongCodeFootnote: String { GoatL10n.sourceText("One wrong code cancels this QR challenge immediately.") }
     public static var bindTitle: String { GoatL10n.sourceText("Bind phone approval key") }
     public static var requestBinding: String { GoatL10n.sourceText("Request approval key binding") }
-    public static var requesting: String { GoatL10n.sourceText("Requesting\u{2026}") }
+    public static var requesting: String { GoatL10n.sourceText("Requesting…") }
     public static var retryApproval: String { GoatL10n.sourceText("Retry approval") }
     public static var decline: String { GoatL10n.sourceText("Decline") }
     public static var approveMesh: String { GoatL10n.sourceText("Approve with Biometrics") }
     public static var approveWeb: String { GoatL10n.sourceText("Approve Temporary Web Access") }
-    public static var confirming: String { GoatL10n.sourceText("Confirming\u{2026}") }
+    public static var confirming: String { GoatL10n.sourceText("Confirming…") }
     public static var meshSuccessTitle: String { GoatL10n.sourceText("Computer approved") }
     public static var webSuccessTitle: String { GoatL10n.sourceText("Temporary web login approved") }
     public static var meshSuccessBody: String { GoatL10n.sourceText("The new computer can now join your GOAT 2 mesh. You can revoke its access anytime in Settings > Account.") }
@@ -279,5 +279,5 @@ public func qrNetworkLabel(ip: String?, region: String?) -> String? {
         return value
     }
     guard !parts.isEmpty else { return nil }
-    return parts.joined(separator: " \u{00B7} ")
+    return parts.joined(separator: " · ")
 }

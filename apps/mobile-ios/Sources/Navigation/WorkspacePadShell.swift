@@ -22,6 +22,7 @@ struct WorkspacePadShell: View {
     @State private var hasRestoredPadScene = false
     /// The open command palette, or nil.
     @State private var commandPalette: WorkspaceCommandPaletteModel?
+    @State private var listPresence = WorkspaceListPresence()
 
     init(
         viewModel: WorkspaceViewModel,
@@ -68,6 +69,8 @@ struct WorkspacePadShell: View {
             columnVisibility: splitVisibility(suppressed: suppressed), preferredCompactColumn: compactColumn(shownCompactColumn)
         ) {
             primaryColumn
+                .onAppear { if listPresence.appear(), collapsed { navigator.path.removeAll() } }
+                .onDisappear { listPresence.isOnScreen = false }
                 .toolbar(removing: .sidebarToggle)
                 .navigationSplitViewColumnWidth(
                     min: WorkspaceInspectorLayout.listPaneMinWidth,
@@ -233,14 +236,19 @@ struct WorkspacePadShell: View {
         )
     }
 
-    /// The column a window without room for two shows: the page when one is open, else the list. Going back from the first
-    /// page returns to the list and closes the page.
+    /// The column a window without room for two shows: the page when one is open, else the list. SwiftUI answers every step
+    /// back with the list, also a step onto a page below, so the pages close only when the list itself came back.
     private func compactColumn(_ shown: NavigationSplitViewColumn) -> Binding<NavigationSplitViewColumn> {
         let navigator = viewModel.navigator
         return Binding(
             get: { shown },
             set: { column in
-                if collapsed, column == .sidebar, !navigator.path.isEmpty { navigator.path.removeAll() }
+                guard collapsed, column == .sidebar else { return }
+                if navigator.path.count == 1 || listPresence.isOnScreen {
+                    navigator.path.removeAll()
+                } else {
+                    listPresence.expect()
+                }
             }
         )
     }
@@ -347,6 +355,23 @@ struct WorkspacePadShell: View {
         } else {
             _ = GoatMultiWindowLauncher.openNewWindow(snapshot: snapshot)
         }
+    }
+}
+
+/// Whether the list column is on the screen, and whether it is about to be: holding Back jumps over the pages to the list, which
+/// appears just after SwiftUI answers. A plain object, so that it draws nothing again.
+@MainActor
+private final class WorkspaceListPresence {
+    var isOnScreen = false
+    private var expectedUntil: ContinuousClock.Instant?
+
+    func expect() { expectedUntil = .now + .milliseconds(500) }
+
+    /// True when the list was expected.
+    func appear() -> Bool {
+        isOnScreen = true
+        defer { expectedUntil = nil }
+        return expectedUntil.map { .now < $0 } ?? false
     }
 }
 

@@ -247,7 +247,7 @@ struct ThreadListBotsFoldView: View {
         let bot = ThreadListBotsFold.dispatchingBot(for: thread, index: index, bots: bots)
         let botName = bot?.name ?? "GOAT"
         let trimmedTitle = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let title = trimmedTitle.isEmpty
+        let title = trimmedTitle.isEmpty || trimmedTitle == "Untitled thread"
             ? MobileFeatureL10n.string(.threadsUntitled, locale: effectiveLocale)
             : trimmedTitle
         let machine = showsMachineLabel && !thread.machineName.isEmpty ? thread.machineName : nil

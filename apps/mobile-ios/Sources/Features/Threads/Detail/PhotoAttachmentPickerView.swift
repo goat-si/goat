@@ -363,6 +363,7 @@ public struct PhotoAttachmentPickerView: View {
         let pickerFilter: PHPickerFilter = allowsVideos ? .any(of: [.images, .videos]) : .images
         #endif
 
+        let libraryTitle = GoatL10n.sourceText("Photo Library", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
         return VStack(spacing: 0) {
             #if canImport(PhotosUI)
             PhotosPicker(
@@ -373,7 +374,7 @@ public struct PhotoAttachmentPickerView: View {
             ) {
                 PhotoAttachmentSourceRowView(
                     symbol: "photo.on.rectangle",
-                    title: GoatL10n.sourceText("Photo Library", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+                    title: libraryTitle,
                     subtitle: librarySubtitle,
                     isEnabled: libraryEnabled
                 )
@@ -391,7 +392,7 @@ public struct PhotoAttachmentPickerView: View {
             #else
             PhotoAttachmentSourceRowView(
                 symbol: "photo.on.rectangle",
-                title: GoatL10n.sourceText("Photo Library", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+                title: libraryTitle,
                 subtitle: GoatL10n.sourceText("Unavailable on this platform", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
                 isEnabled: false
             )

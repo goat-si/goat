@@ -297,7 +297,7 @@ struct ThreadPendingApprovalCard: View {
             }
             if !approval.summary.isEmpty {
                 ThreadFeedScrollBox(maxHeight: 160) {
-                    Text(approval.summary)
+                    Text(LiveGoatCoreClientProjections.shownApprovalText(approval.summary, locale: locale))
                         .font(.system(size: 15))
                         .lineSpacing(3)
                         .foregroundStyle(ThreadRNFeedStyle.footerSecondaryInk(for: palette).color)
@@ -359,7 +359,7 @@ struct ThreadPendingApprovalCard: View {
         case ("Computer use paused", "Resume computer use"): GoatL10n.sourceText("Resume computer use", locale: locale)
         case ("Computer use permission", "Permission required"): GoatL10n.sourceText("Permission required", locale: locale)
         case ("Computer use approval", "Computer use"): GoatL10n.sourceText("Computer use", locale: locale)
-        default: presentation.title
+        default: LiveGoatCoreClientProjections.shownApprovalText(presentation.title, locale: locale)
         }
     }
 

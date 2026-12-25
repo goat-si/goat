@@ -8,16 +8,14 @@ import Foundation
 enum GoatCoreErrorText {
     static func shown(_ message: String, locale: Locale? = nil) -> String {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard GoatSupportedLocale.resolve(from: locale ?? GoatL10n.activeLocale) != .en,
-              let text = sentences.first(where: { $0.template == trimmed }) ?? patterns.lazy.compactMap({ match(trimmed, $0) }).first
+        guard GoatSupportedLocale.resolve(from: locale ?? GoatL10n.activeLocale) != .en else { return message }
+        // The English names the call and its milliseconds, which only a bug report needs.
+        if trimmed.hasPrefix("RPC '") || trimmed.hasPrefix("Host request "), trimmed.contains(" timed out after ") {
+            return GoatL10n.sourceText(requestTimedOut, locale: locale)
+        }
+        guard let text = sentences.first(where: { $0.template == trimmed }) ?? patterns.lazy.compactMap({ match(trimmed, $0) }).first
         else { return message }
         return GoatL10n.sourceText(text, locale: locale)
-    }
-
-    /// For `localizedDescription`, which the bot composer, a resent branch and an opening thread still search for these English
-    /// words. `GoatCoreError.userFacingMessage` translates them.
-    static func described(_ message: String) -> String {
-        connectionSentences.contains { $0.template == message } ? message : shown(message)
     }
 
     static let connectionBusy: GoatL10nSourceText = "Connection is busy right now. Please try again in a moment."
@@ -26,15 +24,12 @@ enum GoatCoreErrorText {
     static let machineOffline: GoatL10nSourceText = "Machine is offline. Try again once it reconnects."
     static let somethingWentWrong: GoatL10nSourceText = "Something went wrong. Try again."
 
-    private static let connectionSentences: [GoatL10nSourceText] = [
+    private static let sentences: [GoatL10nSourceText] = [
         connectionBusy,
         requestTimedOut,
         machineOffline,
         "Host connection is busy. Please try again in a moment.",
         "Host connection reset. Reconnecting now.",
-    ]
-
-    private static let sentences: [GoatL10nSourceText] = connectionSentences + [
         sessionExpired,
         somethingWentWrong,
         "Session expired. Re-pair this machine to reconnect.",
