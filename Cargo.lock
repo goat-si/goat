@@ -2398,6 +2398,7 @@ dependencies = [
  "goat2-host-ports",
  "goat2-host-projects",
  "goat2-host-secrets",
+ "goat2-host-testkit",
  "goat2-secret-redaction",
  "libc",
  "reqwest",
