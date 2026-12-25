@@ -176,84 +176,90 @@ async fn the_first_document_of_a_frame_is_watched_from_its_start() {
     }
 }
 
-/// A page whose own history starts after that of a frame in it, and pages that use the name of the history.
+/// A page whose own history starts after a frame in it held the value, or after that frame is gone, and pages
+/// that use the name of the history.
 #[tokio::test]
 async fn a_value_a_frame_held_before_the_page_had_a_history_stays_masked() {
     if port_or_skip().is_none() {
         return;
     }
-    // Clears the field before it touches the page around it, whose history may start only then.
-    let frame = |last: &str| {
-        format!(
-            r#"<input id=v type=password value="hunter2secret"><script>const s = v.value; v.value = "";
-            top.console.log("got:" + s); top.document.querySelector("p").textContent = "page done"; {last}</script>"#
-        )
-    };
-    let gone = "top.document.querySelector('iframe').remove()";
     const NAME: &str = "__goat2_sensitive_history__";
-    let around = |named: &str| {
-        format!(
-            r#"{named}<script>document.write('<iframe src="' + document.referrer + 'frame"></iframe>')</script>"#
-        )
+    const FIELD: &str = r#"<input id=v type=password value="hunter2secret">"#;
+    const LOG: &str = r#"top.console.log("got:" + s); top.document.querySelector("p").textContent = "page done";"#;
+    const GONE: &str = "top.document.querySelector('iframe').remove();";
+    // Clears the field before it touches the page around it, whose history may start only then.
+    let clears = |last: &str| {
+        format!(r#"{FIELD}<script>const s = v.value; v.value = ""; {LOG} {last}</script>"#)
     };
-    let quiet = |src: &str| format!(r#"<p></p><iframe src="{src}"></iframe>"#);
-    let scripted = |src: &str| format!("<script>1</script>{}", quiet(src));
+    let shows = |path: &str| format!(r#"<p></p><iframe src="{path}"></iframe>"#);
+    let scripted = |path: &str| format!("<script>1</script>{}", shows(path));
     let named_element = format!(r#"<div id="{NAME}"></div>"#);
-    let named_frame = format!(r#"<iframe name="{NAME}"></iframe>"#);
-    // What it is, whether the page has a script, the frame it shows, /frame, the page of another origin, /between.
-    for (what, scripts, src, frame, other, between) in [
-        (
-            "no script",
-            false,
-            "/frame",
-            frame(gone),
-            String::new(),
-            String::new(),
-        ),
+    let shows_frame_of_referrer = r#"<script>document.write('<iframe src="' + document.referrer + 'frame"></iframe>')</script>"#;
+    let named_frame = format!(r#"<iframe name="{NAME}"></iframe>{shows_frame_of_referrer}"#);
+    let kept = format!("<script>const s = sessionStorage.s; {LOG}</script>");
+    let submits = r#"<script>document.forms[0].onsubmit = () => { sessionStorage.s = v.value; }; document.forms[0].requestSubmit()</script>"#;
+    // What it is, the page, /frame, and /next or the page of another origin, which OTHER stands for.
+    for (what, page, frame, next) in [
+        ("no script", shows("/frame"), clears(GONE), String::new()),
         (
             "no script, other origin",
-            false,
-            "OTHER",
-            frame(""),
-            around(""),
+            shows("OTHER"),
+            clears(""),
+            shows_frame_of_referrer.to_owned(),
+        ),
+        (
+            "no script, the frame submits a form",
+            shows("/frame"),
+            format!(r#"<form action="/next">{FIELD}</form>{submits}"#),
+            kept.clone(),
+        ),
+        (
+            "no script, the frame goes on by itself",
+            shows("/frame"),
+            format!(
+                r#"{FIELD}<script>sessionStorage.s = v.value; v.value = ""; location.replace("/next")</script>"#
+            ),
+            kept.clone(),
+        ),
+        (
+            "no script, in a shadow root",
+            format!(
+                "<p></p><div><template shadowrootmode=open>{}</template></div>",
+                r#"<iframe src="/frame"></iframe>"#
+            ),
+            clears(""),
             String::new(),
         ),
         (
             "an element with the name in between",
-            true,
-            "/between",
-            frame(gone),
-            String::new(),
+            scripted("/next"),
+            clears(GONE),
             format!(r#"{named_element}<iframe src="/frame"></iframe>"#),
         ),
         (
             "a frame with the name in between",
-            true,
-            "OTHER",
-            frame(gone),
-            around(&named_frame),
-            String::new(),
+            scripted("OTHER"),
+            clears(GONE),
+            named_frame,
         ),
         (
             "an element with the name in the frame",
-            true,
-            "/frame",
-            format!("{named_element}{}", frame(gone)),
-            String::new(),
+            scripted("/frame"),
+            format!("{named_element}{}", clears(GONE)),
             String::new(),
         ),
     ] {
         let Some(port) = port_or_skip() else { return };
+        let of_other = next.clone();
         let other = Server::start(std::sync::Arc::new(move |_: &str| {
-            ("text/html".to_owned(), Vec::new(), other.clone())
+            ("text/html".to_owned(), Vec::new(), of_other.clone())
         }))
         .await;
-        let src = src.replace("OTHER", &other.url("/"));
-        let page = if scripts { scripted(&src) } else { quiet(&src) };
+        let page = page.replace("OTHER", &other.url("/"));
         let server = Server::start(std::sync::Arc::new(move |path: &str| {
-            let body = match path {
-                "/frame" => &frame,
-                "/between" => &between,
+            let body = match path.split('?').next() {
+                Some("/frame") => &frame,
+                Some("/next") => &next,
                 _ => &page,
             };
             ("text/html".to_owned(), Vec::new(), body.clone())

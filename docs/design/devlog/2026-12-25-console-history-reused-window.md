@@ -119,23 +119,29 @@ Observed with a CDP probe that loads the same scripts and writes down what runs 
 3. A frame of another origin in between has the same effect, because reading its history throws. There the value was
    missing also when nothing was removed, since the read of the page does not go through such a frame.
 
-A history now tells the nearest frame above it that can be read and has a history, and that one passes it on. Values,
-gaps and "not complete" all go this way.
+What is known about a window now lives in that window, in a store of the isolated world, and no longer in the history
+that runs there. A history writes values, gaps and "not complete" into the store of its own window and of every window
+around it that can be read, whether a history runs there yet or not. One that starts later goes on with that store.
 
-Code review by Claude Opus 5.6 (high) in a separate thread, on `93c73d27ae`: 0 P0, 1 P1, 1 P2, 1 P3.
+Code review by Claude Opus 5.6 (high) in a separate thread. Round 1 on `93c73d27ae`, which told only the nearest history
+above: 0 P0, 1 P1, 1 P2, 1 P3. Round 2 on `6a3de9adb5`, where a history that starts asked the frames below it: 0 P0,
+1 P1, 1 P3.
 
 | Finding | Answer |
 |---|---|
-| P1: the page at the top can get its history after the frame did, and what the frame had by then was lost | a history that starts asks every frame below it |
-| P2: an element or a frame of the page with the name of the history stops it, or stops the passing on | only an own property of a readable window counts as a history |
-| P3: this entry claimed that the top gets everything | corrected |
+| Round 1, P1: the page at the top can get its history after the frame did, and what the frame had by then was lost | the store above |
+| Round 1, P2: an element or a frame of the page with the name of the history stops it, or stops the passing on | only own properties of a readable window count |
+| Round 1, P3: this entry claimed that the top gets everything | corrected |
+| Round 2, P1: a frame that submitted a form or went on is gone when the top asks, and one in a shadow root is not found | the store above, nobody asks any more |
+| Round 2, P3: a gap told twice can use up the limit of gaps | every store is told once |
 
-Both leaked on the baseline too, except for the name in the frame itself, which was not run there.
+Reported by the reviewer: these pages leak on the baseline too, except for the name in the frame itself, which was not
+run there.
 
 - The nested page fails on the old script and passes on the new one. So does a page of another origin in between, when
   it runs alone: `got:hunter2secret` before, `got:[REDACTED]` after.
-- The five pages of `a_value_a_frame_held_before_the_page_had_a_history_stays_masked` all showed the value on
-  `93c73d27ae`, and none does now.
+- `a_value_a_frame_held_before_the_page_had_a_history_stays_masked` has eight pages. Five showed the value on
+  `93c73d27ae`, the other three on `6a3de9adb5`, and none does now.
 - `cargo test --locked -p goat2-host-screen --lib ops_logs`: 21 passed, 5 of 5 runs on chrome-headless-shell
   159.0.8154.6 and 2 of 2 on Chrome 157.0.8103.38, macOS arm64.
 
