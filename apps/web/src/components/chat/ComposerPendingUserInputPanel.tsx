@@ -1,6 +1,6 @@
 import { type RuntimeRequestId, type ScopedThreadRef } from "@goat2/contracts";
 import { markdownProseDirection, textDirection } from "~/textDirection";
-import { memo, use, useEffect, useRef, useState } from "react";
+import { memo, use, useEffect, useId, useRef, useState } from "react";
 import { BackgroundThreadContext } from "./backgroundThread";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { type PendingUserInput } from "../../session-logic";
@@ -90,6 +90,8 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   const canRespond = prompt.responseCapability !== "not_resumable";
   const responseDisabled = disabled || isResponding || !canRespond;
   const webT = useWebT();
+  // This panel on the screen: a worker's panel can show a request with the same id beside the chat's.
+  const cardId = useId();
   const autoAdvanceTimerRef = useRef<number | null>(null);
   const advance = useStableCallback(onAdvance);
   const [optimisticSingleSelect, setOptimisticSingleSelect] = useState<{
@@ -153,9 +155,9 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   const backgroundThread = use(BackgroundThreadContext);
 
   useEffect(() => {
-    if (!activeQuestion || responseDisabled || isCollapsed || backgroundThread) return;
+    if (!activeQuestion || responseDisabled || isCollapsed) return;
     const handler = (event: globalThis.KeyboardEvent) => {
-      const key = questionKey(event, prompt.requestId, activeQuestion.multiSelect === true);
+      const key = questionKey(event, cardId, activeQuestion.multiSelect === true, backgroundThread);
       if (key === null) return;
       if (key === "send") {
         event.preventDefault();
@@ -169,7 +171,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     };
     document.addEventListener("keydown", handler);
     return () => document.removeEventListener("keydown", handler);
-  }, [activeQuestion, advance, backgroundThread, isCollapsed, prompt.requestId, responseDisabled, selectOptionFromShortcut]);
+  }, [activeQuestion, advance, backgroundThread, cardId, isCollapsed, responseDisabled, selectOptionFromShortcut]);
 
   if (!activeQuestion) {
     return null;
@@ -188,7 +190,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
 
   return (
     <Collapsible
-      data-question-card={prompt.requestId}
+      data-question-card={cardId}
       dir={promptDirection}
       open={!isCollapsed}
       onOpenChange={(open) => {

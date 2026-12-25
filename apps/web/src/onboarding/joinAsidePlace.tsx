@@ -29,3 +29,16 @@ const subscribe = (listener: () => void) => {
 };
 
 export const useJoinAsidePlace = (): HTMLElement | null => useSyncExternalStore(subscribe, () => places.at(-1) ?? null, () => null);
+
+let following = false;
+
+/** The focus goes with the cards into the button once. A page change that moves the button leaves the focus alone. */
+export function followIntoAside(): void {
+  following = true;
+}
+
+export function joinAsideButtonRef(button: HTMLButtonElement | null): void {
+  if (button === null || !following) return;
+  following = false;
+  button.focus();
+}
