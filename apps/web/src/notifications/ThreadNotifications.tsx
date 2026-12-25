@@ -4,6 +4,7 @@
 // 715-747), the badge (the inbox count while desktop notifications are on) and the announcer's region.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { v1Notifications } from "../surfaces.shell.ts";
+import { useDocumentListener } from "../hooks/useGlobalListener.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { botThreadKey } from "../host/cardSelectors.ts";
 import { botRows, type HostState } from "../host/store.ts";
@@ -107,12 +108,27 @@ function domEnv(open: (threadId: string) => void): { readonly env: NotificationE
 
 const HIDDEN = { position: "absolute", width: 1, height: 1, margin: -1, padding: 0, overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap", border: 0 } as const;
 
+/** The notification mode; in the desktop app a mode with sound unlocks the audio as soon as it is on. */
+function subscribeMode(changed: () => void): () => void {
+  let unlocked = false;
+  const unlock = () => {
+    const sound = v1Notifications.hasNotificationSound(v1Notifications.mode());
+    if (sound && !unlocked && window.goat2Desktop) v1Notifications.unlockAudio();
+    unlocked = sound;
+  };
+  unlock();
+  return v1Notifications.subscribe(() => {
+    unlock();
+    changed();
+  });
+}
+
 export function ThreadNotifications({ ui }: { ui: UiStore }) {
   const client = useClient();
   // One region for the component's lifetime (v1 useLiveRegion keeps it in state the same way).
   const [region] = useState(() => v1Notifications.createLiveRegion());
   const { attach: attachRegion } = region;
-  const mode = useSyncExternalStore(v1Notifications.subscribe, v1Notifications.mode, v1Notifications.mode);
+  const mode = useSyncExternalStore(subscribeMode, v1Notifications.mode, v1Notifications.mode);
 
   useEffect(() => notificationPrefs.attach(client), [client]);
 
@@ -166,17 +182,11 @@ export function ThreadNotifications({ ui }: { ui: UiStore }) {
     };
   }, [client, ui, region]);
 
-  // v1 applyMode (:734-743): browsers need a gesture before audio plays later; Electron needs none.
-  useEffect(() => {
-    if (!v1Notifications.hasNotificationSound(mode)) return;
-    if (window.goat2Desktop) v1Notifications.unlockAudio();
-    document.addEventListener("pointerdown", v1Notifications.unlockAudio);
-    document.addEventListener("keydown", v1Notifications.unlockAudio);
-    return () => {
-      document.removeEventListener("pointerdown", v1Notifications.unlockAudio);
-      document.removeEventListener("keydown", v1Notifications.unlockAudio);
-    };
-  }, [mode]);
+  // v1 applyMode (:734-743): browsers need a gesture before audio plays later; Electron needs none (subscribeMode).
+  const sound = v1Notifications.hasNotificationSound(mode);
+  const unlockAudio = () => v1Notifications.unlockAudio();
+  useDocumentListener("pointerdown", unlockAudio, { enabled: sound });
+  useDocumentListener("keydown", unlockAudio, { enabled: sound });
 
   // The OS dock/taskbar badge (PRD part6/health.md 알림) tracks everything waiting on the person across all cards while
   // desktop notifications are enabled (v1 ties its dock badge to them, :725-733). Turning off desktop notifications

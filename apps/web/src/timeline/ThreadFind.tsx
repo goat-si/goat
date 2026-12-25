@@ -1,6 +1,6 @@
 // P5-U: v1's find UI over GOAT 2's paged projection + host-side single-thread find.
 // Text extraction follows apps/server/src/orchestration-v2/ThreadFind.ts:80-147 @ 916b5ccc1b2.
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import type { InlineSkill } from "../composer/inlineSkills.ts";
@@ -15,6 +15,7 @@ import { useMarkdownHtmlParserState } from "../components/chat/markdownHtmlParse
 import { ThreadFindTimelineContext } from "../components/chat/ThreadFindProvider.tsx";
 import { closeThreadFind, setThreadFindQuery, useThreadFindStore } from "../components/chat/threadFindStore.ts";
 import { stepThreadFindIndex } from "../components/chat/threadFind.ts";
+import { useWindowListener } from "../hooks/useGlobalListener.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import type { HostThreadFindResult, MergedThreadFindMatch, SelectedFind } from "./threadFindHostMerge.ts";
 import type { ThreadFindContextValue } from "./LazyThreadFind.tsx";
@@ -22,6 +23,16 @@ import type { ThreadFindContextValue } from "./LazyThreadFind.tsx";
 export type { HostThreadFindResult, MergedThreadFindMatch };
 
 const HOST_FIND_DEBOUNCE_MS = 120;
+interface HostRead { readonly key: string; readonly controller: AbortController; readonly timer: number }
+
+function cancelHostRead(ref: RefObject<HostRead | null>): void {
+  const pending = ref.current;
+  if (!pending) return;
+  window.clearTimeout(pending.timer);
+  pending.controller.abort();
+  ref.current = null;
+}
+
 const loadHostMergeMod = () => import("./threadFindHostMerge.ts");
 const entryIdOf = ({ item }: OrchestrationV2ProjectedTurnItem): string =>
   item.type === "user_message" || item.type === "assistant_message" ? item.messageId : item.id;
@@ -106,7 +117,7 @@ export function ThreadFind({
   const [hostFind, setHostFind] = useState<HostFindState>(IDLE_HOST_FIND);
   const [retryNonce, setRetryNonce] = useState(0);
   const cursorRef = useRef<string | null>(null);
-  const reqRef = useRef<{ key: string; controller: AbortController; timer: number } | null>(null);
+  const reqRef = useRef<HostRead | null>(null);
 
   const selectionScope = `${stored.focusRequestId}\0${threadKey}`;
   const [selectedScope, setSelectedScope] = useState(selectionScope);
@@ -133,13 +144,9 @@ export function ThreadFind({
   const expandFold = useEffectEvent((runId: string) => onExpandFoldedTurn?.(runId));
   const publishContext = useEffectEvent((ctx: ThreadFindContextValue) => onContextChange?.(ctx));
 
-  const cancelPending = () => {
-    const c = reqRef.current;
-    if (!c) return;
-    window.clearTimeout(c.timer);
-    c.controller.abort();
-    reqRef.current = null;
-  };
+  const cancelPending = () => cancelHostRead(reqRef);
+  // A read asked for in a bar that went away, or in a thread that did, is not waited for.
+  const [cancelWithBar] = useState(() => (shown: HTMLElement | null) => (shown ? () => cancelHostRead(reqRef) : undefined));
 
   useEffect(() => {
     publishContext({
@@ -183,16 +190,11 @@ export function ThreadFind({
     reqRef.current = { key: hostKey, controller, timer };
   }, [open, query, trimmed, connected, hostKey, hostFind.key, hostFind.status, hasHost, stored.start, needOlder, needStart, foldRun, active?.entryId, active?.runId, active?.occurrence, navigationId, oldestLoadedSeq, loading, pageError]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isImeComposingEvent(e) && !(e.target instanceof Element && e.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="popover-popup"], [data-slot="menu-popup"], [data-slot="select-popup"]'))) {
-        e.preventDefault(); e.stopPropagation(); closeThreadFind();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => { window.removeEventListener("keydown", onKey, true); cancelPending(); };
-  }, [open]);
+  useWindowListener("keydown", (e) => {
+    if (e.key === "Escape" && !isImeComposingEvent(e) && !(e.target instanceof Element && e.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="popover-popup"], [data-slot="menu-popup"], [data-slot="select-popup"]'))) {
+      e.preventDefault(); e.stopPropagation(); closeThreadFind();
+    }
+  }, { capture: true, enabled: open });
 
   const error = Boolean(trimmed) && (hostFailed || (Boolean(pageError) && (wantLoad || needStart)));
   const step = (delta: number) => {
@@ -220,6 +222,7 @@ export function ThreadFind({
 
   const bar = (
     <ThreadFindBar
+      barRef={cancelWithBar}
       open={open} query={query} matchCount={total} counting={Boolean(trimmed) && hostLoading && matches.length === 0}
       status={error ? "error" : null} onRetry={() => { cursorRef.current = null; if (hostFailed) setRetryNonce((n) => n + 1); else loadOlder(); }}
       activeIndex={index} navigationId={navigationId} settled={(!hostLoading && !error) || matches.length > 0}

@@ -505,10 +505,37 @@ export function withThreadMeta(derived: DerivedThread, caughtUp: boolean, hasOld
   return hit;
 }
 
+const watchedSubscribersByClient = new WeakMap<HostClient, Map<string, (listener: () => void) => () => void>>();
+/** threadSubscriberFor that also watches the thread on its host for as long as it is subscribed. */
+function watchedThreadSubscriberFor(client: HostClient, threadId: string | null, owner: MachineRef | undefined): (listener: () => void) => () => void {
+  if (!threadId) return NOOP_SUBSCRIBE;
+  const byThread = watchedSubscribersByClient.get(client) ?? new Map<string, (listener: () => void) => () => void>();
+  watchedSubscribersByClient.set(client, byThread);
+  const key = threadId + "\0" + (owner?.nodeId ?? "");
+  const existing = byThread.get(key);
+  if (existing) return existing;
+  let active = 0;
+  const subscribe = (listener: () => void) => {
+    active += 1;
+    byThread.set(key, subscribe);
+    // The listener first, so it hears what the watch brings at once.
+    const unsubscribe = threadSubscriberFor(client, threadId)(listener);
+    const unwatch = client.watchThread(threadId, owner);
+    return () => {
+      unwatch();
+      unsubscribe();
+      active -= 1;
+      if (active === 0 && byThread.get(key) === subscribe) byThread.delete(key);
+    };
+  };
+  byThread.set(key, subscribe);
+  return subscribe;
+}
+
 /** Subscribe to a thread while mounted; returns its derived view. */
 export function useThread(threadId: string | null, owner?: MachineRef): ThreadResult {
   const { client } = useHostContext();
-  useEffect(() => (threadId ? client.watchThread(threadId, owner) : undefined), [client, threadId, owner]);
+  const view = useThreadViewFrom(client, threadId, watchedThreadSubscriberFor(client, threadId, owner));
   // A machine-scoped key whose card has not arrived (a child or link of a thread on another machine) still names its
   // machine: hold interest in it so the host links that machine and the card can arrive (owner bug 2026-12-04).
   const remoteMachine = useCardsSelector(
@@ -516,7 +543,6 @@ export function useThread(threadId: string | null, owner?: MachineRef): ThreadRe
     (a, b) => a?.nodeId === b?.nodeId && a?.name === b?.name,
   );
   useMachineInterest(remoteMachine, "focus", { open: true });
-  const view = useThreadView(threadId);
   // Lane C C5-3: a fenced thread's transcript stops where its log stops (no live run, queue, starting rows or asks).
   const fencedAt = useCardsSelector((s) => (threadId ? s.state.cards[threadId]?.fenced?.at ?? null : null), Object.is);
   const derived = withFence(deriveThreadCached(view), fencedAt);
@@ -543,8 +569,12 @@ function displayView(view: ThreadView | undefined, open: boolean) {
 export function useThreadView(threadId: string | null): ThreadView | undefined {
   // Slice-scoped subscription: streaming deltas on other threads or card updates never wake this hook.
   const { client } = useHostContext();
+  return useThreadViewFrom(client, threadId, threadSubscriberFor(client, threadId));
+}
+
+function useThreadViewFrom(client: HostClient, threadId: string | null, subscribe: (listener: () => void) => () => void): ThreadView | undefined {
   return useSyncExternalStore(
-    threadSubscriberFor(client, threadId),
+    subscribe,
     () => {
       const snapshot = client.getSnapshot();
       return threadId ? displayView(snapshot.state.threads[threadId], snapshot.connection === "open") : undefined;

@@ -3,7 +3,7 @@
 // (ThreadView.lines) and says so when older lines are not loaded; it never scans folders or invents rows. Memory has
 // its own entry here so the bot's markdown memory is never mistaken for a file. The parent mounts this only while the
 // Library tab is open, so nothing is projected while Home shows (D6).
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import type { ArtifactRecord, LogLine, MachineRef } from "@goat2/contracts-rs";
 import { confirmDialog } from "../../surfaces.ts";
 import { useHostContext, useHostSelector, useOptionalHostClient, useThreadView } from "../../host/HostProvider.tsx";
@@ -209,10 +209,7 @@ const NO_CONVERSATION = { lines: [], hasOlder: false, caughtUp: true } as const;
  * for the next page itself, one after another, until the last one or a page that fails.
  */
 function useThreadArtifacts(client: HostClient | null, machine: MachineRef | null, threadId: string | null): LibraryArtifacts {
-  const { view, loadMore } = useArtifactWindow(client, machine, threadId === null ? null : threadArtifactSource(threadId));
-  useEffect(() => {
-    if (view.status === "ready" && view.hasMore && !view.reading && view.message === null) loadMore();
-  }, [view, loadMore]);
+  const { view, loadMore } = useArtifactWindow(client, machine, threadId === null ? null : threadArtifactSource(threadId), true);
   const failed = !view.reading && (view.status === "unavailable" || view.message !== null);
   return {
     items: view.artifacts,
