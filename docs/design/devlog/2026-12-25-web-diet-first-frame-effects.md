@@ -118,7 +118,24 @@ composer wrappers, the dock hook and the hosted boot path. Round 2: PASS, zero P
 save the default it sets during render; either is dropped if a test cannot show that.
 
 ## Results
-Measured on `d8119a3eb9` with `node apps/web/scripts/check-entry-bundle.mjs --report`. Every ceiling is unchanged.
+**After merging goat2** (14b6531ca4, which includes #7347), measured the same way on both trees at 605e8216fc:
+
+| Budget line | goat2 gzip B | This branch gzip B | Change | Ceiling | Spare |
+|---|---|---|---|---|---|
+| entry | 1,366,477 | 1,170,936 | -195,541 | 1,428,000 | 257,064 |
+| bots | 2,569,720 | 2,271,543 | -298,177 | 2,593,000 | 321,457 |
+| bots with a split thread | 2,706,680 | 2,406,323 | -300,357 | 2,919,000 | 512,677 |
+| bots with a worker panel | 2,583,019 | 2,284,984 | -298,035 | 2,603,000 | 318,016 |
+| threads | 2,912,241 | 2,593,127 | -319,114 | 2,934,000 | 340,873 |
+| threads with a terminal drawer | 2,950,273 | 2,631,228 | -319,045 | 2,960,000 | 328,772 |
+| goat.bot-inspector | 22,724 | 22,615 | -109 | 26,000 | 3,385 |
+| goat.mcp-app | 7,660 | 7,664 | +4 | 8,500 | 836 |
+| goat.media-studio | 22,500 | 21,435 | -1,065 | 23,000 | 1,565 |
+| board-handoff-detail | 2,658 | 2,657 | -1 | 26,000 | 23,343 |
+| live-voice-panel | 22,010 | 22,009 | -1 | 24,000 | 1,991 |
+| live-voice-session | 20,913 | 18,365 | -2,548 | 21,000 | 2,635 |
+
+The lane's own base gives the same picture. Measured on `d8119a3eb9` with `node apps/web/scripts/check-entry-bundle.mjs --report`. Every ceiling is unchanged.
 
 | Budget line | Before gzip B | After gzip B | Change | Ceiling |
 |---|---|---|---|---|
@@ -136,7 +153,7 @@ Measured on `d8119a3eb9` with `node apps/web/scripts/check-entry-bundle.mjs --re
 | live-voice-session | 20,917 | 18,367 | -2,550 (2,633 spare) | 21,000 |
 
 Some starts save less, because `app/startContent.ts` or `main.tsx` loads what their first frame draws before it renders.
-Largest state plus the static closure of those chunks:
+Largest state plus the static closure of those chunks, measured before the merge:
 
 | Start | After gzip B | Change |
 |---|---|---|
@@ -169,24 +186,29 @@ was already batched per frame. Read, not measured: Live transcripts publish on a
 terminal output is paced by its own frame scheduler (`terminal/ghostty/outputPacer.ts`), and agent cursors publish per event to
 their own few subscribers. None was changed.
 
+**Code review** (independent, Opus 5.6 high). Round 1: FAIL with two P1, both in recovery after a chunk failed once. A retry brought back
+an approval without its buttons, and a message that needed the HTML parser kept its failure notice. Both are fixed with tests that
+fail without the fix, and so are its two P2 and three P3. Round 2: PASS, zero P0 and P1. Its one P2, a retry test that timed out on a
+busy machine, is fixed.
+
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/10be33ec` | ROADMAP-7115-WEB-DIET | this entry | code at `d8119a3eb9`, from `039284051d` (2026-12-25) |
+| `goat/10be33ec` | ROADMAP-7115-WEB-DIET | this entry | code at `7cc8e99d4f`, from `039284051d`, with goat2 merged at `14b6531ca4` (2026-12-25) |
 
 ## Verification Proofs
 - `pnpm check:ratchets`, `check:frontend`, `check:i18n`, `check:parity`, `lint:oxlint` and
   `node scripts/check-discipline.ts origin/goat2 HEAD`: pass.
-- Web unit projects, whole suite in four shards: 12,120 passed, 39 failed. 26 were from this change and are fixed (their files
-  pass again). The other 13 are `cloudHandoff.git.test.ts`, untouched here: the machine's `git` wrapper does not run in the
-  test's environment, and with the system `git` first in `PATH` it passes, 13 of 13. The whole suite was not run again.
-- Client package 4,220 tests, contracts agent surface 54, shared markdown 339: pass.
-- Browser project: the 62 files that use changed surfaces. 34 passed with the desktop browser and the other 28 (212 tests) with the
+- Web unit projects, whole suite in four shards at 605e8216fc: 12,302 passed, 3 skipped, 0 failed, with the system git first in PATH. (This
+  machine's git wrapper does not run in the environment of cloudHandoff.git.test.ts, which is untouched here.) Only the needs-you retry test
+  changed after that run.
+- Client package, whole suite after the merge: 4,225 pass. Contracts agent surface 54 and shared markdown 339 passed before it.
+- Browser project, before the review fixes and the merge: the 62 files that use changed surfaces. 34 passed with the desktop browser and the other 28 (212 tests) with the
   pinned test browser. With the desktop browser those 28 fail on the base commit too.
-- `e2e/deferred-surfaces.spec.ts` against the production build, Light and Dark: 6 passed.
+- `e2e/deferred-surfaces.spec.ts` against the production build, Light and Dark: 8 passed.
 - `e2e/lazy-routes-smoke.spec.ts`: fails here and on the base commit alike (it looks for a Settings button named About).
-- Web typecheck: no new error. Six errors in untouched files remain on this machine's TypeScript, so the official command
-  does not pass here.
+- Web types: the native TypeScript check shows no new error after the merge. The official command did not finish after it, because this
+  machine ran out of memory. Before the merge it reported six errors, all in untouched files.
 - NOT RUN: the rest of the browser and end-to-end suites, a desktop build, and a real hosted sign-in or Live call.
 
 ## Open Gaps
