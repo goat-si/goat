@@ -21,6 +21,7 @@ impl Inner {
                 return;
             }
         }
+        turn.empty.observe(&body, turn.prompt_started);
         self.record_cache_miss(state, &body);
         self.track_snapshot_usage(state, &body);
         let Some(turn_id) = state.turn.as_ref().map(|t| t.id.clone()) else {
@@ -675,6 +676,9 @@ impl Inner {
             turn.held_result = Some(message.clone());
             turn.absorbed_result = true;
             self.flush_text(state, AssistantMessagePhase::Commentary);
+            return;
+        }
+        if self.follow_up_empty_reply(state, message) {
             return;
         }
         self.finish(state, message);
