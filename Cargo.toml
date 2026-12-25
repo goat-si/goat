@@ -223,9 +223,9 @@ strip = "symbols"
 # read this.
 #
 # One codegen unit per crate stops each unit from keeping its own copy of the same serde and drop code. The MCP tool
-# dispatch only starts and answers tool calls, so it is built for size too. goat2-host-cli keeps opt-level 3 on purpose:
-# rustc shares generic code out of crates built for size, and two of them side by side leave two copies in goat2 (40.9
-# to 52.2 MB, devlog 2026-12-25-cut5-cli-size). Search, embeddings, parsers and crypto keep opt-level 3.
+# dispatch is built for size too: its work is requests, JSON and small patches. goat2-host-cli keeps opt-level 3 on
+# purpose. With both at "s", goat2 grew from 40.9 to 52.2 MB, most likely because each then keeps its own copy of the
+# same generic code (devlog 2026-12-25-cut5-cli-size). The search, embedding, parser and crypto crates keep opt-level 3.
 [profile.release.package.goat2-host]
 opt-level = "s"
 strip = "symbols"
