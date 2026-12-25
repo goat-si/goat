@@ -33,6 +33,20 @@ fn open(data: &Path, default_cwd: &Path) -> Host {
     Host::open(opts, Arc::new(store), fake, stalls).unwrap()
 }
 
+/// The store of a stopped host. Its last tasks may hold the lock a moment longer.
+async fn reopen(data: &Path) -> crate::store::LaneAStore {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match crate::store::LaneAStore::open(data) {
+            Ok((store, _)) => return store,
+            Err(crate::store::StoreError::Locked) if std::time::Instant::now() < deadline => {
+                tokio::task::yield_now().await;
+            }
+            Err(error) => panic!("open store: {error:?}"),
+        }
+    }
+}
+
 impl Env {
     async fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
@@ -141,10 +155,13 @@ async fn a_thread_goes_into_a_project_to_another_and_out_again_and_a_restart_kee
         .set_thread_project(&id, Some(&b), None)
         .await
         .unwrap();
-    env.host.shutdown().await;
-    let (store, _) = crate::store::LaneAStore::open(&env.data).unwrap();
+    let Env { host, data, tmp } = env;
+    host.shutdown().await;
+    drop(host);
+    let store = reopen(&data).await;
     let kept = crate::store::ThreadStore::card(&store, &id).unwrap();
     assert_eq!(kept.project_id, Some(b));
+    drop(tmp);
 }
 
 #[tokio::test]
