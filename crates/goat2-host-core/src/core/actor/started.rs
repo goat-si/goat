@@ -76,6 +76,19 @@ impl Actor {
                     self.maybe_start();
                     return;
                 }
+                // The same for the Vault fence. The access mode can have changed during the start, and the next turn takes
+                // the one that is saved now.
+                let fence = capabilities.vault_fence.as_deref();
+                if let Some(card) = self.host.inner.store.card(&self.id)
+                    && (self.host)
+                        .is_fence_outdated(&self.id, fence, &card.engine.runtime_mode)
+                        .await
+                {
+                    handle.session.shutdown().await;
+                    drop(permit);
+                    self.maybe_start();
+                    return;
+                }
                 // Provider start may finish after the policy changed, even if it had no L1
                 // memory. Do not admit a session built for an earlier capability generation.
                 let policy_fence = self.host.inner.secrets.memory().send_fence_read().await;

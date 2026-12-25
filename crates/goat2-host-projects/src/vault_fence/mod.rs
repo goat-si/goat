@@ -39,8 +39,8 @@ mod switch;
 mod tools;
 
 pub use eligibility::{
-    SessionFence, SessionFenceState, SessionInput, SessionRefusal, ended_by, for_session,
-    is_enforced, needs_restart, session_status,
+    FenceWatch, SessionFence, SessionFenceState, SessionGone, SessionInput, SessionRefusal,
+    ended_by, for_session, is_enforced, needs_restart, session_status,
 };
 pub use fence::AskChosen;
 pub use fence::VaultFence;

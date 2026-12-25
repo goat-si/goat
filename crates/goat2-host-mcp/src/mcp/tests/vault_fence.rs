@@ -70,6 +70,22 @@ async fn a_fenced_agent_gets_nothing_done_outside() {
         ("process.run", json!({ "host": "other" })),
         ("task.create", json!({ "target": { "host": "other" } })),
         ("workspace.read", json!({ "host": "other", "path": "x" })),
+        (
+            "task.create",
+            json!({ "task": "x", "continueFrom": "open", "role": "review" }),
+        ),
+        (
+            "thread_group.spawn",
+            json!({ "tasks": [{ "task": "x" }, { "task": "x", "target": { "host": "other" } }] }),
+        ),
+        (
+            "thread_group.spawn",
+            json!({ "tasks": [{ "task": "x", "continueFrom": "open" }] }),
+        ),
+        (
+            "thread.organize",
+            json!({ "threadId": "open", "action": "detach" }),
+        ),
     ];
     let allowed = [
         ("process.run", json!({ "command": "ls", "host": "local" })),
@@ -80,6 +96,15 @@ async fn a_fenced_agent_gets_nothing_done_outside() {
         ("project.clone", json!({})),
         ("workspace.write", json!({ "path": "x" })),
         ("thread.list", json!({ "host": "other" })),
+        (
+            "task.create",
+            json!({ "task": "x", "continueFrom": "behind", "role": "review" }),
+        ),
+        ("thread_group.spawn", json!({ "tasks": [{ "task": "x" }] })),
+        (
+            "thread.organize",
+            json!({ "threadId": "open", "action": "archive" }),
+        ),
     ];
     {
         let _seen = fence_for_this_thread(FixedFence::new(FenceDecision::Plain).shared());

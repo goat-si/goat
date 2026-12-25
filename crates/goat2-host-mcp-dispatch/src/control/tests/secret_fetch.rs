@@ -259,7 +259,7 @@ fn a_long_body_is_cut_so_the_reply_keeps_its_status() {
 
 /// What makes a session count as enforced, one piece at a time.
 #[cfg(unix)]
-mod behind_the_fence {
+pub(super) mod behind_the_fence {
     use goat2_engine_api::vault_fence::{FencedCommand, VaultFenceSupport};
     use goat2_host_projects::vault_fence::{
         FenceConfig, HostEnv, Running, SessionFence, SessionFenceState, SessionInput, VaultFence,
@@ -278,21 +278,16 @@ printf 'exec\\n'
 exec \"$@\"
 ";
 
-    /// A session of `id` with a real decision and a machine that says it can put up the fence. Its driver confirmed the start
-    /// when `is_confirmed` says so.
-    async fn session(
+    /// The fence of a host with its program and a folder to work in below `home`, on a machine that says it can put it up.
+    pub(in crate::control::tests) fn fence_in(
         home: &std::path::Path,
-        id: &ThreadId,
-        generation: u64,
-        is_confirmed: bool,
-    ) -> (std::sync::Arc<VaultFence>, SessionFenceState) {
+        data_dir: &std::path::Path,
+    ) -> std::sync::Arc<VaultFence> {
         let home = std::fs::canonicalize(home).unwrap();
         let install = home.join("apps/goat/versions/1");
         let work = home.join("work");
         std::fs::create_dir_all(&install).unwrap();
         std::fs::create_dir_all(&work).unwrap();
-        let threads = home.join(".goat2/threads");
-        std::fs::create_dir_all(threads.join(id.as_str())).unwrap();
         for name in ["goat2-host", "goat2-sandbox-exec"] {
             use std::os::unix::fs::PermissionsExt;
             goat2_engine_api::spawn_guard::create_locked(|| {
@@ -301,8 +296,8 @@ exec \"$@\"
             let run = std::fs::Permissions::from_mode(0o755);
             std::fs::set_permissions(install.join(name), run).unwrap();
         }
-        let fence = VaultFence::new(FenceConfig {
-            data_dir: home.join(".goat2"),
+        VaultFence::new(FenceConfig {
+            data_dir: std::fs::canonicalize(data_dir).unwrap(),
             env: HostEnv {
                 home: Some(home.clone()),
                 ..HostEnv::default()
@@ -314,7 +309,21 @@ exec \"$@\"
             }),
             chosen: std::sync::Arc::new(Default::default),
             running: Running::new(),
-        });
+        })
+    }
+
+    /// A session of `id` with a real decision and a machine that says it can put up the fence. Its driver confirmed the start
+    /// when `is_confirmed` says so.
+    async fn session(
+        home: &std::path::Path,
+        id: &ThreadId,
+        generation: u64,
+        is_confirmed: bool,
+    ) -> (std::sync::Arc<VaultFence>, SessionFenceState) {
+        let work = std::fs::canonicalize(home).unwrap().join("work");
+        let data_dir = home.join(".goat2");
+        std::fs::create_dir_all(data_dir.join("threads").join(id.as_str())).unwrap();
+        let fence = fence_in(home, &data_dir);
         let answer = fence.for_session(&SessionInput {
             thread: id.as_str(),
             mode: &RuntimeMode::FullAccess,

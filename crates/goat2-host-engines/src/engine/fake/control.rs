@@ -697,6 +697,22 @@ impl FakeEngine {
         self.shared.lock().expect("fake").start_skills.clone()
     }
 
+    pub(super) fn fence_state(&self) -> std::sync::MutexGuard<'_, Shared> {
+        (self.shared.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether each session start came with a request for the Vault fence, in order.
+    pub fn start_fences(&self) -> Vec<(ThreadId, bool)> {
+        self.fence_state().start_fences.clone()
+    }
+
+    pub fn set_vault_fence_support(
+        &self,
+        support: goat2_engine_api::vault_fence::VaultFenceSupport,
+    ) {
+        self.fence_state().vault_fence_support = support;
+    }
+
     pub fn start_targets(&self) -> Vec<Option<crate::engine::ProviderTarget>> {
         self.shared.lock().expect("fake").start_targets.clone()
     }

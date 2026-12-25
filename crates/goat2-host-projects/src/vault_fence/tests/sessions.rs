@@ -11,8 +11,8 @@ use goat2_engine_api::vault_fence::{
 use goat2_sandbox::{FenceStatus, FenceUnavailable};
 
 use super::super::{
-    SessionFence, SessionFenceState, SessionInput, VaultFence, ended_by, mcp_cache_folder,
-    needs_restart, session_status, vault_fence_for_this_thread,
+    FenceWatch, SessionFence, SessionFenceState, SessionGone, SessionInput, VaultFence, ended_by,
+    mcp_cache_folder, needs_restart, session_status, vault_fence_for_this_thread,
 };
 use super::{Host, file, link, policy_of, session};
 
@@ -586,4 +586,20 @@ fn a_session_on_linux_never_allows_automatic_use() {
     let (request, state) = start(&host.fence(), "t1");
     confirm(&request);
     assert!(!session_status(&state, 7).vault_auto_use_allowed());
+}
+
+/// Somebody who watches a session for an update must not be what holds the update up.
+#[test]
+fn a_watch_does_not_keep_a_session_on_the_list() {
+    let host = Host::new();
+    let fence = host.fence();
+    let (request, state) = start(&fence, "t1");
+    let watch = FenceWatch::of(&state).unwrap();
+    assert_eq!(watch.ended_by(), Ok(None));
+    assert!(fence.hold_for_install().is_none());
+    file(&host.install.join("goat2-host"), "another host");
+    assert_eq!(watch.ended_by(), Ok(Some(FenceUnavailable::InstallChanged)));
+    drop((request, state));
+    assert_eq!(watch.ended_by(), Err(SessionGone));
+    assert!(fence.hold_for_install().is_some());
 }

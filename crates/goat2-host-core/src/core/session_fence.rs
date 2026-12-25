@@ -13,8 +13,8 @@ use tokio::sync::oneshot;
 use super::Host;
 use super::actor::Msg;
 use crate::projects::vault_fence::{
-    self, FenceUnavailable, SessionFence, SessionFenceState, SessionInput, VaultFence, ended_by,
-    is_enforced, needs_restart,
+    self, FenceUnavailable, FenceWatch, SessionFence, SessionFenceState, SessionInput, VaultFence,
+    ended_by, is_enforced, needs_restart,
 };
 
 /// Keeps everything from starting behind the fence while an update switches links.
@@ -93,30 +93,32 @@ impl Host {
         if cfg!(target_os = "linux")
             && let Some(state) = &state
         {
-            self.end_after_an_update(&spec.thread_id, state.clone());
+            self.end_after_an_update(&spec.thread_id, state);
         }
         Ok(state.map(|state| Box::new(StartedFence::new(state, is_full_access))))
     }
 
     /// Something else than GOAT's own updater may switch the links, which takes a part of the fence away on Linux.
-    fn end_after_an_update(&self, thread: &ThreadId, state: SessionFenceState) {
+    fn end_after_an_update(&self, thread: &ThreadId, state: &SessionFenceState) {
+        let Some(mut watch) = FenceWatch::of(state) else {
+            return;
+        };
         let (host, thread) = (self.clone(), thread.clone());
         tokio::spawn(async move {
-            let mut state = state;
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                if host.is_shutting_down() || !is_fenced(thread.as_str()) {
+                if host.is_shutting_down() {
                     return;
                 }
-                let look = move || (ended_by(&state), state);
-                let Ok((ended, same)) = tokio::task::spawn_blocking(look).await else {
+                let look = move || (watch.ended_by(), watch);
+                let Ok((Ok(ended), same)) = tokio::task::spawn_blocking(look).await else {
                     return;
                 };
                 if ended == Some(FenceUnavailable::InstallChanged) {
                     host.end_session(&thread).await;
                     return;
                 }
-                state = same;
+                watch = same;
             }
         });
     }
@@ -142,7 +144,12 @@ impl Host {
                 .cloned()
                 .collect();
             let ends = threads.iter().map(|thread| self.end_session(thread));
-            let _ = tokio::time::timeout_at(deadline, futures_util::future::join_all(ends)).await;
+            // Commands that agents left in the background count as well, and nothing else ends them.
+            let ends = async {
+                futures_util::future::join_all(ends).await;
+                self.bg_processes().shutdown_all().await;
+            };
+            let _ = tokio::time::timeout_at(deadline, ends).await;
             match hold_for_install(&*fence, Duration::from_secs(2)).await {
                 Some(hold) => break hold,
                 // One that was about to start may be there now.
@@ -241,8 +248,33 @@ impl Host {
                     .is_ok_and(|(factory, target, _)| runs_there(factory, target)))
     }
 
+    /// [StartedFence::is_outdated] for a session that runs or was just started, and whether it runs without the fence although an
+    /// agent behind it made the thread. Then the next start is refused with the reason.
+    pub(crate) async fn is_fence_outdated(
+        &self,
+        thread: &ThreadId,
+        started: Option<&StartedFence>,
+        mode: &RuntimeMode,
+    ) -> bool {
+        if StartedFence::is_outdated(started, mode) {
+            return true;
+        }
+        if goat2_engine_api::vault_fence::active().is_none() || is_fenced(thread.as_str()) {
+            return false;
+        }
+        let (host, thread) = (self.clone(), thread.clone());
+        let asked = tokio::task::spawn_blocking(move || host.was_started_by_fenced(&thread));
+        asked.await.unwrap_or(true)
+    }
+
     /// Whether `thread` runs behind the fence now, or will when it starts. For work that a fenced agent gives it.
     pub async fn thread_runs_fenced(&self, thread: &ThreadId) -> bool {
+        // A turn that runs goes on as it began, whatever the thread is set to now.
+        let is_in_a_turn = (self.runtime_of(thread))
+            .is_some_and(|now| now.session_alive && now.active_run.is_some());
+        if is_in_a_turn {
+            return is_fenced(thread.as_str());
+        }
         let Some(card) = self.inner.store.card(thread) else {
             return false;
         };

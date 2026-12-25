@@ -24,6 +24,7 @@ const SETTINGS: &str = "only a person changes these settings";
 const MACHINES: &str = "it acts on other machines";
 const LATER: &str = "what it starts later could run without it";
 const DESKTOP: &str = "apps and phones are not behind it";
+const NOT_FENCED: &str = "the other thread does not run behind it";
 
 fn rule(path: &str) -> Option<Rule> {
     use Rule::{Allow, Refuse, Target};
@@ -101,7 +102,7 @@ fn names_a_machine(args: &Value) -> bool {
 
 /// The thread that a call gives work to, when it is another one.
 fn target_of<'a>(caller: &Caller, args: &'a Value) -> Option<&'a str> {
-    ["threadId", "peerId"]
+    ["threadId", "peerId", "continueFrom"]
         .into_iter()
         .find_map(|name| args.get(name)?.as_str())
         .filter(|thread| *thread != caller.thread_id.as_str())
@@ -119,6 +120,27 @@ pub(super) async fn check(
     if !is_fenced(caller.thread_id.as_str()) {
         return Ok(());
     }
+    check_call(host, caller, path, entry, args).await?;
+    // Each of them is a call of task.create, and the tool makes them itself.
+    let tasks = args.get("tasks").and_then(Value::as_array);
+    if path == "thread_group.spawn"
+        && let Some(tasks) = tasks
+    {
+        for task in tasks {
+            check_call(host, caller, "task.create", entry, task).await?;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::result_large_err)] // reason: as for check
+async fn check_call(
+    host: &dyn McpHost,
+    caller: &Caller,
+    path: &str,
+    entry: &Value,
+    args: &Value,
+) -> Result<(), SurfaceResult> {
     let changes = entry["effect"].as_str() != Some("read");
     let refused = |why: &str| Err(refusal(path, why));
     if (changes || READS_FILES.contains(&path)) && names_a_machine(args) {
@@ -128,16 +150,21 @@ pub(super) async fn check(
         return Ok(());
     }
     match rule(path) {
-        Some(Rule::Allow) => {}
+        // The next turn of a child that is there already runs as that child does.
+        Some(Rule::Allow) if args.get("continueFrom").is_none_or(Value::is_null) => {}
         Some(Rule::Refuse(why)) => return refused(why),
         None => return refused("nobody has decided yet whether it is safe there"),
-        Some(Rule::Target) => {
+        Some(Rule::Allow | Rule::Target) => {
             if let Some(thread) = target_of(caller, args)
                 && !host.thread_runs_fenced(thread).await
             {
-                return refused("the other thread does not run behind it");
+                return refused(NOT_FENCED);
             }
         }
+    }
+    // The link says that a fenced agent made the thread, which decides how it starts.
+    if path == "thread.organize" && args.get("action").and_then(Value::as_str) == Some("detach") {
+        return refused("the thread would no longer be known as one that such an agent started");
     }
     // A folder of its choice would be made and filled by GOAT.
     if path == "project.clone" && args.get("targetDir").is_some_and(|dir| !dir.is_null()) {

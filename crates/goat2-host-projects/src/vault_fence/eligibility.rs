@@ -144,9 +144,13 @@ pub fn is_enforced(state: &SessionFenceState, generation: u64) -> bool {
 /// fence does not hide.
 /// Asked before every turn, every MCP call and every automatic use of a secret.
 pub fn ended_by(state: &SessionFenceState) -> Option<FenceUnavailable> {
-    let Start::Fenced { lease, .. } = &state.start else {
-        return None;
-    };
+    match &state.start {
+        Start::Fenced { lease, .. } => why_ended(lease),
+        Start::Unfenced(_) => None,
+    }
+}
+
+fn why_ended(lease: &SessionLease) -> Option<FenceUnavailable> {
     if lease.retired.load(Ordering::SeqCst) {
         return Some(FenceUnavailable::ModeChanged);
     }
@@ -158,6 +162,32 @@ pub fn ended_by(state: &SessionFenceState) -> Option<FenceUnavailable> {
         && (lease.records.display_sockets()).is_none_or(|now| lease.hidden.has_new(&now));
     is_new.then_some(FenceUnavailable::ServiceAppeared)
 }
+
+/// Looks at a session's fence without keeping the session on the list of what runs, which would hold up every update.
+#[derive(Debug)]
+pub struct FenceWatch(Weak<SessionLease>);
+
+impl FenceWatch {
+    /// None without a fence.
+    pub fn of(state: &SessionFenceState) -> Option<Self> {
+        match &state.start {
+            Start::Fenced { lease, .. } => Some(Self(Arc::downgrade(lease))),
+            Start::Unfenced(_) => None,
+        }
+    }
+
+    /// The same as [ended_by]. Err when the session is gone.
+    pub fn ended_by(&self) -> Result<Option<FenceUnavailable>, SessionGone> {
+        self.0
+            .upgrade()
+            .map(|lease| why_ended(&lease))
+            .ok_or(SessionGone)
+    }
+}
+
+/// Nothing holds the session any more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionGone;
 
 /// Whether a session has to restart before its next turn although its own thread asked for nothing: the setting was
 /// turned off or on again, or GOAT now starts a program without the fence that this session could still change.

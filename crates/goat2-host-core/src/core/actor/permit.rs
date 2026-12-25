@@ -336,10 +336,15 @@ impl Actor {
             }
         }
         let runtime = self.host.runtime_of(&self.id).unwrap_or_default();
-        let fence_changed = crate::core::session_fence::StartedFence::is_outdated(
-            runtime.vault_fence.as_deref(),
-            &engine.runtime_mode,
-        ) && !next_input_is_continuation;
+        let fence_changed = self.session.is_some()
+            && self
+                .host
+                .is_fence_outdated(
+                    &self.id,
+                    runtime.vault_fence.as_deref(),
+                    &engine.runtime_mode,
+                )
+                .await;
         if (rotate.is_some()
             || pending_handoff_fresh
             || fence_changed

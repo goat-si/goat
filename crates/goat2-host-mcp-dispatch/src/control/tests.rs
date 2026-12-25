@@ -25,6 +25,8 @@ use crate::stall::StallRecorder;
 use crate::store::LaneAStore;
 
 mod secret_fetch;
+#[cfg(unix)]
+mod vault_fence_sessions;
 
 const VALID_PEN_NODE_ID: &str = "abcdefghijklmnopqrstuvwxyz";
 const SAMPLE_TOKEN: &str = "sk-ant-api03-secretvalue1234567890abcdef";
