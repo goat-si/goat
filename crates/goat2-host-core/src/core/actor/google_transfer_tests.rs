@@ -187,6 +187,31 @@ async fn a_vendor_gets_page_text_only_when_every_chat_may_go_there() {
     r.host.shutdown().await;
 }
 
+/// Chats of linked machines have no marks here, so they need consent for every app, also while no machine is linked:
+/// one can be linked during a call.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vendor_gets_linked_chats_only_with_consent_for_every_app() {
+    use goat2_host_ports::connectors::google_ai_transfer::WORKSPACE_CONNECTORS;
+    let r = rig(None).await;
+    let may = || r.host.may_send_every_workspace_app_to_id("codex");
+    assert!(r.host.may_send_any_thread_to_id("codex", true));
+    assert!(!may(), "nothing is held here, and still nobody agreed");
+    for app in WORKSPACE_CONNECTORS {
+        assert!(!may(), "{app} is missing");
+        consent(&r.host, app, true);
+    }
+    assert!(may());
+    let agreed = r.host.workspace_data_changes();
+    consent(&r.host, "gmail", false);
+    assert!(!may());
+    assert_ne!(
+        r.host.workspace_data_changes(),
+        agreed,
+        "a running call looks again"
+    );
+    r.host.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn consent_withdrawn_after_the_last_check_still_stops_the_turn() {
     let slot: Arc<std::sync::Mutex<Option<Host>>> = Arc::default();
