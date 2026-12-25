@@ -17,6 +17,9 @@ import { useWebLocale } from "../i18n/index.ts";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { BootScreen } from "../shell/BootScreen.tsx";
 import { SidebarResizeHandle, type useThreadSidebarWidth } from "../surfaces.shell.ts";
+import { UpdateReadyBanner } from "../desktop/RestartCoordinators.tsx";
+import type { DesktopUpdatesStore } from "../desktop/desktopUpdates.ts";
+import { V1Boundary } from "../surfaces.ts";
 
 /** Card-driven workspace effects subscribe to the host directly: thread read baselines (threads/readState.ts), remote threads' read marks sent to the machine that
  * owns them (threads/useRemoteReadSync.ts), and the desktop bridges (deep links, the power-save hold while a local run
@@ -127,6 +130,19 @@ export function WorkspaceStatusBannerFallback() {
         </div>
       ))}
     </div>
+  );
+}
+
+/**
+ * The rows between the top bar and the page. A ready update comes first: a connection lost after it then moves the page
+ * and not its Restart button. status is false where the thread or the bot chat shows the host's state itself.
+ */
+export function WorkspaceBannerRows({ status, updates }: { readonly status: boolean; readonly updates?: DesktopUpdatesStore | undefined }) {
+  return (
+    <>
+      <V1Boundary style={{ display: "contents" }}><UpdateReadyBanner {...(updates ? { store: updates } : {})} /></V1Boundary>
+      {status ? <WorkspaceStatusBannerFallback /> : null}
+    </>
   );
 }
 

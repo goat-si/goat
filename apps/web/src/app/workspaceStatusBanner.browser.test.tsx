@@ -10,7 +10,9 @@ import { FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import * as P from "../paper/parts.tsx";
-import { WorkspaceStatusBannerFallback } from "./workspaceParts.tsx";
+import type { DesktopUpdateState, Goat2DesktopBridge } from "../env.d.ts";
+import { createDesktopUpdatesStore, type DesktopUpdatesStore } from "../desktop/desktopUpdates.ts";
+import { WorkspaceBannerRows } from "./workspaceParts.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -20,7 +22,7 @@ afterEach(() => cleanup());
 // discipline-allow: test-fixed-sleep a few frames so the fake host's state reaches React and the layout, no fake child
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
 
-async function mount(width: number) {
+async function mount(width: number, updates?: DesktopUpdatesStore) {
   const fake = new FakeHost(demoWorld());
   const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
   const host = document.createElement("div");
@@ -32,7 +34,7 @@ async function mount(width: number) {
   cleanup = async () => { await act(async () => root.unmount()); host.remove(); client.close(); };
   await act(async () => root.render(
     <HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-06T01:15:00Z") }}>
-      <P.Frame top={<><P.TopBar>{null}</P.TopBar><WorkspaceStatusBannerFallback /></>} rail={<div style={{ width: 44 }}>{button("rail")}</div>}
+      <P.Frame top={<><P.TopBar>{null}</P.TopBar><WorkspaceBannerRows status updates={updates} /></>} rail={<div style={{ width: 44 }}>{button("rail")}</div>}
         sidebar={<div style={{ width: 236 }}>{button("search")}</div>} main={<div style={{ display: "flex", flex: 1, justifyContent: "space-between" }}>{button("back")}{button("tab")}</div>} />
     </HostProvider>,
   ));
@@ -74,3 +76,38 @@ it("the page moves once, not with every turn between lost and reconnecting", asy
   expect(page.host.querySelector("[data-workspace-status-banner-fallback] > div:first-child [data-status-banner]")?.getAttribute("data-status-banner")).toBe("reconnecting");
   expect(top()).toBe(lost);
 });
+
+async function readyUpdate() {
+  const state = { status: "ready", seq: 1, stagedVersion: "2.9.0", downloadedVersion: "2.9.0", availableVersion: "2.9.0", pendingRestartReason: null, installPolicy: "ask" } as unknown as DesktopUpdateState;
+  const store = createDesktopUpdatesStore(() => ({ getUpdateState: async () => state, onUpdateState: () => () => {} }) as unknown as Goat2DesktopBridge);
+  store.subscribe(() => {});
+  await store.refresh();
+  return store;
+}
+
+for (const width of [1440, 768]) {
+  it("a ready update takes its own row, and a lost connection adds one below it, at " + width, async () => {
+    const page = await mount(width, await readyUpdate());
+    const free = (above: Element) => {
+      for (const name of ["rail", "search", "back", "tab"]) {
+        expect(page.hit(name), name).toBe(page.probe(name));
+        expect(page.probe(name).getBoundingClientRect().top, name).toBeGreaterThanOrEqual(above.getBoundingClientRect().bottom);
+      }
+    };
+    const update = page.host.querySelector<HTMLElement>("[data-update-ready-banner]")!;
+    free(update);
+    const restart = update.querySelector<HTMLElement>("[data-update-ready-restart]")!;
+    const before = restart.getBoundingClientRect().top;
+
+    page.fake.drop();
+    await settle();
+    const lost = page.host.querySelector<HTMLElement>("[data-status-banner='host-crash']")!;
+    expect(lost.getBoundingClientRect().top).toBeGreaterThanOrEqual(update.getBoundingClientRect().bottom);
+    free(lost);
+    expect(restart.getBoundingClientRect().top, "Restart stays under the pointer").toBe(before);
+    for (const button of [restart, lost.querySelector<HTMLElement>("[data-status-banner-action='reconnect']")!]) {
+      const at = button.getBoundingClientRect();
+      expect(button.contains(document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2))).toBe(true);
+    }
+  });
+}
