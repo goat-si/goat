@@ -113,7 +113,12 @@ Push notifications, `GoatBotPageProjection*.swift`, `GoatBotReplyText.kt`, `apps
 
 ## Verification Proofs
 
-None yet.
+- 2026-12-25, audit round 2 on 4d128836e0: PASS, 0 P0 and 0 P1. Its P2 notes are taken into the work: names pinned by any test of the FFI crate keep their export,
+  a leading U+FEFF answers "not an approval code", a preference patch succeeds in memory without the library, a default settings snapshot is never
+  sent to a computer, and shared types stay in `src/main`.
+- iOS scoring, old Swift code against the new stand-in, 180,000 random cases in a scratch program: ASCII 60,000 and international text 60,000 with 0 differences.
+  With emoji 2,974 of 60,000 scores differ, because iOS counted Unicode scalars where Android and Rust count UTF-16 units. Six of them went from no match
+  to a match: the old code missed a Korean initial next to a joined emoji. This is a small change a person could see on iOS.
 
 ## Open Gaps
 
