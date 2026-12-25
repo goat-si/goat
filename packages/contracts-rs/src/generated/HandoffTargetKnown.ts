@@ -3,4 +3,16 @@
 /**
  * The target kinds this build knows.
  */
-export type HandoffTargetKnown = { "kind": "browser", tabId: string, } | { "kind": "desktop", controlId: string, } | { "kind": "phone", deviceId: string, };
+export type HandoffTargetKnown = { "kind": "browser", tabId: string, } | { "kind": "desktop", controlId: string, } | { "kind": "phone", deviceId: string, } | { "kind": "mcp_sign_in",
+/**
+ * The server's name in the host's settings.
+ */
+server: string,
+/**
+ * The connector account to sign in, absent for a server with one sign-in.
+ */
+accountId?: string,
+/**
+ * The sign-in works, and the server asks for more permissions.
+ */
+moreAccess?: boolean, };

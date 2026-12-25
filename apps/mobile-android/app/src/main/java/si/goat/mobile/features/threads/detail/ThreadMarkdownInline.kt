@@ -228,7 +228,7 @@ internal fun parseInlineMarkdownTokens(
 
         // 7. Bare URL or bare goat-thread:// / t3-thread:// reference
         val precededByWord = i > 0 && raw[i - 1].isLetterOrDigit()
-        if (allowLinks && !precededByWord && (ch == 'h' || ch == 'g' || ch == 't')) {
+        if (allowLinks && !precededByWord && (ch == 'h' || ch == 'g' || ch == 't' || ch == 'c')) {
             val match = BARE_URL_OR_THREAD_REGEX.matchAt(raw, i)
             if (match != null) {
                 val boundedRaw = if (match.range.last >= lineEnd) raw.substring(i, lineEnd) else match.value

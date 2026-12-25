@@ -452,6 +452,17 @@ pub(super) fn merge_monotonic_token_usage(
 }
 
 impl State {
+    /// The turn of a caller that has just checked that one is active.
+    #[track_caller]
+    pub(super) fn active_turn(&self) -> &ActiveTurn {
+        self.turn.as_ref().expect("turn")
+    }
+
+    #[track_caller]
+    pub(super) fn active_turn_mut(&mut self) -> &mut ActiveTurn {
+        self.turn.as_mut().expect("turn")
+    }
+
     /// Process-bound work tracked inside [State] that stopping this session would interrupt.
     pub(super) fn has_pending_work(&mut self, now: std::time::Instant, hold: Duration) -> bool {
         self.turn.is_some()

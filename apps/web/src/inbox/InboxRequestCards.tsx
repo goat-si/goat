@@ -30,7 +30,7 @@ import { CodeCellApprovalContext } from "../requests/CodeCellApprovalContext.tsx
 import { McpApprovalSummaryLine } from "../requests/McpApprovalSummaryLine.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { hasBlockingShortcutOverlay } from "../keybindingsStore";
-import { HandoffCard, type HandoffResolveAction } from "../components/chat/HandoffCard.tsx";
+import type { HandoffResolveAction } from "../components/chat/HandoffCard.tsx";
 import { SecretRequestCard } from "../secrets/deferredSecretRequestCard.tsx";
 import {
   ComputerUseApprovalDock,
@@ -39,7 +39,8 @@ import {
   type ComputerUseApprovalDecision,
 } from "../cua/ComputerUseApprovalDock.tsx";
 import { DockSigninDrawer, openDefaultComputerUseSettings } from "../dock/DockQueueChrome.tsx";
-import { extractSafeHttpsUrl, toDockHandoff, toDockSecretItem, toSecretHostFacts } from "../dock/dockItems.ts";
+import { extractSafeHttpsUrl, toDockSecretItem, toSecretHostFacts } from "../dock/dockItems.ts";
+import { DockHandoffCard } from "../dock/DockHandoffCard.tsx";
 import {
   HANDOFF_QUESTION_ID,
   KNOWN_APPROVAL_DECISIONS,
@@ -312,14 +313,12 @@ export function HandoffCardBody({
     const machinePatch = machine ? { machine } : {};
     return (
       <section data-inbox-question-card={requestId} className="goat2-inbox-card">
-        <HandoffCard
+        <DockHandoffCard
           key={requestId}
-          environmentId={GOAT2_ENVIRONMENT_ID}
-          handoff={toDockHandoff(threadId, handoffEntry, t("dock.handoff.header"))}
-          inherited={false}
-          layout="dock"
-          offline={disabled || submitting}
-          location={handoffEntry.handoff.location}
+          threadId={threadId}
+          entry={handoffEntry}
+          machine={machine}
+          disabled={disabled || submitting}
           {...(hostClient
             ? {
                 onTakeOver: async () => {

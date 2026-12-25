@@ -22,7 +22,7 @@ fn nullable(v: Option<&Value>) -> Result<Value, ForgeError> {
         None => Err(ForgeError::Transport),
     }
 }
-async fn get(cx: &Ctx, path: String) -> Result<Value, ForgeError> {
+pub(super) async fn get(cx: &Ctx, path: String) -> Result<Value, ForgeError> {
     let r = cx
         .rest(Rest::get("readWorkflowRuns", path).conditional())
         .await
@@ -34,7 +34,7 @@ async fn get(cx: &Ctx, path: String) -> Result<Value, ForgeError> {
         .filter(Value::is_object)
         .ok_or(ForgeError::Transport)
 }
-fn matching(run: &Value, key: &Key<'_>, head: &str) -> bool {
+pub(super) fn matching(run: &Value, key: &Key<'_>, head: &str) -> bool {
     run["head_sha"] == head
         && run["repository"]["full_name"]
             .as_str()

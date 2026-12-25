@@ -58,7 +58,7 @@ impl EngineSession for AcpSession {
         let shared = &self.shared;
         let _gate = shared.wake_gate.lock().expect("wake gate");
         let (turn_id, wake) = {
-            let mut state = shared.state.lock().expect("state");
+            let mut state = shared.state();
             let can_start = !shared.exited.load(Ordering::SeqCst)
                 && !shared.closing.load(Ordering::SeqCst)
                 && state.turn.is_none();
@@ -193,7 +193,7 @@ impl EngineSession for AcpSession {
         let steer_ids: Vec<InputId> = inputs.iter().map(|i| i.input_id.clone()).collect();
         let mut boundary_events = Vec::new();
         let (prompt_seq, prev_prompt_seq) = {
-            let mut state = shared.state.lock().expect("state");
+            let mut state = shared.state();
             if !state.pending.is_empty() {
                 return SteerResult::Declined {
                     reason: "the running turn is waiting for a permission or question answer"
@@ -273,7 +273,7 @@ impl EngineSession for AcpSession {
             }
             Err(not_sent) => {
                 {
-                    let mut state = shared.state.lock().expect("state");
+                    let mut state = shared.state();
                     if let Some(turn) = state.turn.as_mut()
                         && turn.turn_id == turn_id
                     {
@@ -305,14 +305,14 @@ impl EngineSession for AcpSession {
         // turn not yet registered is declined and a prompt not yet written is withdrawn. Once the
         // start is accepted the host stops that turn by its id.
         if turn_id.is_empty() {
-            let mut state = shared.state.lock().expect("state");
+            let mut state = shared.state();
             if state.starting {
                 state.starting_stopped = true;
             }
             return Ok(());
         }
         {
-            let mut state = shared.state.lock().expect("state");
+            let mut state = shared.state();
             if state
                 .turn
                 .as_ref()
@@ -332,7 +332,7 @@ impl EngineSession for AcpSession {
         let settled = {
             let mut out = Vec::new();
             let settled = {
-                let mut state = shared.state.lock().expect("state");
+                let mut state = shared.state();
                 let settled = match state.turn.as_mut() {
                     Some(turn) if turn.turn_id == turn_id && turn.prompt_settled.is_some() => {
                         turn.interrupted = true;
@@ -396,7 +396,7 @@ impl EngineSession for AcpSession {
         let mut settled_rx = {
             let mut out = Vec::new();
             let rx = {
-                let mut state = shared.state.lock().expect("state");
+                let mut state = shared.state();
                 let Some(turn) = state.turn.as_mut() else {
                     return Ok(());
                 };
@@ -434,9 +434,7 @@ impl EngineSession for AcpSession {
             .is_ok();
         if shared.flavor.settles_prompt_on_cancel() {
             let prompt_seq = shared
-                .state
-                .lock()
-                .expect("state")
+                .state()
                 .turn
                 .as_ref()
                 .filter(|t| t.turn_id == turn_id)
@@ -468,7 +466,7 @@ impl EngineSession for AcpSession {
             // the turn deterministically as Interrupted, and hard-terminate + reap the wedged
             // process group before returning so the next turn respawns a clean session.
             let prompt_seq = {
-                let mut state = shared.state.lock().expect("state");
+                let mut state = shared.state();
                 if let Some(turn) = state.turn.as_mut().filter(|t| t.turn_id == turn_id) {
                     turn.abort_prompts();
                     Some(turn.prompt_seq)
@@ -494,7 +492,7 @@ impl EngineSession for AcpSession {
         // request gone before the decline is recorded (STEER-01).
         let mut out = Vec::new();
         let (pending, permission) = {
-            let mut guard = self.shared.state.lock().expect("state");
+            let mut guard = self.shared.state();
             let state = &mut *guard;
             let pending = state
                 .pending
@@ -672,7 +670,7 @@ impl EngineSession for AcpSession {
         let redaction = Arc::clone(&self.shared.tool_redaction);
         let parent_session_id = self.shared.session_id.get().cloned();
         let (child, item_title, unbound_lookup, live_fallback) = {
-            let state = self.shared.state.lock().expect("state");
+            let state = self.shared.state();
             let child = state.subagents.child_session_of_item(item_id);
             let title = state.subagents.title_of_item(item_id);
             let unbound = state.subagents.unbound_lookup_for_item(item_id);
@@ -785,7 +783,7 @@ impl EngineSession for AcpSession {
         {
             return true;
         }
-        let mut state = self.shared.state.lock().expect("state");
+        let mut state = self.shared.state();
         state.has_pending_work(
             std::time::Instant::now(),
             self.shared.background_command_hold,

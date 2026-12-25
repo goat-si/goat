@@ -625,6 +625,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
             gatedFlow(false, SharingStarted.WhileSubscribed(5_000L)) { it.observeAwaitingUser(environmentId, threadId) }
         }
     override fun heldThreadRefs() = currentClient()?.heldThreadRefs().orEmpty()
+    override fun threadsOnCodexSession(session: String) = currentClient()?.threadsOnCodexSession(session).orEmpty()
 
     // ArtifactParityHost
     override fun subscribeArtifacts(environmentId: String): String? = currentAs<ArtifactParityHost>()?.subscribeArtifacts(environmentId)

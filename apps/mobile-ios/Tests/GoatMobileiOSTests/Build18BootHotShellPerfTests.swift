@@ -768,7 +768,7 @@ final class Build18BootHotShellPerfTests: XCTestCase {
         )
         XCTAssertFalse(client.supportsFleetThreadPages(for: "env-hub"))
 
-        // 7. `socketStateChanged("connected")` before `phone_hello` upgrades `crossMachineLaunchChildren` via raw
+        // 7. A `phone_hello` after the wait for it is over upgrades `crossMachineLaunchChildren` via raw
         //    `sendRawText` (no duplicate `bridge.subscribeTopic` / Rust replay entry), and stale frames from the
         //    superseded earlier `subId` are ignored and lazily unsubscribed (C-Gate R2 #1).
         let spy2 = FleetSubscribeSpyBridge()
@@ -790,6 +790,7 @@ final class Build18BootHotShellPerfTests: XCTestCase {
             drained.fulfill()
         }
         wait(for: [drained], timeout: 2.0)
+        XCTAssertTrue(client2.sendHeldFirstCards(environmentID: "env-hub", socketID: "sock-early"), "what the end of the wait does")
         spy2.clearRecorded()
         client2.frames.handleInboundFrame(
             environmentID: "env-hub",

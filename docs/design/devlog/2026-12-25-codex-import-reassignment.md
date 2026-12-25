@@ -155,7 +155,7 @@ interrupted. Turns made later in Codex do not appear in GOAT, and the guide says
 | Client core (Rust) | `contract_verify/tables.rs`, `rpc/remote_gates_tables.rs`, `rpc/tests_envelope.rs`, link parser, minted id shape `codex-<uuid>` |
 | Links | `threadLinks.ts`, `threadLinkPaste.ts`, `markdownPipeline.ts` allow list, `markdown_ffi/security.rs`, `goat2-client-markdown` |
 | Web, desktop | Lazy import dialog (Settings and the projects view, with a machine choice), lazy project picker, links, en and ko strings, fake host |
-| iOS, Android | Links only, through the shared Markdown parser. The follow-up with the import and move screens also adds the three frames to the fallback tables for builds without the Rust core (`MobileWireRoutingBridge.swift`, `MobileWireFfi.kt`), which already lack `delete_finished_threads` |
+| iOS, Android | Links through the shared Markdown parser. The project move, the three frames in the fallback tables and bare Codex links landed separately in #7376. The import screen is a follow-up |
 | Parity and docs | `surface-parity.json`, `client-parity-pairs.json` with a shared link vector, `docs/user-guides/moving-from-codex.md` |
 
 ## Tests
