@@ -1108,7 +1108,8 @@
     <string name="b23_set_preview_scale">메시지, 라벨, 제목이 이 크기에 맞춰 조정됩니다.</string>
     <string name="b23_set_quiet_hours_desc">설정한 방해 금지 시간에는 긴급하지 않은 알림을 음소거합니다.</string>
     <string name="b23_set_needs_you_desc">승인, 질문, 로그인 코드는 계속 알립니다.</string>
-    <string name="b23_set_only_away_desc">데스크톱에서 GOAT을 사용하는 동안에는 휴대폰이 울리지 않게 합니다.</string>
+    <string name="b23_set_only_away_desc">컴퓨터를 켜 두거나 사용 중이어도 모바일 기기로 알림을 보냅니다.</string>
+    <string name="b23_set_only_away_on_desc">컴퓨터를 사용하는 동안에는 알림을 미뤘다가 자리를 비우면 보냅니다.</string>
     <string name="b23_set_hide_previews">알림 미리보기 숨기기</string>
     <string name="b23_set_hide_previews_desc">푸시 및 데스크톱 알림에서 메시지 일부를 숨기고 일반 알림 문구를 표시합니다.</string>
     <string name="b23_set_themes_light">테마(라이트)</string>

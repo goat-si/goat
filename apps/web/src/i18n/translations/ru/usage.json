@@ -43,6 +43,7 @@
   "usage.fleet.statusUnreachable": "Нет ответа",
   "usage.fleet.statusUnsupported": "Старый GOAT",
   "usage.fleet.thisMachine": "Эта машина",
+  "usage.fleet.totalCovers": "В итогах учтено машин: {reported} из {total}. Остальные прочитать не удалось.",
   "usage.fleet.unattributedAccount": "Не определен",
   "usage.fleet.updatedVia": "Обновлено {time} · через {machine}",
   "usage.header.allProviders": "Все провайдеры",

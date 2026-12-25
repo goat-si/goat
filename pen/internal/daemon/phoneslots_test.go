@@ -26,6 +26,11 @@ type slotNode struct {
 
 func newSlotNode(t *testing.T, progKey []byte) *slotNode {
 	t.Helper()
+	return newSlotNodeWith(t, progKey, func(*Options) {})
+}
+
+func newSlotNodeWith(t *testing.T, progKey []byte, with func(*Options)) *slotNode {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	ra, rb := relaytest.New(), relaytest.New()
@@ -40,7 +45,10 @@ func newSlotNode(t *testing.T, progKey []byte) *slotNode {
 		t.Fatal(err)
 	}
 	counts := make(chan int, 256)
-	n := startWith(t, ctx, ra, st, func(o *Options) { o.PhoneSlots = func(total int) { counts <- total } })
+	n := startWith(t, ctx, ra, st, func(o *Options) {
+		o.PhoneSlots = func(total int) { counts <- total }
+		with(o)
+	})
 	if err := rb.WaitOnline(ctx, n.d.NodeID()); err != nil {
 		t.Fatal(err)
 	}

@@ -18,12 +18,8 @@ import {
   type ControlSettingsTab,
 } from "./ControlSettingsPage.tsx";
 
-vi.mock("./scopedHostSettings.ts", () => ({
-  useScopedHostSettingsFeed: () => ({
-    liveSettings: { computerUseEnabled: true, enableAgentBrowserAccess: false },
-    status: "ready",
-  }),
-}));
+const feed = vi.hoisted(() => ({ value: { liveSettings: { computerUseEnabled: true, enableAgentBrowserAccess: false } as object | null, status: "live" } }));
+vi.mock("./scopedHostSettings.ts", () => ({ useScopedHostSettingsFeed: () => feed.value }));
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -54,6 +50,17 @@ afterEach(() => {
 });
 
 describe("ControlSettingsPage (Unified 3-Tab Hub)", () => {
+  it("says neither on nor off before the host answered", () => {
+    const answered = feed.value;
+    feed.value = { liveSettings: null, status: "loading" };
+    try {
+      const pills = mount(<ControlSettingsHub activeTab="computer" onSelectTab={() => {}}>{null}</ControlSettingsHub>).querySelector("[data-control-hub-status-pills]")!.textContent!;
+      expect(pills).toBe("Loading…Loading…");
+    } finally {
+      feed.value = answered;
+    }
+  });
+
   it("resolves /settings/control alias tabs to canonical Control routes while preserving scopeMachine", () => {
     const scope = { scopeMachine: "node-mac-studio" };
     expect(resolveSettingsRoute(SETTINGS_CONTROL_PATH, scope)).toMatchObject({

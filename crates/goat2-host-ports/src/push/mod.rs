@@ -1,11 +1,13 @@
 //! The host-free half of goat2-host-core `push/`: the push signer and its stored credentials (pure,
 //! moved for host-core-src-lines; goat2-host-core re-exports both at `push::{sign, credentials}`).
 
+pub mod content;
 pub mod credentials;
+mod deliver;
 pub mod dismiss;
 pub mod doorbell;
 pub mod phone_alerts;
-pub mod preview;
+
 pub mod ring;
 pub mod seal_store;
 mod send;

@@ -349,6 +349,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::UnsnoozeThread { .. }
         | ClientFrame::SetAutoSettle { .. }
         | ClientFrame::SetThreadParent { .. }
+        | ClientFrame::SetThreadProject { .. }
         | ClientFrame::PinThread { .. }
         | ClientFrame::UnpinThread { .. }
         | ClientFrame::ReorderPinnedThread { .. }
@@ -496,6 +497,10 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         } => PhoneFramePolicy::LocalUiOnly,
         // The GOAT 1 import reads a GOAT 1 data folder on this computer (#5518): desktop only.
         ClientFrame::ImportGoat1Threads { .. } => PhoneFramePolicy::LocalUiOnly,
+        // Import from Codex reads the person's Codex folder: desktop only too (#7315).
+        ClientFrame::ListCodexThreads { .. } | ClientFrame::ImportCodexThreads { .. } => {
+            PhoneFramePolicy::LocalUiOnly
+        }
         ClientFrame::RescanGlobalSkills { .. }
         | ClientFrame::ImportFromDev { .. }
         | ClientFrame::DismissDevImportOffer { .. }

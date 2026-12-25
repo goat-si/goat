@@ -934,7 +934,7 @@ impl PoolInner {
     }
 }
 
-/// Every [HttpPool] of the process (weakly), for [close_idle_everywhere].
+/// Every [HttpPool] of the process (weakly), for [close_idle_everywhere] and [evict_process_pools].
 fn process_pools() -> &'static Mutex<Vec<std::sync::Weak<PoolInner>>> {
     static ALL: std::sync::OnceLock<Mutex<Vec<std::sync::Weak<PoolInner>>>> =
         std::sync::OnceLock::new();
@@ -959,6 +959,15 @@ pub async fn close_idle_everywhere(phone_key: &str, node_id: &str) -> usize {
     )
     .await;
     n
+}
+
+/// [HttpPool::evict] on every pool of the process: idle sessions of the old network path. Returns how many it closed.
+pub fn evict_process_pools() -> usize {
+    let pools: Vec<Arc<PoolInner>> = lock(process_pools())
+        .iter()
+        .filter_map(std::sync::Weak::upgrade)
+        .collect();
+    pools.iter().map(PoolInner::evict).sum()
 }
 
 fn fail_waiters(np: &mut NodePool, err: PoolError) {

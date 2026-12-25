@@ -3471,6 +3471,23 @@
       ],
       "type": "object"
     },
+    "CodexCatalogCursor": {
+      "additionalProperties": false,
+      "description": "Where the next catalog page starts: the last row of the page before it.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "updatedAt",
+        "id"
+      ],
+      "type": "object"
+    },
     "CodexHookStateUpdate": {
       "additionalProperties": false,
       "description": "One hook trust or enablement mutation in a `codex_hooks` update batch.",
@@ -4650,14 +4667,14 @@
         },
         "heldEscalationSecs": {
           "default": 30,
-          "description": "Seconds to hold a `needs_you` mobile push while a desktop window is actively focused\n(`0..=300`, `0` disables holding).",
+          "description": "Seconds to hold a `needs_you` mobile push while a desktop window is actively focused\n(`0..=300`, `0` disables holding). Used only with `when_away`.",
           "format": "uint32",
           "maximum": 300,
           "minimum": 0,
           "type": "integer"
         },
         "hidePreviews": {
-          "description": "When `true`, redact sensitive message body/snippet previews from outbound push alerts and\ndesktop notification banners, replacing them with a generic calm placeholder while keeping\nthread routing and notification delivery intact (default `false`).",
+          "description": "When `true`, redact sensitive message body/snippet previews from outbound push alerts and\ndesktop notification banners while keeping thread routing and notification delivery intact\n(default `false`). Phones get no text at all and word the alert themselves.",
           "type": "boolean"
         },
         "muteExemptNeedsYou": {
@@ -4665,10 +4682,23 @@
           "description": "When `true` (default), `needs_you` asks bypass quiet hours.",
           "type": "boolean"
         },
+        "phoneDelivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PhoneDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When alerts go to the phone; absent means `always`. A host that knows this member always sends it."
+        },
         "phoneOnlyWhenAway": {
-          "default": true,
-          "description": "Only send non-urgent mobile pushes when the person is away from desktop (default `true`).",
-          "type": "boolean"
+          "description": "The mirror of [Self::phone_delivery] for apps that predate it: true means `when_away`. A host always sends\nit; an app that writes [Self::phone_delivery] writes both.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "quietHours": {
           "anyOf": [
@@ -6529,6 +6559,21 @@
         "resume"
       ],
       "type": "string"
+    },
+    "PhoneDelivery": {
+      "description": "When this computer's alerts go to the person's phone ([HostNotificationSettings::phone_delivery]).",
+      "oneOf": [
+        {
+          "const": "always",
+          "description": "Right away, also while the computer is on or in use.",
+          "type": "string"
+        },
+        {
+          "const": "when_away",
+          "description": "Alerts wait while the person uses this computer and go out once they step away.",
+          "type": "string"
+        }
+      ]
     },
     "PhoneProtectedApps": {
       "additionalProperties": false,
@@ -15992,6 +16037,13 @@
     {
       "description": "Records the person's read position: the host keeps `lastReadSeq` per thread in\n`~/.goat2/ui-state.json` (batched writes), never in the thread log. Cards then derive\n`unread` from it.",
       "properties": {
+        "attended": {
+          "description": "Whether a person was there (host_status readAttended); absent means true. false only moves the read\nmark: the person's phone keeps its alert until an attended read, which may name the same seq.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
@@ -16079,6 +16131,13 @@
     {
       "description": "mark_read for many threads of one machine at once (host_status markReadMany). The threads are\nmarked in one step and their cards go out together. A thread that is gone fails alone, in\nvalue.markReadMany.failed. A repeated thread keeps its highest seq.",
       "properties": {
+        "attended": {
+          "description": "Whether a person was there (host_status readAttended); absent means true. false only moves the read\nmark: the person's phone keeps its alert until an attended read, which may name the same seq.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
@@ -22691,6 +22750,50 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "Move a thread and its side chats to a project of its machine, or to none with an\nexplicit null (#7315). The working folder follows. Refused while a run is active and\nfor a worktree thread.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "projectId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "type": {
+          "const": "set_thread_project",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "projectId"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
@@ -25895,6 +25998,81 @@
         "type",
         "reqId",
         "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "List the Codex conversations of the target machine that are not in GOAT 2 yet\n(#7315). The Codex home is only read. Answers `codexCatalog`.",
+      "properties": {
+        "archived": {
+          "description": "Only archived conversations, or only active ones; absent lists both.",
+          "type": "boolean"
+        },
+        "before": {
+          "$ref": "#/$defs/CodexCatalogCursor",
+          "description": "Rows after this one (`codexCatalog.next`); absent for the first page."
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_codex_threads",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Import Codex conversations of the target machine by id (#7315). The Codex home is only\nread, and a conversation GOAT 2 already has is left alone. Answers `codexImport`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadIds": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "type": "array"
+        },
+        "type": {
+          "const": "import_codex_threads",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadIds"
       ],
       "type": "object"
     },

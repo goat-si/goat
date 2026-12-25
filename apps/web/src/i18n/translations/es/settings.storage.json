@@ -66,6 +66,7 @@
   "settings.storage.manualCleanupTitle": "Limpieza manual",
   "settings.storage.manualCleanupUnavailable": "La limpieza manual aún no está disponible en este host.",
   "settings.storage.remotePreviewPending": "Los árboles de trabajo que esperan confirmación se confirman en {environment}.",
+  "settings.storage.retention.notSaved": "No se activa hasta guardar",
   "settings.storage.unavailable": "Los ajustes de almacenamiento no están disponibles en este host.",
   "settings.storage.worktreeCleanupFailed": "No se pudieron guardar los ajustes de limpieza de árboles de trabajo.",
   "settings.storage.worktreeLocationUnavailable": "La ubicación de los árboles de trabajo aún no está disponible en este host.",

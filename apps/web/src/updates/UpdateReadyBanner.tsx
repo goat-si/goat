@@ -1,10 +1,11 @@
 import { useState, useSyncExternalStore } from "react";
-import type { UseDesktopUpdatesResult } from "../desktop/desktopUpdates.ts";
+import { useDesktopUpdates, type DesktopUpdatesStore, type UseDesktopUpdatesResult } from "../desktop/desktopUpdates.ts";
 import { useWebT } from "../i18n/index.ts";
 import { Button } from "../components/ui/button";
 import { updateReadySnooze } from "./updateReadySnooze.ts";
 
-export function UpdateReadyBanner({ desktop, nowMs }: { readonly desktop: UseDesktopUpdatesResult; readonly nowMs: () => number }) {
+export function UpdateReadyBanner({ store, nowMs = Date.now }: { readonly store?: DesktopUpdatesStore | undefined; readonly nowMs?: () => number }) {
+  const desktop = useDesktopUpdates(store);
   const snooze = useSyncExternalStore(updateReadySnooze.subscribe, updateReadySnooze.getSnapshot, updateReadySnooze.getSnapshot);
   const state = desktop.state;
   const version = state?.stagedVersion ?? state?.downloadedVersion ?? state?.availableVersion;
@@ -15,15 +16,15 @@ export function UpdateReadyBanner({ desktop, nowMs }: { readonly desktop: UseDes
 function ReadyContent({ version, desktop, nowMs }: { readonly version: string; readonly desktop: UseDesktopUpdatesResult; readonly nowMs: () => number }) {
   const t = useWebT();
   const [mountedAt] = useState(nowMs);
-  // Floats under the title bar like the other status notices: a routine notice must not move the window buttons, the
-  // header controls or the composer, nor cover them.
+  // A row of its own below the title bar, like the lost connection and the full disk: it moves neither the window buttons
+  // nor the header, and lies over no control of the page.
   return (
-    <div className="pointer-events-none fixed inset-x-0 z-40 flex justify-center px-4" style={{ top: 52 }}>
+    <div className="flex shrink-0 justify-center px-4 py-1.5">
       <div
         role="status"
         aria-live="polite"
         data-update-ready-banner=""
-        className="pointer-events-auto flex min-w-0 flex-wrap items-center justify-end gap-2 rounded-xl border border-border bg-popover py-1.5 pr-1.5 pl-3 text-sm text-popover-foreground shadow-md"
+        className="flex min-w-0 flex-wrap items-center justify-end gap-2 rounded-xl border border-border bg-popover py-1.5 pr-1.5 pl-3 text-sm text-popover-foreground shadow-md"
       >
         <span className="min-w-0 flex-1">{desktop.state?.installPolicy === "install-on-quit" ? t("desktop.readySnooze.quit", { version }) : t("desktop.readySnooze.idle", { version })}</span>
         <Button type="button" size="sm" variant="ghost" onClick={() => { void updateReadySnooze.snooze(version); }}>{t("desktop.readySnooze.later")}</Button>

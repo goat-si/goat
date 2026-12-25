@@ -194,6 +194,11 @@ public struct HostPhoneAlertEvent: Sendable, Equatable {
     public let requestID: String?
     public let preview: String?
     public let viaPush: Bool
+    /// The computer's own words around the preview; an older computer sends none of these.
+    public let title: String?
+    public let subtitle: String?
+    public let detail: String?
+    public let bodyCut: Bool
 
     public init(
         environmentID: String,
@@ -203,7 +208,11 @@ public struct HostPhoneAlertEvent: Sendable, Equatable {
         botID: String? = nil,
         requestID: String? = nil,
         preview: String? = nil,
-        viaPush: Bool = false
+        viaPush: Bool = false,
+        title: String? = nil,
+        subtitle: String? = nil,
+        detail: String? = nil,
+        bodyCut: Bool = false
     ) {
         self.environmentID = environmentID
         self.eventID = eventID
@@ -213,6 +222,10 @@ public struct HostPhoneAlertEvent: Sendable, Equatable {
         self.requestID = requestID
         self.preview = preview
         self.viaPush = viaPush
+        self.title = title
+        self.subtitle = subtitle
+        self.detail = detail
+        self.bodyCut = bodyCut
     }
 
     static func parse(from root: [String: Any], environmentID: String) -> HostPhoneAlertEvent? {
@@ -225,7 +238,6 @@ public struct HostPhoneAlertEvent: Sendable, Equatable {
         }
         let botID = validatedID(root["botId"])
         let requestID = validatedID(root["requestId"])
-        let preview = (root["preview"] as? String).flatMap(sanitizePreviewLine)
         return HostPhoneAlertEvent(
             environmentID: environmentID,
             eventID: eventID,
@@ -233,8 +245,12 @@ public struct HostPhoneAlertEvent: Sendable, Equatable {
             threadID: threadID,
             botID: botID,
             requestID: requestID,
-            preview: preview,
-            viaPush: viaPush
+            preview: root["preview"] as? String,
+            viaPush: viaPush,
+            title: root["title"] as? String,
+            subtitle: root["subtitle"] as? String,
+            detail: root["detail"] as? String,
+            bodyCut: (root["bodyCut"] as? Bool) ?? false
         )
     }
 
@@ -247,54 +263,26 @@ public struct HostPhoneAlertEvent: Sendable, Equatable {
         }
         return trimmed
     }
-
-    /// Strips markdown headings, quotes, bullets, fenced code blocks, inline links, and control chars,
-    /// clamping to 160 characters (RN `alertPreviewLine` in `phoneAlerts.ts`).
-    static func sanitizePreviewLine(_ raw: String) -> String? {
-        var inCodeFence = false
-        var nonFenceLines: [String] = []
-        var fencedContentLines: [String] = []
-        for rawLine in InlineMarkScanner.strip(raw).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                inCodeFence.toggle()
-                continue
-            }
-            guard !trimmed.isEmpty else { continue }
-            if inCodeFence {
-                fencedContentLines.append(trimmed)
-            } else {
-                nonFenceLines.append(trimmed)
-            }
-        }
-        guard var line = (nonFenceLines.first ?? fencedContentLines.first) else { return nil }
-        line = line.replacingOccurrences(of: "`", with: "")
-        while let range = line.range(of: #"^(?:#{1,6}\s+|>\s+|[-*+]\s+|\d+\.\s+)"#, options: .regularExpression) {
-            line.removeSubrange(range)
-        }
-        line = line.replacingOccurrences(of: #"\[([^\]]+)\]\([^\)]+\)"#, with: "$1", options: .regularExpression)
-        line = line.replacingOccurrences(of: #"[*_~]+"#, with: "", options: .regularExpression)
-        let scalars = line.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? UnicodeScalar(0x20)! : $0 }
-        let collapsed = String(String.UnicodeScalarView(scalars))
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !collapsed.isEmpty else { return nil }
-        return String(collapsed.prefix(160))
-    }
 }
 
 /// Formatted local notification output produced from a `HostPhoneAlertEvent`, matching RN `phoneAlerts.ts`.
 public struct PhoneAlertNotificationPayload: Sendable, Equatable {
+    /// The id a push of the same alert has, so whichever comes later takes its place.
     public let identifier: String
-    public let collapseID: String
-    public let title: String
-    public let body: String
+    let presentation: PhoneAlertPresentation
     public let kind: String
     public let eventID: String
     public let environmentID: String
     public let threadID: String
     public let botID: String?
     public let requestID: String?
+    let structuralKey: String
+    /// Alerts of one conversation are stacked under it.
+    let conversation: String
+
+    public var title: String { presentation.title }
+    public var subtitle: String? { presentation.subtitle }
+    public var body: String { presentation.body }
 
     public var userInfo: [String: Any] {
         var info: [String: Any] = [
@@ -303,6 +291,7 @@ public struct PhoneAlertNotificationPayload: Sendable, Equatable {
             "eventId": eventID,
             "environmentId": environmentID,
             "threadId": threadID,
+            SealedPushContent.structuralKeyMember: structuralKey,
             "local": true,
         ]
         if let botID { info["botId"] = botID }
@@ -312,7 +301,7 @@ public struct PhoneAlertNotificationPayload: Sendable, Equatable {
 }
 
 /// Coordinates `phone_alert` deduplication (`claimAlertEvent` LRU 256), foreground/push suppression,
-/// privacy-mode copy formatting, and APNs collapse-ID parity (`phoneAlerts.ts`).
+/// and privacy-mode copy (`phoneAlerts.ts`).
 final class PhoneAlertCoordinator: @unchecked Sendable {
     private static let maxClaimedEvents = 256
     private let lock = NSLock()
@@ -349,122 +338,43 @@ final class PhoneAlertCoordinator: @unchecked Sendable {
         return true
     }
 
-    static func collapseIdentifier(for alert: HostPhoneAlertEvent) -> String {
-        switch alert.kind {
-        case .botReply:
-            return "goat-bot-reply"
-        case .turnCompleted, .turnFailed:
-            let candidate = "goat-turn:\(alert.threadID)"
-            if candidate.count <= 64 {
-                return candidate
-            }
-            return "local-\(alert.environmentID)-\(alert.eventID)"
-        case .needsYou:
-            return "local-\(alert.environmentID)-\(alert.eventID)"
-        }
-    }
-
+    /// key: the computer's push key, when it has given this phone one.
     static func buildPayload(
         alert: HostPhoneAlertEvent,
         privacy: NotificationPrivacyMode,
         threadTitle: String?,
-        localeIdentifier: String = Locale.current.identifier
+        key: SealedPushKey? = nil,
+        locale: Locale = GoatL10n.activeLocale
     ) -> PhoneAlertNotificationPayload {
-        let collapseID = collapseIdentifier(for: alert)
-        let title: String
-        let body: String
-        switch privacy {
-        case .safeGeneric:
-            title = "GOAT"
-            body = localizedGenericCopy(kind: alert.kind, localeIdentifier: localeIdentifier)
-        case .senderAndTitle:
-            let status = statusLabel(kind: alert.kind)
-            let cleanedTitle = threadTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            title = cleanedTitle.isEmpty ? status : "\(String(cleanedTitle.prefix(36))) · \(status)"
-            body = localizedGenericCopy(kind: alert.kind, localeIdentifier: localeIdentifier)
-        case .fullPreview:
-            let status = statusLabel(kind: alert.kind)
-            let cleanedTitle = threadTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if cleanedTitle.isEmpty {
-                title = status
-            } else {
-                title = "\(String(cleanedTitle.prefix(36))) · \(status)"
-            }
-            body = alert.preview ?? ""
-        }
+        let environment = key?.environmentID ?? alert.environmentID
+        let structuralKey = SealedPushKeys.of(
+            environment: environment, kind: alert.kind.rawValue, thread: alert.threadID, bot: alert.botID, request: alert.requestID
+        )
+        let facts = PhoneAlertFacts(
+            kind: alert.kind.rawValue, title: alert.title, subtitle: alert.subtitle, body: alert.preview, detail: alert.detail,
+            bodyCut: alert.bodyCut, hasRequest: alert.requestID != nil, localTitle: threadTitle
+        )
         return PhoneAlertNotificationPayload(
-            identifier: collapseID,
-            collapseID: collapseID,
-            title: title,
-            body: body,
+            identifier: key?.collapseToken(structuralKey) ?? "goat-alert/\(structuralKey)",
+            presentation: PhoneAlertPresentation.make(facts, privacy: privacy.sealed) { GoatL10n.string(forKey: $0, defaultValue: $0, locale: locale) },
             kind: alert.kind.rawValue,
             eventID: alert.eventID,
             environmentID: alert.environmentID,
             threadID: alert.threadID,
             botID: alert.botID,
-            requestID: alert.requestID
+            requestID: alert.requestID,
+            structuralKey: structuralKey,
+            conversation: "\(environment):\(alert.threadID)"
         )
     }
+}
 
-    private static func statusLabel(kind: HostPhoneAlertEvent.Kind) -> String {
-        switch kind {
-        case .needsYou: return "Needs your input"
-        case .botReply: return "Bot replied"
-        case .turnCompleted: return "Finished"
-        case .turnFailed: return "Needs attention"
-        }
-    }
-
-    private static func localizedGenericCopy(kind: HostPhoneAlertEvent.Kind, localeIdentifier: String) -> String {
-        let lower = localeIdentifier.lowercased()
-        let lang: String = {
-            if lower.hasPrefix("pt") { return "pt-BR" }
-            if lower.hasPrefix("zh") { return "zh" }
-            if lower.hasPrefix("ko") { return "ko" }
-            if lower.hasPrefix("ja") { return "ja" }
-            if lower.hasPrefix("es") { return "es" }
-            if lower.hasPrefix("fr") { return "fr" }
-            if lower.hasPrefix("de") { return "de" }
-            if lower.hasPrefix("ru") { return "ru" }
-            return "en"
-        }()
-        switch (lang, kind) {
-        case ("ko", .needsYou): return "확인이 필요한 요청이 있습니다."
-        case ("ko", .botReply): return "봇이 새 답장을 보냈습니다."
-        case ("ko", .turnCompleted): return "작업이 완료되었습니다."
-        case ("ko", .turnFailed): return "작업이 중단되어 확인이 필요합니다."
-        case ("ja", .needsYou): return "確認が必要なリクエストがあります。"
-        case ("ja", .botReply): return "ボットから新しい返信があります。"
-        case ("ja", .turnCompleted): return "タスクが完了しました。"
-        case ("ja", .turnFailed): return "タスクで注意が必要です。"
-        case ("zh", .needsYou): return "有需要您确认的请求。"
-        case ("zh", .botReply): return "机器人发来新回复。"
-        case ("zh", .turnCompleted): return "任务已完成。"
-        case ("zh", .turnFailed): return "任务需要关注。"
-        case ("es", .needsYou): return "Una solicitud necesita tu respuesta."
-        case ("es", .botReply): return "Un bot envió una nueva respuesta."
-        case ("es", .turnCompleted): return "Una tarea ha finalizado."
-        case ("es", .turnFailed): return "Una tarea necesita atención."
-        case ("pt-BR", .needsYou): return "Uma solicitação precisa da sua resposta."
-        case ("pt-BR", .botReply): return "Um bot enviou uma nova resposta."
-        case ("pt-BR", .turnCompleted): return "Uma tarefa foi concluída."
-        case ("pt-BR", .turnFailed): return "Uma tarefa precisa de atenção."
-        case ("fr", .needsYou): return "Une demande attend votre réponse."
-        case ("fr", .botReply): return "Un bot a envoyé une nouvelle réponse."
-        case ("fr", .turnCompleted): return "Une tâche est terminée."
-        case ("fr", .turnFailed): return "Une tâche nécessite votre attention."
-        case ("de", .needsYou): return "Eine Anfrage wartet auf deine Eingabe."
-        case ("de", .botReply): return "Ein Bot hat geantwortet."
-        case ("de", .turnCompleted): return "Eine Aufgabe wurde abgeschlossen."
-        case ("de", .turnFailed): return "Eine Aufgabe erfordert Aufmerksamkeit."
-        case ("ru", .needsYou): return "Запрос ожидает вашего ответа."
-        case ("ru", .botReply): return "Бот отправил новый ответ."
-        case ("ru", .turnCompleted): return "Задача завершена."
-        case ("ru", .turnFailed): return "Задача требует внимания."
-        case (_, .needsYou): return "A thread needs your input."
-        case (_, .botReply): return "A bot sent a new reply."
-        case (_, .turnCompleted): return "A task finished."
-        case (_, .turnFailed): return "A task needs attention."
+extension NotificationPrivacyMode {
+    var sealed: SealedPushPrivacy {
+        switch self {
+        case .safeGeneric: .generic
+        case .senderAndTitle: .title
+        case .fullPreview: .full
         }
     }
 }

@@ -200,6 +200,23 @@ pub fn approval_presentation(
     (reason, options)
 }
 
+/// Whether prompt is all a tool request would do: a Bash command in the sandbox, with nothing beside it that the prompt
+/// does not show.
+pub fn is_whole_command(tool_name: &str, request: &Value, prompt: &str) -> bool {
+    let Some(input) = request.get("input").and_then(Value::as_object) else {
+        return false;
+    };
+    tool_name == "Bash"
+        && !prompt.trim().is_empty()
+        && input.get("command").and_then(Value::as_str) == Some(prompt)
+        && request.get("blocked_path").is_none_or(Value::is_null)
+        && input.iter().all(|(key, value)| match key.as_str() {
+            "command" | "description" | "timeout" | "run_in_background" => true,
+            "dangerouslyDisableSandbox" => value == &Value::Bool(false),
+            _ => value.is_null(),
+        })
+}
+
 /// v1 `claudeRemovalDecision`: under bypass, Claude's own removal safety check is answered with
 /// a denial the model can act on, without asking the person.
 pub fn removal_denial(
@@ -230,4 +247,43 @@ pub fn removal_denial(
     Some(format!(
         "Claude Code's removal safety check denied this command; the user did not reject it. The command did not run. Do not bypass the check by splitting the removal, putting it in a script, or using another tool or shell. If the warning below supplies a safe rewrite, use it and let the same check evaluate it. Otherwise continue the rest of the task without the removal and tell the user what you needed to delete and why. Warning: {reason}"
     ))
+}
+
+#[cfg(test)]
+mod whole_command_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_sandboxed_bash_command_is_the_whole_action() {
+        let whole = |tool: &str, input: Value, prompt: &str| {
+            is_whole_command(
+                tool,
+                &json!({ "input": input, "decision_reason": "x" }),
+                prompt,
+            )
+        };
+        let command = json!({ "command": "npm test", "description": "Run tests", "timeout": 5000,
+            "dangerouslyDisableSandbox": false });
+        assert!(whole("Bash", command.clone(), "npm test"));
+        assert!(!whole("Bash", command.clone(), "Run tests"), "a label");
+        assert!(!whole("Monitor", command, "npm test"));
+        assert!(!whole(
+            "Bash",
+            json!({ "command": "npm test", "dangerouslyDisableSandbox": true }),
+            "npm test"
+        ));
+        assert!(!whole(
+            "Bash",
+            json!({ "command": "npm test", "somethingNew": 1 }),
+            "npm test"
+        ));
+        assert!(!whole(
+            "mcp__goat__goat_run",
+            json!({ "code": "x" }),
+            "Code mode"
+        ));
+        let blocked = json!({ "input": { "command": "cat /etc/x" }, "blocked_path": "/etc/x" });
+        assert!(!is_whole_command("Bash", &blocked, "cat /etc/x"));
+    }
 }

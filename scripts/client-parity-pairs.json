@@ -83,7 +83,8 @@
         "Rust retries transient failures by itself and times out a send after 40 s; TypeScript waits for the person.",
         "TypeScript withholds Resend after payload_too_large; Rust leaves that to the app.",
         "TypeScript keeps a delivered entry as confirmed until its log line arrives; Rust lets it go at once. The vectors leave confirmed entries out.",
-        "TypeScript sends a resend at once while connected; Rust queues it for the next dispatch, which is the path the vectors run."
+        "TypeScript sends a resend at once while connected; Rust queues it for the next dispatch, which is the path the vectors run.",
+        "Rust gives up after five attempts and does not count one that a clean change of sockets cut off; TypeScript has no attempt limit."
       ]
     },
     {

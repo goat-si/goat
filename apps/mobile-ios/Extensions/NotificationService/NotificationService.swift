@@ -20,7 +20,8 @@ final class NotificationService: UNNotificationServiceExtension {
         }
         guard let storage = SealedPushStorage.ofBundle(Bundle.main.infoDictionary) else { return deliver(nil) }
         let outcome = SealedPushProcessor(storage: storage).process(original.userInfo)
-        deliver(SealedPushContent.content(for: outcome, original: original, privacy: storage.privacy, words: Self.words))
+        deliver(SealedPushContent.content(for: outcome, original: original, privacy: storage.privacy,
+                                          quietBurst: { PhoneAlertBurst.isQuiet(UserDefaults(suiteName: storage.defaultsSuite)) }, words: Self.words))
     }
 
     override func serviceExtensionTimeWillExpire() { deliver(nil) }

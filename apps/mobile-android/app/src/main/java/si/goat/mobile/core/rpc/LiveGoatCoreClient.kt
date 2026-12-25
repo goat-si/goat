@@ -193,7 +193,6 @@ class LiveGoatCoreClient private constructor(
     @Volatile private var bridgeLifecycleOwnedByDriver = false
     @Volatile private var bridgeMemoryOwnedByDriver = false
     @Volatile private var visible = true
-    @Volatile private var pushRegisteredFlag = false
     @Volatile private var lastForegroundSurface: NativeClientSurface = NativeClientSurface.Workspace
 
     override val nativeClientBridge: NativeClientBridge get() = bridge
@@ -202,7 +201,7 @@ class LiveGoatCoreClient private constructor(
 
     private val alertPoster: PhoneAlertPoster? = (alertContext ?: applicationContext)?.let { ctx ->
         PhoneAlertPoster(
-            ctx.applicationContext, foreground = { visible }, pushRegistered = { pushRegisteredFlag },
+            ctx.applicationContext, foreground = { visible }, pushRegistered = { it in pushController.pushRegistrationState.value.registeredEnvironments },
             sendsPhoneAlerts = { runtime.frames.hostSupportsCapability(it, PhoneAlertPoster.PHONE_ALERTS_CAPABILITY) },
         ) { env, id ->
             _workspace.value.threads.firstOrNull { r -> r.environmentId == env && (r.id == id || r.id == HostScopedThreadId.format(env, id)) }?.title
@@ -266,7 +265,7 @@ class LiveGoatCoreClient private constructor(
     private val sealedPush: SealedPushProvisioner? = secretStore?.let { SealedPushProvisioner(SealedPushStore(it)) }
     private val pushController = LiveGoatCoreClientHostConnector.createPushController(
         bridge, runtime, { pairingController }, cloudAuthController, pushGatewayOverride, ioDispatcher, sealedPush,
-    ) { pushRegisteredFlag = it }
+    )
 
     private val roster = LiveBotRoster(
         runtime, workspace, { pairingController.getHost(it) != null },
@@ -313,7 +312,7 @@ class LiveGoatCoreClient private constructor(
     init {
         hostConnector = LiveGoatCoreClientHostConnector(
             bridge, runtime, _workspace, { pairingController }, pushController, botAvatarCache,
-            terminalsStore, missingKeyText, { visible }, { pushRegisteredFlag = it }, clockMs, sealedPush,
+            terminalsStore, missingKeyText, { visible }, clockMs, sealedPush,
         )
         pairingController = LiveGoatCoreClientPairing(
             bridge = bridge, penChannel = penChannel, secretStore = secretStore,
@@ -346,7 +345,7 @@ class LiveGoatCoreClient private constructor(
         sealedPush?.let { keys -> runtime.onPushSealKey = { env, socket, raw -> LiveGoatCoreClientHostConnector.onPushSealKey(runtime, keys, env, socket, raw) } }
         runtime.frames.onTerminalFrame = terminalsStore::handleInboundTerminalFrame
         runtime.onInboundBinaryFrame = { envId, payload -> terminalsStore.handleInboundTerminalBinaryFrame(envId, payload) != null }
-        runtime.frames.onCardsCaughtUp = { envId -> terminalsStore.onCardsCaughtUp(envId); maybeSendSetPushPolicy(envId) }
+        runtime.frames.onCardsCaughtUp = { envId -> runtime.firstCards.noteAnswer(envId); terminalsStore.onCardsCaughtUp(envId); maybeSendSetPushPolicy(envId) }
         runtime.frames.onHostStatusUpdated = { envId, status -> roster.onHostStatusUpdated(envId, status); maybeSendSetPushPolicy(envId) }
         runtime.frames.onEnvironmentDisconnectedCallback = { envId ->
             pushPolicySentSocketByEnv.remove(envId)

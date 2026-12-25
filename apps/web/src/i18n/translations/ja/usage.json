@@ -43,6 +43,7 @@
   "usage.fleet.statusUnreachable": "応答なし",
   "usage.fleet.statusUnsupported": "古い GOAT",
   "usage.fleet.thisMachine": "このマシン",
+  "usage.fleet.totalCovers": "この合計は{total}台中{reported}台分です。残りは読み取れませんでした。",
   "usage.fleet.unattributedAccount": "アカウント未特定",
   "usage.fleet.updatedVia": "{time} 更新 · {machine} 経由",
   "usage.header.allProviders": "すべてのプロバイダー",

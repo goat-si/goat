@@ -22,6 +22,7 @@ pub mod capability;
 pub mod fallback;
 pub mod flow;
 pub mod frame;
+pub mod liveness;
 pub mod pen;
 #[cfg(feature = "quic")]
 pub mod quic;

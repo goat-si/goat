@@ -21,6 +21,7 @@ const supported = (flag: string) => `${flag}Supported` as keyof HostStatusFlags;
 const statusWith = (value: unknown): Record<string, unknown> => ({
   type: "host_status",
   markReadMany: value,
+  readAttended: value,
   launchPages: value,
   crossMachineLaunchPages: value,
   descendantPages: value,
@@ -37,7 +38,7 @@ describe("readHostStatusFlags", () => {
   it("reads as the web client's former field defaults with no status", () => {
     expect(readHostStatusFlags(null, "reset")).toEqual(UNKNOWN_HOST_STATUS_FLAGS);
     expect(UNKNOWN_HOST_STATUS_FLAGS).toEqual({
-      push: false, markReadMany: false, launchPages: false, crossMachineLaunchPages: false, descendantPages: false, fleetThreadPages: false, archivedPages: false, externalJobs: false,
+      push: false, markReadMany: false, readAttended: false, launchPages: false, crossMachineLaunchPages: false, descendantPages: false, fleetThreadPages: false, archivedPages: false, externalJobs: false,
       executionMachineDefaults: false,
       workspaceFilesThreadScope: false, remoteCaps: null, remotePanels: false, remotePanelsSupported: null,
       vcsLiveStatusSupported: null, remoteSettings: false, remoteSettingsSupported: null, remoteProviderSetup: false,
@@ -61,7 +62,7 @@ describe("readHostStatusFlags", () => {
     for (const flag of BOOL) expect(flags[flag], flag).toBe(true);
     expect(flags.remotePanels).toBe(true);
     expect(flags.remoteSettings).toBe(true);
-    for (const key of ["markReadMany", "launchPages", "crossMachineLaunchPages", "descendantPages", "fleetThreadPages", "archivedPages", "workspaceFilesThreadScope", "vcsLiveStatusSupported", "botModelPolicySupported", "softDeleteReceipts", "botChatTabs",
+    for (const key of ["markReadMany", "readAttended", "launchPages", "crossMachineLaunchPages", "descendantPages", "fleetThreadPages", "archivedPages", "workspaceFilesThreadScope", "vcsLiveStatusSupported", "botModelPolicySupported", "softDeleteReceipts", "botChatTabs",
       "storageCleanupBackgroundSupported", "checkpointRevertMarkersSupported", "checkpointRestorePlanSupported", "decisionFreeTextSupported", "threadPrTrackingSupported",
       "threadFindSupported", "slackChannelSupported", "fleetUsageSupported", "conversationBranchingSupported", "multiAccountSettingsSupported"] as const) expect(flags[key], key).toBe(true);
   });

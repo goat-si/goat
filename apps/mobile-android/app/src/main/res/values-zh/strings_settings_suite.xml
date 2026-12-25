@@ -119,10 +119,10 @@
     <string name="settings_suite_word_break">自动换行</string>
     <string name="settings_suite_quiet_hours">免打扰时段</string>
     <string name="settings_suite_needs_you_bypasses">需处理请求不受免打扰限制</string>
-    <string name="settings_suite_only_when_away">仅离开桌面时通知手机</string>
+    <string name="settings_suite_only_when_away">仅在我离开时通知手机</string>
     <string name="settings_suite_delivery_quiet_hours">推送与免打扰时段</string>
     <string name="settings_suite_finished_turns">回合完成</string>
-    <string name="settings_suite_desktop_grace">转推手机前的桌面等待时间</string>
+    <string name="settings_suite_desktop_grace">发送确认请求前的等待时间</string>
     <string name="settings_suite_allow_notifications">允许通知</string>
     <string name="settings_suite_send_test_notification">发送测试通知</string>
     <string name="settings_suite_open_system_notifications">打开系统通知设置</string>

@@ -1,3 +1,4 @@
+import { FakeCodex } from "../fakeCodex.ts";
 import { withoutPersistence } from "@goat2/client/persistence";
 // FakeHost layer 4: run() commands for starting threads, bots, turn items, providers, settings, MCP servers,
 // global skills, memory, scheduled tasks, secrets and Dev import. The last link of run()'s switch: exhaustive.
@@ -38,11 +39,12 @@ export type StartCommandType =
   | "list_app_event_catalog" | "test_app_event_task" | "list_app_event_attempts"
   | "list_bot_waits" | "cancel_bot_wait" | "list_team_routines"
   | "list_secrets" | "create_secret" | "rotate_secret" | "revoke_secret" | "slack_channel" | "bot_channel" | "bot_api" | "proactive_action" | "import_from_dev"
-  | "dismiss_dev_import_offer" | "import_goat1_threads";
+  | "dismiss_dev_import_offer" | "import_goat1_threads" | "list_codex_threads" | "import_codex_threads";
 
 export abstract class FakeHostStartCommands extends FakeHostFeeds {
   /** Moves asked for and not yet done, by thread. */
   private readonly offloads = new Set<string>();
+  private readonly codex = new FakeCodex();
 
   protected runStartCommands(frame: Extract<RunFrame, { type: StartCommandType }>, now: string): Omit<CommandResult, "reqId"> {
     switch (frame.type) {
@@ -905,6 +907,10 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
       // The demo host has no GOAT 1 data folder to import from (#5518).
       case "import_goat1_threads":
         return this.unavailable("not_available", "unavailable", "There is no GOAT 1 data folder in this demo.");
+      case "list_codex_threads":
+        return this.ok({ codexCatalog: this.codex.list(frame) });
+      case "import_codex_threads":
+        return this.ok({ codexImport: this.codex.import(frame) });
       case "dismiss_dev_import_offer": {
         if (this.devImportStatus === null) {
           return this.unavailable("not_available", "unavailable", "Import from GOAT 2 (Dev) is not available on this host.");

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CommandBody, CommandResult } from "../host/wire.ts";
-import { MAX_REMOTE_READS_IN_FLIGHT, REMOTE_READ_RETRY_MS, RemoteReadSync, classifyRemoteReadFailure, pendingRemoteReads, remoteReadCommands, remoteReadNotice, sendRemoteRead, sendRemoteReads } from "./remoteReadSync.ts";
+import { attendRemoteReads, MAX_REMOTE_READS_IN_FLIGHT, REMOTE_READ_RETRY_MS, RemoteReadSync, classifyRemoteReadFailure, pendingRemoteReads, remoteReadCommands, remoteReadNotice, sendRemoteRead, sendRemoteReads } from "./remoteReadSync.ts";
 
 const air = { nodeId: "air", name: "macbookair" };
 const remote = (over: Partial<{ unread: boolean; appliedSeq: number }> = {}) => ({ id: "t1", machine: air, appliedSeq: 5, unread: true, ...over });
@@ -9,7 +9,7 @@ const offline: CommandResult = { type: "command_result", reqId: "r", ok: false, 
 const outdated: CommandResult = { type: "command_result", reqId: "r", ok: false, error: { code: "failed_precondition", reason: "remote_outdated", message: "", retryable: false } };
 const client = (results: CommandResult[]) => {
   const sent: CommandBody[] = [];
-  return { sent, command: (body: CommandBody) => { sent.push(body); return Promise.resolve(results.shift() ?? done); } };
+  return { sent, readAttended: () => true, command: (body: CommandBody) => { sent.push(body); return Promise.resolve(results.shift() ?? done); } };
 };
 async function pass(c: ReturnType<typeof client>, sync: RemoteReadSync, cards: Record<string, ReturnType<typeof remote>>, positions: Record<string, { seq: number }>, now: number, notices: string[]) {
   for (const p of pendingRemoteReads(cards, positions, sync, now)) await sendRemoteRead(c, sync, p.key, p.card, p.seq, (m) => notices.push(m), () => now);
@@ -148,6 +148,25 @@ describe("remote reads in batches", () => {
     await Promise.all(first.map((reads) => sendRemoteReads(c, sync, reads, () => {})));
     expect(c.sent.map((b) => b.type)).toEqual(["mark_read_many", "mark_read_many", "mark_read"]);
     expect(commands(all, sync).map((reads) => reads.length)).toEqual([200]);
+  });
+
+  it("says which reads no person made and never sends them with a person's own", async () => {
+    const all = cards(4, "air");
+    const sync = new RemoteReadSync();
+    const c = client([]);
+    c.command = (body: CommandBody) => { c.sent.push(body); return Promise.resolve(marked()); };
+    attendRemoteReads(["air0", "air1"], false);
+    await Promise.all(commands(all, sync).map((reads) => sendRemoteReads(c, sync, reads, () => {})));
+    const sent = (c.sent as Array<{ entries: Array<{ threadId: string }>; attended?: boolean }>).map((b) => [b.attended, b.entries.map((e) => e.threadId)]);
+    expect(sent).toEqual([[false, ["air-t0", "air-t1"]], [undefined, ["air-t2", "air-t3"]]]);
+    // The person touches one of them; a host that cannot tell reads apart gets the older command.
+    attendRemoteReads(["air0"], true);
+    c.sent.length = 0;
+    await sendRemoteRead(c, sync, "air0", all.air0!, 6, () => {});
+    c.readAttended = () => false;
+    await sendRemoteRead(c, sync, "air1", all.air1!, 6, () => {});
+    expect(c.sent.map((b) => "attended" in b)).toEqual([false, false]);
+    attendRemoteReads(["air1"], true);
   });
 
   it("keeps to the limit of commands on the way, with one batch per machine", () => {

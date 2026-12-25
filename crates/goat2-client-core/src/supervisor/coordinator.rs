@@ -14,6 +14,7 @@ use super::events::{
 use super::governor::{ConnectionGovernor, GovernorEffects};
 use super::governor_lifecycle::is_stale_background_command;
 use super::hub_failover::HubFailoverMachine;
+use super::link_telemetry::ObservedLink;
 use super::machine_interest::MachineInterestFolder;
 use super::route_race::RouteRaceEngine;
 use super::types::{
@@ -42,6 +43,10 @@ pub struct ConnectionSupervisor {
     pub(crate) stale_socket_events_dropped: u64,
     pub(crate) failovers_triggered: u64,
     pub(crate) last_now_ms: u64,
+    /// What apps that dial on their own reported, by host.
+    pub(crate) observed_links: BTreeMap<String, ObservedLink>,
+    /// The last `tick`, while nothing changed that lets it do more: its deadlines are not reported again.
+    pub(crate) ticked_at_ms: Option<u64>,
 }
 
 impl Default for ConnectionSupervisor {
@@ -84,6 +89,8 @@ impl ConnectionSupervisor {
             stale_socket_events_dropped: 0,
             failovers_triggered: 0,
             last_now_ms: 0,
+            observed_links: BTreeMap::new(),
+            ticked_at_ms: None,
         }
     }
 
@@ -91,6 +98,7 @@ impl ConnectionSupervisor {
         &mut self,
         inputs: Vec<CatalogHostInput>,
     ) -> Result<CatalogDiff, SupervisorError> {
+        self.ticked_at_ms = None;
         let diff = self.catalog.apply_snapshot(inputs)?;
         for id in &diff.removed {
             self.teardown_removed_host(id);
@@ -113,6 +121,7 @@ impl ConnectionSupervisor {
         &mut self,
         input: CatalogHostInput,
     ) -> Result<Option<CatalogHostEntry>, SupervisorError> {
+        self.ticked_at_ms = None;
         let changed = self.catalog.upsert_host(input)?;
         if let Some(host) = &changed {
             self.reconcile_catalog_host(host);
@@ -124,6 +133,7 @@ impl ConnectionSupervisor {
     }
 
     pub fn remove_host(&mut self, environment_id: &str) -> bool {
+        self.ticked_at_ms = None;
         if !self.catalog.remove_host(environment_id) {
             return false;
         }
@@ -141,6 +151,7 @@ impl ConnectionSupervisor {
         addresses: Vec<DirectAddressHint>,
         route_preference: Option<RoutePreference>,
     ) -> Result<Option<CatalogHostEntry>, SupervisorError> {
+        self.ticked_at_ms = None;
         let changed =
             self.catalog
                 .update_direct_addresses(environment_id, addresses, route_preference)?;
@@ -183,6 +194,7 @@ impl ConnectionSupervisor {
         &mut self,
         raw_json: &str,
     ) -> Result<Vec<CatalogHostEntry>, SupervisorError> {
+        self.ticked_at_ms = None;
         let updated = self.catalog.import_direct_hints_json(raw_json)?;
         for host in &updated {
             self.reconcile_catalog_host(host);
@@ -209,17 +221,20 @@ impl ConnectionSupervisor {
     }
 
     pub fn set_home_host(&mut self, environment_id: Option<String>) {
+        self.ticked_at_ms = None;
         let mut effects = GovernorEffects::default();
         self.governor.set_home_host(environment_id, &mut effects);
         self.absorb_effects(effects);
     }
 
     pub fn focus_host(&mut self, environment_id: Option<String>, now_ms: u64) {
+        self.ticked_at_ms = None;
         self.observe_time(now_ms);
         self.governor.focus_host(environment_id, now_ms);
     }
 
     pub fn set_lifecycle_phase(&mut self, phase: AppLifecyclePhase, now_ms: u64) {
+        self.ticked_at_ms = None;
         self.observe_time(now_ms);
         let mut effects = GovernorEffects::default();
         let to_resume = self
@@ -232,6 +247,9 @@ impl ConnectionSupervisor {
             AppLifecyclePhase::Active | AppLifecyclePhase::Foregrounding
         ) {
             self.interest_folder.on_foreground_resumed();
+            for link in self.observed_links.values_mut() {
+                link.restart_outage(now_ms);
+            }
             self.commands
                 .retain(|cmd| !is_stale_background_command(cmd));
             effects
@@ -251,6 +269,7 @@ impl ConnectionSupervisor {
     }
 
     pub fn set_tab_visible(&mut self, visible: bool) {
+        self.ticked_at_ms = None;
         let was_visible = self.governor.tab_visible();
         let mut effects = GovernorEffects::default();
         self.governor.set_tab_visible(visible, &mut effects);
@@ -261,6 +280,7 @@ impl ConnectionSupervisor {
     }
 
     pub fn set_client_surface(&mut self, surface: ClientSurface, now_ms: u64) {
+        self.ticked_at_ms = None;
         self.observe_time(now_ms);
         let was_bg = self.governor.is_background_restricted();
         let mut effects = GovernorEffects::default();
@@ -283,6 +303,7 @@ impl ConnectionSupervisor {
     }
 
     pub fn set_network_connectivity(&mut self, connectivity: NetworkConnectivity, now_ms: u64) {
+        self.ticked_at_ms = None;
         self.observe_time(now_ms);
         let mut effects = GovernorEffects::default();
         let eligible = self
@@ -303,6 +324,7 @@ impl ConnectionSupervisor {
     }
 
     pub fn on_network_path_changed(&mut self, now_ms: u64) {
+        self.ticked_at_ms = None;
         self.observe_time(now_ms);
         let mut effects = GovernorEffects::default();
         self.router.reset_cooldowns_on_network_change();
@@ -313,6 +335,7 @@ impl ConnectionSupervisor {
     }
 
     pub fn on_background_quiesce(&mut self, now_ms: u64) {
+        self.ticked_at_ms = None;
         self.observe_time(now_ms);
         let mut effects = GovernorEffects::default();
         self.governor.on_background_quiesce(now_ms, &mut effects);
@@ -379,6 +402,7 @@ impl ConnectionSupervisor {
 
     /// Deduplicated teardown when a host is removed from the catalog (single close per socket).
     fn teardown_removed_host(&mut self, environment_id: &str) {
+        self.observed_links.remove(environment_id);
         self.hub_candidate_overrides.remove(environment_id);
         self.interest_folder.on_host_removed(environment_id);
         let mut effects = GovernorEffects::default();

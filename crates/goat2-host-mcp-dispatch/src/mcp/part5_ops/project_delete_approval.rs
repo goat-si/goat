@@ -272,6 +272,7 @@ pub(crate) async fn ensure_delete_human_approval(
                 prompt: Some(summary_for_task.clone()),
                 reason: Some(reason_for_task.clone()),
                 options: Some(options),
+                exact: false,
             },
         };
         let opened = RequestOpened {

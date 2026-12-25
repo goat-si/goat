@@ -3,6 +3,7 @@
 
 use crate::pen::identity::PenIdentity;
 use crate::pen::noise::NoiseSession;
+use crate::pen::pathrace::is_tailscale_ip;
 use crate::pen::pathrace::{
     CandidateKind, RaceCandidate, RelayWinnerCache, direct_head_start, fallback_head_start,
     is_node_refusal_code, primary_head_start,
@@ -14,13 +15,53 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinSet;
 
 use super::{
-    HandshakeParams, OuterLink, PenClientError, PenDialOptions, WinningPathKind, dial_outer_ws,
-    relay_conn_error, relay_connector, run_initiator_handshake,
+    HandshakeParams, OuterLink, PenClientError, PenDialOptions, WinningPathKind, dial_direct_ws,
+    dial_outer_ws, relay_conn_error, relay_connector, run_initiator_handshake,
 };
+
+/// What a direct address without a TCP connection gets once no relay leg is left.
+const DIRECT_AFTER_RELAYS: Duration = Duration::from_secs(3);
+/// The same for a Tailscale address: a tunnel that was idle starts late, and TCP repeats its first packet only after
+/// about 1, 3 and 7 s.
+const TAILSCALE_AFTER_RELAYS: Duration = Duration::from_secs(6);
+
+fn direct_grace(url: &str) -> Duration {
+    let ip = url::Url::parse(url).ok().and_then(|u| match u.host() {
+        Some(url::Host::Ipv4(ip)) => Some(std::net::IpAddr::V4(ip)),
+        Some(url::Host::Ipv6(ip)) => Some(std::net::IpAddr::V6(ip)),
+        _ => None,
+    });
+    if ip.is_some_and(is_tailscale_ip) {
+        TAILSCALE_AFTER_RELAYS
+    } else {
+        DIRECT_AFTER_RELAYS
+    }
+}
+
+/// Resolves `grace` after the last relay leg failed; never in a race without relays.
+async fn relays_gone_for(
+    grace: Duration,
+    mut relays_left: watch::Receiver<usize>,
+    had_relays: bool,
+) {
+    if !had_relays || relays_left.wait_for(|left| *left == 0).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+    tokio::time::sleep(grace).await;
+}
+
+/// One relay leg of a race: dropping it says that the leg is over.
+struct RelayLeg(watch::Sender<usize>);
+
+impl Drop for RelayLeg {
+    fn drop(&mut self) {
+        self.0.send_modify(|left| *left = left.saturating_sub(1));
+    }
+}
 
 pub(super) enum RaceInternalError {
     Client(PenClientError),
@@ -120,6 +161,8 @@ pub(super) async fn run_race_once(
 
     let (res_tx, mut res_rx) = mpsc::channel::<RaceMsg>(candidates.len().max(1));
     let total = candidates.len();
+    let relay_legs = total - direct_count;
+    let (relays_left, _) = watch::channel(relay_legs);
 
     // Dropping the race cancels stagger timers, connects and partially completed handshakes.
     let mut candidates_in_flight = JoinSet::new();
@@ -141,7 +184,10 @@ pub(super) async fn run_race_once(
         let control = legs.control;
         let dial_gate = Arc::clone(&legs.dial_gate);
 
+        let relay_leg = (cand.kind != CandidateKind::Direct).then(|| RelayLeg(relays_left.clone()));
+        let relays_left = relays_left.subscribe();
         candidates_in_flight.spawn(async move {
+            let _relay_leg = relay_leg;
             let is_direct = cand.kind == CandidateKind::Direct;
             // Stagger start according to PathRace head starts.
             match cand.kind {
@@ -217,7 +263,12 @@ pub(super) async fn run_race_once(
                     (Some(t), Some(base)) if !is_direct => {
                         dial_relay_leg(t, base, &opts_c.node_id, control).await
                     }
-                    _ => dial_outer_ws(&cand.url, is_direct, tls).await,
+                    _ if is_direct => {
+                        let grace = direct_grace(&cand.url);
+                        let too_late = relays_gone_for(grace, relays_left, relay_legs > 0);
+                        dial_direct_ws(&cand.url, tls, too_late).await
+                    }
+                    _ => dial_outer_ws(&cand.url, false, tls).await,
                 }
             };
             let mut link = match tokio::time::timeout(DIAL_RACE_TIMEOUT, connect).await {
@@ -433,4 +484,56 @@ pub(super) async fn run_race_once(
         return Err(RaceInternalError::Client(e));
     }
     Err(RaceInternalError::Client(PenClientError::DirectFailed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::Instant;
+
+    #[test]
+    fn a_tailscale_address_gets_more_time_than_a_lan_address() {
+        assert_eq!(
+            direct_grace("ws://192.168.1.9:8443/v1/client/n"),
+            Duration::from_secs(3)
+        );
+        assert_eq!(
+            direct_grace("ws://100.101.1.2:8443/v1/client/n"),
+            Duration::from_secs(6)
+        );
+        assert_eq!(
+            direct_grace("ws://[fd7a:115c:a1e0::1]:8443/v1/client/n"),
+            Duration::from_secs(6)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_time_for_a_direct_leg_starts_when_the_last_relay_leg_is_over() {
+        let (left, _) = watch::channel(2);
+        let (first, second) = (RelayLeg(left.clone()), RelayLeg(left.clone()));
+        let began = Instant::now();
+        let wait = tokio::spawn(relays_gone_for(
+            Duration::from_secs(3),
+            left.subscribe(),
+            true,
+        ));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        drop(first);
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(!wait.is_finished(), "one relay leg is still dialing");
+        drop(second);
+        wait.await.expect("resolves");
+        assert_eq!(began.elapsed(), Duration::from_secs(8));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_race_without_relays_keeps_its_own_deadline() {
+        let (left, _) = watch::channel(0);
+        let wait = relays_gone_for(Duration::from_secs(3), left.subscribe(), false);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(60), wait)
+                .await
+                .is_err()
+        );
+    }
 }

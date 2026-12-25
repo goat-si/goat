@@ -405,3 +405,70 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "Kotlin bindings call reachabilityFence; is java_8_compatible set in uniffi.toml?"
     );
 }
+
+/// The wire of the connection methods an installed app was built against, and of the additive ones.
+#[test]
+fn link_recovery_is_additive_in_swift_and_kotlin() {
+    let (_dir, out) = temp();
+    let files = generate(&out);
+    let all = |end: &str| {
+        files
+            .iter()
+            .filter(|(name, _)| name.ends_with(end))
+            .map(|(_, text)| text.as_str())
+            .collect::<String>()
+    };
+    let (swift, kotlin) = (all(".swift"), all(".kt"));
+    for signature in [
+        // As before.
+        "func setLifecyclePhase(phase: FfiSupervisorLifecyclePhase, nowMs: UInt64) throws",
+        "func onNetworkPathChanged(nowMs: UInt64) throws",
+        "func onBackgroundQuiesce(nowMs: UInt64) throws",
+        "func onSocketActivity(environmentId: String, socketId: String, nowMs: UInt64) throws  -> FfiSupervisorSocketEventDisposition",
+        "func onSocketReconnected(environmentId: String, newSocketGeneration: UInt64, nowMs: UInt64) throws  -> [FfiOutboxEntry]",
+        "func offerTransportCapabilities(socketId: String, reqId: String, includeZstd: Bool, includeSchemaBinary: Bool, includeTerminalBinary: Bool) throws",
+        "public func penRetireTunnels() -> UInt32",
+        // New.
+        "func setForegroundKeepaliveEnabled(enabled: Bool, nowMs: UInt64) throws",
+        "func setParallelReplacementEnabled(enabled: Bool, nowMs: UInt64) throws",
+        "func onForegroundWake(nowMs: UInt64) throws  -> FfiLinkRecoveryReport",
+        "func onNetworkPathChange(nowMs: UInt64) throws  -> FfiLinkRecoveryReport",
+        "func onInboundProgress(environmentId: String, socketId: String, idleMs: UInt64, uplinkBusy: Bool, nowMs: UInt64) throws  -> FfiSupervisorSocketEventDisposition",
+        "func onKeepalivePong(environmentId: String, socketId: String, nowMs: UInt64) throws  -> FfiSupervisorSocketEventDisposition",
+        "func setHostSyncing(environmentId: String, syncing: Bool, nowMs: UInt64) throws",
+        "func reportLinkObservation(environmentId: String, socketId: String, observation: FfiLinkObservation, nowMs: UInt64) throws  -> FfiLinkHealth",
+        "func linkHealth(environmentId: String, nowMs: UInt64) throws  -> FfiLinkHealth",
+        "func allLinkHealth(nowMs: UInt64) throws  -> [FfiLinkHealth]",
+        "func nextDeadlineMs(nowMs: UInt64) throws  -> UInt64?",
+        "func socketLinkHealth(socketId: String)  -> FfiPenSocketLinkHealth?",
+        "func offerTransportCapabilitiesWithPing(socketId: String, reqId: String, includeZstd: Bool, includeSchemaBinary: Bool, includeTerminalBinary: Bool, includeClientPing: Bool) throws",
+        "func isClientPingGranted(socketId: String)  -> Bool",
+        "func sendClientPing(socketId: String) throws  -> UInt32",
+        "public func penRetireStaleTunnels() -> FfiStaleTunnelReport",
+    ] {
+        assert!(
+            swift.contains(signature),
+            "Swift bindings lack {signature:?}"
+        );
+    }
+    for signature in [
+        "fun `setLifecyclePhase`(`phase`: FfiSupervisorLifecyclePhase, `nowMs`: kotlin.ULong)",
+        "fun `onNetworkPathChanged`(`nowMs`: kotlin.ULong)",
+        "fun `onSocketActivity`(`environmentId`: kotlin.String, `socketId`: kotlin.String, `nowMs`: kotlin.ULong): FfiSupervisorSocketEventDisposition",
+        "fun `penRetireTunnels`(): kotlin.UInt",
+        "fun `onForegroundWake`(`nowMs`: kotlin.ULong): FfiLinkRecoveryReport",
+        "fun `onNetworkPathChange`(`nowMs`: kotlin.ULong): FfiLinkRecoveryReport",
+        "fun `onInboundProgress`(`environmentId`: kotlin.String, `socketId`: kotlin.String, `idleMs`: kotlin.ULong, `uplinkBusy`: kotlin.Boolean, `nowMs`: kotlin.ULong): FfiSupervisorSocketEventDisposition",
+        "fun `linkHealth`(`environmentId`: kotlin.String, `nowMs`: kotlin.ULong): FfiLinkHealth",
+        "fun `nextDeadlineMs`(`nowMs`: kotlin.ULong): kotlin.ULong?",
+        "fun `sendClientPing`(`socketId`: kotlin.String): kotlin.UInt",
+        "fun `penRetireStaleTunnels`(): FfiStaleTunnelReport",
+    ] {
+        assert!(
+            kotlin.contains(signature),
+            "Kotlin bindings lack {signature:?}"
+        );
+    }
+    // The refund of the outbox is the native client's own work.
+    assert!(!swift.contains("onSocketSwapped") && !kotlin.contains("onSocketSwapped"));
+}

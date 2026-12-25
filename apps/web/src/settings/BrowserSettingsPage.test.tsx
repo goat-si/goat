@@ -11,14 +11,15 @@ vi.mock("../host/hostHttpBase.ts", async (importOriginal) => ({
   hostAuthToken: () => "test-token",
 }));
 
+const answer = vi.hoisted(() => ({ loading: false }));
 vi.mock("./scopedHostSettings.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./scopedHostSettings.ts")>();
   return {
     ...actual,
     useScopedHostSettingsFeed: () => ({
-      liveSettings: { ...actual.DEFAULT_HOST_SETTINGS, enableAgentBrowserAccess: true, blockedBrowserHosts: ["bank.example.com"] },
+      liveSettings: answer.loading ? null : { ...actual.DEFAULT_HOST_SETTINGS, enableAgentBrowserAccess: true, blockedBrowserHosts: ["bank.example.com"] },
       setLiveSettings: vi.fn(),
-      status: "live",
+      status: answer.loading ? "loading" : "live",
       unavailableReason: null,
       isRemoteScope: false,
       isAllEnvironments: false,
@@ -53,6 +54,18 @@ afterEach(() => {
 });
 
 describe("BrowserSettingsPage", () => {
+  it("claims nothing about blocked sites before the host answered", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise(() => {}));
+    answer.loading = true;
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => { answer.loading = false; act(() => root.unmount()); };
+    await act(async () => root.render(createElement(BrowserSettingsMain)));
+    expect(container.querySelector("header")?.textContent).not.toContain("No blocked sites");
+    expect(container.querySelector("header")?.textContent).toContain("Loading");
+  });
+
   it("renders status pills, AgentBrowserCard, live Chrome extension bridge card, and built-in browser preferences without Planned shells", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(

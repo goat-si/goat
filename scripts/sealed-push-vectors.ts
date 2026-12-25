@@ -87,6 +87,8 @@ const alertPayload = JSON.stringify({
   title: "Build approval needed",
   subtitle: "mac-studio",
   body: "Run cargo test --workspace? 빌드할까요?",
+  detail: "approval",
+  bodyCut: true,
   badgeCount: 3,
   tsMs: 1797925200000,
   ttlSec: 3600,

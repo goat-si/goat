@@ -119,10 +119,10 @@
     <string name="settings_suite_word_break">Quebra de linha</string>
     <string name="settings_suite_quiet_hours">Horário silencioso</string>
     <string name="settings_suite_needs_you_bypasses">Ações urgentes ignoram o silêncio</string>
-    <string name="settings_suite_only_when_away">Notificar celular apenas ausente</string>
+    <string name="settings_suite_only_when_away">Notificar meu celular só quando eu estiver ausente</string>
     <string name="settings_suite_delivery_quiet_hours">Entrega e horário silencioso</string>
     <string name="settings_suite_finished_turns">Turnos concluídos</string>
-    <string name="settings_suite_desktop_grace">Espera no desktop antes do celular</string>
+    <string name="settings_suite_desktop_grace">Espera antes de enviar solicitações</string>
     <string name="settings_suite_allow_notifications">Permitir notificações</string>
     <string name="settings_suite_send_test_notification">Enviar notificação de teste</string>
     <string name="settings_suite_open_system_notifications">Abrir configurações de notificação do sistema</string>

@@ -25,6 +25,7 @@
 //! integrator.
 
 mod account_hooks;
+pub mod activity;
 mod addrs;
 mod admission;
 pub mod desk;
