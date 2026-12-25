@@ -59,11 +59,15 @@ Baseline `origin/goat2` 8d09bebbef (2026-12-25).
 - `vitest run --project browser src/host/hostRestart.browser.test.tsx`: the real thread, remote thread and bot chat, and
   files through IndexedDB failed with the baseline's sources and pass after. So do four for the review's findings.
 - Independent review of 1cf77f8dad (Codex): one P1 and three P2, each reproduced by a failing test, then fixed.
+- Second and last round, on 7348e3ca47: two P1 (Send worked while the kept question record loaded, a record the disk did
+  not give back was written over), each reproduced and fixed. One P2 stays open, see below.
 - No test of #6023 or #6223 was changed.
 - NOT RUN: the packaged desktop app with a real host and Pen.
 
 ## Open Gaps
 - Queue over an app quit: ask before quitting while messages wait, then a sealed queue with Electron `safeStorage`.
+- An earlier draft over 16 KiB is replaced by newer typing when a key is pressed during the few milliseconds of its read
+  back, or when the disk does not give it back. That is the present rule of the draft store (its spill browser test).
 - An image still being compressed at the moment of the switch is not carried over.
 - A host run as a service on a fixed port can answer an account read made with the old credential with 401 before the
   desktop learns of the restart. That is a refusal, so it ends the wait.
