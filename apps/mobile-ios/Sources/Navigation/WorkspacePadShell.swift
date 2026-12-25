@@ -22,9 +22,11 @@ struct WorkspacePadShell: View {
     let onOpenNewWindow: ((AdaptiveSceneSnapshot) -> Void)?
     /// The split view is folded into one column. It follows `isNarrow` when no page is moving.
     @State private var collapsed: Bool
-    /// The files column stays closed one turn longer than `collapsed`: opened in the same turn as the unfolding, the window
-    /// is left with neither the list nor the files.
+    /// The files column stays closed until UIKit has unfolded the split view, which it does a moment after `collapsed` ends.
+    /// Opened before that, the column never shows, and the list can be missing too.
     @State private var holdsFilesColumn: Bool
+    /// Counts the changes of the window and of `collapsed`, so that each one waits for UIKit anew.
+    @State private var foldChanges = 0
     @State private var pageMotion = WorkspacePageMotion()
     @State private var columnVisibility: NavigationSplitViewVisibility = WorkspaceSidebarChoice.visible
     /// Bumped when the split view must be told the suppressed visibility again.
@@ -33,6 +35,9 @@ struct WorkspacePadShell: View {
     /// The open command palette, or nil.
     @State private var commandPalette: WorkspaceCommandPaletteModel?
     @State private var listPresence = WorkspaceListPresence()
+    @State private var sidebarAnswers = WorkspaceSidebarAnswers()
+    /// What the split view answered against the shell while its room changed. Shown until the columns are still.
+    @State private var lateAnswer: NavigationSplitViewVisibility?
 
     init(
         viewModel: WorkspaceViewModel,
@@ -74,11 +79,12 @@ struct WorkspacePadShell: View {
         @Bindable var navigator = viewModel.navigator
         // Read here so a change re-renders the split view with the suppressed visibility; the binding's getter runs
         // outside `body`, where Observation does not track it.
-        let suppressed = viewModel.inspectorSuppressesSidebar
+        // Until a narrow window has folded the list stays as it is: it would come back while UIKit takes the files column away.
+        let suppressed = sidebarAnswers.suppression(viewModel.inspectorSuppressesSidebar, isKept: isNarrow && !collapsed)
         let _ = visibilityReasserts
         let shownCompactColumn: NavigationSplitViewColumn = navigator.path.isEmpty ? .sidebar : .detail
         NavigationSplitView(
-            columnVisibility: splitVisibility(suppressed: suppressed), preferredCompactColumn: compactColumn(shownCompactColumn)
+            columnVisibility: splitVisibility(suppressed: suppressed, answer: lateAnswer), preferredCompactColumn: compactColumn(shownCompactColumn)
         ) {
             primaryColumn
                 .onAppear { if listPresence.appear(), collapsed { navigator.path.removeAll() } }
@@ -101,13 +107,34 @@ struct WorkspacePadShell: View {
         .navigationSplitViewStyle(.balanced)
         // The split view's own trailing column, as RN's UIKit inspector column is the split controller's
         // (`createWorkspaceStackNavigator.ios.tsx:364-382`): pages pushed in the detail column do not hide it.
-        .workspaceFilesInspector(viewModel, isFolded: collapsed || holdsFilesColumn)
-        .onChange(of: collapsed) { _, folded in Task { holdsFilesColumn = folded } }
+        .workspaceFilesInspector(viewModel, isFolded: isNarrow || holdsFilesColumn, mark: WorkspacePageMotionReader { pageMotion.filesColumn = $0 })
+        .task(id: foldChanges) {
+            guard !collapsed else { return }
+            if isNarrow {
+                await pageMotion.untilFilesColumnIsGone()
+                if !Task.isCancelled { pageMotion.whenStill { fold(true) } }
+            } else {
+                await pageMotion.untilUnfolded()
+                if !Task.isCancelled { holdsFilesColumn = false }
+            }
+        }
+        // Asked for the same again, SwiftUI does nothing. After its own answer the choice is a change, and the list comes back.
+        .task(id: lateAnswer) {
+            guard lateAnswer != nil else { return }
+            await pageMotion.untilUnfolded()
+            if !Task.isCancelled { withAnimation { lateAnswer = nil } }
+        }
         // A window can be too narrow for two columns and still have a regular width.
         .environment(\.horizontalSizeClass, collapsed ? .compact : .regular)
-        .background { WorkspacePageMotionReader(motion: pageMotion) }
+        .background { WorkspacePageMotionReader { pageMotion.view = $0 } }
         .onChange(of: isNarrow) { _, narrow in
-            pageMotion.whenStill { collapsed = narrow }
+            holdFilesColumn()
+            // A files column that is open while UIKit folds becomes a sheet over the page, so it goes first.
+            if narrow, pageMotion.showsFilesColumn { return }
+            pageMotion.whenStill { fold(narrow) }
+        }
+        .onChange(of: ColumnRoom(width: viewModel.inspectorViewportWidth, suppressed: suppressed, held: holdsFilesColumn)) {
+            sidebarAnswers.expect()
         }
         .onAppear {
             restorePadSceneIfNeeded()
@@ -133,6 +160,26 @@ struct WorkspacePadShell: View {
         .onChange(of: isWorkspaceUnobstructed) { _, unobstructed in
             if !unobstructed { closePalette() }
         }
+    }
+
+    private func fold(_ narrow: Bool) {
+        guard collapsed != narrow else { return }
+        collapsed = narrow
+        lateAnswer = nil
+        listPresence.expectNothing()
+        holdFilesColumn()
+    }
+
+    private func holdFilesColumn() {
+        holdsFilesColumn = true
+        foldChanges += 1
+    }
+
+    /// What decides whether the list has room. When it changes, the split view moves its columns by itself.
+    private struct ColumnRoom: Equatable {
+        let width: CGFloat
+        let suppressed: Bool
+        let held: Bool
     }
 
     private var commands: WorkspacePadCommands { WorkspacePadCommands(workspace: viewModel, collapsed: collapsed) }
@@ -215,12 +262,18 @@ struct WorkspacePadShell: View {
 
     /// The person's sidebar choice, except while the inspector needs the room (RN suppresses the sidebar without
     /// changing the person's choice, `lib/layout.ts:308-322`).
-    private func splitVisibility(suppressed: Bool) -> Binding<NavigationSplitViewVisibility> {
+    private func splitVisibility(suppressed: Bool, answer: NavigationSplitViewVisibility?) -> Binding<NavigationSplitViewVisibility> {
         Binding(
-            get: { WorkspaceSidebarChoice.shown(preferred: columnVisibility, suppressed: suppressed) },
+            get: { answer ?? WorkspaceSidebarChoice.shown(preferred: columnVisibility, suppressed: suppressed) },
             set: {
                 // Folding into one column is no choice of the person.
                 guard !collapsed else { return }
+                // Nor is an answer to a change of the window, which can come when the files column no longer needs the room.
+                if sidebarAnswers.areExpected {
+                    let shown = WorkspaceSidebarChoice.shown(preferred: columnVisibility, suppressed: suppressed)
+                    lateAnswer = ($0 == .detailOnly) == (shown == .detailOnly) ? nil : $0
+                    return
+                }
                 if WorkspaceSidebarChoice.needsReassert(written: $0, suppressed: suppressed) { visibilityReasserts += 1 }
                 columnVisibility = WorkspaceSidebarChoice.afterWrite($0, preferred: columnVisibility, suppressed: suppressed)
             }
@@ -380,13 +433,16 @@ struct WorkspacePadShell: View {
 }
 
 /// Whether the list column is on the screen, and whether it is about to be: holding Back jumps over the pages to the list, which
-/// appears just after SwiftUI answers. A plain object, so that it draws nothing again.
+/// appears just after SwiftUI answers. A list that appears because the columns fold or unfold is no such jump. A plain object, so
+/// that it draws nothing again.
 @MainActor
 private final class WorkspaceListPresence {
     var isOnScreen = false
     private var expectedUntil: ContinuousClock.Instant?
 
     func expect() { expectedUntil = .now + .milliseconds(500) }
+
+    func expectNothing() { expectedUntil = nil }
 
     /// True when the list was expected.
     func appear() -> Bool {
@@ -396,20 +452,63 @@ private final class WorkspaceListPresence {
     }
 }
 
+/// Whether the split view may still answer a change of its room, which it does a moment later, and whether the files column took
+/// that room from the list. A plain object, so that it draws nothing again.
+@MainActor
+private final class WorkspaceSidebarAnswers {
+    private var expectedUntil: ContinuousClock.Instant?
+    private var isSuppressed = false
+
+    func suppression(_ suppressed: Bool, isKept: Bool) -> Bool {
+        if !isKept { isSuppressed = suppressed }
+        return isSuppressed
+    }
+
+    func expect() { expectedUntil = .now + .seconds(1) }
+
+    var areExpected: Bool { expectedUntil.map { .now < $0 } ?? false }
+}
+
 /// Tells when no page slides in or out. A split view that folds or unfolds while one does loses the step back, and ends with
 /// nothing in either column of the wide window.
 @MainActor
 private final class WorkspacePageMotion {
     private var next: (() -> Void)?
     private var isWaiting = false
-    #if canImport(UIKit)
-    weak var view: UIView?
-    #endif
+    weak var view: WorkspaceMotionMark?
+    /// A view in the files column.
+    weak var filesColumn: WorkspaceMotionMark?
+
+    var showsFilesColumn: Bool {
+        #if canImport(UIKit)
+        filesColumn?.window != nil
+        #else
+        false
+        #endif
+    }
 
     /// Runs the action when the pages are still, at once when they already are. A later action takes its place.
     func whenStill(_ action: @escaping () -> Void) {
         next = action
         if !isWaiting { check() }
+    }
+
+    /// Returns when UIKit has taken the files column away, or after two seconds at the latest.
+    func untilFilesColumnIsGone() async {
+        let latest = ContinuousClock.now + .seconds(2)
+        while showsFilesColumn, .now < latest, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    /// Returns when UIKit shows the columns again and nothing in the split views moves. UIKit tells this only to the delegates of the
+    /// split views, which belong to SwiftUI, so they are asked here until it holds for two looks in a row.
+    func untilUnfolded() async {
+        #if canImport(UIKit)
+        var calmLooks = 0
+        while calmLooks < 2, !Task.isCancelled {
+            calmLooks = isUnfolded ? calmLooks + 1 : 0
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        #endif
     }
 
     private func check() {
@@ -432,6 +531,16 @@ private final class WorkspacePageMotion {
     }
 
     #if canImport(UIKit)
+    private var isUnfolded: Bool {
+        guard let splits = view?.window?.rootViewController.map(Self.splitViews(in:)), !splits.isEmpty else { return false }
+        return splits.allSatisfy { !$0.isCollapsed && $0.transitionCoordinator == nil }
+    }
+
+    /// SwiftUI nests two: the outer one has the files column, the inner one the list.
+    private static func splitViews(in controller: UIViewController) -> [UISplitViewController] {
+        [controller as? UISplitViewController].compactMap { $0 } + controller.children.flatMap(splitViews(in:))
+    }
+
     /// A window that turns or is resized has a transition too, without a page that leaves.
     private static func pageTransition(in controller: UIViewController) -> (any UIViewControllerTransitionCoordinator)? {
         if controller is UINavigationController, let move = controller.transitionCoordinator, move.viewController(forKey: .from) != nil {
@@ -442,13 +551,19 @@ private final class WorkspacePageMotion {
     #endif
 }
 
-/// Gives `WorkspacePageMotion` a view in the window of the workspace.
+#if canImport(UIKit)
+private typealias WorkspaceMotionMark = UIView
+#else
+private final class WorkspaceMotionMark {}
+#endif
+
+/// Gives `WorkspacePageMotion` a view in the window of the workspace, or in its files column.
 private struct WorkspacePageMotionReader: View {
-    let motion: WorkspacePageMotion
+    let found: (WorkspaceMotionMark) -> Void
 
     var body: some View {
         #if canImport(UIKit)
-        Reader(motion: motion).allowsHitTesting(false).accessibilityHidden(true)
+        Reader(found: found).allowsHitTesting(false).accessibilityHidden(true)
         #else
         Color.clear
         #endif
@@ -456,16 +571,16 @@ private struct WorkspacePageMotionReader: View {
 
     #if canImport(UIKit)
     private struct Reader: UIViewRepresentable {
-        let motion: WorkspacePageMotion
+        let found: (UIView) -> Void
 
         func makeUIView(context: Context) -> UIView {
             let view = UIView()
             view.isUserInteractionEnabled = false
-            motion.view = view
+            found(view)
             return view
         }
 
-        func updateUIView(_ view: UIView, context: Context) { motion.view = view }
+        func updateUIView(_ view: UIView, context: Context) { found(view) }
     }
     #endif
 }
