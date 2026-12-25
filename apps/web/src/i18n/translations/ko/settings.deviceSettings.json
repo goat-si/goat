@@ -27,7 +27,7 @@
   "settings.deviceSettings.manageDevice": "관리",
   "settings.deviceSettings.needsSupport": "먼저 모바일 기기 지원을 켜 주세요.",
   "settings.deviceSettings.noDiagnostics": "진단 정보가 없어요.",
-  "settings.deviceSettings.noPhysicalDevices": "감지된 실물 폰이 없어요. USB로 연결하거나 Wi-Fi로 페어링하세요.",
+  "settings.deviceSettings.noPhysicalDevices": "감지된 실물 기기가 없어요. USB로 연결하거나 Wi-Fi로 페어링하세요.",
   "settings.deviceSettings.notDetected": "감지되지 않음",
   "settings.deviceSettings.off": "꺼짐",
   "settings.deviceSettings.overrideAllowed": "이 프로젝트에서 에이전트 허용",
