@@ -1,8 +1,9 @@
+import { useWindowListener } from "../hooks/useGlobalListener.ts";
 import { useWebT } from "../i18n/index.ts";
 // Prompt Stash UI controls (badge, collapsible banner menu, and subtle footer stash button).
 // Adapted from GOAT v1 apps/web/src/components/chat/ComposerStashBadge.tsx and ComposerStashMenu.tsx
 // (@916b5ccc1b2, MIT; docs/PROVENANCE.md) using the lifted v1 ComposerBanner primitives.
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { BookmarkIcon, FileTextIcon } from "../components/solar";
 import { ComposerBanner } from "../components/chat/ComposerBanner";
 import { cn } from "../lib/utils";
@@ -61,71 +62,63 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
 
   const highlightedEntry = entries.find((entry) => entry.id === highlightedId) ?? entries[0] ?? null;
 
-  useEffect(() => {
-    const onPointerDown = (event: PointerEvent) => {
-      const drawer = drawerRef.current;
+  useWindowListener("pointerdown", (event) => {
+    const drawer = drawerRef.current;
+    if (
+      (drawer && event.composedPath().includes(drawer)) ||
+      (event.target instanceof Element && event.target.closest('[data-prompt-stash-badge="true"]'))
+    ) {
+      return;
+    }
+    onClose();
+  }, { capture: true });
+  useWindowListener("keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
+    // Yield keyboard priority whenever the composer trigger popover (@/#/$//) is open.
+    if (document.querySelector('[data-composer-trigger-menu="true"]')) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (entries.length === 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const currentIndex = entries.findIndex((entry) => entry.id === highlightedEntry?.id);
+      const offset = event.key === "ArrowDown" ? 1 : -1;
+      const normalizedIndex = currentIndex >= 0 ? currentIndex : offset === 1 ? -1 : 0;
+      const nextIndex = (normalizedIndex + offset + entries.length) % entries.length;
+      setHighlightedId(entries[nextIndex]?.id ?? null);
+      return;
+    }
+    if (event.key === "Enter" && highlightedEntry) {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      // Let non-restore buttons (Delete, Close header, etc.) execute their own action on Enter.
       if (
-        (drawer && event.composedPath().includes(drawer)) ||
-        (event.target instanceof Element && event.target.closest('[data-prompt-stash-badge="true"]'))
+        target instanceof Element &&
+        target.closest('button:not([data-stash-restore]), [role="button"]:not([data-stash-restore])')
       ) {
         return;
       }
-      onClose();
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) return;
-      // Yield keyboard priority whenever the composer trigger popover (@/#/$//) is open.
-      if (document.querySelector('[data-composer-trigger-menu="true"]')) return;
-      if (event.key === "Escape") {
+      const inScope =
+        target === document.body ||
+        drawerRef.current?.contains(target) ||
+        (target instanceof Element &&
+          Boolean(
+            target.closest(
+              '[data-prompt-stash-badge="true"], [data-chat-composer-form="true"], [data-goat2-composer-editor="true"], [role="textbox"]',
+            ),
+          ));
+      if (inScope) {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
-        return;
+        onRestore(highlightedEntry);
       }
-      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        if (entries.length === 0) return;
-        event.preventDefault();
-        event.stopPropagation();
-        const currentIndex = entries.findIndex((entry) => entry.id === highlightedEntry?.id);
-        const offset = event.key === "ArrowDown" ? 1 : -1;
-        const normalizedIndex = currentIndex >= 0 ? currentIndex : offset === 1 ? -1 : 0;
-        const nextIndex = (normalizedIndex + offset + entries.length) % entries.length;
-        setHighlightedId(entries[nextIndex]?.id ?? null);
-        return;
-      }
-      if (event.key === "Enter" && highlightedEntry) {
-        const target = event.target;
-        if (!(target instanceof Node)) return;
-        // Let non-restore buttons (Delete, Close header, etc.) execute their own action on Enter.
-        if (
-          target instanceof Element &&
-          target.closest('button:not([data-stash-restore]), [role="button"]:not([data-stash-restore])')
-        ) {
-          return;
-        }
-        const inScope =
-          target === document.body ||
-          drawerRef.current?.contains(target) ||
-          (target instanceof Element &&
-            Boolean(
-              target.closest(
-                '[data-prompt-stash-badge="true"], [data-chat-composer-form="true"], [data-goat2-composer-editor="true"], [role="textbox"]',
-              ),
-            ));
-        if (inScope) {
-          event.preventDefault();
-          event.stopPropagation();
-          onRestore(highlightedEntry);
-        }
-      }
-    };
-    window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      window.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown, true);
-    };
-  }, [entries, highlightedEntry, onClose, onRestore]);
+    }
+  }, { capture: true });
 
   return (
     <div ref={drawerRef} data-prompt-stash-menu="true" className="mb-1">

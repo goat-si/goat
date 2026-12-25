@@ -5,6 +5,7 @@ import ai.trygoat.bridge.Rig
 import ai.trygoat.bridge.access.Bounds
 import ai.trygoat.bridge.pairing.BridgeProof
 import ai.trygoat.bridge.pairing.PairingLink
+import ai.trygoat.bridge.files.ShareInbox
 import ai.trygoat.bridge.window
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
@@ -35,12 +36,13 @@ class WireFixtureTest {
         val button = FakeNode(text = "OK", isClickable = true)
         val field = FakeNode(isEditable = true, isFocused = true, bounds = Bounds(0, 500, 900, 600))
         val rig = Rig(listOf(window("com.example.notes", FakeNode(kids = listOf(button, field)))))
+        val shared = rig.inbox.add("shared.txt", "shared".byteInputStream()).id
         val cases = fixture("operations.json").getJSONArray("cases")
         val seen = HashSet<String>()
         for (index in 0 until cases.length()) {
             val case = cases.getJSONObject(index)
             val name = case.getString("name")
-            val request = BridgeWire.parse(case.getJSONObject("request").toString())
+            val request = BridgeWire.parse(case.getJSONObject("request").toString().replace("\$file", shared))
             seen += request.op
             val answer = JSONObject(rig.dispatcher.dispatch(request))
             assertEquals(name, request.id, answer.getString("id"))
@@ -59,12 +61,13 @@ class WireFixtureTest {
                 checkKeys("$name node", node, it, case.optJSONArray("optionalNodeKeys"))
                 checkKeys("$name bounds", node.getJSONObject("bounds"), case.getJSONArray("boundsKeys"), null)
             }
+            case.optJSONArray("fileKeys")?.let { checkKeys("$name item", result.getJSONArray("files").getJSONObject(0), it, null) }
             case.optJSONArray("notificationKeys")?.let {
                 val item = result.getJSONArray("notifications").getJSONObject(0)
                 checkKeys("$name item", item, it, case.optJSONArray("optionalNotificationKeys"))
             }
         }
-        assertEquals(12, seen.size)
+        assertEquals(16, seen.size)
     }
 
     @Test
@@ -81,6 +84,9 @@ class WireFixtureTest {
         assertEquals(BridgeProtocol.MAX_REQUEST_CHARS, limits.getInt("maxRequestChars"))
         assertEquals(BridgeProtocol.MAX_SCREENSHOT_BYTES, limits.getInt("maxScreenshotBytes"))
         assertEquals(BridgeRpcDispatcher.MAX_SWIPE_MS, limits.getInt("maxSwipeMs"))
+        assertEquals(ShareInbox.MAX_FILE_BYTES, limits.getLong("maxFileBytes"))
+        assertEquals(FileOperations.MAX_PUT_BYTES, limits.getInt("maxFilePutBytes"))
+        assertEquals(FileOperations.MAX_READ_BYTES, limits.getInt("maxFileReadBytes"))
     }
 
     @Test

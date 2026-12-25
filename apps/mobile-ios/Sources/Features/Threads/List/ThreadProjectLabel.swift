@@ -65,8 +65,9 @@ public struct ThreadProjectOption: Hashable, Sendable {
 
     public let key: String
     private let name: String
-    /// Threads without a project are named in the language the app has now.
+    /// The label as shown. Threads without a project are named in the language the app has now.
     public var label: String { key == Self.noProjectKey ? GoatL10n.sourceText("No project") : name }
+    public var displayLabel: String { label }
     /// All per-machine project keys (`"<env>:<projectID>"`) unified under this option (PR #6936).
     public let memberProjectKeys: Set<String>
     /// Canonical lowercase `repositoryIdentity` when this option unifies checkouts across machines.

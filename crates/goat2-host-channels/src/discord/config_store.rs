@@ -12,6 +12,7 @@ use std::time::Duration;
 use goat2_contracts::{
     BotId, ChannelAuthMode, ChannelBotBinding, ChannelConnectionMode, ChannelScope, RuntimeMode,
 };
+use goat2_host_kit::sqlite_journal::Journal;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 pub use super::auth_store::{
@@ -630,6 +631,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
 
 pub(crate) fn configure_sqlite_connection(conn: &Connection, wal: bool) -> rusqlite::Result<()> {
     conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
+    let journal = wal.then(|| Journal::prepare(conn, "discord")).transpose()?;
     let page_count: i64 = conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
     let current: i64 = conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
     if current != 2 {
@@ -643,11 +645,10 @@ pub(crate) fn configure_sqlite_connection(conn: &Connection, wal: bool) -> rusql
             }
         }
     }
-    if wal {
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+    if let Some(journal) = journal {
+        journal.apply(conn, "NORMAL")?;
         conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
         conn.pragma_update(None, "journal_size_limit", SQLITE_JOURNAL_SIZE_LIMIT_BYTES)?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
     }
     Ok(())
 }

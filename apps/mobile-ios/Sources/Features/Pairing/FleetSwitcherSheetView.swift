@@ -269,9 +269,9 @@ struct FleetSwitcherSearchField: View {
                 .font(.system(size: 15, weight: .regular))
                 .foregroundStyle(palette.iconMuted.color)
             TextField(
-                localized("Search machines"),
+                TerminalL10n.string(.searchMachines),
                 text: $text,
-                prompt: Text(localized("Search machines")).foregroundStyle(palette.iconMuted.color)
+                prompt: Text(TerminalL10n.string(.searchMachines)).foregroundStyle(palette.iconMuted.color)
             )
             .font(.system(size: 14))
             .foregroundStyle(palette.foreground.color)
@@ -282,7 +282,7 @@ struct FleetSwitcherSearchField: View {
             #endif
             .focused($isFocused)
             .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
-            .accessibilityLabel(localized("Search machines"))
+            .accessibilityLabel(TerminalL10n.string(.searchMachines))
             if !text.isEmpty {
                 Button {
                     text = ""

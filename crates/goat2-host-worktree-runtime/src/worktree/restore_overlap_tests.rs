@@ -82,6 +82,7 @@ async fn fixture(script: FakeScript, others: &[(&str, &str)]) -> Fixture {
             engine: card.engine,
             follow_up_mode: FollowUpMode::Steer,
             bot_work_kind: None,
+            google_workspace_connectors: None,
         }
     };
     store

@@ -4830,3 +4830,6 @@ mod live_progress;
 
 #[path = "unified_live_discord_tests.rs"]
 mod live_discord;
+
+#[path = "unified_album_tests.rs"]
+mod album;

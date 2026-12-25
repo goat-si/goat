@@ -410,6 +410,17 @@ impl_fake_host! {
         self.routes.lock().unwrap().push("thread.replies_inbox");
         SurfaceResult::ok(json!({}))
     }
+    async fn screen_tool_result(
+        &self,
+        _: &McpGrant,
+        path: &str,
+        args: &Value,
+        value: Value,
+    ) -> Value {
+        let screened = (path.to_owned(), args.clone());
+        self.screened.lock().unwrap().push(screened);
+        value
+    }
     async fn thread_replies_read(&self, _: &api::Caller, _: ThreadId) -> SurfaceResult {
         self.routes.lock().unwrap().push("thread.replies_read");
         self.replies_read_response

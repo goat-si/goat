@@ -400,6 +400,43 @@ pub fn sniff_and_validate_mime(
     Ok("application/octet-stream".into())
 }
 
+/// Opens a channel file for reading: a regular file at `path` itself, never what a link there points to. Without
+/// waiting, because a pipe in its place has no writer.
+pub fn open_channel_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+/// A link in place of the staging folder would send every file somewhere else.
+fn check_staging_dir(dir: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(dir)?.is_dir() {
+        return Ok(());
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "the staging folder is not a folder",
+    ))
+}
+
 #[cfg(unix)]
 fn create_private_staging_file(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -407,6 +444,7 @@ fn create_private_staging_file(path: &Path) -> std::io::Result<std::fs::File> {
         .write(true)
         .create_new(true)
         .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(path)
 }
 
@@ -681,6 +719,10 @@ async fn download_channel_attachment_impl(
         tokio::fs::create_dir_all(&staging_dir)
             .await
             .map_err(io_err)?;
+        // The system's own temporary folder may be a link.
+        if opts.staging_dir.is_some() {
+            check_staging_dir(&staging_dir).map_err(io_err)?;
+        }
         let temp_path = staging_dir.join(format!("goat2-ch-att-{}.tmp", uuid::Uuid::new_v4()));
         let path_clone = temp_path.clone();
         let std_file =
@@ -893,6 +935,38 @@ mod tests {
                 height: None,
             })
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_regular_file_at_the_path_itself_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        std::fs::write(at("file"), "content").unwrap();
+        std::os::unix::fs::symlink(at("file"), at("link")).unwrap();
+        std::os::unix::fs::symlink(at("missing"), at("dangling")).unwrap();
+        // Opening a pipe nobody writes to would wait forever.
+        let pipe = std::ffi::CString::new(at("pipe").to_str().unwrap()).unwrap();
+        // SAFETY: a valid C string, and mkfifo keeps no reference to it.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        assert!(open_channel_file(&at("file")).is_ok());
+        for name in ["link", "dangling", "pipe", ".", "missing"] {
+            assert!(open_channel_file(&at(name)).is_err(), "{name}");
+        }
+        assert!(create_private_staging_file(&at("link")).is_err());
+        assert!(create_private_staging_file(&at("dangling")).is_err());
+        assert!(!at("missing").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_staging_folder_that_is_a_link_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (real, link) = (dir.path().join("real"), dir.path().join("link"));
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(check_staging_dir(&real).is_ok());
+        assert!(check_staging_dir(&link).is_err());
     }
 
     fn make_ref(kind: &str, id: &str, url: &str, name: Option<&str>) -> ChannelAttachmentRef {

@@ -215,29 +215,48 @@ impl Host {
         id: &ThreadId,
         hold: bool,
     ) -> Result<Option<RunId>, actor::Refusal> {
+        self.stop_run(id, hold, None).await
+    }
+
+    /// [Self::stop_thread], but never of another start or run than the `expected` one (`stale_run`).
+    pub async fn stop_run(
+        &self,
+        id: &ThreadId,
+        hold: bool,
+        expected: Option<&RunId>,
+    ) -> Result<Option<RunId>, actor::Refusal> {
         let cause = if hold {
             StartStopCause::Person
         } else {
             StartStopCause::Stop
         };
         let (reply, slot) = ReplySlot::channel();
-        let follow_up = Msg::Stop { hold, reply: None };
+        let fence = expected.map(|run| actor::StopFence {
+            run: run.clone(),
+            overtaken: Arc::default(),
+        });
+        let stop = |reply| Msg::Stop {
+            hold,
+            fence: fence.clone(),
+            reply,
+        };
         // Another machine's stop under its caller's ceiling is decided in the actor alone, where the
         // ceiling is checked: a start in flight is not stopped here past that check.
         let request = if goat2_host_ports::remote_symmetry::call_ceiling().is_some() {
             None
         } else {
-            match self.admit_stop(id, cause, follow_up, slot.clone()) {
+            match self.admit_stop(id, cause, fence.as_ref(), stop(None), slot.clone()) {
                 StopAdmission::Done(stopped) => return stopped.map(Some),
                 StopAdmission::Ask(request) => request,
             }
         };
         self.stop_request_armed(id).await;
-        let message = Msg::Stop {
-            hold,
-            reply: Some(reply),
+        let overtaken = fence.as_ref().map(|fence| fence.overtaken.wait());
+        let answer = tokio::select! {
+            biased;
+            Some(_) = futures_util::future::OptionFuture::from(overtaken) => Err(actor::stale_stop()),
+            answer = self.ask_through(id, &slot, stop(Some(reply))) => answer,
         };
-        let answer = self.ask_through(id, &slot, message).await;
         match request.and_then(StopRequestGuard::finish) {
             Some(run_id) => Ok(Some(run_id)),
             None => answer,
@@ -282,7 +301,7 @@ impl Host {
             stopped_run_id: Some(run_id),
         };
         let (reply, slot) = ReplySlot::channel();
-        let request = match self.admit_stop(id, cause, follow_up, slot.clone()) {
+        let request = match self.admit_stop(id, cause, None, follow_up, slot.clone()) {
             StopAdmission::Done(stopped) => return stopped.map(cancelled),
             StopAdmission::Ask(request) => request,
         };
@@ -317,7 +336,7 @@ impl Host {
         let (reply, _unawaited) = oneshot::channel();
         let follow_up = Msg::StopForCapabilityChange(reason.clone(), reply);
         let (reply, slot) = ReplySlot::channel();
-        let request = match self.admit_stop(id, cause, follow_up, slot.clone()) {
+        let request = match self.admit_stop(id, cause, None, follow_up, slot.clone()) {
             StopAdmission::Done(stopped) => return stopped.map(|_| ()),
             StopAdmission::Ask(request) => request,
         };
@@ -354,6 +373,7 @@ impl Host {
         &self,
         id: &ThreadId,
         cause: StartStopCause,
+        fence: Option<&actor::StopFence>,
         follow_up: Msg,
         answer: Arc<dyn StopAnswer>,
     ) -> StopAdmission {
@@ -376,6 +396,9 @@ impl Host {
             };
             let process_generation = rt.process_generation;
             match rt.pending_start.as_mut() {
+                Some(pending) if fence.is_some_and(|f| f.run != pending.run_id) => {
+                    admitted = Admitted::OtherRun;
+                }
                 Some(pending) => {
                     // The first stop decides what the run records.
                     pending
@@ -410,6 +433,7 @@ impl Host {
                     rt.stop_requests.push(StopRequest {
                         token,
                         cause,
+                        fence: fence.cloned(),
                         deadline,
                         armed: true,
                         answer: answer.clone(),
@@ -421,6 +445,7 @@ impl Host {
         });
         match admitted {
             Admitted::Fenced => StopAdmission::Ask(None),
+            Admitted::OtherRun => StopAdmission::Done(Err(actor::stale_stop())),
             Admitted::Requested => StopAdmission::Ask(Some(StopRequestGuard {
                 host: self.clone(),
                 thread: id.clone(),
@@ -1336,6 +1361,11 @@ fn take_stop_requests(rt: &mut Runtime, run: &RunId) -> Option<StartStopCause> {
         if request.answer.answered() || request.deadline.is_some_and(|deadline| deadline.passed()) {
             continue;
         }
+        if let Some(fence) = request.fence.as_ref().filter(|fence| fence.run != *run) {
+            // Its run is over. Its message would wait behind this start for the same answer.
+            let _ = fence.overtaken.set(());
+            continue;
+        }
         request.stopped_run = Some(run.clone());
         cause.get_or_insert_with(|| request.cause.clone());
     }
@@ -1344,6 +1374,8 @@ fn take_stop_requests(rt: &mut Runtime, run: &RunId) -> Option<StartStopCause> {
 
 enum Admitted {
     Fenced,
+    /// The start in flight is not the run the stop names.
+    OtherRun,
     Requested,
     InFlight {
         run_id: RunId,

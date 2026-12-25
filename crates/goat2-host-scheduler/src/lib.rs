@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use goat2_host_core::api::{Command, CommandError, CommandValue};
 use goat2_host_core::core::Host;
 use goat2_host_core::scheduled_tasks::{
     RunNowOutcome, ScheduleError, ScheduledTaskService, SchedulerPort, guards::ScheduleWakes,
@@ -15,6 +16,7 @@ use goat2_host_core::scheduled_tasks::{
 pub mod app_events;
 pub mod email_trigger;
 pub mod gate_script;
+mod gate_test;
 pub mod mcp_event_trigger;
 pub mod quiet;
 pub mod runner;
@@ -76,6 +78,15 @@ impl SchedulerPort for SchedulerDispatch {
         runner::Runner(Arc::clone(service))
             .purge_wakes(host, task_id, wakes)
             .await;
+    }
+
+    async fn test_gate(
+        &self,
+        service: &Arc<ScheduledTaskService>,
+        host: &Host,
+        frame: Command,
+    ) -> Result<CommandValue, CommandError> {
+        gate_test::answer(service, host, frame).await
     }
 
     fn list_team_routines(

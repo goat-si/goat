@@ -81,11 +81,17 @@ impl Tables {
         });
         let members = list(shapes.values(), |shape| {
             let outline = self.numbers(&shape["outline"], 1);
-            object(
-                "Member",
-                &without(shape, &FACE),
-                &[("face", face(shape)), ("outline", outline)],
-            )
+            let none = Value::Object(Map::new());
+            let rises = named(or(&shape["rise"], &none), &STATES);
+            let rise = list(STATES, |state| {
+                literal(or(&rises[state], &Value::from(0.0)))
+            });
+            let own = [
+                ("face", face(shape)),
+                ("outline", outline),
+                ("rise", rise.text),
+            ];
+            object("Member", &without(shape, &FACE), &own)
         });
         let sizes = list(items(&rig["sizes"]), |size| {
             let own = [

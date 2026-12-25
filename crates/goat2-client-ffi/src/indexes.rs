@@ -189,31 +189,6 @@ impl CardIndexes {
         self.with(CoreCardIndexes::clear_cards)
     }
 
-    /// The children listed under `parent_thread_id` (any encoding of a remote id), in card-map order.
-    pub fn child_cards(&self, parent_thread_id: String) -> Result<Vec<HeldCard>, ClientCoreError> {
-        self.with(|indexes| indexes.child_cards(&parent_thread_id))
-    }
-
-    /// How many children `parent_thread_id` lists, by work status, and their newest activity. Copies no card: use it
-    /// for a collapsed group header instead of `child_cards`.
-    pub fn child_cards_summary(
-        &self,
-        parent_thread_id: String,
-    ) -> Result<ChildCardsSummary, ClientCoreError> {
-        self.with(|indexes| indexes.child_cards_summary(&parent_thread_id))
-    }
-
-    /// Up to `limit` (1..=256) children of `parent_thread_id` after `after` (`None`: from the start), in `child_cards`
-    /// order. Pass the page's `next_cursor` back as `after` until it is `None`. Only the page crosses the FFI.
-    pub fn child_cards_page(
-        &self,
-        parent_thread_id: String,
-        after: Option<u64>,
-        limit: u32,
-    ) -> Result<ChildCardsPage, ClientCoreError> {
-        self.with(|indexes| indexes.child_cards_page(&parent_thread_id, after, limit))
-    }
-
     /// Memory pressure: releases the indexes' spare capacity. Nothing held or pending changes.
     pub fn trim_memory(&self) -> Result<(), ClientCoreError> {
         self.with(CoreCardIndexes::shrink_to_fit)
@@ -227,20 +202,6 @@ impl CardIndexes {
     ) -> Result<u64, ClientCoreError> {
         let core_cards = cards.into_iter().map(Into::into).collect();
         self.with(|indexes| indexes.upsert_shell_cards(core_cards))
-    }
-
-    /// Removes shell cards by `(machine_id, thread_id)`. Returns how many cards were removed.
-    pub fn remove_shell_cards(
-        &self,
-        keys: Vec<FfiCacheShellCardKey>,
-    ) -> Result<u64, ClientCoreError> {
-        let core_keys: Vec<ShellCardKey> = keys.into_iter().map(Into::into).collect();
-        self.with(|indexes| indexes.remove_shell_cards(&core_keys))
-    }
-
-    /// Removes every shell card from the secondary indexed view.
-    pub fn clear_shell_cards(&self) -> Result<(), ClientCoreError> {
-        self.with(CoreCardIndexes::clear_shell_cards)
     }
 
     /// Cursor-paged indexed query over held shell cards, sorted deterministically by
@@ -288,23 +249,9 @@ impl CardIndexes {
         self.with(|indexes| indexes.card(&thread_id, node_id.as_deref()))
     }
 
-    /// Every held card, in card-map order.
-    pub fn held_cards(&self) -> Result<Vec<HeldCard>, ClientCoreError> {
-        self.with(|indexes| indexes.held_cards())
-    }
-
     /// How many cards are held.
     pub fn card_count(&self) -> Result<u64, ClientCoreError> {
         self.with(|indexes| indexes.card_count())
-    }
-
-    /// Sets the followed threads of `bot_id` to `rows` (kept whole and in order).
-    pub fn replace_followed_threads(
-        &self,
-        bot_id: String,
-        rows: Vec<FollowedThread>,
-    ) -> Result<IndexNotifications, ClientCoreError> {
-        self.with(|indexes| indexes.replace_followed_threads(&bot_id, rows))
     }
 
     /// `bot_id` follows the row's thread for the row's task.
@@ -314,6 +261,82 @@ impl CardIndexes {
         row: FollowedThread,
     ) -> Result<IndexNotifications, ClientCoreError> {
         self.with(|indexes| indexes.follow_thread(&bot_id, row))
+    }
+
+    /// The threads `bot_id` follows, in the host's order.
+    pub fn followed_threads(&self, bot_id: String) -> Result<Vec<FollowedThread>, ClientCoreError> {
+        self.with(|indexes| indexes.followed_threads(&bot_id))
+    }
+
+    /// Every key told since the last drain, each once: one UI frame's worth of re-reads.
+    pub fn drain_notifications(&self) -> Result<IndexNotifications, ClientCoreError> {
+        self.with(CoreCardIndexes::drain_notifications)
+    }
+
+    /// How many times a card was placed since these indexes were made.
+    pub fn placements(&self) -> Result<u64, ClientCoreError> {
+        self.with(|indexes| indexes.placements())
+    }
+
+    /// The index sizes.
+    pub fn inspect(&self) -> Result<IndexSizes, ClientCoreError> {
+        self.with(|indexes| indexes.inspect())
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl CardIndexes {
+    /// The children listed under `parent_thread_id` (any encoding of a remote id), in card-map order.
+    pub fn child_cards(&self, parent_thread_id: String) -> Result<Vec<HeldCard>, ClientCoreError> {
+        self.with(|indexes| indexes.child_cards(&parent_thread_id))
+    }
+
+    /// How many children `parent_thread_id` lists, by work status, and their newest activity. Copies no card: use it
+    /// for a collapsed group header instead of `child_cards`.
+    pub fn child_cards_summary(
+        &self,
+        parent_thread_id: String,
+    ) -> Result<ChildCardsSummary, ClientCoreError> {
+        self.with(|indexes| indexes.child_cards_summary(&parent_thread_id))
+    }
+
+    /// Up to `limit` (1..=256) children of `parent_thread_id` after `after` (`None`: from the start), in `child_cards`
+    /// order. Pass the page's `next_cursor` back as `after` until it is `None`. Only the page crosses the FFI.
+    pub fn child_cards_page(
+        &self,
+        parent_thread_id: String,
+        after: Option<u64>,
+        limit: u32,
+    ) -> Result<ChildCardsPage, ClientCoreError> {
+        self.with(|indexes| indexes.child_cards_page(&parent_thread_id, after, limit))
+    }
+
+    /// Removes shell cards by `(machine_id, thread_id)`. Returns how many cards were removed.
+    pub fn remove_shell_cards(
+        &self,
+        keys: Vec<FfiCacheShellCardKey>,
+    ) -> Result<u64, ClientCoreError> {
+        let core_keys: Vec<ShellCardKey> = keys.into_iter().map(Into::into).collect();
+        self.with(|indexes| indexes.remove_shell_cards(&core_keys))
+    }
+
+    /// Removes every shell card from the secondary indexed view.
+    pub fn clear_shell_cards(&self) -> Result<(), ClientCoreError> {
+        self.with(CoreCardIndexes::clear_shell_cards)
+    }
+
+    /// Every held card, in card-map order.
+    pub fn held_cards(&self) -> Result<Vec<HeldCard>, ClientCoreError> {
+        self.with(|indexes| indexes.held_cards())
+    }
+
+    /// Sets the followed threads of `bot_id` to `rows` (kept whole and in order).
+    pub fn replace_followed_threads(
+        &self,
+        bot_id: String,
+        rows: Vec<FollowedThread>,
+    ) -> Result<IndexNotifications, ClientCoreError> {
+        self.with(|indexes| indexes.replace_followed_threads(&bot_id, rows))
     }
 
     /// `bot_id` stops following thread `thread_id` of environment `environment_id`, for every task.
@@ -336,11 +359,6 @@ impl CardIndexes {
         self.with(CoreCardIndexes::clear_follows)
     }
 
-    /// The threads `bot_id` follows, in the host's order.
-    pub fn followed_threads(&self, bot_id: String) -> Result<Vec<FollowedThread>, ClientCoreError> {
-        self.with(|indexes| indexes.followed_threads(&bot_id))
-    }
-
     /// The bots following thread `thread_id` of environment `environment_id`, sorted.
     pub fn thread_followers(
         &self,
@@ -353,21 +371,6 @@ impl CardIndexes {
     /// True when told keys wait for `drain_notifications`.
     pub fn has_pending_notifications(&self) -> Result<bool, ClientCoreError> {
         self.with(|indexes| indexes.has_pending_notifications())
-    }
-
-    /// Every key told since the last drain, each once: one UI frame's worth of re-reads.
-    pub fn drain_notifications(&self) -> Result<IndexNotifications, ClientCoreError> {
-        self.with(CoreCardIndexes::drain_notifications)
-    }
-
-    /// How many times a card was placed since these indexes were made.
-    pub fn placements(&self) -> Result<u64, ClientCoreError> {
-        self.with(|indexes| indexes.placements())
-    }
-
-    /// The index sizes.
-    pub fn inspect(&self) -> Result<IndexSizes, ClientCoreError> {
-        self.with(|indexes| indexes.inspect())
     }
 }
 

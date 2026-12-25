@@ -13,7 +13,7 @@ import type { AtomCommand, AtomCommandResult } from "~/lib/atomCommands.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { HostClient } from "../host/client.ts";
@@ -351,14 +351,50 @@ export const useChangesScopeStore = create<ChangesScopeState>()(
   ),
 );
 
+interface BranchRefsInput { readonly cwd: string; readonly refKind: "local" | "remote"; readonly query: string; readonly threadId?: string | null }
+
+/** One read of a folder's branches from the installed host, made when something shows it. */
+function branchRefsSource(key: string | null, hostEpoch: number, input: BranchRefsInput | null, threadId: string | undefined, last: VcsListRefsResult | null) {
+  let data = last;
+  return {
+    key,
+    hostEpoch,
+    read: () => data,
+    subscribe: (changed: () => void) => {
+      let live = true;
+      const answer = (next: VcsListRefsResult | null) => {
+        if (!live || next === data) return;
+        data = next;
+        changed();
+      };
+      if (!input || !host) {
+        answer(null);
+        return () => {};
+      }
+      void host
+        .listRefs({
+          cwd: input.cwd,
+          includeMatchingRemoteRefs: true,
+          refKind: input.refKind,
+          ...(input.query.trim().length > 0 ? { query: input.query.trim() } : {}),
+          ...(threadId ? { threadId } : {}),
+          limit: 100,
+        })
+        .then((result) => answer(result.ok ? result.value : null), () => answer(null));
+      return () => {
+        live = false;
+      };
+    },
+  };
+}
+
 /** v1 vcsEnvironment.listRefs for the branch base picker (DiffPanel.tsx): the folder's local or remote branches
  * through the host's list_refs (lane R-REF), read again when the folder, kind or query changes. */
 export function useGoat2BranchRefs(
-  input: { readonly cwd: string; readonly refKind: "local" | "remote"; readonly query: string; readonly threadId?: string | null } | null,
+  input: BranchRefsInput | null,
 ): { readonly data: VcsListRefsResult | null } {
   const contextThreadId = useTimelineThreadId();
   const effectiveThreadId = input?.threadId ?? contextThreadId ?? undefined;
-  const [data, setData] = useState<VcsListRefsResult | null>(null);
   const key = input ? JSON.stringify({ ...input, threadId: effectiveThreadId ?? null }) : null;
   // A host installed after the panel mounted reads the refs then (the list atoms wait for it the same way; review r1).
   const hostEpoch = useSyncExternalStore(
@@ -371,29 +407,12 @@ export function useGoat2BranchRefs(
     () => hostGeneration,
     () => hostGeneration,
   );
-  useEffect(() => {
-    if (!input || !host) {
-      setData(null);
-      return;
-    }
-    let live = true;
-    void host
-      .listRefs({
-        cwd: input.cwd,
-        includeMatchingRemoteRefs: true,
-        refKind: input.refKind,
-        ...(input.query.trim().length > 0 ? { query: input.query.trim() } : {}),
-        ...(effectiveThreadId ? { threadId: effectiveThreadId } : {}),
-        limit: 100,
-      })
-      .then((answer) => {
-        if (live) setData(answer.ok ? answer.value : null);
-      }, () => {
-        if (live) setData(null);
-      });
-    return () => {
-      live = false;
-    };
-  }, [key, hostEpoch]);
-  return { data };
+  const [kept, setKept] = useState(() => branchRefsSource(key, hostEpoch, input, effectiveThreadId, null));
+  let source = kept;
+  if (source.key !== key || source.hostEpoch !== hostEpoch) {
+    // The last answer stays until the next one is in.
+    source = branchRefsSource(key, hostEpoch, input, effectiveThreadId, kept.read());
+    setKept(source);
+  }
+  return { data: useSyncExternalStore(source.subscribe, source.read, source.read) };
 }

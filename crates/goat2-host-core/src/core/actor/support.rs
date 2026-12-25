@@ -33,6 +33,8 @@ pub(super) struct MemorySendGate {
     /// Every policy the write's memory was gathered under (the turn's, the session's).
     pub(super) policies: Vec<MemoryPolicy>,
     pub(super) capability_policy: Option<(u64, goat2_contracts::bot::BotSessionCapabilities)>,
+    /// The model the turn goes to, when the thread holds Google Workspace data.
+    pub(super) transfer_to: Option<goat2_contracts::ModelSelection>,
 }
 
 #[async_trait::async_trait]
@@ -44,6 +46,10 @@ impl crate::engine::SendGate for MemorySendGate {
         let host = Host { inner };
         let fence = host.inner.secrets.memory().send_fence_read().await;
         if capability_policy_current(&host, &self.thread, self.capability_policy)
+            && self.transfer_to.as_ref().is_none_or(|selection| {
+                host.thread_transfer_refusal(&self.thread, selection)
+                    .is_none()
+            })
             && self.policies.iter().all(|&(generation, ceiling)| {
                 memory_send_allowed(&host, &self.thread, generation, ceiling)
             })
@@ -135,6 +141,10 @@ pub(super) fn is_terminal(status: goat2_contracts::TurnItemStatus) -> bool {
         status,
         S::Completed | S::Failed | S::Cancelled | S::Interrupted
     )
+}
+
+pub(super) fn child_title(child: Option<ThreadCard>) -> String {
+    child.map(|card| card.title).unwrap_or_default()
 }
 
 /// The parent's wake input for a child result. The clientRequestId names (child, child run).

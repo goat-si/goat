@@ -39,11 +39,11 @@ public enum NewTaskDraftPresentation: Sendable {
         GoatTypography.tracking(-0.4, text: text, locale: locale)
     }
 
-    public static func hero(isScratch: Bool, projectTitle: String?) -> HeroContent {
-        let noProject = GoatL10n.sourceText("No project")
-        let pickerHint = GoatL10n.sourceText("Opens the project picker")
+    public static func hero(isScratch: Bool, projectTitle: String?, locale: Locale? = nil) -> HeroContent {
+        let noProject = GoatL10n.sourceText("No project", locale: locale)
+        let pickerHint = GoatL10n.sourceText("Opens the project picker", locale: locale)
         if isScratch {
-            let question = GoatL10n.sourceText("What should we work on?")
+            let question = GoatL10n.sourceText("What should we work on?", locale: locale)
             return HeroContent(
                 isScratch: true,
                 headline: question,
@@ -54,7 +54,7 @@ public enum NewTaskDraftPresentation: Sendable {
                 projectAccessibilityLabel: noProject,
                 projectAccessibilityHint: pickerHint,
                 fullSummary: question,
-                compactProjectAccessibilityLabel: GoatL10n.sourceText("Project: \(noProject)")
+                compactProjectAccessibilityLabel: GoatL10n.sourceText("Project: \(noProject)", locale: locale)
             )
         }
         let resolvedTitle = (projectTitle?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
@@ -62,7 +62,7 @@ public enum NewTaskDraftPresentation: Sendable {
         } ?? noProject
         // One sentence per language. The slot marks where the project button goes, and a line break starts a new line.
         let slot = "\u{FFFC}"
-        let sentence = GoatL10n.sourceText("What should we build\nin \(slot)?")
+        let sentence = GoatL10n.sourceText("What should we build\nin \(slot)?", locale: locale)
         let parts = sentence.components(separatedBy: slot)
         let before = parts[0].components(separatedBy: "\n")
         let after = parts.dropFirst().joined().components(separatedBy: "\n")
@@ -79,7 +79,7 @@ public enum NewTaskDraftPresentation: Sendable {
             projectAccessibilityLabel: resolvedTitle,
             projectAccessibilityHint: pickerHint,
             fullSummary: sentence.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: slot, with: resolvedTitle),
-            compactProjectAccessibilityLabel: GoatL10n.sourceText("Project: \(resolvedTitle)")
+            compactProjectAccessibilityLabel: GoatL10n.sourceText("Project: \(resolvedTitle)", locale: locale)
         )
     }
 
@@ -94,14 +94,15 @@ public enum NewTaskDraftPresentation: Sendable {
     public static func environmentControl(
         label: String?,
         kind: NewTaskEnvironmentOption.Kind,
-        isConnected: Bool
+        isConnected: Bool,
+        locale: Locale? = nil
     ) -> EnvironmentControlContent {
         let machine = (label?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
             $0.isEmpty ? nil : $0
         } ?? GoatL10n.sourceText("Environment")
         return EnvironmentControlContent(
             machineLabel: machine,
-            displayLabel: GoatL10n.sourceText("on \(machine)"),
+            displayLabel: GoatL10n.sourceText("on \(machine)", locale: locale),
             symbolName: NewTaskEnvironmentPickerModel.symbolName(for: kind),
             isConnected: isConnected,
             accessibilityLabel: isConnected

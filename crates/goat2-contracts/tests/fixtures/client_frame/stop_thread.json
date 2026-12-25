@@ -1,5 +1,6 @@
 {
   "clientRequestId": "example",
+  "expectedRunId": "example",
   "reqId": "example",
   "threadId": "example",
   "type": "stop_thread"

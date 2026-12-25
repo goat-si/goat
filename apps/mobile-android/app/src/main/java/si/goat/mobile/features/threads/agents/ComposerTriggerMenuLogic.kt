@@ -5,6 +5,7 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import si.goat.mobile.core.ffi.DirectSharedRuleUniFfi
 import si.goat.mobile.features.secrets.SecretVaultStrings
 
 /**
@@ -31,6 +32,7 @@ object ComposerTriggerMenuLogic {
     )
     private val leadingWhitespace = Regex("^\\s+")
     private val leadingSlashes = Regex("^/+")
+    private val whitespaceRun = Regex("\\s+")
     private val combiningMarks = Regex("[\\u0300-\\u036f]")
     private val mentionPrefix = Regex("^([a-z]+):(.*)$", RegexOption.IGNORE_CASE)
 
@@ -64,7 +66,15 @@ object ComposerTriggerMenuLogic {
 
     /** composerTriggerParity.ts:597-654. */
     fun scoreText(query: String, text: String, aliases: List<String> = emptyList()): Double? =
-        ComposerTriggerScoring.scoreFields(query, text, aliases, emptyList(), null)
+        scoreFields(query, text, aliases)
+
+    /** The rule is composer_scoring.rs. */
+    private fun scoreFields(
+        query: String,
+        text: String,
+        aliases: List<String> = emptyList(),
+        secondary: List<Pair<String, Double>> = emptyList(),
+    ): Double? = DirectSharedRuleUniFfi.composerScore(query, text, aliases, secondary)
 
     /**
      * composerTriggerParity.ts:656-736.
@@ -145,7 +155,7 @@ object ComposerTriggerMenuLogic {
             providerDriver = providerDriver,
             offersSecret = offersSecret,
         )
-        val normalized = ComposerTriggerScoring.normalizeQuery(query, leadingSlashes)
+        val normalized = foldSearchText(query.trim().replace(leadingSlashes, "")).replace(whitespaceRun, " ").trim()
         val shownCommands = if (normalized.isEmpty()) {
             commandSeeds
         } else {
@@ -174,7 +184,7 @@ object ComposerTriggerMenuLogic {
                 0.5
             } else {
                 val secondary = candidate.description?.takeIf { it.isNotBlank() }?.let { listOf(it to 0.45) }.orEmpty()
-                ComposerTriggerScoring.scoreFields(trimmed, candidate.title, candidate.aliases, secondary, null)
+                scoreFields(trimmed, candidate.title, candidate.aliases, secondary)
                     ?: return@mapNotNull null
             }
             val recencyBonus = candidate.recencyMs?.let { recency ->
@@ -212,7 +222,7 @@ object ComposerTriggerMenuLogic {
         } else {
             skills.mapNotNull { skill ->
                 val secondary = skill.description?.takeIf { it.isNotBlank() }?.let { listOf(it to 0.45) }.orEmpty()
-                val score = ComposerTriggerScoring.scoreFields(skillQuery, skill.title, skill.aliases, secondary, null)
+                val score = scoreFields(skillQuery, skill.title, skill.aliases, secondary)
                     ?: return@mapNotNull null
                 skill to score
             }.sortedWith(compareByDescending<Pair<TriggerCandidate, Double>> { it.second }.thenBy { it.first.sortKey })
@@ -369,7 +379,7 @@ object ComposerTriggerMenuLogic {
         } else {
             emptyList()
         }
-        return ComposerTriggerScoring.scoreFields(normalized, name, emptyList(), secondary, null)
+        return scoreFields(normalized, name, emptyList(), secondary)
     }
 
     private fun escapeMarkdownLabel(label: String): String {

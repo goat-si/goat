@@ -18,7 +18,7 @@ public enum RemoteBrowserL10n {
         let machine = (trimmed?.isEmpty == false) ? trimmed! : defaultMachineLabel(locale: locale)
         return pick(
             "Stop pauses all agent control of browsers, screens and devices on \(machine) right away. The conversation keeps going. Tap Resume when ready.",
-            ko: "\(machine)의 브라우저, 화면 및 기기에 대한 모든 에이전트 제어를 즉시 중지해요. 대화는 계속되며 준비되면 재개를 눌러 다시 시작할 수 있어요.",
+            ko: "\(machine)의 브라우저, 화면 및 모바일 기기에 대한 모든 에이전트 제어를 즉시 중지해요. 대화는 계속되며 준비되면 재개를 눌러 다시 시작할 수 있어요.",
             locale: locale
         )
     }

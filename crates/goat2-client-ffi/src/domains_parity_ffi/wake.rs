@@ -28,7 +28,6 @@ pub const MAX_PARITY_DRAIN_BYTES: u64 = 1024 * 1024;
 const SAFE_LISTENER_FAILURE_REASON: &str = "parity change listener callback failed";
 
 /// Default pull-drain batch byte budget (`64 KiB`) exposed to Swift and Kotlin.
-#[uniffi::export]
 pub fn default_parity_drain_batch_bytes() -> u64 {
     DEFAULT_DRAIN_BATCH_BYTES
 }

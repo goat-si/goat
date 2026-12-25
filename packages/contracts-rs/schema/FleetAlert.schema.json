@@ -131,6 +131,10 @@
     "machine": {
       "$ref": "#/$defs/MachineRef"
     },
+    "settingsDeepLink": {
+      "description": "The settings page of the app where a person deals with it (`/settings/machines`). Absent-only.",
+      "type": "string"
+    },
     "tone": {
       "$ref": "#/$defs/FleetAlertTone"
     }

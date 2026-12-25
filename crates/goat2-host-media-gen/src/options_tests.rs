@@ -17,12 +17,13 @@ use goat2_host_secrets::{CreateManagedSecretInput, ManagedSecretsVault, system_c
 use serde_json::{Value, json};
 
 use crate::capabilities::{SECRET_OPENAI_API_KEY, SECRET_XAI_API_KEY, build_capabilities};
+use crate::context::MediaExecutionContext;
 use crate::download::DownloadPolicy;
 use crate::error::MediaGenError;
 use crate::library::MediaLibrary;
 use crate::providers::ProviderEndpoints;
 use crate::save_path::SavePathPolicy;
-use crate::service::{MediaExecutionContext, MediaGenService};
+use crate::service::MediaGenService;
 use crate::validate::{ValidatedImageRequest, validate_generate_image};
 
 fn args(provider: MediaProviderChoice, model: &str) -> MediaGenerateImageArgs {
@@ -431,6 +432,7 @@ fn studio_ctx() -> MediaExecutionContext {
         runtime_mode: RuntimeMode::FullAccess,
         is_plan_mode: false,
         is_phone_caller: false,
+        may_receive: None,
     }
 }
 

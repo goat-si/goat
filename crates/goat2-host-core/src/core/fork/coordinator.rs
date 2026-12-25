@@ -66,6 +66,19 @@ async fn repair_parent(
     Ok(())
 }
 
+/// The Workspace data a thread made from these threads starts with, or the refusal to make it.
+pub(crate) fn inherited_or_refuse<'a>(
+    host: &Host,
+    sources: impl IntoIterator<Item = &'a ThreadId>,
+) -> Result<Vec<String>, Box<Refused>> {
+    host.inherited_workspace_data(sources).map_err(|_| {
+        Box::new(Refused::passing(
+            Reason::NotAvailable,
+            "GOAT could not check this thread for Google Workspace data. Try again.",
+        ))
+    })
+}
+
 pub(crate) struct ForkRequest {
     pub request_id: String,
     pub source_id: ThreadId,
@@ -469,6 +482,11 @@ pub(crate) async fn fork_thread(host: &Host, request: ForkRequest) -> Result<Thr
     if let Some(requested) = requested {
         capability_ceiling = capability_ceiling.intersect(requested);
     }
+    // Read just before creation: the source may have received data since the fork began.
+    let inherited = inherited_or_refuse(
+        host,
+        std::iter::once(&source_id).chain(child.as_ref().map(|(parent, _, _)| &parent.thread_id)),
+    )?;
     let thread_created = ThreadCreated {
         capability_ceiling: Some(capability_ceiling),
         kind: if child.is_some() {
@@ -492,6 +510,7 @@ pub(crate) async fn fork_thread(host: &Host, request: ForkRequest) -> Result<Thr
         engine: target_engine,
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: Some(inherited),
     };
     if let Some(strategy) = &fork_workspace {
         crate::worktree::wiring::save_launch(

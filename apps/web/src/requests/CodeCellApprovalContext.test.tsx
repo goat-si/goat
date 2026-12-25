@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CodeCellApprovalMeta } from "@goat2/contracts-rs";
 import { useV1RequestDock } from "../surfaces.ts";
 import { item } from "../host/fakeHost.ts";
+import { DOCK_PANELS } from "../dock/deferredDockPanels.tsx";
 import {
   CodeCellApprovalContext,
   fetchCodeCellScript,
@@ -67,6 +68,8 @@ const SAMPLE_SCRIPT = [
   'await goat.call("worktree.remove", { worktreePath: wts[0].path, force: true });',
   "return { done: true };",
 ].join("\n");
+
+beforeAll(async () => { await Promise.all(DOCK_PANELS.map((panel) => panel.preload())); });
 
 describe("CodeCellApprovalContext", () => {
   it("renders primary blocked call path, args summary, step index, completed steps, and 1-call scope notice", () => {

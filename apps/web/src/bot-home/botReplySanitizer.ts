@@ -1,3 +1,4 @@
+import { stripLeafDirectives } from "@goat2/client/leaf-directives";
 import {
   couldBeBotNoReplyPlaceholderPrefix,
   isBotNoReplyPlaceholder,
@@ -38,6 +39,20 @@ const PARTIAL_INTERNAL_LINE_PREFIXES = [
   "<remote_reports>",
   ...RAW_INTERNAL_LINE_PREFIXES,
 ] as const;
+
+/**
+ * Whether a bot wrote a message to itself between its work: `commentary` or a `partial_answer`. The bot chat never shows
+ * one. A message whose engine names no phase is an answer.
+ */
+export function isBotWorkingNote(item: { readonly phase?: string | null | undefined }): boolean {
+  return item.phase === "commentary" || item.phase === "partial_answer";
+}
+
+/** `text` without an engine's own directive lines (`::browser-complete{...}`) and the blank lines they leave at its ends. */
+function withoutDirectives(text: string, streaming: boolean): string {
+  const rest = stripLeafDirectives(text, streaming);
+  return rest === text ? text : rest.trimEnd().replace(/^[\r\n]+/, "");
+}
 
 function hasLeakedEnvelopeMarker(text: string): boolean {
   return text.includes("<USER_REQUEST>") || text.includes("<ADDITIONAL_METADATA>");
@@ -89,8 +104,10 @@ function isPartialEnvelopeTail(trimmedLine: string): boolean {
  *   (`<USER_REQUEST>`, `<ADDITIONAL_METADATA>`, `<remote_reports>`, GOAT wakes) keeps only the answer, also one on
  *   the line of the closing tag: the host's live stream cuts the same way (`stripLeadingNoReplyEcho`, verifier findings
  *   on #6384).
+ * - A line that is only an engine's own directive comes off; while `streaming`, also one that has only started.
  */
-export function sanitizeBotAssistantText(text: string): string {
+export function sanitizeBotAssistantText(raw: string, streaming = false): string {
+  const text = withoutDirectives(raw, streaming);
   const answer = stripLeadingNoReplyEcho(text);
   return answer === text ? stripTrailingLeakedEnvelopes(text) : stripTrailingLeakedEnvelopes(answer.trimStart());
 }
@@ -380,7 +397,9 @@ export function isSuppressedBotAssistantReply(text: string): boolean {
  * streaming `user\n<USER_REQUEST>` / `[GOAT watchdog:` / `<remote_reports>` leak, while releasing ordinary
  * replies promptly without scanning full bodies unnecessarily.
  */
-export function couldBeSuppressedBotAssistantReplyPrefix(text: string): boolean {
+export function couldBeSuppressedBotAssistantReplyPrefix(raw: string): boolean {
+  const text = withoutDirectives(raw, true);
+  if (text.length === 0 && raw.trim().length > 0) return true;
   if (couldBeBotNoReplyPlaceholderPrefix(text)) return true;
   if (isSuppressedBotAssistantReply(text)) return true;
   const rest = leadingSilentBlockRest(text);

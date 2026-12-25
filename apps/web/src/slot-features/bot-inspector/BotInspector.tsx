@@ -13,7 +13,7 @@ import { useHostCapability } from "../../host/hostCapabilityHook.ts";
 import { cardsSettled, workerThreads, type BotRowData } from "../../host/store.ts";
 import { threadKey } from "../../host/threadIdentity.ts";
 import { useLocalMachineName, useLocalNodeId } from "../../fleet/fleetSnapshot.ts";
-import { duration } from "../../lib/format.ts";
+import { localDuration } from "../../lib/format.ts";
 import * as P from "../../paper/parts.tsx";
 import {
   ChannelChromeIcon,
@@ -271,7 +271,7 @@ export function BotInspector({
     tasksRef.current?.scrollIntoView({ block: "nearest" });
     onFocusWorkHandled?.();
   }, [spentBucket, dropSpentBucket, focusWorkRequest, tab, onFocusWorkHandled]);
-  for (const e of parent.entries) if (e.kind === "child" && e.reported) childTimes.set(e.childThreadId, duration(e.at, e.reported.at));
+  for (const e of parent.entries) if (e.kind === "child" && e.reported) childTimes.set(e.childThreadId, localDuration(e.at, e.reported.at, webT));
   const suggested = suggestions({ slack, channels, routineCount, hidden: hiddenSuggestions });
   const runSuggestion: Readonly<Record<SuggestionId, () => void>> = {
     "connect-slack": onOpenChannels,

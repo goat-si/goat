@@ -9,7 +9,7 @@ import UIKit
 
 /// Opt-in headless PNGs of the interface Settings pages. Set GOAT_SNAPSHOT_DIR. Skips everywhere else.
 @MainActor
-final class SettingsInterfaceSnapshotTests: XCTestCase {
+final class SettingsInterfaceSnapshotTests: XCTestCase, SettingsSnapshotRendering {
     func testWriteSettingsInterfaceSnapshots() async throws {
         #if canImport(UIKit)
         guard let path = ProcessInfo.processInfo.environment["GOAT_SNAPSHOT_DIR"], !path.isEmpty else {
@@ -43,27 +43,4 @@ final class SettingsInterfaceSnapshotTests: XCTestCase {
         throw XCTSkip("Snapshot rendering needs UIKit (run on an iOS Simulator)")
         #endif
     }
-
-    #if canImport(UIKit)
-    private func render<V: View>(_ view: V, size: CGSize, scheme: ColorScheme, to url: URL) throws {
-        let controller = UIHostingController(rootView: view)
-        controller.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
-        let window = UIWindow(frame: CGRect(origin: .zero, size: size))
-        window.overrideUserInterfaceStyle = controller.overrideUserInterfaceStyle
-        window.rootViewController = controller
-        window.makeKeyAndVisible()
-        controller.view.frame = window.bounds
-        controller.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.6))
-        controller.view.layoutIfNeeded()
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 2
-        format.opaque = true
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            controller.view.layer.render(in: UIGraphicsGetCurrentContext()!)
-        }
-        try XCTUnwrap(image.pngData()).write(to: url)
-        window.isHidden = true
-    }
-    #endif
 }

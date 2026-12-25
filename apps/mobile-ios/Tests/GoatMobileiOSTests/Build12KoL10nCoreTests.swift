@@ -83,7 +83,7 @@ final class Build12KoL10nCoreTests: XCTestCase {
         XCTAssertEqual(workspace.localizedDockComposerPlaceholder(locale: ko), "GOAT에게 메시지 보내기")
         XCTAssertEqual(workspace.localizedDockComposerPlaceholder(locale: en), "Message GOAT")
         workspace.selectedTab = .threads
-        XCTAssertEqual(workspace.localizedDockComposerPlaceholder(locale: ko), "새 스레드")
+        XCTAssertEqual(workspace.localizedDockComposerPlaceholder(locale: ko), "새 대화")
         XCTAssertEqual(workspace.localizedDockComposerPlaceholder(locale: en), "New thread")
     }
 
@@ -121,7 +121,7 @@ final class Build12KoL10nCoreTests: XCTestCase {
         )
         let noThreadsKo = ThreadsEmptyState.derive(loadState: .loaded(readySnap), locale: ko)
         XCTAssertEqual(noThreadsKo.title, "아직 스레드가 없습니다")
-        XCTAssertEqual(noThreadsKo.localizedActionTitle(locale: ko), "새 스레드")
+        XCTAssertEqual(noThreadsKo.localizedActionTitle(locale: ko), "새 대화")
 
         let failedKo = ThreadsEmptyState.derive(loadState: .failed("offline"), locale: ko)
         XCTAssertEqual(failedKo.localizedActionTitle(locale: ko), "다시 시도")

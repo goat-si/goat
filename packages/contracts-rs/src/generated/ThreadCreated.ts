@@ -47,4 +47,9 @@ clientRequestId?: string,
  * arguments; no raw arguments are stored. An unavailable key store returns not_available;
  * a restored different key makes the saved replay hash mismatch with idempotency_conflict.
  */
-requestHash?: string, engine: EngineConfig, followUpMode: FollowUpMode, };
+requestHash?: string, engine: EngineConfig, followUpMode: FollowUpMode,
+/**
+ * Google Workspace connectors whose data the thread starts with (a fork, a child). Empty for a
+ * new thread; absent on lines written before this field, which means unknown.
+ */
+googleWorkspaceConnectors?: Array<string>, };

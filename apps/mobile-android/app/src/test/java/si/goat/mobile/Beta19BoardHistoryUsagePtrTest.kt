@@ -557,7 +557,7 @@ class Beta19BoardHistoryUsagePtrTest {
         assertTrue("Expected Korean Fleet tab: $allText", allText.contains("플릿"))
         assertTrue("Expected Korean Remaining tab: $allText", allText.contains("남은 한도"))
         assertTrue("Expected Korean Tokens & cost tab: $allText", allText.contains("토큰 및 비용"))
-        assertTrue("Expected Korean 20-peer collapsed summary: $allText", allText.contains("한도 정보 없는 머신 20대"))
+        assertTrue("Expected Korean 20-peer collapsed summary: $allText", allText.contains("한도 정보 없는 기기 20대"))
         assertFalse(allText.contains("65% left"))
         assertFalse(allText.contains("OpenCodex reports"))
         assertFalse(allText.contains("Also via"))

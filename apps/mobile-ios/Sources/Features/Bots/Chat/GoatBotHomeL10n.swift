@@ -24,7 +24,7 @@ public enum GoatBotHomeL10n {
 
     public static func computersTitle(locale: Locale) -> String {
         BotL10n.text(
-            locale, en: "Computers", de: "Computer", es: "Equipos", fr: "Ordinateurs", ja: "コンピューター", ko: "컴퓨터",
+            locale, en: "Computers", de: "Computer", es: "Equipos", fr: "Ordinateurs", ja: "コンピューター", ko: "기기",
             ptBR: "Computadores", ru: "Компьютеры", zh: "电脑")
     }
 

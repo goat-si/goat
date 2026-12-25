@@ -419,6 +419,7 @@ pub fn identity_alert(
         action: None,
         lines: None,
         holder,
+        settings_deep_link: Some("/settings/machines".to_owned()),
     })
 }
 

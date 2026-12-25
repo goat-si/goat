@@ -93,7 +93,8 @@ impl Hop {
             }
             None => return Err(HopError::Forbidden),
         };
-        if method != "sendChatAction"
+        // Neither typing nor a draft may make the answer wait.
+        if !matches!(method, "sendChatAction" | "sendMessageDraft")
             && let Err(HopError::Platform {
                 status: 429,
                 retry_after,

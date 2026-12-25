@@ -90,15 +90,6 @@ impl ComposerOutboxHandle {
         }))
     }
 
-    /// Return the configured persistent outbox file path, or `None` for in-memory handles.
-    pub fn persistence_path(&self) -> Result<Option<String>, FfiOutboxError> {
-        let guard = self.lock_state_outbox()?;
-        Ok(guard
-            .store
-            .as_ref()
-            .map(|store| store.path().to_string_lossy().into_owned()))
-    }
-
     pub fn subscribe_wake(
         &self,
         listener: Arc<dyn ComposerOutboxWakeListener>,
@@ -319,34 +310,6 @@ impl ComposerOutboxHandle {
         Ok(result)
     }
 
-    pub fn set_draft_context(
-        &self,
-        key: FfiComposerDraftKey,
-        reply_to_message_id: Option<String>,
-        editing_outbox_entry_id: Option<String>,
-        now_ms: u64,
-    ) -> Result<FfiComposerDraftState, FfiComposerError> {
-        let core_key: ComposerDraftKey = key.into();
-        let (result, wake) = {
-            let mut guard = self.lock_state_composer()?;
-            let state = guard.set_draft_context_atomic(
-                core_key.clone(),
-                reply_to_message_id,
-                editing_outbox_entry_id,
-                now_ms,
-            )?;
-            guard.tracked_draft_keys.insert(core_key);
-            guard.drafts_dirty = true;
-            let ffi = guard.to_ffi_draft(state);
-            let wake = guard.take_wake();
-            (ffi, wake)
-        };
-        if let Some(pending) = wake {
-            self.notify_wake(pending);
-        }
-        Ok(result)
-    }
-
     pub fn begin_editing_outbox_entry(
         &self,
         key: FfiComposerDraftKey,
@@ -474,42 +437,6 @@ impl ComposerOutboxHandle {
         Ok(cleared)
     }
 
-    pub fn submit_draft_to_outbox(
-        &self,
-        key: FfiComposerDraftKey,
-        entry_id: String,
-        client_request_id: String,
-        kind: FfiOutboxEntryKind,
-        preserve_model_selection: bool,
-        now_ms: u64,
-    ) -> Result<FfiSubmitDraftOutcome, FfiOutboxError> {
-        let core_key: ComposerDraftKey = key.into();
-        let (outcome, wake) = {
-            let mut guard = self.lock_state_outbox()?;
-            let preview = guard.preview_cleared_draft(&core_key, preserve_model_selection, now_ms);
-            guard.pending_draft_override = Some((core_key.clone(), preview));
-            let result = guard.submit_draft_atomic(
-                core_key,
-                entry_id,
-                client_request_id,
-                kind,
-                preserve_model_selection,
-                now_ms,
-            );
-            guard.pending_draft_override = None;
-            let outcome = result?;
-            if outcome.draft_cleared {
-                guard.sync_tracked_draft_keys();
-            }
-            let wake = guard.take_wake();
-            (outcome, wake)
-        };
-        if let Some(pending) = wake {
-            self.notify_wake(pending);
-        }
-        Ok(outcome)
-    }
-
     pub fn set_migration_cleanup_complete(&self, complete: bool) -> Result<(), FfiOutboxError> {
         let mut guard = self.lock_state_outbox()?;
         if guard.outbox.is_migration_cleanup_complete() == complete {
@@ -521,25 +448,6 @@ impl ComposerOutboxHandle {
             guard.persist_outbox_with_rollback(previous)?;
         }
         Ok(())
-    }
-
-    pub fn set_tombstone_floor(
-        &self,
-        environment_id: String,
-        floor_epoch: u64,
-        now_ms: u64,
-    ) -> Result<u32, FfiOutboxError> {
-        let (count, wake) = {
-            let mut guard = self.lock_state_outbox()?;
-            let count = guard.set_tombstone_floor_atomic(environment_id, floor_epoch, now_ms)?;
-            guard.sync_tracked_draft_keys();
-            let wake = guard.take_wake();
-            (count, wake)
-        };
-        if let Some(pending) = wake {
-            self.notify_wake(pending);
-        }
-        Ok(count)
     }
 
     pub fn enqueue_outbox_entry(
@@ -617,28 +525,6 @@ impl ComposerOutboxHandle {
         })
     }
 
-    pub fn record_transient_failure_with_reason(
-        &self,
-        client_request_id: String,
-        socket_generation: u64,
-        error: String,
-        wait_reason: Option<FfiOutboxWaitReason>,
-        now_ms: u64,
-    ) -> Result<FfiOutboxEntry, FfiOutboxError> {
-        self.mutate_outbox(|outbox| {
-            outbox
-                .record_transient_failure_with_reason(
-                    &client_request_id,
-                    socket_generation,
-                    error,
-                    wait_reason.map(Into::into),
-                    now_ms,
-                )
-                .map(Into::into)
-                .map_err(Into::into)
-        })
-    }
-
     pub fn record_permanent_failure(
         &self,
         client_request_id: String,
@@ -649,28 +535,6 @@ impl ComposerOutboxHandle {
         self.mutate_outbox(|outbox| {
             outbox
                 .record_permanent_failure(&client_request_id, socket_generation, error, now_ms)
-                .map(Into::into)
-                .map_err(Into::into)
-        })
-    }
-
-    pub fn record_permanent_failure_with_reason(
-        &self,
-        client_request_id: String,
-        socket_generation: u64,
-        error: String,
-        wait_reason: Option<FfiOutboxWaitReason>,
-        now_ms: u64,
-    ) -> Result<FfiOutboxEntry, FfiOutboxError> {
-        self.mutate_outbox(|outbox| {
-            outbox
-                .record_permanent_failure_with_reason(
-                    &client_request_id,
-                    socket_generation,
-                    error,
-                    wait_reason.map(Into::into),
-                    now_ms,
-                )
                 .map(Into::into)
                 .map_err(Into::into)
         })
@@ -770,21 +634,6 @@ impl ComposerOutboxHandle {
         Ok(removed.into())
     }
 
-    pub fn edit_outbox_entry_before_send(
-        &self,
-        entry_id: String,
-        new_payload_json: String,
-        new_attachment_paths: Vec<String>,
-        now_ms: u64,
-    ) -> Result<FfiOutboxEntry, FfiOutboxError> {
-        self.mutate_outbox(|outbox| {
-            outbox
-                .edit_before_send(&entry_id, new_payload_json, new_attachment_paths, now_ms)
-                .map(Into::into)
-                .map_err(Into::into)
-        })
-    }
-
     pub fn retry_failed_outbox_entry(
         &self,
         entry_id: String,
@@ -844,19 +693,6 @@ impl ComposerOutboxHandle {
             .next_retry_deadline_ms(environment_id.as_deref()))
     }
 
-    pub fn drain_composer_changes(
-        &self,
-        byte_budget: u64,
-    ) -> Result<FfiComposerChangeBatch, FfiComposerError> {
-        let clamped = clamp_drain_budget(byte_budget);
-        let mut guard = self.lock_state_composer()?;
-        let batch = guard.composer.drain_changes(clamped);
-        if !batch.has_more {
-            guard.composer_wake_armed = true;
-        }
-        Ok(batch.into())
-    }
-
     pub fn drain_outbox_changes(
         &self,
         byte_budget: u64,
@@ -879,6 +715,173 @@ impl ComposerOutboxHandle {
             composer_pending_changes: guard.composer.pending_changes(),
             outbox_pending_changes: guard.outbox.pending_changes(),
         })
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl ComposerOutboxHandle {
+    /// Return the configured persistent outbox file path, or `None` for in-memory handles.
+    pub fn persistence_path(&self) -> Result<Option<String>, FfiOutboxError> {
+        let guard = self.lock_state_outbox()?;
+        Ok(guard
+            .store
+            .as_ref()
+            .map(|store| store.path().to_string_lossy().into_owned()))
+    }
+
+    pub fn set_draft_context(
+        &self,
+        key: FfiComposerDraftKey,
+        reply_to_message_id: Option<String>,
+        editing_outbox_entry_id: Option<String>,
+        now_ms: u64,
+    ) -> Result<FfiComposerDraftState, FfiComposerError> {
+        let core_key: ComposerDraftKey = key.into();
+        let (result, wake) = {
+            let mut guard = self.lock_state_composer()?;
+            let state = guard.set_draft_context_atomic(
+                core_key.clone(),
+                reply_to_message_id,
+                editing_outbox_entry_id,
+                now_ms,
+            )?;
+            guard.tracked_draft_keys.insert(core_key);
+            guard.drafts_dirty = true;
+            let ffi = guard.to_ffi_draft(state);
+            let wake = guard.take_wake();
+            (ffi, wake)
+        };
+        if let Some(pending) = wake {
+            self.notify_wake(pending);
+        }
+        Ok(result)
+    }
+
+    pub fn submit_draft_to_outbox(
+        &self,
+        key: FfiComposerDraftKey,
+        entry_id: String,
+        client_request_id: String,
+        kind: FfiOutboxEntryKind,
+        preserve_model_selection: bool,
+        now_ms: u64,
+    ) -> Result<FfiSubmitDraftOutcome, FfiOutboxError> {
+        let core_key: ComposerDraftKey = key.into();
+        let (outcome, wake) = {
+            let mut guard = self.lock_state_outbox()?;
+            let preview = guard.preview_cleared_draft(&core_key, preserve_model_selection, now_ms);
+            guard.pending_draft_override = Some((core_key.clone(), preview));
+            let result = guard.submit_draft_atomic(
+                core_key,
+                entry_id,
+                client_request_id,
+                kind,
+                preserve_model_selection,
+                now_ms,
+            );
+            guard.pending_draft_override = None;
+            let outcome = result?;
+            if outcome.draft_cleared {
+                guard.sync_tracked_draft_keys();
+            }
+            let wake = guard.take_wake();
+            (outcome, wake)
+        };
+        if let Some(pending) = wake {
+            self.notify_wake(pending);
+        }
+        Ok(outcome)
+    }
+
+    pub fn set_tombstone_floor(
+        &self,
+        environment_id: String,
+        floor_epoch: u64,
+        now_ms: u64,
+    ) -> Result<u32, FfiOutboxError> {
+        let (count, wake) = {
+            let mut guard = self.lock_state_outbox()?;
+            let count = guard.set_tombstone_floor_atomic(environment_id, floor_epoch, now_ms)?;
+            guard.sync_tracked_draft_keys();
+            let wake = guard.take_wake();
+            (count, wake)
+        };
+        if let Some(pending) = wake {
+            self.notify_wake(pending);
+        }
+        Ok(count)
+    }
+
+    pub fn record_transient_failure_with_reason(
+        &self,
+        client_request_id: String,
+        socket_generation: u64,
+        error: String,
+        wait_reason: Option<FfiOutboxWaitReason>,
+        now_ms: u64,
+    ) -> Result<FfiOutboxEntry, FfiOutboxError> {
+        self.mutate_outbox(|outbox| {
+            outbox
+                .record_transient_failure_with_reason(
+                    &client_request_id,
+                    socket_generation,
+                    error,
+                    wait_reason.map(Into::into),
+                    now_ms,
+                )
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn record_permanent_failure_with_reason(
+        &self,
+        client_request_id: String,
+        socket_generation: u64,
+        error: String,
+        wait_reason: Option<FfiOutboxWaitReason>,
+        now_ms: u64,
+    ) -> Result<FfiOutboxEntry, FfiOutboxError> {
+        self.mutate_outbox(|outbox| {
+            outbox
+                .record_permanent_failure_with_reason(
+                    &client_request_id,
+                    socket_generation,
+                    error,
+                    wait_reason.map(Into::into),
+                    now_ms,
+                )
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn edit_outbox_entry_before_send(
+        &self,
+        entry_id: String,
+        new_payload_json: String,
+        new_attachment_paths: Vec<String>,
+        now_ms: u64,
+    ) -> Result<FfiOutboxEntry, FfiOutboxError> {
+        self.mutate_outbox(|outbox| {
+            outbox
+                .edit_before_send(&entry_id, new_payload_json, new_attachment_paths, now_ms)
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn drain_composer_changes(
+        &self,
+        byte_budget: u64,
+    ) -> Result<FfiComposerChangeBatch, FfiComposerError> {
+        let clamped = clamp_drain_budget(byte_budget);
+        let mut guard = self.lock_state_composer()?;
+        let batch = guard.composer.drain_changes(clamped);
+        if !batch.has_more {
+            guard.composer_wake_armed = true;
+        }
+        Ok(batch.into())
     }
 }
 

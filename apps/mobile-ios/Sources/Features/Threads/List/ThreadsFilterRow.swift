@@ -90,7 +90,7 @@ struct ThreadsFilterRow: View {
                         set: { onSelectProject($0) }
                     )) {
                         Text(allProjectsLabel).tag(String?.none)
-                        ForEach(projects, id: \.key) { Text($0.label).tag(String?.some($0.key)) }
+                        ForEach(projects, id: \.key) { Text($0.displayLabel).tag(String?.some($0.key)) }
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()
@@ -118,7 +118,7 @@ struct ThreadsProjectPickerSheet: View {
 
     private var matches: [ThreadProjectOption] {
         let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
-        return needle.isEmpty ? projects : projects.filter { $0.label.lowercased().contains(needle) }
+        return needle.isEmpty ? projects : projects.filter { $0.displayLabel.lowercased().contains(needle) }
     }
 
     var body: some View {
@@ -136,7 +136,7 @@ struct ThreadsProjectPickerSheet: View {
                             row(allProjectsLabel, isSelected: selected == nil) { choose(nil) }
                         }
                         ForEach(matches, id: \.key) { project in
-                            row(project.label, isSelected: selected == project.key) { choose(project.key) }
+                            row(project.displayLabel, isSelected: selected == project.key) { choose(project.key) }
                         }
                     }
                     .listStyle(.plain)

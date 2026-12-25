@@ -341,6 +341,23 @@ describe("createHostRoutinesStore", () => {
     expect(res).toMatchObject({ ok: true, routine: { id: "task-1", enabled: false } });
   });
 
+  it("tests an edited gate script and waits as long as the script may run", async () => {
+    const tested = { outcome: "skip", reason: "exit code 1", durationMs: 8 } as const;
+    const { client, command } = makeClient(async () => ({ ok: true, value: { gateScriptTest: tested } }));
+    const store = createHostRoutinesStore(client);
+    const res = await store.testGateScript?.("task-1", { gateScript: "exit 1", gateTimeoutMs: 120_000 });
+    expect(res).toEqual({ ok: true, routine: tested });
+    expect(command).toHaveBeenCalledWith(
+      { type: "test_gate_script", scheduledTaskId: "task-1", gateScript: "exit 1", gateTimeoutMs: 120_000 },
+      undefined,
+      { timeoutMs: 130_000 },
+    );
+    // A host that knows no such command answers an error, not a verdict.
+    const old = makeClient(async () => ({ ok: false, error: { code: "invalid_request", reason: "invalid_frame", message: "unknown frame" } } as never));
+    const refused = await createHostRoutinesStore(old.client).testGateScript?.("task-1", { gateScript: "exit 1", gateTimeoutMs: null });
+    expect(refused).toMatchObject({ ok: false, message: "unknown frame" });
+  });
+
   it("runs routine now via run_scheduled_task and extracts scheduledTaskRun.task", async () => {
     const updatedTask = makeTaskView({
       scheduledTaskId: "task-1",

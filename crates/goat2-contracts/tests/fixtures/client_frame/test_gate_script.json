@@ -1,0 +1,8 @@
+{
+  "clientRequestId": "example",
+  "gateScript": "git status --porcelain",
+  "gateTimeoutMs": 5000,
+  "reqId": "example",
+  "scheduledTaskId": "example",
+  "type": "test_gate_script"
+}

@@ -160,6 +160,10 @@ async fn opened_inner(host: Host, child: ThreadId, request: RequestOpened) {
     {
         return;
     }
+    // The wake quotes the question. A parent that may not have it leaves it to the person.
+    if host.admit_into_thread(&parent, [&child]).is_err() {
+        return;
+    }
     let id = super::decisions::item_id(&child, &request);
     let fresh = with(&host, |routes| {
         if routes.contains_key(&id) {
