@@ -71,8 +71,9 @@ impl CodexImport {
         };
         let model = match last.filter(listed) {
             Some(model) => model.to_owned(),
-            None => (self.providers.default_model(instance_id))
-                .or_else(|| last.map(str::to_owned))?,
+            None => {
+                (self.providers.default_model(instance_id)).or_else(|| last.map(str::to_owned))?
+            }
         };
         Some(ModelSelection {
             instance_id: instance_id.into(),

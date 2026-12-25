@@ -141,10 +141,13 @@ async fn a_thread_goes_into_a_project_to_another_and_out_again_and_a_restart_kee
         .set_thread_project(&id, Some(&b), None)
         .await
         .unwrap();
-    env.host.shutdown().await;
-    let (store, _) = crate::store::LaneAStore::open(&env.data).unwrap();
+    let Env { host, data, tmp } = env;
+    host.shutdown().await;
+    drop(host);
+    let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
     let kept = crate::store::ThreadStore::card(&store, &id).unwrap();
     assert_eq!(kept.project_id, Some(b));
+    drop(tmp);
 }
 
 #[tokio::test]
@@ -169,7 +172,14 @@ async fn a_refused_move_leaves_every_thread_as_it_was() {
         t.engine_ref = session(EngineDriver::ClaudeAgent)
     });
     let all = [&main, &side, &worker, &archived, &unsent];
-    let before = all.map(|id| env.card(id));
+    // The host adds the checkout to a card by itself, at any time.
+    let cards = || {
+        all.map(|id| ThreadCard {
+            checkout: None,
+            ..env.card(id)
+        })
+    };
+    let before = cards();
     let refused = async |id: &ThreadId, project: &ProjectId, ceiling| {
         let moved = env
             .host
@@ -192,7 +202,7 @@ async fn a_refused_move_leaves_every_thread_as_it_was() {
     let held = WorkspaceChangeGuard::acquire(&env.host, &side).unwrap();
     assert_eq!(refused(&main, &a, None).await, Reason::ThreadRunning);
     drop(held);
-    assert_eq!(all.map(|id| env.card(id)), before);
+    assert_eq!(cards(), before);
     std::fs::remove_dir(env.tmp.path().join("a")).unwrap();
     assert_eq!(refused(&main, &a, None).await, Reason::NotAvailable);
     env.host.shutdown().await;
@@ -245,7 +255,9 @@ async fn side_chats_go_along_and_a_repeated_move_takes_the_ones_left_behind() {
 async fn a_session_kept_by_folder_stays_when_the_folder_does() {
     let env = Env::new().await;
     let a = env.project("a");
-    let id = env.thread("t", "a", |t| t.engine_ref = session(EngineDriver::ClaudeAgent));
+    let id = env.thread("t", "a", |t| {
+        t.engine_ref = session(EngineDriver::ClaudeAgent)
+    });
     let card = env
         .host
         .set_thread_project(&id, Some(&a), None)

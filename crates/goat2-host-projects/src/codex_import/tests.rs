@@ -448,7 +448,11 @@ fn a_turn_id_named_twice_still_gives_two_runs() {
     f.write(&id(1), false, &lines);
     let store = f.store();
     let report = import_ids(&f, &store, &[id(1)]);
-    assert_eq!((report.imported, report.runs_imported), (1, 2), "{report:?}");
+    assert_eq!(
+        (report.imported, report.runs_imported),
+        (1, 2),
+        "{report:?}"
+    );
     let runs: HashSet<String> = events(&store, 1)
         .into_iter()
         .filter_map(|e| match e {

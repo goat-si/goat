@@ -941,11 +941,12 @@ pub(super) async fn ui_remote_machine_rpc(
     if let Some(ended) = caller_authority_ended() {
         return Err(ended);
     }
+    let mut allowed = host.inner.mesh.remote_dispatch().rpc_timeout();
     if surface == RemoteMachineSurface::CodexImport {
         // Reading a large Codex home takes longer than a settings step. A little below the
         // client's own limits (60 s for the list, 180 s for a batch).
-        client.deadline =
-            tokio::time::Instant::now() + Duration::from_secs(if mutating { 170 } else { 55 });
+        allowed = Duration::from_secs(if mutating { 170 } else { 55 });
+        client.deadline = tokio::time::Instant::now() + allowed;
     }
     let answer_by = client.deadline;
     let (response, _, _) = Box::pin(send_peer_rpc(client, body))
@@ -962,7 +963,7 @@ pub(super) async fn ui_remote_machine_rpc(
                 error.retryable = true;
                 error
             } else if tokio::time::Instant::now() >= answer_by {
-                unanswered_read(label, host.inner.mesh.remote_dispatch().rpc_timeout())
+                unanswered_read(label, allowed)
             } else {
                 goat2_contracts::CommandError {
                     code: ErrorCode::Unavailable,
