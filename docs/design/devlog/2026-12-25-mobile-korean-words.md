@@ -17,8 +17,8 @@ The iOS and Android apps use the same Korean words as the web app. The owner cho
 - Each text was read and changed by hand. A sentence about the phone on screen keeps 기기, as on the web.
 - 이 휴대폰 replaces 이 기기 where the same screen calls a computer 기기: removing a saved connection, and the missing permission for
   the live view on Android.
-- 이 컴퓨터 replaces 이 머신 where 이 기기 reads as the phone in the hand: the live view, the library and pairing on Android, and the
-  branch and rewind messages on iOS. 컴퓨터 stays in running text about one computer.
+- 이 컴퓨터 replaces 이 머신 or 이 기기 where 이 기기 reads as the phone in the hand: the live view and the library on Android,
+  pairing on both, and the branch and rewind messages on iOS. 컴퓨터 stays in running text about one computer.
 - "Artifacts live on your machine" is 실행 기기 on Android, as in the text for memory beside it.
 - 새 스레드 그룹 stays: it is a new group for threads that exist.
 - The usage texts of the Rust client core changed too. The TypeScript counterpart holds no Korean text.
@@ -32,6 +32,24 @@ The command palettes of both apps and the settings search on iOS find a row by t
 
 `KoreanOneWordTests.swift` and `KoreanOneWordTest.kt` read every Korean text in the catalogs and in the source files and fail on a
 former word.
+
+| Check | Result |
+|---|---|
+| both word tests on the texts of the base | fail, as they should |
+| `KoreanOneWordTests` at `845a762f151` | 3 passed |
+| all iOS tests, before `532af916ed3` | 7,003 run, 92 skipped, 2 failed (see below) |
+| Android JVM tests | 5,423 run, 24 skipped, 0 failed |
+| Android Compose tests | 727 run, 1 skipped, 0 failed |
+| `goat2-client-core` tests for the changed texts, and FFI | 30 and 5 passed |
+| client parity and surface parity | 0 findings |
+| five screens per app in Korean, light and dark, paired to a seeded scratch host | no word is cut |
+| 머신 in the settings search on iOS | finds the page of the connected computers |
+
+The two iOS failures: `HostMarksRenderTests.testThreadRowsInTheComputersArrangement` fails on the base too. A test that compares
+the size of the shared folder for temporary attachments failed in the full run and passed alone.
+
+- NOT RUN: all iOS tests again after `532af916ed3` and `845a762f151`, which changed only words.
+- NOT RUN: a real phone, Release builds, CI.
 
 ## Open points
 
