@@ -32,7 +32,7 @@
   "rightPanel.pathCopied": "Ruta copiada",
   "rightPanel.pathCopyFailed": "No se pudo copiar la ruta",
   "rightPanel.pullRequest": "Pull request",
-  "rightPanel.remoteActionsReadOnly": "Cambia las acciones del proyecto de {machine} en GOAT 2 en esa máquina.",
+  "rightPanel.remoteActionsReadOnly": "Cambia las acciones del proyecto de {machine} en GOAT 2 en ese equipo.",
   "rightPanel.remoteScriptsHostOutdated": "Actualiza GOAT 2 en el host conectado para ver los scripts del proyecto de {machine}.",
   "rightPanel.rename": "Renombrar",
   "rightPanel.resize": "Cambiar el tamaño del panel",

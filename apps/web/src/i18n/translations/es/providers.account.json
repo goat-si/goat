@@ -2,7 +2,7 @@
   "providers.account.creditsAvailable": "Disponibles",
   "providers.account.creditsUnlimited": "Ilimitados",
   "providers.account.default": "Predeterminada",
-  "providers.account.deleteNote": "Eliminar quita la cuenta y la carpeta privada que GOAT creó para ella en esta máquina.",
+  "providers.account.deleteNote": "Eliminar quita la cuenta y la carpeta privada que GOAT creó para ella en este equipo.",
   "providers.account.extraCredits": "Créditos adicionales: {amount}",
   "providers.account.hereOnly": "Solo aquí: {account}",
   "providers.account.logoutBody": "Solo se cierra la sesión de {account}. Tus otras cuentas de {provider} siguen con la sesión iniciada.",

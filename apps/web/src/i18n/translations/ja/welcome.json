@@ -27,7 +27,7 @@
   "welcome.flow.saving": "保存中…",
   "welcome.flow.signInLater": "サインインは後でできます。",
   "welcome.flow.signedInReady": "アカウントにサインイン済みです。このコンピューターの設定を仕上げましょう。",
-  "welcome.flow.start": "Bot ホームへ",
+  "welcome.flow.start": "ボットホームへ",
   "welcome.flow.tailscaleOff": "このマシンでは Tailscale がオフになっているか、利用できません。",
   "welcome.flow.tailscaleOffAdd": "ほかのマシンは、後からプライベートネットワーク（Tailscale）で接続できます。追加するときは Tailscale をオンにしてください。",
   "welcome.flow.tailscaleOffContinue": "今はこのコンピューターで続行できます。マシンの追加が可能になったら、Tailscale をオンにしてプライベートネットワークで接続してください。",

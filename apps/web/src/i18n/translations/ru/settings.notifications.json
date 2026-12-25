@@ -1,6 +1,6 @@
 {
   "settings.notifications.agentsAll": "Все агенты",
-  "settings.notifications.agentsDescription": "Только мои агенты: уведомления только от ваших потоков и ботов.",
+  "settings.notifications.agentsDescription": "Только мои агенты: уведомления только от ваших тредов и ботов.",
   "settings.notifications.agentsOwned": "Только мои агенты",
   "settings.notifications.agentsTitle": "Агенты",
   "settings.notifications.allowAction": "Разрешить уведомления",
