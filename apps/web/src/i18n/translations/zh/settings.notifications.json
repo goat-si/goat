@@ -24,6 +24,8 @@
   "settings.notifications.modeAria": "提醒方式",
   "settings.notifications.modeDescription": "选择 GOAT 打开时，这台设备显示系统横幅、播放声音，还是两者都有。",
   "settings.notifications.modeTitle": "提醒方式",
+  "settings.notifications.mutedDescription": "{name} 在此应用中静音至 {time}。需要你处理的请求仍会通知你。",
+  "settings.notifications.mutedTitle": "暂时静音",
   "settings.notifications.os.appOff": "系统设置中已关闭 GOAT 的通知。",
   "settings.notifications.os.checking": "正在检查系统允许的内容…",
   "settings.notifications.os.granted": "系统允许 GOAT 发送通知。专注模式或勿扰模式仍可能暂缓横幅。",

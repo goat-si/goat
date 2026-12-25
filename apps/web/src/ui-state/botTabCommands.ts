@@ -4,7 +4,8 @@
 // closes, nothing closed to reopen, one tab only), so the shortcut dispatcher can leave the key to the next owner.
 import type { BotTabKeybindingCommand } from "@goat2/contracts";
 
-export type BotTabCommand = "new" | "close" | "rename" | "next" | "previous" | "reopen";
+/** "export" has no keybinding: the inspector asks for it. */
+export type BotTabCommand = "new" | "close" | "rename" | "next" | "previous" | "reopen" | "export";
 export type BotTabCommandHandler = (command: BotTabCommand) => boolean;
 
 export const BOT_TAB_COMMAND_OF: Readonly<Record<BotTabKeybindingCommand, BotTabCommand>> = {

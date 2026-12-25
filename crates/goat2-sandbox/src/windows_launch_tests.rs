@@ -1,0 +1,89 @@
+use super::*;
+
+/// The check before each start is only worth something if it can fail.
+#[test]
+fn the_check_refuses_when_the_container_gets_through() {
+    let container = Container::create().unwrap();
+    let token = container.token(&[]).unwrap();
+    let outside = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    prove_no_network(&token, &outside).unwrap();
+    // A server the container can reach, as the proxy's is.
+    let inside = token
+        .act(|| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
+        .unwrap()
+        .unwrap();
+    let refused = prove_no_network(&token, &inside).unwrap_err();
+    assert!(
+        refused.to_string().contains("can reach other programs"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn acting_as_the_container_ends_with_the_call() {
+    let container = Container::create().unwrap();
+    let token = container.token(&[]).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    assert!(can_read(folder.path()));
+    assert!(!token.act(|| can_read(folder.path())).unwrap());
+    let thrown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        token.act(|| panic!("inside")).unwrap();
+    }));
+    assert!(thrown.is_err());
+    assert!(
+        can_read(folder.path()),
+        "the thread kept the rights of the container"
+    );
+}
+
+#[test]
+fn stored_variables_with_the_name_of_a_credential_refuse_a_launch() {
+    let names = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>()
+    };
+    refuse_stored_credentials(&names(&["Path", "TEMP", "EDITOR"])).unwrap();
+    let stored = names(&[
+        "Path",
+        "openai_api_key",
+        "MY_CLIENT_SECRET",
+        "openai_api_key",
+    ]);
+    let refused = refuse_stored_credentials(&stored).unwrap_err().to_string();
+    assert!(
+        refused.contains("variables MY_CLIENT_SECRET, openai_api_key for"),
+        "{refused}"
+    );
+    // Every Windows has this one, so the real places were read.
+    let found = stored_variables().unwrap();
+    assert!(
+        found
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("ComSpec")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_container_belongs_to_the_launcher_in_its_name() {
+    let of = |name: &str| launcher_of(name.as_ref());
+    assert_eq!(of("goat2.sandbox.4711.00ff"), Some(4711));
+    for other in [
+        "goat2.sandbox.",
+        "goat2.sandbox.x.1",
+        "goat2.sandbox.4711",
+        "other.4711.1",
+    ] {
+        assert_eq!(of(other), None, "{other}");
+    }
+    assert!(is_running(std::process::id()));
+    let mut gone = std::process::Command::new("cmd.exe")
+        .args(["/c", "exit"])
+        .spawn()
+        .unwrap();
+    gone.wait().unwrap();
+    // The handle in "gone" keeps the number from being used again.
+    assert!(!is_running(gone.id()));
+}

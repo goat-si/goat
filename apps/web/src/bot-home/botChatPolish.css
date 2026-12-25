@@ -303,8 +303,8 @@
   gap: 2px;
 }
 
-/* Tables: one labelled Copy table (TSV) replaces v1's icon menu of the same name in the bot chat. */
-[data-bot-polish] [data-bot-table-tools] > :not([data-bot-slot]) {
+/* Tables: one labelled Copy table (TSV) replaces v1's icon menu of the same name in the bot chat. Expand stays beside it. */
+[data-bot-polish] [data-bot-table-tools] > :not([data-bot-slot], [data-table-expand]) {
   display: none;
 }
 [data-bot-polish] [data-bot-slot="table"] {

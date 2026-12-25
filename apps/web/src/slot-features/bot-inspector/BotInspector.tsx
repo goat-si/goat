@@ -5,6 +5,7 @@
 // The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
 import "../../i18n/groups/botFace.ts";
 import "../../i18n/groups/bot.ts";
+import "../../i18n/groups/botChatTools.ts";
 import { lazy, Suspense, useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import type { InspectorTab, TaskRowMenu } from "../../feature-sdk/slots.ts";
 import { useClient, useHostContext, useHostSelector, useThread } from "../../host/HostProvider.tsx";
@@ -24,10 +25,11 @@ import {
   SlackBadgeIcon,
   SlackLogo,
 } from "../../bot-home/BotChromeChips.tsx";
+import { DownloadIcon } from "../../components/solar";
 import { BotActivityBuckets } from "./BotActivityBuckets.tsx";
 import { CacheKeepWarmRow } from "./CacheKeepWarmRow.tsx";
 import { botActivityCounts, filterBotActivity, liveBotWorkRows, type BotActivityBucket } from "../../bot-home/botActivity.ts";
-import { useWebLocale, useWebT } from "../../i18n/index.ts";
+import { useWebT } from "../../i18n/index.ts";
 import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { BotLibrary } from "./BotLibrary.tsx";
 import { BotOverviewBody } from "./BotOverviewBody.tsx";
@@ -67,6 +69,8 @@ export interface BotInspectorProps {
   readonly onEdit: () => void;
   /** Edits the name of the chat on screen, in its tab; none for a bot whose host keeps no chat tabs. */
   readonly onRenameChat?: (() => void) | null | undefined;
+  /** Exports the chat on screen as Markdown; same bots as onRenameChat. */
+  readonly onExportChat?: (() => void) | null | undefined;
   readonly onOpenMemory: () => void;
   readonly onOpenMachines: () => void;
   readonly onOpenRoutines: () => void;
@@ -150,6 +154,7 @@ export function BotInspector({
   onTaskMenu,
   onEdit,
   onRenameChat,
+  onExportChat,
   onOpenMemory,
   onOpenMachines,
   onOpenRoutines,
@@ -165,7 +170,6 @@ export function BotInspector({
 }: BotInspectorProps) {
   const copy = useBotSidebarCopy();
   const webT = useWebT();
-  const locale = useWebLocale();
   const client = useClient();
   const ids = useId();
   const [uncontrolledTab, setUncontrolledTab] = useState<InspectorTab>("activity");
@@ -267,7 +271,7 @@ export function BotInspector({
     tasksRef.current?.scrollIntoView({ block: "nearest" });
     onFocusWorkHandled?.();
   }, [spentBucket, dropSpentBucket, focusWorkRequest, tab, onFocusWorkHandled]);
-  for (const e of parent.entries) if (e.kind === "child" && e.reported) childTimes.set(e.childThreadId, localDuration(e.at, e.reported.at, locale));
+  for (const e of parent.entries) if (e.kind === "child" && e.reported) childTimes.set(e.childThreadId, localDuration(e.at, e.reported.at, webT));
   const suggested = suggestions({ slack, channels, routineCount, hidden: hiddenSuggestions });
   const runSuggestion: Readonly<Record<SuggestionId, () => void>> = {
     "connect-slack": onOpenChannels,
@@ -576,6 +580,12 @@ export function BotInspector({
                     <button type="button" className="bh-group-row" data-divider="true" data-settings-row="rename-chat" onClick={onRenameChat}>
                       <span className="bh-settings-icon"><EditChromeIcon size={14} /></span>
                       <span className="bh-settings-row-label">{webT("app.botChatTabs.rename")}</span>
+                    </button>
+                  ) : null}
+                  {onExportChat ? (
+                    <button type="button" className="bh-group-row" data-divider="true" data-settings-row="export-chat" aria-haspopup="dialog" onClick={onExportChat}>
+                      <span className="bh-settings-icon"><DownloadIcon size={14} /></span>
+                      <span className="bh-settings-row-label">{webT("botChatTools.exportChat")}</span>
                     </button>
                   ) : null}
                 </div>

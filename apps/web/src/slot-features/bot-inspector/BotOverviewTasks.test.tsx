@@ -323,6 +323,24 @@ describe("BotOverviewTasks", () => {
     expect(host.querySelector('[data-task="t-still-ko"] [data-task-meta]')?.textContent).toContain("1시간 10분");
   });
 
+  it("changes a task's times with the language while the list is open", async () => {
+    await loadWebLocale("ko");
+    setWebLocaleForTest("en");
+    const host = render(
+      createElement(BotOverviewTasks, {
+        tasks: [makeTask("t-run-live", { status: "running", activeRunStartedAt: "2026-12-01T11:55:48Z" })],
+        now: new Date("2026-12-01T12:00:00Z"),
+        onOpenTask: vi.fn(),
+      }),
+    );
+    const meta = () => host.querySelector('[data-task="t-run-live"] [data-task-meta]')?.textContent;
+    expect(meta()).toContain("4m 12s");
+    act(() => setWebLocaleForTest("ko"));
+    expect(meta()).toContain("4분 12초");
+    act(() => setWebLocaleForTest("en"));
+    expect(meta()).toContain("4m 12s");
+  });
+
   it("ticks elapsed duration every second while a running row exists and does not tick when idle", () => {
     vi.useFakeTimers();
     try {

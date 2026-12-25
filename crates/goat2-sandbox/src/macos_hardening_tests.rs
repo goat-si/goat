@@ -187,10 +187,20 @@ fn seatbelt_protects_an_existing_repository_and_the_folders_above_its_control_fi
         write_paths: vec![ws],
         ..Default::default()
     };
+    // A whole profile takes no Windows path. The rules for a repository on this disk are made the same way.
+    #[cfg(windows)]
+    let profile = {
+        assert!(compile_seatbelt_profile_for_homes(&policy, &[]).is_err());
+        workspace_protection_rules(&policy).unwrap()
+    };
+    #[cfg(not(windows))]
     let profile = compile_seatbelt_profile_for_homes(&policy, &[]).unwrap();
-    let git = git.to_str().unwrap();
+    // As the resolver writes it, with the separators of the system this runs on.
+    let git = crate::workspace_protect::real_root(&git).unwrap();
     let rule = |operation: &str, matcher: &str, name: &str| {
-        format!("(deny {operation} ({matcher} \"{git}{name}\"))\n")
+        let path = format!("{}{name}", git.display()).replace('/', std::path::MAIN_SEPARATOR_STR);
+        let path = escape_sbpl_string(&path).unwrap();
+        format!("(deny {operation} ({matcher} \"{path}\"))\n")
     };
     assert!(profile.contains(&rule("file-write*", "subpath", "/hooks")));
     for name in [

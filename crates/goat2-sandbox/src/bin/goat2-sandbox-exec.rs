@@ -23,6 +23,10 @@
 //! (goat2_sandbox::broker). With `--use-bwrap` the status descriptor says `exec` before that helper is ready: if it
 //! then fails, the program is killed or runs without a network.
 //!
+//! On Windows the only form is `goat2-sandbox-exec --policy-stdin [--check-only] [-- <program> [args...]]`. The policy
+//! comes on standard input, the program gets an empty one, and the launcher stays until the program has ended and
+//! passes on its exit code. The program is the full path of an .exe file (goat2_sandbox::run_windows_launch).
+//!
 //! Security invariants:
 //! - Never reads policy paths, flags, or bypass switches from any environment variable.
 //! - Rejects `--policy-fd <N>` with `N < 3`.
@@ -556,9 +560,36 @@ fn forget(value: &mut str) {
 fn run(_args: CliArgs) -> Result<(), String> {
     Err(
         "goat2-sandbox-exec POSIX `--policy-fd` exec launcher is unsupported on Windows; \
-         use Windows AppContainer + JobObject process creation APIs directly"
+         use `--policy-stdin`"
             .to_string(),
     )
+}
+
+/// What follows `--policy-stdin`. The answer is the program's exit code.
+#[cfg(windows)]
+fn run_with_policy_on_stdin(args: &[OsString]) -> Result<u32, String> {
+    use std::io::Read;
+
+    let command = match args {
+        [flag] if flag == "--check-only" => None,
+        [separator, program, rest @ ..] if separator == "--" && !program.is_empty() => {
+            Some((std::path::Path::new(program), rest))
+        }
+        _ => return Err("expected `--check-only` or `-- <program> [args...]`".to_string()),
+    };
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(goat2_sandbox::MAX_POLICY_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("policy load failed: {e}"))?;
+    let policy = goat2_sandbox::SandboxPolicy::from_json_slice(&bytes)
+        .map_err(|e| format!("policy load failed: {e}"))?;
+    let answer = match command {
+        None => goat2_sandbox::check_windows_launch(&policy).map(|()| 0),
+        Some((program, rest)) => goat2_sandbox::run_windows_launch(&policy, program, rest),
+    };
+    answer.map_err(|e| format!("OS sandbox enforcement failed: {e}"))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
@@ -576,7 +607,19 @@ fn write_status(fd: i32, text: &str) {
 
 fn main() -> ExitCode {
     let mut raw = std::env::args_os().skip(1);
-    if raw.next().is_some_and(|flag| flag == PROBE_FLAG) {
+    let first = raw.next();
+    #[cfg(windows)]
+    if first.as_ref().is_some_and(|flag| flag == "--policy-stdin") {
+        match run_with_policy_on_stdin(&raw.collect::<Vec<_>>()) {
+            // Windows exit codes have 32 bits, more than ExitCode takes.
+            Ok(code) => std::process::exit(code.cast_signed()),
+            Err(msg) => {
+                eprintln!("goat2-sandbox-exec: {msg}");
+                return ExitCode::from(1);
+            }
+        }
+    }
+    if first.is_some_and(|flag| flag == PROBE_FLAG) {
         let code = run_probe(&raw.collect::<Vec<_>>());
         return code.unwrap_or(ExitCode::from(2));
     }
