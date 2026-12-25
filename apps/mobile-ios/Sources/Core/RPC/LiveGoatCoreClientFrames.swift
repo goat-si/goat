@@ -606,7 +606,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             baselineOverflowedEnvs.remove(environmentID)
             projectsByEnv.removeValue(forKey: environmentID)
             inboxByEnv.removeValue(forKey: environmentID)
-            pendingInboxParts.removeValue(forKey: environmentID)
+            for key in [environmentID, InboxClientMemory.freshPartsKey(environmentID)] { pendingInboxParts.removeValue(forKey: key) }
             phoneIDByEnv.removeValue(forKey: environmentID)
             phoneAlertsSupportedByEnv.removeValue(forKey: environmentID)
             pushSealSupportedEnvs.remove(environmentID)

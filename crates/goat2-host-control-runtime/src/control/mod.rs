@@ -6,6 +6,7 @@ pub use goat2_host_core::control::{
     ControlRuntimePort, command_error_to_surface, command_key, redact_host_text, redact_host_value,
 };
 
+pub mod account_moves;
 pub mod accounts;
 pub mod decommission;
 pub mod exec_approval;

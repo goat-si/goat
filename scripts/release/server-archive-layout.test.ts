@@ -25,6 +25,7 @@ import {
   parseIncludeLinuxCuaEnv,
   serverCuaDriverBinaries,
   serverCuaDriverEntries,
+  THIRD_PARTY_NOTICES_FILE,
 } from "./server-archive-layout.ts";
 
 describe("WL-202 server-archive-layout Linux CUA bundling toggle", () => {
@@ -82,6 +83,38 @@ describe("build-goat2-server-archive.sh release parity", () => {
       /--features\s+goat2-host\/semantic-onnx-dynamic\b/,
       `expected --features goat2-host/semantic-onnx-dynamic in: ${cargoBuildLine}`,
     );
+  });
+});
+
+describe("THIRD-PARTY-NOTICES.txt", () => {
+  const shipped = [["linux", "x64"], ["linux", "arm64"], ["darwin", "arm64"], ["windows", "x64"], ["windows", "arm64"]] as const;
+  it("is in every new archive, and no installer or updater asks for it, so older archives still install", () => {
+    for (const [platform, arch] of shipped) {
+      assert.ok(releaseServerArchiveEntries(platform, arch).includes(THIRD_PARTY_NOTICES_FILE), `${platform}-${arch}`);
+      assert.equal(requiredServerArchiveEntries(platform, arch).includes(THIRD_PARTY_NOTICES_FILE), false, `${platform}-${arch}`);
+    }
+    for (const path of ["../install-goat2-server.sh", "../install-goat2-server.ps1", "../../crates/goat2-host-service/src/update/server_archive.rs"]) {
+      assert.equal(readFileSync(new URL(path, import.meta.url), "utf8").includes(THIRD_PARTY_NOTICES_FILE), false, path);
+    }
+  });
+
+  it("reaches every packaging job, the macOS app before it is signed, and the release page", () => {
+    const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+    const devApp = read("../build-dev-app.sh").split("\n");
+    const line = (part: string) => devApp.findIndex((text) => text.includes(part));
+    assert.ok(line("pnpm install --frozen-lockfile") < line("scripts/release/third-party-notices.ts"));
+    assert.ok(line(`"$RES/${THIRD_PARTY_NOTICES_FILE}"`) > 0 && line(`"$RES/${THIRD_PARTY_NOTICES_FILE}"`) < line("node apps/desktop/scripts/sign-macos-ad-hoc.ts \"${SIGN_APP_ARGS[@]}\""));
+    assert.match(read("../build-goat2-server-archive.sh"), /scripts\/release\/third-party-notices\.ts/u);
+    for (const [workflow, jobs] of [["goat2-release.yml", ["desktop_mac", "desktop_other", "assemble"]], ["goat2-windows-release.yml", ["desktop_windows"]]] as const) {
+      const text = read(`../../.github/workflows/${workflow}`);
+      const body = (job: string) => text.split(new RegExp(`^  ${job}:$`, "mu"))[1]?.split(/^  [a-z_]+:$/mu)[0] ?? "";
+      assert.match(body("third_party_notices"), /node scripts\/release\/third-party-notices\.ts/u, workflow);
+      for (const job of jobs) {
+        assert.match(body(job), /needs: \[[^\]]*third_party_notices/u, `${workflow} ${job} needs`);
+        assert.match(body(job), /name: third-party-notices\n\s+path: build/u, `${workflow} ${job} download`);
+      }
+    }
+    assert.match(read("../../.github/workflows/goat2-release.yml"), /cp build\/THIRD-PARTY-NOTICES\.txt release\//u);
   });
 });
 

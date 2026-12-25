@@ -14,7 +14,10 @@
 //! PKCE verifier is ever logged, put in an error, a `Debug` output or a wire shape.
 
 pub mod challenge;
+mod credential;
+mod declarative;
 pub mod discovery;
+mod entra;
 mod fetch;
 mod flow;
 pub mod gateway;
@@ -22,7 +25,11 @@ mod gateway_tiers;
 mod inject;
 pub mod net_guard;
 mod port;
+mod record_lock;
 mod records;
+mod refresh;
+mod refusal_text;
+mod surface_probe;
 #[cfg(test)]
 mod tests;
 
@@ -99,7 +106,9 @@ pub struct McpOAuthBroker {
     /// code exchange stores its tokens only while its login's epoch is still current, so one that
     /// outlived a sign-out or a newer sign-in drops them.
     sign_in_epochs: Mutex<HashMap<String, u64>>,
-    refresh_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    record_locks: record_lock::RecordLocks,
+    /// One per declarative connector ([McpOAuthBroker::hold_connector_changes]).
+    change_locks: Mutex<HashMap<String, declarative::ChangeLocks>>,
     grants: Mutex<gateway::GatewayGrants>,
     scope: RwLock<Option<Arc<dyn McpOAuthScope>>>,
     /// Optional Layer-3 connector service for gateway scope, D5 policy, and replay-safety checks.
@@ -115,6 +124,10 @@ pub struct McpOAuthBroker {
     changes: tokio::sync::watch::Sender<u64>,
     /// Bounded active mid-tool OAuth challenges keyed by `oauth_storage_key(server, account_id)`.
     pending_challenges: Mutex<challenge::PendingChallengeStore>,
+    /// This broker, once it is served: a refresh then runs on after the call that needed it is gone.
+    shared: std::sync::OnceLock<std::sync::Weak<Self>>,
+    /// Set when a reconcile could not lock a record, so it runs again soon.
+    reconcile_again: std::sync::atomic::AtomicBool,
     /// Wakes [McpOAuthBroker::spawn_record_reconcile] whenever a pending revocation is queued so
     /// timed retries run even without a settings change (#5822).
     revoke_wake: Arc<tokio::sync::Notify>,
@@ -149,7 +162,8 @@ impl McpOAuthBroker {
             guard,
             pending: Mutex::new(Vec::new()),
             sign_in_epochs: Mutex::new(HashMap::new()),
-            refresh_locks: Mutex::new(HashMap::new()),
+            record_locks: record_lock::RecordLocks::default(),
+            change_locks: Mutex::new(HashMap::new()),
             grants: Mutex::new(gateway::GatewayGrants::default()),
             scope: RwLock::new(None),
             connectors: RwLock::new(None),
@@ -158,6 +172,8 @@ impl McpOAuthBroker {
             live_redaction_guards: Mutex::new(HashMap::new()),
             changes: tokio::sync::watch::channel(0).0,
             pending_challenges: Mutex::new(challenge::PendingChallengeStore::default()),
+            shared: std::sync::OnceLock::new(),
+            reconcile_again: std::sync::atomic::AtomicBool::new(false),
             revoke_wake: Arc::new(tokio::sync::Notify::new()),
             unsaved_revocations: Mutex::new(HashMap::new()),
         }
@@ -220,6 +236,9 @@ impl McpOAuthBroker {
 
     /// Returns `true` when `(server, account_id)` has no valid connection or is marked `needs_sign_in`.
     pub fn needs_sign_in(&self, server: &str, account_id: Option<&str>) -> bool {
+        if self.uses_static_header(server) {
+            return false;
+        }
         let settings = self.settings.get();
         let Some(url) = Self::http_url(&settings, server) else {
             return false;
@@ -236,6 +255,14 @@ impl McpOAuthBroker {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .is_some_and(|s| s.allows(thread_id, server))
+    }
+
+    /// The bindings of `thread_id`'s bot, or None when it may not use `server`. The permission is read after the
+    /// bindings: a bot deleted in between has no bindings, which alone would look like no limits.
+    pub(crate) fn limits_for(&self, thread_id: &str, server: &str) -> Option<SessionLimits> {
+        let bindings = self.bot_bindings_for(thread_id);
+        self.scope_allows(thread_id, server)
+            .then_some(SessionLimits { bindings })
     }
 
     pub(crate) fn bot_bindings_for(
@@ -470,6 +497,9 @@ impl McpOAuthBroker {
         let Some(url) = Self::http_url(settings, name) else {
             return signed_out(Some(McpOAuthErrorCode::NotHttpServer));
         };
+        if self.uses_static_header(name) {
+            return signed_out(None);
+        }
         let pending = self.pending_for(name);
         let mut conn = match self.store.load(name) {
             Ok(Some(rec)) if rec.resource_for(&url) => rec.connection(),
@@ -498,6 +528,11 @@ impl McpOAuthBroker {
                 .unwrap_or_default(),
         }
     }
+}
+
+/// What limits a session on external servers: its bot's bindings, None for a thread without a bot.
+pub(crate) struct SessionLimits {
+    pub(crate) bindings: Option<goat2_contracts::BotConnectorBindings>,
 }
 
 /// Helper on stored records: a record is used only for the URL it was issued for.

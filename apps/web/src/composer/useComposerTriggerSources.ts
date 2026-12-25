@@ -95,6 +95,7 @@ import {
   type ComposerPullRequestTriggerItem,
   type PullRequestSearchScope,
 } from "./useComposerPullRequestSource.ts";
+import { pinnedSkillsFor, promotePinnedSkills, usePinnedSkills, type PinnedSkill } from "./pinnedSkills.ts";
 import { createRowKeeper } from "./keepEqualRows.ts";
 import { createMenuCardsSource, type MenuCardsSource } from "./menuCards.ts";
 import { basenameForChipPath } from "./composerChipNodes.tsx";
@@ -182,6 +183,7 @@ function useOptionalHostCards(
   return override ?? live;
 }
 
+const EVERY_HARNESS: ReadonlySet<SkillSourceKind> = new Set(["workspace", "goat", "antigravity", "codex", "claude", "agents", "builtIn"]);
 const EMPTY_BOTS: HostState["bots"] = {};
 const GET_EMPTY_BOTS = () => EMPTY_BOTS;
 
@@ -242,6 +244,8 @@ export interface ComposerTriggerSourcesResult {
   readonly emptyMessage: string;
   readonly errorText?: string | undefined;
   readonly onRetrySearch?: (() => void) | undefined;
+  /** The pinned skills this thread offers, for the composer footer. */
+  readonly pinnedSkills: ReadonlyArray<PinnedSkill>;
 }
 
 function defaultEmptyMessage(
@@ -451,6 +455,7 @@ export function useComposerTriggerSources(
     trigger?.kind === "skill" ||
     trigger?.kind === "path" ||
     (trigger?.kind === "slash-command" && showSkillsInSlashMenu);
+  const pins = usePinnedSkills();
   const needsComputerUseTargets =
     !machine && isPathTrigger && shouldFetchComputerUseTargets(trigger.query);
 
@@ -467,7 +472,7 @@ export function useComposerTriggerSources(
     cwd,
     threadMachine: resolvedThreadMachine,
     machine,
-    load: needsSkills,
+    load: needsSkills || pins.length > 0,
     globalSkillsOverride,
     composerSkillsOverride,
     disabledGlobalSkillsOverride,
@@ -564,7 +569,13 @@ export function useComposerTriggerSources(
     }
   })();
   const [keepRows] = useState(() => createRowKeeper<ComposerTriggerItem>());
-  const items = keepRows(builtItems);
+  // Every harness open: a pin from a closed group counts too. Before the first read, every pin shows.
+  const skillsUnread = remoteSkillsMachine === null && effectiveCatalogSkills === null && effectiveGlobalSkills.length === 0;
+  const pinnedSkills = pins.length === 0 ? pins : pinnedSkillsFor(pins, skillsUnread ? null : buildSkillTriggerItems({
+    catalogSkills: effectiveCatalogSkills, globalSkills: effectiveGlobalSkills, disabledGlobalSkills, disabledBuiltInSkills,
+    providerDriver, providerSkills, deliveredBuiltInSkills, query: "", expandedOtherHarnesses: EVERY_HARNESS,
+  }));
+  const items = keepRows(trigger?.kind === "slash-command" || trigger?.kind === "skill" ? promotePinnedSkills(builtItems, pins, trigger.query) : builtItems);
 
   const cuaLoading =
     computerUseTargetsOverride !== undefined
@@ -678,6 +689,7 @@ export function useComposerTriggerSources(
     isLoading: isLoading || threadSearch.retryingHosts,
     emptyMessage,
     errorText,
+    pinnedSkills,
     onRetrySearch:
       prSearchFailed || fileSearchFailed || threadSearchFailed || threadSearchPartial
         ? retrySearch

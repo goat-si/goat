@@ -16,6 +16,27 @@
       ]
     },
     {
+      "name": "Go standard library",
+      "bundles": ["desktop"],
+      "license": "BSD-3-Clause",
+      "sourceUrl": "https://go.dev/LICENSE",
+      "generatedNotices": [{ "licenseId": "BSD-3-Clause", "copyrights": ["Copyright 2009 The Go Authors."] }]
+    },
+    {
+      "name": "Rust standard library",
+      "bundles": ["desktop"],
+      "license": "MIT OR Apache-2.0",
+      "sourceUrl": "https://github.com/rust-lang/rust",
+      "generatedNotices": [{ "licenseId": "MIT", "copyrights": ["Copyright (c) The Rust Project Contributors"] }]
+    },
+    {
+      "name": "ONNX Runtime",
+      "bundles": ["desktop"],
+      "license": "MIT",
+      "sourceUrl": "https://github.com/microsoft/onnxruntime",
+      "generatedNotices": [{ "licenseId": "MIT", "copyrights": ["Copyright (c) Microsoft Corporation"] }]
+    },
+    {
       "name": "Symphonia",
       "bundles": ["desktop"],
       "license": "MPL-2.0",

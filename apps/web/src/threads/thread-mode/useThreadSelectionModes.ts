@@ -65,12 +65,13 @@ export function useThreadModelSelection({ card, newTarget, providerEntries }: {
 
 /** The model change a person can make in the composer, and the rate-limit bar, which makes the same change to another
  * account. "change" is one value for both, so renderRateLimit stays the same while text streams. */
-export function useThreadModelPick({ change, locked, selection, entries, machine, running }: {
+export function useThreadModelPick({ change, locked, selection, entries, threadId, machine, running }: {
   readonly change: ((selection: Selection) => void) | null;
   /** The model cannot change now: Persistent keeps it while a turn runs. */
   readonly locked: boolean;
   readonly selection: Selection | null;
   readonly entries: ThreadProviderEntries;
+  readonly threadId: string | null;
   readonly machine: MachineRef | null;
   readonly running: boolean;
 }) {
@@ -78,7 +79,7 @@ export function useThreadModelPick({ change, locked, selection, entries, machine
   const [accountSwitch, setAccountSwitch] = useState<Selection | null>(null);
   const onChange = locked ? null : change;
   const renderRateLimit: ComponentProps<typeof StatusBanners>["renderRateLimit"] = (item, openPicker) => createElement(ThreadRateLimitRecovery, {
-    label: item.label, detail: item.detail, selection, entries, machine, running, onDefer: setAccountSwitch, onChange, onOtherProvider: openPicker,
+    label: item.label, detail: item.detail, selection, entries, threadId, machine, running, onDefer: setAccountSwitch, onChange, onOtherProvider: openPicker,
   });
   return { pickModel: change, modelLocked: locked, accountSwitch, renderRateLimit };
 }

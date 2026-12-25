@@ -195,6 +195,8 @@ impl World {
                     execution_fence: Default::default(),
                     bot_api_origin: None,
                     cache_keep_warm: None,
+                    origin_client: None,
+                    external_job_id: None,
                     active_background_processes: None,
                     has_delivered_conversation: None,
                     goal: None,

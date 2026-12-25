@@ -4,6 +4,9 @@ import ai.trygoat.bridge.access.Bounds
 import ai.trygoat.bridge.access.ScreenRead
 import ai.trygoat.bridge.access.TouchPath
 import ai.trygoat.bridge.access.UiNode
+import ai.trygoat.bridge.control.TouchFence
+import ai.trygoat.bridge.diag.AccessibilityDisconnect
+import ai.trygoat.bridge.diag.NotificationDisconnect
 
 enum class DeviceKey(val wire: String) {
     BACK("back"),
@@ -35,8 +38,12 @@ interface DevicePort {
     suspend fun readScreen(checkSecure: Boolean): ScreenRead
 
     suspend fun capture(): CapturedImage
-    suspend fun tap(x: Int, y: Int): Boolean
-    suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): Boolean
+
+    /** False when the touch did not run to its end, for one because [fence] was lost. Then a part of it may have landed. */
+    suspend fun tap(x: Int, y: Int, fence: TouchFence): Boolean
+
+    /** See [tap]. */
+    suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, fence: TouchFence): Boolean
     fun focusedInput(): UiNode?
 
     /**
@@ -55,6 +62,9 @@ interface DevicePort {
 
     /** False when the app is not installed or cannot open [url]. */
     fun open(packageName: String, url: String?): Boolean
+
+    /** The one app Android opens [url] with, or null when there is none or the person would be asked. */
+    fun handlerOf(url: String): String?
 }
 
 /** The visible sign that a host is at work. */
@@ -78,5 +88,7 @@ class HealthInfo(
     val batteryExempt: Boolean,
     val locked: Boolean,
     val penConnected: Boolean,
+    val accessibilityDisconnect: AccessibilityDisconnect? = null,
+    val notificationDisconnect: NotificationDisconnect? = null,
 )
 

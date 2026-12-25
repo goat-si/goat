@@ -82,6 +82,8 @@ export interface AutomationTabSource {
   /** The agent let go of the tab and its page is clear: the person's zoom and the hidden state apply again. */
   restoreForPerson?(runtimeTabId: string): void;
   noteRemoteInput?(runtimeTabId: string, echo: RemoteInputEcho): ((succeeded: boolean) => void) | void;
+  /** Marks pointer input of a person on another machine while it goes out (preview/backgroundPointerGuard.ts). */
+  withRemotePointerInput?<T>(runtimeTabId: string, run: () => Promise<T>): Promise<T>;
   withAgentInputInjection?<T>(runtimeTabId: string, run: () => Promise<T>, options?: AgentInputInjectionOptions): Promise<T>;
   isIncidentalHumanInput?(runtimeTabId: string): boolean;
   isExplicitHumanTakeover?(runtimeTabId: string): boolean;

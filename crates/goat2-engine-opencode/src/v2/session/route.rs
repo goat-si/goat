@@ -15,11 +15,13 @@ use super::state::{
     ChildStatus, MAX_BUFFERED_BYTES, MAX_BUFFERED_EVENTS, State, SteerOutcome, Texts, Tool, Wake,
     bytes, data, event_id, event_session, field, is_request_event, is_terminal, kind,
 };
+use crate::common::billing_retry;
 use crate::common::failures::{
     FailureCategory, FailureSignal, account_signal, extract_reset_at_from_text,
     extract_reset_at_from_value, failure_category, safe_failure,
 };
 use crate::common::items::{error_item, error_item_with_reset_at, item};
+use crate::common::step_end::error_names_schema_failure;
 use crate::v2::events::js_text;
 use crate::v2::project::{Projected, SubagentIds, ToolContext, project_tool_completion};
 
@@ -453,6 +455,7 @@ impl Inner {
             turn.running = true;
             turn.awaiting_start = false;
             turn.held = None;
+            turn.projection.begin_run();
             if let Some(settlement) = turn.settlement.take() {
                 settlement.abort();
             }
@@ -682,7 +685,9 @@ impl Inner {
             kind,
             text: (!text.is_empty()).then_some(text.as_str()),
         };
-        (failure_category(&signal), text)
+        let schema =
+            error_names_schema_failure(error).then_some(FailureCategory::SchemaEnforcement);
+        (schema.or_else(|| failure_category(&signal)), text)
     }
 
     /// Track usage-limit retries on an active OpenCode 2 turn and carry any explicit reset time.
@@ -697,6 +702,10 @@ impl Inner {
             .filter(|v| v.is_object())
             .or_else(|| data(event).get("status").filter(|v| v.is_object()))
             .unwrap_or_else(|| data(event));
+        // OpenCode decides after a failed step whether it retries at all.
+        if kind(event) != "session.step.failed" {
+            billing_retry::report(self.sink.as_ref(), turn_id, payload, data(event));
+        }
         let (category, text) = Self::classify_v2_error(payload);
         if category == Some(FailureCategory::UsageLimit) {
             let parsed_reset =
@@ -753,8 +762,14 @@ impl Inner {
             // OpenCode's error text is classified only, never shown (failures.ts; v1 v2/adapter.ts:1814-1824).
             let error = data(event).get("error").cloned().unwrap_or(Value::Null);
             let (category, text) = Self::classify_v2_error(&error);
-            if let Some(category) = category {
-                let (message, class, auth) = safe_failure("OpenCode", category);
+            let schema = turn.projection.step_named_schema_failure();
+            if let Some(category) =
+                category.or(schema.then_some(FailureCategory::SchemaEnforcement))
+            {
+                let (mut message, class, auth) = safe_failure("OpenCode", category);
+                if category == FailureCategory::SchemaEnforcement {
+                    message = (turn.projection).schema_message(!turn.completed_tools.is_empty());
+                }
                 if auth {
                     self.sink.auth_required(Some(turn_id), None, &message, None);
                 }

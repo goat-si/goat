@@ -9,10 +9,10 @@ use std::path::Path;
 #[cfg(unix)]
 use std::collections::BTreeMap;
 
-#[cfg(windows)]
-use goat2_sandbox::SandboxError;
 #[cfg(unix)]
 use goat2_sandbox::is_dangerous_env_key;
+#[cfg(windows)]
+use goat2_sandbox::{NetworkPolicy, SandboxError};
 use goat2_sandbox::{SandboxPolicy, StreamingPipeRedactor};
 
 #[cfg(unix)]
@@ -20,6 +20,8 @@ use crate::sandbox::{
     DEFAULT_SANDBOX_ENV_ALLOW_KEYS, create_unlinked_policy_file, resolve_launcher_binary,
 };
 use crate::sandbox::{HostSandboxError, validate_platform_plan};
+#[cfg(windows)]
+use crate::sandbox::{allow_windows_runtime_env, resolve_launcher_binary};
 
 /// Prepare a sandboxed [`tokio::process::Command`] executing `program` with `args` under `policy`
 /// while preserving piped `stdout` and `stderr` for bounded streaming capture (H-28 dynamic
@@ -34,6 +36,10 @@ use crate::sandbox::{HostSandboxError, validate_platform_plan};
 ///   keys plus non-dangerous `env_overrides`.
 /// - Delivers the serialized policy over a sealed unlinked fd moved to `--policy-fd 3`, sets
 ///   child stdin to `/dev/null`, and leaves `stdout` and `stderr` piped for bounded capture.
+///
+/// Windows takes host lists only (network mode `allowlist`). The policy is the launcher's standard input. The launcher
+/// stays the parent of the program: ending it ends the whole tree. A
+/// launch it refuses exits with 1 and says why on stderr, after `goat2-sandbox-exec:`.
 pub fn prepare_sandboxed_captured_tokio_command<S, I>(
     program: &Path,
     args: I,
@@ -99,13 +105,58 @@ where
 
     #[cfg(windows)]
     {
-        let _ = (program, args, cwd, env_overrides, launcher_bin);
-        Err(HostSandboxError::Policy(SandboxError::PlatformUnsupported(
-            "Windows filesystem/network sandbox enforcement is not yet implemented; dynamic workflow execution fails closed",
-        )))
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+
+        if !matches!(policy.network, NetworkPolicy::Allowlist { .. }) {
+            return Err(HostSandboxError::Policy(SandboxError::PlatformUnsupported(
+                "Windows filesystem/network sandbox enforcement is not yet implemented; dynamic workflow execution fails closed",
+            )));
+        }
+        let launcher = resolve_launcher_binary(launcher_bin)?;
+        let mut policy = policy.clone();
+        allow_windows_runtime_env(&mut policy);
+        for (key, value) in env_overrides {
+            // The launcher sets the proxy variables itself and refuses others.
+            let proxy =
+                goat2_sandbox::is_proxy_env_key(key) || goat2_sandbox::is_no_proxy_env_key(key);
+            if !proxy && !goat2_sandbox::is_dangerous_windows_env_key(key) {
+                policy.env.set.insert(key.clone(), value.clone());
+            }
+        }
+        policy.working_dir.get_or_insert_with(|| cwd.to_path_buf());
+        let mut cmd = std::process::Command::new(launcher);
+        cmd.no_console_window();
+        cmd.args(["--policy-stdin", "--"])
+            .arg(program)
+            .args(args)
+            .stdin(std::process::Stdio::from(windows_policy_pipe(&policy)?))
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        Ok(tokio::process::Command::from(cmd))
     }
 }
 
+/// A pipe that holds "policy" and then ends. Overrides in it can be secret, so it never lies on a disk. It can be
+/// longer than what a pipe takes at once, so a thread writes it. The thread ends with the reader at the latest.
+#[cfg(windows)]
+fn windows_policy_pipe(policy: &SandboxPolicy) -> Result<std::io::PipeReader, HostSandboxError> {
+    use std::io::Write;
+
+    let payload = serde_json::to_vec(policy)
+        .map_err(|err| HostSandboxError::SerializePolicy(err.to_string()))?;
+    if payload.len() > goat2_sandbox::MAX_POLICY_BYTES {
+        return Err(HostSandboxError::Policy(SandboxError::PolicyTooLarge {
+            limit: goat2_sandbox::MAX_POLICY_BYTES,
+            actual: payload.len(),
+        }));
+    }
+    let (reader, mut writer) = goat2_engine_api::spawn_guard::create_locked(std::io::pipe)?;
+    std::thread::Builder::new()
+        .name("sandbox-policy".to_owned())
+        // A policy that is cut off is no valid one, and the launcher refuses it.
+        .spawn(move || writer.write_all(&payload))?;
+    Ok(reader)
+}
 /// The redactor for one output pipe of a sandboxed child: the shared rules with every live secret,
 /// and the values of `env_overrides` whose names say they are secret.
 pub fn captured_output_redactor(env_overrides: &[(String, String)]) -> StreamingPipeRedactor {

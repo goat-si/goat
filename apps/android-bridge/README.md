@@ -42,7 +42,10 @@ and limit, and one handshake with its proofs. `WireFixtureTest` runs them throug
 - Android 10 has no screenshots for accessibility services.
 - Pictures of other apps in the list of recent apps are not covered, unless those apps protect themselves.
 - A host can paste the clipboard into a field, through the menu that Android shows there. That can include a password field.
-- A swipe that already started runs to its end after a pause. It takes three seconds at most.
+- A pause takes a touch back that is under way. This relies on how Android 10 to 15 treat a gesture that continues an unknown
+  stroke, and was not tried on phones of every maker. Where it does not work, the touch runs to its end, three seconds at most.
+  The part that already happened stays, so the answer is `gesture_failed` and the host has to observe again.
+- When a connection drops without a pause, a swipe that already started runs to its end.
 - Android 15 and later replace the text of notifications they consider sensitive before any app sees them. Such a notification takes
   a reply only when the app names the chat in another way.
 - Vault text is remembered in memory only, so it is no longer hidden after the app process restarts.

@@ -95,6 +95,12 @@ pub(super) fn box_handle_merge_back_inner<'a>(
         frame,
         Command::ArtifactList { .. }
             | Command::ArtifactGet { .. }
+            | Command::ArtifactQuery { .. }
+            | Command::ArtifactFacets { .. }
+            | Command::ArtifactPreviews { .. }
+            | Command::ArtifactSetArchived { .. }
+            | Command::ArtifactSetPurpose { .. }
+            | Command::ArtifactMarkOpened { .. }
             | Command::ArtifactReadText { .. }
             | Command::ArtifactCreate { .. }
             | Command::ArtifactPromote { .. }

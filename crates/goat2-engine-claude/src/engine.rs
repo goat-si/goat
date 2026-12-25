@@ -75,6 +75,7 @@ use crate::util;
 /// v1 `ClaudeBackgroundWorkBlocksQueryReplacementError` message (ClaudeQueryRunnerErrors.ts:66).
 const BACKGROUND_WORK_BLOCKS_REOPEN: &str = "Claude is still running background agents or commands, and this model or setting change would end them. Wait for them to finish, or press Stop, then send the message again.";
 
+mod empty_reply;
 mod factory;
 mod io;
 mod requests;
@@ -216,6 +217,7 @@ struct Turn {
     started_reported: bool,
     /// Repeated identical tool calls of this turn (a stuck loop): one warning notice per streak.
     call_guard: goat2_engine_api::IdenticalCallTracker,
+    empty: empty_reply::EmptyReply,
 }
 
 /// Whether this CLI reports `command_lifecycle` for prompts (2.1.332 does, right after reading
@@ -232,16 +234,6 @@ enum Lifecycle {
 struct BackgroundSubagent {
     call: ToolCall,
     turn_id: String,
-}
-
-/// A background wake: Claude's own turn after background work finished (v1 wake turns,
-/// ClaudeAdapterV2.ts:2543-2610), buffered while no GOAT turn runs.
-#[derive(Debug)]
-struct Wake {
-    /// The continuation key offered to the host.
-    key: String,
-    /// Its frames so far, replayed into the GOAT turn that runs it.
-    frames: Vec<Value>,
 }
 
 impl Turn {
@@ -283,6 +275,7 @@ impl Turn {
             run_id,
             started_reported: false,
             call_guard: goat2_engine_api::IdenticalCallTracker::default(),
+            empty: Default::default(),
         }
     }
 }
@@ -970,6 +963,7 @@ mod inner_messages;
 mod inner_process;
 mod inner_system;
 mod inner_turns;
+use inner_turns::Wake;
 mod prompt_suggestion;
 
 mod session;
@@ -978,6 +972,8 @@ mod session;
 mod api_retry_tests;
 #[cfg(all(test, unix))]
 mod auto_memory_rewind_tests;
+#[cfg(all(test, unix))]
+mod await_initialize_tests;
 #[cfg(test)]
 mod bot_api_confinement_tests;
 #[cfg(test)]

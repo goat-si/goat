@@ -24,7 +24,10 @@ goat2-contracts.workspace = true
 goat2-engine-api.workspace = true
 goat2-host-kit.workspace = true
 goat2-secret-redaction.workspace = true
+axum.workspace = true
 chrono.workspace = true
+# The OTLP export's requests (otlp).
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

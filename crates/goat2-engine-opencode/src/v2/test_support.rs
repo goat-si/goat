@@ -510,6 +510,14 @@ impl Sink for RecordingSink {
     fn usage_limited(&self, turn_id: Option<&str>, message: &str, reset_at: Option<&str>) {
         self.push(json!({"type": "usage_limited", "turnId": turn_id, "message": message, "resetAt": reset_at}));
     }
+    fn provider_retry(
+        &self,
+        turn_id: &str,
+        failure: goat2_contracts::ProviderFailure,
+        retry: goat2_contracts::ProviderRetry,
+    ) {
+        self.push(json!({"type": "provider_retry", "turnId": turn_id, "failure": failure, "retry": retry}));
+    }
     fn account_signal(&self, signal: goat2_engine_api::AccountSignal) {
         self.accounts.lock().unwrap().push(signal);
     }

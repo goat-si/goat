@@ -104,6 +104,7 @@ interface Work {
   startingInputIds: string[];
   openRequests: RequestOpened[];
   lastRunOutcome: Fold["lastRunOutcome"];
+  lastSettledTurnId: Fold["lastSettledTurnId"];
   counters: Fold["counters"];
 }
 
@@ -325,6 +326,7 @@ function applyEvent(w: Work, line: LogLine): void {
       w.activeRunStartedAt = undefined;
       w.activeRunReachedEngine = false;
       w.lastRunOutcome = line.outcome;
+      w.lastSettledTurnId = line.runId;
       return;
     }
     default:
@@ -347,6 +349,7 @@ export function applyQueueFoldLine(fold: Fold, line: LogLine): Fold {
     startingInputIds: [...(fold.startingInputIds ?? [])],
     openRequests: [...fold.openRequests],
     lastRunOutcome: fold.lastRunOutcome,
+    lastSettledTurnId: fold.lastSettledTurnId,
     counters: fold.counters,
   };
   applyEvent(w, line);
@@ -365,6 +368,7 @@ export function applyQueueFoldLine(fold: Fold, line: LogLine): Fold {
     steeredInputs: _steered,
     pendingSteers: _pending,
     startingInputIds: _starting,
+    lastSettledTurnId: _settled,
     ...rest
   } = fold;
   return {
@@ -381,6 +385,7 @@ export function applyQueueFoldLine(fold: Fold, line: LogLine): Fold {
     ...(w.startingInputIds.length > 0 ? { startingInputIds: w.startingInputIds } : {}),
     openRequests: w.openRequests,
     lastRunOutcome: w.lastRunOutcome,
+    ...(w.lastSettledTurnId !== undefined ? { lastSettledTurnId: w.lastSettledTurnId } : {}),
     counters: w.counters,
   };
 }

@@ -132,7 +132,7 @@ pub(crate) fn policy_values(settings: &HostSettings) -> Value {
         "excludeApiKeys": settings.exclude_api_keys_from_auto_switch,
         "codexCredits": settings.codex_allow_extra_credits,
         "passiveOnly": !settings.claude_oauth_usage_checks,
-        "sessionSwitch": settings.running_session_switch_policy,
+        "sessionSwitch": settings.effective_running_session_switch_policy(),
     })
 }
 
@@ -151,7 +151,7 @@ fn name(account: &Value) -> String {
 }
 
 /// The answer of command for people. None when the value is not one of this command.
-pub(super) fn render_human(value: &Value, command: &ProviderCommand) -> Option<String> {
+pub(crate) fn render_human(value: &Value, command: &ProviderCommand) -> Option<String> {
     let place = value
         .get("machine")
         .and_then(|m| text(m, "name"))
@@ -196,9 +196,10 @@ pub(super) fn render_human(value: &Value, command: &ProviderCommand) -> Option<S
             said
         }
         ProviderCommand::Use { .. } => format!(
-            "{}: new work now uses {}{place}.",
+            "{}: new work now uses {}{place}.{}",
             text(value, "driver")?,
-            name(value.get("defaultAccount")?)
+            name(value.get("defaultAccount")?),
+            threads_line(value.get("threads"))
         ),
         ProviderCommand::Pause { .. } => {
             let did = if is_true(value, "paused") {
@@ -243,9 +244,23 @@ pub(super) fn render_human(value: &Value, command: &ProviderCommand) -> Option<S
     })
 }
 
+/// What the threads that run or stopped at a limit do after the default changed.
+fn threads_line(threads: Option<&Value>) -> String {
+    let count = threads.and_then(|t| t.get("count")).and_then(Value::as_u64);
+    let Some(count) = count.filter(|count| *count > 0) else {
+        return String::new();
+    };
+    if threads.is_some_and(|t| is_true(t, "moving")) {
+        return format!("\nThreads moving to it, running or stopped at a limit: {count}.");
+    }
+    format!(
+        "\nThreads that stay on their account, running or stopped at a limit: {count}. Add --move-threads to move them."
+    )
+}
+
 fn render_policy(policy: &Value) -> String {
     let on_off = |key: &str| if is_true(policy, key) { "on" } else { "off" };
-    let session = text(policy, "sessionSwitch").unwrap_or("not chosen");
+    let session = text(policy, "sessionSwitch").unwrap_or("restart");
     [
         ("auto-switch", on_off("autoSwitch")),
         ("exclude-api-keys", on_off("excludeApiKeys")),

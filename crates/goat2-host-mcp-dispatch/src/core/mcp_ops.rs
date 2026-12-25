@@ -1761,9 +1761,9 @@ impl McpHost for McpSurface {
             Err(SurfaceResult::Error { error }) => return Err(error),
             Err(_) => {}
         }
-        self.own_child(caller, &args.thread_id)
-            .map(|_| ())
-            .map_err(refusal)
+        let card = self.own_child(caller, &args.thread_id).map_err(refusal)?;
+        crate::core::scope_ceiling::refuse_wider_thread(self, caller, &card)?;
+        Ok(())
     }
 
     async fn queued_run_start(&self, caller: &Caller, args: QueuedRunStartArgs) -> SurfaceResult {
@@ -1786,6 +1786,9 @@ impl McpHost for McpSurface {
             Ok(c) => c,
             Err(e) => return *e,
         };
+        if let Err(refused) = crate::core::scope_ceiling::refuse_wider_thread(self, caller, &card) {
+            return refused.into();
+        }
         if card.archived_at.is_some() {
             let why = "the thread is archived; only the person can start its queue";
             return SurfaceResult::err(ErrorCode::PermissionDenied, "not_allowed", why, false);
@@ -2024,7 +2027,10 @@ impl McpHost for McpSurface {
         client_name: Option<&str>,
         has_native_code_mode: bool,
     ) {
-        if grant.client.is_some() {
+        if let Some(client) = &grant.client {
+            if let Some(name) = client_name {
+                crate::mcp::external_jobs::note_client_name(self, client, name);
+            }
             return;
         }
         self.mcp_state().code_mode_probes().record_mcp_initialize(
@@ -2316,6 +2322,9 @@ impl McpHost for McpSurface {
         }
         if crate::mcp::project_secrets::handles(path) {
             return crate::mcp::project_secrets::handle_host(self, caller, path, args).await;
+        }
+        if crate::mcp::external_jobs::handles(path) {
+            return crate::mcp::external_jobs::handle_host(self, caller, path, args).await;
         }
         if crate::mcp::thread_groups::handles(path) {
             return crate::mcp::thread_groups::handle_host(self, caller, path, args).await;

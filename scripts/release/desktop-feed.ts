@@ -9,7 +9,44 @@ import { signEd25519Base64, verifyEd25519Base64 } from "./release-types.ts";
 export type SignedDesktopFeedChannel = FeedChannel | "rc" | "canary";
 export type SignableDesktopFeedManifest = Omit<UpdateFeedManifest, "channel"> & {
   readonly channel?: SignedDesktopFeedChannel;
+  /** Machines take this version one after another inside the window (apps/desktop/src/updates/updateRollout.ts); absent means all at once. */
+  readonly rollout?: DesktopFeedRollout;
 };
+
+/** UTC instants as Date.toISOString writes them. */
+export interface DesktopFeedRollout {
+  readonly from: string;
+  readonly until: string;
+}
+
+/** Desktop refuses a longer window (updateRollout.ts MAX_ROLLOUT_MS). */
+export const MAX_DESKTOP_ROLLOUT_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** The window that starts at startIso and lasts GOAT2_DESKTOP_ROLLOUT_HOURS; no field at all when that is unset, empty or 0. */
+export function desktopFeedRollout(startIso: string, hours: string | undefined): { readonly rollout?: DesktopFeedRollout } {
+  const raw = hours?.trim() ?? "";
+  if (raw === "" || raw === "0") return {};
+  if (!/^[1-9]\d{0,2}$/u.test(raw) || Number(raw) * 3_600_000 > MAX_DESKTOP_ROLLOUT_MS) {
+    throw new Error(`GOAT2_DESKTOP_ROLLOUT_HOURS must be a whole number of hours from 0 to 720, got: ${raw}`);
+  }
+  const from = Date.parse(startIso);
+  if (!Number.isFinite(from)) throw new Error(`Invalid start for the desktop feed rollout: ${startIso}`);
+  return { rollout: { from: new Date(from).toISOString(), until: new Date(from + Number(raw) * 3_600_000).toISOString() } };
+}
+
+/** Throws on a window Desktop would refuse, or one that outlives the feed (its last machines would never update). */
+export function validateDesktopFeedRollout(raw: unknown, expiresAt: string | undefined): void {
+  const invalid = new Error(`Invalid rollout window for the desktop feed: ${JSON.stringify(raw)}`);
+  if (typeof raw !== "object" || raw === null || Object.keys(raw).sort().join() !== "from,until") throw invalid;
+  const { from, until } = raw as Record<string, unknown>;
+  const [start, end] = [from, until].map((value) => {
+    const ms = typeof value === "string" ? Date.parse(value) : Number.NaN;
+    if (!Number.isFinite(ms) || new Date(ms).toISOString() !== value) throw invalid;
+    return ms;
+  }) as [number, number];
+  if (end <= start || end - start > MAX_DESKTOP_ROLLOUT_MS) throw invalid;
+  if (expiresAt !== undefined && end > Date.parse(expiresAt)) throw invalid;
+}
 
 /** Desktop refuses feeds with expiry further than 400 days ahead (apps/desktop/src/updates/updateIntegrity.ts). */
 export const MAX_DESKTOP_FEED_LIFETIME_MS = 400 * 24 * 60 * 60 * 1000;
@@ -118,6 +155,7 @@ export function signDesktopFeed<T extends SignableDesktopFeedManifest>(
 ): T {
   if (feed.minOs !== undefined) validateDesktopFeedMinOs(feed.minOs);
   if (feed.minimumSystemVersion !== undefined) validateDesktopFeedMinOs(feed.minimumSystemVersion);
+  if (feed.rollout !== undefined) validateDesktopFeedRollout(feed.rollout, feed.expiresAt);
   for (const artifact of Object.values(feed.platforms)) {
     if (artifact.minOs !== undefined) validateDesktopFeedMinOs(artifact.minOs);
     if (artifact.minimumSystemVersion !== undefined) validateDesktopFeedMinOs(artifact.minimumSystemVersion);

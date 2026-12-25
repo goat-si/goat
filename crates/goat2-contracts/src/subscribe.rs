@@ -84,6 +84,8 @@ mod client_frame_queue_precompact;
 mod client_frame_cloud_agent;
 #[macro_use]
 mod client_frame_board;
+#[macro_use]
+mod client_frame_artifacts;
 mod client_frame_impl;
 
 macro_rules! client_frame_enum {
@@ -222,12 +224,14 @@ macro_rules! closed_frame {
     };
 }
 
+mod closed_artifacts;
 mod closed_forge;
 mod closed_frames;
 mod closed_frames_remote_ops;
 mod closed_git;
 mod closed_projects_threads;
 mod closed_workspace;
+use closed_artifacts::*;
 pub use closed_forge::valid_pr_url;
 use closed_forge::*;
 use closed_frames::*;

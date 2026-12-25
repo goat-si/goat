@@ -40,6 +40,7 @@ impl Providers {
     /// [Providers::publish] with the state the caller already holds.
     #[doc(hidden)]
     pub fn publish_locked(&self, host: &dyn ProvidersHost, state: &State) {
+        self.save_session_catalogs_soon(host, state);
         // Order: providers state, then sign-in links, then store reads (no path takes them the
         // other way round), so the links match the state the list is built from.
         if !state.ready {
@@ -112,6 +113,9 @@ impl Providers {
             return;
         }
         let checked_at = goat2_engine_api::now_rfc3339();
+        state
+            .session_catalogs
+            .record(instance_id, cwd, &checked_at, &commands, &skills);
         state.live_catalogs.insert(
             key,
             LiveCatalog {
@@ -295,8 +299,17 @@ impl Providers {
                     .live_catalogs
                     .iter()
                     .filter(|((id, _), _)| id == &instance.instance_id)
-                    .map(|((_, cwd), catalog)| (cwd, &catalog.commands, &catalog.skills))
+                    .map(|((_, cwd), catalog)| {
+                        (cwd.as_str(), &catalog.commands[..], &catalog.skills[..])
+                    })
                     .collect();
+                // A sleeping chat's saved list counts like a live one.
+                for saved in state.session_catalogs.confirmed(&instance.instance_id) {
+                    if !live.iter().any(|(cwd, ..)| *cwd == saved.cwd()) {
+                        let (commands, skills) = saved.lists();
+                        live.push((saved.cwd(), commands, skills));
+                    }
+                }
                 live.sort_by(|a, b| a.0.cmp(b.0));
                 let inventory = serde_json::to_vec(&(
                     probe.slash_commands.as_deref().unwrap_or_default(),

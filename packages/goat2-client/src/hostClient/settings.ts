@@ -3,6 +3,8 @@
 import { type HostStatus, type HostStatusEvent } from "../hostStatus.ts";
 import { type ArtifactsFeed } from "../artifactsFeed.ts";
 import { type ArtifactRecordView } from "../artifactRecordHolds.ts";
+import { type ArtifactFacetsView } from "../artifactFacets.ts";
+import { type ArtifactLibraryFilter } from "../artifactLibrary.ts";
 import { type ArtifactPageSource, type ArtifactWindowView } from "../artifactWindow.ts";
 import type { MachineRef as ArtifactsMachineRef } from "@goat2/contracts-rs";
 import type { MachineIdentity, MachineInvite, MachineJoinResult, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, AccountJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
@@ -88,6 +90,14 @@ export abstract class HostClientSettings extends HostClientWatches {
   loadMoreArtifacts(machine: ArtifactsMachineRef | null, source: ArtifactPageSource): void {
     this.artifactsFeed.loadMore(machine, source);
   }
+  /** Keeps one filter's library counts read and live until the returned release runs. */
+  holdArtifactFacets(machine: ArtifactsMachineRef | null, filter: ArtifactLibraryFilter, changed: () => void): () => void {
+    return this.artifactsFeed.useFacets(machine, filter, changed);
+  }
+  /** The held counts' view; the same object until they change. */
+  artifactFacets(machine: ArtifactsMachineRef | null, filter: ArtifactLibraryFilter): ArtifactFacetsView {
+    return this.artifactsFeed.facets(machine, filter);
+  }
   retryArtifacts(machine: ArtifactsMachineRef | null): void {
     this.artifactsFeed.retry(machine);
   }
@@ -132,7 +142,7 @@ export abstract class HostClientSettings extends HostClientWatches {
     return this.lastSettingsReadIssue;
   }
   protected subscribeSettings() {
-    this.settingsSubId = `settings-${++this.subCounter}`;
+    this.settingsSubId = this.nextSubId("settings");
     this.send({ type: "subscribe_settings", subId: this.settingsSubId });
   }
 

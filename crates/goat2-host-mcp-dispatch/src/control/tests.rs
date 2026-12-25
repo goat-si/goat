@@ -2179,8 +2179,9 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + hubStandbyReplication and hubStandbyMachines (standby copies of bots, person only).
     // + the eight account settings (multi-account PR 1, person only).
     // + publicWebhookBaseUrl (#6402, person only).
+    // + artifactStorageLimitGiB (artifact library, person only).
     // + automaticUpdateWindow (#7237, person only).
-    assert_eq!(descriptors.len(), 71);
+    assert_eq!(descriptors.len(), 72);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2225,6 +2226,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         enable_computer_screen_capture: false,
         // Left out of the JSON while false (its default).
         keep_awake_display: true,
+        artifact_storage_limit_gib: 20,
         // Left out of the JSON while off and empty (their defaults).
         hub_standby_replication: true,
         hub_standby_machines: vec!["m2".to_owned()],
@@ -2283,8 +2285,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // modelFavorites (#6330) made 36, penImpl (Phase 4a-1) 37, and keepAwakeDisplay 38.
     // hubStandbyReplication and hubStandbyMachines made 40.
     // The eight account settings made 48.
-    // publicWebhookBaseUrl (#6402) made 49 and automaticUpdateWindow (#7237) 50.
-    assert_eq!(person_count, 50);
+    // publicWebhookBaseUrl (#6402) made 49, automaticUpdateWindow (#7237) 50 and artifactStorageLimitGiB 51.
+    assert_eq!(person_count, 51);
 }
 
 #[test]
@@ -2349,6 +2351,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     patch.insert("goatBotAlerts".to_owned(), json!("needs_you_and_results"));
     patch.insert("keepAwakeWhileAgentsWork".to_owned(), json!(false));
     patch.insert("keepAwakeDisplay".to_owned(), json!(true));
+    patch.insert("artifactStorageLimitGiB".to_owned(), json!(20));
     patch.insert("hubStandbyReplication".to_owned(), json!(true));
     patch.insert("hubStandbyMachines".to_owned(), json!(["m2"]));
     patch.insert(
@@ -2413,6 +2416,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             sidebar_auto_settle_keep_pull_requests,
             keep_awake_while_agents_work,
             keep_awake_display,
+            artifact_storage_limit_gib,
             hub_standby_replication,
             hub_standby_machines,
             lan_connections,
@@ -2516,6 +2520,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(sidebar_auto_settle_keep_pull_requests, Some(true));
             assert_eq!(keep_awake_while_agents_work, Some(false));
             assert_eq!(keep_awake_display, Some(true));
+            assert_eq!(artifact_storage_limit_gib, Some(20));
             assert_eq!(hub_standby_replication, Some(true));
             assert_eq!(hub_standby_machines, Some(vec!["m2".to_owned()]));
             assert_eq!(lan_connections, Some(true));
@@ -3407,6 +3412,12 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
         .thread_launch(
             &full_caller,
             ThreadLaunchArgs {
+                parent_thread_id: None,
+                job_id: None,
+                job_key: None,
+                session_key: None,
+                job_title: None,
+                agent: None,
                 capabilities: None,
                 interaction_mode: None,
                 host: Some("remote-worker-1".into()),

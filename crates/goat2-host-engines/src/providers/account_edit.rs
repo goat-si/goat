@@ -1,9 +1,10 @@
 //! One change to a driver's account settings, decided and stored by the machine that owns the accounts.
 
-use goat2_contracts::account_settings::MAX_ACCOUNT_NAME_CHARS;
+use goat2_contracts::account_settings::{MAX_ACCOUNT_NAME_CHARS, MAX_MOVE_THREADS};
 use goat2_contracts::settings::provider_order;
-use goat2_contracts::{HostSettings, ProviderAccountEdit, ProviderAccounts};
+use goat2_contracts::{HostSettings, ProviderAccountEdit, ProviderAccounts, ThreadId};
 
+use super::account_moves::{AccountMove, default_account};
 use super::*;
 
 /// Why an edit changed nothing.
@@ -67,6 +68,7 @@ fn apply(
     edit: ProviderAccountEdit,
 ) -> Result<ProviderAccounts, EditRefusal> {
     let mut display_name = None;
+    let mut affected_threads = None;
     let settings = match edit {
         ProviderAccountEdit::SetDefault { instance_id } => {
             let id = instance_id.as_str();
@@ -78,7 +80,8 @@ fn apply(
                     ),
                 });
             }
-            change(providers, host, |s| {
+            let mut changed = false;
+            let settings = change(providers, host, |s| {
                 if s.paused_accounts
                     .get(driver)
                     .is_some_and(|paused| paused.iter().any(|p| p == id))
@@ -88,6 +91,7 @@ fn apply(
                         message: format!("{id} is paused. Resume it before making it the default."),
                     });
                 }
+                changed = default_account(s, driver) != id;
                 // The driver's first account is the default when nothing is stored.
                 if id == driver {
                     s.driver_default_accounts.remove(driver);
@@ -96,7 +100,24 @@ fn apply(
                         .insert(driver.to_owned(), id.to_owned());
                 }
                 Ok(())
-            })?
+            })?;
+            if changed {
+                affected_threads = providers.default_moved(host, &settings, driver, id);
+            }
+            settings
+        }
+        ProviderAccountEdit::MoveThreads {
+            instance_id,
+            thread_ids,
+        } => {
+            affected_threads = Some(move_threads(
+                providers,
+                host,
+                driver,
+                instance_id.as_str(),
+                thread_ids,
+            )?);
+            providers.listing_settings()
         }
         ProviderAccountEdit::SetPaused {
             instance_id,
@@ -147,7 +168,50 @@ fn apply(
             providers.listing_settings()
         }
     };
-    Ok(accounts_in(providers, driver, &settings, display_name))
+    let mut accounts = accounts_in(providers, driver, &settings, display_name);
+    accounts.affected_threads = affected_threads;
+    Ok(accounts)
+}
+
+/// The person moves threads to one account: the named ones, or every one with work on another account of driver.
+/// Threads without work there, or that are gone, are passed over. Answers how many move.
+fn move_threads(
+    providers: &Providers,
+    host: &dyn ProvidersHost,
+    driver: &str,
+    to: &str,
+    only: Option<Vec<ThreadId>>,
+) -> Result<u32, EditRefusal> {
+    account_of(providers, driver, to)?;
+    if !providers.moves_threads() {
+        return Err(ProviderRefusal::NotAvailable("This host cannot move threads.".into()).into());
+    }
+    if only
+        .as_ref()
+        .is_some_and(|ids| ids.len() > MAX_MOVE_THREADS)
+    {
+        return Err(invalid(format!("Name at most {MAX_MOVE_THREADS} threads.")));
+    }
+    if !providers.can_take_over(to, None) {
+        return Err(EditRefusal::NoDefault {
+            reason: "account_closed",
+            message: format!("{to} cannot take threads now. Choose an account that is ready."),
+        });
+    }
+    let mut threads = providers.threads_elsewhere(host, to);
+    if let Some(only) = only {
+        threads.retain(|id| only.contains(id));
+    }
+    let count = u32::try_from(threads.len()).unwrap_or(u32::MAX);
+    if count > 0 {
+        providers.send_move(AccountMove {
+            driver: driver.to_owned(),
+            to: to.to_owned(),
+            threads,
+            follows_default: false,
+        });
+    }
+    Ok(count)
 }
 
 fn checked_list(ids: Vec<String>) -> Result<Vec<String>, EditRefusal> {
@@ -211,5 +275,6 @@ fn accounts_in(
         order: ids(&settings.provider_account_order),
         paused: ids(&settings.paused_accounts),
         display_name,
+        affected_threads: None,
     }
 }

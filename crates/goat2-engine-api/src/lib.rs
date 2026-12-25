@@ -32,6 +32,7 @@ pub mod private_fs;
 pub mod process;
 pub mod retired_switch;
 pub mod spawn_guard;
+pub mod tagged_section;
 pub mod terminal_text;
 pub mod time;
 pub mod tool_assembler;
@@ -83,6 +84,12 @@ pub use events::*;
 #[path = "lib/call_guard.rs"]
 mod call_guard;
 pub use call_guard::*;
+#[path = "lib/schema_failure.rs"]
+mod schema_failure;
+pub use schema_failure::*;
+#[path = "lib/thinking_beta.rs"]
+mod thinking_beta;
+pub use thinking_beta::*;
 #[path = "lib/factory.rs"]
 mod factory;
 pub use factory::*;

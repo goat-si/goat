@@ -432,7 +432,7 @@ fn trusted_repo_root_pins_worktree_commondir_to_project_git() {
 }
 
 #[test]
-fn managed_egress_proxy_fences_lowercase_vars_and_revalidates_container_mounts() {
+fn managed_egress_proxy_fences_lowercase_vars() {
     let policy = goat2_sandbox::SandboxPolicy {
         network: goat2_sandbox::NetworkPolicy::ProxyOnly {
             proxy_port: Some(8899),
@@ -466,8 +466,11 @@ fn managed_egress_proxy_fences_lowercase_vars_and_revalidates_container_mounts()
     }
     assert!(!scrubbed.contains_key("no_proxy"));
     assert!(!scrubbed.contains_key("NO_PROXY"));
+}
 
-    let root = tempfile::tempdir_in("/tmp").unwrap();
+#[test]
+fn container_mounts_are_revalidated_before_a_start() {
+    let root = tempfile::tempdir().unwrap();
     let mount_dir = root.path().join("app");
     std::fs::create_dir(&mount_dir).unwrap();
     let mut gate = ContainerLifecycleGate::create(
@@ -485,6 +488,124 @@ fn managed_egress_proxy_fences_lowercase_vars_and_revalidates_container_mounts()
     ));
     gate.revalidate_before_start().unwrap();
     assert_eq!(gate.mark_started().unwrap(), 1);
+}
+
+#[cfg(windows)]
+fn host_list_policy(folder: &Path) -> goat2_sandbox::SandboxPolicy {
+    goat2_sandbox::SandboxPolicy {
+        write_paths: vec![folder.to_path_buf()],
+        network: NetworkPolicy::Allowlist {
+            hosts: vec!["*.listed.invalid".to_owned()],
+            ports: vec![443],
+        },
+        allow_fork: true,
+        ..Default::default()
+    }
+}
+
+/// A host list goes to the launcher, and everything else keeps its answer.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_host_list_reaches_the_windows_launcher() {
+    let root = tempfile::tempdir().unwrap();
+    let policy = host_list_policy(root.path());
+    // It prints the policy it gets and its arguments.
+    let stand_in = root.path().join("launcher.cmd");
+    std::fs::write(&stand_in, "@findstr \"^\"\r\n@echo.\r\n@echo args %*\r\n").unwrap();
+    let program = Path::new(r"C:\tools\program.exe");
+    let env = [
+        ("GIVEN".to_owned(), "x".repeat(20_000)),
+        (
+            "https_proxy".to_owned(),
+            "http://elsewhere.invalid".to_owned(),
+        ),
+        ("NODE_OPTIONS".to_owned(), "--require=planted".to_owned()),
+    ];
+    let prepare = |policy: &goat2_sandbox::SandboxPolicy, launcher: &Path| {
+        prepare_sandboxed_captured_tokio_command(
+            program,
+            ["one"],
+            root.path(),
+            &env,
+            policy,
+            Some(launcher),
+        )
+    };
+    let out = prepare(&policy, &stand_in).unwrap().output().await.unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    let mut lines = said.lines().filter(|line| !line.trim().is_empty());
+    let got: goat2_sandbox::SandboxPolicy = serde_json::from_str(lines.next().unwrap()).unwrap();
+    assert_eq!(got.network, policy.network);
+    assert_eq!(got.working_dir.as_deref(), Some(root.path()));
+    assert_eq!(got.env.set.keys().collect::<Vec<_>>(), ["GIVEN"]);
+    assert_eq!(got.env.set["GIVEN"].len(), 20_000);
+    assert!(got.env.allow_keys.contains(&"SystemRoot".to_owned()));
+    assert_eq!(
+        lines.next().unwrap().trim(),
+        r"args --policy-stdin -- C:\tools\program.exe one"
+    );
+
+    assert!(matches!(
+        prepare(&policy, &root.path().join("none.exe")),
+        Err(HostSandboxError::LauncherNotFound(_))
+    ));
+    let mut other = policy.clone();
+    for network in [
+        NetworkPolicy::Deny,
+        NetworkPolicy::LoopbackOnly {
+            allow_local_ports: vec![],
+        },
+    ] {
+        other.network = network;
+        assert!(prepare(&other, &stand_in).is_err(), "{other:?}");
+    }
+    // These callers could not tell a refused launch from a started one.
+    let plain =
+        prepare_sandboxed_std_command(program, ["one"], root.path(), &[], &policy, Some(&stand_in));
+    assert!(plain.is_err());
+}
+
+/// From the host's builder to the kernel: `cargo build -p goat2-sandbox --bin goat2-sandbox-exec` and set
+/// GOAT2_TEST_LAUNCHER to it.
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "needs the launcher, which this crate does not build"]
+async fn the_real_launcher_enforces_a_host_list_for_the_host() {
+    let launcher =
+        PathBuf::from(std::env::var_os("GOAT2_TEST_LAUNCHER").expect("GOAT2_TEST_LAUNCHER"));
+    let root = tempfile::tempdir().unwrap();
+    let policy = host_list_policy(root.path());
+    let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    let ask = async |url: &str, more: &[&str]| {
+        let mut args = vec![
+            "-s",
+            "-o",
+            "body",
+            "-m",
+            "20",
+            "-w",
+            "%{http_connect} %{exitcode}",
+        ];
+        args.extend(more);
+        args.push(url);
+        let curl = system.join("curl.exe");
+        let mut command = prepare_sandboxed_captured_tokio_command(
+            &curl,
+            &args,
+            root.path(),
+            &[],
+            &policy,
+            Some(&launcher),
+        )
+        .unwrap();
+        let out = command.output().await.unwrap();
+        assert!(out.stderr.is_empty(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    // The proxy says no to one and does not find the other. Past the proxy there is nothing (7: cannot connect).
+    assert_eq!(ask("https://unlisted.invalid", &[]).await, "403 56");
+    assert_eq!(ask("https://a.listed.invalid", &[]).await, "502 56");
+    assert_eq!(ask("https://192.0.2.1", &["--noproxy", "*"]).await, "000 7");
 }
 
 #[test]

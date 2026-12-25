@@ -67,8 +67,9 @@ function withEdit(prefs: AccountPrefs, driver: string, edit: ProviderAccountEdit
       const others = (prefs.paused[driver] ?? []).filter((id) => id !== edit.instanceId);
       return { ...prefs, paused: { ...prefs.paused, [driver]: edit.paused ? [...others, edit.instanceId] : others } };
     }
-    // The name is the provider list's; the page that renamed shows it.
-    case "set_display_name": return prefs;
+    // The name is the provider list's, and the threads say which account they use.
+    case "set_display_name":
+    case "move_threads": return prefs;
   }
 }
 

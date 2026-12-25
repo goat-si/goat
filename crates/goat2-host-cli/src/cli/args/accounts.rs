@@ -51,6 +51,7 @@ pub enum ProviderCommand {
     Use {
         driver: String,
         account: String,
+        move_threads: bool,
         host: Option<String>,
     },
     Pause {
@@ -129,8 +130,11 @@ A key or code is typed at the terminal, where it is not shown. No option takes o
     },
     Topic {
         name: "use",
-        usage: "provider use <driver> <id|alias> [--host <host>]",
-        text: "Makes the account the default of its provider: new work that names no account uses it.",
+        usage: "provider use <driver> <id|alias> [--move-threads] [--host <host>]",
+        text: "Makes the account the default of its provider: new work that names no account uses it. Threads that run or
+stopped at a limit move too, unless goat2 provider policy --session-switch says ask or keep.
+
+  --move-threads                Move those threads to the account now, whatever the policy says.",
         host: true,
     },
     Topic {
@@ -172,8 +176,9 @@ removed.
   --passive-only on|off         on: GOAT learns Claude usage only from what Claude itself reports while it works.
                                 off: GOAT may also read it with the account's own sign-in when you ask for it.
                                 GOAT makes no such read yet, so today both values act the same.
-  --session-switch <choice>     What running sessions do when you switch the account of their provider: ask,
-                                restart or keep. It is stored now and has no effect on running sessions yet.",
+  --session-switch <choice>     Threads that run or stopped at a limit, when the default account of their provider
+                                changes or their account reaches its limit. restart (the default): they move and
+                                go on there. ask: GOAT asks you each time. keep: they stay on their account.",
         host: true,
     },
     Topic {
@@ -418,11 +423,12 @@ pub(super) fn parse_provider_accounts(
             }
         }
         "use" => {
-            let read = Words::read("use", args, json, &[], &[])?;
+            let read = Words::read("use", args, json, &[], &["--move-threads"])?;
             let [driver, account] = read.exactly()?;
             ProviderCommand::Use {
                 driver,
                 account,
+                move_threads: read.has("--move-threads"),
                 host: read.host(),
             }
         }

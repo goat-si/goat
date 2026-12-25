@@ -100,6 +100,24 @@ pub(super) struct Outgoing {
     pub(super) ack: Option<oneshot::Sender<Result<(), WriteError>>>,
     /// P0-01.8: a line that carries GOAT memory is written only under a permit of this gate.
     pub(super) gate: Option<Arc<dyn SendGate>>,
+    /// The `initialize` request, the line a process started with `--await-initialize` needs first.
+    pub(super) initialize: bool,
+}
+
+impl Outgoing {
+    pub(super) fn new(
+        frame: &Value,
+        ack: Option<oneshot::Sender<Result<(), WriteError>>>,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> Self {
+        let subtype = frame.pointer("/request/subtype").and_then(Value::as_str);
+        Self {
+            line: frame.to_string(),
+            ack,
+            gate,
+            initialize: subtype == Some("initialize"),
+        }
+    }
 }
 
 /// Why a line was not written.
@@ -139,16 +157,31 @@ pub(super) type Acquiring =
 /// configuration change out of a turn start, so what passes a waiting line is the driver's own
 /// answer to a control request Claude sent, a keep-alive or a control withdrawal.
 ///
+/// With `initialize_first` (`--await-initialize`) every other line is held, in order, until
+/// `initialize` is written: Claude exits on any other first line. A held line that is never written
+/// answers Closed, as a gated one does.
+///
 /// Returns why a write failed (the process is then closed); None when every sender is gone (the
 /// process is being replaced or stopped).
 pub(super) async fn write_lines<W: AsyncWrite + Unpin>(
     mut stdin: W,
     mut rx: mpsc::UnboundedReceiver<Outgoing>,
     hook: Option<WriteHook>,
+    initialize_first: bool,
 ) -> Option<String> {
     let mut gated: VecDeque<Outgoing> = VecDeque::new();
+    let mut held: VecDeque<Outgoing> = VecDeque::new();
+    let mut waiting = initialize_first;
     let mut acquiring: Option<Acquiring> = None;
     let failure = loop {
+        if !waiting && let Some(out) = held.pop_front() {
+            if out.gate.is_some() {
+                gated.push_back(out);
+            } else if let Err(reason) = write_line(&mut stdin, out, None, hook.as_ref()).await {
+                break Some(reason);
+            }
+            continue;
+        }
         if acquiring.is_none()
             && let Some(gate) = gated.front().and_then(|next| next.gate.clone())
         {
@@ -157,8 +190,10 @@ pub(super) async fn write_lines<W: AsyncWrite + Unpin>(
         tokio::select! {
             biased;
             out = rx.recv() => match out {
+                Some(out) if waiting && !out.initialize => held.push_back(out),
                 Some(out) if out.gate.is_some() => gated.push_back(out),
                 Some(out) => {
+                    waiting &= !out.initialize;
                     if let Err(reason) = write_line(&mut stdin, out, None, hook.as_ref()).await {
                         break Some(reason);
                     }
@@ -181,6 +216,7 @@ pub(super) async fn write_lines<W: AsyncWrite + Unpin>(
                         drop(permit);
                     }
                     Ok(permit) => {
+                        waiting &= !out.initialize;
                         if let Err(reason) =
                             write_line(&mut stdin, out, Some(permit), hook.as_ref()).await
                         {
@@ -197,8 +233,8 @@ pub(super) async fn write_lines<W: AsyncWrite + Unpin>(
         }
     };
     drop(acquiring);
-    // Gated lines still waiting for a permit were never written.
-    for out in gated {
+    // Lines still waiting for a permit or for `initialize` were never written.
+    for out in gated.into_iter().chain(held) {
         if let Some(ack) = out.ack {
             let _ = ack.send(Err(WriteError::Closed));
         }

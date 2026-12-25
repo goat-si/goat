@@ -1037,6 +1037,22 @@ struct OverlayOrderTests {
         OverlayChannelFd.resolve(arguments: bad.0) == nil)
     }
 
+    // How long a resting cursor stays parked (--rest-ms <n> / --rest-ms=<n>).
+    for good: ([String], Double) in [
+      (["--mcp"], 2), (["--rest-ms", "250"], 0.25), (["--rest-ms=10000"], 10),
+      (["--mcp", "--overlay-fd", "9", "--rest-ms", "4000", "--compact"], 4),
+      (["--mcp", "--", "--rest-ms", "4000"], 2),
+    ] {
+      check("rest delay of \(good.0) is \(good.1) s", OverlayRestDelay.resolve(arguments: good.0) == good.1)
+    }
+    for bad in [
+      ["--rest-ms"], ["--rest-ms="], ["--rest-ms", "249"], ["--rest-ms", "10001"], ["--rest-ms", "0"], ["--rest-ms", "-500"],
+      ["--rest-ms", "+500"], ["--rest-ms", "0500"], ["--rest-ms", "1e3"], ["--rest-ms", "99999999999999999999"], ["--rest-ms", "٣٠٠"],
+      ["--rest-ms", "500", "--rest-ms", "600"], ["--rest-ms=500", "--rest-ms", "500"],
+    ] {
+      check("rest delay falls back to 2 s on \(bad)", OverlayRestDelay.resolve(arguments: bad) == 2)
+    }
+
     // Resting dim and click ring (TS cursor parity, v1 agentBrowserCursorLogic.ts:3-6 and
     // recordingCompositor.ts:157-183 @ 916b5ccc1b2).
     do {

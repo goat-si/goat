@@ -125,6 +125,13 @@ async function assertPlatformBinaryArch(
   }
 }
 
+/** scripts/release/third-party-notices.ts writes the file before packaging. */
+async function copyThirdPartyNotices(repoRoot: string, destDir: string): Promise<void> {
+  const source = join(repoRoot, "build", rt.THIRD_PARTY_NOTICES_FILE);
+  await assertRegularFile(source, rt.THIRD_PARTY_NOTICES_FILE + " (run node scripts/release/third-party-notices.ts)");
+  await copyFile(source, join(destDir, rt.THIRD_PARTY_NOTICES_FILE));
+}
+
 async function pathExists(targetPath: string): Promise<boolean> {
   try {
     await stat(targetPath);
@@ -483,6 +490,7 @@ async function buildPlatformHostArchive(
       await assertRegularFile(srcLegal, legalFile);
       await copyFile(srcLegal, join(stageDir, legalFile));
     }
+    await copyThirdPartyNotices(options.repoRoot, stageDir);
 
     const runtimeManifest: RuntimeManifest = {
       schemaVersion: 1,
@@ -603,6 +611,7 @@ export async function packagePlatformRelease(
     const resourcesDir = join(appDir, "resources");
     await mkdir(resourcesDir, { recursive: true });
     await rm(join(resourcesDir, "default_app.asar"), { force: true });
+    await copyThirdPartyNotices(repoRoot, resourcesDir);
 
     // Stage app.asar contents matching apps/desktop layout.
     const asarStage = join(workDir, "app-stage");

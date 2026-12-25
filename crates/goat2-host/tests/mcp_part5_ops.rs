@@ -347,7 +347,7 @@ async fn part5_catalog_examples_describe_validate_and_route_to_real_handlers() {
             .json,
     )
     .expect("valid part5_ops.json");
-    assert_eq!(catalog.len(), 8);
+    assert_eq!(catalog.len(), 9);
     let thread_delete = catalog
         .iter()
         .find(|e| e["path"] == "thread.delete")
@@ -364,6 +364,16 @@ async fn part5_catalog_examples_describe_validate_and_route_to_real_handlers() {
         thread_delete["inputSchema"]["required"],
         json!(["threadId", "confirm", "clientRequestId"])
     );
+
+    let delete_finished = catalog
+        .iter()
+        .find(|e| e["path"] == "thread.delete_finished")
+        .expect("thread.delete_finished entry");
+    assert_eq!(delete_finished["effect"], "destructive");
+    assert_eq!(delete_finished["capability"], "threads.launch");
+    assert_eq!(delete_finished["requires"], "thread");
+    assert_eq!(delete_finished["hostRoutable"], false);
+    assert_eq!(delete_finished["keyRequired"], true);
 
     let delete_entry = catalog
         .iter()

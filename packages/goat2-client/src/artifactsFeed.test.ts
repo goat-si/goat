@@ -17,6 +17,8 @@ import type { ArtifactGetRequest } from "./artifactRecordHolds.ts";
 
 const REMOTE = { nodeId: "studio-node", name: "Mac Studio" };
 
+const NO_TIMERS = { setTimeout: () => null, clearTimeout: () => {} };
+
 function record(id: string, createdAtMs: number, updatedAtMs = createdAtMs, latestVersion = 1): ArtifactRecord {
   return {
     artifactId: id, title: id, kind: "html", status: "active", latestVersion, latestVersionId: "v-" + id + "-" + latestVersion,
@@ -38,9 +40,10 @@ function harness(pages: Array<{ artifacts: ArtifactRecord[]; nextCursor?: string
     { watch: (cb) => { statusCb = cb; return () => { statusCb = null; }; } },
     (frame) => {
       if (frame.type === "artifact_get") { gets.push(frame); return new Promise((resolve) => pendingGets.push(resolve)); }
-      lists.push(frame);
+      if (frame.type === "artifact_list") lists.push(frame);
       return new Promise((resolve) => pending.push(resolve));
     },
+    NO_TIMERS,
   );
   let feed: ArtifactsFeed | null = null;
   let publishes = 0;
@@ -361,7 +364,7 @@ describe("ArtifactsFeedController record holds", () => {
     const reads: string[] = [];
     const status = { type: "host_status", subId: "s", artifacts: true } as unknown as HostStatusFrame;
     const controller = new ArtifactsFeedController((f) => sent.push(f), (p) => p, { watch: (cb) => { cb(status, "status"); return () => {}; } },
-      (frame) => { reads.push(frame.type); return new Promise(() => {}); });
+      (frame) => { reads.push(frame.type); return new Promise(() => {}); }, NO_TIMERS);
     controller.onOpen();
     controller.useRecord(null, "a", () => {});
     expect([sent.map((f) => f.type), reads]).toEqual([["subscribe_artifacts"], ["artifact_get"]]);

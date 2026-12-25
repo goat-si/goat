@@ -6,8 +6,14 @@ import type { AppearanceThemeAction } from "./AppearanceThemeAction.ts";
 import type { ApprovedFallback } from "./ApprovedFallback.ts";
 import type { ArtifactId } from "./ArtifactId.ts";
 import type { ArtifactKind } from "./ArtifactKind.ts";
+import type { ArtifactPurpose } from "./ArtifactPurpose.ts";
 import type { ArtifactRenderCapabilities } from "./ArtifactRenderCapabilities.ts";
 import type { ArtifactRenderShell } from "./ArtifactRenderShell.ts";
+import type { ArtifactSearchIn } from "./ArtifactSearchIn.ts";
+import type { ArtifactSort } from "./ArtifactSort.ts";
+import type { ArtifactSourceKind } from "./ArtifactSourceKind.ts";
+import type { ArtifactVersionId } from "./ArtifactVersionId.ts";
+import type { ArtifactView } from "./ArtifactView.ts";
 import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
 import type { AutomaticUpdateWindow } from "./AutomaticUpdateWindow.ts";
 import type { BoardEpoch } from "./BoardEpoch.ts";
@@ -43,6 +49,8 @@ import type { DiffScope } from "./DiffScope.ts";
 import type { DirectMode } from "./DirectMode.ts";
 import type { EnvironmentThemeRecord } from "./EnvironmentThemeRecord.ts";
 import type { ExpectedPoolOwner } from "./ExpectedPoolOwner.ts";
+import type { ExternalJobId } from "./ExternalJobId.ts";
+import type { ExternalJobListState } from "./ExternalJobListState.ts";
 import type { FleetRoutingRequest } from "./FleetRoutingRequest.ts";
 import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
 import type { ForgeGithubAppAction } from "./ForgeGithubAppAction.ts";
@@ -126,6 +134,7 @@ import type { PullRequestThreadReplyWireInput } from "./PullRequestThreadReplyWi
 import type { PullRequestThreadResolutionWireInput } from "./PullRequestThreadResolutionWireInput.ts";
 import type { PullRequestUpdateWireInput } from "./PullRequestUpdateWireInput.ts";
 import type { PullRequestWatchPolicy } from "./PullRequestWatchPolicy.ts";
+import type { ReadMark } from "./ReadMark.ts";
 import type { RemoteLiveAccessPatch } from "./RemoteLiveAccessPatch.ts";
 import type { RemoteVaultAction } from "./RemoteVaultAction.ts";
 import type { ReplyModelOverride } from "./ReplyModelOverride.ts";
@@ -348,6 +357,11 @@ keepAwakeWhileAgentsWork?: boolean,
  * A person's setting: this frame is the only way to change it.
  */
 keepAwakeDisplay?: boolean,
+/**
+ * Sets [crate::HostSettings::artifact_storage_limit_gib] (1 to 1024). Absent leaves it.
+ * A person's setting: this frame is the only way to change it.
+ */
+artifactStorageLimitGiB?: number,
 /**
  * Sets [crate::HostSettings::hub_standby_replication]. Absent leaves it; null is invalid.
  * A person's setting: this frame is the only way to change it.
@@ -888,7 +902,12 @@ lastActivityAt: string, } | { "type": "work_stall_stop", reqId: string, clientRe
  * Machine that owns the thread; omitted for this host. A remote thread's read state lives on its
  * own machine, so the person's desktop, phone and reloads all see the same read state.
  */
-machine?: MachineRef, seq: number, } | { "type": "get_turn_item", reqId: string, clientRequestId: string, threadId: ThreadId,
+machine?: MachineRef, seq: number, } | { "type": "mark_read_many", reqId: string, clientRequestId: string,
+/**
+ * Machine that owns the threads; omitted for this host. This host answers remote_outdated,
+ * with nothing sent, when that machine does not take the batch: send single mark_read then.
+ */
+machine?: MachineRef, entries: Array<ReadMark>, } | { "type": "get_turn_item", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
@@ -1276,7 +1295,11 @@ contextMessages?: number, } | { "type": "subscribe_terminal", subId: string, ter
  * (another viewer or another client of the core resized it). A host that predates this
  * field ignores it and never sends them.
  */
-resizeNotifications?: boolean, } | { "type": "terminal_input", terminalId: string, data: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "subscribe_thread_groups", subId: string, } | { "type": "orchestration_change", reqId: string, clientRequestId: string, request: OrchestrationRequest, } | { "type": "browse_directory", reqId: string, clientRequestId: string, partialPath: string, cwd?: string,
+resizeNotifications?: boolean, } | { "type": "terminal_input", terminalId: string, data: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "subscribe_thread_groups", subId: string, } | { "type": "subscribe_external_jobs", subId: string, } | { "type": "external_job_list", reqId: string, state: ExternalJobListState, cursor?: string,
+/**
+ * 1..=[crate::EXTERNAL_JOB_PAGE_MAX]; absent means [crate::EXTERNAL_JOB_PAGE_DEFAULT].
+ */
+limit?: number, } | { "type": "external_job_detail", reqId: string, jobId: ExternalJobId, completedCursor?: string, } | { "type": "external_job_mark_read", reqId: string, clientRequestId: string, jobId: ExternalJobId, } | { "type": "external_job_stop_running", reqId: string, clientRequestId: string, jobId: ExternalJobId, } | { "type": "external_job_archive", reqId: string, clientRequestId: string, jobId: ExternalJobId, archived: boolean, } | { "type": "orchestration_change", reqId: string, clientRequestId: string, request: OrchestrationRequest, } | { "type": "browse_directory", reqId: string, clientRequestId: string, partialPath: string, cwd?: string,
 /**
  * Another machine of this fleet does the add (lane RP, mesh capability
  * `ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it.
@@ -1846,4 +1869,40 @@ machine?: MachineRef, } | { "type": "board_action", reqId: string, clientRequest
  * The board's machine when its owner thread runs on another one (host status `remoteBoard`):
  * this host forwards the action there. Omitted for this host's own boards.
  */
-machine?: MachineRef, };
+machine?: MachineRef, } | { "type": "artifact_query", reqId: string, clientRequestId: string,
+/**
+ * Default `all`.
+ */
+view?: ArtifactView,
+/**
+ * Every word must occur; at most 200 characters.
+ */
+query?: string,
+/**
+ * Default `title`.
+ */
+in?: ArtifactSearchIn, kind?: ArtifactKind, purpose?: ArtifactPurpose, projectId?: string, threadId?: ThreadId, sourceKind?: ArtifactSourceKind,
+/**
+ * Default `updated`.
+ */
+sort?: ArtifactSort,
+/**
+ * 1 to 60, default 40.
+ */
+limit?: number,
+/**
+ * `nextCursor` of the page before; another filter or sort refuses it (`invalid_request`).
+ */
+cursor?: string, machine?: MachineRef, } | { "type": "artifact_facets", reqId: string, clientRequestId: string,
+/**
+ * Default `all`.
+ */
+view?: ArtifactView,
+/**
+ * Every word must occur; at most 200 characters.
+ */
+query?: string,
+/**
+ * Default `title`.
+ */
+in?: ArtifactSearchIn, kind?: ArtifactKind, purpose?: ArtifactPurpose, projectId?: string, threadId?: ThreadId, sourceKind?: ArtifactSourceKind, machine?: MachineRef, } | { "type": "artifact_set_archived", reqId: string, clientRequestId: string, artifactId: ArtifactId, archived: boolean, machine?: MachineRef, } | { "type": "artifact_set_purpose", reqId: string, clientRequestId: string, artifactId: ArtifactId, purpose: ArtifactPurpose | null, machine?: MachineRef, } | { "type": "artifact_mark_opened", reqId: string, clientRequestId: string, artifactId: ArtifactId, machine?: MachineRef, } | { "type": "artifact_previews", reqId: string, clientRequestId: string, versionIds: Array<ArtifactVersionId>, machine?: MachineRef, };

@@ -1,0 +1,2674 @@
+{
+  "$defs": {
+    "ArtifactCapabilities": {
+      "description": "What an artifact may do when it runs. Every capability is off by default; P1-A never turns\none on (the bridges they gate arrive in later phases).",
+      "properties": {
+        "ai": {
+          "default": false,
+          "type": "boolean"
+        },
+        "offlineSnapshot": {
+          "default": false,
+          "type": "boolean"
+        },
+        "share": {
+          "default": false,
+          "description": "A published copy of a pinned version exists (public publishing,\n`docs/design/artifacts-publish.md`); always `false` until that design ships.",
+          "type": "boolean"
+        },
+        "storage": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ArtifactId": {
+      "description": "A durable artifact (`art_<32 hex>`); stable across versions.",
+      "type": "string"
+    },
+    "ArtifactKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "html",
+            "markdown",
+            "svg",
+            "mermaid",
+            "chart_json",
+            "code"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactOrigin": {
+      "anyOf": [
+        {
+          "enum": [
+            "local",
+            "remixed",
+            "imported"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactPurpose": {
+      "anyOf": [
+        {
+          "enum": [
+            "report",
+            "plan",
+            "design",
+            "guide",
+            "app",
+            "visual",
+            "code",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactPurposeSource": {
+      "anyOf": [
+        {
+          "enum": [
+            "person",
+            "agent",
+            "rule"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactRecord": {
+      "description": "A durable artifact: identity and metadata. Its text lives in its versions.",
+      "properties": {
+        "archivedAtMs": {
+          "description": "When it was archived; omitted while it is not.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/ArtifactCapabilities",
+          "default": {
+            "ai": false,
+            "offlineSnapshot": false,
+            "share": false,
+            "storage": false
+          }
+        },
+        "createdAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/ArtifactKind"
+        },
+        "lastOpenedAtMs": {
+          "description": "When a person last opened it (`artifact_mark_opened`).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "latestVersion": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "latestVersionId": {
+          "$ref": "#/$defs/ArtifactVersionId"
+        },
+        "origin": {
+          "$ref": "#/$defs/ArtifactOrigin",
+          "default": "local",
+          "description": "Where its text came from; `local` for records written before P1-B."
+        },
+        "pinnedCount": {
+          "description": "How many of the kept versions are pinned, so a list shows pins without one `artifact_get`\nper row. Omitted when none.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "projectId": {
+          "description": "The owning project, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "purpose": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactPurpose"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it is for (`artifact_set_purpose`). A host before the library omits it."
+        },
+        "purposeSource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactPurposeSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sourceId": {
+          "description": "The thread or bot id of `sourceKind`; cleared when that thread is deleted for good.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactSourceKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What made it; omitted when that is not known."
+        },
+        "starred": {
+          "description": "The person's bookmark on the whole artifact (`artifact_set_starred`), apart from a version's\nretention pin. Omitted when false; a host before it never sends it.",
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/ArtifactStatus"
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread that made it; cleared (not deleted) when that thread is deleted for good."
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "versionCount": {
+          "description": "How many versions the store keeps now, pinned and rolling (the delete confirmation names\nit). A host before it omits it.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "artifactId",
+        "title",
+        "kind",
+        "status",
+        "latestVersion",
+        "latestVersionId",
+        "createdAtMs",
+        "updatedAtMs"
+      ],
+      "type": "object"
+    },
+    "ArtifactSourceKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "thread",
+            "bot",
+            "person"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "active"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactVersionId": {
+      "description": "One immutable version of an artifact (`artv_<32 hex>`).",
+      "type": "string"
+    },
+    "BackgroundProcessSummary": {
+      "description": "Compact in-memory summary of a host-managed background process currently running for a thread.\nNever persisted to disk; overlaid on `ThreadCard` by the owning host while active.",
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "mode": {
+          "description": "`\"completion\"` or `\"monitor\"`.",
+          "type": "string"
+        },
+        "processId": {
+          "type": "string"
+        },
+        "startedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "processId",
+        "label",
+        "mode",
+        "startedAt"
+      ],
+      "type": "object"
+    },
+    "BotApiOriginMode": {
+      "description": "Which authority an API thread was started with.",
+      "oneOf": [
+        {
+          "const": "confined",
+          "description": "[ExecutionFence::BotApiConfined].",
+          "type": "string"
+        },
+        {
+          "const": "owner",
+          "description": "The owner's `actsAsOwner` grant was on: the turn runs with the bot's own tools.",
+          "type": "string"
+        }
+      ]
+    },
+    "BotApiOriginStamp": {
+      "description": "Stamped on a thread an API call started ([crate::ThreadCard::bot_api_origin]). Every check\npoint compares it with the bot's current key: a rotated or disabled key, or (for\n[BotApiOriginMode::Owner]) an owner grant turned off or changed since, ends the API's access.",
+      "properties": {
+        "keyGeneration": {
+          "description": "The bot's key generation when the thread started.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "keyId": {
+          "description": "The key that started the thread (a UUID).",
+          "type": "string"
+        },
+        "lastApiInputId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last input an API caller sent on this thread: only the run that answers it is returned."
+        },
+        "lastApiRunId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The run that answered the last API message, once known."
+        },
+        "mode": {
+          "$ref": "#/$defs/BotApiOriginMode"
+        },
+        "ownerAccountId": {
+          "description": "The owner of this computer's bots that the grant came from.",
+          "type": "string"
+        },
+        "permissionVersion": {
+          "description": "The bot's API permission version when the thread started.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "keyId",
+        "keyGeneration",
+        "ownerAccountId",
+        "permissionVersion",
+        "mode"
+      ],
+      "type": "object"
+    },
+    "BotId": {
+      "description": "A bot. Each bot owns one `bot` thread.",
+      "type": "string"
+    },
+    "BotWorkKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "coding",
+            "general"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CacheKeepWarmState": {
+      "anyOf": [
+        {
+          "enum": [
+            "armed",
+            "ended",
+            "stopped"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CacheKeepWarmStatus": {
+      "description": "Wire-only `ThreadCard.cacheKeepWarm`: the bot thread's 1-hour cache policy as this host\nprocess runs it. Never stored; absent when the policy is off or nothing was armed since the\nhost started.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/CacheLifecycleAction"
+        },
+        "nextAt": {
+          "description": "RFC 3339 time of the next planned request while armed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pingsSent": {
+          "description": "Keepwarm requests sent in this window.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/CacheKeepWarmState"
+        },
+        "stoppedReason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CacheKeepWarmStopReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the host stopped early; present only when [Self::state] is `stopped`."
+        },
+        "windowEndsAt": {
+          "description": "RFC 3339 time the keepwarm window ends; absent for expiry compaction.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "action",
+        "pingsSent"
+      ],
+      "type": "object"
+    },
+    "CacheKeepWarmStopReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "clock_regression_detected",
+            "sleep_or_clock_drift_skipped",
+            "cache_ttl_expired",
+            "ping_was_cold",
+            "busy_retry_exhausted",
+            "budget_exhausted",
+            "engine_unsupported",
+            "request_failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CacheLifecycleAction": {
+      "anyOf": [
+        {
+          "enum": [
+            "keepwarm",
+            "expiry_compaction"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CardCheckout": {
+      "description": "Checkout placement read in memory by the owning host, never stored.",
+      "properties": {
+        "mainRoot": {
+          "description": "Main checkout root, absent when the folder is outside a git work tree.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ChildCounts": {
+      "description": "Derived by the store from local child cards (goat2 9f5e8d8), policy derived from v1: all five\ncounts are wire-only, rebuilt from the index at open and recomputed when a child card is\npublished; the parent is republished only when its counts change, and all five are stripped\nfrom persisted cards, checkpoints and the index. Remote children are excluded; archived children remain in total\nand in done/failed for recorded terminal outcomes, but not running or needs_you.\nRunning means an active run; needs_you means open asks plus resends > 0 (not usage limits),\nand can overlap running. Done requires no active run or queued inputs and a completed\nlatest outcome; failed requires no active run and a failed latest outcome. Interrupted,\nstopped by person, unknown and absent outcomes contribute only to total.\nThe parent log's child.started/reported lines remain the bot's record, used by the host for\nunreported children (Fold.runningChildIds), including restart reporting; they do not count here.",
+      "properties": {
+        "done": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needsYou": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "running",
+        "total"
+      ],
+      "type": "object"
+    },
+    "ContextHandoffId": {
+      "description": "One move of a started thread to another provider instance (v1 `ContextHandoffId`). Host\nmade, 1..=256 UTF-16 units; the store refuses an empty or longer one on append.",
+      "type": "string"
+    },
+    "EngineConfig": {
+      "description": "Engine settings for a thread, with v1 `OrchestrationV2AppThread` field names.",
+      "properties": {
+        "additionalWorkspaceRoots": {
+          "description": "Additional user-selected working directories for this thread, on the engine host.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "interactionMode": {
+          "$ref": "#/$defs/ProviderInteractionMode"
+        },
+        "modelSelection": {
+          "$ref": "#/$defs/ModelSelection"
+        },
+        "providerInstanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "runtimeMode": {
+          "$ref": "#/$defs/RuntimeMode"
+        }
+      },
+      "required": [
+        "providerInstanceId",
+        "modelSelection",
+        "runtimeMode",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    "EngineDriver": {
+      "description": "The provider behind an engine, as v1 `ProviderDriverKind` values (goat\n`apps/web/src/components/settings/providerDriverMeta.ts`). It names the provider, not the\ntransport, so moving a provider between driver crates never changes persisted lines. Registry\nagents are `acpRegistry` plus the agent id. Cloud kinds are Part 3.\n\nWire: `\"codex\"`, `\"claudeAgent\"`, `\"grok\"`, ..., `{\"acpRegistry\": {\"agentId\": \"kimi\"}}`.",
+      "oneOf": [
+        {
+          "enum": [
+            "codex",
+            "claudeAgent",
+            "grok",
+            "fx",
+            "antigravity",
+            "opencode",
+            "cursor",
+            "muse",
+            "pi",
+            "omo",
+            "mhc"
+          ],
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "acpRegistry": {
+              "properties": {
+                "agentId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "agentId"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "acpRegistry"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "EngineRef": {
+      "description": "Last seen engine session pointer (Codex threadId). Not the thread's identity.",
+      "properties": {
+        "driver": {
+          "$ref": "#/$defs/EngineDriver"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "driver",
+        "id"
+      ],
+      "type": "object"
+    },
+    "Epoch": {
+      "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
+      "type": "string"
+    },
+    "ExecutionFence": {
+      "description": "How far a thread's runs may reach. Absent on a card means [ExecutionFence::None].\n\nThe fence is sticky: once a thread is fenced, no later change lowers it. A value written by a\nnewer build reads as [ExecutionFence::Unknown], which every check treats as fenced.",
+      "oneOf": [
+        {
+          "enum": [
+            "none",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "bot_api_confined",
+          "description": "A thread an external API caller started without the owner grant: forced approval-required,\nno personal capabilities, an engine session with zero tools, and an empty scratch folder.",
+          "type": "string"
+        }
+      ]
+    },
+    "ExternalJob": {
+      "description": "One external job with its counts at the time it was served.",
+      "properties": {
+        "active": {
+          "description": "`runningThreads > 0 || needsYouThreads > 0`: the job belongs with the active work.",
+          "type": "boolean"
+        },
+        "archivedAt": {
+          "description": "When the person archived the job. A new launch into it clears this. It never hides work: a job with a\nrunning or waiting thread is active whatever this says.",
+          "type": "string"
+        },
+        "artifactCount": {
+          "description": "Artifacts the job's threads made on this machine.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "createdAt": {
+          "description": "RFC 3339 UTC.",
+          "type": "string"
+        },
+        "doneThreads": {
+          "description": "Neither running nor waiting, and the last run did not fail.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failedThreads": {
+          "description": "Neither running nor waiting, and the last run failed.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "grouping": {
+          "$ref": "#/$defs/ExternalJobGrouping"
+        },
+        "jobId": {
+          "$ref": "#/$defs/ExternalJobId"
+        },
+        "jobKey": {
+          "description": "The key that joins launches into this job, unique for one client and [Self::grouping].",
+          "type": "string"
+        },
+        "needsYouThreads": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "originClient": {
+          "$ref": "#/$defs/OriginClient"
+        },
+        "prCount": {
+          "description": "Different pull requests linked to the job's threads.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "repo": {
+          "description": "The repository, as `owner/name` or `host/owner/name`.",
+          "type": "string"
+        },
+        "runningThreads": {
+          "description": "Threads with an active or queued run. One that also needs a person counts in both.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "description": "At most [EXTERNAL_JOB_TITLE_MAX_CHARS] characters.",
+          "type": "string"
+        },
+        "totalThreads": {
+          "description": "Every thread of the job, also [Self::unavailable_threads].",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unavailableThreads": {
+          "description": "Threads on another machine whose cards this host does not hold now. They are in `totalThreads` and in no\nother count, and a detail leaves them out. Omitted when 0.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unreadThreads": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "updatedAt": {
+          "description": "RFC 3339 UTC: the last launch into the job or change to it, not its threads' activity.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "jobId",
+        "jobKey",
+        "grouping",
+        "title",
+        "originClient",
+        "createdAt",
+        "updatedAt",
+        "active",
+        "totalThreads",
+        "runningThreads",
+        "needsYouThreads",
+        "doneThreads",
+        "failedThreads",
+        "unreadThreads",
+        "prCount",
+        "artifactCount"
+      ],
+      "type": "object"
+    },
+    "ExternalJobGrouping": {
+      "anyOf": [
+        {
+          "enum": [
+            "explicit",
+            "session",
+            "branch",
+            "default"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ExternalJobId": {
+      "description": "An external job's id (`job_` and 32 hex digits), made by the host that keeps it.",
+      "type": "string"
+    },
+    "ExternalJobPullRequest": {
+      "description": "A pull request linked to one of a job's threads.",
+      "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "The machine the thread runs on; absent for the host that keeps the job."
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/ThreadCardPullRequest"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "pullRequest"
+      ],
+      "type": "object"
+    },
+    "FenceReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "log_write_failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "FollowUpMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "steer",
+            "followup",
+            "collect"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ForkedFrom": {
+      "description": "Origin of a fork (v1 orchestrationV2.ts:447 @ 916b5ccc1b2).",
+      "properties": {
+        "epoch": {
+          "$ref": "#/$defs/Epoch",
+          "description": "GOAT 2 addition: the source card epoch at fork time. Absence means unknown; history\nreaders must not match an unknown epoch using only threadId and seq."
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "seq",
+        "runId"
+      ],
+      "type": "object"
+    },
+    "HandoffPending": {
+      "description": "[ThreadCard::handoff_pending]: the pending move's handoff id.",
+      "properties": {
+        "contextHandoffId": {
+          "$ref": "#/$defs/ContextHandoffId"
+        }
+      },
+      "required": [
+        "contextHandoffId"
+      ],
+      "type": "object"
+    },
+    "InputId": {
+      "description": "An input accepted into a thread's mailbox.",
+      "type": "string"
+    },
+    "IsoDateTime": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "type": "string"
+    },
+    "ItemId": {
+      "description": "A finished item inside a run (TurnItem id).",
+      "type": "string"
+    },
+    "LastTitleRegeneration": {
+      "properties": {
+        "completedAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "message": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/TitleRegenerationOutcome"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "requestId",
+        "outcome",
+        "completedAt"
+      ],
+      "type": "object"
+    },
+    "LatestRunOutcome": {
+      "anyOf": [
+        {
+          "enum": [
+            "completed",
+            "failed",
+            "interrupted",
+            "stopped_by_person",
+            "tools_changed",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "LaunchLineage": {
+      "properties": {
+        "environmentId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "environmentLabel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/LaunchLineageKind"
+        },
+        "runId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "threadId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "threadTitle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "via": {
+          "$ref": "#/$defs/LaunchLineageVia"
+        },
+        "workKind": {
+          "$ref": "#/$defs/LaunchWorkKind"
+        }
+      },
+      "required": [
+        "kind",
+        "threadId",
+        "environmentId",
+        "environmentLabel",
+        "threadTitle"
+      ],
+      "type": "object"
+    },
+    "LaunchLineageKind": {
+      "enum": [
+        "launch",
+        "promotion"
+      ],
+      "type": "string"
+    },
+    "LaunchLineageVia": {
+      "enum": [
+        "thread_launch",
+        "create_threads",
+        "ssh_thread_launch",
+        "delegate_task"
+      ],
+      "type": "string"
+    },
+    "LaunchWorkKind": {
+      "enum": [
+        "coding",
+        "chore"
+      ],
+      "type": "string"
+    },
+    "MachineRef": {
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ModelSelection": {
+      "description": "v1 `ModelSelection`: provider instance, model and model options.",
+      "properties": {
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "model": {
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/ProviderOptionSelection"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "instanceId",
+        "model"
+      ],
+      "type": "object"
+    },
+    "NeedsYou": {
+      "description": "The open human request summarised on the card.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/RequestKind"
+        },
+        "requestId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The open request's id, so another machine's Inbox answers exactly this request. Absent on a\ncard from an older host and for a full-access escalation ([NeedsYou::shared_request_id])."
+        },
+        "summary": {
+          "description": "At most [NEEDS_YOU_SUMMARY_MAX_CHARS] characters.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "OriginClient": {
+      "description": "The outside client that started a thread. For display and grouping only: no field is a credential and none is\nread by an access check.",
+      "properties": {
+        "agentHint": {
+          "description": "What the client says it is: the `agent` argument, else its header, else MCP `clientInfo.name`.\nUnverified, at most [ORIGIN_AGENT_HINT_MAX_CHARS] characters.",
+          "type": "string"
+        },
+        "key": {
+          "description": "Opaque id of the client token on the host that keeps the job (`oc_` and 32 hex digits). Compare it for\nequality only. It is not the token, its id or a hash either can be recovered from.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/OriginClientKind"
+        },
+        "label": {
+          "description": "The client token's name.",
+          "type": "string"
+        },
+        "transport": {
+          "$ref": "#/$defs/OriginClientTransport"
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "kind",
+        "transport"
+      ],
+      "type": "object"
+    },
+    "OriginClientKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "claude_code",
+            "codex",
+            "cursor",
+            "gemini",
+            "opencode",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "OriginClientTransport": {
+      "anyOf": [
+        {
+          "enum": [
+            "mcp",
+            "cli"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ParentRef": {
+      "description": "Parent link, written on the child (`parent: {threadId, byItemId}`).\nFor forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,\nthe child budget and a bot parent's worker brief.",
+      "properties": {
+        "byItemId": {
+          "$ref": "#/$defs/ItemId",
+          "description": "The parent's tool-call item that started this child."
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "wakePolicy": {
+          "$ref": "#/$defs/ParentWakePolicy",
+          "description": "When this child's results wake the parent; absent = `always`."
+        }
+      },
+      "required": [
+        "threadId",
+        "byItemId"
+      ],
+      "type": "object"
+    },
+    "ParentWakePolicy": {
+      "anyOf": [
+        {
+          "enum": [
+            "always",
+            "escalation_only"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ProjectId": {
+      "description": "A project the thread belongs to (card index column).",
+      "type": "string"
+    },
+    "ProviderFailure": {
+      "description": "v1 `OrchestrationV2ProviderFailure`. Producers redact credentials before construction.",
+      "properties": {
+        "class": {
+          "$ref": "#/$defs/ProviderFailureClass"
+        },
+        "code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "log": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "resetAt": {
+          "description": "v1 `optional(NullOr(IsoDateTime))`: absent, `null` and a value are distinct.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retryable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "class",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ProviderFailureClass": {
+      "anyOf": [
+        {
+          "enum": [
+            "usage_limit",
+            "provider_error",
+            "transport_error",
+            "permission_error",
+            "validation_error",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ProviderGoal": {
+      "description": "A provider's native thread goal, projected from the thread log.",
+      "properties": {
+        "checks": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lastCheck": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "objective": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ProviderGoalStatus"
+        },
+        "timeUsedSeconds": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tokenBudget": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tokensUsed": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "objective",
+        "status"
+      ],
+      "type": "object"
+    },
+    "ProviderGoalStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "active",
+            "paused",
+            "blocked",
+            "usage_limited",
+            "budget_limited",
+            "complete"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ProviderInstanceId": {
+      "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
+      "type": "string"
+    },
+    "ProviderInteractionMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "default",
+            "plan"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ProviderOptionSelection": {
+      "description": "v1 `ProviderOptionSelection`, e.g. `{id: \"reasoningEffort\", value: \"xhigh\"}`.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ProviderOptionSelectionValue"
+        }
+      },
+      "required": [
+        "id",
+        "value"
+      ],
+      "type": "object"
+    },
+    "ProviderOptionSelectionValue": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "boolean"
+        }
+      ],
+      "description": "v1 `ProviderOptionSelectionValue`: a trimmed string or a boolean."
+    },
+    "ProviderRetry": {
+      "description": "v1 `OrchestrationV2ProviderRetry`.",
+      "properties": {
+        "attempt": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxAttempts": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "retryDelayMs": {
+          "default": null,
+          "description": "v1 `NullOr`: written as `null` when unknown; a missing field reads as `null`.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "attempt"
+      ],
+      "type": "object"
+    },
+    "ProviderWait": {
+      "description": "[ThreadCard::provider_wait]: the active run waits on its model (P0 2026-12-03 \"A turn waits\nforever when the model never answers\"; GOAT 1 `ProviderRetryStallWatch.ts`,\n`CodexAdapterV2.ts:4121` @ 916b5ccc1b2).",
+      "properties": {
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderFailure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The cause: the provider's failure the engine is retrying, or the failure the run ended\nwith. Absent for `silent`."
+        },
+        "givesUpAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IsoDateTime"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the host gives up on this wait unless the model answers (absent for `exhausted`,\nand for `silent`, which only informs)."
+        },
+        "nextRetryAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IsoDateTime"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the engine's next attempt is due, when it said so."
+        },
+        "retry": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderRetry"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The engine's attempt (and its limit when it has one). Absent for `silent`."
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId",
+          "description": "The run that waits (or, for `exhausted`, the run that failed)."
+        },
+        "since": {
+          "$ref": "#/$defs/IsoDateTime",
+          "description": "When this wait began (the first retry signal, or the last engine event before silence)."
+        },
+        "state": {
+          "$ref": "#/$defs/ProviderWaitState"
+        }
+      },
+      "required": [
+        "state",
+        "runId",
+        "since"
+      ],
+      "type": "object"
+    },
+    "ProviderWaitState": {
+      "anyOf": [
+        {
+          "enum": [
+            "retrying",
+            "silent",
+            "exhausted"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestChecksState": {
+      "anyOf": [
+        {
+          "enum": [
+            "passing",
+            "failing",
+            "pending"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestMergeability": {
+      "anyOf": [
+        {
+          "enum": [
+            "mergeable",
+            "conflicting",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestReviewDecision": {
+      "anyOf": [
+        {
+          "enum": [
+            "approved",
+            "changes-requested",
+            "review-required"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestState": {
+      "anyOf": [
+        {
+          "enum": [
+            "open",
+            "closed",
+            "merged"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "RequestId": {
+      "description": "A human-in-the-loop request (approval, question, sign-in).",
+      "type": "string"
+    },
+    "RequestKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "approval",
+            "question",
+            "signin",
+            "resend",
+            "decision",
+            "secret",
+            "handoff",
+            "usage_limit"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "RunId": {
+      "description": "A run: one batch of inputs sent to the engine until the answer ends.",
+      "type": "string"
+    },
+    "RunStartHold": {
+      "description": "[ThreadCard::start_hold]: a queued start waits behind an active native turn in the engine\n(GOAT 1 `RunStartHold.ts`, `RunStartHoldReactor.ts`). In memory only: cleared when the held\nturn begins or finishes.",
+      "properties": {
+        "nativeTurnId": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/RunStartHoldReason"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        }
+      },
+      "required": [
+        "runId",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "RunStartHoldReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "unowned_turn",
+            "restart_survivor"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "RunStopState": {
+      "description": "[ThreadCard::run_stop]: an interrupt/stop was requested for an active run and is waiting for\nthe engine turn to settle (GOAT 1 `Orchestrator.ts` `run_interrupt_request`). In memory only:\ncleared when the run finishes or the session exits.",
+      "properties": {
+        "background": {
+          "type": "boolean"
+        },
+        "requestedAt": {
+          "$ref": "#/$defs/IsoDateTime"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "unresponsiveAt": {
+          "$ref": "#/$defs/IsoDateTime"
+        }
+      },
+      "required": [
+        "runId",
+        "requestedAt",
+        "background"
+      ],
+      "type": "object"
+    },
+    "RuntimeMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SettledOverride": {
+      "anyOf": [
+        {
+          "enum": [
+            "settled",
+            "active"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadCard": {
+      "description": "One row per thread. Every text field is bounded.",
+      "properties": {
+        "activeBackgroundProcesses": {
+          "description": "Active host-managed background processes (`process.run`) owned by this thread.\nIn memory only (never persisted to card.json or the index); absent when empty.",
+          "items": {
+            "$ref": "#/$defs/BackgroundProcessSummary"
+          },
+          "type": "array"
+        },
+        "activeRunId": {
+          "$ref": "#/$defs/RunId",
+          "description": "Active run for per-row lifecycle, absent-only. A child with status `needs_you` and an\nactive run is still running; `latestRunOutcome` describes only the last finished run.\n\nPopulated by the store since goat2 9c135e0: set from Fold.activeRunId in refresh_counts\n(also when a card is loaded, so cached and old cards are corrected), present while a run is\nactive (including `needs_you` mid-run), cleared by restart settlement. So on a card a\ncurrent host serves, absence means no active run. On a relayed card (`machine` is set)\nabsence is unknown: MeshHello carries no protocol bump or capability for this field, so a\nclient cannot tell whether the originating machine's store sets it.\n\nPersisted in card.json and checkpoints (not wire-only). Once populated, the store\nrecomputes it on every load, so a stale stored value does not survive, and run start\nand end republish the card, so the cards stream carries it."
+        },
+        "activeRunStartedAt": {
+          "$ref": "#/$defs/IsoDateTime",
+          "description": "When the run in `activeRunId` started (C5-25, lane F: the live \"Working 3m\" on lists): the\n`run.started` line's `at`, copied from `Fold.activeRunStartedAt` like `activeRunId`, and\ncleared with it. Absent-only; null is invalid. Absent while a run is active means unknown:\na store before lane A's fold of this field, an active run resumed from a checkpoint written\nbefore it, or a relayed card (as for `activeRunId`). A client then shows plain \"Working\"."
+        },
+        "appliedSeq": {
+          "description": "Last `goat.jsonl` seq folded into this card, at most [crate::limits::MAX_SAFE_WIRE_INTEGER].",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "archivedAt": {
+          "description": "v1 `archivedAt`: when the thread was archived (`thread.changed {archivedAt}`), else `null`.\nArchived cards stay in the index.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "autoSettleDisabledAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "backgroundWake": {
+          "description": "Wire-only. True when the latest finished run answered a non-terminal background progress\nwake (such as a PR watch update while the watch remains active) with no human steer (v1\n`latestRunBackgroundWake`, `threadShellProjection.ts:528-543` @ `064e2b2814d`). Feeds\ndesktop notifications' 5 s completion grace window. Omitted when false; stripped by store.",
+          "type": "boolean"
+        },
+        "botApiOrigin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotApiOriginStamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "B-08: the external bot API call that started this thread, checked again at every API check\npoint ([crate::bot_api::BotApiOriginStamp]). Durable, written by the host only. Absent for\nevery other thread."
+        },
+        "botId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "botWorkKind": {
+          "$ref": "#/$defs/BotWorkKind",
+          "description": "What the bot that started this thread dispatched it for ([BotWorkKind]), recorded once by\nthe host when the thread is created (`thread.created` `botWorkKind`) and never changed.\nSet only on threads a bot's thread started or launched (a registered bot's session thread,\nor a thread that itself carries a kind; a card's `botId` alone does not count): the bot's\n`botWorkKind` argument, else GOAT 1's rule (a worktree outside Scratch is `coding`,\nanything else `general`). Absent-only; null is invalid. Absent means not a bot's work, or\nunknown on a card created before S1b or relayed from an older host; a client never counts\nan absent kind as coding. Whether the thread runs is `activeRunId`, never `status`."
+        },
+        "cacheKeepWarm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CacheKeepWarmStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Wire-only. The bot thread's B-13 1-hour cache policy as this host process runs it\n([crate::CacheKeepWarmStatus]). Projected by `serve_card`; omitted when None and stripped by\nthe store."
+        },
+        "canPromoteToSteer": {
+          "description": "Runtime-only availability of promoting a queued input into the active turn.",
+          "type": "boolean"
+        },
+        "cardSeq": {
+          "description": "Card index global sequence, the `subscribeCards` cursor, at most\n[crate::limits::MAX_SAFE_WIRE_INTEGER]. On a card with `machine` set (R-D), the host's seq in that\nmachine's projection: it never moves the local cursor.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "checkout": {
+          "$ref": "#/$defs/CardCheckout",
+          "description": "Checkout read by the owning host and persisted with the card so deleted worktrees retain\ntheir last-known checkout placement across restarts.\nAn empty object means the folder exists outside a git work tree."
+        },
+        "children": {
+          "$ref": "#/$defs/ChildCounts"
+        },
+        "contextUsage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadTokenUsageSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last finished run's token usage (v1 provider thread `contextUsage`), folded from\n`run.finished.tokenUsage`; a run without one keeps the previous value. Live numbers during a\nrun arrive as the non-stored `thread_usage` frame."
+        },
+        "createdAt": {
+          "$ref": "#/$defs/IsoDateTime",
+          "description": "When the thread was created (C5-34, M-B for the mobile list's ordering fallback and side\nchats; v1 thread shell `createdAt`, orchestrationV2.ts:2052 @916b5ccc1b2): the\n`thread.created` line's `at`, set once by the store's fold and never changed.\nAbsent-only; null is invalid. Absent means unknown, and may stay so: a thread whose card\nwas folded before lane A's fold of this field is not backfilled (the store keeps a valid\n`card.json` and folds only the lines after it, and a compacted log replays from its\ncheckpoint), and neither is a `thread.created` line whose `at` is not a valid timestamp\nor a card relayed from an older host. A client then falls back to `lastActivityAt` or\n`updatedAt`."
+        },
+        "effectiveCwd": {
+          "description": "Effective thread working directory, populated by the host store. Absent-only; null is invalid.",
+          "type": "string"
+        },
+        "engine": {
+          "$ref": "#/$defs/EngineConfig"
+        },
+        "engineRef": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EngineRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "epoch": {
+          "$ref": "#/$defs/Epoch",
+          "description": "Generation of this thread's `goat.jsonl`."
+        },
+        "executionFence": {
+          "$ref": "#/$defs/ExecutionFence",
+          "description": "B-08: how far this thread's runs may reach ([crate::bot_api::ExecutionFence]). Durable,\nwritten by the host with `thread.changed` when an external API call starts the thread, and\nsticky: the fold never lowers it. Absent = none."
+        },
+        "externalJobId": {
+          "$ref": "#/$defs/ExternalJobId",
+          "description": "The external job ([crate::ExternalJob]) this thread belongs to, always a job of the host that serves this\ncard, also when `machine` names another machine. A client that knows `host_status.externalJobs` lists the\nthread under its job. Absent when it has none; the job may be gone, and then the thread stands alone."
+        },
+        "fenced": {
+          "$ref": "#/$defs/ThreadFence",
+          "description": "Wire-only. Never written to card.json, a checkpoint, goat.jsonl or the card index (the\nstore strips it). The host publishes it (lane E, goat2 49a5cb333fc): after a failed log\nwrite it republishes the card at the same `cardSeq` with `fenced` set, and every later\ncards snapshot (resume and overflow catch-up included) carries it until the host restarts.\n\nContract for the host: set it only when the thread actor trips its fence after a failed\nlog write. The fence lives in memory, so a host restart clears it. Tripping writes\nnothing, so cardSeq does not move: republish the card at the same cardSeq (like the\nread-state refresh, CardUpdate::Refreshed) and include fenced in every later snapshot\nuntil restart.\n\nContract for clients: replace a card that arrives at the same cardSeq; the cards resume\ncursor stays at the last written cardSeq. While fenced is present, show the thread as\nstopped and drop its live run, queue and starting rows. The card's other fields reflect\nthe last written state."
+        },
+        "followUpMode": {
+          "$ref": "#/$defs/FollowUpMode"
+        },
+        "forkedFrom": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ForkedFrom"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "goal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderGoal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The latest provider goal, absent after it is cleared."
+        },
+        "handoffPending": {
+          "$ref": "#/$defs/HandoffPending",
+          "description": "A provider move whose handoff has not settled (G16): derived from `Fold.pendingHandoff`,\npersisted with the card so the host finds every pending handoff at start without reading\nfolds. Absent when none; null is invalid."
+        },
+        "hasDeliveredConversation": {
+          "description": "Whether a non-compaction user input is known to have reached the engine. `false` means\nthe known history has none; absent means the card predates this projection (it is not\nbackfilled), the thread was imported or forked, or it cannot be reconstructed. Absence is\nnot an empty conversation.",
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "interactionMode": {
+          "$ref": "#/$defs/ProviderInteractionMode",
+          "description": "Effective host-projected mode; not a durable thread setting."
+        },
+        "kind": {
+          "$ref": "#/$defs/ThreadKind"
+        },
+        "lastActivityAt": {
+          "description": "Maximum time of a user input or run start/finish. Absent is unknown, not no activity;\nP5-T falls back to updatedAt on older cached cards.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastSnoozeWakeAt": {
+          "description": "Last snooze wake time, host-written through thread.changed. The host stamps it on unsnooze,\npinning a snoozed thread, mark-unread clearing an expired snooze, and when the snooze timer\nfires; a timer wake writes the expired snoozedUntil, keeping v1's inactivity math unchanged.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastTitleRegeneration": {
+          "$ref": "#/$defs/LastTitleRegeneration"
+        },
+        "latestAnswerExcerpt": {
+          "description": "Start of the last answer, at most [CARD_EXCERPT_MAX_CHARS] characters (v1\n`latestAnswerExcerpt`).",
+          "type": "string"
+        },
+        "latestRunCompletedAt": {
+          "description": "Time of the last run.finished. Restart settlement uses restart time, not crash time.\nAbsent is unknown, not no failed run; P5-T does not failure-wake on an absent value.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latestRunOutcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LatestRunOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Outcome of the last finished run. Absent on old cached cards or before a run finishes;\nabsent means unknown."
+        },
+        "latestRunReason": {
+          "description": "The last finished run's `run.finished` reason, at most [LATEST_RUN_REASON_MAX_CHARS]\ncharacters; absent when it had none (or on cards folded before this field).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latestUserMessageAt": {
+          "$ref": "#/$defs/IsoDateTime",
+          "description": "When the person's side of the thread last changed (C5-34, M-B; v1 `latestUserMessageAt`,\norchestrationV2.ts:2035 @916b5ccc1b2, the `updated_at` of the newest user-role message,\nProjectionShellThreadRows.ts:288-296, which counted wakes and agent messages too and moved\nwhen a queued message was edited): the `at` of the newest `input.accepted` line from any\nsource (the person, a child's result or the system) or `input.changed` line that replaces\na queued input's text. Cancelling or delivering an input does not move it. Absent-only; null\nis invalid. Absent means no input yet, or unknown on a card folded before lane A's fold of\nthis field (not backfilled, as for `createdAt`) or relayed from an older host. v1 left out\nits idle-compaction message; v1's person-only `latestUserAuthoredMessageAt` has no GOAT 2\nfield."
+        },
+        "launchedBy": {
+          "$ref": "#/$defs/LaunchLineage",
+          "description": "Who launched this thread (`thread.launch`, remote `task.create`, `ssh.thread_launch`,\nor promotion; v1 `OrchestrationV2ThreadLauncher`, `orchestrationV2.ts:193`).\nDistinct from `parent` (local `task.create` / `thread.start` subagent lineage).\nAbsent when started directly by a person or for local subagents; null is invalid."
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Wire-only origin set by a forwarding host; absent means this host. Never stored."
+        },
+        "needsYou": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NeedsYou"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "needsYouAt": {
+          "description": "Oldest counted open ask or resend, absent when any counted request has an unknown opening\ntime. An absent derived value is unknown when a card predates these fields. Consumers must\nchoose a conservative fallback, not infer no open request. P5-T keeps the request visible.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "openAsks": {
+          "description": "Open requests that need a person (`fold.openRequests` except kind `resend`), folded by the\nstore. Omitted when 0.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "openResends": {
+          "description": "Open `resend` requests (a run waiting for the person's resend or drop), the complement of\n`openAsks` for the inbox and rail count (owner O-2: listed and counted, still outside\n`openAsks`). Omitted when 0; folded by the store with `openAsks`.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "organizedParentThreadId": {
+          "description": "Sidebar only. Absent follows launch lineage, null forces top level, an ID groups\nthis thread under another thread on the same machine. Does not confer ownership.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "originClient": {
+          "$ref": "#/$defs/OriginClient",
+          "description": "The outside MCP client that started this thread ([crate::OriginClient]). Display only, durable, written by\nthe host with `thread.changed`. Absent for every other thread and on a card from an older host."
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ParentRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,\nthe child budget and a bot parent's worker brief."
+        },
+        "persistencePausedRunId": {
+          "$ref": "#/$defs/RunId",
+          "description": "The confirmed pause that can still be continued in this session."
+        },
+        "pinOrderKey": {
+          "description": "v1 `pinOrderKey` (orchestrationV2.ts:476): the client's sort key for the pinned section\n(drag order); omitted when unset. Cleared on unpin.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pinnedAt": {
+          "description": "v1 `pinnedAt` (orchestrationV2.ts:474): when the thread was pinned (`thread.changed\n{pinnedAt}`), RFC 3339 UTC; omitted when not pinned. Host state, not UI state (owner).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preCompactionRecommended": {
+          "description": "Wire-only. True when context usage is at or above the 65% pre-compaction context fork\nthreshold. Projected by `serve_card`; omitted when false and stripped by the store.",
+          "type": "boolean"
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Card index column for lookups by project."
+        },
+        "providerWait": {
+          "$ref": "#/$defs/ProviderWait",
+          "description": "The active run waits on its model ([ProviderWait]). In memory only, as `fenced`: never\nwritten to card.json or the index, served on every published card while it lasts, and\nthe card is republished at the same cardSeq when it changes (clients replace it). Cleared\nwhen the model answers or the run ends (`exhausted` stays until the next run starts) and by\na host restart. Absent when none; null is invalid."
+        },
+        "pullRequests": {
+          "description": "Wire-only compact linked pull requests and watch state projected by the host (`serve_card`).\nAbsent when empty; null is invalid. Never written to `card.json`, checkpoints, `goat.jsonl`\nor `cards.sqlite` (the store strips it).",
+          "items": {
+            "$ref": "#/$defs/ThreadCardPullRequest"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "queueHeld": {
+          "description": "Wire-only. True while the thread's input queue is held (paused). Projected by `serve_card`\nfrom the host's durable queue hold store; omitted when false and stripped by the store.",
+          "type": "boolean"
+        },
+        "queueRevision": {
+          "description": "Wire-only. Monotonic queue revision for optimistic CAS (`expectedQueueRevision`). Projected\nby `serve_card`; omitted when None and stripped by the store.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "repositoryKey": {
+          "description": "The repository the thread's workspace belongs to, as the sidebar groups projects across\nmachines: GOAT 1's repository grouping key (`origin.canonicalKey ?? canonicalKey` of the\nfolder's [crate::RepositoryIdentity], v1 `repositoryGroupingKeyOf`, environment.ts:428-430;\nprojectGrouping.ts:120-167 @ 916b5ccc1b2), a normalized remote such as\n`github.com/owner/repo`, never a remote URL or its credentials. The owning host derives it\nfrom the workspace root (else the engine cwd), serves it on every published card, and\npersists the last confirmed value in `card.json`, the card index, and checkpoints so\ndeleted worktrees keep their repository identity across restarts. A client on another\nmachine matches it against its own projects' repository identities, since a relayed card's\n`projectId` names a project on the owning machine. Absent when the folder has no git\nremote, is not known yet, or the card comes from an older host; null is invalid.",
+          "type": "string"
+        },
+        "rootCommitSha": {
+          "description": "Root commit SHA (`git rev-list --max-parents=0 --first-parent HEAD`, lowercase 40-hex) of\nthe thread's non-shallow git repository, used as a guarded 2nd-tier grouping key when no\nremote identity is configured. Persisted alongside `repository_key` so deleted worktrees\nretain identity across restarts. Absent for shallow/unborn/non-git folders or older hosts;\nnull and non-40-hex values are invalid.",
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        "runStop": {
+          "$ref": "#/$defs/RunStopState",
+          "description": "An interrupt/stop was requested for an active run ([RunStopState]). In memory only, as\n`fenced` and `providerWait`: never persisted to disk, overlaid when served, and cleared when\nthe run finishes or the session exits. Absent when none; null is invalid."
+        },
+        "settledAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settledOverride": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettledOverride"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sideChatOf": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The main thread for a side chat (v1 `sideChatOf`)."
+        },
+        "snoozedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snoozedUntil": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "startHold": {
+          "$ref": "#/$defs/RunStartHold",
+          "description": "A queued start waits behind an active native turn ([RunStartHold]). In memory only, as\n`fenced` and `providerWait`: never persisted to disk, overlaid when served, and cleared when\nthe run starts or finishes. Absent when none; null is invalid."
+        },
+        "status": {
+          "$ref": "#/$defs/ThreadStatus"
+        },
+        "title": {
+          "description": "At most [CARD_TITLE_MAX_CHARS] characters.",
+          "type": "string"
+        },
+        "titleRegeneration": {
+          "$ref": "#/$defs/TitleRegeneration"
+        },
+        "titleSource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TitleSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unread": {
+          "description": "Derived by the host when it serves a card: the thread's last item not from the person is\nnewer than the `lastReadSeq` that `mark_read` keeps in `~/.goat2/ui-state.json`. Read state\nis UI state, not thread history (PRD model.md, storage.md): the store never sets it, so it\nis never written to `card.json` or `goat.jsonl` and is not part of the frozen format.\nOmitted when false.",
+          "type": "boolean"
+        },
+        "unsettledAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updatedAt": {
+          "description": "RFC 3339 UTC timestamp.",
+          "type": "string"
+        },
+        "wokeAt": {
+          "description": "Host-derived active timer snooze wake timestamp (RFC 3339 UTC). Set when the host's\nsnooze timer retires an expired snooze; cleared when `mark_read` advances `lastReadSeq`\npast the wake seq, when a person replies, or when the thread is snoozed, settled,\narchived, or pinned at/after the wake. Manual unsnooze never sets `woke_at`. Derived by\nthe host from `~/.goat2/ui-state.json` on serve, never written to `card.json` or\n`goat.jsonl`. Omitted when None.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadWorkspace"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "title",
+        "engine",
+        "status",
+        "latestAnswerExcerpt",
+        "children",
+        "followUpMode",
+        "updatedAt",
+        "epoch",
+        "appliedSeq",
+        "cardSeq"
+      ],
+      "type": "object"
+    },
+    "ThreadCardPullRequest": {
+      "description": "Wire-only compact pull request and watch summary projected onto [crate::ThreadCard::pull_requests].\nNever written to card.json, checkpoints, goat.jsonl or cards.sqlite (the store strips it).\nDerived from GOAT v1 `ThreadPullRequestLink` + `ThreadPullRequestSnapshot` +\n`ThreadPullRequestWatch` (`packages/contracts/src/threadPullRequest.ts:38-153` @ `064e2b2814d`).",
+      "properties": {
+        "baseBranch": {
+          "type": "string"
+        },
+        "checksState": {
+          "$ref": "#/$defs/PullRequestChecksState"
+        },
+        "closedAt": {
+          "type": "string"
+        },
+        "headBranch": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "isDraft": {
+          "type": "boolean"
+        },
+        "linkedAt": {
+          "description": "When the PR was linked to this thread (RFC 3339). Used by auto-settle rules to ignore\nlinks attached after merge/close (v1 `ThreadSettlementService.ts:92-100`).",
+          "type": "string"
+        },
+        "mergeability": {
+          "$ref": "#/$defs/PullRequestMergeability"
+        },
+        "mergedAt": {
+          "type": "string"
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "reviewDecision": {
+          "$ref": "#/$defs/PullRequestReviewDecision"
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestState"
+        },
+        "title": {
+          "description": "At most [crate::limits::CARD_TITLE_MAX_CHARS] characters.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "watchHolding": {
+          "description": "True when an active explicit PR watch holds the thread in Working/Waiting while checks\nhave not finished (v1 `checksPending !== false`, `orchestrationV2PendingBackgroundWork.ts:347`).\nOmitted when false.",
+          "type": "boolean"
+        },
+        "watchStartedAt": {
+          "description": "When the active PR watch started (RFC 3339). Absent when not watching; null is invalid.",
+          "type": "string"
+        },
+        "watching": {
+          "description": "True when an explicit PR watch is active for this thread + PR (blocks auto-settlement,\nv1 `ThreadSettlementService.ts:163`). Omitted when false.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "host",
+        "repository",
+        "number",
+        "url",
+        "state",
+        "title",
+        "headBranch",
+        "baseBranch",
+        "isDraft"
+      ],
+      "type": "object"
+    },
+    "ThreadEnvMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "local",
+            "worktree"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadFence": {
+      "description": "In-memory thread write fence.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/IsoDateTime"
+        },
+        "reason": {
+          "$ref": "#/$defs/FenceReason"
+        }
+      },
+      "required": [
+        "at",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    },
+    "ThreadKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "bot",
+            "worker",
+            "user"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "idle",
+            "queued",
+            "running",
+            "needs_you",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadTokenUsageSnapshot": {
+      "properties": {
+        "autoCompactThreshold": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cacheMissCause": {
+          "description": "Provider-reported diagnostic for this request only. Never includes free-form text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cachedInputTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "compactsAutomatically": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "cost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TokenUsageCost"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "durationMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "inputTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lastCachedInputTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lastInputTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lastOutputTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lastReasoningOutputTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lastUsedTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "outputTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reasoningOutputTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "toolUses": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "totalProcessedTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "usedTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "usedTokens"
+      ],
+      "type": "object"
+    },
+    "ThreadWorkspace": {
+      "description": "Workspace from PRD part5/worktree.md section 2. Engine cwd is worktreePath ?? root.",
+      "properties": {
+        "baseRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "managed": {
+          "type": "boolean"
+        },
+        "mode": {
+          "$ref": "#/$defs/ThreadEnvMode"
+        },
+        "note": {
+          "$ref": "#/$defs/WorkspaceNote",
+          "description": "Optional display context for an explicit worktree path (GOAT 2)."
+        },
+        "preparation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorktreePreparation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repository": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        },
+        "sameRepository": {
+          "type": "boolean"
+        },
+        "worktreePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "root",
+        "worktreePath",
+        "branch",
+        "baseRef",
+        "managed",
+        "preparation"
+      ],
+      "type": "object"
+    },
+    "TitleRegeneration": {
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "startedAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "startedAt"
+      ],
+      "type": "object"
+    },
+    "TitleRegenerationOutcome": {
+      "anyOf": [
+        {
+          "enum": [
+            "renamed",
+            "unchanged",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "TitleSource": {
+      "anyOf": [
+        {
+          "enum": [
+            "auto",
+            "person",
+            "agent"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "TokenUsageCost": {
+      "properties": {
+        "amount": {
+          "format": "double",
+          "type": "number"
+        },
+        "currency": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[^\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff](?:[\\s\\S]*[^\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "amount",
+        "currency"
+      ],
+      "type": "object"
+    },
+    "WorkspaceNote": {
+      "description": "Bounded display note; the runtime limit counts UTF-16 units.",
+      "maxLength": 2000,
+      "type": "string"
+    },
+    "WorktreePreparation": {
+      "anyOf": [
+        {
+          "enum": [
+            "ready",
+            "preparing",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One job with what its dashboard shows. A request with `completedCursor` fills only `job`,\n`completedThreads` and `completedNextCursor`.",
+  "properties": {
+    "activeThreads": {
+      "description": "Threads that run or need a person, newest activity first, at most [EXTERNAL_JOB_ACTIVE_THREADS_MAX].",
+      "items": {
+        "$ref": "#/$defs/ThreadCard"
+      },
+      "type": "array"
+    },
+    "activeTruncated": {
+      "description": "True when more threads are active than `activeThreads` holds. Omitted when false.",
+      "type": "boolean"
+    },
+    "artifacts": {
+      "description": "Artifacts on this machine, newest first, at most [EXTERNAL_JOB_LINKS_MAX].",
+      "items": {
+        "$ref": "#/$defs/ArtifactRecord"
+      },
+      "type": "array"
+    },
+    "completedNextCursor": {
+      "type": "string"
+    },
+    "completedThreads": {
+      "description": "The other threads, newest activity first, [EXTERNAL_JOB_PAGE_DEFAULT] a page.",
+      "items": {
+        "$ref": "#/$defs/ThreadCard"
+      },
+      "type": "array"
+    },
+    "job": {
+      "$ref": "#/$defs/ExternalJob"
+    },
+    "pullRequests": {
+      "description": "One entry per pull request, at most [EXTERNAL_JOB_LINKS_MAX].",
+      "items": {
+        "$ref": "#/$defs/ExternalJobPullRequest"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "job",
+    "activeThreads",
+    "completedThreads",
+    "pullRequests",
+    "artifacts"
+  ],
+  "title": "ExternalJobDetail",
+  "type": "object"
+}

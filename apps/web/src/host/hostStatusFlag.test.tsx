@@ -5,7 +5,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { BotProfile, ThreadCard, TurnCheckpoint } from "@goat2/contracts-rs";
-import { useBotChatSelection } from "../bot-home/BotChatTabs.tsx";
+import { useBotChatSelection } from "../bot-home/useBotChatSelection.tsx";
 import { useThreadActionMenu } from "../threads/useThreadActionMenu.ts";
 import { useCheckpointPlanSupported } from "../state/checkpointPlanRestore.ts";
 import { useCheckpointRollbackStore } from "../state/checkpointRollback.ts";

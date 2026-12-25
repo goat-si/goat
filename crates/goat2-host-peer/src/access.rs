@@ -453,6 +453,11 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         // owner-trusted full peers only, never a worker, voter or phone; the handler also asks for
         // remote dispatch and this machine's remote live access.
         PeerRpcBody::PhoneCall { .. } => PeerCapability::ControlThreads,
+        // It stops and restarts threads here, so it needs what controlling them needs.
+        PeerRpcBody::UiPatchProviderAccounts {
+            edit: goat2_contracts::ProviderAccountEdit::MoveThreads { .. },
+            ..
+        } => PeerCapability::ControlThreads,
         // Machine-scoped settings and provider configuration: owner-trusted full peers only.
         PeerRpcBody::UiSettings { .. }
         | PeerRpcBody::UiPatchProviderInstance { .. }

@@ -37,7 +37,8 @@
       "rustPath": "crates/goat2-client-core/src/feed_projection/replay_gap.rs",
       "goldenFixture": null,
       "intentionalDiffs": [
-        "TypeScript keeps the gap in the thread view; Rust keeps one bounded session per host and thread."
+        "TypeScript keeps the gap in the thread view; Rust keeps one bounded session per host and thread.",
+        "TypeScript also keeps lastSettledTurnId on the thread view; Rust has no reader for it yet and leaves it in the wire frame."
       ],
       "reason": "The gap arithmetic both call is held by replayGapMerge and replayGapAdvance in client-rules.json."
     },

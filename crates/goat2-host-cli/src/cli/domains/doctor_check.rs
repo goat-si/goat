@@ -13,6 +13,8 @@ use crate::cli::client::HostClient;
 use crate::cli::{CliOutcome, EXIT_ERROR};
 use crate::server::HostJson;
 
+#[path = "doctor_audits.rs"]
+pub mod audits;
 #[path = "doctor_machine.rs"]
 mod machine;
 #[path = "doctor_providers.rs"]
@@ -61,8 +63,12 @@ pub async fn execute(data_dir: &Path) -> CliOutcome {
 }
 
 fn outcome(report: Report) -> CliOutcome {
-    let failed = report.health == Status::Fail;
-    match serde_json::to_value(&report) {
+    outcome_of(report.health, &report)
+}
+
+fn outcome_of(health: Status, report: &impl serde::Serialize) -> CliOutcome {
+    let failed = health == Status::Fail;
+    match serde_json::to_value(report) {
         Ok(payload) if failed => CliOutcome::Exited {
             exit_code: EXIT_ERROR,
             payload,

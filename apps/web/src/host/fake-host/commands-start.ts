@@ -25,7 +25,7 @@ export type StartCommandType =
   | "update_settings" | "upsert_mcp_server" | "remove_mcp_server" | "patch_mcp_server" | "rescan_global_skills"
   | "remove_global_skill" | "answer_secret_request" | "answer_secret_envelope" | "open_secret_intake" | "remote_vault" | "machine_check" | "secret_providers" | "get_machine_new_thread_options" | "retry_thread"
   | "approve_worktree_script" | "change_thread_workspace" | "handoff_worktree" | "create_asset_url"
-  | "native_app_icon_url" | "surface_icon_url" | "mcp_app_request" | "handoff_take_over" | "mark_read" | "list_bot_notes"
+  | "native_app_icon_url" | "surface_icon_url" | "mcp_app_request" | "handoff_take_over" | "mark_read" | "mark_read_many" | "list_bot_notes"
   | "write_bot_notes" | "work_stall_wait" | "work_stall_stop" | "list_bot_work" | "stop_computer_use"
   | "resume_computer_use" | "memory_list_files" | "memory_read_file" | "memory_write_file" | "memory_search"
   | "memory_forget" | "memory_sync_now" | "memory_compact" | "memory_rebuild_index" | "memory_dream_now"
@@ -293,7 +293,8 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
       }
       case "patch_provider_accounts": {
         if (!this.world.providers) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
-        const patched = fakePatchProviderAccounts(this.settings, this.world.providers, frame.driver, frame.edit);
+        const patched = fakePatchProviderAccounts(this.settings, this.world.providers, frame.driver, frame.edit,
+          Object.values(this.world.threads).filter(({ card }) => !card.archivedAt && (card.activeRunId || card.needsYou?.kind === "usage_limit")).map(({ card }) => card.engine.providerInstanceId));
         if (!patched.ok) return { type: "command_result", ok: false, error: { code: "failed_precondition", reason: patched.reason, message: patched.message, retryable: false } };
         this.settings = patched.settings;
         for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
@@ -733,6 +734,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         return this.unavailable("not_available", "unavailable", "Taking over an agent's screen is not available in the demo host.");
       }
       case "mark_read":
+      case "mark_read_many":
         // Tests only: refuse a read with a real error (a read that failed, not a host without read state).
         if (this.refuseMarkRead !== null) return { type: "command_result", ok: false, error: { code: this.refuseMarkRead, reason: "internal", message: "The read was refused.", retryable: true } } as unknown as CommandResult;
         return this.unavailable("fake_host_unsupported", "unavailable", "The demo host does not serve mark_read.");

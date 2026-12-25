@@ -15,6 +15,7 @@
   "drawerView.handBackBrowserFailed": "Не удалось вернуть управление браузером.",
   "drawerView.invalidLocalPreview": "Настольное приложение вернуло недопустимый URL локального предпросмотра.",
   "drawerView.jumpToLatest": "К последнему выводу",
+  "drawerView.linkOpenHint": "Нажмите, чтобы открыть",
   "drawerView.linksUnavailable": "В этом браузере нельзя открывать ссылки.",
   "drawerView.localPreviewDesktopOnly": "Предпросмотр локальных файлов доступен в настольном приложении GOAT.",
   "drawerView.moveCursorFailed": "Не удалось переместить курсор",
