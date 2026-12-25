@@ -71,6 +71,14 @@ final class ThreadProjectMoveTests: XCTestCase {
         XCTAssertNotNil(try reason("preparing", Self.english))
         XCTAssertEqual(try reason("busy", Self.korean), "이동하려면 먼저 스레드를 중지해 주세요.")
         XCTAssertNil(try reason("folder", Self.english))
+
+        var waits = Host.card("waits"), queued = Host.card("queued"), background = Host.card("background")
+        (waits["status"], waits["activeRunId"], queued["status"]) = ("waiting", "run-1", "queued")
+        background["activeBackgroundTasks"] = [["kind": "subagent", "mode": "completion"]]
+        await host.emit(["type": "cards_changed", "cards": [waits, queued, background]])
+        XCTAssertNotNil(try reason("waits", Self.english), "a run that waits for another thread")
+        XCTAssertNotNil(try reason("queued", Self.english))
+        XCTAssertNil(try reason("background", Self.english), "work in the background does not hold the thread")
     }
 
     func testTheMenuOffersItOnlyWhereTheThreadCanMove() {

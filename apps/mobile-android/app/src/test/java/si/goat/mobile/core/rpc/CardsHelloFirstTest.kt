@@ -99,6 +99,22 @@ class CardsHelloFirstTest {
     }
 
     @Test
+    fun aHubChangeWhileTheConnectionIsSetUpAsksNothingEarly() = runTest(UnconfinedTestDispatcher()) {
+        val computer = Beta26Computer.start(this, pairsMacmini = true, saysHello = false)
+        computer.connect(Beta26Computer.MINI)
+        computer.bridge.numbersSubscriptions = true
+        computer.bridge.onTransportOffer = {
+            computer.bridge.onTransportOffer = null
+            LiveGoatCoreClientRuntimeSocketLifecycle.handoffHubRemoteCards(computer.client.runtime, Beta26Computer.MINI)
+        }
+        computer.client.runtime.onHostConnected(computer.client.runtime.attachedSockets.getValue(ENV))
+        assertNull("the hub changed on the way", computer.bridge.onTransportOffer)
+        assertEquals(0, computer.requests().size)
+        computer.hello { can("zero_idle_bootstrap/1") }
+        assertEquals(1, computer.requests().size)
+    }
+
+    @Test
     fun noCursorIsKeptFromAnAnswerWithOnlyActiveThreads() = runTest(UnconfinedTestDispatcher()) {
         val active = silentComputer()
         active.hello { can("zero_idle_bootstrap/1") }

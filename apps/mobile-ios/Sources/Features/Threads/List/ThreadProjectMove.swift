@@ -13,10 +13,7 @@ enum ThreadProjectMove {
     /// Why the host would refuse to move the thread now. Nil when it would not.
     static func blockedReason(_ thread: ThreadSummary, _ locale: Locale) -> String? {
         if thread.worksInWorktree { return Copy.blockedWorktree(locale) }
-        switch thread.status {
-        case .approval, .input, .request, .working: return Copy.blockedRunning(locale)
-        case .waiting, .failed, .limited, .ready: return nil
-        }
+        return thread.isBusyOnHost ? Copy.blockedRunning(locale) : nil
     }
 
     /// The live projects whose name or folder holds the search text, by name.

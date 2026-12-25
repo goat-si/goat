@@ -63,6 +63,8 @@ data class ThreadListItemMetadata(
     val worktreePath: String? = null,
     /** The thread works in a worktree, also in one whose path the card does not name yet. */
     val worksInWorktree: Boolean = false,
+    /** The host has a run, a queued one or an open question for the thread, so it refuses to move it. The row does not always say so. */
+    val isBusyOnHost: Boolean = false,
     val lastError: String? = null,
     val launchedByThreadId: String? = null,
     val launchedByEnvironmentId: String? = null,

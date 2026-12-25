@@ -8,7 +8,6 @@ import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.ThreadListItemMetadata
-import si.goat.mobile.features.threads.ThreadListStatus
 
 /** What a host names in its hello when a phone may move threads between projects there (#7315). */
 internal const val SET_PROJECT_CAPABILITY = "ui_thread_control.set_project/1"
@@ -29,13 +28,10 @@ internal object ThreadProjectMove {
         canHaveDisplayParent(thread, metadata) && thread.botId == null && metadata?.isBotSession != true && hostsFor(thread, access).isNotEmpty()
 
     /** Why the host would refuse to move the thread now. Null when it would not. */
-    fun blockedReason(thread: ThreadSummary, metadata: ThreadListItemMetadata?): String? = when {
+    fun blockedReason(metadata: ThreadListItemMetadata?): String? = when {
         metadata?.worksInWorktree == true -> BLOCKED_WORKTREE
-        thread.isRunning || thread.needsAttention -> BLOCKED_RUNNING
-        else -> when (thread.threadStatus) {
-            ThreadListStatus.APPROVAL, ThreadListStatus.INPUT, ThreadListStatus.REQUEST, ThreadListStatus.WORKING -> BLOCKED_RUNNING
-            else -> null
-        }
+        metadata?.isBusyOnHost == true -> BLOCKED_RUNNING
+        else -> null
     }
 
     /** The live projects whose name or folder holds the search text, by name. */

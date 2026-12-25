@@ -110,13 +110,16 @@ class ThreadProjectMoveTest {
     @Test
     fun runningThreadsAndWorktreesSayWhyTheyStay() = runTest(UnconfinedTestDispatcher()) {
         val computer = computer(SET_PROJECT_CAPABILITY)
-        fun reason(id: String, change: JSONObject.() -> Unit) = computer.card(id, change = change).let { ThreadProjectMove.blockedReason(it, computer.metadata(it)) }
+        fun reason(id: String, change: JSONObject.() -> Unit) = computer.card(id, change = change).let { ThreadProjectMove.blockedReason(computer.metadata(it)) }
         fun workspace(mode: String, path: String? = null) = JSONObject().put("mode", mode).put("root", "/repo").put("worktreePath", path)
         assertEquals(ThreadProjectMove.BLOCKED_WORKTREE, reason("tree") { put("workspace", workspace("worktree", "/repo/.w/a")) })
         assertEquals(ThreadProjectMove.BLOCKED_WORKTREE, reason("preparing") { put("workspace", workspace("worktree")) })
         assertNull(reason("folder") { put("workspace", workspace("local")) })
         assertEquals(ThreadProjectMove.BLOCKED_RUNNING, reason("busy") { put("status", "running") })
         assertEquals(ThreadProjectMove.BLOCKED_RUNNING, reason("asks") { put("status", "needs_you") })
+        assertEquals(ThreadProjectMove.BLOCKED_RUNNING, reason("queued") { put("status", "queued") })
+        assertEquals("a run that waits for another thread", ThreadProjectMove.BLOCKED_RUNNING, reason("waits") { put("status", "waiting").put("activeRunId", "run-1") })
+        assertNull("work in the background does not hold the thread", reason("background") { put("activeBackgroundTasks", JSONArray().put(JSONObject().put("kind", "subagent").put("mode", "completion"))) })
     }
 
     @Test

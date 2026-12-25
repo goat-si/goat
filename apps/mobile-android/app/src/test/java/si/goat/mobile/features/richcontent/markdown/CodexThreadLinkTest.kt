@@ -13,6 +13,8 @@ import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.core.media.HeldThreadRef
 import si.goat.mobile.core.models.CodexThreadLink
 import si.goat.mobile.features.richcontent.RichContentScope
+import si.goat.mobile.features.threads.detail.InlineMarkdownToken
+import si.goat.mobile.features.threads.detail.parseInlineMarkdownTokens
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -50,7 +52,12 @@ class CodexThreadLinkTest {
 
     @Test
     fun aBareLinkIsFoundInText() {
-        for (case in cases("bare")) assertEquals(case.getString("text"), listOfNotNull(case.text("link")), links(case.getString("text")))
+        for (case in cases("bare")) {
+            val text = case.getString("text")
+            assertEquals(text, listOfNotNull(case.text("link")), links(text))
+            // Messages with a mention or a skill go through this parser.
+            assertEquals(text, listOfNotNull(case.text("link")), parseInlineMarkdownTokens(text).filterIsInstance<InlineMarkdownToken.ThreadRef>().map { it.href })
+        }
     }
 
     private fun tap(held: List<HeldThreadRef>, onSession: List<HeldThreadRef>): Any? {

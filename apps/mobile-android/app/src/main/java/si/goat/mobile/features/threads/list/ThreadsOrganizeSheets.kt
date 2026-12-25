@@ -61,7 +61,7 @@ internal fun ThreadsOrganizeSheets(
     organize.movingToProject?.let { row ->
         val metadata = state.metadataByThreadId[row.thread.id]
         ThreadProjectMoveSheet(
-            row, metadata?.projectId, ThreadProjectMove.blockedReason(row.thread, metadata), access, coreClient,
+            row, metadata?.projectId, ThreadProjectMove.blockedReason(metadata), access, coreClient,
             onMoved = viewModel::noteInteraction, onDismiss = { organize.movingToProject = null },
         )
     }

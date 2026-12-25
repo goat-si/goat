@@ -470,6 +470,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 st.remoteCardsOwner.also { st.remoteCardsOwner = id }?.takeIf { it != id }
             } else null
         }
+        if (!replaceSubscriptions) rt.firstCards.startConnection(id, attached.socketId)
         try {
             if (promotedDeferredHub) rt.reconnect.promoteStandbyHub(id, rt.clockMs()) ?: rt.reconnect.setHomeHostId(id)
             if (deferredPreviousOwner != null && rt.attachedSockets.containsKey(deferredPreviousOwner)) {
@@ -497,7 +498,6 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
             val replayedScopes = HashSet<String>(replayed.size)
             val threadsWithoutPage = ArrayList<String>()
             var cardsSubOk = false
-            if (!replaceSubscriptions) rt.firstCards.startConnection(id)
             val waitsForHello = !replaceSubscriptions && !rt.firstCards.hasHello(id)
             for (sub in replayed) {
                 if (sub.scopeId.startsWith("ws:cards:list:") || sub.scopeId.startsWith("ws:cards:page:")) {
@@ -585,6 +585,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 rt.outboxSync.dispatchReadyOutbox(attached, targetClientRequestId = null, targetEntryId = null)
             }
         } finally {
+            rt.firstCards.finishConnection(id, attached.socketId)
             synchronized(stateLock) { stateByRuntime[rt]?.connectingEnvs?.remove(id) }
         }
     }

@@ -92,6 +92,8 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     var subscribeError: Throwable? = null
     /** Gives every subscription an id of its own, as the Rust client does. */
     var numbersSubscriptions = false
+    /** Runs while a connection is being set up. */
+    var onTransportOffer: (() -> Unit)? = null
     val recordedEpochs = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, Long>()
     var deviceLoginStartHandler: ((noiseKeyB64: String, loginUrl: String, provider: String, deviceName: String) -> String)? = null
     var deviceTokenPollHandler: ((noiseKeyB64: String, loginUrl: String, deviceCode: String) -> String)? = null
@@ -197,6 +199,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         includeSchemaBinary: Boolean,
         includeTerminalBinary: Boolean,
     ): Boolean {
+        onTransportOffer?.invoke()
         offeredTransportCapabilities.add(
             OfferedTransportCapabilities(socketId, reqId, includeZstd, includeSchemaBinary, includeTerminalBinary),
         )

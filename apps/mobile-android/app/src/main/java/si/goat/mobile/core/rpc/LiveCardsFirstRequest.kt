@@ -32,6 +32,9 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
     /** The connection of each computer whose request waits for the hello. */
     private val held = ConcurrentHashMap<String, String>()
 
+    /** The connections that are still being set up. Their request is held at the end of it. */
+    private val opening = ConcurrentHashMap<String, String>()
+
     /** The cards subscriptions a connection has ended. Their last frames can still be on the way. */
     private val ended = ConcurrentHashMap<String, MutableSet<String>>()
 
@@ -87,12 +90,16 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
         }
     }
 
-    fun isHeld(environmentId: String): Boolean = held[environmentId]?.let { it == socketOf(environmentId) } == true
+    fun isHeld(environmentId: String): Boolean {
+        val socketId = socketOf(environmentId) ?: return false
+        return held[environmentId] == socketId || opening[environmentId] == socketId && !hasHello(environmentId)
+    }
 
     /** Sends the held request once. False when this connection holds none. */
     private fun release(environmentId: String, socketId: String): Boolean {
         if (!held.remove(environmentId, socketId) || socketOf(environmentId) != socketId) return false
         val includeRemote = LiveGoatCoreClientRuntimeSocketLifecycle.shouldIncludeRemoteForSocket(rt, environmentId)
+        endOpenRequest(environmentId)
         limitRosterWait(environmentId, socketId, isSent = send(environmentId, includeRemote))
         return true
     }
@@ -118,8 +125,18 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
     }
 
     /** A new connection knows nothing of the subscriptions of the old one, and can use their ids again. */
-    fun startConnection(environmentId: String) {
+    fun startConnection(environmentId: String, socketId: String) {
+        forgetConnection(environmentId)
+        opening[environmentId] = socketId
+    }
+
+    fun finishConnection(environmentId: String, socketId: String) {
+        opening.remove(environmentId, socketId)
+    }
+
+    private fun forgetConnection(environmentId: String) {
         held.remove(environmentId)
+        opening.remove(environmentId)
         ended.remove(environmentId)
     }
 
@@ -191,7 +208,7 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
     fun clearEnvironment(environmentId: String) {
         hellos.remove(environmentId)
         asked.remove(environmentId)
-        startConnection(environmentId)
+        forgetConnection(environmentId)
         synchronized(answers) { answers.remove(environmentId) }
     }
 

@@ -55,6 +55,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public var codexSessionID: String?
     /// The thread works in a worktree, so it cannot move to another project.
     public var worksInWorktree = false
+    /// The host has a run, a queued one or an open question for the thread, so it refuses to move it. The status of the row does not always say so.
+    public var isBusyOnHost = false
     /// When the thread was created. Nil when its card does not say.
     public var createdAt: Date?
     /// RN `threadLastPromptAt`: `max(createdAt, latestUserAuthoredMessageAt ?? latestUserMessageAt)` used
@@ -379,7 +381,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
             cardSequence: cardSequence
         )
         (copy.lastActivityAt, copy.createdAt) = (lastActivityAt, createdAt)
-        (copy.codexSessionID, copy.worksInWorktree) = (codexSessionID, worksInWorktree)
+        (copy.codexSessionID, copy.worksInWorktree, copy.isBusyOnHost) = (codexSessionID, worksInWorktree, isBusyOnHost)
         return copy
     }
 
