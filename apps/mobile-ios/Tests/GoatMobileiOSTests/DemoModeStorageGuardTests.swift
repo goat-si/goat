@@ -71,13 +71,32 @@ final class DemoModeStorageGuardTests: XCTestCase {
         XCTAssertNil(read("new-task-drafts/drafts.json"))
     }
 
-    func testASecondBeginKeepsTheFirstCopy() throws {
+    /// The first copy is the state to go back to, so no second demo may start on it or replace it.
+    func testAnOpenSessionRefusesASecondBegin() throws {
         defaults.set("real", forKey: "goat.value")
         try makeGuard().begin()
         defaults.set("demo", forKey: "goat.value")
-        try makeGuard().begin()
+        XCTAssertThrowsError(try makeGuard().begin())
         try makeGuard().end()
         XCTAssertEqual(defaults.string(forKey: "goat.value"), "real")
+    }
+
+    /// The restore stopped halfway: the next try keeps what was already put back and finishes the rest.
+    func testARestoreThatStoppedHalfwayCanBeRepeated() throws {
+        try write("real draft", to: "composer-drafts/drafts.json")
+        try write("real task", to: "new-task-drafts/drafts.json")
+        let storage = makeGuard()
+        try storage.begin()
+        try write("demo task", to: "new-task-drafts/drafts.json")
+        // What the first step of the restore leaves behind.
+        let drafts = support.appendingPathComponent("composer-drafts"), copy = storage.session.appendingPathComponent("files/composer-drafts")
+        try FileManager.default.removeItem(at: drafts)
+        try FileManager.default.moveItem(at: copy, to: drafts)
+
+        try storage.end()
+        XCTAssertEqual(read("composer-drafts/drafts.json"), "real draft")
+        XCTAssertEqual(read("new-task-drafts/drafts.json"), "real task")
+        XCTAssertFalse(storage.hasOpenSession)
     }
 
     /// The app ended while the copy was made: the demo never started, so nothing may be replaced with half a copy.

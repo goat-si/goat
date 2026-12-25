@@ -60,6 +60,9 @@ extension PreviewGoatCoreClient {
     }
 
     func previewGitStatusUnsafe(for threadID: String) -> ThreadGitStatusSnapshot {
+        if demoMode != nil {
+            return ThreadGitStatusSnapshot(isRepo: false, refName: nil, hasPrimaryRemote: false, hasUpstream: false, sourceControlProviderKind: nil)
+        }
         if let stored = reviewAndGit.statusByThread[threadID] {
             return stored
         }

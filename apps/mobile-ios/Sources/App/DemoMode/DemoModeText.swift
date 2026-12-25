@@ -17,6 +17,8 @@ public enum DemoModeText: String, CaseIterable, Sendable {
     case exitTitle
     case exitDetail
     case sampleReply
+    case startFailed
+    case restoreFailed
 
     /// The languages every case must have, by the code the catalog uses.
     static let languages = ["en", "ko", "ja", "zh", "de", "es", "fr", "pt-BR", "ru"]
@@ -34,6 +36,30 @@ public enum DemoModeText: String, CaseIterable, Sendable {
 
     var translations: [String: String] {
         switch self {
+        case .startFailed:
+            [
+                "en": "The demo could not start. Check that this device has free storage, then try again.",
+                "ko": "데모를 시작하지 못했어요. 기기의 저장 공간을 확인한 뒤 다시 시도하세요.",
+                "ja": "デモを開始できませんでした。デバイスの空き容量を確認して、もう一度お試しください。",
+                "zh": "无法启动演示。请确认此设备有可用存储空间，然后重试。",
+                "de": "Die Demo konnte nicht gestartet werden. Prüfe den freien Speicher auf diesem Gerät und versuche es erneut.",
+                "es": "No se pudo iniciar la demo. Comprueba que el dispositivo tenga espacio libre e inténtalo de nuevo.",
+                "fr": "La démo n’a pas pu démarrer. Vérifiez l’espace libre de cet appareil, puis réessayez.",
+                "pt-BR": "Não foi possível iniciar a demonstração. Verifique se há espaço livre no dispositivo e tente novamente.",
+                "ru": "Не удалось запустить демо. Проверьте, есть ли на устройстве свободное место, и попробуйте снова.",
+            ]
+        case .restoreFailed:
+            [
+                "en": "The demo could not be closed yet. Your own data is safe. Try again.",
+                "ko": "아직 데모를 끝내지 못했어요. 내 데이터는 안전하게 보관되어 있어요. 다시 시도하세요.",
+                "ja": "デモをまだ終了できていません。ご自身のデータは安全です。もう一度お試しください。",
+                "zh": "演示尚未关闭。你自己的数据是安全的。请重试。",
+                "de": "Die Demo konnte noch nicht beendet werden. Deine eigenen Daten sind sicher. Versuche es erneut.",
+                "es": "Aún no se pudo cerrar la demo. Tus datos están a salvo. Inténtalo de nuevo.",
+                "fr": "La démo n’a pas encore pu être fermée. Vos données sont en sécurité. Réessayez.",
+                "pt-BR": "Ainda não foi possível fechar a demonstração. Seus dados estão seguros. Tente novamente.",
+                "ru": "Демо пока не удалось закрыть. Ваши данные в безопасности. Попробуйте снова.",
+            ]
         case .whatGoatDoes:
             [
                 "en": "GOAT2 controls coding agents on your own Mac, Windows, or Linux computer.",

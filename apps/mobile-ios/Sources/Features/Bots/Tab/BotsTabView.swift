@@ -173,7 +173,8 @@ public struct BotsTabView: View {
                 action: toggleSearch
             ))
         }
-        if hasMachines {
+        // The demo has no sample apps to connect.
+        if hasMachines, !workspace.isDemoMode {
             let showsDot = connectApps.connectApps.showsReauthDot
             actions.append(WorkspaceTabHeaderAction(
                 id: "connect-apps", glyph: .plug, accessibilityLabel: ConnectAppsText.title.string(effectiveLocale),

@@ -158,6 +158,11 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
     private func home(_ botID: String) -> GoatBotHomeSnapshot {
         let normalized = HostScopedThreadID.rawThreadID(from: botID)
         if let stored = homes[botID] ?? homes[normalized] { return stored }
+        if isDemoMode {
+            let sample = DemoModeFixtures.botHome(botID: botID, machineName: (rosterMembers[botID] ?? rosterMembers[normalized])?.machineName)
+            homes[botID] = sample
+            return sample
+        }
         // The demo's hosts report routine create, edit and delete, and the phone holds settings:write.
         let access = GoatBotRoutineAccess(crud: true, canWrite: true, botThreadID: botID)
         let fresh = (rosterMembers[botID] ?? rosterMembers[normalized]).map {
@@ -460,6 +465,7 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
     }
 
     public func listBotFiles(botID: String) async throws -> GoatBotFilesListing {
+        if isDemoMode { return GoatBotFilesListing(files: [], truncated: false, supported: true, machineLabel: home(botID).machineLabel) }
         let now = GoatBotFullFixtures.referenceDate
         return GoatBotFilesListing(
             files: [

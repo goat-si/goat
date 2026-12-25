@@ -21,19 +21,51 @@ public struct DemoModeRoot<Live: View>: View {
         case .active:
             if let client = controller.client {
                 GoatAppRootView(client: client, identity: identity)
-                    .safeAreaInset(edge: .top, spacing: 0) { DemoModePill { controller.exit() } }
+                    .modifier(DemoModePillInset(controller: controller))
             }
         case .leaving:
-            DemoModeLeavingView().task { await controller.finishLeaving() }
+            DemoModeLeavingView(controller: controller).task { await controller.finishLeaving() }
         }
     }
 }
 
+/// Between the demo and the real app. It is on screen for a moment, and longer only when the storage could not be put back.
 private struct DemoModeLeavingView: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.locale) private var locale
+    let controller: DemoModeController
 
     var body: some View {
-        GoatColorPalette.resolved(for: scheme).screen.color.ignoresSafeArea().accessibilityHidden(true)
+        let palette = GoatColorPalette.resolved(for: scheme)
+        let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        ZStack {
+            palette.screen.color.ignoresSafeArea()
+            if controller.restoreFailed {
+                VStack(spacing: 12) {
+                    Text(DemoModeText.restoreFailed.string(language))
+                        .font(.subheadline)
+                        .foregroundStyle(palette.foreground.color)
+                        .multilineTextAlignment(.center)
+                    Button(GoatL10n.string(.actionRetry, locale: language)) { Task { await controller.finishLeaving() } }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.foreground.color)
+                        .buttonStyle(.plain)
+                        .goatMinTouchTarget()
+                }
+                .padding(24)
+            }
+        }
+    }
+}
+
+/// The pill above a whole page: the shell, and the pages that cover it.
+struct DemoModePillInset: ViewModifier {
+    var controller: DemoModeController = .shared
+
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .top, spacing: 0) {
+            if controller.phase == .active { DemoModePill { controller.exit() } }
+        }
     }
 }
 
@@ -76,7 +108,9 @@ struct FirstLaunchOptions: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Environment(\.openURL) private var openURL
-    let onExplore: () -> Void
+    @State private var startFailed = false
+    /// False when the demo could not start.
+    let onExplore: () -> Bool
 
     var body: some View {
         let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
@@ -86,7 +120,7 @@ struct FirstLaunchOptions: View {
                 HStack(spacing: 20) { buttons(language) }
                 VStack(spacing: 0) { buttons(language) }
             }
-            Text(DemoModeText.exploreHint.string(language))
+            Text((startFailed ? DemoModeText.startFailed : .exploreHint).string(language))
                 .font(.footnote)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
@@ -100,7 +134,7 @@ struct FirstLaunchOptions: View {
     private func buttons(_ language: Locale) -> some View {
         button(DemoModeText.getGoat.string(language), id: Self.downloadID) { openURL(Self.downloadURL) }
             .accessibilityAddTraits(.isLink)
-        button(DemoModeText.explore.string(language), id: Self.exploreID, action: onExplore)
+        button(DemoModeText.explore.string(language), id: Self.exploreID) { startFailed = !onExplore() }
     }
 
     private func button(_ title: String, id: String, action: @escaping () -> Void) -> some View {

@@ -48,6 +48,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
     private var drafts: [String: ComposerDraftRecord] = [:]
     private var writeScheduled = false, needsWriteRetry = false, pendingFlushAfterHydration = false, isHydrated = false, _hydrationFailed = false
     private var touchedKeysBeforeHydration: Set<String> = []
+    private var writesPaused = false
     private var _lastWriteError, _attachmentError: String?
     private var pinnedAttachmentIDs: [String: [String: Int]] = [:]
 
@@ -375,6 +376,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
     private func performFlush() {
         enum Snap { case deferHydration, failed, ready([String: ComposerDraftRecord]) }
         writeLock.withLock {
+            guard !lock.withLock({ if writesPaused { writeScheduled = false }; return writesPaused }) else { return }
             retryFailedHydration()
             let snap: Snap = lock.withLock {
                 writeScheduled = false
@@ -402,6 +404,25 @@ public final class ComposerDraftStore: @unchecked Sendable {
                 postErrorChange()
             }
         }
+    }
+
+    /// Returns once no write runs. The file belongs to the caller until `reloadAndResumeWrites` (the end of Demo Mode).
+    func pauseWrites() {
+        writeLock.withLock { lock.withLock { writesPaused = true } }
+        if backgroundIO { ioQueue.sync {} }
+    }
+
+    /// Forgets what is in memory and reads the file again.
+    func reloadAndResumeWrites() {
+        writeLock.withLock {
+            lock.withLock {
+                drafts = [:]; pinnedAttachmentIDs = [:]; touchedKeysBeforeHydration = []
+                writeScheduled = false; needsWriteRetry = false; pendingFlushAfterHydration = false
+                isHydrated = false; _hydrationFailed = false; _lastWriteError = nil; _attachmentError = nil
+                writesPaused = false
+            }
+        }
+        if backgroundIO { ioQueue.async { [weak self] in self?.hydrateFromDisk(async: true) } } else { hydrateFromDisk(async: false) }
     }
 
     private func safeComponent(_ v: String) -> String { v.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? String(v.hashValue) }

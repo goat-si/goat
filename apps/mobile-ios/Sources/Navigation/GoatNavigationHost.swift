@@ -67,6 +67,7 @@ struct GoatPresentationModifier: ViewModifier {
             }
             .fullScreenCover(item: layer { $0 == .fullScreenModal }) { _ in
                 GoatPresentedLayerView(navigator: navigator, level: level)
+                    .modifier(DemoModePillInset())
             }
         #else
         content

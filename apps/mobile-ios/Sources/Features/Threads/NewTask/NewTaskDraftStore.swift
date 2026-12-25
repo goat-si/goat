@@ -138,7 +138,7 @@ public final class NewTaskDraftStore: @unchecked Sendable {
     private let lock = NSLock()
     private var drafts: [String: NewTaskDraftRecord] = [:]; private var quarantine: [String: DraftJSON] = [:]
     private var sticky: NewTaskStoredConfiguration?; private var project: NewTaskProjectRef?
-    private var scheduled = false, failedHydration = false
+    private var scheduled = false, failedHydration = false, writesPaused = false
     private var deletedFolders: Set<String> = [], discarded: Set<String> = []
     private var attachmentError, error: String?
 
@@ -281,6 +281,7 @@ public final class NewTaskDraftStore: @unchecked Sendable {
 
     private func writeLocked() throws {
         scheduled = false
+        if writesPaused { return }
         do {
             guard !failedHydration else { throw CocoaError(.fileReadCorruptFile) }
             // The file never holds a key. The draft in memory keeps what the person typed.
@@ -302,5 +303,20 @@ public final class NewTaskDraftStore: @unchecked Sendable {
     }
 
     public func flush() { try? flushNow() }
+
+    /// The file belongs to the caller until `reloadAndResumeWrites` (the end of Demo Mode).
+    func pauseWrites() { lock.withLock { writesPaused = true } }
+
+    /// Forgets what is in memory and reads the file again.
+    func reloadAndResumeWrites() {
+        lock.withLock {
+            drafts = [:]; quarantine = [:]; sticky = nil; project = nil; deletedFolders = []; discarded = []
+            scheduled = false; failedHydration = false; attachmentError = nil; error = nil
+            do { if let shape = try Self.readShape(fileURL) { apply(shape) } }
+            catch { failedHydration = true; self.error = "New task drafts could not be read: \(error.localizedDescription)" }
+            writesPaused = false
+        }
+        notify()
+    }
     public func flushNow() throws { do { try lock.withLock { try writeLocked() }; notify() } catch { notify(); throw error } }
 }

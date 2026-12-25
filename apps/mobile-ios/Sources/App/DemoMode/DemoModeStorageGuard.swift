@@ -4,7 +4,8 @@ import Foundation
 ///
 /// The demo shows the real screens, and those save drafts, pins, filters and preferences where they always do. `begin`
 /// copies what is there to a session folder, and `end` puts the copy back and deletes everything the demo added. The
-/// session folder stays until `end` has finished, so a demo that the system ended is undone at the next launch.
+/// session folder stays until `end` has finished, so a demo that the system ended is undone at the next launch. `end` moves the
+/// copy back, which needs no free space, and can be repeated from any point where it stopped.
 ///
 /// The conversation database (`goat-conversation-cache`) is left out: the real client keeps it open, and the demo client
 /// never writes to it. Nothing here reads or writes the Keychain.
@@ -14,8 +15,10 @@ struct DemoModeStorageGuard: @unchecked Sendable {
         "composer-drafts", "new-task-drafts", "goat-bot-outbox", "goat-file-drafts", "goat-work-locally.json",
     ]
     private static let defaultsFile = "defaults.plist"
-    /// Written last. A copy without it is incomplete and must not replace anything.
+    /// Written last, with the paths that were there. A copy without it is incomplete and must not replace anything.
     private static let readyFile = "ready"
+
+    enum Failure: Error { case openSession }
 
     let defaults: UserDefaults
     let domain: String
@@ -37,45 +40,52 @@ struct DemoModeStorageGuard: @unchecked Sendable {
 
     private var files: FileManager { .default }
     private func copyURL(_ path: String) -> URL { session.appendingPathComponent("files", isDirectory: true).appendingPathComponent(path) }
+    private var readyURL: URL { session.appendingPathComponent(Self.readyFile) }
 
     /// A demo started and was not undone yet.
-    var hasOpenSession: Bool { files.fileExists(atPath: session.appendingPathComponent(Self.readyFile).path) }
+    var hasOpenSession: Bool { files.fileExists(atPath: readyURL.path) }
 
     /// Copies the storage. Throws without leaving a session, and the demo must not start then.
     func begin() throws {
-        // The first copy is the real state. A second one would keep what the demo wrote.
-        if hasOpenSession { return }
+        // An open session holds the state to go back to. Neither may a new copy replace it, nor may a new demo rely on it.
+        if hasOpenSession { throw Failure.openSession }
         try removeIfPresent(session)
         do {
             try files.createDirectory(at: copyURL(""), withIntermediateDirectories: true)
-            for path in Self.guardedPaths where files.fileExists(atPath: support.appendingPathComponent(path).path) {
+            let present = Self.guardedPaths.filter { files.fileExists(atPath: support.appendingPathComponent($0).path) }
+            for path in present {
                 try files.copyItem(at: support.appendingPathComponent(path), to: copyURL(path))
             }
             let saved = defaults.persistentDomain(forName: domain) ?? [:]
             let data = try PropertyListSerialization.data(fromPropertyList: saved, format: .binary, options: 0)
             try data.write(to: session.appendingPathComponent(Self.defaultsFile), options: .atomic)
-            try Data().write(to: session.appendingPathComponent(Self.readyFile), options: .atomic)
+            try PropertyListEncoder().encode(present).write(to: readyURL, options: .atomic)
         } catch {
             try? removeIfPresent(session)
             throw error
         }
     }
 
-    /// Puts the copy back. When a step fails the session stays, and the next launch tries again.
+    /// Puts the copy back. When a step fails the session stays open, and the app must not go on as the real one before a later
+    /// try has succeeded: that try would replace what the person did in between.
     func end() throws {
         guard hasOpenSession else {
             try removeIfPresent(session)
             return
         }
+        let present = try PropertyListDecoder().decode([String].self, from: Data(contentsOf: readyURL))
         let data = try Data(contentsOf: session.appendingPathComponent(Self.defaultsFile))
         let saved = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] ?? [:]
         for path in Self.guardedPaths {
-            let target = support.appendingPathComponent(path)
+            let target = support.appendingPathComponent(path), copy = copyURL(path)
+            // An earlier try has already put this one back.
+            if present.contains(path), !files.fileExists(atPath: copy.path) { continue }
             try removeIfPresent(target)
-            if files.fileExists(atPath: copyURL(path).path) { try files.copyItem(at: copyURL(path), to: target) }
+            if present.contains(path) { try files.moveItem(at: copy, to: target) }
         }
         restoreDefaults(saved)
-        try removeIfPresent(session)
+        try files.removeItem(at: readyURL)
+        try? removeIfPresent(session)
     }
 
     /// Changes only the keys that differ, so observers of the others hear nothing.

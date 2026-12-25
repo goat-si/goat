@@ -20,13 +20,18 @@ final class DemoModeControllerTests: XCTestCase {
         try? FileManager.default.removeItem(at: support)
     }
 
-    private func makeController(forgotten: @escaping @MainActor (Set<String>) -> Void = { _ in }) -> DemoModeController {
-        DemoModeController(storage: DemoModeStorageGuard(defaults: defaults, domain: suite, support: support)) { forgotten($0) }
+    private var storage: DemoModeStorageGuard { DemoModeStorageGuard(defaults: defaults, domain: suite, support: support) }
+
+    private func makeController(
+        released: @escaping @MainActor (Set<String>) async -> Void = { _ in }, reload: @escaping @MainActor () -> Void = {}
+    ) -> DemoModeController {
+        DemoModeController(storage: storage, stores: DemoModeSharedStores(release: released, reload: reload), retryDelay: .zero)
     }
 
     func testTheWayOutRestoresTheStorageAndOpensPairingOnce() async throws {
-        var forgotten: Set<String> = []
-        let controller = makeController { forgotten = $0 }
+        var released: Set<String> = [], hadDemoValueAtReload: Bool?
+        let defaults = try XCTUnwrap(defaults)
+        let controller = makeController(released: { released = $0 }, reload: { hadDemoValueAtReload = defaults.object(forKey: "goat.demo-only") != nil })
         XCTAssertTrue(controller.enter())
         XCTAssertEqual(controller.phase, .active)
         defaults.set("demo", forKey: "goat.demo-only")
@@ -39,7 +44,8 @@ final class DemoModeControllerTests: XCTestCase {
         XCTAssertEqual(controller.phase, .off)
         XCTAssertNil(controller.client)
         XCTAssertNil(defaults.object(forKey: "goat.demo-only"))
-        XCTAssertEqual(forgotten, DemoModeFixtures.machineIDs)
+        XCTAssertEqual(released, DemoModeFixtures.machineIDs)
+        XCTAssertEqual(hadDemoValueAtReload, false, "the stores read the storage after it was put back")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: support.path), [])
         XCTAssertTrue(controller.takePairingRequest())
         XCTAssertFalse(controller.takePairingRequest())
@@ -56,11 +62,79 @@ final class DemoModeControllerTests: XCTestCase {
     }
 
     func testWithoutACopyOfTheStorageTheDemoDoesNotStart() {
-        let controller = DemoModeController(storage: nil) { _ in }
+        let controller = DemoModeController(storage: nil)
         XCTAssertFalse(controller.enter())
         XCTAssertEqual(controller.phase, .off)
     }
 
+    /// The real app must not go on over the demo's storage: a later restore would replace what the person did in between.
+    func testAFailedRestoreHoldsTheRealAppUntilItWorks() async throws {
+        defaults.set("real", forKey: "goat.value")
+        let controller = makeController()
+        controller.enter()
+        defaults.set("demo", forKey: "goat.value")
+        let copy = storage.session.appendingPathComponent("defaults.plist"), moved = support.appendingPathComponent("moved.plist")
+        try FileManager.default.moveItem(at: copy, to: moved)
+        controller.exit()
+        await controller.finishLeaving()
+        XCTAssertEqual(controller.phase, .leaving)
+        XCTAssertTrue(controller.restoreFailed)
+        XCTAssertFalse(controller.takePairingRequest())
+        XCTAssertFalse(controller.enter())
+
+        let nextLaunch = makeController()
+        nextLaunch.recoverAtLaunch()
+        XCTAssertEqual(nextLaunch.phase, .leaving, "also after a restart")
+
+        try FileManager.default.moveItem(at: moved, to: copy)
+        await controller.finishLeaving()
+        XCTAssertEqual(controller.phase, .off)
+        XCTAssertFalse(controller.restoreFailed)
+        XCTAssertEqual(defaults.string(forKey: "goat.value"), "real")
+    }
+
+    /// Each window asks for the end of the demo, and it happens once.
+    func testSeveralWindowsLeaveOnce() async throws {
+        var releases = 0, reloads = 0
+        let controller = makeController(released: { _ in releases += 1; await Task.yield() }, reload: { reloads += 1 })
+        controller.enter()
+        controller.exit(link: try XCTUnwrap(URL(string: "goat2-native://pair/x")))
+        async let first: Void = controller.finishLeaving()
+        async let second: Void = controller.finishLeaving()
+        _ = await (first, second)
+        XCTAssertEqual([releases, reloads], [1, 1])
+        XCTAssertNotNil(controller.takePendingLink())
+        XCTAssertFalse(controller.takePairingRequest(), "a second window does not open pairing")
+    }
+
+    /// The stores that write later on their own, around a real restore of their files.
+    func testTheDraftStoresNeverWriteTheDemoAgain() async throws {
+        let threads = support.appendingPathComponent("composer-drafts/drafts.json"), tasks = support.appendingPathComponent("new-task-drafts/drafts.json")
+        let composer = ComposerDraftStore(fileURL: threads, scheduler: { _, _ in }), newTask = NewTaskDraftStore(fileURL: tasks, scheduler: { _, _ in })
+        let real = ComposerDraftStore.key(environmentID: "real", threadID: "t"), demo = ComposerDraftStore.key(environmentID: DemoModeFixtures.studioID, threadID: "t")
+        composer.setDraft("real", attachments: [], for: real)
+        composer.flush()
+        newTask.setLastThreadProject(NewTaskProjectRef(environmentId: "real", projectId: "p"))
+        newTask.flush()
+
+        let controller = makeController(
+            released: { _ in composer.pauseWrites(); newTask.pauseWrites(); composer.flush(); newTask.flush() },
+            reload: { composer.reloadAndResumeWrites(); newTask.reloadAndResumeWrites() }
+        )
+        controller.enter()
+        composer.setDraft("demo", attachments: [], for: demo)
+        composer.flush()
+        newTask.setLastThreadProject(NewTaskProjectRef(environmentId: DemoModeFixtures.studioID, projectId: "demo"))
+        controller.exit()
+        await controller.finishLeaving()
+
+        composer.flush()
+        newTask.flush()
+        XCTAssertEqual(composer.draft(for: real)?.text, "real")
+        XCTAssertNil(composer.draft(for: demo))
+        XCTAssertEqual(newTask.lastThreadProject?.environmentId, "real")
+        for file in [threads, tasks] { XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains(DemoModeFixtures.studioID)) }
+    }
     func testEachVisitStartsFromNewSampleData() async throws {
         let controller = makeController()
         controller.enter()
@@ -109,9 +183,15 @@ final class DemoModeControllerTests: XCTestCase {
     }
 
     /// Sample data cannot pair, and the browser and device views have no sample, so their buttons stay hidden.
-    func testTheDemoOffersNoLiveSurface() {
+    func testTheDemoOpensOnlyItsOwnPages() {
         let workspace = GoatAppRootView.makeWorkspaceViewModel(client: DemoModeFixtures.makeClient(), identity: .preview)
         for name in [GoatRouteName.settingsEnvironmentNew, .pair, .connectionsNew] { XCTAssertTrue(workspace.navigator.canOpen(name)) }
+        for name in [GoatRouteName.goatBot, .thread, .notes, .artifactViewer, .settings] { XCTAssertTrue(workspace.navigator.canOpen(name), name.rawValue) }
+        XCTAssertTrue(workspace.navigator.registry.registeredNames.isSubset(of: DemoModePages.allowed))
+        for name in [GoatRouteName.pullRequests, .threadTerminal, .threadFiles, .projectFiles, .mediaStudio, .newTaskProject, .decisions] {
+            XCTAssertFalse(workspace.navigator.canOpen(name), name.rawValue)
+        }
+        XCTAssertFalse(workspace.canStartNewTask)
         XCTAssertNil(workspace.liveSurfaceClients.device)
         XCTAssertNil(workspace.liveSurfaceClients.browser)
         XCTAssertFalse(ConnectAppsGoogle.googleDisconnectPurgeConfirmationUIImplemented)
@@ -122,8 +202,36 @@ final class DemoModeControllerTests: XCTestCase {
         let client = DemoModeFixtures.makeClient(), snapshot = try await client.loadWorkspaceSnapshot()
         var words = snapshot.threads.map { "\($0.title) \($0.projectName) \($0.machineName)" }
         words += snapshot.bots.map { "\($0.name) \($0.roleSummary)" } + snapshot.inboxItems.map { "\($0.title) \($0.summary)" }
-        for thread in snapshot.threads { words += try await client.loadThreadDetail(threadID: thread.id, machineID: nil).messages.map(\.body) }
-        for word in ["goat2", "jun", "U9ATA", "keychain", "cutover", "macbookpro2", "mac-studio"] {
+        for thread in snapshot.threads {
+            words += try await client.loadThreadDetail(threadID: thread.id, machineID: nil).messages.map(\.body)
+            words.append("\(try await client.loadThreadChrome(threadID: thread.id).gitStatus as Any)")
+        }
+        let service = GoatBotRouteScreen.service(for: client)
+        for bot in try await service.listBots() {
+            words.append(bot.machineName)
+            words += try await service.loadChat(botID: bot.id, chatID: bot.chats[0].id).rows.map(\.text)
+            let home = try await service.loadHome(botID: bot.id)
+            words += [home.machineLabel] + home.routines.map { "\($0.title) \($0.prompt)" }
+            words += try await service.listBotFiles(botID: bot.id).files.map(\.relativePath)
+        }
+        for machine in DemoModeFixtures.machineIDs {
+            for row in try await client.loadNotesFeed(environmentID: machine).notes {
+                words += [row.title, try await client.readNote(environmentID: machine, path: row.path).body]
+            }
+            words += await client.loadLibraryProjects(machineID: machine).map { "\($0.title) \($0.workspaceRoot)" }
+            for file in try await client.loadHostMemorySnapshot(machineID: machine).files {
+                words += [file.path, try await client.readHostMemoryFile(machineID: machine, path: file.path).content]
+            }
+            for artifact in try await client.listArtifacts(machineID: machine) {
+                words += [artifact.title, try await client.readArtifactText(machineID: machine, artifactID: artifact.artifactId, version: 1).text]
+            }
+            words += await client.loadArchivedThreads(machineID: machine).map(\.title)
+        }
+        words += try await client.loadProjectOverviewSnapshot().groups.map(\.label)
+        let terminals = try await client.loadTerminalSnapshot(threadID: nil).sessions
+        XCTAssertTrue(terminals.isEmpty)
+        XCTAssertGreaterThan(words.count, 50, "the check reads the pages")
+        for word in ["goat2", "jun", "U9ATA", "keychain", "cutover", "macbookpro2", "mac-studio", "cc-linux", "kim_wiki", "goat-si", "RN parity"] {
             XCTAssertFalse(words.contains { $0.localizedCaseInsensitiveContains(word) }, word)
         }
     }

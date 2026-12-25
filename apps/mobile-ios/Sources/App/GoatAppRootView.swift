@@ -328,6 +328,7 @@ public struct GoatAppRootView: View {
             hotShellStore: resolvedHotShellStore
         )
         GoatAppDestinations.register(into: workspace.navigator.registry, workspace: workspace)
+        if workspace.isDemoMode { DemoModePages.limit(workspace) }
         return workspace
     }
 
@@ -580,7 +581,7 @@ public struct GoatAppRootView: View {
         if let link = demo.takePendingLink() {
             openAppLink(link)
         } else if demo.takePairingRequest() {
-            workspaceViewModel.presentPairing(route: AddEnvironmentRoute(intent: .hub))
+            workspaceViewModel.openPairingAfterDemo()
         }
     }
 

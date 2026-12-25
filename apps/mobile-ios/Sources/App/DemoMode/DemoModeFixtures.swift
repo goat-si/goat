@@ -16,7 +16,8 @@ enum DemoModeFixtures {
     static func makeClient(now: Date = Date()) -> PreviewGoatCoreClient {
         let client = PreviewGoatCoreClient(snapshot: snapshot(now: now), page2Threads: [], messagesByThreadID: messages(now: now))
         client.lock.withLock { client.streamingActiveByThreadID = [:] }
-        client.demoMode = DemoModeScript(feed: { feed(threadID: $0, messages: $1, now: now) })
+        client.demoMode = DemoModeScript(library: makeLibrary(now: now), feed: { feed(threadID: $0, messages: $1, now: now) })
+        fillPages(of: client)
         return client
     }
 
@@ -219,6 +220,7 @@ enum DemoModeFixtures {
 
 /// What the preview client does differently in Demo Mode: its own feed, and a finished sample reply to each message.
 struct DemoModeScript: Sendable {
+    let library: PreviewLibraryClient
     let feed: @Sendable (_ threadID: String, _ messages: [ThreadMessageItem]) -> ThreadFeedSource?
 
     func reply(after message: ThreadMessageItem) -> ThreadMessageItem {

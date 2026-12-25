@@ -4,8 +4,7 @@ import Observation
 /// Runs Demo Mode: the real shell over sample data that lives in memory, for a person without a paired computer.
 ///
 /// The way out has a step of its own. Screens save drafts while they close, so the demo's shell is taken down first
-/// (`leaving`), then `finishLeaving` drops what the shared stores hold of the sample computers and puts the storage back,
-/// and only then the real shell is built again.
+/// (`leaving`), then `finishLeaving` puts the storage back, and only when that worked the real shell is built again.
 @MainActor
 @Observable
 public final class DemoModeController {
@@ -18,6 +17,8 @@ public final class DemoModeController {
     public static let shared = DemoModeController(storage: .live())
 
     public private(set) var phase: Phase = .off
+    /// The storage could not be put back. The person can try again, and the real shell waits.
+    private(set) var restoreFailed = false
     /// The sample data of this visit. Each visit starts from a new copy.
     private(set) var client: PreviewGoatCoreClient?
     /// The real shell opens pairing once after the demo.
@@ -26,20 +27,25 @@ public final class DemoModeController {
     private(set) var pendingLink: URL?
 
     @ObservationIgnored private let storage: DemoModeStorageGuard?
-    @ObservationIgnored private let forget: @MainActor (Set<String>) async -> Void
+    @ObservationIgnored private let stores: DemoModeSharedStores
+    @ObservationIgnored private let retryDelay: Duration
+    /// Every window waits for the same run.
+    @ObservationIgnored private var leaving: Task<Void, Never>?
 
-    init(
-        storage: DemoModeStorageGuard?,
-        forget: @escaping @MainActor (Set<String>) async -> Void = DemoModeSharedStores.forget(machineIDs:)
-    ) {
+    init(storage: DemoModeStorageGuard?, stores: DemoModeSharedStores = .live, retryDelay: Duration = .milliseconds(400)) {
         self.storage = storage
-        self.forget = forget
+        self.stores = stores
+        self.retryDelay = retryDelay
     }
 
     /// Undoes a demo that the system ended. Runs before the first screen reads anything.
     public func recoverAtLaunch() {
         guard phase == .off, let storage else { return }
-        do { try storage.end() } catch { GoatCoreLog.error("Demo Mode storage could not be restored at launch: \(error)") }
+        do { try storage.end() } catch {
+            GoatCoreLog.error("Demo Mode storage could not be restored at launch: \(error)")
+            // The leaving step tries again. The real shell must not start on the demo's storage.
+            phase = .leaving
+        }
     }
 
     /// Starts the demo. Without a copy of the storage there is no clean way out, so the demo does not start then.
@@ -52,26 +58,45 @@ public final class DemoModeController {
         }
         client = DemoModeFixtures.makeClient()
         opensPairing = false
+        pendingLink = nil
         phase = .active
         return true
     }
 
-    /// Leaves the demo and opens the real pairing page, with `link` when one was opened during the demo.
+    /// Leaves the demo and opens the real pairing page, or `link` when one was opened during the demo.
     public func exit(link: URL? = nil) {
         guard phase == .active else { return }
         pendingLink = link
         phase = .leaving
     }
 
-    /// Called once the demo's shell is gone.
+    /// Called once the demo's shell is gone, by every window and again by the person after a failure.
     func finishLeaving() async {
         guard phase == .leaving else { return }
-        await forget(DemoModeFixtures.machineIDs)
-        do { try storage?.end() } catch { GoatCoreLog.error("Demo Mode storage could not be restored: \(error)") }
-        SettingsPreferences.app.reloadFromStorage()
-        client = nil
-        opensPairing = pendingLink == nil
-        phase = .off
+        if let leaving { return await leaving.value }
+        let run = Task { await restore() }
+        leaving = run
+        await run.value
+        leaving = nil
+    }
+
+    private func restore() async {
+        restoreFailed = false
+        await stores.release(DemoModeFixtures.machineIDs)
+        for attempt in 1...3 {
+            do {
+                try storage?.end()
+                stores.reload()
+                client = nil
+                opensPairing = pendingLink == nil
+                phase = .off
+                return
+            } catch {
+                GoatCoreLog.error("Demo Mode storage could not be restored, try \(attempt): \(error)")
+                if attempt < 3 { try? await Task.sleep(for: retryDelay) }
+            }
+        }
+        restoreFailed = true
     }
 
     func takePairingRequest() -> Bool {
@@ -87,23 +112,30 @@ public final class DemoModeController {
     }
 }
 
-/// What the app's shared stores keep in memory of the sample computers. Without this a later save would write it again.
-@MainActor
-enum DemoModeSharedStores {
-    static func forget(machineIDs: Set<String>) async {
-        for id in machineIDs {
-            ComposerDraftStore.live.removeDrafts(environmentID: id)
-            for task in NewTaskDraftStore.live.records where task.environmentId == id { NewTaskDraftStore.live.remove(task.draftId) }
-            FileDraftStore.shared.removeDrafts(environmentID: id)
-            RefusedOfflineApprovalStore.shared.forget(environmentID: id)
-            BotRosterDiskCache.shared.removeMachine(id)
-            await BotKnownFaces.shared.removeMachine(id)
+/// The app's shared stores around the restore. They keep in memory what they read, so they stop writing before the files are put
+/// back and read them again afterwards.
+struct DemoModeSharedStores {
+    var release: @MainActor (Set<String>) async -> Void
+    var reload: @MainActor () -> Void
+
+    static let live = DemoModeSharedStores(
+        release: { machineIDs in
+            ComposerDraftStore.live.pauseWrites()
+            NewTaskDraftStore.live.pauseWrites()
+            for id in machineIDs {
+                FileDraftStore.shared.removeDrafts(environmentID: id)
+                RefusedOfflineApprovalStore.shared.forget(environmentID: id)
+                BotRosterDiskCache.shared.removeMachine(id)
+                await BotKnownFaces.shared.removeMachine(id)
+            }
+            ThreadsTabFilterStore.shared.selection = .all
+            GoatMachineNameDirectory.shared.update([])
+            MultiHostBadgeCoordinator.shared.reset()
+        },
+        reload: {
+            ComposerDraftStore.live.reloadAndResumeWrites()
+            NewTaskDraftStore.live.reloadAndResumeWrites()
+            SettingsPreferences.app.reloadFromStorage()
         }
-        GoatBotOutbox.shared.keepOnly(paired: machineIDs)
-        GoatBotOutbox.shared.keepOnly(paired: [])
-        ComposerDraftStore.live.flushIfPending()
-        ThreadsTabFilterStore.shared.selection = .all
-        GoatMachineNameDirectory.shared.update([])
-        MultiHostBadgeCoordinator.shared.reset()
-    }
+    )
 }

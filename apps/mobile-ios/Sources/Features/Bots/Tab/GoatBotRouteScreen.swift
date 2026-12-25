@@ -127,7 +127,8 @@ public struct GoatBotRouteScreen: View {
         )
         GoatBotOutbox.shared.attach(workspace.client)
         GoatBotLiveVoiceMachineWatch.shared.follow(client: workspace.client)
-        model.outbox = .shared
+        // The shared outbox can write to the real database. A demo's messages live as long as its screen.
+        model.outbox = workspace.isDemoMode ? GoatBotOutbox() : .shared
         Self.request(route, on: model)
         model.navigation = Self.navigation(
             workspace: workspace,

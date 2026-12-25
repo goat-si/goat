@@ -297,6 +297,8 @@ struct WorkspacePadShell: View {
     private func restorePadSceneIfNeeded() {
         guard !hasRestoredPadScene else { return }
         hasRestoredPadScene = true
+        // The system keeps scene storage itself, so Demo Mode neither reads the real page from it nor leaves a sample one there.
+        if viewModel.isDemoMode { return }
         ensurePerSceneID()
         guard let snapshot = AdaptiveSceneSnapshot.decoded(from: persistedSceneJSON) else {
             persistPadSceneState()
@@ -309,6 +311,7 @@ struct WorkspacePadShell: View {
     }
 
     private func handlePadSceneHandoff(_ activity: NSUserActivity) {
+        if viewModel.isDemoMode { return }
         guard let snapshot = AdaptiveSceneSnapshot.from(userActivity: activity) else { return }
         hasRestoredPadScene = true
         if explicitSceneID == nil && !snapshot.sceneID.isEmpty {
@@ -321,6 +324,7 @@ struct WorkspacePadShell: View {
     }
 
     private func persistPadSceneState() {
+        if viewModel.isDemoMode { return }
         ensurePerSceneID()
         let snapshot = PadSceneRestorationCoordinator.capture(
             sceneID: effectiveSceneID,
