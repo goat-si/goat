@@ -1007,7 +1007,7 @@ html.dark .artifact-viewer { --artifact-paper: var(--fg-primary); }
 /* Shared by link: the header's mark says so with the number of live links. */
 .artifact-share { gap: 0.25rem; }
 .artifact-share-on { color: var(--fg-primary); }
-.artifact-share-count { font-size: 0.6875rem; font-variant-numeric: tabular-nums; font-weight: 600; line-height: 1rem; }
+.artifact-share-count { font-size: 0.75rem; font-variant-numeric: tabular-nums; font-weight: 600; line-height: 1rem; }
 .artifact-share-body { display: flex; flex-direction: column; font-size: 0.8125rem; gap: 1rem; line-height: 1.25rem; }
 .artifact-share-body section { display: flex; flex-direction: column; gap: 0.625rem; }
 .artifact-share-note { color: var(--fg-muted); font-size: 0.75rem; line-height: 1rem; }
