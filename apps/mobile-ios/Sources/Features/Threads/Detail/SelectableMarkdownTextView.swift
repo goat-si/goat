@@ -170,6 +170,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
     let onOpenURL: (URL) -> Void
     let onPerformMenuAction: (ThreadFeedLinkMenu.Action) -> Void
     var quote: MessageSelectionQuote? = nil
+    var bubbleMenu: MessageBubbleMenu? = nil
     /// Who wrote the words, which VoiceOver reads before them.
     var speaker: String? = nil
 
@@ -244,6 +245,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         coordinator.onOpenURL = { _ in }
         coordinator.onPerformMenuAction = { _ in }
         coordinator.quote = nil
+        coordinator.bubbleMenu = nil
     }
 
     private func needsApply(_ coordinator: Coordinator) -> Bool {
@@ -259,6 +261,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         context.coordinator.onOpenURL = onOpenURL
         context.coordinator.onPerformMenuAction = onPerformMenuAction
         context.coordinator.quote = quote
+        context.coordinator.bubbleMenu = bubbleMenu
         if view.accessibilityLabel != speaker { view.accessibilityLabel = speaker }
 
         if view.quoteFillColor != quoteFillColor || view.quoteBorderColor != quoteBorderColor {
@@ -364,6 +367,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         var onOpenURL: (URL) -> Void = { _ in }
         var onPerformMenuAction: (ThreadFeedLinkMenu.Action) -> Void = { _ in }
         var quote: MessageSelectionQuote?
+        var bubbleMenu: MessageBubbleMenu?
 
         func textView(
             _ textView: UITextView,
@@ -411,6 +415,7 @@ struct ThreadMarkdownProseSegmentView: View {
     @Environment(\.threadFeedHighlightInlineTokens) private var highlightInlineTokens
     @Environment(\.threadMarkdownIsTransient) private var isTransient
     @Environment(\.messageSelectionQuote) private var selectionQuote
+    @Environment(\.messageBubbleMenu) private var bubbleMenu
     @Environment(\.threadProseInk) private var ink
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var parentOpenURL
@@ -489,7 +494,8 @@ struct ThreadMarkdownProseSegmentView: View {
                 liveSizes: isTransient ? live.sizes(for: built.cacheKey) : nil,
                 onOpenURL: openFromTextView,
                 onPerformMenuAction: performLinkAction,
-                quote: selectionQuote
+                quote: selectionQuote,
+                bubbleMenu: bubbleMenu
             )
         } else {
             staticFallbackBody

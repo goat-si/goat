@@ -410,6 +410,52 @@
     pointer-events: auto;
   }
 }
+/* Inside a group of answers the row below the text reserves no space: it lies in the 24px gap to the next answer and shows on hover
+   or keyboard focus. Only the last answer of the group keeps its row. A touch pointer cannot hover, so there it stays visible in
+   the gap. */
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]) > :not([data-bot-slot]) > [data-thread-find-text]:has(table, pre, [data-markdown-mermaid], [data-live-visual], [data-chart-json], [data-genui-card], iframe) ~ [data-bot-slot="actions"],
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]) > :not([data-bot-slot]) > [data-thread-find-text][data-bot-visual="true"] ~ [data-bot-slot="actions"] {
+  grid-area: auto;
+  inset-block-start: 100%;
+  inset-inline-start: 0;
+  margin-top: -1px;
+  opacity: 0;
+  pointer-events: none;
+  position: absolute;
+}
+@container goat2-markdown-pane (max-width: 520px) {
+  [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]) > :not([data-bot-slot]) > [data-thread-find-text] ~ [data-bot-slot="actions"] {
+    grid-area: auto;
+    inset-block-start: 100%;
+    inset-inline-start: 0;
+    margin-top: -1px;
+    opacity: 0;
+    pointer-events: none;
+    position: absolute;
+  }
+}
+@media (max-width: 520px) {
+  [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]) > :not([data-bot-slot]) > [data-thread-find-text] ~ [data-bot-slot="actions"] {
+    grid-area: auto;
+    inset-block-start: 100%;
+    inset-inline-start: 0;
+    margin-top: -1px;
+    opacity: 0;
+    pointer-events: none;
+    position: absolute;
+  }
+}
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]):is(:hover, :focus-within) > :not([data-bot-slot]) > [data-thread-find-text] ~ [data-bot-slot="actions"][data-bot-slot],
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]) > :not([data-bot-slot]) > [data-thread-find-text] ~ [data-bot-slot="actions"][data-bot-slot]:has([data-copy-active="true"]) {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (pointer: coarse) {
+  [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]) > :not([data-bot-slot]) > [data-thread-find-text] ~ [data-bot-slot="actions"][data-bot-slot][data-bot-slot] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
 /* Hide v1's bottom meta row (Copy + time) now that hover actions attach right of the bubble; preserve any
    AssistantStatusBadge (e.g. Interrupted) when present in the meta container. */
 [data-bot-polish] [data-bot-calm-timeline] [data-bot-v1-meta]:not([data-bot-has-badge="true"]),
@@ -522,6 +568,13 @@ html[data-theme-background] [data-bot-polish] [data-bot-calm-timeline] [data-thr
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-gap="tight"] {
   padding-top: 24px;
+}
+/* Inside a group the gap belongs to the answer above, whose actions stand in it. */
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"]:is([data-bot-group="first"], [data-bot-group="middle"]) {
+  padding-bottom: 24px;
+}
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-gap="tight"]:is([data-bot-group="middle"], [data-bot-group="last"]) {
+  padding-top: 0;
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-bot-gap="speaker"] {
   padding-top: 28px;

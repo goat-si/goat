@@ -15,6 +15,7 @@ internal fun GoatBotEntryBody(
     entry: GoatBotEntry,
     position: GoatBotGroupPosition,
     showReceipt: Boolean,
+    hasFooter: Boolean,
     botName: String,
     canAnswer: Boolean,
     state: GoatBotFullUiState,
@@ -76,6 +77,7 @@ internal fun GoatBotEntryBody(
                     onQuote = onQuoteMessage,
                     onCopyFeedback = onCopyFeedback,
                     onActionError = onActionError,
+                    hasFooter = hasFooter,
                 )
             }
             // An open request is answered in the dock, with all its questions. Its card stays once it is answered.

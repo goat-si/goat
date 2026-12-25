@@ -73,7 +73,11 @@ extension MessageSelectionQuote {
 extension SelectableMarkdownTextView.Coordinator {
     @objc(textView:editMenuForTextInRange:suggestedActions:)
     func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
-        quote?.editMenu(for: textView.textStorage, range: range, suggested: suggestedActions)
+        let quoted = quote?.editMenu(for: textView.textStorage, range: range, suggested: suggestedActions)
+        guard let bubbleMenu else { return quoted }
+        var children = quoted?.children ?? suggestedActions
+        children.insert(bubbleMenu.submenu, at: min(quoted == nil ? 1 : 2, children.count))
+        return UIMenu(children: children)
     }
 }
 #endif
