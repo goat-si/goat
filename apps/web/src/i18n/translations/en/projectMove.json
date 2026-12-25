@@ -7,7 +7,7 @@
   "projectMove.noMatch": "No projects match",
   "projectMove.none": "No project",
   "projectMove.noneDetail": "Works in the default folder",
-  "projectMove.note": "The conversation stays. The working folder changes to the project's.",
+  "projectMove.note": "The messages stay. The working folder changes to the project's. Agents other than Codex continue in a new session with the recent history.",
   "projectMove.search": "Search projects",
   "projectMove.title": "Move to project"
 }

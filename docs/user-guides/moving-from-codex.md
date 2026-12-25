@@ -34,6 +34,8 @@ Open a thread's menu and choose **Move > Move to project…**. Pick a project, o
 project. Its side chats go along, the conversation stays, and the working folder changes to the project's folder.
 
 A thread cannot move while it is running or while it works in a worktree. Stop it, or switch it to the project folder first.
+A Codex thread keeps its session. Another agent starts a new session with the recent history, so a fork made with another
+agent stays in its folder: the history it began with would be lost.
 
 ## Links between threads
 

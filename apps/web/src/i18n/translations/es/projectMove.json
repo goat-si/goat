@@ -7,7 +7,7 @@
   "projectMove.noMatch": "Ningún proyecto coincide",
   "projectMove.none": "Sin proyecto",
   "projectMove.noneDetail": "Trabaja en la carpeta predeterminada",
-  "projectMove.note": "La conversación se conserva. La carpeta de trabajo pasa a ser la del proyecto.",
+  "projectMove.note": "Los mensajes se conservan. La carpeta de trabajo pasa a ser la del proyecto. Los agentes que no son Codex continúan en una sesión nueva con el historial reciente.",
   "projectMove.search": "Buscar proyectos",
   "projectMove.title": "Mover a un proyecto"
 }

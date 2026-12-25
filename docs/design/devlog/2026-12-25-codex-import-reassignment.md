@@ -155,7 +155,7 @@ interrupted. Turns made later in Codex do not appear in GOAT, and the guide says
 | Client core (Rust) | `contract_verify/tables.rs`, `rpc/remote_gates_tables.rs`, `rpc/tests_envelope.rs`, link parser, minted id shape `codex-<uuid>` |
 | Links | `threadLinks.ts`, `threadLinkPaste.ts`, `markdownPipeline.ts` allow list, `markdown_ffi/security.rs`, `goat2-client-markdown` |
 | Web, desktop | Lazy import dialog (Settings and the projects view, with a machine choice), lazy project picker, links, en and ko strings, fake host |
-| iOS, Android | Frame tables only (`MobileWireRoutingBridge.swift`, `MobileWireFfi.kt`) and their link parsers. Import and move screens are a follow-up |
+| iOS, Android | Links only, through the shared Markdown parser. The follow-up with the import and move screens also adds the three frames to the fallback tables for builds without the Rust core (`MobileWireRoutingBridge.swift`, `MobileWireFfi.kt`), which already lack `delete_finished_threads` |
 | Parity and docs | `surface-parity.json`, `client-parity-pairs.json` with a shared link vector, `docs/user-guides/moving-from-codex.md` |
 
 ## Tests
@@ -195,6 +195,17 @@ delete checks before it stops a run, and `partly_moved` is never replayed from t
 - The native Markdown parser turns a `codex://threads/<uuid>` link into the imported thread's id. The native apps have no
   `engineRef` fallback and no paste chip for it yet. That belongs to the mobile follow-up with the import and move screens.
 - Builds moved to a Linux lane machine on 2026-12-25 because the development Mac ran out of disk space.
+
+## Code review
+**Round 1** (independent, code reading only, `df36f35107`): FAIL, 0 P0, 1 P1, 3 P2, 5 P3. All nine were accepted.
+- P1: a fork whose session ends with its folder would lose the history it started with. The move is refused before anything is
+  written. Adding the source thread's history to the carryover would change rewinds too, so it is left for later.
+- P2: turns taken back in Codex stay out of the import, a folder on a drive that does not answer counts as missing, and the
+  scripts and details of a moved thread follow its real folder.
+- P3: the import applies the list's filters, reads receipts after it has the import lock, the dialog sends a repeated move and
+  says what a new session means, and the mobile row above is corrected.
+
+Codex's rollback event was taken from its public source. No session file on the development Mac has one.
 
 ## Verification proofs
 

@@ -7,7 +7,7 @@
   "projectMove.noMatch": "没有匹配的项目",
   "projectMove.none": "无项目",
   "projectMove.noneDetail": "在默认文件夹中工作",
-  "projectMove.note": "对话保持不变，工作文件夹会改为项目的文件夹。",
+  "projectMove.note": "消息保持不变，工作文件夹会改为项目的文件夹。Codex 以外的智能体会带着最近的历史记录在新会话中继续。",
   "projectMove.search": "搜索项目",
   "projectMove.title": "移至项目"
 }

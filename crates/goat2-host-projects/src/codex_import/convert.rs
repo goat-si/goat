@@ -6,6 +6,8 @@
 //! that holds a message, because the others repeat it. Raw user messages also hold context Codex
 //! added itself, which is left out.
 
+use std::collections::HashSet;
+
 use goat2_contracts::{
     CreationSource, InputAccepted, InputId, InputMode, InputSource, RunId, RunOutcome, ThreadId,
     TurnItem, TurnItemBody,
@@ -295,6 +297,15 @@ fn message_event(kind: &str, payload: &Value) -> Vec<Body> {
     }
 }
 
+/// How many of the latest turns the person took back, when `record` says so. Codex keeps their lines.
+pub fn turns_taken_back(record: &Value) -> Option<u64> {
+    let payload = record.get("payload")?;
+    (str_of(record, "type") == Some("event_msg")
+        && str_of(payload, "type") == Some("thread_rolled_back"))
+    .then(|| payload.get("num_turns").and_then(Value::as_u64))
+    .flatten()
+}
+
 /// Items of one form, in order, each with its time.
 #[derive(Default)]
 struct Form(Vec<(String, Body)>);
@@ -325,6 +336,8 @@ pub struct Converter {
     thread: ThreadId,
     clock: Clock,
     turn: Option<Turn>,
+    /// Codex's turn ids that already named a run.
+    turn_ids: HashSet<String>,
     runs: u32,
     next_item: u32,
     /// The model of the last turn.
@@ -339,6 +352,7 @@ impl Converter {
             thread,
             clock,
             turn: None,
+            turn_ids: HashSet::new(),
             runs: 0,
             next_item: 0,
             model: None,
@@ -436,6 +450,18 @@ impl Converter {
                 )
             }
             "turn_aborted" => self.end(at, RunOutcome::Interrupted),
+            // It names turns before it, so an open one ends here.
+            "thread_rolled_back" => {
+                let marked = self.turn.as_ref().is_some_and(|turn| turn.id.is_some());
+                self.end(
+                    at,
+                    if marked {
+                        RunOutcome::Interrupted
+                    } else {
+                        RunOutcome::Completed
+                    },
+                )
+            }
             "item_completed" => {
                 let bodies = finished_item(payload.get("item").unwrap_or(&Value::Null));
                 if bodies.is_empty() {
@@ -500,7 +526,9 @@ impl Converter {
             .into_iter()
             .find(Form::has_message)?;
         self.runs += 1;
-        let run_id = RunId::new(match &turn.id {
+        // A file may name one turn twice. Two runs never share an id.
+        let own = (turn.id).filter(|id| self.turn_ids.insert(id.clone()));
+        let run_id = RunId::new(match own {
             Some(id) => format!("codex-{id}"),
             None => format!("codex-turn-{}", self.runs),
         });

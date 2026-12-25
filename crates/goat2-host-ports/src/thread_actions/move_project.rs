@@ -75,6 +75,23 @@ pub fn loses_session(card: &ThreadCard) -> bool {
         .is_some_and(|engine| engine.driver != EngineDriver::Codex)
 }
 
+/// Whether a thread whose session ends with its folder can take its history along. Only its own runs
+/// go into the new session. `head` is its last run.
+pub fn keeps_history(card: &ThreadCard, head: Option<&RunId>) -> Result<(), Refusal> {
+    if card.forked_from.is_some() {
+        // The history a fork began with is in its session or its source thread, not in its own log.
+        return Err(refuse(
+            "This fork would lose the history it started with. Leave it in its folder, or start a new thread in the project.",
+        ));
+    }
+    if head.is_none() {
+        return Err(refuse(
+            "Send this thread its first message before moving it, or its history would be lost.",
+        ));
+    }
+    Ok(())
+}
+
 /// The lines that move `card`, written as one append. `new_folder` says the working folder really
 /// changes; without it the session stays. `head` is the thread's last run, read when
 /// [loses_session] holds.
@@ -107,15 +124,10 @@ pub fn events(
         ..ThreadChanged::default()
     }))];
     if new_folder && loses_session(card) {
-        // A session with no run yet (an unsent native fork) has no history here to carry over.
-        let Some(head) = head else {
-            return Err(refuse(
-                "Send this thread its first message before moving it, or its history would be lost.",
-            ));
-        };
+        keeps_history(card, head.as_ref())?;
         events.push(LogEvent::BranchSwitched(Box::new(BranchSwitched {
-            active_head_run_id: Some(head.clone()),
-            previous_head_run_id: Some(head),
+            active_head_run_id: head.clone(),
+            previous_head_run_id: head,
             rewound_before_run_id: None,
             execution_mode: BranchExecutionMode::ContextCarryover,
             engine_ref: None,

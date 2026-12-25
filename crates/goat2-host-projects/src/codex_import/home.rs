@@ -330,7 +330,7 @@ impl Desktop {
                 title: title.map_or_else(|| title_of(root), str::to_owned),
             });
         }
-        if Some(path) == person_home || path.starts_with(codex_home) || !path.is_dir() {
+        if Some(path) == person_home || path.starts_with(codex_home) || !super::is_folder(path) {
             return None;
         }
         Some(ProjectFolder {

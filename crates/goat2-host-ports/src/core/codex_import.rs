@@ -111,6 +111,9 @@ impl CodexImport {
                 resumes: false,
             },
         };
+        // Taken before the threads and receipts are read, so a delete while this import waited is seen.
+        let _one_import = matches!(step, Step::Import { .. })
+            .then(|| one_import.lock().unwrap_or_else(PoisonError::into_inner));
         let engine_sessions = (store.cards().into_iter())
             .filter_map(|card| card.engine_ref)
             .filter(|engine| engine.driver == EngineDriver::Codex)
@@ -145,7 +148,6 @@ impl CodexImport {
                 })
             }
             Step::Import { thread_ids } => {
-                let _one_import = one_import.lock().unwrap_or_else(PoisonError::into_inner);
                 importer::import(&host, store, &mut projects, &thread_ids, installed)
                     .map(|report| CommandValue {
                         codex_import: Some(Box::new(report)),

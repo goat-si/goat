@@ -7,7 +7,7 @@
   "projectMove.noMatch": "Aucun projet correspondant",
   "projectMove.none": "Aucun projet",
   "projectMove.noneDetail": "Travaille dans le dossier par défaut",
-  "projectMove.note": "La conversation est conservée. Le dossier de travail devient celui du projet.",
+  "projectMove.note": "Les messages sont conservés. Le dossier de travail devient celui du projet. Les agents autres que Codex continuent dans une nouvelle session avec l'historique récent.",
   "projectMove.search": "Rechercher des projets",
   "projectMove.title": "Déplacer vers un projet"
 }

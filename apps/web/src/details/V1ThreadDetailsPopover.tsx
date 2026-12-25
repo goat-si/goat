@@ -195,7 +195,7 @@ function Details({ card, threadId, agents, density, stamp }: {
   const { hostProjects, projectsUnavailable } = useNewThreadDraft();
   const projects = projectsForFeed(hostProjects);
   const [gitSnapshot, setGitSnapshot] = useState<GitStatusSnapshot | null>(null);
-  const byFolder = !card.machine && card.projectId == null ? projectOfFolder(card.engine.cwd, projects) : null;
+  const byFolder = !card.machine && card.projectId == null ? projectOfFolder(effectiveThreadCwd(card) ?? "", projects) : null;
   const projectId = ProjectId.make(card.projectId ?? byFolder?.id ?? GOAT2_SCRATCH_PROJECT_ID);
   const project = card.machine ? null : (projects.find((item) => item.id === projectId) ?? null);
   const writable = effectiveWritableThreadCwd(card);

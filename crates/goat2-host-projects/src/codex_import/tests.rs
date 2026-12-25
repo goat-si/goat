@@ -254,6 +254,14 @@ fn the_catalog_lists_a_persons_conversations_and_counts_the_rest() {
     assert_eq!(list.projects[0].folder, f.cwd());
     let only = catalog(&host, &store, &mut Projects::default(), Some(true), None);
     assert_eq!(only.threads.len(), 1);
+    // Asked for by id, what the list leaves out stays out.
+    let ids = [id(3), id(4), id(5), id(6)];
+    let report = import(&host, &store, &mut Projects::default(), &ids, &|_| {}).expect("import");
+    assert_eq!((report.imported, report.already_present), (0, 1));
+    assert_eq!(
+        reasons(&report),
+        [3, 4, 5].map(|n| (id(n), Why::NotFound)).to_vec()
+    );
     assert_eq!(before, f.snapshot(), "listing changed the Codex home");
 }
 
@@ -313,6 +321,64 @@ fn an_active_conversation_keeps_its_session_and_an_archived_one_carries_its_hist
         .collect();
     assert_eq!(texts, ["question 1", "answer"]);
     assert_eq!(before, f.snapshot(), "the import changed the Codex home");
+}
+
+#[test]
+fn a_turn_id_named_twice_makes_two_runs() {
+    let f = Fixture::new();
+    let mut lines = vec![f.meta(&id(1), json!({}))];
+    lines.extend(Fixture::turn("t1", "first", "answer"));
+    lines.extend(Fixture::turn("t1", "second", "answer"));
+    f.write(&id(1), false, &lines);
+    let store = f.store();
+    let report = import_ids(&f, &store, &[id(1)]);
+    assert_eq!((report.imported, report.runs_imported), (1, 2));
+    let run = |e: LogEvent| match e {
+        LogEvent::RunFinished(run) => Some(run.run_id.to_string()),
+        _ => None,
+    };
+    let runs: Vec<_> = events(&store, 1).into_iter().filter_map(run).collect();
+    assert_eq!(runs, ["codex-t1", "codex-turn-2"]);
+}
+
+#[test]
+fn turns_the_person_took_back_in_codex_stay_out() {
+    let f = Fixture::new();
+    let back = |turns: u32| {
+        event(
+            T2,
+            json!({"type": "thread_rolled_back", "num_turns": turns}),
+        )
+    };
+    let mut lines = vec![f.meta(&id(1), json!({}))];
+    for (turn, then) in [("t1", 0), ("t2", 0), ("t3", 2), ("t4", 0), ("t5", 1)] {
+        lines.extend(Fixture::turn(turn, &format!("ask {turn}"), "answer"));
+        if then > 0 {
+            lines.push(back(then));
+        }
+    }
+    f.write(&id(1), true, &lines);
+    // More than there are.
+    let mut all = vec![f.meta(&id(2), json!({}))];
+    all.extend(Fixture::turn("t1", "ask", "answer"));
+    all.push(back(9));
+    f.write(&id(2), true, &all);
+    let store = f.store();
+    assert_eq!(import_ids(&f, &store, &[id(1), id(2)]).imported, 2);
+    let asked = |n: u32| -> Vec<String> {
+        let text = |e: LogEvent| match e {
+            LogEvent::InputAccepted(input) => Some(input.text.clone()),
+            _ => None,
+        };
+        events(&store, n).into_iter().filter_map(text).collect()
+    };
+    assert_eq!(asked(1), ["ask t1", "ask t4"]);
+    assert!(asked(2).is_empty());
+    let thread = codex_thread_id(&id(1)).expect("id");
+    let carried = (store.fold(&thread).expect("fold").branch_state)
+        .and_then(|branch| branch.pending_carryover)
+        .map(|carry| carry.target_head_run_id.to_string());
+    assert_eq!(carried.as_deref(), Some("codex-t4"));
 }
 
 #[test]

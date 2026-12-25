@@ -59,7 +59,7 @@ export function ProjectMoveDialog({ client, card, feed, onClose }: {
 
   const move = async (projectId: string | null) => {
     if (moving) return;
-    if (projectId === card.projectId) return onClose();
+    // Also for the project it is in: that takes along side chats an earlier move left behind.
     setMoving(true);
     setError(null);
     const failed = t("projectMove.failed");

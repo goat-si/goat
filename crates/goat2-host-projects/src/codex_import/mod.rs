@@ -247,16 +247,62 @@ fn state(file: &SessionFile) -> Option<(u64, SystemTime)> {
     })
 }
 
-/// Read the whole session once: the model of its last turn, and whether that turn is still open.
-fn last_turn(file: &SessionFile) -> std::io::Result<(Option<String>, bool)> {
+/// Whether `path` is a folder. One on a drive that does not answer counts as missing, so it cannot hold
+/// up the import.
+pub(crate) fn is_folder(path: &Path) -> bool {
+    let folder = path.to_owned();
+    goat2_engine_api::fs_gate::probe_blocking(path, move || folder.is_dir()).unwrap_or(false)
+}
+
+/// What one reading of the whole session tells.
+struct Scan {
+    /// The model of the last turn.
+    model: Option<String>,
+    /// The last turn has not ended.
+    open: bool,
+    /// The person took turns back.
+    rewound: bool,
+}
+
+fn scan(file: &SessionFile) -> std::io::Result<Scan> {
     let mut converter = Converter::new(ThreadId::new("scan"), Clock::default());
+    let mut rewound = false;
     rollout::read(&file.path, &mut |line| {
         if let Line::Record(record) = line {
             converter.mark(&record);
+            rewound |= convert::turns_taken_back(&record).is_some();
         }
         ControlFlow::Continue(())
     })?;
-    Ok((converter.model.take(), converter.in_turn()))
+    Ok(Scan {
+        model: converter.model.take(),
+        open: converter.in_turn(),
+        rewound,
+    })
+}
+
+/// The runs, by their place in the file, that the person took back in Codex.
+fn taken_back(file: &SessionFile) -> std::io::Result<HashSet<usize>> {
+    let mut converter = Converter::new(ThreadId::new("scan"), Clock::default());
+    let (mut runs, mut kept, mut gone) = (0usize, Vec::new(), HashSet::new());
+    rollout::read(&file.path, &mut |line| {
+        let Line::Record(record) = line else {
+            return ControlFlow::Continue(());
+        };
+        if let Some(run) = converter.record(&record) {
+            kept.push((runs, run.input.is_some()));
+            runs += 1;
+        }
+        let mut turns = convert::turns_taken_back(&record).unwrap_or(0);
+        while turns > 0
+            && let Some((run, from_person)) = kept.pop()
+        {
+            gone.insert(run);
+            turns -= u64::from(from_person);
+        }
+        ControlFlow::Continue(())
+    })?;
+    Ok(gone)
 }
 
 /// Write one conversation into the staging store.
@@ -273,7 +319,20 @@ fn stage(
     }
     let before = state(file).ok_or(Why::NotFound)?;
     let head = home::head(file).ok_or(Why::Unreadable)?;
-    let (model, open) = last_turn(file).map_err(|_| Why::Unreadable)?;
+    // The list leaves these out too.
+    if head.origin != Origin::Person {
+        return Err(Why::NotFound);
+    }
+    let Scan {
+        model,
+        open,
+        rewound,
+    } = scan(file).map_err(|_| Why::Unreadable)?;
+    let gone = if rewound {
+        taken_back(file).map_err(|_| Why::Unreadable)?
+    } else {
+        HashSet::new()
+    };
     let quiet = SystemTime::now()
         .duration_since(before.1)
         .is_ok_and(|age| age > IN_USE_FOR);
@@ -292,7 +351,7 @@ fn stage(
     ]
     .into_iter()
     .flatten()
-    .find(|folder| Path::new(folder).is_absolute() && Path::new(folder).is_dir())
+    .find(|folder| Path::new(folder).is_absolute() && is_folder(Path::new(folder)))
     .unwrap_or(&host.default_cwd)
     .to_owned();
     let engine = (host.engine)(model.as_deref());
@@ -331,10 +390,15 @@ fn stage(
     let mut counts = Counts::default();
     let mut last: Option<(RunId, String)> = None;
     let mut failed = None;
+    let mut place = 0usize;
     let mut write = |run: Option<RunPlan>| -> ControlFlow<()> {
         let Some(run) = run else {
             return ControlFlow::Continue(());
         };
+        place += 1;
+        if gone.contains(&(place - 1)) {
+            return ControlFlow::Continue(());
+        }
         if let Err(detail) = staging.run(thread, &run, &|_| None, &mut counts) {
             failed = Some(detail);
             return ControlFlow::Break(());
@@ -416,6 +480,11 @@ pub fn import(
         }
         if host.known.recently_deleted.contains(&thread) {
             problems.push((id.clone(), Why::RecentlyDeleted));
+            continue;
+        }
+        // Another GOAT 2 thread already runs this session.
+        if (host.known.engine_sessions).contains(&id.to_ascii_lowercase()) {
+            report.already_present += 1;
             continue;
         }
         let Some(file) = files.get(&id.to_ascii_lowercase()) else {

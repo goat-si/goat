@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use goat2_contracts::{
-    EngineConfig, EngineDriver, EngineRef, FollowUpMode, LogEvent, ModelSelection, ProjectId,
-    RunFinished, RunId, RunOutcome, RunStarted, RuntimeMode, ThreadCard, ThreadChanged,
+    EngineConfig, EngineDriver, EngineRef, FollowUpMode, ForkedFrom, LogEvent, ModelSelection,
+    ProjectId, RunFinished, RunId, RunOutcome, RunStarted, RuntimeMode, ThreadCard, ThreadChanged,
     ThreadCreated, ThreadEnvMode, ThreadId, ThreadKind, ThreadWorkspace,
 };
 
@@ -121,6 +121,26 @@ impl Env {
     }
 }
 
+fn started(run: &str) -> LogEvent {
+    LogEvent::RunStarted(RunStarted {
+        run_id: RunId::new(run),
+        input_ids: Vec::new(),
+        generation: 1,
+        engine_ref: None,
+    })
+}
+
+fn finished(run: &str) -> LogEvent {
+    LogEvent::RunFinished(RunFinished {
+        run_id: RunId::new(run),
+        outcome: RunOutcome::Completed,
+        stopped_by: None,
+        reason: None,
+        token_usage: None,
+        model_unavailable: None,
+    })
+}
+
 fn session(driver: EngineDriver) -> Option<EngineRef> {
     Some(EngineRef {
         driver,
@@ -221,14 +241,7 @@ async fn a_thread_at_work_or_in_a_worktree_stays_where_it_is() {
     let env = Env::new().await;
     let a = env.project("a");
     let working = env.thread("working", "none", |_| {});
-    let run = RunId::new("run");
-    let started = LogEvent::RunStarted(RunStarted {
-        run_id: run.clone(),
-        input_ids: Vec::new(),
-        generation: 1,
-        engine_ref: None,
-    });
-    env.host.append(&working, vec![started]).unwrap();
+    env.host.append(&working, vec![started("run")]).unwrap();
     let apart = env.thread("apart", "none", |t| {
         t.workspace = Some(ThreadWorkspace {
             mode: ThreadEnvMode::Worktree,
@@ -253,15 +266,7 @@ async fn a_thread_at_work_or_in_a_worktree_stays_where_it_is() {
     }
     assert_eq!([&working, &apart].map(|id| env.card(id)), before);
     // Once the run ended the same move goes through.
-    let finished = LogEvent::RunFinished(RunFinished {
-        run_id: run,
-        outcome: RunOutcome::Completed,
-        stopped_by: None,
-        reason: None,
-        token_usage: None,
-        model_unavailable: None,
-    });
-    env.host.append(&working, vec![finished]).unwrap();
+    env.host.append(&working, vec![finished("run")]).unwrap();
     let moved = env.host.set_thread_project(&working, Some(&a), None).await;
     assert_eq!(moved.unwrap().project_id, Some(a));
     env.host.shutdown().await;
@@ -307,6 +312,44 @@ async fn side_chats_go_along_and_a_repeated_move_takes_the_ones_left_behind() {
         .await
         .unwrap();
     assert_eq!(env.card(&open).project_id, Some(a));
+    env.host.shutdown().await;
+}
+
+/// The history a fork began with is not in its own log, so a new session would not get it.
+#[tokio::test]
+async fn a_fork_that_would_lose_its_first_history_stays_with_its_side_chats() {
+    let env = Env::new().await;
+    let (a, same) = (env.project("a"), env.project("none"));
+    let fork = |t: &mut ThreadCreated| {
+        t.forked_from = Some(ForkedFrom {
+            thread_id: ThreadId::new("source"),
+            epoch: None,
+            seq: 9,
+            run_id: None,
+        });
+    };
+    let claude = env.thread("claude", "none", |t| {
+        fork(t);
+        t.engine_ref = session(EngineDriver::ClaudeAgent);
+    });
+    let side = env.thread("side", "none", |t| {
+        t.side_chat_of = Some(ThreadId::new("claude"))
+    });
+    env.host.append(&claude, vec![started("run")]).unwrap();
+    env.host.append(&claude, vec![finished("run")]).unwrap();
+    let before = [&claude, &side].map(|id| env.card(id));
+    let refused = env.host.set_thread_project(&claude, Some(&a), None).await;
+    assert_eq!(refused.unwrap_err().code, Reason::NotAllowed);
+    assert_eq!([&claude, &side].map(|id| env.card(id)), before);
+    // Its session stays with the folder, and a Codex session goes along to another one.
+    let moved = env.host.set_thread_project(&claude, Some(&same), None);
+    assert_eq!(moved.await.unwrap().project_id, Some(same));
+    let codex = env.thread("codex", "none", |t| {
+        fork(t);
+        t.engine_ref = session(EngineDriver::Codex);
+    });
+    let moved = env.host.set_thread_project(&codex, Some(&a), None).await;
+    assert_eq!(moved.unwrap().project_id, Some(a));
     env.host.shutdown().await;
 }
 

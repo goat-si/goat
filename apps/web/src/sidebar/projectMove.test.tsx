@@ -41,10 +41,10 @@ describe("ProjectMoveDialog", () => {
     await click("none");
     expect(command).toHaveBeenCalledWith({ type: "set_thread_project", threadId: "t1", projectId: null });
   });
-  it("sends nothing for the project the thread is in", async () => {
+  it("moves again to the project it is in, for side chats left behind", async () => {
     const { command, onClose, click } = show({});
     await click("a");
-    expect(command).not.toHaveBeenCalled();
+    expect(command).toHaveBeenCalledWith({ type: "set_thread_project", threadId: "t1", projectId: "a" });
     expect(onClose).toHaveBeenCalledOnce();
   });
   it("stays open and says why when the host refuses", async () => {

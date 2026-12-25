@@ -7,7 +7,7 @@
   "projectMove.noMatch": "Nenhum projeto corresponde",
   "projectMove.none": "Sem projeto",
   "projectMove.noneDetail": "Trabalha na pasta padrão",
-  "projectMove.note": "A conversa é mantida. A pasta de trabalho passa a ser a do projeto.",
+  "projectMove.note": "As mensagens são mantidas. A pasta de trabalho passa a ser a do projeto. Agentes que não são o Codex continuam em uma nova sessão com o histórico recente.",
   "projectMove.search": "Buscar projetos",
   "projectMove.title": "Mover para um projeto"
 }

@@ -116,6 +116,9 @@ impl Host {
             if card_is_busy(self, &card) {
                 return Err(busy());
             }
+            if rules::loses_session(&card) && self.folder_changes(&card, target).await {
+                rules::keeps_history(&card, self.last_run(id).await?.as_ref())?;
+            }
         }
         for id in &ids {
             (self.stop_idle_session_for_workspace(id).await).map_err(|()| busy())?;
