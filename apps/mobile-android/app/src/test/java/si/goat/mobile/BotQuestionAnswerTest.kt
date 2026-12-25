@@ -25,6 +25,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.chat.GoatBotChatScreen
+import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.bots.chat.GoatBotViewModelHolder
 import si.goat.mobile.features.settings.M4CResult
@@ -418,5 +419,108 @@ class BotQuestionAnswerTest {
             assertFalse(has("You answered: Dismissed"))
             assertFalse(has(send))
         }
+    }
+
+    private fun asksInSummary(id: String) {
+        page.put(line(3, "request.opened").put("requestId", id).put("kind", "question").put("origin", "agent").put("summary", "What should it be called?"))
+    }
+
+    /** An agent can ask with a summary and no question. The computer then reads the text, and an older one between them lets the text pass only with "answers". */
+    @Test
+    fun aSummaryWithoutAQuestionIsAnsweredWithWords() {
+        asksInSummary("sum")
+        chat {
+            assertTrue("${texts()}", settleUntil { has(submitForm) })
+            type("Canary", RuntimeEnvironment.getApplication().getString(R.string.b23t_input_custom))
+            click(submitForm)
+            val sent = answers().single()
+            assertEquals("answered", sent.getString("outcome"))
+            assertEquals("Canary", sent.optString("text"))
+            assertEquals("""{"sum":"Canary"}""", sent.optJSONObject("answers")?.toString())
+            assertAnswer(null, "Canary")
+        }
+    }
+
+    /** The log has the answer of another device, and the reply to mine never comes. */
+    @Test
+    fun anAnswerFromElsewhereIsNotCoveredByMine() {
+        asks("race", question("track", "Which track?", option("Beta", "b"), option("Nightly", "n")))
+        chat {
+            assertTrue(settleUntil { has("Nightly") })
+            click("Beta")
+            bridge.rpcResponder = { rpc ->
+                if (rpc.method == "resolve_request") {
+                    resolved("race") { put("outcome", "answered").put("answers", JSONObject().put("track", "n")) }
+                    throw IllegalStateException("no reply")
+                } else true to "{}"
+            }
+            click(send)
+            settle()
+            assertAnswer("B", "Nightly")
+            assertEquals("This question was already answered.", viewModel.uiState.value.actionErrorMessage)
+        }
+    }
+
+    private fun itemStarted(itemId: String, run: String?, vararg questions: JSONObject) =
+        emit(JSONObject().put("type", "item_started").put("threadId", "thr-bot").putOpt("runId", run).put("item", liveItem(itemId, *questions)))
+    private fun openAsks() = viewModel.uiState.value.snapshot!!.entries.filterIsInstance<GoatBotEntry.Bot>().filter { it.isQuestionOpen }.map { it.askId to it.options }
+
+    /** Until the request is here nobody can take an answer. What was chosen meanwhile stays. */
+    @Test
+    fun aChoiceMadeBeforeTheRequestCameStays() = chat {
+        itemStarted("item-7", "run-1", question("track", "Which track?", option("Beta", "b"), option("Nightly", "n")))
+        assertTrue("${texts()}", settleUntil { has("Nightly") })
+        click("Nightly")
+        assertFalse("nothing takes the answer yet", isEnabled(send))
+        assertFalse(has(RuntimeEnvironment.getApplication().getString(R.string.b23t_input_process_gone)))
+        live(line(5, "request.opened").put("requestId", "req-7").put("itemId", "item-7").put("kind", "question").put("runId", "run-1").put("summary", "Which track?"))
+        settle()
+        assertEquals(listOf("B. Nightly"), chosenLabels())
+        assertTrue(isEnabled(send))
+        click(send)
+        assertEquals("req-7", answers().single().getString("requestId"))
+        assertEquals("n", answers().single().getJSONObject("answers").get("track"))
+    }
+
+    @Test
+    fun aFormFilledInBeforeTheRequestCameStays() = chat {
+        val questions = arrayOf(question("track", "Which track?", option("Beta", "b"), option("Nightly", "n")), question("region", "Which region?", option("Europe", "eu"), option("Asia", "as")))
+        itemStarted("item-8", "run-1", *questions)
+        assertTrue("${texts()}", settleUntil { has("Europe") })
+        click("Nightly")
+        click("Europe")
+        assertFalse(isEnabled(submitForm))
+        live(line(5, "request.opened").put("requestId", "req-8").put("itemId", "item-8").put("kind", "question").put("runId", "run-1").put("summary", "Which track?"))
+        settle()
+        assertTrue(isEnabled(submitForm))
+        click(submitForm)
+        assertEquals("req-8", answers().single().getString("requestId"))
+        assertEquals("n" to "eu", answers().single().getJSONObject("answers").run { get("track") to get("region") })
+    }
+
+    @Test
+    fun theItemOfAnotherTurnDoesNotJoinAnOpenQuestion() = chat {
+        live(liveRequest(5, "req-1", "item-1", "run-1", question("track", "Which track?", option("Beta", "b"))))
+        itemStarted("item-1", "run-2", question("region", "Which region?", option("Europe", "eu")))
+        assertTrue("${texts()}", settleUntil { has("Europe") })
+        assertEquals(listOf("req-1" to listOf("Beta"), "codex:3:item-1" to listOf("Europe")), openAsks())
+    }
+
+    /** A wrong target is worse than two cards. */
+    @Test
+    fun withoutATurnAnotherQuestionDoesNotJoin() = chat {
+        live(liveRequest(5, "req-1", "item-1", "run-1", question("track", "Which track?", option("Beta", "b"))).apply { remove("runId") })
+        itemStarted("item-1", "run-9", question("region", "Which region?", option("Europe", "eu"), option("Asia", "as")))
+        assertTrue("${texts()}", settleUntil { has("Europe") })
+        assertEquals(listOf("req-1" to listOf("Beta"), "codex:3:item-1" to listOf("Europe", "Asia")), openAsks())
+    }
+
+    @Test
+    fun withoutATurnTheSameQuestionJoins() = chat {
+        val track = question("track", "Which track?", option("Beta", "b"))
+        live(liveRequest(5, "req-1", "item-1", "run-1", track).apply { remove("runId") })
+        itemStarted("item-1", "run-9", track)
+        settle()
+        assertEquals(listOf("req-1" to listOf("Beta")), openAsks())
     }
 }

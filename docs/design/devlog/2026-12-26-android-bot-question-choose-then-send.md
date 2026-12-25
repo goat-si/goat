@@ -38,6 +38,13 @@ into a notification.
   notification used to send `answers`, which `crates/goat2-host-core/src/core/actor/resolve.rs` refuses. Shown with a scratch host
   on 243dad5481. The decision stayed open, nothing was logged and the person saw no message. The Inbox was right already.
 - `text` no longer comes along with `answers`. The host told the asking agent the same answer again as a note.
+- An agent can ask with a summary and no question. The computer reads `answers` only when the request has questions
+  (`actor/resolve.rs`), so such an answer goes as `text`. It also has `answers` with the same words under the id of the request,
+  because `mcp/remote_dispatch/ui_control.rs` takes `text` alone for a decision and refuses it for a machine that does not know
+  typed decisions yet. A decision in own words stays `text` only, and so does a reply from a notification while its thread is
+  not loaded, when the phone cannot tell the two apart. The parsers remember that the question on the card was made from the
+  summary. Before, the agent only heard "answered", while the person saw success. The thread card did this on goat2 too.
+- A label typed into a notification is sent as the value of its option when exactly one option has that label.
 - A question or an option that is not found sends nothing and shows an error. The row number used to be sent.
 
 ## The way back
@@ -47,6 +54,9 @@ option, also when the answer came from the Inbox or another device, and the thre
 Only an answer that fits no option is shown as the person's own words. The outcome is read before the text, so a request that
 the host closed with a reason ("the run ended") is shown as withdrawn.
 
+When somebody else answered first, the answer in the log stays. The same answer counts as accepted. Another one stays on the
+card, and a message says that the question was already answered.
+
 A refused answer was written below the card of the thread, out of sight. It now stays in view.
 
 ## Found on the emulator
@@ -54,6 +64,9 @@ A refused answer was written below the card of the thread, out of sight. It now 
 - While a chat or thread is open, the item of a question and its request can arrive apart. They became two open questions, and
   an answer to the first went to an id the host does not know. They are one question now, in either order. The request alone
   has its questions as `restartQuestions`, which the thread and the bot chat read too.
+- The two parts are joined by item and turn. When the turn of one part is not known, only the same words and options join them,
+  because an answer to the wrong request is worse than two cards. An option chosen while only the item is there stays chosen
+  when the request arrives and still offers it. The button is off until then.
 - An answer that is in the log did not fail, even when the reply to it times out. The host holds the reply back for more than
   40 seconds when the answer starts a turn that asks again at once (seen with the scripted Codex of the test host). Not
   changed in the host.
@@ -76,9 +89,10 @@ On the `goat-dev` emulator with a scratch host, commit 36897c85088.
   Android. Own words reached the host as text.
 - Unmodified app, single choice on the card of a thread. The host had `{"track": "Nightly"}`, where 243dad5481 sent a list.
 - On the earlier commits 816c4bc895 and 99feb47f738, a decision by option and by own words.
-- Seen on the way: when an engine uses the same item ids again in a later turn, as the scripted Codex does after a restart,
-  the thread shows the later "Answered questions" line above its message, and only the last of the two replies. Not changed,
-  and not compared with the app before this branch.
+- Seen on the way: when an engine uses the same item ids again in a later turn, the thread shows the later "Answered
+  questions" line above its message, and only the last of the two replies. By reading, goat2 at 926720eed40 does the same. ACP
+  agents did this until 004bd930484, so older threads can hold such ids. It gets its own branch,
+  `fix/android-item-ids-per-turn`.
 - NOT RUN: a rotation by hand. The Compose test covers it.
 
 ## Left out

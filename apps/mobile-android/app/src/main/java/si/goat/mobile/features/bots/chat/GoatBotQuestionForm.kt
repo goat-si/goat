@@ -31,7 +31,10 @@ internal fun GoatBotQuestionForm(
     val drafts = rememberSaveable(entryId, saver = DraftSaver) { ThreadPendingRequestsState() }
     var collapsed by rememberSaveable(entryId) { mutableStateOf(false) }
     var edits by remember { mutableIntStateOf(0) }
-    val answers = remember(edits, drafts, form) { drafts.answersOrNull(form) }
+    val answers = remember(edits, drafts, form) {
+        drafts.adopt(form)
+        if (form.isItemOnly) null else drafts.answersOrNull(form)
+    }
     ThreadPendingQuestionCard(
         // Dismissing is for the thread and the Inbox, as on the card of a single question.
         request = form.copy(dismissible = false),

@@ -7,6 +7,7 @@ import si.goat.mobile.features.threads.PendingApproval
 import si.goat.mobile.features.threads.PendingUserInput
 import si.goat.mobile.features.threads.RequestResponseCapability
 import si.goat.mobile.features.threads.UserInputQuestion
+import si.goat.mobile.features.threads.answerValue
 import si.goat.mobile.features.threads.responseCapability
 
 /** RN `PendingApprovalCard.tsx:153-170,253-285`; pending membership protects stale requests. */
@@ -27,7 +28,7 @@ fun canRespondToUserInput(
     closed: Boolean,
     pendingIds: Set<String>,
 ): Boolean = request.requestId in pendingIds && request.responseCapability == RequestResponseCapability.LIVE &&
-    canOperate && !responding && !closed
+    canOperate && !responding && !closed && !request.isItemOnly
 
 /** RN `packages/goat2-client/src/shared/userInputDraft.ts:34-206`. */
 class ThreadPendingRequestsState {
@@ -40,6 +41,17 @@ class ThreadPendingRequestsState {
     fun saved(): String = JSONArray().apply {
         drafts.forEach { (key, draft) -> put(JSONObject().put("request", key.first).put("question", key.second).put("selected", JSONArray(draft.selected)).putOpt("custom", draft.custom)) }
     }.toString()
+
+    /** Takes over what was chosen or written before the request was here. A choice that is no longer offered is dropped. */
+    fun adopt(request: PendingUserInput) {
+        val before = request.itemOnlyId?.takeIf { it != request.requestId } ?: return
+        for (question in request.questions) {
+            val offered = question.options.map { it.answerValue() }
+            val key = request.requestId to question.id
+            drafts.remove(before to question.id)?.let { draft -> drafts.putIfAbsent(key, draft.copy(selected = draft.selected.filter { it in offered })) }
+            attachments.remove(before to question.id)?.let { attachments.putIfAbsent(key, it) }
+        }
+    }
 
     private fun changed(requestId: String) { versions[requestId] = (versions[requestId] ?: 0) + 1 }
     fun version(requestId: String): Long = versions[requestId] ?: 0

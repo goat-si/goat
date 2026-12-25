@@ -38,6 +38,8 @@ data class UserInputQuestion(
     val allowCustomAnswer: Boolean = true,
     val initialAnswer: String? = null,
     val required: Boolean = true,
+    /** The computer sent no question, only a summary, and this one shows it. It takes words, because the computer knows no question to file an answer under. */
+    val isFromSummary: Boolean = false,
 )
 data class PendingUserInput(
     val requestId: String,
@@ -46,6 +48,10 @@ data class PendingUserInput(
     val responseCapability: RequestResponseCapability = RequestResponseCapability.LIVE,
     /** A decision takes the id of one option or words, and never answers by question. */
     val isDecision: Boolean = false,
+    /** Only the item of the turn is here, not the request. The computer takes no answer yet. */
+    val isItemOnly: Boolean = false,
+    /** What [requestId] was while only the item was here. A choice made then is kept under it. */
+    val itemOnlyId: String? = null,
 )
 
 /** What answers a request. The computer takes a list only from a question that takes several, and every other answer as a text. */
@@ -54,7 +60,15 @@ internal sealed interface RequestAnswer {
 
     data class Option(val id: String) : RequestAnswer { override val outcome = "decided" }
     data class Words(val text: String) : RequestAnswer { override val outcome = "answered" }
+    /** The computer sent no question and reads the text. One between them that is older lets the text pass only with "answers", under the id of the request. */
+    data class ToSummary(val requestId: String, val text: String) : RequestAnswer { override val outcome = "answered" }
     data class ByQuestion(val answers: Map<String, InboxQuestionAnswer>) : RequestAnswer { override val outcome = "answered" }
+
+    companion object {
+        fun toSummary(requestId: String, answers: Map<String, InboxQuestionAnswer>) = ToSummary(
+            requestId, answers.values.joinToString(", ") { if (it is InboxQuestionAnswer.Multiple) it.values.joinToString(", ") else (it as InboxQuestionAnswer.Single).value },
+        )
+    }
 }
 
 /** [answers] go by question, each with the values of its options or the person's own words. */
@@ -64,12 +78,23 @@ internal fun PendingUserInput.answeredWith(answers: Map<String, List<String>>, i
         val option = questions.flatMap { it.options }.firstOrNull { it.value == answer }?.value
         return if (option != null && !isOwnWords) RequestAnswer.Option(option) else RequestAnswer.Words(answer)
     }
-    return RequestAnswer.ByQuestion(
-        answers.mapValues { (id, values) ->
-            val question = questions.firstOrNull { it.id == id }
-            val offered = question?.options.orEmpty().map { it.answerValue() }
-            if (question?.multiSelect == true && !isOwnWords && offered.containsAll(values)) InboxQuestionAnswer.Multiple(values)
-            else InboxQuestionAnswer.Single(values.joinToString(", "))
-        },
-    )
+    val byQuestion = answers.mapValues { (id, values) ->
+        val question = questions.firstOrNull { it.id == id }
+        val offered = question?.options.orEmpty().map { it.answerValue() }
+        if (question?.multiSelect == true && !isOwnWords && offered.containsAll(values)) InboxQuestionAnswer.Multiple(values)
+        else InboxQuestionAnswer.Single(values.joinToString(", "))
+    }
+    return if (questions.all { it.isFromSummary }) RequestAnswer.toSummary(requestId, byQuestion) else RequestAnswer.ByQuestion(byQuestion)
+}
+
+/** Words typed where no option can be tapped, as in a notification. The label of one option chooses it, and for a decision its id too. */
+internal fun PendingUserInput.answeredInWords(text: String): RequestAnswer {
+    val question = questions.first()
+    val named = question.options.filter { it.label.trim().equals(text, ignoreCase = true) }
+    val option = when {
+        isDecision -> question.options.firstOrNull { it.value.equals(text, ignoreCase = true) } ?: named.firstOrNull()
+        named.isEmpty() -> question.options.singleOrNull { it.value == text }
+        else -> named.singleOrNull()
+    }
+    return answeredWith(mapOf(question.id to listOf(option?.answerValue() ?: text)), isOwnWords = option == null)
 }

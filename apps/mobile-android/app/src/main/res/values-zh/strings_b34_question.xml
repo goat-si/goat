@@ -5,4 +5,5 @@
     <string name="b34_question_other_hint">输入你自己的回答</string>
     <string name="b34_question_answered">你的回答：%1$s</string>
     <string name="b34_question_send_own">提交回答</string>
+    <string name="b34_question_already_answered">此问题已有回答。</string>
 </resources>

@@ -708,6 +708,7 @@ internal object LiveRequestWire {
         when (answer) {
             is RequestAnswer.Option -> put("optionId", answer.id)
             is RequestAnswer.Words -> put("text", answer.text)
+            is RequestAnswer.ToSummary -> put("text", answer.text).put("answers", JSONObject().put(answer.requestId, answer.text))
             is RequestAnswer.ByQuestion -> put("answers", JSONObject().apply {
                 answer.answers.forEach { (id, value) ->
                     when (value) {

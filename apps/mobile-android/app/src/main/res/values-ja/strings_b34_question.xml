@@ -5,4 +5,5 @@
     <string name="b34_question_other_hint">自分で回答を入力</string>
     <string name="b34_question_answered">あなたの回答: %1$s</string>
     <string name="b34_question_send_own">回答を送信</string>
+    <string name="b34_question_already_answered">この質問にはすでに回答があります。</string>
 </resources>

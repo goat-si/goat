@@ -327,6 +327,8 @@ internal object LiveGoatBotFullSupport {
                                 isWithdrawn = ask?.isWithdrawn == true,
                                 allowsOwnAnswer = request?.questions?.first()?.allowCustomAnswer != false,
                                 isAwaited = request?.responseCapability != RequestResponseCapability.NOT_RESUMABLE,
+                                isRequestHere = request?.isItemOnly != true,
+                                questionKey = ask?.takeIf { it.isItemOnly || it.itemOnlyId != null }?.itemId?.let { itemId -> item.runId?.let { "question:$it:$itemId" } },
                             ),
                         )
                     }

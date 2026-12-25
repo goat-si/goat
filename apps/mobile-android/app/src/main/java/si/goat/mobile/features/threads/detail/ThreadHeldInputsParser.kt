@@ -418,6 +418,7 @@ internal object ThreadHeldInputsParser {
                                     question = summary.ifEmpty { "Input requested" },
                                     options = fallbackOptions,
                                     allowCustomAnswer = true,
+                                    isFromSummary = true,
                                 ),
                             )
                         }

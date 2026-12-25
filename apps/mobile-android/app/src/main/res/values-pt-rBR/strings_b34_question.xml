@@ -5,4 +5,5 @@
     <string name="b34_question_other_hint">Digite sua própria resposta</string>
     <string name="b34_question_answered">Sua resposta: %1$s</string>
     <string name="b34_question_send_own">Enviar resposta</string>
+    <string name="b34_question_already_answered">Esta pergunta já foi respondida.</string>
 </resources>

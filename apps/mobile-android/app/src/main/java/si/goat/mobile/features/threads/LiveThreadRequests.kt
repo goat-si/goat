@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads
 
+import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.features.inbox.InboxQuestionOption
 import si.goat.mobile.features.inbox.answerValue
 import org.json.JSONObject
@@ -17,11 +18,13 @@ internal fun ThreadDetailSnapshot.openApprovals(): List<PendingApproval> =
 internal fun InlineAskPayload.asRequest() = PendingUserInput(
     requestId = askId,
     questions = questions.ifEmpty {
-        listOf(UserInputQuestion(questionId, "", question, options.indices.mapNotNull(::optionAt), allowCustomAnswer = allowCustomAnswer))
+        listOf(UserInputQuestion(questionId, "", question, options.indices.mapNotNull(::optionAt), allowCustomAnswer = allowCustomAnswer, isFromSummary = isSummaryOnly))
     },
-    dismissible = dismissible,
+    dismissible = dismissible && !isItemOnly,
     responseCapability = capability,
     isDecision = isDecision,
+    isItemOnly = isItemOnly,
+    itemOnlyId = itemOnlyId,
 )
 
 /** What answers this option: its value, and its label only without one. As in the Inbox. */
@@ -34,18 +37,19 @@ internal fun InlineAskPayload.optionAt(index: Int): UserInputOption? {
     return known.getOrNull(index)?.takeIf { it.label.trim() == label } ?: known.firstOrNull { it.label.trim() == label } ?: UserInputOption(label)
 }
 
-/** The reply to an answer can come too late or get lost. The log then still says that the answer arrived. */
-internal fun ThreadDetailSnapshot?.hasAnswer(requestId: String): Boolean =
-    this?.items.orEmpty().any { it.ask?.askId == requestId && it.ask.selectedAnswer != null && !it.ask.isWithdrawn }
+/**
+ * The log can have an answer before the reply to mine is here, or without one. True when it is the answer in [params], false when somebody
+ * else gave another one first, and null when the log has none.
+ */
+internal fun ThreadDetailSnapshot?.isMyAnswerInLog(requestId: String, params: JSONObject): Boolean? {
+    val logged = this?.items.orEmpty().firstOrNull { it.ask?.askId == requestId && it.ask.selectedAnswer != null && !it.ask.isWithdrawn }?.ask ?: return null
+    val outcome = params.optString("outcome")
+    if (outcome != "answered" && outcome != "decided") return false
+    return logged.copy(selectedAnswer = LiveGoatCoreClientFeedParser.formatResolvedAnswer(params, outcome, logged)).shownAnswer() == logged.shownAnswer()
+}
 
 /** One answer to a request that asks a single question. */
 internal fun InlineAskPayload.answeredWith(answer: String) = mapOf(asRequest().questions.first().id to listOf(answer))
-
-/** Words typed where no option can be tapped, as in a notification. The id or the label of an option of a decision chooses it. */
-internal fun InlineAskPayload.answeredInWords(text: String): RequestAnswer {
-    val option = if (isDecision) asRequest().questions.first().options.firstOrNull { it.value.equals(text, ignoreCase = true) || it.label.trim().equals(text, ignoreCase = true) } else null
-    return if (option != null) asRequest().answeredWith(answeredWith(option.answerValue())) else asRequest().answeredWith(answeredWith(text), isOwnWords = true)
-}
 
 /** What the bot chat shows of an answer. [row] is its option, and [isOwnWords] is true only when no option fits. */
 internal data class ShownAnswer(val text: String, val row: Int?, val isOwnWords: Boolean)

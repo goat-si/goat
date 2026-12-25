@@ -193,4 +193,134 @@ class ThreadAnswerWireTest {
             scope.cancel()
         }
     }
+
+    private fun asksInSummary() {
+        page.put(line(3, "request.opened").put("requestId", "ask").put("kind", "question").put("origin", "agent").put("summary", "What should it be called?"))
+    }
+
+    /** An agent can ask with a summary and no question. The computer then reads the text, and an older one between them lets the text pass only with "answers". */
+    @Test
+    fun aSummaryWithoutAQuestionIsAnsweredWithWords() {
+        asksInSummary()
+        val client = client()
+        val sent = sent(mapOf(client.observeThread(thread).value!!.openQuestions().single().questions.single().id to listOf("Canary")), client)
+        assertEquals("answered", sent.getString("outcome"))
+        assertEquals("Canary", sent.optString("text"))
+        assertEquals("""{"ask":"Canary"}""", sent.optJSONObject("answers")?.toString())
+    }
+
+    private fun fromNotification(text: String): JSONObject {
+        val client = client()
+        assertEquals(CoreActionResult.Accepted, runBlocking { client.answerInlineAsk(thread, "ask", text, emptyList()) })
+        return JSONObject(bridge.sentRpcs.single { it.method == "resolve_request" }.paramsJson)
+    }
+
+    @Test
+    fun aSummaryWithoutAQuestionIsAnsweredFromANotification() {
+        asksInSummary()
+        val sent = fromNotification("Canary")
+        assertEquals("Canary", sent.optString("text"))
+        assertEquals("""{"ask":"Canary"}""", sent.optJSONObject("answers")?.toString())
+    }
+
+    /** The phone cannot tell a decision from a question here, and the computer refuses "answers" on a decision. */
+    @Test
+    fun aRequestThatIsNotLoadedGetsOnlyTheWords() {
+        asks(question("track", options("Beta" to "b")))
+        val client = client()
+        runBlocking { client.answerInlineAsk(thread, "not-loaded", "Canary", emptyList()) }
+        val sent = JSONObject(bridge.sentRpcs.single { it.method == "resolve_request" }.paramsJson)
+        assertEquals("Canary", sent.optString("text"))
+        assertFalse("$sent", sent.has("answers"))
+    }
+
+    @Test
+    fun aLabelTypedIntoANotificationIsItsOption() {
+        asks(question("track", options("Beta" to "b", "Production" to "prod")))
+        assertEquals("prod", fromNotification("production").getJSONObject("answers").get("track"))
+    }
+
+    @Test
+    fun aLabelOfTwoOptionsStaysAsTyped() {
+        asks(question("track", options("Same" to "a", "Same" to "b")))
+        assertEquals("Same", fromNotification("Same").getJSONObject("answers").get("track"))
+    }
+
+    /** The log has the answer [theirs] of another device before the [reply] to mine, which is "b". */
+    private fun answeredElsewhere(theirs: String, reply: () -> Pair<Boolean, String>): Pair<CoreActionResult, String?> {
+        asks(question("track", options("Beta" to "b", "Nightly" to "n")))
+        val client = client()
+        bridge.rpcResponder = { rpc ->
+            if (rpc.method != "resolve_request") true to "{}" else {
+                val line = line(4, "request.resolved").put("requestId", "ask").put("outcome", "answered").put("answers", JSONObject().put("track", theirs))
+                bridge.emitInboundFrame("env-1", "sock-1", JSONObject().put("type", "thread_event_batch").put("threadId", "thr-1").put("lines", JSONArray().put(line)).toString())
+                reply()
+            }
+        }
+        val result = runBlocking { client.submitUserInput(thread, "ask", mapOf("track" to listOf("b"))) }
+        return result to client.observeThread(thread).value!!.items.first { it.ask != null }.ask!!.selectedAnswer
+    }
+
+    @Test
+    fun anAnswerFromElsewhereIsNotCoveredByMineWithoutAReply() {
+        val (result, shown) = answeredElsewhere("n") { error("no reply") }
+        assertEquals("n", shown)
+        assertEquals("This question was already answered.", (result as? CoreActionResult.Rejected)?.message)
+    }
+
+    @Test
+    fun anAnswerFromElsewhereIsNamedWhenMineIsRefused() {
+        val (result, shown) = answeredElsewhere("n") { false to JSONObject().put("code", "request_not_found").put("message", "request is not open").toString() }
+        assertEquals("n", shown)
+        assertEquals("This question was already answered.", (result as? CoreActionResult.Rejected)?.message)
+    }
+
+    @Test
+    fun theSameAnswerFromElsewhereCountsAsMine() {
+        assertEquals(CoreActionResult.Accepted to "b", answeredElsewhere("b") { error("no reply") })
+    }
+
+    /** Until the request is here nobody can take an answer. What was chosen meanwhile stays. */
+    @Test
+    @Config(qualifiers = "en-w411dp-h891dp-xhdpi")
+    fun aChoiceMadeBeforeTheRequestCameStays() {
+        page.put(line(2, "run.started").put("runId", "run-1").put("inputIds", JSONArray()))
+        bridge.rpcResponder = { rpc -> true to if (rpc.method == "read_page") JSONObject().put("lines", page).put("hasMore", false).toString() else "{}" }
+        val client = LiveGoatCoreClient(PenChannel.DEV, bridge, ioDispatcher = Dispatchers.Main.immediate)
+        fun emit(frame: JSONObject) = bridge.emitInboundFrame("env-1", "sock-1", frame.put("threadId", "thr-1").toString())
+        bridge.emitInboundFrame("env-1", "sock-1", JSONObject().put("type", "phone_hello").put("environmentId", "env-1").toString())
+        client.observeThread(thread)
+        repeat(20) { ShadowLooper.idleMainLooper() }
+        val item = JSONObject().put("id", "item-1").put("requestId", "codex:3:item-1").put("type", "user_input_request").put("questions", JSONArray().put(question("track", options("Beta" to "b", "Nightly" to "n"))))
+        emit(JSONObject().put("type", "item_started").put("runId", "run-1").put("item", item))
+        cardOf(client) { controller ->
+            assertTrue("${texts()}", settleUntil { has("Nightly") })
+            click("Nightly")
+            assertFalse("nothing takes the answer yet", isEnabled("Submit answers"))
+            val request = line(5, "request.opened").put("requestId", "req-1").put("itemId", "item-1").put("kind", "question").put("runId", "run-1").put("summary", "Which?")
+            emit(JSONObject().put("type", "thread_event_batch").put("lines", JSONArray().put(request)))
+            assertTrue("${controller.uiState.value.question}", settleUntil { isEnabled("Submit answers") })
+            click("Submit answers")
+            val sent = JSONObject(bridge.sentRpcs.single { it.method == "resolve_request" }.paramsJson)
+            assertEquals("req-1", sent.getString("requestId"))
+            assertEquals("n", sent.getJSONObject("answers").get("track"))
+        }
+    }
+
+    private fun cardOf(client: LiveGoatCoreClient, verify: Beta25TestScreen.(ThreadFeedController) -> Unit) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val controller = ThreadFeedController(thread, client, scope)
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})
+        val screen = Beta25TestScreen {
+            GoatNativeTheme {
+                CompositionLocalProvider(LocalGoatNavigator provides navigator) {
+                    ProvideRichContent(RichContentScope(client, "env-1", "thr-1", "Mac")) {
+                        val feed by controller.uiState.collectAsState()
+                        ThreadPendingRequestSlot(feed, controller, "env-1", client, onStop = {})
+                    }
+                }
+            }
+        }
+        try { screen.verify(controller) } finally { screen.close(); scope.cancel() }
+    }
 }

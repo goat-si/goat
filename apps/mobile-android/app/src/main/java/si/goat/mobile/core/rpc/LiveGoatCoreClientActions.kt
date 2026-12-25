@@ -2,7 +2,8 @@ package si.goat.mobile.core.rpc
 
 import si.goat.mobile.features.inbox.InboxQuestionAnswer
 import si.goat.mobile.features.threads.detail.REQUEST_NOT_FOUND_REASON
-import si.goat.mobile.features.threads.hasAnswer
+import si.goat.mobile.features.threads.asRequest
+import si.goat.mobile.features.threads.isMyAnswerInLog
 import si.goat.mobile.features.threads.openQuestions
 import si.goat.mobile.features.threads.answeredWith
 import si.goat.mobile.features.threads.answeredInWords
@@ -100,18 +101,17 @@ internal class LiveGoatCoreClientActions(
         }
         val scoped = runtime.resolveScopedThreadId(threadId)
         val ask = threadFlows[scoped.compositeId]?.value?.items?.firstOrNull { it.ask?.askId == askId }?.ask
-        val questionId = ask?.questionId?.takeIf { it.isNotBlank() } ?: runtime.frames.askQuestionId(askId)
-        val answer = when {
-            ask?.isDecision == true -> ask.answeredInWords(trimmed)
-            // Under a wrong id an answer counts as none given.
-            questionId == null || questionId == askId -> RequestAnswer.Words(trimmed)
-            else -> RequestAnswer.ByQuestion(mapOf(questionId to InboxQuestionAnswer.Single(trimmed)))
+        val request = ask?.asRequest() ?: threadFlows[scoped.compositeId]?.value?.pendingUserInputs?.firstOrNull { it.requestId == askId }
+        val answer = request?.answeredInWords(trimmed) ?: run {
+            // The thread is not loaded. Under a wrong id an answer counts as none given, and this can be a decision, which takes only words.
+            val questionId = runtime.frames.askQuestionId(askId)?.takeIf { it != askId }
+            if (questionId == null) RequestAnswer.Words(trimmed) else RequestAnswer.ByQuestion(mapOf(questionId to InboxQuestionAnswer.Single(trimmed)))
         }
         val params = LiveRequestWire.answer(scoped.threadId, askId, answer)
-        val result = resolveRequestOrQueue(scoped.environmentId.ifBlank { null }, scoped.threadId, params)
+        val result = settled(scoped.compositeId, params, resolveRequestOrQueue(scoped.environmentId.ifBlank { null }, scoped.threadId, params))
         if (result == CoreActionResult.Accepted) {
             updateThreadItems(scoped.compositeId) { item ->
-                if (item.ask?.askId == askId) item.copy(ask = item.ask.copy(selectedAnswer = (answer as? RequestAnswer.Option)?.id ?: trimmed)) else item
+                if (item.ask?.askId == askId && item.ask.selectedAnswer == null) item.copy(ask = item.ask.copy(selectedAnswer = (answer as? RequestAnswer.Option)?.id ?: trimmed)) else item
             }
         }
         return result
@@ -124,10 +124,10 @@ internal class LiveGoatCoreClientActions(
             put("requestId", askId)
             put("outcome", "cancel")
         }
-        val result = resolveRequestOrQueue(scoped.environmentId.ifBlank { null }, scoped.threadId, params)
+        val result = settled(scoped.compositeId, params, resolveRequestOrQueue(scoped.environmentId.ifBlank { null }, scoped.threadId, params))
         if (result == CoreActionResult.Accepted) {
             updateThreadItems(scoped.compositeId) { item ->
-                if (item.ask?.askId == askId) item.copy(ask = item.ask.copy(selectedAnswer = LiveGoatCoreClientFeedParser.DISMISSED, isWithdrawn = true)) else item
+                if (item.ask?.askId == askId && item.ask.selectedAnswer == null) item.copy(ask = item.ask.copy(selectedAnswer = LiveGoatCoreClientFeedParser.DISMISSED, isWithdrawn = true)) else item
             }
         }
         return result
@@ -525,17 +525,25 @@ internal class LiveGoatCoreClientActions(
         return CoreValueResult.Success(snapshot)
     }
 
+    /** The log knows best. Mine counts when it has the same answer, and when somebody answered first the log's answer stays and is said. */
+    private fun settled(threadKey: String, params: JSONObject, sent: CoreActionResult): CoreActionResult =
+        if (sent == CoreActionResult.Accepted || sent is CoreActionResult.QueuedOffline) sent
+        else when (threadFlows[threadKey]?.value.isMyAnswerInLog(params.optString("requestId"), params)) {
+            true -> CoreActionResult.Accepted
+            false -> CoreActionResult.Rejected(runtime.alreadyAnsweredError(), reason = "already_answered")
+            null -> sent
+        }
+
     // Keep the mirrored #6558 request state in sync until request.resolved arrives.
     private suspend fun resolveThreadRequest(threadId: String, params: JSONObject): CoreActionResult {
         val scoped = runtime.resolveScopedThreadId(threadId)
         val resolvedId = params.optString("requestId", "").trim()
-        val sent = resolveRequestOrQueue(scoped.environmentId.ifBlank { null }, scoped.threadId, params)
-        val result = if (sent is CoreActionResult.Unavailable && threadFlows[scoped.compositeId]?.value.hasAnswer(resolvedId)) CoreActionResult.Accepted else sent
+        val result = settled(scoped.compositeId, params, resolveRequestOrQueue(scoped.environmentId.ifBlank { null }, scoped.threadId, params))
         if (result == CoreActionResult.Accepted) {
             threadFlows[scoped.compositeId]?.update { current ->
                 current?.let {
                     val updated = it.items.toMutableList()
-                    LiveGoatCoreClientFeedParser.applyRequestResolution(params, updated)
+                    if (it.isMyAnswerInLog(resolvedId, params) == null) LiveGoatCoreClientFeedParser.applyRequestResolution(params, updated)
                     it.copy(
                         items = updated,
                         pendingApprovals = if (resolvedId.isEmpty()) it.pendingApprovals else it.pendingApprovals.filterNot { a -> a.requestId == resolvedId },
@@ -567,7 +575,7 @@ internal class LiveGoatCoreClientActions(
             )
         }
         val scoped = runtime.resolveScopedThreadId(threadId)
-        val request = threadFlows[scoped.compositeId]?.value?.openQuestions()?.firstOrNull { it.requestId == requestId }
+        val request = threadFlows[scoped.compositeId]?.value?.openQuestions()?.firstOrNull { it.requestId == requestId && !it.isItemOnly }
             ?: return CoreActionResult.Rejected("This question is no longer open.", reason = REQUEST_NOT_FOUND_REASON)
         return resolveThreadRequest(threadId, LiveRequestWire.answer(scoped.threadId, requestId, request.answeredWith(answers)))
     }

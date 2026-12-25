@@ -133,6 +133,10 @@ data class InlineAskPayload(
     val itemId: String? = null,
     /** Only the item is here yet. [askId] is then an id of the engine, which the computer takes no answer for. */
     val isItemOnly: Boolean = false,
+    /** What [askId] was while only the item was here. */
+    val itemOnlyId: String? = null,
+    /** The computer sent no question, only a summary. */
+    val isSummaryOnly: Boolean = false,
     val multiSelect: Boolean = false,
 )
 

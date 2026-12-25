@@ -14,6 +14,7 @@ import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
 import si.goat.mobile.features.threads.WorkStallNoticePayload
+import si.goat.mobile.features.threads.asRequest
 import si.goat.mobile.features.threads.approvalDetails
 import si.goat.mobile.features.threads.detail.ThreadHeldInputsParser
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
@@ -269,9 +270,8 @@ internal object LiveGoatCoreClientFeedParser {
     fun formatResolvedAnswer(obj: JSONObject, outcome: String, ask: InlineAskPayload? = null): String? {
         obj.optJSONObject("answers")?.takeIf { it.length() > 0 }?.let { answersObj ->
             val parts = buildList {
-                val keys = answersObj.keys()
-                while (keys.hasNext()) {
-                    val key = keys.next()
+                // In the order of the questions, whatever order the computer wrote them in.
+                for (key in ask?.questions.orEmpty().map { it.id }.filter(answersObj::has) + answersObj.keys().asSequence().filter { key -> ask?.questions.orEmpty().none { it.id == key } }) {
                     val values = answersObj.optJSONArray(key)
                     val v = if (values == null) answersObj.optNonNullString(key).trim()
                     else (0 until values.length()).joinToString(", ") { values.optString(it) }
@@ -299,12 +299,17 @@ internal object LiveGoatCoreClientFeedParser {
         }
     }
 
-    /** The item of a question and its request come apart while a turn runs, in any order. Items are counted anew in every turn. */
+    /**
+     * The item of a question and its request come apart while a turn runs, in any order. Items are counted anew in every turn, so without the
+     * turn of both only the same words join them. An answer to the wrong request is worse than two cards.
+     */
     private fun ThreadFeedItem.asksSameAs(other: ThreadFeedItem): Boolean {
         val mine = ask ?: return false
         val theirs = other.ask ?: return false
         if (mine.itemId == null || mine.itemId != theirs.itemId || (!mine.isItemOnly && !theirs.isItemOnly)) return false
-        return if (runId != null && other.runId != null) runId == other.runId else mine.selectedAnswer == null
+        if (runId != null && other.runId != null) return runId == other.runId
+        fun InlineAskPayload.words() = asRequest().questions.map { question -> question.question.trim() to question.options.map { it.label.trim() to it.value } }
+        return mine.selectedAnswer == null && theirs.selectedAnswer == null && mine.words() == theirs.words()
     }
 
     fun insertOrDeduplicateDecisionItem(item: ThreadFeedItem, target: MutableList<ThreadFeedItem>, prepend: Boolean) {
@@ -343,6 +348,8 @@ internal object LiveGoatCoreClientFeedParser {
                     askId = requestId,
                     itemId = existingAsk?.itemId ?: nextAsk.itemId,
                     isItemOnly = nextAsk.isItemOnly && existingAsk?.isItemOnly != false,
+                    itemOnlyId = nextAsk.itemOnlyId ?: existingAsk?.itemOnlyId ?: existingAsk?.askId?.takeIf { existingAsk.isItemOnly && !nextAsk.isItemOnly },
+                    isSummaryOnly = nextAsk.isSummaryOnly && existingAsk?.isSummaryOnly != false,
                     questions = nextAsk.questions.ifEmpty { existingAsk?.questions.orEmpty() },
                     capability = if (existingAsk?.capability == RequestResponseCapability.NOT_RESUMABLE) existingAsk.capability else nextAsk.capability,
                     question = if (nextAsk.question.length > (existingAsk?.question?.length ?: 0) && nextAsk.question != "Input requested") nextAsk.question else existingAsk?.question ?: nextAsk.question,
@@ -514,6 +521,7 @@ internal object LiveGoatCoreClientFeedParser {
                         optionIdToLabel = idToLabel,
                         isDecision = reqKind == "decision",
                         itemId = obj.optNonNullString("itemId").trim().ifEmpty { null },
+                        isSummaryOnly = q0?.optNonNullString("id").isNullOrBlank(),
                     ),
                     runId = runId, createdAtEpochMs = tsMs, seq = itemSeq,
                 )

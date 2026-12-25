@@ -5,4 +5,5 @@
     <string name="b34_question_other_hint">원하는 답변을 입력해요</string>
     <string name="b34_question_answered">내 답변: %1$s</string>
     <string name="b34_question_send_own">답변 보내기</string>
+    <string name="b34_question_already_answered">이미 답변한 질문이에요.</string>
 </resources>

@@ -94,6 +94,8 @@ data class GoatBotWorkResult(
 
 sealed interface GoatBotEntry {
     val id: String
+    /** Stays the same while an entry stands in the chat, also when its [id] changes. */
+    val rowKey: String get() = id
     val createdAtMillis: Long
     val side: GoatBotSide
 
@@ -142,11 +144,16 @@ sealed interface GoatBotEntry {
         val allowsOwnAnswer: Boolean = true,
         /** False when the engine that asked is gone. An answer would reach nobody. */
         val isAwaited: Boolean = true,
+        /** False while only the item of the turn is here. An option can be chosen then, and sent once the request came. */
+        val isRequestHere: Boolean = true,
+        /** The turn and the item of a question that was here before its request. The request brings a new [id], and what was chosen has to stay. */
+        val questionKey: String? = null,
         /** Closed without an answer. */
         val isWithdrawn: Boolean = false,
         val failure: GoatBotFailure? = null,
     ) : GoatBotEntry {
         override val side: GoatBotSide = GoatBotSide.BOT
+        override val rowKey: String get() = questionKey ?: id
         val isQuestionOpen: Boolean
             get() = isQuestion && !isWithdrawn && answerIndex == null && answeredText.isNullOrBlank()
         val isQuestion: Boolean get() = options.isNotEmpty() || form != null
@@ -242,7 +249,7 @@ sealed interface GoatBotChatRow {
         val hasFooter: Boolean = true,
     ) : GoatBotChatRow {
         override val key: String
-            get() = entry.id
+            get() = entry.rowKey
     }
 }
 

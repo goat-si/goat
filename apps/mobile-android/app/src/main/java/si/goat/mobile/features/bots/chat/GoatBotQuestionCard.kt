@@ -65,10 +65,10 @@ internal fun GoatBotQuestionCard(
     val open = entry.isQuestionOpen
     // The option itself and never its row: after a restore another option can stand there.
     val choiceKeys = entry.options.mapIndexed { index, option -> "${entry.optionValues?.getOrNull(index) ?: option}\n$option" }
-    var chosenKey by rememberSaveable(entry.id) { mutableStateOf<String?>(null) }
+    var chosenKey by rememberSaveable(entry.rowKey) { mutableStateOf<String?>(null) }
     val chosen = choiceKeys.indexOf(chosenKey).takeIf { it >= 0 }
-    var freeformOpen by rememberSaveable(entry.id) { mutableStateOf(false) }
-    var freeformText by rememberSaveable(entry.id) { mutableStateOf("") }
+    var freeformOpen by rememberSaveable(entry.rowKey) { mutableStateOf(false) }
+    var freeformText by rememberSaveable(entry.rowKey) { mutableStateOf("") }
     // Only an answer that landed clears them, never one that failed.
     LaunchedEffect(open) {
         if (!open) {
@@ -118,7 +118,7 @@ internal fun GoatBotQuestionCard(
                 }
             }
             val ownAnswer = onAnswerFreeform.takeIf { freeformOpen && entry.allowsOwnAnswer }
-            val ready = canAnswer && !isSending && if (ownAnswer != null) freeformText.isNotBlank() else chosen != null
+            val ready = canAnswer && entry.isRequestHere && !isSending && if (ownAnswer != null) freeformText.isNotBlank() else chosen != null
             val send = { if (ready) ownAnswer?.invoke(freeformText.trim()) ?: chosen?.let(onAnswer) }
             if (ownAnswer != null) OwnAnswerField(freeformText, { freeformText = it }, enabled = canAnswer && !isSending, onSend = { send() })
             PendingActionButton(

@@ -85,7 +85,7 @@ internal fun GoatBotEntryBody(
             val docked = entry.isQuestionOpen && LocalBotChatRequests.current.any { it.requestId == entry.askId }
             if (entry.form != null && entry.isQuestionOpen && !docked) {
                 GoatBotQuestionForm(
-                    entryId = entry.id,
+                    entryId = entry.rowKey,
                     form = entry.form,
                     canAnswer = canAnswer && onAnswerForm != null,
                     isSending = entry.id in state.answeringMessageIds,
