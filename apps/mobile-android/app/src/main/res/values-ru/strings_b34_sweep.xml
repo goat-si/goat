@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b34_open_files">Открыть файлы</string>
+    <string name="b34_close_files">Закрыть файлы</string>
+    <string name="b34_open_terminal_running">Открыть терминал (запущено: %1$d)</string>
+    <string name="b34_open_git">Открыть действия Git</string>
+    <string name="b34_merge_back">Объединить с исходной веткой</string>
+    <string name="b34_return_to_chat">Вернуться в чат</string>
+    <string name="b34_side_chat">Боковой чат</string>
+    <string name="b34_back_to_main">Вернуться в основной тред</string>
+    <string name="b34_archive_side_chat">Архивировать боковой чат</string>
+    <string name="b34_restore_workspace">Восстановить рабочее пространство</string>
+    <string name="b34_goal_pause">Приостановить цель</string>
+    <string name="b34_goal_resume">Возобновить цель</string>
+    <string name="b34_resume_queue">Возобновить очередь</string>
+    <string name="b34_resume_run">Возобновить запуск</string>
+    <string name="b34_ask_follow">Попросить бота следить…</string>
+    <string name="b34_run_script">Запустить %1$s</string>
+    <string name="b34_more_actions">Другие действия</string>
+    <string name="b34_voice_start">Начать голосовой режим Live</string>
+    <string name="b34_voice_open">Открыть голосовой режим Live</string>
+    <string name="b34_bot_no_model">На %1$s нет модели для нового бота</string>
+</resources>

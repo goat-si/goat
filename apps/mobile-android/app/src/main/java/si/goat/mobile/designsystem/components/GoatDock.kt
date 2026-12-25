@@ -53,6 +53,7 @@ import si.goat.mobile.designsystem.theme.icon
 import si.goat.mobile.designsystem.theme.iconMuted
 
 private const val DOCK_PILL_ANIMATION_MS = 220
+private val DockLabelInset = 2.dp
 private val OverflowItemWidth = 64.dp
 
 /**
@@ -194,6 +195,11 @@ private fun GoatDockTabStrip(
         val overflows = shareWidth < GoatLayout.MinTouchTarget
         // Overflowing tabs take 64dp so the label and the attention dot fit inside the pill clip.
         val itemWidth = if (overflows) OverflowItemWidth else shareWidth
+        val fittingLabel = fittingLabelStyle(
+            labels = items.map { it.label },
+            style = GoatType.DockLabel.copy(fontWeight = FontWeight.Medium),
+            width = itemWidth - DockLabelInset * 2,
+        )
 
         Box(
             modifier = Modifier
@@ -240,11 +246,7 @@ private fun GoatDockTabStrip(
                     val isSelected = index == selectedIndex
                     val glyphTint = if (isSelected) colors.icon else colors.iconMuted
                     val labelColor = if (isSelected) colors.foreground else colors.foregroundMuted
-                    val labelStyle = if (isSelected) {
-                        GoatType.DockLabel.copy(fontWeight = FontWeight.Medium)
-                    } else {
-                        GoatType.DockLabel
-                    }
+                    val labelStyle = if (isSelected) fittingLabel else fittingLabel.copy(fontWeight = GoatType.DockLabel.fontWeight)
 
                     Column(
                         modifier = Modifier
@@ -263,7 +265,7 @@ private fun GoatDockTabStrip(
                                 role = Role.Tab,
                                 onClick = { onSelect(item) },
                             )
-                            .padding(vertical = 4.dp, horizontal = 2.dp),
+                            .padding(vertical = 4.dp, horizontal = DockLabelInset),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                     ) {

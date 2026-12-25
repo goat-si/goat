@@ -173,10 +173,11 @@ internal class LiveBotRoster(
             }
         }
         val profiles = state.profiles.values
-        val canCreateOnEffective = paired(effectiveEnvId) &&
-            writable(state) &&
-            !runtime.frames.botRoster.isPoolSecondary(effectiveEnvId) &&
-            (runtime.frames.botRoster.poolOwnerFor(effectiveEnvId)?.isReady != false)
+        val isDirect = paired(effectiveEnvId) && !runtime.frames.botRoster.isPoolSecondary(effectiveEnvId)
+        val ownerReady = runtime.frames.botRoster.poolOwnerFor(effectiveEnvId)?.isReady != false
+        val canCreateOnEffective = isDirect && ownerReady && writable(state)
+        // A computer reached through another one is asked by [botCreationAvailability].
+        val createBlock = if (isDirect) state.createBlock ?: BotCreateBlock.NOT_KNOWN.takeIf { !ownerReady } else null
         if (profiles.isEmpty() && !state.didReset && cached != null) {
             return base.copy(
                 entries = cached.entries,
@@ -184,6 +185,7 @@ internal class LiveBotRoster(
                 connected = true,
                 supportsMembers = true,
                 canCreate = canCreateOnEffective,
+                createBlock = createBlock,
             )
         }
         val sessionByBotId = profiles.associate { it.entry.id to HostScopedThreadId.format(effectiveEnvId, it.session) }
@@ -229,6 +231,7 @@ internal class LiveBotRoster(
             reading = !state.ready,
             supportsMembers = true,
             canCreate = canCreateOnEffective,
+            createBlock = createBlock,
         )
     }
 
@@ -246,8 +249,7 @@ internal class LiveBotRoster(
     private fun List<BotRosterEntry>.withFace(connecting: Boolean) =
         map { it.copy(face = BotFaceInput(connecting = connecting, away = !connecting)) }
 
-    private fun writable(state: BotMachine) = state.ready && state.operate &&
-        (state.models.isNotEmpty() || state.profiles.values.any { it.entry.isMain && it.modelJson != null })
+    private fun writable(state: BotMachine) = state.createBlock == null
 
     private fun live(id: String): BotMachine? {
         if (id.isBlank() || !paired(id)) return null
@@ -547,7 +549,14 @@ internal class LiveBotRoster(
         val models: Map<String, BotCreationModel>,
         val mainModelJson: String?,
         val operateAllowed: Boolean,
+        val permissionsKnown: Boolean,
     )
+
+    private fun creationRefusal(block: BotCreateBlock): String = when (block) {
+        BotCreateBlock.NOT_KNOWN -> "Syncing your bots and recent activity."
+        BotCreateBlock.NO_PERMISSION -> "You don't have permission to add bots on this computer."
+        BotCreateBlock.NO_MODEL -> "No bot model is available."
+    }
 
     private fun resolveRemoteBotCreationContext(targetEnvId: String): RemoteBotCreationContext? {
         if (targetEnvId.isBlank() || paired(targetEnvId) || isActiveReadyPoolHub(targetEnvId) != null) return null
@@ -578,7 +587,7 @@ internal class LiveBotRoster(
         }
         val mainModelJson = remoteState?.profiles?.values?.singleOrNull { it.entry.isMain }?.modelJson
             ?: models.values.firstOrNull()?.id
-        return RemoteBotCreationContext(transportEnv, attached.socketId, machineRef, models, mainModelJson, operateAllowed)
+        return RemoteBotCreationContext(transportEnv, attached.socketId, machineRef, models, mainModelJson, operateAllowed, hubState?.permissionsKnown == true)
     }
 
     private fun resolveModelSelectionJson(
@@ -608,28 +617,26 @@ internal class LiveBotRoster(
         val effectiveId = hub.resolvedEnvironmentId ?: id
         val directState = live(effectiveId)
         if (directState != null) {
-            val reason = when {
-                !directState.operate -> "You don't have permission to add bots on this computer."
-                !writable(directState) -> "No bot model is available."
-                else -> null
-            }
+            val block = directState.createBlock
             return BotCreationAvailability(
-                canCreate = reason == null,
-                reason = reason,
+                canCreate = block == null,
+                reason = block?.let(::creationRefusal),
+                block = block,
                 targetEnvironmentId = effectiveId,
                 selectableDirectEnvironmentIds = hub.selectableDirectEnvironmentIds,
                 poolTarget = hub.target,
             )
         }
         resolveRemoteBotCreationContext(effectiveId)?.let { remote ->
-            val reason = when {
-                !remote.operateAllowed -> "You don't have permission to add bots on this computer."
-                remote.models.isEmpty() && remote.mainModelJson == null -> "No bot model is available."
+            val block = when {
+                !remote.operateAllowed -> if (remote.permissionsKnown) BotCreateBlock.NO_PERMISSION else BotCreateBlock.NOT_KNOWN
+                remote.models.isEmpty() && remote.mainModelJson == null -> BotCreateBlock.NO_MODEL
                 else -> null
             }
             return BotCreationAvailability(
-                canCreate = reason == null,
-                reason = reason,
+                canCreate = block == null,
+                reason = block?.let(::creationRefusal),
+                block = block,
                 targetEnvironmentId = effectiveId,
                 selectableDirectEnvironmentIds = hub.selectableDirectEnvironmentIds,
                 poolTarget = hub.target,

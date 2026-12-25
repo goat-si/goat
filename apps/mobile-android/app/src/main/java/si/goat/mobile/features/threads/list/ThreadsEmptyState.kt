@@ -44,6 +44,8 @@ data class ThreadsCatalogEmptyInput(
     val hasLoadedShellSnapshot: Boolean = false,
     val connectionPhase: ThreadsCatalogConnectionPhase = ThreadsCatalogConnectionPhase.AVAILABLE,
     val connectionError: String? = null,
+    /** The computer no longer knows this phone. Only pairing again helps. */
+    val needsPairing: Boolean = false,
     val isOffline: Boolean = false,
 )
 
@@ -145,6 +147,7 @@ internal fun toThreadsCatalogEmptyInput(
         hasLoadedShellSnapshot = false,
         connectionPhase = if (isOffline) ThreadsCatalogConnectionPhase.OFFLINE else ThreadsCatalogConnectionPhase.ERROR,
         connectionError = connectionState.message.trim().takeIf { it.isNotEmpty() },
+        needsPairing = true,
         isOffline = isOffline,
     )
 
@@ -253,7 +256,7 @@ internal fun deriveThreadsEmptyState(
                         loading = false,
                         showSkeleton = false,
                         showsAddEnvironment = !catalogState.hasReadyEnvironment,
-                        actionKind = ThreadsEmptyActionKind.RETRY,
+                        actionKind = if (catalogState.needsPairing) ThreadsEmptyActionKind.PAIR else ThreadsEmptyActionKind.RETRY,
                         customErrorDetail = customError,
                     )
 
@@ -268,7 +271,7 @@ internal fun deriveThreadsEmptyState(
                     loading = false,
                     showSkeleton = false,
                     showsAddEnvironment = !catalogState.hasReadyEnvironment,
-                    actionKind = ThreadsEmptyActionKind.RETRY,
+                    actionKind = if (catalogState.needsPairing) ThreadsEmptyActionKind.PAIR else ThreadsEmptyActionKind.RETRY,
                     customErrorDetail = customError,
                 )
             }

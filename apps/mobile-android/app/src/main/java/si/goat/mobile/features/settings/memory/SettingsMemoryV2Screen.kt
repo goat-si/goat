@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settings.memory
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -60,6 +61,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatDiscardDialog
+import si.goat.mobile.designsystem.components.rememberDiscardGuard
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -115,6 +118,23 @@ internal fun SettingsMemoryV2Screen(
     var kindFilter by rememberSaveable(activeEnvId) { mutableStateOf("") }
     val memoryStatuses by SettingsMemoryStatusStore.statuses.collectAsStateWithLifecycle()
 
+    // One file is open at a time, so its Cancel, Back, another file and another computer all put its text away.
+    val openFile = state.memoryV2Editor
+    var afterClosing by remember { mutableStateOf({}) }
+    val discard = rememberDiscardGuard(isDirty = openFile?.dirty == true, onClose = {
+        viewModel.closeMemoryV2Editor()
+        afterClosing()
+    })
+    val closeEditor: (then: () -> Unit) -> Unit = { then ->
+        if (state.memoryV2Editor?.saving != true) {
+            afterClosing = then
+            discard.close()
+        }
+    }
+    val openMemory: (String, String) -> Unit = { env, path -> closeEditor { viewModel.openMemoryV2Editor(env, path) } }
+    BackHandler(enabled = openFile?.dirty == true) { closeEditor {} }
+    GoatDiscardDialog(discard)
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -128,7 +148,7 @@ internal fun SettingsMemoryV2Screen(
                 MemoryMachineChooser(
                     environments = snapshot.environments,
                     selectedId = activeEnvId,
-                    onSelect = { envId -> viewModel.selectMemoryV2Environment(envId) },
+                    onSelect = { envId -> closeEditor { viewModel.selectMemoryV2Environment(envId) } },
                 )
             }
         }
@@ -240,7 +260,7 @@ internal fun SettingsMemoryV2Screen(
                         dismissShrink = viewModel::dismissMemoryShrink,
                         loadTheirs = viewModel::loadTheirMemory,
                         keepMine = viewModel::keepMyMemory,
-                        close = viewModel::closeMemoryV2Editor,
+                        close = { closeEditor {} },
                         forget = { viewModel.request(SettingsConfirmation.ForgetMemory(draft.path, permanent = true, environmentId = draft.environmentId)) },
                     ),
                 )
@@ -278,7 +298,7 @@ internal fun SettingsMemoryV2Screen(
                             border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { viewModel.openMemoryV2Editor(activeEnvId, hit.path) },
+                                .clickable { openMemory(activeEnvId, hit.path) },
                         ) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(hit.path, style = MaterialTheme.typography.titleSmall, color = colors.foreground)
@@ -329,7 +349,7 @@ internal fun SettingsMemoryV2Screen(
                                 title = groupLabel,
                                 items = groupItems,
                                 disableForget = disableForget,
-                                onEdit = { item -> viewModel.openMemoryV2Editor(activeEnvId, item.path.ifBlank { item.id }) },
+                                onEdit = { item -> openMemory(activeEnvId, item.path.ifBlank { item.id }) },
                                 onForget = { item -> viewModel.request(SettingsConfirmation.ForgetMemory(item.id, item.imported, environmentId = activeEnvId)) },
                             )
                         }

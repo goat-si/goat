@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -71,6 +72,7 @@ import si.goat.mobile.features.settings.pages.providers
 import si.goat.mobile.features.settings.routeFor
 import si.goat.mobile.features.settings.pages.section
 import si.goat.mobile.features.settings.settingsHubShowsBack
+import si.goat.mobile.features.settings.settingsText
 import si.goat.mobile.features.settings.visibleSnapshot
 
 /**
@@ -106,6 +108,7 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
     BackHandler(enabled = searching) { closeSearch() }
     val dock = LocalSettingsWorkspaceDock.current
     val showsBack = settingsHubShowsBack(dock)
+    val resources = LocalContext.current.resources
     val bottomInsets = if (dock.visible) Modifier else Modifier.navigationBarsPadding()
     Column(modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars).then(bottomInsets).imePadding()) {
         if (searching) {
@@ -373,7 +376,7 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                         }
                     }
                     // Rows whose page is not registered are hidden, and a section left empty goes with them (N8-203).
-                    val sections = visibleHubSections(state.hubSections, actions)
+                    val sections = visibleHubSections(state.hubSections { settingsText(resources, it) }, actions)
                     if (sections.isEmpty()) item {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 32.dp),

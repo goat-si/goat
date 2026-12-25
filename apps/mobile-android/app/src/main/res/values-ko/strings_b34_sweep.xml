@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b34_open_files">파일 열기</string>
+    <string name="b34_close_files">파일 닫기</string>
+    <string name="b34_open_terminal_running">터미널 열기(%1$d개 실행 중)</string>
+    <string name="b34_open_git">Git 작업 열기</string>
+    <string name="b34_merge_back">원본에 병합</string>
+    <string name="b34_return_to_chat">대화로 돌아가기</string>
+    <string name="b34_side_chat">사이드 채팅</string>
+    <string name="b34_back_to_main">메인 스레드로 돌아가기</string>
+    <string name="b34_archive_side_chat">사이드 채팅 보관</string>
+    <string name="b34_restore_workspace">워크스페이스 복구</string>
+    <string name="b34_goal_pause">목표 일시 중지</string>
+    <string name="b34_goal_resume">목표 재개</string>
+    <string name="b34_resume_queue">대기열 재개</string>
+    <string name="b34_resume_run">실행 재개</string>
+    <string name="b34_ask_follow">봇에게 팔로우 요청…</string>
+    <string name="b34_run_script">%1$s 실행</string>
+    <string name="b34_more_actions">추가 작업</string>
+    <string name="b34_voice_start">라이브 음성 시작</string>
+    <string name="b34_voice_open">라이브 음성 열기</string>
+    <string name="b34_bot_no_model">%1$s에 새 봇이 쓸 모델이 없어요</string>
+</resources>

@@ -211,7 +211,7 @@
 
     <!-- Pull Requests -->
     <string name="pr_title">Pull requests</string>
-    <string name="pr_status_open">Abrir</string>
+    <string name="pr_status_open">Aberto</string>
     <string name="pr_status_merged">Mesclado</string>
     <string name="pr_status_closed">Fechado</string>
     <string name="pr_status_draft">Rascunho</string>

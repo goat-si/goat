@@ -173,7 +173,7 @@ internal fun ThreadComposerSection(
         Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
             GoatFeedbackBanner(
                 message = state.feedbackMessage ?: ThreadNoticeText.clean(feedSlice.errorMessage.orEmpty()) { generic },
-                isWarning = true,
+                isWarning = !state.feedbackIsGoodNews,
                 onDismiss = { viewModel.dismissFeedback(); feedController.dismissError() },
             )
         }

@@ -5,8 +5,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
+import si.goat.mobile.features.bots.BotCreateBlock
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.BotStatusLine
+import si.goat.mobile.features.bots.awaitsNewBotAnswer
 import si.goat.mobile.features.bots.botStatusLine
 import si.goat.mobile.features.bots.botRosterExcerpt
 
@@ -41,13 +43,18 @@ internal fun localizedBotStatus(bot: BotRosterEntry, computer: String, nowMs: Lo
 internal fun localizedNewBotUnavailable(roster: si.goat.mobile.features.bots.BotRosterSnapshot): String {
     val computer = roster.computerLabel ?: stringResource(R.string.bot_roster_its_computer)
     return when {
-        roster.phase == si.goat.mobile.features.bots.BotRosterPhase.PENDING ||
-            roster.displayOnlyRefresh ||
-            (roster.reading && !roster.canCreate) -> stringResource(R.string.bot_roster_sync)
+        roster.awaitsNewBotAnswer -> stringResource(R.string.bot_roster_sync)
         roster.environmentId == null -> stringResource(R.string.bot_roster_no_computer)
         !roster.connected -> stringResource(R.string.bot_roster_computer_offline, computer)
         !roster.supportsMembers && !roster.membersUnknown -> stringResource(R.string.bot_roster_update_computer, computer)
-        !roster.canCreate -> stringResource(R.string.bot_roster_no_permission, computer)
+        !roster.canCreate -> localizedCreateBlock(roster.createBlock ?: BotCreateBlock.NO_PERMISSION, computer)
         else -> error("New bot alert has no unavailable reason")
     }
+}
+
+@Composable
+internal fun localizedCreateBlock(block: BotCreateBlock, computer: String): String = when (block) {
+    BotCreateBlock.NOT_KNOWN -> stringResource(R.string.bot_roster_sync)
+    BotCreateBlock.NO_PERMISSION -> stringResource(R.string.bot_roster_no_permission, computer)
+    BotCreateBlock.NO_MODEL -> stringResource(R.string.b34_bot_no_model, computer)
 }

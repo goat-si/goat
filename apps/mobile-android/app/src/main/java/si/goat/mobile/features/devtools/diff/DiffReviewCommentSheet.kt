@@ -38,7 +38,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,7 +55,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatFormSheetBack
 import si.goat.mobile.designsystem.components.GoatSheetGrabber
+import si.goat.mobile.designsystem.components.rememberGoatFormSheet
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -450,21 +451,24 @@ fun ReviewAddCommentModalSheet(
     onRemoveAttachment: ((String) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    // Half open, the sheet would hide its own buttons.
+    val form = rememberGoatFormSheet(isDirty = commentText.isNotBlank() || attachments.isNotEmpty(), onClose = onDismiss)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        // Half open, the sheet would hide its own buttons.
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = form.state,
+        properties = form.properties,
         containerColor = colors.sheet,
         contentColor = colors.foreground,
         tonalElevation = 0.dp,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { GoatSheetGrabber() },
     ) {
+        GoatFormSheetBack(form)
         ReviewAddCommentSheetBody(
             target = target,
             commentText = commentText,
             onCommentTextChange = onCommentTextChange,
-            onDismiss = onDismiss,
+            onDismiss = form.close,
             onSubmit = onSubmit,
             showGrabber = false,
             filePathFallback = filePathFallback,

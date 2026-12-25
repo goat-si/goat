@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import android.text.format.DateUtils
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -33,10 +35,19 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.designsystem.components.GoatPillButton
 import si.goat.mobile.designsystem.components.GoatPrimaryButton
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+
+/** The host's reset time as a day and a clock time of the person who reads it. */
+@Composable
+private fun limitResetTime(resetAt: String): String {
+    val context = LocalContext.current
+    val at = LiveGoatCoreClientProjections.parseRfc3339Ms(resetAt) ?: return resetAt
+    return DateUtils.formatDateTime(context, at, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_ALL)
+}
 
 private const val CHATGPT_USAGE_URL = "https://chatgpt.com/#settings/Usage"
 
@@ -104,7 +115,7 @@ fun ThreadUsageLimitRecoveryCard(
 
             val resetCopy = when {
                 recovery.resetUnknown -> stringResource(R.string.b33_limit_unsaid)
-                !recovery.resetAt.isNullOrBlank() -> stringResource(R.string.b33_limit_resets, recovery.resetAt)
+                !recovery.resetAt.isNullOrBlank() -> stringResource(R.string.b33_limit_resets, limitResetTime(recovery.resetAt))
                 else -> stringResource(R.string.b33_limit_unreported)
             }
             Text(

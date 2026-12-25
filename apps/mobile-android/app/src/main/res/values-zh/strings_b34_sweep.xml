@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b34_open_files">打开文件</string>
+    <string name="b34_close_files">关闭文件</string>
+    <string name="b34_open_terminal_running">打开终端（%1$d 个正在运行）</string>
+    <string name="b34_open_git">打开 Git 操作</string>
+    <string name="b34_merge_back">合并回原会话</string>
+    <string name="b34_return_to_chat">返回对话</string>
+    <string name="b34_side_chat">侧边聊天</string>
+    <string name="b34_back_to_main">返回主线程</string>
+    <string name="b34_archive_side_chat">归档侧边聊天</string>
+    <string name="b34_restore_workspace">恢复工作区</string>
+    <string name="b34_goal_pause">暂停目标</string>
+    <string name="b34_goal_resume">继续目标</string>
+    <string name="b34_resume_queue">恢复队列</string>
+    <string name="b34_resume_run">恢复运行</string>
+    <string name="b34_ask_follow">让机器人跟进…</string>
+    <string name="b34_run_script">运行 %1$s</string>
+    <string name="b34_more_actions">更多操作</string>
+    <string name="b34_voice_start">开始实时语音</string>
+    <string name="b34_voice_open">打开实时语音</string>
+    <string name="b34_bot_no_model">%1$s 上没有可供新机器人使用的模型</string>
+</resources>
