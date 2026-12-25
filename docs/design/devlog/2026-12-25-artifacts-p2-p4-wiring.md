@@ -37,13 +37,19 @@ Baseline `2729d0ea3c` (2026-12-25), read in code:
   are fixed, too. Left: the budget of open guest reads is shared by all guests. The fixes had no second review round.
 
 ## Proof
-Observed on this branch, base `039284051d`:
+Observed on this branch after merging goat2 `68d8a40444`:
 
-- Web: typecheck, `check:i18n`, `check:parity`, discipline and oxlint pass. The unit tests of artifacts, hosted and i18n pass, and the
-  43 browser tests of artifacts (IndexedDB cap, eviction, two tabs, quota, sign-out, the AI bridge with the host's own bootstrap).
-- `e2e/artifacts-share-offline.spec.ts`: 4 passed, Light and Dark.
-- Entry bundle: first frame of a thread with a terminal drawer 2,959,978 B of 2,960,000 B gzip (base 2,959,723 B),
-  `live-voice-session` 20,927 B of 21,000 B. No cap changed.
+- `cargo clippy --all-targets --locked -- -D warnings` for the eleven touched crates and `cargo fmt --all -- --check` pass.
+- `cargo test`: goat2-host-assets, goat2-host-gateway, goat2-host-ports, goat2-host-mcp-catalog and goat2-host-ws in full, goat2-host-core
+  `--lib`, the artifact tests of goat2-host-store, and `artifacts_share`, `artifacts_render`, `artifacts_ws`, `artifacts_mcp` and `admission` of
+  goat2-host pass. goat2-client-core passes. goat2-contracts passes with `ExternalJobDetail.schema.json` regenerated.
+- Web: typecheck, oxlint, `check:i18n`, `check:parity`, `check:ratchets` and discipline pass. 43 browser tests of artifacts (IndexedDB cap,
+  eviction, two tabs, quota, sign-out, the AI bridge with the host's own bootstrap), 1,289 web unit tests in the touched areas and 4,224
+  of `@goat2/client` pass.
+- `e2e/artifacts-share-offline.spec.ts` (4, Light and Dark) and `e2e/artifacts-share.real.spec.ts` (1, a real host and a guest that
+  comes from another site) pass.
+- Entry bundle: first frame of a thread with a terminal drawer 2,955,805 B of 2,960,000 B gzip, `live-voice-session` 20,924 B of
+  21,000 B. No cap, budget or allowlist changed.
 
 ## Open
 - A setting for the public address (environment variable only), a share status for agents, links while the machine is offline.

@@ -778,7 +778,7 @@ fn live_copies_are_newest_first_and_end_by_expiry_revoke_or_artifact() {
     );
     // The first one expires at 61,000: it leaves the list and its copy is deleted.
     f.now.store(61_000, Ordering::SeqCst);
-    assert_eq!(ids(&f), [second.snapshot_id.clone()]);
+    assert_eq!(ids(&f), std::slice::from_ref(&second.snapshot_id));
     assert_eq!(snapshot_folders(&f), 1);
     let other = ArtifactId::new(format!("art_{}", "9".repeat(32)));
     assert_eq!(f.store.revoke_artifact(&other).unwrap(), 0);

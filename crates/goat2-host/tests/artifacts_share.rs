@@ -299,7 +299,7 @@ async fn an_artifact_asks_a_model_only_after_a_person_allows_it() {
     let (code, answer) = ask(&render, "complete", handle.clone(), Some("hi")).await;
     assert_ne!(code, 200, "{answer}");
     assert_ne!(answer["code"], "ai_consent_required", "{answer}");
-    let (_, stopped) = ask(&render, "stop", handle, None).await;
+    let (_, stopped) = ask(&render, "stop", handle.clone(), None).await;
     assert_eq!(stopped["value"]["allowed"], false, "{stopped}");
 
     let reviewed = live.share(&id, json!({"op": "review", "version": 1})).await;
@@ -308,7 +308,8 @@ async fn an_artifact_asks_a_model_only_after_a_person_allows_it() {
         "capability_not_publishable"
     );
 
-    // Consent and usage go with the artifact.
+    // Consent goes with the artifact. Nothing is kept of one that has none and asked nothing today.
+    ask(&render, "allow", handle, None).await;
     let ledger = live.dir.path().join("artifact-ai/ai.json");
     assert!(std::fs::read_to_string(&ledger).unwrap().contains(&id));
     let deleted = live

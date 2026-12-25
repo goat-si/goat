@@ -222,7 +222,7 @@ async fn a_link_ends_with_revoke_expiry_and_delete_and_is_the_same_when_copied_a
     f.run(&id, end(&kept)).unwrap();
     assert_eq!(open(&kept).await.status(), 200);
     let left = f.run(&id, end(&first)).unwrap();
-    assert_eq!(left.shares, [second.clone()]);
+    assert_eq!(left.shares, std::slice::from_ref(&second));
     assert_eq!(open(&first).await.status(), 404);
     assert_eq!(open(&second).await.status(), 200);
     // Ending it twice is no error.
@@ -286,6 +286,7 @@ async fn a_drawn_copy_opens_in_a_locked_frame_that_ends_with_the_link() {
     let ticket = copy["view"].as_str().unwrap();
     let frame = view(ticket).await.unwrap();
     assert_eq!(frame.status(), 200);
+    assert_eq!(frame.headers()["cache-control"], "no-store");
     let policy = frame.headers()["content-security-policy"]
         .to_str()
         .unwrap()
@@ -437,7 +438,7 @@ async fn links_keep_their_address_over_a_restart_and_a_taken_one_is_an_error() {
         .run(&id, ArtifactShareAction::List {}, |_| ())
         .unwrap();
     // The link is still the person's to end, and the window can say that it does not open now.
-    assert_eq!(listed.shares, [link.clone()]);
+    assert_eq!(listed.shares, std::slice::from_ref(&link));
     assert!(!listed.listening);
     drop(taken);
     // Looking at the links again is enough once the address is free.
