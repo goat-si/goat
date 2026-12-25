@@ -225,6 +225,28 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     expect(run).toHaveBeenCalledWith(expect.objectContaining({ action }), expect.anything());
   });
 
+  it.each([
+    { quick: "Commit", status: { ...baseGitStatus(), behindCount: 1 }, needed: "A commit message is needed.", promise: "Leave the message blank to auto-generate one." },
+    { quick: "Commit & push", status: { ...baseGitStatus(), pr: { number: 7, title: "Open", url: "https://example.test/7", baseRef: "main", headRef: "goat2_live_parity", state: "open" } }, needed: "A commit message is needed.", promise: "Leave the message blank to auto-generate one." },
+    { quick: "Commit, push & PR", status: baseGitStatus(), needed: "A commit message and a title are needed.", promise: "Leave the message blank to auto-generate one." },
+    { quick: "Push & create PR", status: baseGitStatus(0, 0), needed: "A title is needed.", promise: "Leave fields blank to auto-generate." },
+  ])("promises to write the text of $quick only while the host can, and says what is needed otherwise", async ({ quick, status, needed, promise }) => {
+    installForgePort(makePort(async () => status as unknown as GitStatusResult));
+    let generation: ((status: { gitTextGeneration?: boolean }) => void) | undefined;
+    const client = { setDocumentHidden: () => {}, getSnapshot: () => ({ state: { cards: {} } }), watchHostStatus: (callback: typeof generation) => { generation = callback; return () => {}; } } as unknown as HostClient;
+    await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId="help" gitCwd="/repo" displayMode="panel" /></V1Boundary></HostProvider>));
+    await flush();
+    await press(container, quick);
+    const submit = () => buttonIn(dialog(), quick === "Push & create PR" ? "Create PR" : quick)!;
+    expect(dialog()?.textContent).toContain(needed);
+    expect(dialog()?.textContent).not.toContain(promise);
+    expect(submit().disabled).toBe(true);
+    await act(async () => generation?.({ gitTextGeneration: true }));
+    expect(dialog()?.textContent).toContain(promise);
+    expect(dialog()?.textContent).not.toContain(needed);
+    expect(submit().disabled).toBe(false);
+  });
+
   it("keeps the typed message and title through Escape, Cancel, a failure and a closed card, for this thread and repository only", async () => {
     const base = makePort(async () => baseGitStatus());
     const run = vi.fn(base.runGitAction).mockRejectedValueOnce(new Error("remote said no"));

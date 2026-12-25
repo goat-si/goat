@@ -436,11 +436,12 @@ function LocalGitActionsControl({
   const typeBody = (body: string) => { setPrBody(body); setPrBodyEdited(true); keepGitDialogText(client, textScope, { body }); };
   const commitNeedsTitle = !gitTextGeneration && dialogCommitAction === "commit_push_pr";
   // The dialog's title, help and buttons name every step the click runs, in the words of the action that opened it.
+  // The help promises to write an empty text only while the host can; without that it says what the person has to type.
   const commitDialogCopy = dialogCommitAction === "commit_push_pr"
-    ? { title: t("forge.commitPushKind", { kind: shortLabel }), help: t("forge.commitPushKindHelp", { kind: shortLabel }), submit: t("forge.commitPushKind", { kind: shortLabel }), newBranch: t("forge.commitPushKindNewBranch", { kind: shortLabel }) }
+    ? { title: t("forge.commitPushKind", { kind: shortLabel }), help: t(gitTextGeneration ? "forge.commitPushKindHelp" : "forge.commitPushKindHelpTyped", { kind: shortLabel }), submit: t("forge.commitPushKind", { kind: shortLabel }), newBranch: t("forge.commitPushKindNewBranch", { kind: shortLabel }) }
     : dialogCommitAction === "commit_push"
-      ? { title: t("forge.commitPush"), help: t("forge.commitPushHelp"), submit: t("forge.commitPush"), newBranch: t("forge.commitPushNewBranch") }
-      : { title: t("forge.commitChanges"), help: t("forge.commitHelp"), submit: t("common.developerCommit"), newBranch: t("forge.commitNewBranch") };
+      ? { title: t("forge.commitPush"), help: t(gitTextGeneration ? "forge.commitPushHelp" : "forge.commitPushHelpTyped"), submit: t("forge.commitPush"), newBranch: t("forge.commitPushNewBranch") }
+      : { title: t("forge.commitChanges"), help: t(gitTextGeneration ? "forge.commitHelp" : "forge.commitHelpTyped"), submit: t("common.developerCommit"), newBranch: t("forge.commitNewBranch") };
   async function executeGitAction(input: GitActionInput) {
     if (!gitCwd || actionBusy.current || draftWriteBlocked) return;
     if (input.prTargetParent && !canUseFork) { toastManager.add({ type: "error", title: t("forge.actionFailed"), description: t("forge.forkParentUnavailable") }); return; }
@@ -815,7 +816,7 @@ function LocalGitActionsControl({
               {visibleDialog === "push"
                 ? t((gitStatus?.aheadCount ?? 0) === 1 ? "forge.pushDescriptionOne" : "forge.pushDescriptionOther", { count: gitStatus?.aheadCount ?? 0, branch: gitStatus?.refName ?? t("forge.currentBranch") })
                 : visibleDialog === "create_pr"
-                  ? t("forge.createDescription", { kind: shortLabel, branch: gitStatus?.refName ?? t("forge.currentBranch") })
+                  ? t(gitTextGeneration ? "forge.createDescription" : "forge.createDescriptionTyped", { kind: shortLabel, branch: gitStatus?.refName ?? t("forge.currentBranch") })
                   : commitDialogCopy.help}
             </DialogDescription>
           </DialogHeader>
