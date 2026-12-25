@@ -95,6 +95,21 @@ fn phone_hello_lists_push_only_when_the_host_serves_it() {
 }
 
 #[test]
+fn phone_hello_offers_project_moves_exactly_when_the_host_serves_them() {
+    use super::live_view::{PHONE_CAP_PROJECT_MOVE, project_move_capability};
+    let served = project_move_capability(&["effective_cwd/1", PHONE_CAP_PROJECT_MOVE]);
+    assert_eq!(served.as_deref(), Some(PHONE_CAP_PROJECT_MOVE));
+    assert_eq!(project_move_capability(&["effective_cwd/1"]), None);
+
+    let caps = phone_mesh_hello_for(&PhoneServices::default()).capabilities;
+    assert_eq!(
+        caps.iter().any(|c| c == PHONE_CAP_PROJECT_MOVE),
+        crate::ws::peer::MESH_CAPABILITIES.contains(&PHONE_CAP_PROJECT_MOVE)
+    );
+    assert!(phone_mesh_hello().capabilities.is_empty());
+}
+
+#[test]
 fn phone_hello_lists_slack_channel_only_when_the_host_serves_slack() {
     let services = PhoneServices::default();
     for slack in [false, true] {

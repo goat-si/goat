@@ -235,6 +235,7 @@
         <item>Could not load usage from {0}.</item>
         <item>Could not load usage telemetry.</item>
         <item>Could not mark thread read</item>
+        <item>Could not move the thread</item>
         <item>Could not move thread</item>
         <item>Could not open link</item>
         <item>Could not open side chat.</item>
@@ -485,6 +486,7 @@
         <item>Loading more pull requests</item>
         <item>Loading paired machines…</item>
         <item>Loading projects from the saved environment.</item>
+        <item>Loading projects…</item>
         <item>Loading usage…</item>
         <item>Local</item>
         <item>Machine refused this key. Scan the QR code again.</item>
@@ -514,6 +516,8 @@
         <item>More reviewers match than the provider returned. Keep typing to narrow it down.</item>
         <item>Move down</item>
         <item>Move draft to this line</item>
+        <item>Move to project</item>
+        <item>Move to project…</item>
         <item>Move to top level</item>
         <item>Move under thread</item>
         <item>Move under thread…</item>
@@ -556,6 +560,7 @@
         <item>No pairing QR payload detected.</item>
         <item>No project</item>
         <item>No projects found</item>
+        <item>No projects match</item>
         <item>No projects on {0}</item>
         <item>No projects yet</item>
         <item>No provider on the selected environments reports subscription limits.</item>
@@ -777,6 +782,7 @@
         <item>Search labels…</item>
         <item>Search people and teams with access to this repository.</item>
         <item>Search people by name or handle on the repositories\' hosts.</item>
+        <item>Search projects</item>
         <item>Search pull requests</item>
         <item>Search reviewers</item>
         <item>Search the labels of the repositories this list covers.</item>
@@ -829,6 +835,7 @@
         <item>Starting the thread…</item>
         <item>State</item>
         <item>Stop</item>
+        <item>Stop this thread before moving it.</item>
         <item>Stop watching</item>
         <item>Stopped with an error</item>
         <item>Stopping…</item>
@@ -869,6 +876,7 @@
         <item>The environment could not be updated.</item>
         <item>The folder path cannot be empty.</item>
         <item>The host didn\'t answer. Try again in a moment.</item>
+        <item>The messages stay. The working folder changes to the project\'s. Agents other than Codex continue in a new session with the recent history.</item>
         <item>The new computer can now join your GOAT2 mesh. You can revoke its access anytime in Settings &gt; Account.</item>
         <item>The new hub is connected. {0*}</item>
         <item>The prompt opens in a new task once the clone starts.</item>
@@ -923,6 +931,7 @@
         <item>This temporary web login QR code expired. Request a new QR code in the browser and scan again.</item>
         <item>This thread is still starting a turn. Try again once it\'s running.</item>
         <item>This thread is waiting on you. Respond to the pending request before snoozing it.</item>
+        <item>This thread works in a worktree of its project. Switch it to the project folder first.</item>
         <item>This website origin is not allowed for temporary web login.</item>
         <item>This week</item>
         <item>Those threads and any archived threads are deleted from GOAT. Provider sessions are kept.</item>
@@ -1012,6 +1021,7 @@
         <item>Work on {0}</item>
         <item>Worker</item>
         <item>Working</item>
+        <item>Works in the default folder</item>
         <item>Worktree</item>
         <item>Write a comment…</item>
         <item>Write feedback on this line…</item>
@@ -1314,6 +1324,7 @@
         <item>Could not load usage from {0}.</item>
         <item>Could not load usage telemetry.</item>
         <item>Could not mark thread read</item>
+        <item>Could not move the thread</item>
         <item>Could not move thread</item>
         <item>Could not open link</item>
         <item>Could not open side chat.</item>
@@ -1564,6 +1575,7 @@
         <item>Loading more pull requests</item>
         <item>Loading paired machines…</item>
         <item>Loading projects from the saved environment.</item>
+        <item>Loading projects…</item>
         <item>Loading usage…</item>
         <item>Local</item>
         <item>Machine refused this key. Scan the QR code again.</item>
@@ -1593,6 +1605,8 @@
         <item>More reviewers match than the provider returned. Keep typing to narrow it down.</item>
         <item>Move down</item>
         <item>Move draft to this line</item>
+        <item>Move to project</item>
+        <item>Move to project…</item>
         <item>Move to top level</item>
         <item>Move under thread</item>
         <item>Move under thread…</item>
@@ -1635,6 +1649,7 @@
         <item>No pairing QR payload detected.</item>
         <item>No project</item>
         <item>No projects found</item>
+        <item>No projects match</item>
         <item>No projects on {0}</item>
         <item>No projects yet</item>
         <item>No provider on the selected environments reports subscription limits.</item>
@@ -1856,6 +1871,7 @@
         <item>Search labels…</item>
         <item>Search people and teams with access to this repository.</item>
         <item>Search people by name or handle on the repositories\' hosts.</item>
+        <item>Search projects</item>
         <item>Search pull requests</item>
         <item>Search reviewers</item>
         <item>Search the labels of the repositories this list covers.</item>
@@ -1908,6 +1924,7 @@
         <item>Starting the thread…</item>
         <item>State</item>
         <item>Stop</item>
+        <item>Stop this thread before moving it.</item>
         <item>Stop watching</item>
         <item>Stopped with an error</item>
         <item>Stopping…</item>
@@ -1948,6 +1965,7 @@
         <item>The environment could not be updated.</item>
         <item>The folder path cannot be empty.</item>
         <item>The host didn\'t answer. Try again in a moment.</item>
+        <item>The messages stay. The working folder changes to the project\'s. Agents other than Codex continue in a new session with the recent history.</item>
         <item>The new computer can now join your GOAT2 mesh. You can revoke its access anytime in Settings &gt; Account.</item>
         <item>The new hub is connected. {0*}</item>
         <item>The prompt opens in a new task once the clone starts.</item>
@@ -2002,6 +2020,7 @@
         <item>This temporary web login QR code expired. Request a new QR code in the browser and scan again.</item>
         <item>This thread is still starting a turn. Try again once it\'s running.</item>
         <item>This thread is waiting on you. Respond to the pending request before snoozing it.</item>
+        <item>This thread works in a worktree of its project. Switch it to the project folder first.</item>
         <item>This website origin is not allowed for temporary web login.</item>
         <item>This week</item>
         <item>Those threads and any archived threads are deleted from GOAT. Provider sessions are kept.</item>
@@ -2091,6 +2110,7 @@
         <item>Work on {0}</item>
         <item>Worker</item>
         <item>Working</item>
+        <item>Works in the default folder</item>
         <item>Worktree</item>
         <item>Write a comment…</item>
         <item>Write feedback on this line…</item>

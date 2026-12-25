@@ -17,6 +17,7 @@
 pub mod admin;
 pub mod agent_rules;
 pub mod attach;
+pub mod blocking;
 pub mod build_artifacts;
 pub mod carry;
 pub mod cleanup_core;
@@ -78,5 +79,7 @@ mod index_refresh_tests;
 // #5650: worktree listing with a git before 2.36 (no `worktree list -z`).
 #[cfg(all(test, unix))]
 mod list_legacy_tests;
+#[cfg(all(test, unix))]
+mod off_worker_tests;
 #[cfg(all(test, unix))]
 mod tests;

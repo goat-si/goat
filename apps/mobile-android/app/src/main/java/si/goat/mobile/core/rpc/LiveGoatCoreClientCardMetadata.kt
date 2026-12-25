@@ -191,6 +191,9 @@ internal object LiveGoatCoreClientCardMetadata {
             originLabel = projectNames[projectId],
             historyArchive = if (isArchived) ThreadHistoryArchive.ARCHIVED else null,
             worktreePath = worktreePath,
+            isBusyOnHost = hasActiveRun || obj.optInt("openAsks", 0) > 0 ||
+                obj.optNonNullString("status").trim().lowercase() in setOf("queued", "running", "needs_you"),
+            worksInWorktree = worktreePath != null || workspaceObj?.optNonNullString("mode").orEmpty().let { it.isNotEmpty() && it != "local" },
             lastError = obj.optNonNullString("latestRunReason").takeIf { status == ThreadListStatus.FAILED && it.isNotBlank() },
             launchedByThreadId = launchedByThreadId,
             launchedByEnvironmentId = launchedByEnvId,

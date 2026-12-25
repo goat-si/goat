@@ -1,9 +1,11 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.core.models.CodexThreadLink
+
 // Hoisted compiled inline Markdown regexes (P0-3: never recompiled during recomposition).
 // Negative lookahead prevents adjacent bare URLs (e.g. `https://a.com(https://b.com)`) from merging.
 internal val BARE_URL_OR_THREAD_REGEX =
-    Regex("""(?:https?://|goat-thread://v1/|t3-thread://v1/)(?:(?!https?://|goat-thread://v1/|t3-thread://v1/)[^\s<>'"`])+""")
+    Regex("""codex://threads/[0-9a-fA-F-]{36}(?![A-Za-z0-9_/?#-])|(?:https?://|goat-thread://v1/|t3-thread://v1/)(?:(?!https?://|goat-thread://v1/|t3-thread://v1/|codex://threads/)[^\s<>'"`])+""")
 internal val THREAD_LINK_HREF_REGEX = Regex("""^(?:goat-thread|t3-thread)://v1/([A-Za-z0-9._:@%-]+)$""")
 internal val SAFE_EXTERNAL_URL_REGEX = Regex("""^(?:https?://[^\s<>'"`]+|mailto:[^\s<>'"`]+)$""", RegexOption.IGNORE_CASE)
 internal val ALWAYS_STRIP_TRAILING_URL_PUNCT = setOf('.', ',', ';', ':', '!', '?')
@@ -36,7 +38,7 @@ internal fun trimTrailingUnbalancedUrlPunctuation(rawUrl: String): Pair<String, 
 }
 
 internal fun parseThreadRefId(href: String): String? =
-    THREAD_LINK_HREF_REGEX.matchEntire(href)?.groupValues?.getOrNull(1)
+    THREAD_LINK_HREF_REGEX.matchEntire(href)?.groupValues?.getOrNull(1) ?: CodexThreadLink.threadIdOf(href)
 
 internal data class ParsedMarkdownLink(
     val label: String,

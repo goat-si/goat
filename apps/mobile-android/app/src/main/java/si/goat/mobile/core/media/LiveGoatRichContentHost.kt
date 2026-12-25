@@ -339,15 +339,20 @@ internal class LiveGoatRichContentHost(
         return HostCallResult.Success(Triple(route.transportEnvironmentId, assetPath, fileName))
     }
 
+    private fun heldRef(scopedOrRawId: String, fallbackEnv: String): HeldThreadRef? {
+        val parsed = HostScopedThreadId.parse(scopedOrRawId, fallbackEnv)
+        val decoded = decodeRemoteMachineThreadId(parsed.threadId)
+        val env = decoded?.nodeId ?: fallbackEnv.ifBlank { parsed.environmentId }
+        val tid = decoded?.threadId ?: parsed.threadId
+        return if (env.isNotBlank() && tid.isNotBlank()) HeldThreadRef(env, tid) else null
+    }
+
+    override fun threadsOnCodexSession(session: String): List<HeldThreadRef> =
+        workspaceFlow.value.threads.filter { it.codexSessionId == session }.mapNotNull { heldRef(it.id, it.environmentId) }.distinct()
+
     override fun heldThreadRefs(): List<HeldThreadRef> {
         val seen = LinkedHashSet<HeldThreadRef>()
-        fun addRef(scopedOrRawId: String, fallbackEnv: String) {
-            val parsed = HostScopedThreadId.parse(scopedOrRawId, fallbackEnv)
-            val decoded = decodeRemoteMachineThreadId(parsed.threadId)
-            val env = decoded?.nodeId ?: fallbackEnv.ifBlank { parsed.environmentId }
-            val tid = decoded?.threadId ?: parsed.threadId
-            if (env.isNotBlank() && tid.isNotBlank()) seen.add(HeldThreadRef(env, tid))
-        }
+        fun addRef(scopedOrRawId: String, fallbackEnv: String) { heldRef(scopedOrRawId, fallbackEnv)?.let(seen::add) }
         workspaceFlow.value.threads.forEach { addRef(it.id, it.environmentId) }
         for (bot in workspaceFlow.value.bots) {
             val home = bot.rosterEnvironmentId.orEmpty()

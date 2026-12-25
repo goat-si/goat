@@ -513,6 +513,8 @@ impl<P: WireProvider> ScopedForgeBackend for WireBackend<P> {
             | PrReadParams::ViewedFiles
             | PrReadParams::CheckLog { .. }
             | PrReadParams::WorkflowRuns { .. }
+            | PrReadParams::BuildArtifacts { .. }
+            | PrReadParams::DiffBatch { .. }
             | PrReadParams::Deployments => return Err(Box::new(ForgeError::Unavailable)),
         };
         let operation = params.clone();

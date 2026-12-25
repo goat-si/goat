@@ -295,6 +295,16 @@ fn static_tables_are_strictly_sorted_disjoint_and_match_ts_source_1_to_1() {
 }
 
 #[test]
+fn a_project_move_reaches_a_linked_machine_and_unknown_frames_do_not() {
+    assert!(method_supports_remote_machine("set_thread_project"));
+    assert_eq!(
+        classify_client_frame_wire_header("set_thread_project"),
+        Some(ClientFrameWireHeaderKind::Command)
+    );
+    assert!(!method_supports_remote_machine("set_thread_projects"));
+}
+
+#[test]
 fn exhaustive_client_frame_contract_parity_across_all_344_variants() {
     let variants = parse_all_client_frame_variants();
     assert!(

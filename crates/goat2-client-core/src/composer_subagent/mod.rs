@@ -19,6 +19,7 @@ mod context_links;
 pub mod context_serializer;
 pub mod feed_thread_titles;
 pub mod nested_fold;
+pub mod slash_ranking;
 pub mod slash_router;
 pub mod turn_thread_cards;
 
@@ -68,6 +69,7 @@ pub use feed_thread_titles::{
     CrossThreadFeedEntry, FeedThreadName, FeedThreadTitleIndex, collect_cross_thread_targets,
 };
 pub use nested_fold::fold_nested_thread_tree;
+pub use slash_ranking::{SlashMenuRanking, rank_slash_menu};
 pub use slash_router::{build_slash_command_menu, route_submitted_slash_command};
 pub use turn_thread_cards::{
     GoatThreadCallKind, KnownMachineEntry, TurnThreadCardLookup, TurnThreadCardVia,

@@ -7,7 +7,6 @@ import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -47,14 +46,12 @@ class CardsFirstRequestTest {
     }
 
     @Test
-    fun nothingOptionalIsAskedBeforeHelloAndTheListIsAskedAgainWhenHelloBringsMore() = runTest(UnconfinedTestDispatcher()) {
+    fun theFirstRequestHasWhatTheHelloAnnounced() = runTest(UnconfinedTestDispatcher()) {
         val computer = Beta26Computer.start(this) { can("launch_pages/1", "launch_pages/2") }
-        val pages = computer.pages()
-        assertEquals(2, pages.size)
-        assertFalse(pages.first()!!.has("launchChildren"))
-        assertTrue(pages.last()!!.getBoolean("launchChildren") && pages.last()!!.getBoolean("crossMachineLaunchChildren"))
+        val page = computer.pages().single()!!
+        assertTrue(page.getBoolean("launchChildren") && page.getBoolean("crossMachineLaunchChildren"))
         computer.hello { can("launch_pages/1", "launch_pages/2") }
-        assertEquals("the same hello changes nothing", 2, computer.pages().size)
+        assertEquals("the same hello changes nothing", 1, computer.pages().size)
     }
 
     @Test

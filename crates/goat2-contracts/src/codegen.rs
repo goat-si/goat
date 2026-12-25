@@ -536,7 +536,14 @@ fn unique_temp_dir(kind: &str) -> Result<PathBuf, String> {
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::SeqCst)
     ));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    // The goat2 command exports into the shared temp folder: a name someone else already took fails.
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+        .create(&dir)
+        .map_err(|e| format!("create {}: {e}", dir.display()))?;
     Ok(dir)
 }
 

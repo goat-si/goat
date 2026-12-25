@@ -2,6 +2,7 @@
 
 use std::path::{Component, Path};
 
+use super::super::blocking::{self, Stop};
 use super::super::git::{Git, GitCommandError, GitFailureReason, GitOptions, STDOUT_CAP, complete};
 use super::capture::Snapshot;
 
@@ -218,6 +219,51 @@ pub(super) async fn diff_entries(
     parse_diff(cwd, &diff.stdout_bytes)
 }
 
+/// What an entry of a snapshot is on disk.
+enum Found {
+    File { executable: bool },
+    Link(std::io::Result<std::path::PathBuf>),
+    Other,
+    Missing(std::io::Error),
+    Unreadable(std::io::Error),
+}
+
+fn look_at(cwd: &Path, paths: &[String], stop: &Stop) -> std::io::Result<Vec<Found>> {
+    #[cfg(test)]
+    blocking::step_probe::hit("carried files", cwd);
+    let look = |path: &String| {
+        let path = cwd.join(path);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => Found::File {
+                // Unix exposes executable bits; other platforms cannot reliably check them.
+                #[cfg(unix)]
+                executable: {
+                    use std::os::unix::fs::PermissionsExt;
+                    meta.permissions().mode() & 0o111 != 0
+                },
+                #[cfg(not(unix))]
+                executable: false,
+            },
+            Ok(meta) if meta.file_type().is_symlink() => Found::Link(std::fs::read_link(&path)),
+            Ok(_) => Found::Other,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Found::Missing(e),
+            Err(e) => Found::Unreadable(e),
+        }
+    };
+    paths
+        .iter()
+        .map(|path| stop.check().map(|()| look(path)))
+        .collect()
+}
+
+async fn look(cwd: &Path, paths: Vec<String>) -> Result<Vec<Found>, GitCommandError> {
+    let folder = cwd.to_path_buf();
+    blocking::bulk(move |stop| look_at(&folder, &paths, stop))
+        .await
+        .and_then(std::convert::identity)
+        .map_err(|e| invalid(cwd, format!("Cannot inspect the snapshot files: {e}")))
+}
+
 async fn verify(git: &Git, cwd: &Path, entries: &[Entry]) -> Result<(), GitCommandError> {
     let files: Vec<_> = entries
         .iter()
@@ -235,39 +281,51 @@ async fn verify(git: &Git, cwd: &Path, entries: &[Entry]) -> Result<(), GitComma
         if hashes.len() != batch.len() {
             return Err(invalid(cwd, "Unexpected hash output count"));
         }
-        for (entry, hash) in batch.iter().zip(hashes) {
-            let metadata = std::fs::symlink_metadata(cwd.join(&entry.path))
-                .map_err(|e| invalid(cwd, format!("Cannot inspect {}: {e}", entry.path)))?;
-            if !metadata.file_type().is_file() || hash != entry.oid {
+        let found = look(cwd, batch.iter().map(|e| e.path.clone()).collect()).await?;
+        for ((entry, hash), found) in batch.iter().zip(hashes).zip(found) {
+            let executable = match found {
+                Found::File { executable } => Some(executable),
+                Found::Link(_) | Found::Other => None,
+                Found::Missing(e) | Found::Unreadable(e) => {
+                    return Err(invalid(cwd, format!("Cannot inspect {}: {e}", entry.path)));
+                }
+            };
+            if executable.is_none() || hash != entry.oid {
                 return Err(invalid(
                     cwd,
                     format!("{} does not match snapshot", entry.path),
                 ));
             }
-            // Unix exposes executable bits; other platforms cannot reliably check them.
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if (metadata.permissions().mode() & 0o111 != 0) != (entry.mode == "100755") {
-                    return Err(invalid(
-                        cwd,
-                        format!("{} has the wrong executable bits", entry.path),
-                    ));
-                }
+            if cfg!(unix) && executable != Some(entry.mode == "100755") {
+                return Err(invalid(
+                    cwd,
+                    format!("{} has the wrong executable bits", entry.path),
+                ));
             }
         }
     }
-    for entry in entries {
-        let path = cwd.join(&entry.path);
+    let others: Vec<_> = entries
+        .iter()
+        .filter(|e| e.mode != "100644" && e.mode != "100755")
+        .collect();
+    let found = look(cwd, others.iter().map(|e| e.path.clone()).collect()).await?;
+    for (entry, found) in others.into_iter().zip(found) {
         match entry.mode.as_str() {
-            "000000" => match std::fs::symlink_metadata(&path) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(invalid(cwd, format!("Cannot inspect {}: {e}", entry.path))),
-                Ok(_) => return Err(invalid(cwd, format!("{} should be deleted", entry.path))),
+            "000000" => match found {
+                Found::Missing(_) => {}
+                Found::Unreadable(e) => {
+                    return Err(invalid(cwd, format!("Cannot inspect {}: {e}", entry.path)));
+                }
+                _ => return Err(invalid(cwd, format!("{} should be deleted", entry.path))),
             },
             "120000" => {
-                let link = std::fs::read_link(&path)
-                    .map_err(|e| invalid(cwd, format!("Cannot read link {}: {e}", entry.path)))?;
+                let link = match found {
+                    Found::Link(link) => link,
+                    Found::Missing(e) | Found::Unreadable(e) => Err(e),
+                    // No link: the system says so.
+                    Found::File { .. } | Found::Other => std::fs::read_link(cwd.join(&entry.path)),
+                }
+                .map_err(|e| invalid(cwd, format!("Cannot read link {}: {e}", entry.path)))?;
                 let expected = read_git(git, cwd, &["cat-file", "blob", &entry.oid]).await?;
                 #[cfg(unix)]
                 let actual = {
@@ -287,7 +345,6 @@ async fn verify(git: &Git, cwd: &Path, entries: &[Entry]) -> Result<(), GitComma
                     ));
                 }
             }
-            "100644" | "100755" => {}
             _ => {
                 return Err(invalid(
                     cwd,
@@ -377,6 +434,7 @@ mod tests {
         materialize_snapshot(&Git::default(), &dest, &snapshot)
             .await
             .unwrap();
+        blocking::step_probe::assert_off_this_thread("carried files", &dest);
         assert_eq!(fs::read(dest.join("modified")).unwrap(), b"final");
         assert_eq!(fs::read(dest.join("added")).unwrap(), b"new");
         assert_eq!(fs::read(dest.join("binary")).unwrap(), [0, 255, 1]);
