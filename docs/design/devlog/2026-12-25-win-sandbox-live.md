@@ -1,0 +1,172 @@
+# Windows: host lists enforced live, and a sandbox test suite without failures
+
+Follows [sandbox egress](./2026-12-25-w2-l6-sandbox-egress.md) (#7318), which left Windows refusing host lists, and
+[part 2 of the Windows audit](./2026-12-25-win-perf-audit-2.md) (#7332), which left six failing tests without an owner.
+
+## Goal
+
+1. The six tests that fail on Windows pass, with every assertion kept.
+2. A policy with a host list starts on Windows, and the system lets the program reach nothing but GOAT's proxy.
+
+Work class: C4 (sandbox, processes, file permissions).
+
+## Baseline & Audit Evidence
+
+Baseline `029408514e` (goat2, 2026-12-25), native Windows 11 build 26200, rustc 1.95.0, not elevated.
+
+Observed: `cargo test -p goat2-sandbox -p goat2-host-projects --no-fail-fast` has 6 failures, the ones #7332 listed.
+
+| Test | Cause | Kind |
+|---|---|---|
+| `container_bind_mount_revalidates_before_every_start_and_blocks_swaps`, `container_mounts_are_revalidated_before_a_start` (projects) | `container_mounts.rs` checks the target, a path inside the container, as a path of this computer. | product |
+| `scratch_folders_are_exact_write_paths` | `policy/paths.rs` calls `\\?\C:\...`, the form `canonicalize` returns, not absolute. | product |
+| `seatbelt_protects_an_existing_repository_...` | The same, and the test joins names with `/`. | product, test |
+| `seatbelt_denies_control_files_after_every_allow_...` | A Unix path is joined with a backslash when it is planned on Windows. | product (planner) |
+| `ordinary_commands_stay_as_the_caller_decided` | `read_link` answers error 4390 for a file that is no link. `follow` takes it for "not certain". | product |
+
+### How a host list is wired
+
+| Layer | macOS | Linux | Windows at the baseline | Windows, planned |
+|---|---|---|---|---|
+| Policy | `NetworkPolicy::Allowlist` | same | same | same |
+| Proxy | `EgressRules`, `ProxyServer` in a helper process | same | `EgressProxy` exists, nothing starts it | `ProxyServer` in the launcher process, which stays outside |
+| System boundary | Seatbelt opens the proxy's port | network namespace, Landlock, seccomp | filter plan that needs elevation, never applied | AppContainer without network capability, job for the process tree |
+| Launcher | `broker::start` in `goat2-sandbox-exec` | same | refuses every launch | `windows_launch` in `goat2-sandbox-exec` |
+| Host | `prepare_sandboxed_*_command` | same | refuses everything but `Deny` with a job | host lists go to the launcher |
+
+No host setting on any system produces a host list yet, and the Windows packages carry no `goat2-sandbox-exec`
+(`package-mac-release.test.ts:765` asserts it).
+
+### What Windows enforces without elevation
+
+Measured once with a throw-away probe on this build of Windows.
+
+| From inside an AppContainer without capabilities | Result |
+|---|---|
+| TCP to a public IPv4 address, to the router | refused at once, error 10013 |
+| TCP to a server of this computer on 127.0.0.1 and ::1 | no answer, the server accepts nothing |
+| DNS lookup. DNS query over UDP to a public server | fails. No answer (outside the container the same query is answered) |
+| TCP to a listener that the launcher opened while it acted with the container's token, v4 and v6 | connects |
+| Another program of this user, or another container, to that listener | no answer |
+| Opening a process of the same user or of another container | refused |
+| Reading a file outside | refused |
+| A deny entry for the container, for its capability or for all containers | **ignored**, the write goes through |
+| A protected ACL that does not name the container's write capability | holds against overwrite, create, delete, rename and rename-over |
+| Opening `NUL` in any mode. Creating an ordinary named pipe | refused |
+| Reading `HKCU\Environment`, where variables of the user are stored | **works** |
+| Opening an address whose handler is a program outside (`start name:...`) | the handler does not run (it does from outside) |
+| The stricter container type, which ignores what all containers may do | cannot connect to the listener either (10013), so it is no option |
+
+- Without a registered profile `CreateProcessW` fails with error 2, so each launch registers one (17 ms) and deletes it.
+- An inheritable entry on a folder with 20,000 files takes 1.3 s, and as long again when it is already there.
+
+## Decisions
+
+Plan, before any product change.
+
+### Tests
+
+1. `container_mounts.rs`: the target is a path inside the container. On Windows a Unix path is accepted too, by text and without `..`.
+   Windows targets stay refused on Unix. The source stays a path of this computer. Its checks for system folders, home
+   and credentials only knew Unix paths, and the refused target hid that on Windows, so they are added there.
+2. `\\?\C:\...` counts as an absolute drive path, except when a name in it ends with a dot or a blank, which means another file
+   without the prefix. Device forms, `UNC` and the bare drive stay refused as they are.
+   On Windows the workspace resolver works on one form: the real path without the prefix, compared without letter case. Otherwise
+   a root in one form and a `gitdir:` in the other would hide a control file. The check of approved paths compares in the same way.
+3. A Unix path is planned on Windows as text with `/` and not looked up on this disk. Only plans may do that: the Windows launcher
+   refuses every path that is not on a drive.
+4. `follow`: error 4390 says "not a link". All other unknown errors stay "not certain".
+5. No test gets a platform mark and no assertion goes. The second Seatbelt test builds the names it expects with the
+   separators of the system it runs on.
+
+### Host lists on Windows
+
+1. **Boundary.** The launcher starts the program in an AppContainer without any network capability, with a random name for
+   each launch. What the system enforces is `Deny`. The way out is one listener, which the launcher opens on 127.0.0.1 and ::1
+   while it acts with a token of that container. The token is made from the launcher's own (`CreateAppContainerToken`), so the port is known before the
+   program's environment is fixed. It accepts there and serves `ProxyServer`, unchanged, with its own rights.
+   This is what Linux does with its namespace. No helper runs inside, and no other program can reach the listener.
+2. **No weaker mode.** Proxy variables and a job alone would let a program connect directly. Such a launch is not offered, and
+   a machine where the container cannot be made refuses.
+3. **Process tree.** The job from `JobObjectLimitsPlan`, attached in the same call that creates the process. The launcher holds the
+   only handle: when it ends or is ended, everything in the job ends. Only three standard handles are inherited.
+4. **Check before the start.** While the program is still suspended: its token is that container, holds no other capability than
+   the file ones, and is in the job. Before that the launcher, with the container's token, tries a server of its own on loopback that
+   it just reached without the token, and two documentation addresses. The first must stay silent for 100 ms. The others must
+   be refused with 10013 or have no route, and without a route only the first counts. Anything else refuses the launch.
+5. **Files.** An AppContainer needs entries on the paths it may use. For each `(folder, access)` there is a capability SID. Its name is a hash of
+   the path, the volume and the file ID, so it follows neither a renamed folder nor a new one in its place. It is granted once and stays, and only a
+   launch whose policy names the folder carries it. The container's own SID is never on a file. A read path that all containers can read
+   already (Windows, Program Files) is not touched. A grant that is not allowed, or a drive without permissions, refuses the launch and
+   names the path. A second entry marks a grant as complete, so one that was cut off is repeated. The rights never include removing
+   children, changing permissions or taking ownership.
+6. **Protected control files.** Because deny entries are ignored, these get a protected ACL in which no capability may write. Git cannot run in a
+   container, so on Windows every git folder the resolver finds in a writable root is read-only as a whole, under any name. What git creates there
+   inherits that. The settings folders are the same.
+   Every file in them is looked at on each launch. `DenyDelete` folders outside `.git` lose the right to delete themselves. A missing `.git` or
+   settings folder is created empty, as on Linux. A protected path that is a link refuses the launch, and so does a write path that is a git folder.
+7. **Masked paths**, which include the credential stores with `mask_credentials`, refuse the launch when they lie in a granted path or a granted path
+   lies in them.
+8. **Stored variables.** With `mask_credentials` the launch is refused when the user's or the computer's stored environment holds a variable with the
+   name of a credential, because the container can read both. The error names the variables.
+9. ACL changes run under a named mutex that spans sessions. A file without any access list refuses the launch, because a new list would lock others out.
+10. **Launcher interface.** `goat2-sandbox-exec --policy-stdin -- <program> [args]` on Windows. The policy comes on standard input, bounded like
+    on Unix. The program gets an empty input, and the launcher's output handles. Its exit code is passed on. Errors begin
+    with `goat2-sandbox-exec:`. The program must be an absolute path to an `.exe`: batch files are run by `cmd.exe`, whose
+    quoting differs. `--policy-fd`, `--use-bwrap`, `--vault-fence` and `--self-check` stay refused there, and so are shell rules.
+    Inherited proxy variables are removed, `SystemRoot` and `LOCALAPPDATA` are kept, and folders are handed on without `\\?\`.
+11. **Modes.** The launcher takes `Allowlist` and `Deny`. `LoopbackOnly` and `ProxyOnly` stay refused.
+12. **Host.** `validate_platform_plan` and `prepare_sandboxed_captured_tokio_command` accept `Allowlist` on Windows and start the launcher. Its callers read the
+    launcher's error from the captured output and end the launcher, whose job ends the tree. The policy goes in a file that is deleted when it is closed.
+    The other two builders keep refusing it: their callers drop the output, and Windows has no status channel, so a refused start would look like a started one.
+13. **Leftovers.** A launcher that is ended leaves its container profile. The next launch deletes profiles of launchers that are gone.
+14. **Not touched:** `goat2-host-core/src`, `apps`, `scripts/ratchets.json`, release packaging.
+
+Tests first. In `tests/windows_egress.rs`, against the real launcher and kernel:
+
+| Test | Proves |
+|---|---|
+| listed, unlisted, wrong port, private address, no credential | the proxy's answers, asked from inside |
+| direct TCP to a server of this computer and to a public address, DNS, UDP | the system refuses what goes around the proxy, and the server counts no connection |
+| another program connects to the proxy's port | not reachable from outside |
+| a child of the program tries the same | the tree is confined |
+| a write to `.git` and `.claude`, renames, and the same after `git config` ran outside | protected paths hold, ordinary files can be written, the user keeps access |
+| a folder renamed after a grant, two overlapping workspaces, a masked path, a stored credential name | the capability of one folder does not open another |
+| the check is given a server that the container can reach | the check can fail |
+| a profile of a launcher that is gone | it is deleted, and one of a running launcher stays |
+| the launcher is killed while a grandchild runs | the tree ends |
+| the environment, exit code, arguments with quotes and spaces | the launch is faithful |
+| a listed public host, only with `GOAT2_LIVE_EGRESS=1` | the way out works end to end |
+
+### Known limits, to be stated in the pull request
+
+- Programs that need the null device or ordinary named pipes fail inside a container. Git is one, and so are programs that read
+  a child's output through a named pipe.
+- What every container may read is readable without a policy entry: Windows, Program Files, much of the registry including the user's
+  part, and files on drives without permissions. A file keeps its permissions when it is moved. Moved into a granted folder it stays closed, moved out it stays open to later launches
+  for that folder, and moved by the user from the workspace into a protected folder it stays writable until the next launch.
+- That the check notices a stopped Windows Firewall service follows from how it works and was not tried.
+- The limits on open files and file size have no counterpart in a job.
+- The proxy checks the name in the request, not the one in the TLS handshake (as on macOS and Linux).
+
+### Plan audit
+
+Independent review by Claude Opus 5.6 (high), 2026-12-25. Round 1: FAIL, no P0 and five P1, all outside the network boundary, which held in
+every probe. All five are resolved above: a control file that git replaces outside became writable (6), a capability followed a renamed folder (5),
+placeholders in repositories (6), Unix paths in a live launch (Tests 3), and stored variables (8, after the stricter container was measured and ruled out).
+Its P2 and P3 findings are folded in as well. Round 2: FAIL on one point, git folders under another name (6). The reviewer gave the sentence that fixes it and saw
+no reason for another round. The two overstated claims it named are corrected.
+
+## Active Branches/SHAs
+
+| Branch | Owner | Scope | Tip |
+|---|---|---|---|
+| `goat/b090574b` | WIN-SANDBOX-LIVE lane | this entry | built on `029408514e` |
+
+## Verification Proofs
+
+Baseline: 6 failed, as above.
+
+## Open Gaps
+
+To be filled at the end.

@@ -1,0 +1,714 @@
+//! File permissions for the container of a Windows launch.
+//!
+//! An AppContainer reaches a file only when the file's ACL names the container, one of its capabilities or all
+//! containers. Every pair of path and access has a capability of its own, with a name made from the path and the
+//! file's identity. It is granted once and stays there. Only a launch whose policy names the path carries the
+//! capability, so the entry opens nothing for anybody else.
+//!
+//! Windows ignores deny entries for containers and capabilities. What must stay as it is therefore gets a
+//! protected ACL in which no capability may write. The entries of the user are kept as they are.
+
+use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
+use std::ptr::{null, null_mut};
+
+use sha2::{Digest, Sha256};
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree, WAIT_ABANDONED, WAIT_OBJECT_0};
+use windows_sys::Win32::Security::Authorization::{
+    EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, SE_FILE_OBJECT, SetEntriesInAclW,
+    SetNamedSecurityInfoW, TRUSTEE_IS_SID,
+};
+use windows_sys::Win32::Security::{
+    ACE_HEADER, ACL, ACL_REVISION, AddAccessAllowedAceEx, AddAce, CONTAINER_INHERIT_ACE,
+    DACL_SECURITY_INFORMATION, DeriveCapabilitySidsFromName, EqualSid, GetAce,
+    GetSecurityDescriptorControl, GetSidIdentifierAuthority, GetSidSubAuthority,
+    GetSidSubAuthorityCount, INHERIT_ONLY_ACE, INHERITED_ACE, InitializeAcl,
+    InitializeSecurityDescriptor, OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED,
+    SE_DACL_PROTECTED, SECURITY_DESCRIPTOR, SetFileSecurityW, SetSecurityDescriptorControl,
+    SetSecurityDescriptorDacl,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+};
+use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
+
+use crate::error::SandboxError;
+use crate::policy::SandboxPolicy;
+use crate::windows_runtime::own;
+use crate::workspace_protect::{
+    Placeholder, ProtectedState, WorkspaceProtection, contains, real_root,
+    resolve_container_protection,
+};
+
+/// Read, list and run.
+const READ: u32 = 0x0012_00A9;
+/// Everything but changing permissions and removing what is in a folder without a right on it.
+const WRITE: u32 = 0x0013_01BF;
+const DELETE: u32 = 0x0001_0000;
+const READ_CONTROL: u32 = 0x0002_0000;
+const INHERIT: u32 = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
+/// Folders that a launch with a writable workspace protects.
+const PROTECTED_NAMES: [&str; 4] = [".git", ".goat2", ".claude", ".cursor"];
+/// How long a launch waits for another one that changes permissions.
+const LOCK_WAIT_MS: u32 = 120_000;
+
+fn failed(detail: String) -> SandboxError {
+    SandboxError::EnforcementFailed {
+        stage: "windows_files",
+        detail,
+    }
+}
+
+fn os_failed(what: &str, path: &Path, code: u32) -> SandboxError {
+    let error = io::Error::from_raw_os_error(code.cast_signed());
+    failed(format!("{what} {path:?}: {error}"))
+}
+
+pub(crate) fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
+    text.encode_wide().chain([0]).collect()
+}
+
+/// A SID that Windows allocated.
+#[derive(Debug)]
+pub(crate) struct Sid(PSID);
+
+impl Sid {
+    pub(crate) fn as_ptr(&self) -> PSID {
+        self.0
+    }
+
+    /// The SID of a capability with a name of our own. No Windows component knows it.
+    fn capability(name: &str) -> Result<Self, SandboxError> {
+        let name = wide(name.as_ref());
+        let (mut groups, mut group_count) = (null_mut(), 0);
+        let (mut sids, mut count) = (null_mut(), 0);
+        // SAFETY: a NUL-terminated name and four out pointers. The arrays and their SIDs belong to us.
+        unsafe {
+            if DeriveCapabilitySidsFromName(
+                name.as_ptr(),
+                &mut groups,
+                &mut group_count,
+                &mut sids,
+                &mut count,
+            ) == 0
+            {
+                let error = io::Error::last_os_error();
+                return Err(failed(format!("cannot name a capability: {error}")));
+            }
+            for i in 0..group_count as usize {
+                LocalFree((*groups.add(i)).cast());
+            }
+            LocalFree(groups.cast());
+            let first = if count == 0 { null_mut() } else { *sids };
+            for i in 1..count as usize {
+                LocalFree((*sids.add(i)).cast());
+            }
+            LocalFree(sids.cast());
+            if first.is_null() {
+                return Err(failed("Windows made no capability".to_owned()));
+            }
+            Ok(Self(first))
+        }
+    }
+
+    /// The capability for one use of one folder or file. A renamed folder keeps its identity and gets another
+    /// path, and a new one in its place gets another identity, so neither answers to the old name.
+    fn for_path(usage: &str, path: &Path) -> Result<Self, SandboxError> {
+        use std::fmt::Write as _;
+        let mut hash = Sha256::new();
+        hash.update(identity(path)?);
+        // Windows compares names without letter case.
+        hash.update(path.to_string_lossy().to_lowercase().as_bytes());
+        let mut name = format!("goat2.sandbox.{usage}.");
+        for byte in hash.finalize() {
+            let _ = write!(name, "{byte:02x}");
+        }
+        Self::capability(&name)
+    }
+}
+
+/// The volume and the number of a file on it.
+fn identity(path: &Path) -> Result<[u8; 24], SandboxError> {
+    let look = |error: io::Error| failed(format!("cannot look at {path:?}: {error}"));
+    let file = std::fs::File::options()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .map_err(look)?;
+    // SAFETY: a live handle and a structure of the size that is given.
+    let info = unsafe {
+        let mut info: FILE_ID_INFO = std::mem::zeroed();
+        let size = size_of::<FILE_ID_INFO>() as u32;
+        if GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut info).cast(),
+            size,
+        ) == 0
+        {
+            return Err(look(io::Error::last_os_error()));
+        }
+        info
+    };
+    let mut out = [0; 24];
+    out[..8].copy_from_slice(&info.VolumeSerialNumber.to_le_bytes());
+    out[8..].copy_from_slice(&info.FileId.Identifier);
+    Ok(out)
+}
+
+/// Whether "sid" is a capability with a name, as ours are, and none of the few that Windows numbers.
+fn is_named_capability(sid: PSID) -> bool {
+    // SAFETY: "sid" comes from a valid list. The parts are read only as far as they exist.
+    unsafe {
+        (*GetSidIdentifierAuthority(sid)).Value == [0, 0, 0, 0, 0, 15]
+            && *GetSidSubAuthorityCount(sid) >= 2
+            && *GetSidSubAuthority(sid, 0) == 3
+            && *GetSidSubAuthority(sid, 1) == 1024
+    }
+}
+
+impl Drop for Sid {
+    fn drop(&mut self) {
+        // SAFETY: allocated by Windows with LocalAlloc and freed once.
+        unsafe { LocalFree(self.0.cast()) };
+    }
+}
+
+/// The access list of a file as it is now.
+struct FileAcl {
+    descriptor: PSECURITY_DESCRIPTOR,
+    acl: *mut ACL,
+}
+
+impl Drop for FileAcl {
+    fn drop(&mut self) {
+        // SAFETY: allocated by GetNamedSecurityInfoW and freed once.
+        unsafe { LocalFree(self.descriptor) };
+    }
+}
+
+/// One entry that allows something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Allowed {
+    mask: u32,
+    /// Without the mark that it was inherited.
+    flags: u32,
+}
+
+impl FileAcl {
+    fn read(path: &Path) -> Result<Self, SandboxError> {
+        let name = wide(path.as_os_str());
+        let (mut acl, mut descriptor) = (null_mut(), null_mut());
+        // SAFETY: a NUL-terminated name and two out pointers. "acl" points into "descriptor".
+        let code = unsafe {
+            GetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                &mut acl,
+                null_mut(),
+                &mut descriptor,
+            )
+        };
+        if code != ERROR_SUCCESS {
+            return Err(os_failed("cannot read the permissions of", path, code));
+        }
+        let read = Self { descriptor, acl };
+        if read.acl.is_null() {
+            // No list at all means that everybody may do everything, containers too.
+            return Err(failed(format!(
+                "{path:?} is on a drive or has a state without permissions"
+            )));
+        }
+        Ok(read)
+    }
+
+    fn control(&self) -> u16 {
+        let (mut control, mut revision) = (0, 0);
+        // SAFETY: a live descriptor and two out pointers.
+        unsafe { GetSecurityDescriptorControl(self.descriptor, &mut control, &mut revision) };
+        control
+    }
+
+    fn is_protected(&self) -> bool {
+        self.control() & SE_DACL_PROTECTED != 0
+    }
+
+    fn entries(&self) -> impl Iterator<Item = *mut ACE_HEADER> + '_ {
+        // SAFETY: "acl" is a valid list for as long as "self" lives.
+        let count = unsafe { (*self.acl).AceCount };
+        (0..u32::from(count)).filter_map(|index| {
+            let mut entry = null_mut();
+            // SAFETY: as above, with an index inside the list.
+            (unsafe { GetAce(self.acl, index, &mut entry) } != 0).then_some(entry.cast())
+        })
+    }
+
+    /// What the list allows "sid".
+    fn allowed(&self, sid: &Sid) -> Vec<Allowed> {
+        // SAFETY: both are valid.
+        self.allowed_where(|other| unsafe { EqualSid(other, sid.as_ptr()) != 0 })
+    }
+
+    /// Whether a container may do more than read, whichever launch it belongs to.
+    fn lets_containers_write(&self) -> bool {
+        let entries = self.allowed_where(is_named_capability);
+        entries.iter().any(|entry| entry.mask & !READ != 0)
+    }
+
+    fn allowed_where(&self, wanted: impl Fn(PSID) -> bool) -> Vec<Allowed> {
+        self.entries()
+            .filter_map(|entry| {
+                // SAFETY: entries come from a valid list. Type 0 allows and has a mask and a SID behind its header.
+                unsafe {
+                    ((*entry).AceType == 0 && wanted(entry_sid(entry))).then(|| Allowed {
+                        mask: entry_mask(entry).read(),
+                        flags: u32::from((*entry).AceFlags) & !INHERITED_ACE,
+                    })
+                }
+            })
+            .collect()
+    }
+
+    /// The list with one more entry, in the order Windows wants.
+    fn with_entry(
+        &self,
+        path: &Path,
+        sid: &Sid,
+        mask: u32,
+        flags: u32,
+    ) -> Result<LocalAcl, SandboxError> {
+        // SAFETY: all zeroes is a valid value of this plain struct.
+        let mut entry: EXPLICIT_ACCESS_W = unsafe { std::mem::zeroed() };
+        entry.grfAccessPermissions = mask;
+        entry.grfAccessMode = GRANT_ACCESS;
+        entry.grfInheritance = flags;
+        entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        entry.Trustee.ptstrName = sid.as_ptr().cast();
+        let mut list = null_mut();
+        // SAFETY: one entry with a live SID, a live list and an out pointer.
+        let code = unsafe { SetEntriesInAclW(1, &entry, self.acl, &mut list) };
+        if code != ERROR_SUCCESS {
+            return Err(os_failed("cannot extend the permissions of", path, code));
+        }
+        Ok(LocalAcl(list))
+    }
+
+    /// The list as "keep" leaves it, and "added" behind it. "keep" sees every entry that allows a capability
+    /// something and answers what it may go on to do. Every entry becomes the file's own, because the list no
+    /// longer follows the folder above.
+    fn rebuilt(
+        &self,
+        keep: impl Fn(PSID, u32) -> u32,
+        added: &[(&Sid, Allowed)],
+    ) -> Result<Vec<u64>, SandboxError> {
+        // A SID has at most 68 bytes, an entry 8 more.
+        // SAFETY: "acl" is valid.
+        let bytes = usize::from(unsafe { (*self.acl).AclSize }) + 80 * added.len() + 8;
+        let mut buffer = vec![0u64; bytes.div_ceil(8)];
+        let list: *mut ACL = buffer.as_mut_ptr().cast();
+        let bad = || failed("cannot build a list of permissions".to_owned());
+        let size = u32::try_from(buffer.len() * 8).map_err(|_| bad())?;
+        // SAFETY: the buffer is aligned, of "size" bytes and large enough for everything added below.
+        unsafe {
+            if InitializeAcl(list, size, ACL_REVISION) == 0 {
+                return Err(bad());
+            }
+            for entry in self.entries() {
+                let sid = entry_sid(entry);
+                let of_capability = (*entry).AceType == 0 && is_named_capability(sid);
+                let mask = if of_capability {
+                    keep(sid, entry_mask(entry).read())
+                } else {
+                    1
+                };
+                if mask == 0 {
+                    continue;
+                }
+                let revision = u32::from((*self.acl).AclRevision);
+                if AddAce(
+                    list,
+                    revision,
+                    u32::MAX,
+                    entry.cast(),
+                    u32::from((*entry).AceSize),
+                ) == 0
+                {
+                    return Err(bad());
+                }
+                let mut copy = null_mut();
+                if GetAce(list, u32::from((*list).AceCount) - 1, &mut copy) == 0 {
+                    return Err(bad());
+                }
+                if of_capability {
+                    entry_mask(copy.cast()).write(mask);
+                }
+            }
+            for index in 0..u32::from((*list).AceCount) {
+                let mut entry = null_mut();
+                if GetAce(list, index, &mut entry) == 0 {
+                    return Err(bad());
+                }
+                (*entry.cast::<ACE_HEADER>()).AceFlags &= !(INHERITED_ACE as u8);
+            }
+            for (sid, allowed) in added {
+                if AddAccessAllowedAceEx(
+                    list,
+                    ACL_REVISION,
+                    allowed.flags,
+                    allowed.mask,
+                    sid.as_ptr(),
+                ) == 0
+                {
+                    return Err(bad());
+                }
+            }
+        }
+        Ok(buffer)
+    }
+}
+
+/// The SID of an entry of type 0 (allow) or 1 (deny), behind its header and mask.
+fn entry_sid(entry: *mut ACE_HEADER) -> PSID {
+    entry.cast::<u8>().wrapping_add(8).cast()
+}
+
+/// The rights in an entry of type 0 (allow), behind its header.
+fn entry_mask(entry: *mut ACE_HEADER) -> *mut u32 {
+    entry.wrapping_add(1).cast()
+}
+
+struct LocalAcl(*mut ACL);
+
+impl Drop for LocalAcl {
+    fn drop(&mut self) {
+        // SAFETY: allocated by SetEntriesInAclW and freed once.
+        unsafe { LocalFree(self.0.cast()) };
+    }
+}
+
+/// Set the list of "path". Windows carries inheritable entries on to what is in a folder.
+fn write_acl(path: &Path, list: *const ACL, protect: bool) -> Result<(), SandboxError> {
+    let name = wide(path.as_os_str());
+    let mut what = DACL_SECURITY_INFORMATION;
+    if protect {
+        what |= PROTECTED_DACL_SECURITY_INFORMATION;
+    }
+    // SAFETY: a NUL-terminated name and a valid list.
+    let code = unsafe {
+        SetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            what,
+            null_mut(),
+            null_mut(),
+            list,
+            null(),
+        )
+    };
+    if code == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(os_failed("cannot change the permissions of", path, code))
+    }
+}
+
+/// Set the list of "path" alone and leave what is in the folder as it is.
+fn write_acl_here(path: &Path, list: &LocalAcl, control: u16) -> Result<(), SandboxError> {
+    let name = wide(path.as_os_str());
+    // SAFETY: a descriptor on the stack that is initialized first and refers to a live list.
+    let done = unsafe {
+        let mut descriptor: SECURITY_DESCRIPTOR = std::mem::zeroed();
+        let at: PSECURITY_DESCRIPTOR = (&raw mut descriptor).cast();
+        let mut keep = control & SE_DACL_PROTECTED;
+        if control & SE_DACL_AUTO_INHERITED != 0 {
+            keep |= SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ;
+        }
+        InitializeSecurityDescriptor(at, 1) != 0
+            && SetSecurityDescriptorDacl(at, 1, list.0, 0) != 0
+            && SetSecurityDescriptorControl(
+                at,
+                SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ,
+                keep,
+            ) != 0
+            && SetFileSecurityW(name.as_ptr(), DACL_SECURITY_INFORMATION, at) != 0
+    };
+    if done {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    Err(failed(format!(
+        "cannot change the permissions of {path:?}: {error}"
+    )))
+}
+
+/// One launch changes permissions at a time, because a change is a read and a write.
+struct Lock(OwnedHandle);
+
+impl Lock {
+    fn take() -> Result<Self, SandboxError> {
+        // For all sessions, and one for each user: another user's could not be opened.
+        let user = std::env::var_os("LOCALAPPDATA").unwrap_or_default();
+        let mut name = String::from(r"Global\goat2-sandbox-permissions-");
+        for byte in &Sha256::digest(user.to_string_lossy().to_lowercase().as_bytes())[..8] {
+            use std::fmt::Write as _;
+            let _ = write!(name, "{byte:02x}");
+        }
+        let name = wide(name.as_ref());
+        // SAFETY: a NUL-terminated name. The handle belongs to us.
+        let handle = own(
+            unsafe { CreateMutexW(null(), 0, name.as_ptr()) },
+            "windows_files_lock",
+        )?;
+        // SAFETY: a live handle.
+        match unsafe { WaitForSingleObject(handle.as_raw_handle(), LOCK_WAIT_MS) } {
+            // An abandoned one is ours too: every change below looks at what is there first.
+            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Self(handle)),
+            _ => Err(failed(
+                "another launch has been changing permissions for too long".to_owned(),
+            )),
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // SAFETY: this thread holds the mutex.
+        unsafe { ReleaseMutex(self.0.as_raw_handle()) };
+    }
+}
+
+/// What has to stay as it is in the writable folders of "policy". Folders that are missing are created empty, as on
+/// Linux, so that there is something to protect.
+fn protect_missing(policy: &SandboxPolicy) -> Result<WorkspaceProtection, SandboxError> {
+    let protection = resolve_container_protection(policy)?;
+    for entry in &protection.read_only {
+        let path = &entry.path;
+        match entry.state {
+            ProtectedState::Present | ProtectedState::Missing(None) => {}
+            ProtectedState::Missing(Some(Placeholder::EmptyDir)) => match std::fs::create_dir(path)
+            {
+                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                    return Err(failed(format!("cannot create {path:?}: {error}")));
+                }
+                _ => {}
+            },
+            ProtectedState::Missing(_) => {
+                return Err(failed(format!(
+                    "{path:?} is missing and cannot be protected"
+                )));
+            }
+            ProtectedState::Link | ProtectedState::DanglingTarget => {
+                return Err(failed(format!(
+                    "{path:?} is or needs a link, which cannot be protected"
+                )));
+            }
+        }
+    }
+    let protection = resolve_container_protection(policy)?;
+    let fine = |state| {
+        matches!(
+            state,
+            ProtectedState::Present | ProtectedState::Missing(None)
+        )
+    };
+    match protection.read_only.iter().find(|entry| !fine(entry.state)) {
+        Some(entry) => Err(failed(format!(
+            "{:?} changed while it was being protected",
+            entry.path
+        ))),
+        None => Ok(protection),
+    }
+}
+
+/// Give the container of one launch the files of "policy", and answer the capabilities it has to carry.
+/// "readable" tells whether a container without any capability can read a path already.
+pub(crate) fn apply(
+    policy: &SandboxPolicy,
+    readable: impl Fn(&Path) -> bool,
+) -> Result<Vec<Sid>, SandboxError> {
+    let _lock = Lock::take()?;
+    let protection = protect_missing(policy)?;
+    let mut write: Vec<(PathBuf, Sid)> = Vec::new();
+    for path in &policy.write_paths {
+        let path = real_root(path)?;
+        if !write.iter().any(|(known, _)| *known == path) {
+            let sid = grant("write", &path, WRITE)?;
+            write.push((path, sid));
+        }
+    }
+    let mut read: Vec<(PathBuf, Sid)> = Vec::new();
+    for path in &policy.read_paths {
+        let path = real_root(path)?;
+        let known = read.iter().chain(&write).any(|(known, _)| *known == path);
+        // What is not there cannot be read, as on the other systems.
+        if !known && path.exists() && !readable(&path) {
+            let sid = grant("read", &path, READ)?;
+            read.push((path, sid));
+        }
+    }
+    // Parents come first, so an outer folder never undoes an inner one.
+    for folder in &protection.pinned_dirs {
+        pin(folder, &writers(folder, &write))?;
+    }
+    for entry in protection
+        .read_only
+        .iter()
+        .filter(|entry| entry.state == ProtectedState::Present)
+    {
+        make_read_only(&entry.path, &writers(&entry.path, &write))?;
+    }
+    // Another launch may have closed these to everything that is granted on the folder above.
+    for (folder, sid) in &read {
+        for name in PROTECTED_NAMES {
+            open_for_reading(&folder.join(name), sid)?;
+        }
+    }
+    Ok(read.into_iter().chain(write).map(|(_, sid)| sid).collect())
+}
+
+/// Allow "mask" on "path" and everything in it, once.
+fn grant(usage: &str, path: &Path, mask: u32) -> Result<Sid, SandboxError> {
+    let sid = Sid::for_path(usage, path)?;
+    // Windows walks the whole folder, which can take long. This second entry says that it came to the end.
+    let complete = Sid::for_path(&format!("{usage}-complete"), path)?;
+    let is_dir = std::fs::metadata(path)
+        .map_err(|error| failed(format!("cannot look at {path:?}: {error}")))?
+        .is_dir();
+    let flags = if is_dir { INHERIT } else { 0 };
+    let wanted = Allowed { mask, flags };
+    let now = FileAcl::read(path)?;
+    if now.allowed(&sid).contains(&wanted) && !now.allowed(&complete).is_empty() {
+        return Ok(sid);
+    }
+    write_acl(path, now.with_entry(path, &sid, mask, flags)?.0, false)?;
+    let now = FileAcl::read(path)?;
+    if !now.allowed(&sid).contains(&wanted) {
+        return Err(failed(format!("{path:?} does not keep permissions")));
+    }
+    write_acl_here(
+        path,
+        &now.with_entry(path, &complete, READ_CONTROL, 0)?,
+        now.control(),
+    )?;
+    Ok(sid)
+}
+
+/// The capabilities that may write around "path".
+fn writers<'a>(path: &Path, write: &'a [(PathBuf, Sid)]) -> Vec<&'a Sid> {
+    let above = write.iter().filter(|(root, _)| contains(root, path));
+    above.map(|(_, sid)| sid).collect()
+}
+
+/// Keep a folder where it is. What is in it stays writable.
+fn pin(path: &Path, writers: &[&Sid]) -> Result<(), SandboxError> {
+    let wanted = [
+        Allowed {
+            mask: WRITE & !DELETE,
+            flags: 0,
+        },
+        Allowed {
+            mask: WRITE,
+            flags: INHERIT | INHERIT_ONLY_ACE,
+        },
+    ];
+    let kept = |now: &FileAcl| {
+        now.is_protected()
+            && writers.iter().all(|sid| {
+                let allowed = now.allowed(sid);
+                allowed.len() == wanted.len() && wanted.iter().all(|entry| allowed.contains(entry))
+            })
+    };
+    // SAFETY: both are valid.
+    let ours = |sid| {
+        writers
+            .iter()
+            .any(|own| unsafe { EqualSid(own.as_ptr(), sid) != 0 })
+    };
+    let added: Vec<_> = writers
+        .iter()
+        .flat_map(|sid| wanted.map(|entry| (*sid, entry)))
+        .collect();
+    protect(
+        path,
+        |sid, mask| if ours(sid) { 0 } else { mask },
+        &added,
+        kept,
+    )
+}
+
+/// Leave reading, for "path" and everything in it. A file can come here with permissions from elsewhere, so
+/// every one is looked at each time.
+fn make_read_only(path: &Path, writers: &[&Sid]) -> Result<(), SandboxError> {
+    let mut left = vec![(path.to_path_buf(), true)];
+    while let Some((path, top)) = left.pop() {
+        let look = |error: io::Error| failed(format!("cannot look at {path:?}: {error}"));
+        let meta = std::fs::symlink_metadata(&path).map_err(look)?;
+        // The link itself has no content, and what it leads to has permissions of its own.
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if top || FileAcl::read(&path)?.lets_containers_write() {
+            let flags = if meta.is_dir() { INHERIT } else { 0 };
+            let wanted = Allowed { mask: READ, flags };
+            let now = FileAcl::read(&path)?;
+            let missing = writers.iter().filter(|sid| now.allowed(sid).is_empty());
+            let added: Vec<_> = missing.map(|sid| (*sid, wanted)).collect();
+            drop(now);
+            let kept = |now: &FileAcl| {
+                now.is_protected()
+                    && !now.lets_containers_write()
+                    && writers.iter().all(|sid| !now.allowed(sid).is_empty())
+            };
+            protect(&path, |_, mask| mask & READ, &added, kept)?;
+        }
+        if meta.is_dir() {
+            for entry in std::fs::read_dir(&path).map_err(look)? {
+                left.push((entry.map_err(look)?.path(), false));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Let "sid" read what another launch protected.
+fn open_for_reading(path: &Path, sid: &Sid) -> Result<(), SandboxError> {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Ok(());
+    };
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    let now = FileAcl::read(path)?;
+    if !now.is_protected() || !now.allowed(sid).is_empty() {
+        return Ok(());
+    }
+    let flags = if meta.is_dir() { INHERIT } else { 0 };
+    write_acl(path, now.with_entry(path, sid, READ, flags)?.0, false)
+}
+
+/// Give "path" a list of its own, made by [FileAcl::rebuilt], unless it is as "kept" wants it already.
+fn protect(
+    path: &Path,
+    keep: impl Fn(PSID, u32) -> u32,
+    added: &[(&Sid, Allowed)],
+    kept: impl Fn(&FileAcl) -> bool,
+) -> Result<(), SandboxError> {
+    let now = FileAcl::read(path)?;
+    if kept(&now) {
+        return Ok(());
+    }
+    let list = now.rebuilt(keep, added)?;
+    write_acl(path, list.as_ptr().cast(), true)?;
+    if kept(&FileAcl::read(path)?) {
+        Ok(())
+    } else {
+        Err(failed(format!("{path:?} does not keep permissions")))
+    }
+}

@@ -111,15 +111,20 @@ pub(super) fn follow(path: &str) -> Option<String> {
                 }
             }
             Err(error)
-                if matches!(
-                    error.kind(),
-                    // Not a link, or not there.
-                    ErrorKind::InvalidInput | ErrorKind::NotFound | ErrorKind::NotADirectory
-                ) => {}
+                if is_no_link(&error)
+                    || matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
             Err(_) => return None,
         }
     }
     Some(if at.is_empty() { "/".to_owned() } else { at })
+}
+
+/// Whether the system says that a file is there and is no link.
+fn is_no_link(error: &std::io::Error) -> bool {
+    /// ERROR_NOT_A_REPARSE_POINT, for which Rust has no kind.
+    const WINDOWS_NO_LINK: i32 = 4390;
+    error.kind() == ErrorKind::InvalidInput
+        || (cfg!(windows) && error.raw_os_error() == Some(WINDOWS_NO_LINK))
 }
 
 /// How a path can be written: as it is and with links followed. The second value says that nothing else is possible.

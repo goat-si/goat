@@ -14,7 +14,7 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use crate::error::SandboxError;
-use crate::policy::{SandboxPolicy, is_windows_drive_absolute};
+use crate::policy::{SandboxPolicy, windows_drive_path};
 
 /// Most `.git/worktrees` entries inspected; a repository with more is refused.
 pub const MAX_PROTECTED_WORKTREE_ENTRIES: usize = 512;
@@ -157,10 +157,29 @@ pub(crate) fn lies_in_protected_folder(path: &Path) -> bool {
 pub fn resolve_workspace_protection(
     policy: &SandboxPolicy,
 ) -> Result<WorkspaceProtection, SandboxError> {
+    resolve(policy, Resolver::default())
+}
+
+/// The same for a Windows container, where every git folder is read-only as a whole. Git replaces its control
+/// files by new ones, which take their permissions from the folder, and it cannot run in a container anyway.
+#[cfg(windows)]
+pub(crate) fn resolve_container_protection(
+    policy: &SandboxPolicy,
+) -> Result<WorkspaceProtection, SandboxError> {
+    let resolver = Resolver {
+        whole_git_dirs: true,
+        ..Resolver::default()
+    };
+    resolve(policy, resolver)
+}
+
+fn resolve(
+    policy: &SandboxPolicy,
+    mut resolver: Resolver,
+) -> Result<WorkspaceProtection, SandboxError> {
     if !policy.protect_workspace_control_paths {
         return Ok(WorkspaceProtection::default());
     }
-    let mut resolver = Resolver::default();
     let mut workspaces = Vec::new();
     for path in &policy.write_paths {
         let root = real_root(path)?;
@@ -182,8 +201,8 @@ pub fn resolve_workspace_protection(
     resolver.finish()
 }
 
-/// The path a writable root really has. Windows keeps the given form, because the planner does not
-/// accept its canonical (verbatim) form.
+/// The path a writable root really has. On Windows it comes without the prefix `\\?\`, so that every path
+/// has one form.
 pub(crate) fn real_root(path: &Path) -> Result<PathBuf, SandboxError> {
     #[cfg(unix)]
     {
@@ -192,7 +211,42 @@ pub(crate) fn real_root(path: &Path) -> Result<PathBuf, SandboxError> {
             return crate::unix_paths::canonicalize_unix_os_path("write_paths", path);
         }
     }
+    #[cfg(windows)]
+    if foreign_unix_path(path).is_none() {
+        return Ok(on_this_disk(path));
+    }
     Ok(path.to_path_buf())
+}
+
+/// The real path, as far as it exists, with the rest behind it.
+#[cfg(windows)]
+fn on_this_disk(path: &Path) -> PathBuf {
+    let found = path
+        .ancestors()
+        .find_map(|up| Some((up, std::fs::canonicalize(up).ok()?)));
+    let Some((up, real)) = found else {
+        return path.to_path_buf();
+    };
+    let rest = path.strip_prefix(up).unwrap_or(Path::new(""));
+    let real = if rest.as_os_str().is_empty() {
+        real
+    } else {
+        real.join(rest)
+    };
+    let plain = real.to_str().and_then(windows_drive_path);
+    // Only behind the prefix can a name end like this. Without it, it would be another file.
+    let same = |plain: &&str| !plain.split('\\').any(|name| name.ends_with(['.', ' ']));
+    plain
+        .filter(same)
+        .map_or_else(|| real.clone(), PathBuf::from)
+}
+
+/// A path whose links were followed already. On Windows it can still be written in several ways.
+fn in_one_form(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    return on_this_disk(&path);
+    #[cfg(not(windows))]
+    path
 }
 
 fn check_scratch(root: &Path) -> Result<(), SandboxError> {
@@ -211,20 +265,43 @@ fn check_scratch(root: &Path) -> Result<(), SandboxError> {
 /// A Windows drive path handled on another system, where `Path` does not split on a backslash.
 fn foreign_windows_path(path: &Path) -> Option<&str> {
     path.to_str()
-        .filter(|raw| !cfg!(windows) && is_windows_drive_absolute(raw))
+        .filter(|_| !cfg!(windows))
+        .and_then(windows_drive_path)
+}
+
+/// A Unix path handled on Windows. It is text there: the same words name something else on this disk.
+fn foreign_unix_path(path: &Path) -> Option<&str> {
+    path.to_str()
+        .filter(|raw| cfg!(windows) && raw.starts_with('/') && !raw.starts_with("//"))
 }
 
 /// `base` joined with a relative path written with `/`.
-fn join(base: &Path, rel: &str) -> PathBuf {
+pub(crate) fn join(base: &Path, rel: &str) -> PathBuf {
     if let Some(raw) = foreign_windows_path(base) {
         let trimmed = raw.trim_end_matches(['\\', '/']);
         return PathBuf::from(format!("{trimmed}\\{}", rel.replace('/', "\\")));
+    }
+    if let Some(raw) = foreign_unix_path(base) {
+        return PathBuf::from(format!("{}/{rel}", raw.trim_end_matches('/')));
     }
     let mut out = base.to_path_buf();
     out.extend(rel.split('/'));
     out
 }
 
+/// Whether "path" is "root" or lies in it.
+#[cfg(windows)]
+pub(crate) fn contains(root: &Path, path: &Path) -> bool {
+    // File systems of Windows ignore letter case.
+    let fold = |path: &Path| {
+        let text = path.to_string_lossy();
+        PathBuf::from(windows_drive_path(&text).unwrap_or(&text).to_lowercase())
+    };
+    fold(path).starts_with(fold(root))
+}
+
+/// Whether "path" is "root" or lies in it.
+#[cfg(not(windows))]
 pub(crate) fn contains(root: &Path, path: &Path) -> bool {
     path.starts_with(root)
         || foreign_windows_path(root)
@@ -291,6 +368,8 @@ enum Resolved {
 
 #[derive(Default)]
 struct Resolver {
+    /// Protect a git folder as a whole and not its control files one by one.
+    whole_git_dirs: bool,
     roots: Vec<PathBuf>,
     read_only: BTreeSet<ProtectedPath>,
     pins: BTreeSet<PathBuf>,
@@ -355,6 +434,20 @@ impl Resolver {
             return Ok(());
         }
         let common = pointer(&join(dir, "commondir"), b"").filter(|to| to != Path::new("."));
+        if self.whole_git_dirs {
+            self.push(
+                dir.to_path_buf(),
+                ProtectedKind::Directory,
+                ProtectedState::Present,
+            );
+            if let Some(common) = common
+                && let Resolved::Present(common, ProtectedKind::Directory) =
+                    self.resolve_links(&dir.join(common))?
+            {
+                self.add_git_dir(&common)?;
+            }
+            return Ok(());
+        }
         if let Some(common) = common {
             // A linked worktree's folder: git reads hooks and config from the common folder.
             for name in ["commondir", "gitdir", "config"] {
@@ -481,6 +574,9 @@ impl Resolver {
             }
         }
         let mut current = PathBuf::new();
+        if foreign_unix_path(path).is_some() {
+            return Ok(Resolved::Missing(path.to_path_buf(), false));
+        }
         let mut rest = VecDeque::new();
         enqueue(&mut rest, path);
         let mut kind = ProtectedKind::Directory;
@@ -506,7 +602,11 @@ impl Resolver {
                         return Err(failed(format!("too many links at {path:?}")));
                     }
                     let target = std::fs::read_link(&next).map_err(|err| io_failed(&next, &err))?;
-                    self.push(next, ProtectedKind::File, ProtectedState::Link);
+                    self.push(
+                        in_one_form(current.clone()).join(&part),
+                        ProtectedKind::File,
+                        ProtectedState::Link,
+                    );
                     if target.is_absolute() {
                         current = PathBuf::new();
                     }
@@ -528,12 +628,12 @@ impl Resolver {
                 {
                     let mut missing = next;
                     missing.extend(rest);
-                    return Ok(Resolved::Missing(missing, hops > 0));
+                    return Ok(Resolved::Missing(in_one_form(missing), hops > 0));
                 }
                 Err(err) => return Err(io_failed(&next, &err)),
             }
         }
-        Ok(Resolved::Present(current, kind))
+        Ok(Resolved::Present(in_one_form(current), kind))
     }
 
     fn finish(self) -> Result<WorkspaceProtection, SandboxError> {
