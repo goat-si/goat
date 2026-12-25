@@ -141,10 +141,17 @@ impl Inner {
         if self.hold_for_interrupt(state, &result) {
             return true;
         }
-        match state.turn.as_mut() {
-            // The steer still runs: its answer ends the turn, or this result if it is dropped too.
-            Some(turn) if Self::steers_outstanding(turn) => turn.held_result = Some(result),
-            _ => self.finish(state, &result),
+        let steered = state.turn.as_mut().filter(|turn| !turn.steers.is_empty());
+        let Some(turn) = steered else {
+            self.finish(state, &result);
+            return true;
+        };
+        // A steer still runs and its own result ends the turn; one Claude has not read may yet be
+        // dropped too, and then the empty result does. Nothing waits for the follow-up any more.
+        turn.prompt_started = true;
+        if Self::steers_outstanding(turn) {
+            turn.held_result = Some(result);
+            turn.absorbed_result = true;
         }
         true
     }

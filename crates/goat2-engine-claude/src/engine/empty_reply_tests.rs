@@ -55,6 +55,13 @@ for line in sys.stdin:
         model([{"type": "text", "text": "the answer"}])
         result([uuid], "the answer")
         continue
+    if step == "drops-after-start":
+        life(uuid, "started")
+        life(seen[-2], "cancelled")
+        life(seen[-2], "completed")
+        model([{"type": "text", "text": "the answer"}])
+        result([uuid], "the answer")
+        continue
     if step == "never-started":
         life(uuid, "completed")
         continue
@@ -348,16 +355,18 @@ async fn a_follow_up_claude_does_not_run_ends_the_turn() {
 
 #[tokio::test]
 async fn a_steer_outlives_a_follow_up_claude_drops() {
-    let mut fake = Fake::start("empty,queued,drops-follow-up").await;
-    let turn = fake.send("hello").await;
-    fake.read(2).await;
-    let steer = fake.session.steer(&turn, prompt("and this")).await;
-    assert_eq!(steer, SteerResult::Accepted);
-    let seen = fake.finished().await;
-    assert_eq!(seen.outcome, TurnOutcome::Done);
-    assert_eq!(seen.texts, ["the answer"]);
-    assert_eq!(fake.sent(), ["hello", FOLLOW_UP, "and this"]);
-    fake.session.shutdown().await;
+    for drop in ["drops-follow-up", "drops-after-start"] {
+        let mut fake = Fake::start(&format!("empty,queued,{drop}")).await;
+        let turn = fake.send("hello").await;
+        fake.read(2).await;
+        let steer = fake.session.steer(&turn, prompt("and this")).await;
+        assert_eq!(steer, SteerResult::Accepted);
+        let seen = fake.finished().await;
+        assert_eq!(seen.outcome, TurnOutcome::Done, "{drop}");
+        assert_eq!(seen.texts, ["the answer"], "{drop}");
+        assert_eq!(fake.sent(), ["hello", FOLLOW_UP, "and this"]);
+        fake.session.shutdown().await;
+    }
 }
 
 #[tokio::test]
