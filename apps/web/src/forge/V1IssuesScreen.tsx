@@ -58,44 +58,50 @@ export function V1IssuesScreen({ port, projects, repositories, version, onBack, 
     setSelected(null);
     setInput(({ offset: _offset, ...old }) => ({ ...old, state, assignedToMe: assigned, query: query.trim(), page: 1 }));
   }
-  // ratchet-allow react-effect-hooks -- waits for a pause in typing before the sidebar's search text is searched
-  useEffect(() => {
-    if (!onFiltersChange || input.query === query.trim()) return;
-    const timer = setTimeout(() => {
-      setSelected(null);
-      setInput(({ offset: _offset, ...old }) => ({ ...old, query: query.trim(), page: 1 }));
-    }, SEARCH_PAUSE_MS);
-    return () => clearTimeout(timer);
-  }, [query, input.query]);
+  // Its search text applies too, once the person pauses.
+  const [typedInput, setTypedInput] = useState<IssueSearchInput | null>(null);
+  if (onFiltersChange && input.query !== query.trim()) {
+    const { offset: _offset, ...old } = input;
+    const typed = { ...old, query: query.trim(), page: 1 };
+    setSelected(null);
+    setNext(null);
+    setInput(typed);
+    setTypedInput(typed);
+  }
   // ratchet-allow react-effect-hooks -- reads the chosen repository and drops obsolete search responses
   useEffect(() => {
     let cancelled = false;
     if (!project || !port.supportsIssueSearch?.() || !port.searchIssues) { setItems([]); return; }
-    setLoading(true); setError(false);
-    const first = input.page === 1 && input.offset === undefined;
-    const refresh = first && refreshIntent.current?.projectId === project.id ? refreshIntent.current : null;
-    // A checkout's origin may have changed since its project identity was displayed.
-    const verified = refresh?.attempt && port.issueWrite ? port.issueWrite({ cwd: project.workspaceRoot, issue: { host: refresh.repository.host, repository: refresh.repository.repository, number: 1 }, input: { kind: "capabilities" } }).then((result) => result.kind === "capabilities" && result.accountId === refresh.attempt?.accountId, () => false) : Promise.resolve(false);
-    if (first) { setItems([]); setNext(null); }
-    void port.searchIssues({ cwd: project.workspaceRoot, input }).then(async (page) => {
-      if (cancelled) return;
-      if (page.hasMore && page.nextPage === undefined) throw new Error("missing issue search continuation");
-      const matchesRepository = await verified;
-      if (cancelled) return;
-      if (refresh?.attempt) {
-        const result = matchesRepository ? await recheckIssueCreate(port, project.workspaceRoot, refresh.repository, refresh.attempt) : { kind: "unknown" as const };
+    const { searchIssues } = port;
+    const search = () => {
+      setLoading(true); setError(false);
+      const first = input.page === 1 && input.offset === undefined;
+      const refresh = first && refreshIntent.current?.projectId === project.id ? refreshIntent.current : null;
+      // A checkout's origin may have changed since its project identity was displayed.
+      const verified = refresh?.attempt && port.issueWrite ? port.issueWrite({ cwd: project.workspaceRoot, issue: { host: refresh.repository.host, repository: refresh.repository.repository, number: 1 }, input: { kind: "capabilities" } }).then((result) => result.kind === "capabilities" && result.accountId === refresh.attempt?.accountId, () => false) : Promise.resolve(false);
+      if (first) { setItems([]); setNext(null); }
+      void searchIssues.call(port, { cwd: project.workspaceRoot, input }).then(async (page) => {
         if (cancelled) return;
-        if (result.kind === "unknown") setRecheckFailed(true);
-        else {
-          if (result.kind === "found") setRecheckedIssue(result.issue);
-          clearRefreshedIssueCreate(refresh.repository, refresh.attempt);
+        if (page.hasMore && page.nextPage === undefined) throw new Error("missing issue search continuation");
+        const matchesRepository = await verified;
+        if (cancelled) return;
+        if (refresh?.attempt) {
+          const result = matchesRepository ? await recheckIssueCreate(port, project.workspaceRoot, refresh.repository, refresh.attempt) : { kind: "unknown" as const };
+          if (cancelled) return;
+          if (result.kind === "unknown") setRecheckFailed(true);
+          else {
+            if (result.kind === "found") setRecheckedIssue(result.issue);
+            clearRefreshedIssueCreate(refresh.repository, refresh.attempt);
+          }
         }
-      }
-      if (refreshIntent.current === refresh) refreshIntent.current = null;
-      setItems((current) => first ? page.items : [...current, ...page.items.filter((item) => !current.some((old) => old.host === item.host && old.repository === item.repository && old.number === item.number))]);
-      setNext(page.nextPage === undefined ? null : { page: page.nextPage, ...(page.nextOffset === undefined ? {} : { offset: page.nextOffset }) }); setIncomplete(page.incomplete);
-    }).catch(() => { if (!cancelled) { if (refreshIntent.current === refresh) refreshIntent.current = null; setError(true); } }).finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
+        if (refreshIntent.current === refresh) refreshIntent.current = null;
+        setItems((current) => first ? page.items : [...current, ...page.items.filter((item) => !current.some((old) => old.host === item.host && old.repository === item.repository && old.number === item.number))]);
+        setNext(page.nextPage === undefined ? null : { page: page.nextPage, ...(page.nextOffset === undefined ? {} : { offset: page.nextOffset }) }); setIncomplete(page.incomplete);
+      }).catch(() => { if (!cancelled) { if (refreshIntent.current === refresh) refreshIntent.current = null; setError(true); } }).finally(() => { if (!cancelled) setLoading(false); });
+    };
+    const pause = input === typedInput ? setTimeout(search, SEARCH_PAUSE_MS) : undefined;
+    if (pause === undefined) search();
+    return () => { cancelled = true; clearTimeout(pause); };
   }, [port, project?.id, project?.workspaceRoot, input, version, retry]);
   if (selected && project) return <V1IssueDetailSurface key={`${selected.host}/${selected.repository}#${selected.number}`} port={port} cwd={project.workspaceRoot} issue={selected} threadId={null} onBack={() => setSelected(null)} backLabel={t("pullRequestPanel.issuesBack")} />;
   const searchUnavailable = !project || !port.supportsIssueSearch?.() || !port.searchIssues;
