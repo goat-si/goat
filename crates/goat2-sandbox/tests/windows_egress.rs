@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 const STEPS: &str = "GOAT2_INSIDE_STEPS";
+/// What the program inside sends, so that nobody else's datagram is taken for one of its own.
+const FROM_INSIDE: &[u8] = b"goat2-from-inside-the-container";
 
 /// What the program inside does. Outside it has no steps and does nothing.
 #[test]
@@ -35,9 +37,12 @@ fn inside() {
                         .map_or("silent".to_owned(), |code| code.to_string()),
                 }
             }
-            ["udp", address] => {
-                let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-                let _ = socket.send_to(b"hello", address);
+            ["udp", port, address] => {
+                let Ok(socket) = UdpSocket::bind(format!("127.0.0.1:{port}")) else {
+                    println!("\n=> taken");
+                    continue;
+                };
+                let _ = socket.send_to(FROM_INSIDE, address);
                 socket
                     .set_read_timeout(Some(Duration::from_secs(1)))
                     .unwrap();
@@ -269,10 +274,9 @@ fn nothing_leads_around_the_proxy() {
     for address in [v4, v6] {
         TcpStream::connect(address).unwrap();
     }
-    UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .send_to(b"outside", udp)
-        .unwrap();
+    // It stays open, so the program inside cannot get its port: see the end of this test.
+    let outside = UdpSocket::bind("127.0.0.1:0").unwrap();
+    outside.send_to(b"outside", udp).unwrap();
     datagrams
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
@@ -280,7 +284,7 @@ fn nothing_leads_around_the_proxy() {
     let steps = [
         format!("tcp|{v4}"),
         format!("tcp|{v6}"),
-        format!("udp|{udp}"),
+        format!("udp|0|{udp}"),
         "tcp|192.0.2.1:443".to_owned(),
         "tcp|[2001:db8::1]:443".to_owned(),
         format!("child|tcp^{v4}!tcp^192.0.2.1:443"),
@@ -301,9 +305,34 @@ fn nothing_leads_around_the_proxy() {
         (1, 1)
     );
     datagrams.set_nonblocking(true).unwrap();
+    let from_inside = || {
+        let mut got = [0; 256];
+        let mut ports = Vec::new();
+        while let Ok((length, from)) = datagrams.recv_from(&mut got) {
+            // Other programs may send something to a port that was theirs before.
+            if &got[..length] == FROM_INSIDE {
+                ports.push(from.port());
+            }
+        }
+        ports
+    };
+    assert_eq!(from_inside(), [0; 0], "a datagram got out");
+
+    // A known limit: for a while Windows lets a datagram pass between two ports of this computer that a program
+    // outside just used. It must not reach further than that pair, and a system that closes it is fine too.
+    let used = outside.local_addr().unwrap().port();
+    drop(outside);
+    let steps = [format!("udp|{used}|{udp}"), format!("udp|0|{udp}")];
+    let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
+    bench.run(bench.policy(json!({"mode": "deny"})), &steps);
+    let ports = from_inside();
+    eprintln!(
+        "from a port that was used outside: {} datagrams",
+        ports.len()
+    );
     assert!(
-        datagrams.recv_from(&mut [0; 16]).is_err(),
-        "a datagram got out"
+        ports.iter().all(|port| *port == used),
+        "{ports:?}, not only {used}"
     );
 }
 
@@ -539,22 +568,46 @@ fn icacls(path: &Path, args: &[&str]) {
 const ALL_CONTAINERS: &str = "*S-1-15-2-1:(OI)(CI)";
 
 #[test]
-fn what_is_open_to_all_containers_is_still_protected_or_refused() {
-    let bench = Bench::new();
+fn a_launch_is_refused_where_every_container_can_get_around_it() {
     let grant =
         |path: &Path, rights: &str| icacls(path, &["/grant", &format!("{ALL_CONTAINERS}{rights}")]);
-    grant(&bench.ws, "M");
-    git(&bench.ws, &["init", "-q"]);
+    let refused = |bench: &Bench| {
+        let said = refusal(&bench.policy(json!({"mode": "deny"})), &bench.program);
+        assert!(said.contains("let every container change it"), "{said}");
+    };
+    // The workspace, the folder it lies in, and a folder on the way to a repository's git folder.
+    for rights in ["M", "F", "(WD)", "(DE)", "(DC)"] {
+        let bench = Bench::new();
+        grant(&bench.ws, rights);
+        refused(&bench);
+    }
+    let bench = Bench::new();
+    grant(bench.ws.parent().unwrap(), "(AD)");
+    refused(&bench);
+    let bench = Bench::new();
+    let inner = bench.ws.join("meta");
+    std::fs::create_dir(&inner).unwrap();
+    git(
+        &bench.ws,
+        &["init", "-q", "--separate-git-dir", "meta/repo.git"],
+    );
+    icacls(&inner, &["/grant", "*S-1-15-2-1:(DE)"]);
+    refused(&bench);
+
+    // What is only inside a protected folder is closed with it.
+    let bench = Bench::new();
     let policy = bench.policy(json!({"mode": "deny"}));
+    git(&bench.ws, &["init", "-q"]);
+    grant(&bench.ws.join(".git/hooks"), "F");
     let steps = [
-        "append|.git/config",
         "write|.git/hooks/post-commit",
-        "read|.git/config",
+        "rename|.git/hooks|.git/x",
+        "rename|.git|x",
         "write|file",
     ];
     assert_eq!(
         bench.run(policy.clone(), &steps),
-        [DENIED, DENIED, "done", "done"]
+        [DENIED, DENIED, DENIED, "done"]
     );
 
     let hidden = bench.ws.with_file_name("hidden");
@@ -591,6 +644,15 @@ fn a_launch_leaves_a_workspace_inside_its_settings_folder_to_the_other() {
     );
     std::fs::write(inner.ws.join("go"), "").unwrap();
     assert_eq!(answers(&child.wait_with_output().unwrap()), ["done"; 3]);
+
+    // The marks of such a workspace keep nothing open to anybody but its own launches.
+    icacls(&inner.ws, &["/grant", &format!("{ALL_CONTAINERS}F")]);
+    let steps = [
+        "append|.claude/worktrees/one/file",
+        "write|.claude/worktrees/one/new",
+    ];
+    assert_eq!(bench.run(bench.policy(deny()), &steps), [DENIED, DENIED]);
+    assert_eq!(inner.run(inner.policy(deny()), &["append|file"]), ["done"]);
 }
 
 /// Windows and its tools want denies first. Sorting the list anew could change who has access.

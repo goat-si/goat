@@ -2,7 +2,9 @@
 //!
 //! The container (an AppContainer) gets no network capability, so Windows refuses every connection the
 //! program makes to the internet, to the local network and to other programs on this computer. That needs no
-//! elevation. The one way out is the egress proxy ([crate::egress_proxy]): it runs in this process, outside the
+//! elevation. It has one gap: a UDP datagram to a server on this same computer arrives when it is sent from a port
+//! that a program outside used with that server shortly before. Only filters that need elevation can close it.
+//! The way out is the egress proxy ([crate::egress_proxy]): it runs in this process, outside the
 //! container, and its listener is opened while this process acts with a token of the container. Windows lets a
 //! container talk to itself, so the program reaches that listener, and nobody else does.
 //!
@@ -23,8 +25,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS,
-    ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND,
+    ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile,
@@ -37,8 +40,8 @@ use windows_sys::Win32::Security::{
     TokenCapabilities, TokenImpersonationLevel, TokenIsAppContainer,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_READ_DATA,
-    FILE_WRITE_DATA,
+    DELETE, FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_EXECUTE,
+    FILE_GENERIC_READ, FILE_READ_DATA, FILE_WRITE_DATA, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::JobObjects::IsProcessInJob;
@@ -66,7 +69,7 @@ use crate::policy::{NetworkPolicy, SandboxPolicy, windows_drive_path};
 use crate::windows::{
     WindowsSandboxPlan, build_windows_env_block, build_windows_plan, scrub_windows_environment,
 };
-use crate::windows_acl::{Sid, apply, wide};
+use crate::windows_acl::{Sid, apply, lets_all_containers, wide};
 use crate::windows_runtime::{WindowsJobGuard, create_job, own};
 use crate::workspace_protect::{contains, real_root};
 
@@ -195,9 +198,9 @@ pub fn run_windows_launch(
         .map_err(|error| failed(format!("cannot open a port for the check: {error}")))?;
     prove_no_network(&bare, &server)?;
     drop(server);
-    let capabilities = apply(&enforced, |path| {
-        bare.act(|| can_read(path)).unwrap_or(false)
-    })?;
+    let readable = |path: &Path| bare.act(|| can_read(path)).unwrap_or(false);
+    let changeable = |path: &Path| open_to_containers(&bare, path, &CHANGES);
+    let capabilities = apply(&enforced, readable, changeable)?;
 
     // Windows opens the program's file with the rights of the launcher, so this has to be asked.
     if !container.token(&capabilities)?.act(|| can_read(&program))? {
@@ -269,7 +272,7 @@ pub fn run_windows_launch(
 fn refuse_open_masks(policy: &SandboxPolicy, bare: &ContainerToken) -> Result<(), SandboxError> {
     let plan = build_windows_plan(policy)?;
     for masked in policy.masked_paths.iter().chain(&plan.credential_masks) {
-        if bare.act(|| can_open(masked, FILE_READ_DATA) || can_open(masked, FILE_WRITE_DATA))? {
+        if open_to_containers(bare, masked, &[FILE_READ_DATA, FILE_WRITE_DATA])? {
             return Err(failed(format!(
                 "the program must not see {masked:?}, and its permissions open it to every container"
             )));
@@ -572,16 +575,51 @@ fn token_number(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Result<u
         .map_or(0, |first| *first as u32))
 }
 
+/// The rights to change a file or folder, to move it, and to change what is in it or who may do so.
+const CHANGES: [u32; 6] = [
+    FILE_WRITE_DATA,
+    FILE_APPEND_DATA,
+    FILE_DELETE_CHILD,
+    DELETE,
+    WRITE_DAC,
+    WRITE_OWNER,
+];
+
 /// Whether this thread can read, list and run "path".
 fn can_read(path: &Path) -> bool {
-    can_open(path, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE)
+    open(path, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE).is_ok()
 }
 
-fn can_open(path: &Path, rights: u32) -> bool {
+/// Whether every container has one of "rights" on "path", whatever a policy says.
+fn open_to_containers(
+    bare: &ContainerToken,
+    path: &Path,
+    rights: &[u32],
+) -> Result<bool, SandboxError> {
+    let all = rights.iter().fold(0, |all, right| all | right);
+    let tried = bare.act(|| rights.iter().any(|right| !is_closed(path, *right)))?;
+    Ok(tried || lets_all_containers(path, all))
+}
+
+/// Whether the system says that this thread may not do this to "path", or that there is nothing. Any other error,
+/// such as a file that somebody holds open, says nothing about rights.
+fn is_closed(path: &Path, right: u32) -> bool {
+    let closed = [
+        ERROR_ACCESS_DENIED,
+        ERROR_FILE_NOT_FOUND,
+        ERROR_PATH_NOT_FOUND,
+    ];
+    let code = open(path, right)
+        .err()
+        .and_then(|error| error.raw_os_error());
+    code.is_some_and(|code| closed.contains(&code.cast_unsigned()))
+}
+
+fn open(path: &Path, rights: u32) -> io::Result<File> {
     let mut options = File::options();
     options.access_mode(rights);
     options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
-    options.open(path).is_ok()
+    options.open(path)
 }
 
 /// Open the proxy's listener inside the container, serve it from here and answer its port.

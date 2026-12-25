@@ -8,12 +8,14 @@
 //! Windows ignores deny entries for containers and capabilities. What must stay as it is therefore gets a
 //! protected ACL in which no container may write. The entries of the user are kept as they are.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::rc::Rc;
 
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree, WAIT_ABANDONED, WAIT_OBJECT_0};
@@ -304,6 +306,7 @@ impl FileAcl {
     /// longer follows the folder above.
     fn rebuilt(
         &self,
+        path: &Path,
         keep: impl Fn(PSID, u32) -> u32,
         added: &[(&Sid, Allowed)],
     ) -> Result<Vec<u64>, SandboxError> {
@@ -325,9 +328,9 @@ impl FileAcl {
                 // it again would change who has access, so that is left to the user.
                 let inherited = u32::from((*entry).AceFlags) & INHERITED_ACE != 0;
                 if (*entry).AceType == 1 && inherited && allows {
-                    return Err(failed(
-                        "a folder above denies something that the file itself allows, which cannot be kept".to_owned(),
-                    ));
+                    return Err(failed(format!(
+                        "a folder above denies something that {path:?} itself allows, which cannot be kept"
+                    )));
                 }
                 allows |= (*entry).AceType == 0 && !inherited;
                 let sid = entry_sid(entry);
@@ -457,6 +460,22 @@ fn write_acl_here(path: &Path, list: &LocalAcl, control: u16) -> Result<(), Sand
     )))
 }
 
+/// Whether the list of "path" itself allows all containers one of "rights". A list that cannot be read, or a file that
+/// is not there, answers no. Trying to open the file is no substitute: that always asks for two rights more.
+pub(crate) fn lets_all_containers(path: &Path, rights: u32) -> bool {
+    let all = |sid| {
+        // SAFETY: "sid" comes from a valid list.
+        is_of_containers(sid)
+            && unsafe { *GetSidSubAuthority(sid, 0) == 2 && *GetSidSubAuthorityCount(sid) == 2 }
+    };
+    FileAcl::read(path).is_ok_and(|now| {
+        let entries = now.allowed_where(all);
+        entries
+            .iter()
+            .any(|entry| entry.flags & INHERIT_ONLY_ACE == 0 && entry.mask & rights != 0)
+    })
+}
+
 /// One launch changes permissions at a time, because a change is a read and a write.
 struct Lock(OwnedHandle);
 
@@ -537,13 +556,27 @@ fn protect_missing(policy: &SandboxPolicy) -> Result<WorkspaceProtection, Sandbo
 }
 
 /// Give the container of one launch the files of "policy", and answer the capabilities it has to carry.
-/// "readable" tells whether a container without any capability can read a path already.
+/// "readable" tells whether a container without any capability can read a path already, and "changeable" whether it
+/// can change, move or replace one.
 pub(crate) fn apply(
     policy: &SandboxPolicy,
     readable: impl Fn(&Path) -> bool,
+    changeable: impl Fn(&Path) -> Result<bool, SandboxError>,
 ) -> Result<Vec<Sid>, SandboxError> {
     let _lock = Lock::take()?;
     let protection = protect_missing(policy)?;
+    // Who can move a folder can put another one in its place, with control files of his own.
+    let mut fixed: BTreeSet<PathBuf> = protection.pinned_dirs.iter().cloned().collect();
+    for root in &policy.write_paths {
+        fixed.extend(real_root(root)?.ancestors().map(Path::to_path_buf));
+    }
+    for path in fixed {
+        if changeable(&path)? {
+            return Err(failed(format!(
+                "the permissions of {path:?} let every container change it, so nothing in it can be protected"
+            )));
+        }
+    }
     let mut write: Vec<(PathBuf, Sid)> = Vec::new();
     for path in &policy.write_paths {
         let path = real_root(path)?;
@@ -657,10 +690,13 @@ fn pin(path: &Path, writers: &[&Sid]) -> Result<(), SandboxError> {
 fn make_read_only(path: &Path, writers: &[&Sid]) -> Result<(), SandboxError> {
     let mut left = vec![(path.to_path_buf(), Place::Top)];
     while let Some((path, place)) = left.pop() {
+        let top = matches!(place, Place::Top);
         match close(&path, place, writers) {
-            Ok((inside, place)) => left.extend(inside.into_iter().map(|path| (path, place))),
+            Ok((inside, place)) => {
+                left.extend(inside.into_iter().map(|path| (path, place.clone())));
+            }
             // Git makes and removes files all the time.
-            Err(_) if place != Place::Top && is_gone(&path) => {}
+            Err(_) if !top && is_gone(&path) => {}
             Err(error) => return Err(error),
         }
     }
@@ -672,12 +708,13 @@ fn is_gone(path: &Path) -> bool {
 }
 
 /// Where a walk through a protected folder is.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone)]
 enum Place {
     Top,
     Inside,
-    /// In a workspace of its own, such as a worktree in ".claude/worktrees". Another launch may be writing there.
-    OtherWorkspace,
+    /// In a workspace of its own, such as a worktree in ".claude/worktrees". Another launch may be writing there,
+    /// with this capability. A program can make a folder that only looks like one, so nobody else keeps anything.
+    OtherWorkspace(Rc<Sid>),
 }
 
 /// Take away writing from one file or folder, and answer what is in it and where that is.
@@ -695,31 +732,26 @@ fn close(
     let now = FileAcl::read(path)?;
     let writable = now.lets_containers_write();
     let mut place = place;
-    if place == Place::Inside && writable && meta.is_dir() {
+    if matches!(place, Place::Inside) && writable && meta.is_dir() {
         let complete = Sid::for_path("write-complete", path)?;
         if !now.allowed(&complete).is_empty() {
-            place = Place::OtherWorkspace;
+            place = Place::OtherWorkspace(Rc::new(Sid::for_path("write", path)?));
         }
     }
-    if place == Place::OtherWorkspace {
+    if let Place::OtherWorkspace(own) = &place {
         // SAFETY: both are valid.
-        let ours = |sid| {
-            writers
-                .iter()
-                .any(|own| unsafe { EqualSid(own.as_ptr(), sid) != 0 })
-        };
+        let theirs = |sid| unsafe { EqualSid(own.as_ptr(), sid) != 0 };
         let kept = |now: &FileAcl| {
-            now.allowed_where(ours)
-                .iter()
-                .all(|entry| entry.mask & !READ == 0)
+            let others = now.allowed_where(|sid| is_of_containers(sid) && !theirs(sid));
+            others.iter().all(|entry| entry.mask & !READ == 0)
         };
         protect(
             path,
-            |sid, mask| if ours(sid) { mask & READ } else { mask },
+            |sid, mask| if theirs(sid) { mask } else { mask & READ },
             &[],
             kept,
         )?;
-    } else if place == Place::Top || writable {
+    } else if matches!(place, Place::Top) || writable {
         let flags = if meta.is_dir() { INHERIT } else { 0 };
         let missing = writers.iter().filter(|sid| now.allowed(sid).is_empty());
         let added: Vec<_> = missing
@@ -738,7 +770,7 @@ fn close(
             inside.push(entry.map_err(look)?.path());
         }
     }
-    let below = if place == Place::Top {
+    let below = if matches!(place, Place::Top) {
         Place::Inside
     } else {
         place
@@ -773,7 +805,7 @@ fn protect(
     if kept(&now) {
         return Ok(());
     }
-    let list = now.rebuilt(keep, added)?;
+    let list = now.rebuilt(path, keep, added)?;
     write_acl(path, list.as_ptr().cast(), true)?;
     if kept(&FileAcl::read(path)?) {
         Ok(())
