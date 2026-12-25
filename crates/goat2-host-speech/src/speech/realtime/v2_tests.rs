@@ -199,6 +199,8 @@ struct TestPort {
     /// The vendor may not get some chat.
     page_refused: std::sync::atomic::AtomicBool,
     pages: Mutex<Vec<(String, bool)>>,
+    /// Every Workspace app is allowed for the vendor.
+    linked: std::sync::atomic::AtomicBool,
     changes: std::sync::atomic::AtomicU64,
 }
 #[async_trait]
@@ -213,6 +215,9 @@ impl LiveActionPort for TestPort {
     fn may_send_page_text(&self, receiver: &str, linked: bool) -> bool {
         (self.pages.lock().unwrap()).push((receiver.to_owned(), linked));
         !self.page_refused.load(Ordering::SeqCst)
+    }
+    fn may_quote_linked_chats(&self, _: &str) -> bool {
+        self.linked.load(Ordering::SeqCst)
     }
     fn transfer_changes(&self) -> (u64, usize) {
         (self.changes.load(Ordering::SeqCst), 0)

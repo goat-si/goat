@@ -67,15 +67,24 @@ impl Host {
         self.may_send_thread_to(id, &unnamed_model(receiver))
     }
 
+    /// Whether data of every Workspace app may go to a receiver, for chats whose marks are not known here.
+    pub fn may_send_every_workspace_app_to_id(&self, receiver: &str) -> bool {
+        let every = WORKSPACE_CONNECTORS.map(str::to_owned).into();
+        let receiver = unnamed_model(receiver);
+        goat2_thread_store::off_async_workers(|| {
+            self.transfer_refusal_for(&every, &receiver).is_none()
+        })
+    }
+
     /// Whether what any chat here holds may go to a receiver, for text that can quote each of them.
     /// `linked` also counts the chats of other machines, whose marks are not known here.
     pub fn may_send_any_thread_to_id(&self, receiver: &str, linked: bool) -> bool {
+        if self.may_send_every_workspace_app_to_id(receiver) {
+            return true;
+        }
         let receiver = unnamed_model(receiver);
         let allowed = |data: &WorkspaceSet| self.transfer_refusal_for(data, &receiver).is_none();
         goat2_thread_store::off_async_workers(|| {
-            if allowed(&WORKSPACE_CONNECTORS.map(str::to_owned).into()) {
-                return true;
-            }
             if linked && !crate::mcp::remote_dispatch::all_hosts_peers(self).is_empty() {
                 return false;
             }

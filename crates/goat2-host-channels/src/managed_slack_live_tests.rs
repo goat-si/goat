@@ -296,6 +296,67 @@ async fn a_streamed_answer_is_never_posted_again() {
     mgr.shutdown().await;
 }
 
+/// An engine's own directive line, cut anywhere by the stream, reaches Slack neither live nor through the outbox.
+#[tokio::test]
+async fn a_raw_directive_reaches_slack_neither_live_nor_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut api = Api::start(&[]).await;
+    let mgr = manager(dir.path()).with_slack_api_base(api.base.clone());
+    let deps = &mgr.supervisor().deps;
+    let (run, sink) = run();
+    let root = "1700000100.000100";
+    run.streaming.lock().unwrap().insert(1);
+    process_managed_slack_frame(deps, &sink, &mention(root))
+        .await
+        .unwrap();
+    let thread = thread_of(deps, root);
+    api.until("chat.startStream").await;
+    let mut offset = 20;
+    for text in ["\n::browser-comp", "lete{title=\"x\"}\nAll pass."] {
+        run.live
+            .send(ThreadLive::Text {
+                item_id: item_id(),
+                stream: 1,
+                offset,
+                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+                text: text.into(),
+            })
+            .unwrap();
+        offset += text.len() as u64;
+    }
+    let leak = "::browser-complete{title=\"x\"}";
+    {
+        let mut replies = run.replies.lock().unwrap();
+        replies.push(reply(
+            6,
+            &format!("Checking the tests. \n{leak}\nAll pass."),
+        ));
+        replies.push(reply(7, leak));
+    }
+    run.streaming.lock().unwrap().clear();
+    run.live
+        .send(ThreadLive::TextDone { item_id: item_id() })
+        .unwrap();
+    let mut appended = String::new();
+    loop {
+        let (method, body) = tokio::time::timeout(WAIT, api.calls.recv())
+            .await
+            .expect("the stream stops")
+            .unwrap();
+        match method.as_str() {
+            "chat.appendStream" => appended += body["markdown_text"].as_str().unwrap(),
+            "chat.stopStream" => break,
+            _ => {}
+        }
+    }
+    assert_eq!(appended, "\nAll pass.");
+    let conv = || deps.managed_slack_convs.get(thread.as_str()).unwrap();
+    eventually(|| conv().notified_seq == 7).await;
+    let rows = deps.slack.outbox().list_by_connection(A).unwrap();
+    assert!(rows.is_empty(), "{rows:?}");
+    mgr.shutdown().await;
+}
+
 /// Slack stops taking the stream: the outbox posts what it did not confirm, and only that.
 #[tokio::test]
 async fn the_rest_of_a_broken_stream_is_posted_once() {
