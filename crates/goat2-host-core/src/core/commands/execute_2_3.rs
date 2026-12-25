@@ -708,7 +708,7 @@ pub(super) async fn execute_3(
             let (thread_id, context_records) =
                 route_send_input(&host.roster_bots(), thread_id, context_records)?;
             let quoted_message =
-                super::send::admit_quote(quoted_message, &text, &typed_in, &thread_id)
+                goat2_contracts::admit_quote(quoted_message, &text, &typed_in, &thread_id)
                     .map_err(|message| command_error(Reason::InvalidRequest, message))?;
             // A composer bot mention can redirect to a different physical chat.
             send_owner::check_send_owner(host, &thread_id, expected_pool_owner.as_deref())?;

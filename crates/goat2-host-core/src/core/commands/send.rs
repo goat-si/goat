@@ -256,25 +256,6 @@ pub(super) fn finish_upload_binding(
     }
 }
 
-/// The quote of a person's send: its limits checked, the chat it was typed in named when the message
-/// went to another bot's chat, and none for a slash command (the engine gets no quote with one, so
-/// the message must not show one).
-pub(super) fn admit_quote(
-    quote: Option<Box<goat2_contracts::QuotedMessage>>,
-    text: &str,
-    typed_in: &ThreadId,
-    goes_to: &ThreadId,
-) -> Result<Option<Box<goat2_contracts::QuotedMessage>>, String> {
-    let Some(mut quote) = quote.filter(|_| !goat2_contracts::is_slash_command(text)) else {
-        return Ok(None);
-    };
-    quote.validate()?;
-    if typed_in != goes_to && quote.source_thread_id.is_none() {
-        quote.source_thread_id = Some(typed_in.clone());
-    }
-    Ok(Some(quote))
-}
-
 /// Shared pre-admission checks for user sends and edit-and-rewind turns before any upload binding
 /// or irreversible side effect: context records, archived bot, worktree cwd, and raw text cap.
 pub(super) async fn prevalidate_user_send(

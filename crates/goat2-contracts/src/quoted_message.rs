@@ -177,6 +177,44 @@ fn block_quote(source: &str, text: &str) -> String {
     out
 }
 
+/// The quote of a person's send: its limits checked, the chat it was typed in named when the message
+/// went to another bot's chat, and none for a slash command (the engine gets no quote with one, so
+/// the message must not show one).
+pub fn admit_quote(
+    quote: Option<Box<crate::QuotedMessage>>,
+    text: &str,
+    typed_in: &crate::ThreadId,
+    goes_to: &crate::ThreadId,
+) -> Result<Option<Box<crate::QuotedMessage>>, String> {
+    let Some(mut quote) = quote.filter(|_| !crate::is_slash_command(text)) else {
+        return Ok(None);
+    };
+    quote.validate()?;
+    if typed_in != goes_to && quote.source_thread_id.is_none() {
+        quote.source_thread_id = Some(typed_in.clone());
+    }
+    Ok(Some(quote))
+}
+
+/// For a peer without quoted_reply/1, which refuses the fields: the quote goes above the text.
+pub fn write_quote_as_text(frame: &mut crate::ClientFrame) {
+    match frame {
+        crate::ClientFrame::SendInput {
+            text,
+            quoted_message,
+            ..
+        } => {
+            if let Some(quote) = quoted_message.take() {
+                *text = crate::fallback_text(&quote, text);
+            }
+        }
+        crate::ClientFrame::RewindBranch {
+            edited_input_id, ..
+        } => *edited_input_id = None,
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,5 +307,28 @@ mod tests {
         assert_eq!(fallback_text(&part, "why?"), "> the chosen words\n\nwhy?");
         assert_eq!(transcript_text(Some(&part), "why?"), "> short\n\nwhy?");
         assert_eq!(transcript_text(None, "why?"), "why?");
+    }
+
+    #[test]
+    fn an_older_peer_gets_the_quote_as_text_and_no_edited_message() {
+        let mut send: crate::ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "send_input", "reqId": "r", "clientRequestId": "c", "threadId": "t", "text": "why?",
+            "mode": "followup", "quotedMessage": { "excerpt": "one", "messageId": "m" },
+        }))
+        .unwrap();
+        write_quote_as_text(&mut send);
+        let sent = serde_json::to_value(&send).unwrap();
+        assert_eq!(sent["text"], "> one\n\nwhy?");
+        assert!(sent.get("quotedMessage").is_none());
+
+        let mut rewind: crate::ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "rewind_branch", "reqId": "r", "clientRequestId": "c", "threadId": "t",
+            "targetRunId": "run", "newText": "again", "editedInputId": "in-1",
+        }))
+        .unwrap();
+        write_quote_as_text(&mut rewind);
+        let sent = serde_json::to_value(&rewind).unwrap();
+        assert_eq!(sent["newText"], "again");
+        assert!(sent.get("editedInputId").is_none());
     }
 }

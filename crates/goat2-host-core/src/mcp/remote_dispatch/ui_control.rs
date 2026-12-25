@@ -129,7 +129,7 @@ pub(crate) async fn ui_thread_control(
         ));
     }
     if !client.supports_quoted_reply {
-        write_quote_as_text(&mut frame);
+        goat2_contracts::write_quote_as_text(&mut frame);
     }
     // An older owner refuses the field: its Stop goes without the fence.
     if let goat2_contracts::ClientFrame::StopThread {
@@ -609,52 +609,10 @@ mod artifact_integrity_tests {
     }
 }
 
-/// For a peer without quoted_reply/1, which refuses the fields: the quote goes above the text.
-fn write_quote_as_text(frame: &mut goat2_contracts::ClientFrame) {
-    match frame {
-        goat2_contracts::ClientFrame::SendInput {
-            text,
-            quoted_message,
-            ..
-        } => {
-            if let Some(quote) = quoted_message.take() {
-                *text = goat2_contracts::fallback_text(&quote, text);
-            }
-        }
-        goat2_contracts::ClientFrame::RewindBranch {
-            edited_input_id, ..
-        } => *edited_input_id = None,
-        _ => {}
-    }
-}
-
 #[cfg(test)]
 mod send_input_outdated_tests {
     use super::*;
     use goat2_host_peer::rpc::PeerRpcError;
-
-    #[test]
-    fn an_older_peer_gets_the_quote_as_text_and_no_edited_message() {
-        let mut send: goat2_contracts::ClientFrame = serde_json::from_value(json!({
-            "type": "send_input", "reqId": "r", "clientRequestId": "c", "threadId": "t", "text": "why?",
-            "mode": "followup", "quotedMessage": { "excerpt": "one", "messageId": "m" },
-        }))
-        .unwrap();
-        write_quote_as_text(&mut send);
-        let sent = serde_json::to_value(&send).unwrap();
-        assert_eq!(sent["text"], "> one\n\nwhy?");
-        assert!(sent.get("quotedMessage").is_none());
-
-        let mut rewind: goat2_contracts::ClientFrame = serde_json::from_value(json!({
-            "type": "rewind_branch", "reqId": "r", "clientRequestId": "c", "threadId": "t",
-            "targetRunId": "run", "newText": "again", "editedInputId": "in-1",
-        }))
-        .unwrap();
-        write_quote_as_text(&mut rewind);
-        let sent = serde_json::to_value(&rewind).unwrap();
-        assert_eq!(sent["newText"], "again");
-        assert!(sent.get("editedInputId").is_none());
-    }
 
     #[test]
     fn translates_older_peer_bad_frame_for_context_records_and_model_override() {
