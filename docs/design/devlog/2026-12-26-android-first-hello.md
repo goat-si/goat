@@ -44,7 +44,7 @@ page shows loading and does not say that there are no threads.
   hello on a socket that is still pending and a late hello of the old socket were handled right before too.
 - `ThreadsAwaitedTest`: five tests, one of them on the real page. That one fails without the change of the page.
 - On `94128c1feb7`: `:app:testPreviewDebugUnitTest` 5778 tests, 0 failed. `check:parity` and `check:ratchets` passed.
-- Emulator, app from `2acae2c9de0` plus the log line: 20 starts, 0 hellos refused, no 10 second wait. The host library was
+- Emulator, app from `2acae2c9de0` plus the log line: 20 starts, 0 hellos refused, no 10 second wait. The Rust library was
   newer than in the first series and the Mac was under more load.
 - Emulator, app from `94128c1feb7`: 16 starts without a saved list had the threads at the first look. An Inbox question was
   answered. One new pairing had its list 1.2 seconds after the hello.
