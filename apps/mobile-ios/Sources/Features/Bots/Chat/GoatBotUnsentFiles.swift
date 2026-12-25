@@ -81,8 +81,8 @@ extension GoatBotFullViewModel {
 
     /// The chat that was open in this generation. Nil when there was none.
     func attachmentHome(of picked: Int?) -> GoatBotAttachmentHome? {
-        guard let picked, picked != generation else { return openAttachmentHome }
-        return attachmentHomes[picked]
+        guard let picked else { return openAttachmentHome }
+        return attachmentHomes[picked] ?? (picked == generation ? openAttachmentHome : nil)
     }
 
     /// Takes what the photo picker handed over. Send waits from here on until each file is in the draft, has failed or was
@@ -93,7 +93,7 @@ extension GoatBotFullViewModel {
         let home = openAttachmentHome
         return unsentFiles.imports.start(files, home: home.chat) { [self] result in
             switch result {
-            case .success(let url): stageFiles([url], in: home)
+            case .success(let url): await stagePicked(url, in: home)
             case .failure(let error):
                 unsentFiles[home.chat].alert = GoatBotAlertMessage(title: GoatBotChatCopy.attachFailed, message: error.localizedDescription)
             }

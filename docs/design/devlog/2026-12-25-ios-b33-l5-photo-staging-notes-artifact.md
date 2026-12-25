@@ -42,8 +42,19 @@ finding, and all five proofs against the old behaviour red. The full suite had 2
 in Swift Testing. The base had 2. `Build25PairingNotesRemoteBranchTests` failed in one full run and in 1 of 10 repeats of the class, with an
 unproven cause.
 
-## Checks of the fix
+Its other findings and what became of them:
 
+| | Finding | Answer |
+|---|---|---|
+| P2-1 | A bot that leaves the list for a moment loses its files. | The store keeps them. A photo taken with the camera meanwhile finds its chat too. |
+| P2-2 | A photo that fails while another chat is open is not named. | The reason is kept with its chat and shown there. |
+| P2-3 | A photo of the draft blocks Save of a queued message that is being edited. | Save of a queued message no longer waits for it. |
+| P3 | With a note open twice, leaving the older page brings back text that was saved on the newer one. | Leaving only writes what the store still holds. |
+| P3 | Bot Chat reads a picked file on the main thread. | Files from the photo picker are read away from it. The file importer still reads on it, as before. |
+
+## Checks of the fixes
+
+- `swift build --build-tests`: 0 warnings, on macOS.
+- 428 tests in the classes around this change, with all of `Build33*`: 1 skipped, 0 failures.
 - Native ratchets and discipline: 0 findings.
-- NOT RUN here: build and tests of the fix. The build Mac of this lane had no disk space, so round 2 runs them on the other one.
 - NOT RUN: the Simulator and a real iPhone.

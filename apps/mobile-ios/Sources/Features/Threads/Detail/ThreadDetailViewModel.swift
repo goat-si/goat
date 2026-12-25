@@ -384,7 +384,8 @@ public final class ThreadDetailViewModel {
             && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !composerAttachments.isEmpty || !composerSecretChips.isEmpty)
             && !isSelectedModelUnavailable
             && !isSending
-            && !isStagingAttachments
+            // A queued message that is being edited keeps its own files and does not wait for those of the draft.
+            && activeStagingOperationCount == 0 && pendingAttachmentImports.isEmpty
     }
 
     /// Shows what this device saved, then the newest page. `onFirstContent` runs once, when messages first appear.

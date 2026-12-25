@@ -16,6 +16,15 @@ enum GoatBotAttachmentPreparation {
         .fileTooLarge(limitBytes: min(maxUploadBytes ?? GoatBotAttachmentAdmission.fileLimitBytes, GoatBotAttachmentAdmission.fileLimitBytes))
     }
 
+    /// A file that is too large is refused before it is read.
+    static func read(_ url: URL, mimeType: String, maxUploadBytes: Int?) throws -> Data {
+        if let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+           GoatBotAttachmentAdmission.validate(byteCount: size, mimeType: mimeType, maxUploadBytes: maxUploadBytes) == .fileTooLarge {
+            throw fileTooLarge(maxUploadBytes: maxUploadBytes)
+        }
+        return try Data(contentsOf: url)
+    }
+
     static func prepare(
         data: Data,
         fileName: String,
@@ -47,25 +56,31 @@ enum GoatBotAttachmentPreparation {
 
 extension GoatBotFullViewModel {
     /// Copies picked files into the chat's staging folder (RN pickComposerFiles), under the RN count and image limits.
-    public func stageFiles(_ urls: [URL]) { stageFiles(urls, in: openAttachmentHome) }
-
-    func stageFiles(_ urls: [URL], in home: GoatBotAttachmentHome) {
+    public func stageFiles(_ urls: [URL]) {
+        let home = openAttachmentHome
         for url in urls {
             let accessing = url.startAccessingSecurityScopedResource()
             defer { if accessing { url.stopAccessingSecurityScopedResource() } }
             let name = url.lastPathComponent, mimeType = Self.mimeType(for: url)
             do {
-                // A file that is too large is refused before it is read.
-                if let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                   GoatBotAttachmentAdmission.validate(byteCount: size, mimeType: mimeType, maxUploadBytes: home.maxUploadBytes) == .fileTooLarge {
-                    throw GoatBotAttachmentPreparation.fileTooLarge(maxUploadBytes: home.maxUploadBytes)
-                }
-                stageData(
-                    try Data(contentsOf: url), fileName: name, mimeType: mimeType, failureTitle: GoatBotChatCopy.attachFailed, in: home
-                )
+                let data = try GoatBotAttachmentPreparation.read(url, mimeType: mimeType, maxUploadBytes: home.maxUploadBytes)
+                stageData(data, fileName: name, mimeType: mimeType, failureTitle: GoatBotChatCopy.attachFailed, in: home)
             } catch {
                 showAttachmentFailure(error, name: name, title: GoatBotChatCopy.attachFailed, in: home)
             }
+        }
+    }
+
+    /// Stages the copy of a picked photo or video. A video can be large, so it is read away from the main thread.
+    func stagePicked(_ url: URL, in home: GoatBotAttachmentHome) async {
+        let name = url.lastPathComponent, mimeType = Self.mimeType(for: url), limit = home.maxUploadBytes
+        let read = await Task.detached(priority: .userInitiated) {
+            Result { try GoatBotAttachmentPreparation.read(url, mimeType: mimeType, maxUploadBytes: limit) }
+        }.value
+        do {
+            stageData(try read.get(), fileName: name, mimeType: mimeType, failureTitle: GoatBotChatCopy.attachFailed, in: home)
+        } catch {
+            showAttachmentFailure(error, name: name, title: GoatBotChatCopy.attachFailed, in: home)
         }
     }
 

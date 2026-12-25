@@ -208,7 +208,8 @@ extension NoteDetailViewModel {
         guard shouldPreventLeave else { return true }
         guard let typing else { return false }
         do {
-            typing.keep(typingRecord)
+            // The store has every change already. When the same note was saved on another page since then, there is nothing left
+            // to keep, and this older text must not come back.
             try typing.store(deliveryKey)
             return true
         } catch {

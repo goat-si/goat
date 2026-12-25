@@ -212,6 +212,22 @@ final class Build33NoteTypingTests: XCTestCase {
         XCTAssertTrue(navigator.selectDetail(thread), "Cancel is the way out")
     }
 
+    /// Review round 1, P3: the note is open twice. The upper page saved, and leaving the lower one must not bring its text back.
+    func testLeavingAnOlderPageDoesNotBringSavedTextBack() async {
+        let lower = await type("First words")
+        let upper = open(typing)
+        upper.body = "First words, finished"
+        let saved = await upper.save()
+        XCTAssertTrue(saved)
+        XCTAssertTrue(lower.storeTypingBeforeLeaving())
+        let again = open(typing)
+        await again.load()
+        XCTAssertFalse(again.isEditing)
+        XCTAssertEqual(again.body, "First words, finished")
+        XCTAssertFalse(open(store()).isEditing)
+        withExtendedLifetime(lower) {}
+    }
+
     func testAClosedNoteIsNotAskedAgain() async {
         var note: NoteDetailViewModel? = await type("Half a thought")
         let navigator = navigator(showing: note!)

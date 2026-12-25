@@ -360,6 +360,7 @@ public final class GoatBotFullViewModel {
                     bots = seededBot.map { [$0] } ?? listed
                     return followRoster(changes)
                 }
+                rememberAttachmentHome()
                 bot = nil
                 chats = []
                 chatID = nil

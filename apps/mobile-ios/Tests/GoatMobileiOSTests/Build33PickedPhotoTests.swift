@@ -120,6 +120,21 @@ final class Build33PickedPhotoTests: XCTestCase {
         XCTAssertTrue(model.canSendDraft)
     }
 
+    /// Review round 1, P2-3: a queued message keeps its own files, so its Save does not wait for the draft's photo.
+    func testAPhotoOfTheDraftDoesNotBlockAQueuedEdit() async throws {
+        let model = await thread()
+        let copying = model.importPickedFiles([library.pick("photo")])
+        model.beginEditingHostQueuedInput(ThreadQueuedInputSummary(inputID: "in_1", text: "Queued"))
+        XCTAssertEqual(model.pendingAttachmentImports, [])
+        XCTAssertTrue(model.canSendDraft, "Save of the queued message")
+        model.cancelEditingQueuedMessage()
+        XCTAssertEqual(model.pendingAttachmentImports.count, 1)
+        XCTAssertFalse(model.canSendDraft, "the draft waits again")
+        try await library.arrive("photo")
+        await copying?.value
+        XCTAssertTrue(model.canSendDraft)
+    }
+
     func testPicksKeepTheirOrder() async throws {
         let model = await thread()
         model.importPickedFiles([library.pick("a"), library.pick("b")])
@@ -326,6 +341,46 @@ final class Build33PickedPhotoTests: XCTestCase {
         XCTAssertEqual(try second.attachments.map(words), ["photo"])
         XCTAssertEqual(second.attachmentAlert?.message, "The photo could not be downloaded.")
         XCTAssertTrue(second.canSubmit)
+    }
+
+    /// Review round 1, P2-2: the failure waits for its own chat.
+    func testAPhotoThatFailsInAnotherChatIsNamedThere() async throws {
+        let model = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        let copying = model.importPickedFiles([library.pick("lost")])
+        model.selectChat("chat-release")
+        await library.fail("lost", NotDownloaded())
+        await copying?.value
+        XCTAssertNil(model.attachmentAlert)
+        model.selectChat("chat-main")
+        XCTAssertEqual(model.attachmentAlert?.message, "The photo could not be downloaded.")
+        model.dismissAttachmentAlert()
+        XCTAssertNil(model.attachmentAlert)
+        await GoatBotFullTestHarness.settle(model)
+    }
+
+    /// Review round 1, P2-1: the list of bots arrives without this bot, and a later one has it again.
+    func testABotThatLeavesTheListForAMomentKeepsItsFiles() async throws {
+        let bot = try XCTUnwrap(GoatBotFullFixtures.bots.first)
+        let model = GoatBotFullViewModel(service: ScriptedGoatBotService(bots: []))
+        model.bot = bot
+        model.chats = bot.chats
+        model.chatID = bot.chats.first?.id
+        model.stageData(Data("staged".utf8), fileName: "a.txt", mimeType: "text/plain", failureTitle: GoatBotChatCopy.attachFailed)
+        let copying = model.importPickedFiles([library.pick("photo")])
+        let cameraOpened = model.generation
+        await model.start()
+        XCTAssertNil(model.bot)
+        XCTAssertEqual(model.attachments, [])
+        model.stageData(
+            Data("camera".utf8), fileName: "b.txt", mimeType: "text/plain", failureTitle: GoatBotChatCopy.takePhotoFailed,
+            expectedGeneration: cameraOpened
+        )
+        try await library.arrive("photo")
+        await copying?.value
+        model.open(bot: bot)
+        XCTAssertEqual(try model.attachments.map(words), ["staged", "camera", "photo"])
+        await GoatBotFullTestHarness.settle(model)
+        model.cancelAllTasks()
     }
 
     func testASlowPhotoInOneChatDoesNotHoldUpAnother() async throws {
