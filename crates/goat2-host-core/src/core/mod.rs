@@ -248,6 +248,9 @@ pub struct Runtime {
     /// human steer (v1 `latestRunBackgroundWake`, `threadShellProjection.ts:528-543`). Served as
     /// wire-only `ThreadCard.backgroundWake`.
     pub latest_run_background_wake: bool,
+    /// A person's message started the latest run or was steered into it. Without one a bot works for
+    /// itself (a schedule, a watchdog, a worker's report), and its live text stays off the chat.
+    pub run_has_person: bool,
     /// A queued start waits behind an active native turn (`startHold`): in memory only, served
     /// on the thread's card as `startHold`.
     pub start_hold: Option<goat2_contracts::RunStartHold>,
@@ -396,6 +399,8 @@ impl std::fmt::Debug for PendingStart {
 pub struct StopRequest {
     pub(crate) token: u64,
     pub(crate) cause: StartStopCause,
+    /// Only a start of its run takes the request. Another one overtakes it.
+    pub(crate) fence: Option<actor::StopFence>,
     /// The Pool brain deadline of the call it came from: past it, the request stops nothing.
     pub(crate) deadline: Option<goat2_host_ports::brain_deadline::BrainDeadline>,
     pub(crate) armed: bool,
@@ -635,6 +640,9 @@ struct StreamingText {
     after_seq: u64,
     at: String,
     genui_gate: Option<goat2_host_kit::genui_sanitize::GenUiStreamGate>,
+    /// Kept for a cut answer but never sent: nobody knows yet whether it is for the person
+    /// ([Runtime::run_has_person]).
+    hidden: bool,
 }
 
 /// Orders streaming writes host-wide ([StreamingText::written]).

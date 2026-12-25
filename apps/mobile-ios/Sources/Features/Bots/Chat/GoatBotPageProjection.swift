@@ -170,7 +170,7 @@ enum GoatBotPageProjection {
                 if let nested = entry["item"] as? [String: Any],
                    ((nested["type"] as? String) ?? "").lowercased() == "assistant_message" {
                     let rid = nonEmpty(entry["runId"]) ?? nonEmpty(nested["runId"]) ?? activeRunID
-                    if isRunAnswered(rid) { hiddenCompletedIndices.insert(index) }
+                    if isRunAnswered(rid) || isWorkingNote(nested) { hiddenCompletedIndices.insert(index) }
                 }
             default:
                 break
@@ -531,6 +531,7 @@ enum GoatBotPageProjection {
                 let baseID = nonEmpty(entry["id"]) ?? seq.map { "seq-\($0)" } ?? "msg-\(index)"
                 rows.append(GoatBotChatRow(id: uniqueRowID(baseID, seq: seq, index: index), kind: .user, text: displayText, createdAt: resolvedDate, delivery: .sent, attachments: attachments))
             case "assistant", "assistant_message":
+                if isWorkingNote(entry) { continue }
                 let rawText = (entry["text"] as? String) ?? (entry["body"] as? String) ?? ""
                 let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty, !isPlaceholder(trimmed) else { continue }

@@ -4,7 +4,8 @@
 // remote/RemoteSurfaceNotice.test.tsx.
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeAll } from "vitest";
+import GitActionsControl from "../components/GitActionsControl.tsx";
 import type { ClientFrame, HostFrame, ThreadCard } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client";
 import type { ConnectionState, Transport } from "../host/transport";
@@ -16,6 +17,9 @@ import { useRightPanelStore } from "../rightPanelStore";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { V1I18n } from "../i18n";
 import { V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadDetailsPopover } from "./V1ThreadDetailsPopover";
+
+// Loaded ahead, as the idle page does (markdownPrewarm.ts).
+beforeAll(() => GitActionsControl.preload());
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 if (typeof globalThis.ResizeObserver === "undefined") {

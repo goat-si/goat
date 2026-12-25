@@ -32,6 +32,7 @@ import { DiffStatLabel } from "./DiffStatLabel.tsx";
 import { MessageCopyButton } from "./MessageCopyButton.tsx";
 import { HintTooltip } from "../../HintTooltip.tsx";
 import "../../i18n/groups/threadView.ts";
+import "../../i18n/groups/mediaView.ts";
 
 const LazyFileDiffCode = lazy(() => import("./FileChangeInlineDiffCode.tsx"));
 

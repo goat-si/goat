@@ -57,16 +57,10 @@ class A8NotesRenderTest {
     private val ui = ComposeWindowDriver()
     private val outputDir = File("build/outputs/a8-evidence/notes")
 
-    private fun removeWindowsExcept(keep: View?) {
-        val globalClass = Class.forName("android.view.WindowManagerGlobal")
-        val global = globalClass.getMethod("getInstance").invoke(null)
-        val remove = globalClass.getMethod("removeView", View::class.java, Boolean::class.javaPrimitiveType)
-        ui.rootViews().filter { it !== keep }.forEach { remove.invoke(global, it, true) }
-    }
 
     @After
     fun cleanup() {
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
     }
 
     @Test
@@ -217,7 +211,7 @@ class A8NotesRenderTest {
         }
 
         controller.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
         return saved
     }
 

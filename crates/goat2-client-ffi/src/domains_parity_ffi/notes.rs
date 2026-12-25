@@ -454,9 +454,6 @@ impl NotesStoreHandle {
         let outbox = NoteOutbox::open(ShellKv(shell_cache)).map_err(outbox_err)?;
         Ok(Self::build(environment_id, outbox))
     }
-    pub fn persistence_path(&self) -> Result<Option<String>, FfiParityStoreError> {
-        Ok(self.lock_outbox()?.kv().map(|kv| kv.0.path()))
-    }
     /// Enqueue or update an offline note edit in the durable `note_outbox` namespace.
     pub fn enqueue_note_outbox(
         &self,
@@ -577,17 +574,6 @@ impl NotesStoreHandle {
         let outbox = self.lock_outbox()?;
         Ok(outbox.tombstones().cloned().map(Into::into).collect())
     }
-
-    pub fn hydrate_catalog(&self, records: Vec<FfiNoteRecord>) -> Result<(), FfiParityStoreError> {
-        let converted: Vec<NoteRecord> = records.into_iter().map(Into::into).collect();
-        self.c_mut(|s| s.hydrate_catalog(converted))
-    }
-    pub fn upsert_remote_note(&self, record: FfiNoteRecord) -> Result<(), FfiParityStoreError> {
-        self.c_mut(|s| s.upsert_remote_note(record.into()))
-    }
-    pub fn remove_remote_note(&self, note_id: String) -> Result<bool, FfiParityStoreError> {
-        self.cell.mutate(|s| s.remove_remote_note(&note_id), meta)
-    }
     pub fn edit_draft(
         &self,
         note_id: String,
@@ -601,15 +587,6 @@ impl NotesStoreHandle {
     pub fn discard_draft(&self, note_id: String) -> Result<bool, FfiParityStoreError> {
         self.cell.mutate(|s| s.discard_draft(&note_id), meta)
     }
-    pub fn build_create_request(
-        &self,
-        kind: FfiNoteItemKind,
-        title: String,
-        body: String,
-        tags: Vec<String>,
-    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
-        self.c_rd(|s| s.build_create_request(kind.into(), &title, &body, &tags))
-    }
     /// Build any request of the Notes hub from `{"kind":"write","path":…}`, with canonical paths and checked fields.
     pub fn build_hub_note_request(
         &self,
@@ -620,22 +597,6 @@ impl NotesStoreHandle {
         let spec = build_notes_hub_request(&env, &request).map_err(wire)?;
         Ok(spec.into())
     }
-    pub fn build_save_request(
-        &self,
-        note_id: String,
-        expected_version: u64,
-        title: String,
-        body: String,
-        tags: Vec<String>,
-    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
-        self.c_rd(|s| s.build_save_request(&note_id, expected_version, &title, &body, &tags))
-    }
-    pub fn build_save_draft_request(
-        &self,
-        note_id: String,
-    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
-        self.c_rd(|s| s.build_save_draft_request(&note_id))
-    }
     pub fn resolve_conflict(
         &self,
         note_id: String,
@@ -644,19 +605,8 @@ impl NotesStoreHandle {
     ) -> Result<FfiNoteConflictOutcome, FfiParityStoreError> {
         self.c_mut(|s| s.resolve_conflict(&note_id, strategy.into(), now_ms))
     }
-    pub fn active_conflicts(&self) -> Result<Vec<FfiNoteConflict>, FfiParityStoreError> {
-        self.cell
-            .read(|s| s.active_conflicts().into_iter().map(Into::into).collect())
-    }
     pub fn set_filter(&self, filter: FfiNoteFilter) -> Result<(), FfiParityStoreError> {
         self.cell.mutate(|s| s.set_filter(filter.into()), meta)
-    }
-    pub fn filtered_notes(&self) -> Result<Vec<FfiNoteRecord>, FfiParityStoreError> {
-        self.cell
-            .read(|s| s.filtered_notes().into_iter().map(Into::into).collect())
-    }
-    pub fn all_tags(&self) -> Result<Vec<String>, FfiParityStoreError> {
-        self.cell.read(NotesStore::all_tags)
     }
     pub fn subscribe(
         &self,
@@ -676,6 +626,60 @@ impl NotesStoreHandle {
     }
     pub fn listener_failures(&self) -> u64 {
         self.cell.listener_failures()
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl NotesStoreHandle {
+    pub fn persistence_path(&self) -> Result<Option<String>, FfiParityStoreError> {
+        Ok(self.lock_outbox()?.kv().map(|kv| kv.0.path()))
+    }
+
+    pub fn hydrate_catalog(&self, records: Vec<FfiNoteRecord>) -> Result<(), FfiParityStoreError> {
+        let converted: Vec<NoteRecord> = records.into_iter().map(Into::into).collect();
+        self.c_mut(|s| s.hydrate_catalog(converted))
+    }
+    pub fn upsert_remote_note(&self, record: FfiNoteRecord) -> Result<(), FfiParityStoreError> {
+        self.c_mut(|s| s.upsert_remote_note(record.into()))
+    }
+    pub fn remove_remote_note(&self, note_id: String) -> Result<bool, FfiParityStoreError> {
+        self.cell.mutate(|s| s.remove_remote_note(&note_id), meta)
+    }
+    pub fn build_create_request(
+        &self,
+        kind: FfiNoteItemKind,
+        title: String,
+        body: String,
+        tags: Vec<String>,
+    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
+        self.c_rd(|s| s.build_create_request(kind.into(), &title, &body, &tags))
+    }
+    pub fn build_save_request(
+        &self,
+        note_id: String,
+        expected_version: u64,
+        title: String,
+        body: String,
+        tags: Vec<String>,
+    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
+        self.c_rd(|s| s.build_save_request(&note_id, expected_version, &title, &body, &tags))
+    }
+    pub fn build_save_draft_request(
+        &self,
+        note_id: String,
+    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
+        self.c_rd(|s| s.build_save_draft_request(&note_id))
+    }
+    pub fn active_conflicts(&self) -> Result<Vec<FfiNoteConflict>, FfiParityStoreError> {
+        self.cell
+            .read(|s| s.active_conflicts().into_iter().map(Into::into).collect())
+    }
+    pub fn filtered_notes(&self) -> Result<Vec<FfiNoteRecord>, FfiParityStoreError> {
+        self.cell
+            .read(|s| s.filtered_notes().into_iter().map(Into::into).collect())
+    }
+    pub fn all_tags(&self) -> Result<Vec<String>, FfiParityStoreError> {
+        self.cell.read(NotesStore::all_tags)
     }
 }
 

@@ -142,6 +142,7 @@ export class FakeProactiveStore {
         externalUrl: "https://github.com/goat-si/goat/releases/tag/v2.4.1",
         repo: "goat-si/goat",
         whySurfaced: "A release shipped since the last briefing.",
+        watch: { ruleId: "watch-release", kind: "keyword", settingsDeepLink: "/settings/bots-channels#proactive-briefings" },
       },
     ];
 

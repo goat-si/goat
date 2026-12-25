@@ -4,7 +4,8 @@
 //  3. Customize rail (all 7 destinations with show/hide switch, Up/Down reorder, and Reset to defaults).
 // Uses ONLY semantic theme tokens (`--goat2-popover`, `--goat2-ink`, `--goat2-muted`, `--goat2-border`, etc.)
 // so it adapts cleanly to Light, Dark, and High Contrast themes.
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
+import { useDocumentListener, useWindowListener } from "../hooks/useGlobalListener.ts";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import { createPortal } from "react-dom";
 import { ArrowDownIcon, ArrowUpIcon, CheckIcon, LockIcon, PlusIcon, SearchIcon } from "../components/solar/index.tsx";
@@ -104,42 +105,27 @@ export function RailMorePopover({
   });
   const [geometry, setGeometry] = useState<PopoverGeometry>(initialGeometry);
 
-  useLayoutEffect(() => {
-    const update = () => setGeometry(computePopoverGeometry(anchorRef?.current ?? null));
-    update();
-    window.addEventListener("resize", update);
-    window.addEventListener("scroll", update, true);
-    return () => {
-      window.removeEventListener("resize", update);
-      window.removeEventListener("scroll", update, true);
-    };
-  }, [anchorRef]);
+  const updateGeometry = () => setGeometry(computePopoverGeometry(anchorRef?.current ?? null));
+  useWindowListener("resize", updateGeometry);
+  useWindowListener("scroll", updateGeometry, { capture: true });
 
-  useEffect(() => {
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (ref.current?.contains(target)) return;
-      if (anchorRef?.current?.contains(target)) return;
+  useDocumentListener("pointerdown", (event) => {
+    const target = event.target as Node | null;
+    if (ref.current?.contains(target)) return;
+    if (anchorRef?.current?.contains(target)) return;
+    onClose();
+  });
+  useDocumentListener("keydown", (event) => {
+    if (isImeComposingEvent(event)) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
       onClose();
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (isImeComposingEvent(event)) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-        const trigger =
-          anchorRef?.current?.querySelector<HTMLElement>('[role="button"], button') ?? anchorRef?.current;
-        trigger?.focus();
-      }
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [anchorRef, onClose]);
+      const trigger =
+        anchorRef?.current?.querySelector<HTMLElement>('[role="button"], button') ?? anchorRef?.current;
+      trigger?.focus();
+    }
+  });
 
   const hiddenDestinations = destinations.filter((dest) => !dest.shown);
   const trimmed = query.trim().toLowerCase();

@@ -8887,6 +8887,10 @@
           },
           "type": "array"
         },
+        "gateScriptTest": {
+          "$ref": "#/$defs/GateScriptTest",
+          "description": "Result of `test_gate_script`."
+        },
         "gitAction": {
           "$ref": "#/$defs/GitActionResult",
           "description": "Result of `git_run_action` (P3-G). Absent-only; null is invalid."
@@ -9325,6 +9329,16 @@
         "opencodexSync": {
           "$ref": "#/$defs/OpenCodexSyncResult",
           "description": "Result of `opencodex_sync`."
+        },
+        "pausedScheduledTaskIds": {
+          "description": "Result of `pause_thread_automations`: the routines it paused.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "phoneInvite": {
           "$ref": "#/$defs/PhoneInvite",
@@ -12794,6 +12808,10 @@
         "machine": {
           "$ref": "#/$defs/MachineRef"
         },
+        "settingsDeepLink": {
+          "description": "The settings page of the app where a person deals with it (`/settings/machines`). Absent-only.",
+          "type": "string"
+        },
         "tone": {
           "$ref": "#/$defs/FleetAlertTone"
         }
@@ -14511,6 +14529,59 @@
         "threadId",
         "seq",
         "runId"
+      ],
+      "type": "object"
+    },
+    "GateScriptOutcome": {
+      "description": "What a routine's gate script decided.",
+      "oneOf": [
+        {
+          "const": "proceed",
+          "description": "The routine would run.",
+          "type": "string"
+        },
+        {
+          "const": "skip",
+          "description": "Nothing to do: the routine would not run.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "The script did not work: the routine would fail.",
+          "type": "string"
+        }
+      ]
+    },
+    "GateScriptTest": {
+      "description": "Result of `test_gate_script`. The routine did not run.",
+      "properties": {
+        "durationMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "outcome": {
+          "$ref": "#/$defs/GateScriptOutcome"
+        },
+        "output": {
+          "description": "What the script printed, without secrets, when the routine would run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why the routine would not run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "outcome",
+        "durationMs"
       ],
       "type": "object"
     },
@@ -24567,6 +24638,13 @@
         },
         "ruleId": {
           "type": "string"
+        },
+        "settingsDeepLink": {
+          "description": "The settings page of the app where a person changes the rule (`/settings/bots-channels#proactive-briefings`).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

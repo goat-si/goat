@@ -63,12 +63,6 @@ class A8GitRenderTest {
     private val ui = ComposeWindowDriver()
     private val outDir = File("build/outputs/a8-evidence/git")
 
-    private fun removeWindowsExcept(keep: View?) {
-        val globalClass = Class.forName("android.view.WindowManagerGlobal")
-        val global = globalClass.getMethod("getInstance").invoke(null)
-        val remove = globalClass.getMethod("removeView", View::class.java, Boolean::class.javaPrimitiveType)
-        ui.rootViews().filter { it !== keep }.forEach { remove.invoke(global, it, true) }
-    }
 
     // The running toast's spinner animates every frame; with Robolectric's unpaused Choreographer looper.idle() would
     // spin until the heap runs out. Paused, frames advance only in ComposeWindowDriver.settle().
@@ -82,7 +76,7 @@ class A8GitRenderTest {
     fun cleanup() {
         ShadowChoreographer.reset()
         GitActionStateStore.clearAllForTest()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
     }
 
     @Test
@@ -262,7 +256,7 @@ class A8GitRenderTest {
         verifyInteractiveNavigation(activity, preview, env)
 
         controller.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
     }
 
     private fun verifyInteractiveNavigation(

@@ -536,6 +536,8 @@ export type * from "./ForgeProviderStatus.ts";
 export type * from "./ForgeTokenDiagnostics.ts";
 export type * from "./ForkWorktreeOptions.ts";
 export type * from "./ForkedFrom.ts";
+export type * from "./GateScriptOutcome.ts";
+export type * from "./GateScriptTest.ts";
 export type * from "./GenUiAlign.ts";
 export type * from "./GenUiButtonVariant.ts";
 export type * from "./GenUiCardSpec.ts";

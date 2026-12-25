@@ -419,6 +419,21 @@ fn a_stale_frame_generation_is_refused() {
 }
 
 #[test]
+fn a_served_artifact_has_no_declarative_shadow_root_for_the_parser() {
+    let f = fixture();
+    let page = "<!doctype html><div><template shadowrootmode=closed><p>x</p></template></div>";
+    let id = create(&f.store, ArtifactKind::Html, true, page);
+    for storage in [false, true] {
+        let render = open(&f, &owner(1), &id, storage);
+        let (html, _) = f.svc.serve(&token(&render), "index.html").unwrap();
+        assert!(html.starts_with(&format!("<!doctype html>{}", egress_lockdown_bootstrap())));
+        assert!(html.ends_with("<div><template shadowrootmodx=closed><p>x</p></template></div>"));
+    }
+    let stored = f.store.read(&id, None).unwrap();
+    assert_eq!(stored.text, page, "the saved text is untouched");
+}
+
+#[test]
 fn storage_the_artifact_did_not_declare_is_not_granted() {
     let f = fixture();
     let id = create(&f.store, ArtifactKind::Html, false, "<p>x</p>");

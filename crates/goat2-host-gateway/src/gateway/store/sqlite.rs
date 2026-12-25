@@ -1,6 +1,7 @@
 //! SQLite open, hardening, schema and migration helpers for [`super::GatewayStore`].
 
 use super::*;
+use goat2_host_kit::sqlite_journal::Journal;
 
 pub(in crate::gateway) fn open_hardened_sqlite(
     path: &Path,
@@ -70,13 +71,13 @@ pub(in crate::gateway) fn open_hardened_sqlite(
         Connection::open_with_flags(path, open_flags).map_err(|_| GatewayStoreError::Sqlite)?;
     conn.pragma_update(None, "busy_timeout", SQLITE_BUSY_TIMEOUT_MS)
         .map_err(|_| GatewayStoreError::Sqlite)?;
+    let journal = Journal::prepare(&conn, "gateway").map_err(|_| GatewayStoreError::Sqlite)?;
     // Must be configured before journal_mode=WAL or table creation on a brand-new DB.
     configure_auto_vacuum(&conn).map_err(|_| GatewayStoreError::Sqlite)?;
-    conn.pragma_update(None, "journal_mode", "WAL")
+    journal
+        .apply(&conn, "FULL")
         .map_err(|_| GatewayStoreError::Sqlite)?;
     conn.pragma_update(None, "journal_size_limit", GATEWAY_JOURNAL_SIZE_LIMIT_BYTES)
-        .map_err(|_| GatewayStoreError::Sqlite)?;
-    conn.pragma_update(None, "synchronous", "FULL")
         .map_err(|_| GatewayStoreError::Sqlite)?;
     conn.pragma_update(None, "secure_delete", "ON")
         .map_err(|_| GatewayStoreError::Sqlite)?;

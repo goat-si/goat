@@ -158,6 +158,8 @@ tree-sitter-python = "0.25"
 tree-sitter-rust = "0.24"
 tree-sitter-swift = "0.7"
 tree-sitter-typescript = "0.23"
+# Canonical composition for search (crates/goat2-client-core). Already in the lockfile through url.
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 unicode-general-category = "1"
 unicode-normalization = "0.1"
 unicode-segmentation = "1"

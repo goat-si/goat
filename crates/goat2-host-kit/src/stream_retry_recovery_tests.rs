@@ -33,6 +33,21 @@ fn normal_stream_without_retry_passes_through_unmodified() {
 }
 
 #[test]
+fn an_ignored_stream_is_never_kept_as_a_cut_answer() {
+    let mut r = StreamRetryRecovery::default();
+    r.ignore_stream(&id("note"));
+    assert_eq!(
+        r.on_assistant_delta(&id("note"), "Looking at the journal."),
+        DeltaPlan::default()
+    );
+    r.on_provider_retry();
+    assert_eq!(
+        r.on_assistant_completed(&id("a1"), "It is free."),
+        CompletionPlan::default()
+    );
+}
+
+#[test]
 fn same_item_chunked_prefix_replay_deduplicates_cleanly() {
     let mut r = StreamRetryRecovery::default();
     let a1 = id("a1");

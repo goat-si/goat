@@ -809,22 +809,6 @@ impl ConversationCache {
         Ok(cache.list_scopes(generation, kind.into())?.value)
     }
 
-    /// Every scope whose cursor is not its baseline plus contiguous deltas. Empty when consistent.
-    pub fn verify_consistency(
-        &self,
-        generation: u64,
-    ) -> Result<Vec<CacheViolation>, ConversationCacheError> {
-        let cache = self.cache_for(generation, true)?;
-        Ok(cache
-            .verify_consistency(generation)?
-            .into_iter()
-            .map(|violation| CacheViolation {
-                scope: violation.scope,
-                detail: violation.detail,
-            })
-            .collect())
-    }
-
     /// willResignActive / host pause: optional work is refused from now on; admitted work continues.
     pub fn will_resign_active(&self) -> CacheTransition {
         let prep = self.begin_resign();
@@ -973,6 +957,25 @@ impl ConversationCache {
                 )
             }
         }
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl ConversationCache {
+    /// Every scope whose cursor is not its baseline plus contiguous deltas. Empty when consistent.
+    pub fn verify_consistency(
+        &self,
+        generation: u64,
+    ) -> Result<Vec<CacheViolation>, ConversationCacheError> {
+        let cache = self.cache_for(generation, true)?;
+        Ok(cache
+            .verify_consistency(generation)?
+            .into_iter()
+            .map(|violation| CacheViolation {
+                scope: violation.scope,
+                detail: violation.detail,
+            })
+            .collect())
     }
 }
 

@@ -11,10 +11,10 @@ import {
   type WidgetDisplayMode,
 } from "@goat2/shared/htmlRender";
 import {
-  buildLiveVisualShellHtml,
   buildLiveVisualShellUrl,
   canLoadLiveVisualShellRoute,
 } from "~/lib/liveVisual/liveVisualShell";
+import { buildLiveVisualShellHtml } from "~/lib/liveVisual/liveVisualShellDocument";
 import { MinusIcon, PlusIcon, XIcon } from "~/components/solar";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";

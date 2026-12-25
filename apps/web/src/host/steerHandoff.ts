@@ -9,7 +9,8 @@
 // Only a steer that arrives while the view watches gets the hand-off: one already queued when the view caught up, or
 // one that was already in the banner (a queued message promoted to steer, a steer kept from an earlier run), stays in
 // the banner until its input.steering line moves it.
-import { useEffect, useReducer, useRef } from "react";
+import { useRef } from "react";
+import { useNowAfter } from "../hooks/useDeadline.ts";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import type { QueuedInput } from "@goat2/contracts-rs";
 import type { SteeringInput } from "./deriveThread.ts";
@@ -97,17 +98,13 @@ export function useSteerHandoff(params: {
   readonly caughtUp: boolean;
 }): SteerHandoff {
   const seen = useRef<Seen>(newSteerHandoffSeen());
-  const [, rerender] = useReducer((n: number) => n + 1, 0);
   // Kept render-time on purpose: a steer's first-seen time is the clock at the render that first draws it, so it can go
   // straight to the timeline. Recording it in an effect would draw it in the queue banner for one commit first, and a
   // bare Date.now() in the body would be cached by the compiler. The bookkeeping and the clock run on every render.
   const split = useRenderPhase(() => splitSteerHandoff(seen.current, params.threadKey, params.queued, params.steering, params.caughtUp, Date.now()));
-  const { nextExpiry } = split;
-  useEffect(() => {
-    if (nextExpiry === null) return;
-    const timer = setTimeout(rerender, Math.max(0, nextExpiry - Date.now()) + 1);
-    return () => clearTimeout(timer);
-  }, [nextExpiry]);
+  // Drawn again when the next steer's grace ends. useDeadlinePassed is not enough: the split then has no expiry left, so its
+  // answer is false again in that same render, and React drops a render in which nothing changed.
+  useNowAfter(split.nextExpiry);
   return split;
 }
 

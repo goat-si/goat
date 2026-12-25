@@ -225,6 +225,7 @@ async fn merge_test(case: &str) {
                 &caller_id,
                 Msg::Stop {
                     hold: true,
+                    fence: None,
                     reply: Some(tx)
                 }
             ));
@@ -354,6 +355,7 @@ async fn merge_test(case: &str) {
                     &caller_id,
                     Msg::Stop {
                         hold: true,
+                        fence: None,
                         reply: Some(tx)
                     }
                 ));

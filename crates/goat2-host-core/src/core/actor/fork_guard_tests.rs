@@ -515,6 +515,7 @@ async fn merge_back_input_persists_metadata_and_keeps_stop_hold() {
     actor
         .send(Msg::Stop {
             hold: true,
+            fence: None,
             reply: Some(reply),
         })
         .unwrap();

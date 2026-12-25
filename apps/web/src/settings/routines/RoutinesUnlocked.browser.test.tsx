@@ -146,6 +146,7 @@ it("renders GateScriptSection and TeamRoutinesPanel cleanly in Light and Dark th
                 gateScript={SAMPLE_ROUTINE.gateScript}
                 gateTimeoutMs={SAMPLE_ROUTINE.gateTimeoutMs}
                 onSave={async () => ({ ok: true })}
+                onTest={async () => ({ ok: true, routine: { outcome: "proceed", output: "databaseId: 48986820367", durationMs: 640 } })}
               />
             }
           />
@@ -180,6 +181,11 @@ it("renders GateScriptSection and TeamRoutinesPanel cleanly in Light and Dark th
     await act(async () => {
       configureBtn?.click();
     });
+    const testBtn = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "Test");
+    await act(async () => {
+      testBtn?.click();
+    });
+    await expect.poll(() => container.querySelector("[data-gate-test='proceed']")?.textContent).toContain("databaseId");
 
     for (const theme of ["light", "dark"] as const) {
       document.documentElement.classList.toggle("dark", theme === "dark");

@@ -296,3 +296,39 @@ fn internal_delivery_answer_after_an_echo_keeps_its_own_tags_and_code() {
         "Start.\nFinal answer."
     );
 }
+
+/// Production run_56738d69: raw engine directives showed as a bot's message.
+#[test]
+fn leaked_directives_never_show() {
+    #[derive(serde::Deserialize)]
+    struct Vectors {
+        settled: Vec<(String, String)>,
+        streaming: Vec<(String, String)>,
+    }
+    let vectors: Vectors = serde_json::from_str(include_str!(
+        "../../../goat2-contracts/tests/fixtures/leaf-directives.json"
+    ))
+    .expect("directive vectors");
+    for (cases, streaming) in [(&vectors.settled, false), (&vectors.streaming, true)] {
+        for (text, shown) in cases {
+            let hidden = is_suppressed_assistant_message(text, streaming);
+            assert_eq!(
+                hidden,
+                shown.trim().is_empty() && !text.trim().is_empty(),
+                "{streaming} {text:?}"
+            );
+            let clean = sanitize_assistant_reply(text, streaming);
+            if text == shown {
+                assert_eq!(&clean, text);
+            } else {
+                assert_eq!(clean, shown.trim_end().trim_start_matches(['\n', '\r']));
+            }
+        }
+    }
+    let leak = r#"::browser-complete{title="Checked browser availability only"}"#;
+    assert!(clean_view(leak, false).hidden);
+    assert!(is_suppressed_assistant_message(
+        &format!("NO_REPLY\n{leak}"),
+        false
+    ));
+}
