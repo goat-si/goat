@@ -3,7 +3,7 @@
 import "../i18n/groups/drawerView.ts";
 import { createPortal } from "react-dom";
 import { useWebT } from "../i18n/index.ts";
-import { v1PortalRoot } from "../popup/base-ui/portalRoot.ts";
+import { v1PortalRoot } from "../lib/base-ui/portalRoot.ts";
 import { terminalUrlCard } from "./terminalUrlCard.ts";
 
 export interface TerminalUrlHoverCardProps {
