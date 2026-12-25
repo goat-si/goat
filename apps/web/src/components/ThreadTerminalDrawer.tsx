@@ -73,6 +73,7 @@ import { registerIdleReclaimer } from "~/lib/idleMemoryReclaim";
 import { type GhosttyColor, type GhosttyTheme } from "~/terminal/ghostty/core";
 import { useOpenInPreferredEditor } from "../editorPreferences";
 import { isTerminalUrl, resolveTerminalLinkTarget } from "../terminal-links";
+import { useTerminalUrlCard } from "../terminal/useTerminalUrlCard";
 import {
   isDiffToggleShortcut,
   isTerminalClearShortcut,
@@ -470,6 +471,7 @@ function TerminalSessionViewport({
   const validateTerminalLink = useEffectEvent((text: string) =>
     linkValidation.validateTerminalLink(text),
   );
+  const urlCard = useTerminalUrlCard(terminalRef, visible && !suspended);
   const setHoveredLink = useEffectEvent((link: { text: string; fallback?: string } | null) =>
     linkValidation.setHoveredLink(link),
   );
@@ -653,12 +655,10 @@ function TerminalSessionViewport({
         onLinkActivate: (text, event) => handleLinkActivate(text, event),
         canActivateLink: (text) => canActivateTerminalLink(text),
         validateLink: (text) => validateTerminalLink(text),
-        onLinkHover: (text, fallback) =>
-          setHoveredLink(
-            text !== null && !isTerminalUrl(text)
-              ? { text, ...(fallback === undefined ? {} : { fallback }) }
-              : null,
-          ),
+        onLinkHover: (text, fallback) => {
+          urlCard.hover(text);
+          setHoveredLink(text !== null && !isTerminalUrl(text) ? { text, ...(fallback === undefined ? {} : { fallback }) } : null);
+        },
         // Surface listeners start before WASM loading finishes and the terminal handler exists.
         onContextMenu: (event) => {
           if (terminalRef.current) void showTerminalContextMenu(event);
@@ -1103,7 +1103,7 @@ function TerminalSessionViewport({
         tabIndex={-1}
         className="relative h-full w-full overflow-hidden bg-(--terminal-background)"
       />
-      <TerminalPasteConfirm report={pasteConfirm.report} onChoice={pasteConfirm.answer} />
+      <TerminalPasteConfirm report={pasteConfirm.report} onChoice={pasteConfirm.answer} />{urlCard.card}
     </>
   );
 }

@@ -83,12 +83,12 @@ impl ProxyToken {
 }
 
 #[cfg(unix)]
-fn fill_random(bytes: &mut [u8]) -> io::Result<()> {
+pub(crate) fn fill_random(bytes: &mut [u8]) -> io::Result<()> {
     std::fs::File::open("/dev/urandom")?.read_exact(bytes)
 }
 
 #[cfg(windows)]
-fn fill_random(bytes: &mut [u8]) -> io::Result<()> {
+pub(crate) fn fill_random(bytes: &mut [u8]) -> io::Result<()> {
     use windows_sys::Win32::Security::Cryptography::{
         BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
     };
@@ -160,8 +160,7 @@ impl ProxyServer {
         })
     }
 
-    /// Connections that are open right now. The launcher's helper waits for them, which only Unix has.
-    #[cfg(any(unix, test))]
+    /// Connections that are open right now. The launcher waits a moment for them when the program has ended.
     pub(crate) fn active(&self) -> usize {
         self.waiting.load(Ordering::SeqCst) + self.tunnels.load(Ordering::SeqCst)
     }
