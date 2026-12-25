@@ -138,8 +138,8 @@ the same scope for message fields, send buttons and the Open/Save panel. Only th
 
 ## Decisions
 
-Revised after audit round 2 (FAIL, 3 P1, all confirmed in the source). Round 1 found 6 P1 in the first version. The
-plan is smaller now: the driver proves what only it can see, and the host stops getting in its way.
+Revised after three audits (round 1: 6 P1, round 2: 3 P1, closing check: 1 P1, all confirmed in the source). The driver
+proves what only it can see, and the host stops getting in its way.
 
 1. **Panel-aware Return (H1).** In a chat app with strict input guards on, a bare Return without a target, or on the
    path field itself, is addressed to that field and needs no `send: true` (approved by the coordinator) when all of
@@ -148,9 +148,10 @@ plan is smaller now: the driver proves what only it can see, and the host stops 
      input to the process since, and no physical input since. Physical input is read as the time since the last
      hardware event (`human_input.rs` already reads it on macOS). Unknown means no;
    - exactly one structured element has the identifier `PathTextField` and is a native text field;
-   - following `parent_index` from it, the NEAREST sheet is Go to Folder (`GoToWindow`). Outer sheets, such as the
-     Save or Open panel around it, are expected. A web area anywhere above it, a broken chain or a sheet that the
-     driver did not list means no. Tree text is never used;
+   - following `parent_index` from it, the nearest LISTED sheet is Go to Folder (`GoToWindow`). Outer sheets, such as the
+     Save or Open panel around it, are expected. A field marked as web content, a broken chain or no listed sheet means
+     no. The driver lists a sheet only when it offers an action, so a real panel may still be refused; the live check
+     settles that. Tree text is never used;
    - the call is not part of a batch.
 
    Typing makes the read outdated, so the agent observes before Return, and the refusal says so. The key is sent in the
@@ -159,10 +160,11 @@ plan is smaller now: the driver proves what only it can see, and the host stops 
    keys, panel-service sheets included. The host passes `effect: "confirmed"` through today, so it adds no proof of its
    own. Until the pin bump these answers stay `unverifiable`, and their next step says to observe the sheet.
 3. **`bring_to_front` behind a panel no longer halts the cell (H3).** When the driver accepted the request but could
-   not verify the window (`request_accepted: true`, a `*_unverified` code), the answer is `partial` with the effect
-   started, no possible commit, and no halt. It never says that nothing was sent. If `focused_window_id` is another
-   window, the answer names it and says a sheet or dialog may hold focus. No lease is granted. `confirmed` with an open
-   sheet comes with the driver patch.
+   not verify the window (`request_accepted: true`, a `*_unverified` code), the answer is `unverifiable`, as an ordinary
+   unproven input is today, and the cell goes on. `partial` is not used, because the cell turns it into
+   `unknown_outcome` and halts (`child/replies.rs:143`). The answer never says that nothing was sent, names
+   `focused_window_id` when it is another window, and says a sheet or dialog may hold focus. No lease is granted.
+   `confirmed` with an open sheet comes with the driver patch.
 4. **Screen lanes (H4).**
    - One lane each for desktop apps, browser tabs and phones, for screen and code cells alike. A cell takes a lane at
      its first input on that surface and keeps it to the end.
@@ -174,11 +176,17 @@ plan is smaller now: the driver proves what only it can see, and the host stops 
    - Accepted costs: an input, or a cell in a full slot queue, that waits longer than 10 s today and then works has to
      be retried. A Simulator reached both as an app and as a phone, or a browser reached both as an app and as a tab,
      sits in two lanes. The app lease and the phone's control lease still apply.
-5. **Another thread's input makes an app read old (audit P1-3, P2-6).** The engine keeps, per process, which thread
-   sent the last input and a rising number. Each bound window remembers the number at its last read. An input that
-   relies on that read (an element, a point or a key) answers `stale_reference` with nothing sent when ANOTHER thread
-   sent input to that process since. The same thread's own inputs, in this cell or an earlier one, never trigger it.
-   Tabs and phones need no such rule: a tab belongs to one thread, and a phone has a control lease.
+5. **Another party's input makes an app read old.** When input goes to a process, every bound window of that process
+   that belongs to ANOTHER thread is marked, its tree and its picture separately. A person's live-view input marks all of
+   them, the agent's own included. One helper does this at the four places that note such input today: the common send
+   (single inputs, menus and batches), select option, secret fill and live view.
+   - A new tree read of that window clears both marks. A screenshot clears only the picture's.
+   - While marked, these answer `stale_reference` with nothing sent: an element or window point (tree), a picture point
+     (picture), and a key or menu command (unless one of the two is current). The check covers every member of a batch,
+     select option and secret fill too.
+   - `bringToFront`, launch and release calls are allowed and clear nothing.
+   - A thread's own input never marks its own windows, in this cell or an earlier one. Tabs and phones need no such rule:
+     a tab is taken over and not shared, and a phone has a control lease.
 6. **Waits are reported.** The reply carries `timing` in ms (slot, child start, lane, run, finish), which adds up to
    the total. The stored cell gets one optional field, the waiting time, through the contract and its sanitizer.
    `note_cell_shown` waits at most 1 s.
@@ -186,18 +194,23 @@ plan is smaller now: the driver proves what only it can see, and the host stops 
 8. **Guidance that fits the open panel (H5),** for `window_not_key`, both chat refusals and every save-panel
    sub-reason, in the refusal texts, the `xpc-sheets-dialogs` playbook and `errors.md`, which also gets `screen_busy`.
    Panel guidance is macOS only. No hint to expand the sheet until the new driver is pinned: the current one refuses it.
+   Added after the closing check started: `unreadable_panel_selection`, announced by the driver lane (2026-12-26). It
+   means that not every item selected in an Open panel could be read, and nothing was sent. Its next step is to select
+   fewer items or one file, use Go to Folder, or press Escape. The pinned driver does not send it yet; the text is a
+   table entry that a unit test covers.
 9. **No host bypass of `save_panel_restricted`.**
 10. **Read the driver's real activation proof (H6).** A `bring_to_front` reply without `effect` is `confirmed` only with
     `status: "activated"`, `activated: true` and a `bring_to_front_*_verified` code. An explicit `effect` still wins.
 11. **Open in a chat app's Open panel needs `send: true`** (approved 2026-12-26). New restriction: today
-    `is_send_button` (`guards.rs:473`) matches only send and submit words. It covers the confirm button of an Open panel
-    by click or key, not Save panels, Cancel or navigation. A panel that cannot be told apart counts as Open.
-12. **Driver reads get a ceiling:** 8 s for lists, 15 s for window reads, never past the cell's time, so a hung read
-    does not hold the engine lock until the cell ends. Hardening, not the cause of the reported cells.
+    `is_send_button` (`guards.rs:473`) matches only send and submit words. It covers the confirm button (`OKButton`) under
+    a sheet or panel that is an Open panel or cannot be told apart, by click or key. Save panels, Cancel, navigation and
+    ordinary alerts are not affected. Accepted cost: `send: true` rules out foreground delivery, so this button does not
+    get the foreground retry that decision 10 makes possible.
 
 Not adopted, with the coordinator's approval: changes to `finish_cell_windows` (no production caller) and
 `CALL_TIMEOUT` (not used by engine calls), `verify: true` by default, `list_tabs` retries. Splitting the engine lock is
-a possible follow-up.
+a possible follow-up. A ceiling on driver reads was approved and then dropped here: a read that ends early counts as a
+stuck driver (`readiness_wedge.rs:166`), so the next call restarts it and every thread loses its reads.
 
 ## Driver patches to coordinate (`goat-cu-src`)
 
@@ -222,17 +235,19 @@ holder proves that it holds the lane before any limit is armed. Time runs on the
   unknown idle time included, in a batch and on the Open panel; never foreground, never re-sent. The existing chat guard
   tests pass unchanged.
 - `bring_to_front`: the real verified reply is confirmed and grants the lease; an accepted but unverified one is
-  `partial`, the next input in the cell runs, and no lease is granted; a request the driver did not accept stays refused.
+  `unverifiable`, the next input in the cell runs, and no lease is granted; a request the driver did not accept stays refused.
 - A driver `confirmed` for a closed sheet reaches the cell as `confirmed` for click and key.
 - Lanes: a read-only cell and a cell on another surface finish while a lane is held; an input on the held surface answers
   `screen_busy` at 10 s with nothing sent; inputs on one surface never overlap, code cells included; crossed lanes both
   end; stop, emergency stop and the four release calls never wait; a full slot queue ends at its limit.
-- Old reads: another thread's input to the same process makes the next click `stale_reference`; the same thread's input
-  in an earlier cell, and another thread's input to another process, do not.
+- Old reads: thread B acts in the process, then thread A's click, key and menu command are `stale_reference`, also after
+  A's own `bringToFront`, inside a batch, for select option and for secret fill. A screenshot allows a picture point and
+  a key, but no old element. A's own input in an earlier cell, B's input to another process, and a new tree read do not
+  refuse. A person's live-view input refuses A as well.
 - Timing: the stages add up; the contract round-trips and drops bad values.
 - Open panel guard: click and key on Open refused without the flag and sent with it; Save, Cancel and other apps not
   affected.
-- Guidance: each code with and without a panel in the latest read, and off macOS. Read ceilings: a hung list ends at 8 s.
+- Guidance: each code with and without a panel in the latest read, and off macOS.
 
 ## Active Branches/SHAs
 
