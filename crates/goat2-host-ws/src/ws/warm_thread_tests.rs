@@ -22,8 +22,13 @@ enum Dial {
 }
 
 const DIAL: Duration = Duration::from_secs(1);
+/// When the pool gives a dial up.
+const DIAL_LIMIT: Duration = Duration::from_secs(10);
 /// What the paused clock may add to a step that waits for nothing.
 const AT_ONCE: Duration = Duration::from_millis(50);
+
+/// The pool is shared by all tests of this process and keeps [MAX_WARM] machines: these tests hold one at a time.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct Machine {
     dials: Mutex<VecDeque<Dial>>,
@@ -106,10 +111,12 @@ struct Shown {
     dialer: Arc<dyn PeerDialer>,
     conn: u64,
     read: mpsc::UnboundedReceiver<String>,
+    _alone: tokio::sync::MutexGuard<'static, ()>,
 }
 
 impl Shown {
-    fn new(dials: &[Dial]) -> Self {
+    async fn new(dials: &[Dial]) -> Self {
+        let alone = ONE_AT_A_TIME.lock().await;
         let (texts, read) = mpsc::unbounded_channel();
         let machine = Arc::new(Machine {
             dials: Mutex::new(dials.iter().copied().collect()),
@@ -126,6 +133,7 @@ impl Shown {
             dialer,
             conn,
             read,
+            _alone: alone,
         }
     }
 
@@ -165,7 +173,7 @@ async fn wait(time: Duration) {
 /// only after the 10 s of that write.
 #[tokio::test(start_paused = true)]
 async fn a_spare_stuck_in_its_pong_is_handed_out_at_once() {
-    let mut shown = Shown::new(&[Dial::Stuck, Dial::Takes(DIAL)]);
+    let mut shown = Shown::new(&[Dial::Stuck, Dial::Takes(DIAL)]).await;
     wait(DIAL * 2).await;
     let (number, stream, took) = shown.take().await;
     assert_eq!(number, Some(1));
@@ -182,48 +190,78 @@ async fn a_spare_stuck_in_its_pong_is_handed_out_at_once() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_dial_that_hangs_is_waited_for_two_seconds_from_its_start() {
-    let shown = Shown::new(&[Dial::Hangs]);
+async fn a_dial_that_hangs_gets_a_second_one_beside_it_two_seconds_after_it_began() {
+    let shown = Shown::new(&[Dial::Hangs, Dial::Takes(DIAL)]).await;
     wait(Duration::from_millis(500)).await;
     let (number, _, took) = shown.take().await;
-    assert_eq!(number, None);
-    assert!(took < Duration::from_millis(1_500) + AT_ONCE, "{took:?}");
-    // Later takers do not wait for it at all.
-    let (number, _, took) = shown.take().await;
-    assert_eq!(number, None);
-    assert!(took < AT_ONCE, "{took:?}");
+    assert_eq!(number, Some(2));
+    assert!(
+        took <= Duration::from_millis(1_500) + DIAL + AT_ONCE,
+        "{took:?}"
+    );
 }
 
 /// The open of a thread takes a second time 750 ms after its spare stayed silent (remote_thread.rs). Its own dial then
 /// still starts 2 s after the click, which leaves time for it before a phone shows its banner at 4 s.
 #[tokio::test(start_paused = true)]
 async fn a_silent_spare_and_a_dial_that_hangs_do_not_add_up() {
-    let shown = Shown::new(&[Dial::Takes(DIAL), Dial::Hangs]);
+    let shown = Shown::new(&[Dial::Takes(DIAL), Dial::Hangs, Dial::Takes(DIAL)]).await;
     wait(DIAL * 2).await;
     let click = Instant::now();
     assert_eq!(shown.take().await.0, Some(1));
     wait(Duration::from_millis(750)).await;
-    assert_eq!(shown.take().await.0, None);
+    assert_eq!(shown.take().await.0, Some(3));
     let took = click.elapsed();
-    assert!(took < Duration::from_secs(2) + AT_ONCE, "{took:?}");
+    assert!(took <= Duration::from_secs(2) + DIAL + AT_ONCE, "{took:?}");
 }
 
-/// A dial that was only slow is not lost: the next open finds its stream.
+/// A cold relay dial takes 3 s and more on a healthy machine. What it has done by the 2 s mark is not thrown away, with
+/// or without a silent spare before it.
 #[tokio::test(start_paused = true)]
-async fn a_slow_dial_that_was_given_up_becomes_the_spare() {
-    let shown = Shown::new(&[Dial::Takes(DIAL * 3)]);
-    assert_eq!(shown.take().await.0, None);
+async fn a_slow_dial_that_arrives_is_used() {
+    let slow = Duration::from_millis(3_200);
+    let shown = Shown::new(&[Dial::Takes(slow); 6]).await;
+    let (number, _, took) = shown.take().await;
+    assert_eq!(number, Some(1));
+    assert!(took <= slow + AT_ONCE, "{took:?}");
+    // The spare after it is ready; it is taken and stays silent.
+    wait(slow * 2).await;
+    let (dialed, click) = (shown.dialed(), Instant::now());
+    let spare = shown.take().await.0;
+    assert_eq!(spare, Some(dialed));
+    wait(Duration::from_millis(750)).await;
+    assert_eq!(shown.take().await.0, Some(dialed + 1));
+    let took = click.elapsed();
+    assert!(took <= slow + AT_ONCE, "{took:?}");
+}
+
+/// The pool's dial goes on when the taker's own was faster, and the next open finds its stream.
+#[tokio::test(start_paused = true)]
+async fn a_dial_that_lost_the_race_becomes_the_spare() {
+    let shown = Shown::new(&[Dial::Takes(DIAL * 4), Dial::Takes(DIAL)]).await;
+    let (number, _, took) = shown.take().await;
+    assert_eq!(number, Some(2));
+    assert!(took <= DIAL * 3 + AT_ONCE, "{took:?}");
     wait(DIAL * 2).await;
-    assert_eq!(shown.dialed(), 1);
+    assert_eq!(shown.dialed(), 2);
     let (number, _, took) = shown.take().await;
     assert_eq!(number, Some(1));
     assert!(took < AT_ONCE, "{took:?}");
 }
 
+/// The second dial ends with the first one's limit, so a machine that is gone is reported no later than before.
+#[tokio::test(start_paused = true)]
+async fn two_dials_that_hang_end_together() {
+    let shown = Shown::new(&[]).await;
+    let (number, _, took) = shown.take().await;
+    assert_eq!(number, None);
+    assert!(took <= DIAL_LIMIT + AT_ONCE, "{took:?}");
+}
+
 /// One dial serves one open. The other one used to wait for its end and dialed only then.
 #[tokio::test(start_paused = true)]
 async fn a_second_taker_does_not_queue_on_the_dial_of_the_first() {
-    let shown = Shown::new(&[Dial::Takes(DIAL)]);
+    let shown = Shown::new(&[Dial::Takes(DIAL)]).await;
     let first = shown.taking();
     wait(Duration::from_millis(100)).await;
     let (number, _, took) = shown.take().await;
@@ -235,7 +273,7 @@ async fn a_second_taker_does_not_queue_on_the_dial_of_the_first() {
 /// The person moved on to another thread while the first one was opening.
 #[tokio::test(start_paused = true)]
 async fn a_taker_that_left_does_not_keep_the_dial_from_the_next() {
-    let shown = Shown::new(&[Dial::Takes(DIAL)]);
+    let shown = Shown::new(&[Dial::Takes(DIAL)]).await;
     let left = shown.taking();
     wait(Duration::from_millis(100)).await;
     left.abort();
@@ -248,7 +286,7 @@ async fn a_taker_that_left_does_not_keep_the_dial_from_the_next() {
 /// remote_thread.rs relies on it: the dial that replaces a silent spare began when that spare was taken.
 #[tokio::test(start_paused = true)]
 async fn taking_the_spare_starts_the_next_dial_at_once() {
-    let shown = Shown::new(&[Dial::Takes(DIAL), Dial::Takes(DIAL)]);
+    let shown = Shown::new(&[Dial::Takes(DIAL), Dial::Takes(DIAL)]).await;
     wait(DIAL * 2).await;
     assert_eq!(shown.dialed(), 1);
     assert_eq!(shown.take().await.0, Some(1));
