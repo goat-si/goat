@@ -117,13 +117,79 @@ composer wrappers, the dock hook and the hosted boot path. Round 2: PASS, zero P
 `NewThreadCanvas` 41 must keep its reset on mount, client change and leaving, and `ThreadSidebarProjectsView` 577 must still
 save the default it sets during render; either is dropped if a test cannot show that.
 
+## Results
+Measured on `d8119a3eb9` with `node apps/web/scripts/check-entry-bundle.mjs --report`. Every ceiling is unchanged.
+
+| Budget line | Before gzip B | After gzip B | Change | Ceiling |
+|---|---|---|---|---|
+| entry | 1,374,669 | 1,179,146 | -195,523 | 1,428,000 |
+| bots | 2,561,703 | 2,263,933 | -297,770 | 2,593,000 |
+| bots with a split thread | 2,698,802 | 2,398,580 | -300,222 | 2,919,000 |
+| bots with a worker panel | 2,574,376 | 2,276,804 | -297,572 | 2,603,000 |
+| threads | 2,922,062 | 2,602,774 | -319,288 | 2,934,000 |
+| **threads with a terminal drawer** | **2,959,748** | **2,640,454** | **-319,294** | 2,960,000 |
+| goat.bot-inspector | 21,901 | 21,814 | -87 | 26,000 |
+| goat.mcp-app | 7,655 | 7,666 | +11 | 8,500 |
+| goat.media-studio | 22,441 | 21,492 | -949 (1,508 spare) | 23,000 |
+| board-handoff-detail | 2,658 | 2,660 | +2 | 26,000 |
+| live-voice-panel | 22,159 | 22,015 | -144 | 24,000 |
+| live-voice-session | 20,917 | 18,367 | -2,550 (2,633 spare) | 21,000 |
+
+Some starts save less, because `app/startContent.ts` or `main.tsx` loads what their first frame draws before it renders.
+Largest state plus the static closure of those chunks:
+
+| Start | After gzip B | Change |
+|---|---|---|
+| cached thread with raw HTML | 2,688,758 | -270,990 |
+| cached thread with a saved visual, generated media or a handoff | 2,665,641 | -294,107 |
+| cached thread with both | 2,713,945 | -245,803 |
+| hosted origin | 2,676,105 | -283,643 |
+
+**What was cut, against the plan.** A, B, C, D, E and H landed. F was dropped, because #7347 moves the same bot surfaces. G
+(popovers) and I (moving English keys) were not needed. Two cuts replaced them:
+- `vite-plugin-pure-contracts.ts` marks the contracts package's top-level initializers as pure in the web build, so a kept
+  module no longer ships every schema in it. About 50,000 B in every state. Contract sources are unchanged. A test fails when
+  a contracts module gains a top-level statement other than the four loops that fill lookup maps.
+- The thread's version control actions load on demand. Their loading row is the one the first frame already drew while the
+  host read the repository's status.
+
+**Effects.** 126 to 99, justified 395 to 394, no new suppression. 27 were replaced: 7 by the shared window and document listener
+hooks, 6 by ref callbacks with a cleanup, 12 by store subscriptions that hold what they read, 1 by watching the store from the
+handler that asks, and 1 was unused. Dropped from the audited list: `BotChat` 356 (three open pull requests change the file),
+`useThreadSelectionModes` 104 (it writes storage), `ThreadColumn` 212 (its flag decides behaviour), `useNarrowViewport` 68 (its
+query changes without a media event), `PreviewSessionStack` 389, `NewThreadCanvas` 41 and `ThreadSidebarProjectsView` 577.
+
+**A trap worth knowing.** `useSyncExternalStore` with a value that returns to its old one in the render it causes does not
+update: React drops a render in which no hook changed. The first version of the steer hand-off did that and a queued steer never
+reached the banner. `steerFlash.test.tsx` caught it, and `useNowAfter` is the hook for that case.
+
+**Streaming.** Confirmed by a test that fails without the change: a due tool output batch and a text delta woke every listener
+twice in one frame. The batch now joins the next frame, and a second timer tells the listeners when the window hides first. Text
+was already batched per frame. Read, not measured: Live transcripts publish on a fixed interval (`voice/liveVoiceTimeline.ts`),
+terminal output is paced by its own frame scheduler (`terminal/ghostty/outputPacer.ts`), and agent cursors publish per event to
+their own few subscribers. None was changed.
+
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/10be33ec` | ROADMAP-7115-WEB-DIET | this entry | from `039284051d` (2026-12-25) |
+| `goat/10be33ec` | ROADMAP-7115-WEB-DIET | this entry | code at `d8119a3eb9`, from `039284051d` (2026-12-25) |
 
 ## Verification Proofs
-Baseline only so far. NOT RUN: typecheck, lint, unit, browser and Playwright suites, Light and Dark captures.
+- `pnpm check:ratchets`, `check:frontend`, `check:i18n`, `check:parity`, `lint:oxlint` and
+  `node scripts/check-discipline.ts origin/goat2 HEAD`: pass.
+- Web unit projects, whole suite in four shards: 12,120 passed, 39 failed. 26 were from this change and are fixed (their files
+  pass again). The other 13 are `cloudHandoff.git.test.ts`, untouched here: the machine's `git` wrapper does not run in the
+  test's environment, and with the system `git` first in `PATH` it passes, 13 of 13. The whole suite was not run again.
+- Client package 4,220 tests, contracts agent surface 54, shared markdown 339: pass.
+- Browser project: the 62 files that use changed surfaces. 34 passed with the desktop browser and the other 28 (212 tests) with the
+  pinned test browser. With the desktop browser those 28 fail on the base commit too.
+- `e2e/deferred-surfaces.spec.ts` against the production build, Light and Dark: 6 passed.
+- `e2e/lazy-routes-smoke.spec.ts`: fails here and on the base commit alike (it looks for a Settings button named About).
+- Web typecheck: no new error. Six errors in untouched files remain on this machine's TypeScript, so the official command
+  does not pass here.
+- NOT RUN: the rest of the browser and end-to-end suites, a desktop build, and a real hosted sign-in or Live call.
 
 ## Open Gaps
-- The estimates above must be replaced with measured results per cut.
+- Ceilings stay as they were, on request, so open pull requests keep the room. Until they are lowered nothing holds these gains.
+- The guard still measures five start states. The conditional starts above were measured by hand and have no ceiling.
+- Media Studio has no end-to-end check, because the demo has no media host. Its unit tests cover the late model list.
