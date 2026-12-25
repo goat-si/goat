@@ -159,29 +159,29 @@ Two rounds are the limit of `AGENTS.md`. The fixes for round 2 have their own te
 
 ## Verification Proofs
 
-Run on Linux x86-64 on the branch merged with `goat2` at `2ac96e347e`, with `umask 022`.
+Run on Linux x86-64 on the branch merged with `goat2` at `2729d0ea3c`, with `umask 022`.
 
 | Check | Result |
 |---|---|
 | Failing first | Snapshot field, sleeping chats, typed refusal, client state, account switch, early report and branched replay tests all failed on the code before their fix. |
-| `cargo fmt --check`, `cargo clippy --all-targets -D warnings` on 14 changed crates | Pass |
-| `cargo test` on the same crates | Pass, except the failures listed below |
+| `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -D warnings` | Pass |
+| `cargo test` on 14 changed crates | Pass, except the failures listed below |
 | `goat2-host --test checkpoints_e2e`, all of `goat2-parity` with a built host | Pass |
 | Generated contracts, wire budget | Pass. One wire ceiling is raised, see below. |
 | `pnpm check:ratchets`, `check:parity`, `check:i18n`, `check:regex-linear`, `check:entry-bundle`, layer checker with `--changed`, `check-web-flat` | Pass. Placeholders 1 (was 10), allowlist 29 entries and 57 sites (were 49 and 90), component files 708 (was 709), device and frame parity 0, host core 87,270 lines, unwraps 1,610 of 1,610. |
 | Typecheck of web, desktop, client and contracts | Pass |
 | Client and desktop test suites | Pass (desktop 2,521 tests) |
-| Web test suite | 12,063 pass. `failedMarks.test.tsx` fails, see below. Four files timed out under load and pass alone. |
+| Web test suite | 12,113 pass. The 11 failures, all in `AccountMeshJoinPanel.recovery.test.tsx`, came under load; that file passes alone. |
 | Promotion script tests, `actionlint` 1.7.11 with ShellCheck 0.11.0 | Pass |
 | GitHub calls of the promotion script | Read-only against the live repository: ruleset and workflow run answers have the expected shape. |
 
 Failures that are not from this branch:
 
-- `apps/web/src/sidebar/failedMarks.test.tsx` expects an older spelling of a line in `core/actor/support.rs`. Both are outside
-  this lane.
-- `goat2-host-mcp` `tier1_describe_full_fits_under_antigravity_8kib_cap_for_all_entries`: `appearance.theme_set` is 7,633 B.
 - `goat2-client-core` (2 tests): `delete_finished_threads` from #7312 has no client entry.
-BASELINE_HEADLESS
+- `goat2-host-mcp-dispatch` (2 tests in `headless_browser_host_tests.rs`): they start the Chrome installed on this machine,
+  which refused the tab each time. This branch does not touch that code. Not compared with a plain `goat2` checkout.
+- `goat2-host-mcp-dispatch` `a_refusal_after_a_lost_answer_never_gives_the_source_back` failed once under load and passed five
+  of five runs alone.
 
 The wire ceiling of `long-thread-500turns-open` goes from 2,320 to 2,384 B (measured 2,324) because every `thread_caught_up` now names the last settled turn.
 
@@ -198,7 +198,7 @@ NOT RUN: a third review of the round 2 fixes.
 
 - ACP Registry agents and fx report nothing that tells one account from another, so their chats still lose their lists on a
   restart. Saving them needs an account key from those drivers.
-- Two accounts that both have no email or profile and sign in the same way look the same. If the person switches between
+- Two accounts that both give no email and sign in the same way look the same. If the person switches between
   them outside GOAT, the lists of the first are shown for the second. A switch made in GOAT always drops them.
 - While a check names nobody, a named account's lists stay hidden and new ones are not saved. Sessions open across such a
   check, or across a sign-in outside GOAT, no longer update their folder's list until they start again.
