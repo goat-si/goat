@@ -762,6 +762,46 @@ pub(crate) fn bound(host: &Host, run: &RunId, inputs: &[InputId]) {
     }
 }
 
+fn hidden_input(f: &Flows, input: &InputId) -> Option<bool> {
+    match f.reports.contains(input) {
+        true => Some(true),
+        false => f.ledger.hidden(input),
+    }
+}
+
+/// Whether `input` may go into the turn of `run`. Hidden work would hide the answer of a visible run, and the answer to a
+/// visible request would stay hidden in an internal run, so each waits for a run of its own. A person's own message may
+/// always go in: the host sees to it that it gets its reply.
+pub(crate) fn may_join(host: &Host, run: &RunId, input: &InputId) -> bool {
+    let internal = is_internal_run(host, run);
+    with_flows(host, |f| {
+        let visible =
+            !internal && (f.runs.get(run)).is_some_and(|at| !f.ledger.is_internal(&at.flow));
+        let joins = match hidden_input(f, input) {
+            Some(true) => !visible,
+            Some(false) => !internal,
+            None => true,
+        };
+        (false, joins)
+    })
+    .0
+}
+
+/// How many of the queued `inputs`, from the first, may share a run ([may_join]).
+pub(crate) fn batch_len(host: &Host, inputs: &[InputId]) -> usize {
+    with_flows(host, |f| {
+        let mut kind = None;
+        let other = inputs.iter().position(|input| {
+            let hidden = hidden_input(f, input);
+            let differs = kind.is_some() && hidden.is_some() && kind != hidden;
+            kind = kind.or(hidden);
+            differs
+        });
+        (false, other.unwrap_or(inputs.len()))
+    })
+    .0
+}
+
 /// Hook (the engine declined a steer): its hand-offs are on their way again. The run keeps its place, so its count never
 /// drops.
 pub(crate) fn unbound(host: &Host, run: &RunId, inputs: &[InputId]) {

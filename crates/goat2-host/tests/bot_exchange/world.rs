@@ -247,6 +247,23 @@ impl World {
         text: &str,
         wait: bool,
     ) -> SurfaceResult {
+        self.send_as(from, to, text, None, wait).await
+    }
+
+    /// [Self::send] for the next run of `to`.
+    pub async fn queue(&self, from: &Caller, to: &ThreadId, text: &str) -> SurfaceResult {
+        self.send_as(from, to, text, Some(InputMode::Followup), false)
+            .await
+    }
+
+    async fn send_as(
+        &self,
+        from: &Caller,
+        to: &ThreadId,
+        text: &str,
+        mode: Option<InputMode>,
+        wait: bool,
+    ) -> SurfaceResult {
         self.host
             .mcp()
             .thread_send(
@@ -255,7 +272,7 @@ impl World {
                     thread_id: to.clone(),
                     host: None,
                     text: text.into(),
-                    mode: None,
+                    mode,
                     client_request_id: Some(text.replace(' ', "-")),
                     wait_for_reply: wait.then_some(true),
                     wait_timeout_ms: wait.then_some(15_000),

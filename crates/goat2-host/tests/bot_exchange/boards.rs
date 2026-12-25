@@ -1,8 +1,13 @@
 //! A board is no way around the count: every wake a post causes goes on from the run that wrote it and from the thread
 //! that waited for it.
 
-use goat2_contracts::{BoardId, BoardMemberId, BoardTrustPartition, ThreadId};
-use goat2_host_ports::board::{BoardEffectiveWakePolicy, BoardStore as _};
+use goat2_contracts::{
+    BoardEventKind, BoardId, BoardMemberId, BoardMembersInput, BoardPostInput, BoardTrustPartition,
+    ThreadId,
+};
+use goat2_host_ports::board::{
+    AuthenticatedPrincipal, BoardEffectiveWakePolicy, BoardService as _, BoardStore as _,
+};
 use serde_json::json;
 
 use super::worker_of;
@@ -129,5 +134,97 @@ async fn a_wait_on_a_board_that_times_out_keeps_its_place() {
         (w.person_reads(&a)).contains(&"No plan yet, I asked Scout.".to_owned())
     })
     .await;
+    w.host.shutdown().await;
+}
+
+/// The person posts on the board of `bot`, so `bot` works in a run nobody sees.
+async fn internal_run(w: &World, bot: &ThreadId) {
+    let (board, _) = board(w, bot, &[]);
+    let owner = (w.host.board().store())
+        .members(
+            &AuthenticatedPrincipal::Person,
+            &BoardMembersInput {
+                board_id: board.clone(),
+                include_inactive: false,
+            },
+        )
+        .unwrap()
+        .members
+        .remove(0)
+        .member_id;
+    let post = BoardPostInput {
+        channel: None,
+        outcome_id: None,
+        board_id: board,
+        kind: BoardEventKind::Instruction,
+        text: "review the plan".into(),
+        to: vec![owner],
+        broadcast: false,
+        reply_to: None,
+        urgent: false,
+        attachment_ids: vec![],
+        client_request_id: "review".into(),
+    };
+    (w.host.board().service())
+        .post(&AuthenticatedPrincipal::Person, post)
+        .await
+        .unwrap();
+    woken(w, bot, 1).await;
+}
+
+/// `a` got the result it waits for and is writing the person's answer.
+async fn answering(w: &World, a: &ThreadId, b: &ThreadId) {
+    w.person(a, "what does it cost").await;
+    ok(&w.send(&w.caller(a).await, b, "look it up").await);
+    w.finish(a, "I asked Scout.").await;
+    w.read(b, "look it up").await;
+    w.finish(b, "It costs 42.").await;
+    w.read(a, "It costs 42.").await;
+    w.caller(a).await;
+}
+
+/// Hidden work of another bot waits for its own run. In the run that answers the person it would hide the answer.
+#[tokio::test]
+async fn hidden_work_does_not_hide_an_answer_the_person_waits_for() {
+    let w = World::new().await;
+    let (a, b, c) = w.bots();
+    internal_run(&w, &c).await;
+    let cc = w.caller(&c).await;
+    answering(&w, &a, &b).await;
+    ok(&w.send(&cc, &a, "look at the plan").await);
+    w.finish(&a, "It costs 42, says Scout.").await;
+    eventually("the answer in the chat", || {
+        (w.person_reads(&a)).contains(&"It costs 42, says Scout.".to_owned())
+    })
+    .await;
+    w.read(&a, "look at the plan").await;
+    w.finish(&a, "The plan is fine.").await;
+    assert!(!(w.person_reads(&a)).contains(&"The plan is fine.".to_owned()));
+    w.host.shutdown().await;
+}
+
+/// Both kinds wait in the queue. Each gets its own run.
+#[tokio::test]
+async fn hidden_work_and_a_request_in_the_queue_run_one_after_the_other() {
+    let w = World::new().await;
+    let (a, b, c) = w.bots();
+    internal_run(&w, &c).await;
+    let cc = w.caller(&c).await;
+    w.person(&a, "what does it cost").await;
+    let ca = w.caller(&a).await;
+    w.person(&b, "stay busy").await;
+    w.caller(&b).await;
+    ok(&w.queue(&cc, &b, "look at the plan").await);
+    ok(&w.queue(&ca, &b, "look it up").await);
+    w.finish(&b, "Done.").await;
+    w.read(&b, "look at the plan").await;
+    w.finish(&b, "The plan is fine.").await;
+    w.read(&b, "look it up").await;
+    w.finish(&b, "It costs 42.").await;
+    eventually("only the answer to the request in the chat", || {
+        (w.person_reads(&b)).contains(&"It costs 42.".to_owned())
+    })
+    .await;
+    assert!(!(w.person_reads(&b)).contains(&"The plan is fine.".to_owned()));
     w.host.shutdown().await;
 }

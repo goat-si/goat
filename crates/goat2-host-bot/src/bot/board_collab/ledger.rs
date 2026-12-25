@@ -580,6 +580,19 @@ impl Ledger {
         hop || placed
     }
 
+    /// Whether the work `input` carries is hidden from the person (true) or belongs in the chat (false). None: it is a
+    /// person's own message, or its thread is no bot's.
+    pub fn hidden(&self, input: &InputId) -> Option<bool> {
+        let hop = (self.flows.iter())
+            .flat_map(|f| f.hops.iter().map(move |h| (f, h)))
+            .find(|(_, h)| h.input.as_ref() == Some(input));
+        if let Some((flow, hop)) = hop {
+            return (!hop.to_ordinary).then(|| flow.visibility.is_internal());
+        }
+        let placed = self.inputs.iter().find(|p| &p.id == input)?;
+        (!placed.ordinary).then(|| self.is_internal(&placed.at.flow))
+    }
+
     /// `run` stands at `at`.
     pub fn stand(&mut self, run: &RunId, at: &Cursor, now_ms: i64) -> bool {
         if let Some(known) = self.stood.iter_mut().find(|p| &p.id == run) {

@@ -718,3 +718,31 @@ fn unsent_board_work_leaves_no_exchange_behind() {
     assert!(w.ledger.revoke(&admitted.flow, &delivery));
     assert!(w.ledger.flows.is_empty(), "{:?}", w.ledger.flows);
 }
+
+/// Queued work of one kind shares a run, and a person's message goes with either. The other kind waits.
+#[tokio::test]
+async fn hidden_and_visible_work_never_share_a_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_at(dir.path()).await;
+    let owner = host.bots_snapshot()[0].session_thread_id.clone();
+    let (hidden, visible, person) = (
+        InputId::new("in_hidden"),
+        InputId::new("in_visible"),
+        InputId::new("in_person"),
+    );
+    (open_root(&host, &owner, "post").unwrap().unwrap()).sent(&hidden);
+    origin::place(&host, &owner, &visible, Some(Cursor::root(&person)));
+    let len = |inputs: [&InputId; 3]| batch_len(&host, &inputs.map(Clone::clone));
+    assert_eq!(len([&hidden, &person, &visible]), 2);
+    assert_eq!(len([&person, &visible, &hidden]), 2);
+    assert_eq!(len([&person, &visible, &visible]), 3);
+
+    let (seen, board) = (RunId::new("run-seen"), RunId::new("run-board"));
+    bound(&host, &seen, std::slice::from_ref(&visible));
+    bound(&host, &board, std::slice::from_ref(&hidden));
+    assert!(!may_join(&host, &seen, &hidden));
+    assert!(!may_join(&host, &board, &visible));
+    assert!(may_join(&host, &seen, &visible) && may_join(&host, &board, &hidden));
+    assert!(may_join(&host, &seen, &person) && may_join(&host, &board, &person));
+    host.shutdown().await;
+}

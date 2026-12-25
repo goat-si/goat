@@ -306,6 +306,14 @@ impl BotRuntime for BotService {
         super::inputs_dropped(host, run, inputs)
     }
 
+    fn may_join(&self, host: &Host, run: &RunId, input: &InputId) -> bool {
+        super::board_collab::may_join(host, run, input)
+    }
+
+    fn batch_len(&self, host: &Host, inputs: &[InputId]) -> usize {
+        super::board_collab::batch_len(host, inputs)
+    }
+
     fn work_started(&self, host: &Host, thread: &ThreadId, run: Option<&RunId>, work: &str) {
         super::board_collab::work_started(host, thread, run, work)
     }

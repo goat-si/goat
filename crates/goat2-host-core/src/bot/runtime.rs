@@ -69,6 +69,10 @@ pub trait BotRuntime: Send + Sync + 'static {
     fn inputs_bound(&self, host: &Host, run: &RunId, inputs: &[InputId]);
     fn inputs_unbound(&self, host: &Host, run: &RunId, inputs: &[InputId]);
     fn inputs_dropped(&self, host: &Host, run: &RunId, inputs: &[InputId]);
+    /// Whether the queued `input` may go into the turn of `run`. If not, it waits for a run of its own.
+    fn may_join(&self, host: &Host, run: &RunId, input: &InputId) -> bool;
+    /// How many of the queued `inputs`, from the first, may share a run.
+    fn batch_len(&self, host: &Host, inputs: &[InputId]) -> usize;
     /// `work` will wake `thread` later. `run` set it up, or a person did (None).
     fn work_started(&self, host: &Host, thread: &ThreadId, run: Option<&RunId>, work: &str);
     fn rotation_due(

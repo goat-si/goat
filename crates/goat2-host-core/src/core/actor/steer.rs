@@ -52,6 +52,9 @@ impl Actor {
         if run.stopping || self.resend_blocked() || run.turn_id.is_empty() || waits {
             return Ok(None);
         }
+        if !(self.host.bot_runtime()).may_join(&self.host, &run.run_id, &q.input_id) {
+            return Ok(None);
+        }
         if let Some(c) = &card
             && let Err(v) = self
                 .host
