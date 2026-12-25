@@ -206,12 +206,11 @@ final class Build33PadResizeTests: XCTestCase {
     /// The files column opens with the columns, also when the file still slides in while the window widens, and the list stays.
     /// SwiftUI shows no files column at all without the scene of a host app, so there this checks the rest and skips.
     func testAFileThatOpensWhileTheWindowWidensHasTheFilesBesideIt() async throws {
-        var isInScene = false
+        let isInApp = !UIApplication.shared.connectedScenes.isEmpty
         for (size, hasList) in [(Self.wide, true), (CGSize(width: 834, height: 1194), false)] {
             for waits in [true, false] {
                 let moment = "\(size.width) wide, waits \(waits)"
                 let (navigator, probe) = try await openShell()
-                isInScene = window?.windowScene != nil
                 await narrow(navigator)
                 try await openPages(1, navigator, probe, moment)
                 let context = GoatFilesContext(GoatThreadRef(environmentId: "mac-studio", threadId: "thr-keychain"))
@@ -221,12 +220,12 @@ final class Build33PadResizeTests: XCTestCase {
                 var hadSheet = false
                 _ = await wait {
                     hadSheet = hadSheet || self.window?.rootViewController?.presentedViewController != nil
-                    return navigator.usesColumns && self.showsFiles()
+                    return navigator.usesColumns && (self.showsFiles() || !isInApp)
                 }
                 await settle()
                 await expectOnScreen("file", probe, moment)
                 XCTAssertFalse(hadSheet, "\(moment): the files are a column and no sheet")
-                if isInScene {
+                if isInApp {
                     XCTAssertTrue(showsFiles(), "\(moment): no files beside the file in \(shownLabels())")
                     // Beside the files the upright window has no room for the list.
                     XCTAssertEqual(shownLabels().contains("Library"), hasList, "\(moment): the list in \(shownLabels())")
@@ -234,7 +233,7 @@ final class Build33PadResizeTests: XCTestCase {
                 window?.isHidden = true
             }
         }
-        if !isInScene { throw XCTSkip("No host app, so SwiftUI shows no files column") }
+        if !isInApp { throw XCTSkip("No host app, so SwiftUI shows no files column") }
     }
 
     /// The files column is a navigation stack of its own, on the right edge of the window.
