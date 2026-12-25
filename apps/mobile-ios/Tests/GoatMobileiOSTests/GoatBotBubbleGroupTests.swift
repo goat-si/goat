@@ -90,6 +90,11 @@ final class GoatBotBubbleGroupTests: XCTestCase {
         }
     }
 
+    func testTheMenuPreviewShowsWordsWithoutMarkdownSigns() {
+        let preview = GoatBotBubbleMenuArea.preview("**Pairing** screen\n\n![Step 1](shots/pairing-1.png)")
+        XCTAssertEqual(String(preview.characters), "Pairing screen\n\nStep 1")
+    }
+
     func testVoiceOverReachesTheActionsOfEveryMessage() async throws {
         let (model, screen) = try await chat([Self.row("one", after: 0), Self.row("two", after: 9), Self.row("three", after: 18)])
         for id in ["one", "two"] {

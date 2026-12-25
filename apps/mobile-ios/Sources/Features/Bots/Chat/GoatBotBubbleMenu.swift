@@ -89,7 +89,7 @@ struct GoatBotBubbleMenuArea: View {
                     }
                 } preview: {
                     // Shows which message the menu is for.
-                    Text(InlineMarkScanner.strip(String(menu.key.text.prefix(300))))
+                    Text(Self.preview(menu.key.text))
                         .font(.callout)
                         .foregroundStyle(palette.foreground.color)
                         .lineLimit(6)
@@ -98,5 +98,12 @@ struct GoatBotBubbleMenuArea: View {
                 }
                 .accessibilityHidden(true)
         }
+    }
+
+    /// The words without Markdown signs. An image stands as its description.
+    static func preview(_ text: String) -> AttributedString {
+        let words = InlineMarkScanner.strip(String(text.prefix(300)))
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return (try? AttributedString(markdown: words, options: options)) ?? AttributedString(words)
     }
 }
