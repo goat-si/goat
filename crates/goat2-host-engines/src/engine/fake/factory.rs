@@ -32,9 +32,13 @@ impl EngineFactory for FakeEngine {
     }
     fn vault_fence_support(
         &self,
-        _: &crate::engine::ProviderTarget,
+        target: &crate::engine::ProviderTarget,
     ) -> goat2_engine_api::vault_fence::VaultFenceSupport {
-        self.fence_state().vault_fence_support
+        let state = self.fence_state();
+        if (state.never_fenced.iter()).any(|id| id == target.instance_id.as_str()) {
+            return goat2_engine_api::vault_fence::VaultFenceSupport::Unsupported;
+        }
+        state.vault_fence_support
     }
     fn account_files(
         &self,

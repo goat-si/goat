@@ -121,7 +121,7 @@ impl LiveFleetBackend {
                 Ok(wait) => wait,
                 Err(why) => return Some(Err(why)),
             };
-            let script = match fenced.map(|fenced| fenced.around(install, &retry.script)) {
+            let script = match fenced.map(|fenced| fenced.around(&retry.script)) {
                 Some(Ok(script)) => script,
                 Some(Err(why)) => return Some(Err(why)),
                 None => retry.script,

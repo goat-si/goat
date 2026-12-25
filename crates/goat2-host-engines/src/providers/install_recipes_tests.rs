@@ -851,3 +851,25 @@ fn cli_path_discovery_skips_broken_shadows_without_claiming_a_fresh_install() {
 #[cfg(unix)]
 #[path = "install_resilience_tests.rs"]
 mod resilience;
+
+/// The repair starts whatever is there, which can be a program of an agent.
+#[test]
+fn a_failed_npm_install_is_not_repaired_while_the_vault_fence_is_on() {
+    use goat2_engine_api::vault_fence::{FenceDecision, FixedFence, fence_for_this_thread};
+    let npm = (RECIPES.iter())
+        .find(|recipe| matches!(recipe.method, Method::Npm { .. }))
+        .unwrap();
+    let repairs = "clear_leftovers \"$into\"";
+    {
+        let _none = fence_for_this_thread(None);
+        assert!(script(npm).contains(repairs));
+    }
+    let _on = fence_for_this_thread(FixedFence::new(FenceDecision::Plain).shared());
+    let text = script(npm);
+    assert!(!text.contains(repairs) && text.contains("turn the Vault fence off"));
+    let removal = remove_script(npm).unwrap();
+    assert!(
+        removal.contains("trap '/bin/rm -rf \"$goat_work\"' EXIT"),
+        "{removal}"
+    );
+}

@@ -28,7 +28,7 @@ pub(super) struct FencedUpdate {
 struct Around {
     /// None on a machine where no agent is held back.
     installer: Option<Installer>,
-    work: Option<PrivateFolder>,
+    _work: Option<PrivateFolder>,
 }
 
 impl FencedUpdate {
@@ -60,19 +60,11 @@ impl FencedUpdate {
     }
 
     /// `script`, which begins with a line for `PATH`, without the folders in which agents work.
-    pub(super) fn around(&self, install: &RuntimeInstall, script: &str) -> Result<String, String> {
+    pub(super) fn around(&self, script: &str) -> Result<String, String> {
         let Some(made) = &self.around.installer else {
             return Ok(script.to_owned());
         };
-        let mut lines = made.lines.clone();
-        // bun has settings and a sign-in there that agents can write. BUN_INSTALL says where it installs.
-        if let (InstallKind::BunGlobal { .. }, Some(work)) = (&install.kind, &self.around.work) {
-            let work = runtime_install::sh_quote(&work.path().to_string_lossy());
-            lines.push_str(&format!(
-                "HOME={work}\nXDG_CONFIG_HOME={work}\nexport HOME XDG_CONFIG_HOME\n"
-            ));
-        }
-        without_path_line(script).map(|rest| lines + rest)
+        without_path_line(script).map(|rest| made.lines.clone() + rest)
     }
 
     /// The installer is done. Err says why GOAT does not use the program now although it did before.
@@ -105,6 +97,9 @@ impl Around {
         install: &RuntimeInstall,
         home: Option<&Path>,
     ) -> std::io::Result<Self> {
+        if is_bun(install) {
+            return Err(std::io::Error::other(BUN));
+        }
         let programs = programs_of(install);
         for program in &programs {
             (fence.unfenced_start(Path::new(program), &[])).map_err(std::io::Error::other)?;
@@ -116,32 +111,33 @@ impl Around {
         let programs: Vec<&Path> = programs.iter().map(Path::new).collect();
         Ok(Self {
             installer: installer(&programs, word.as_deref()),
-            work,
+            _work: work,
         })
+    }
+}
+
+const BUN: &str = "bun starts programs from folders that agents behind the Vault fence can change, and it would run without the Vault fence. So GOAT leaves this update to you: run it in a terminal, or turn the Vault fence off first.";
+
+/// bun installs everything that a file of the person names, and puts `node_modules/.bin` of every folder above its own before
+/// `PATH` for the scripts of packages. npm does too, but there GOAT names the shell of these scripts.
+fn is_bun(install: &RuntimeInstall) -> bool {
+    match &install.kind {
+        InstallKind::BunGlobal { .. } => true,
+        InstallKind::OpenCodexPackage { npm_prefix, .. } => npm_prefix.is_none(),
+        _ => false,
     }
 }
 
 /// Files that decide what an update of `install` installs or starts. npm needs none here, because it is told to read none.
 fn settings_of(install: &RuntimeInstall, home: Option<&Path>) -> Vec<PathBuf> {
-    let of_bun = |folder: &Path| {
-        ["package.json", "bun.lock", "bun.lockb", "bunfig.toml"].map(|name| folder.join(name))
-    };
     match &install.kind {
-        InstallKind::BunGlobal { root, .. } => {
-            of_bun(&Path::new(root).join("install/global")).to_vec()
+        InstallKind::OpenCodexPackage { .. } | InstallKind::OpenCodexDesktopHeadless => {
+            settings_of_ocx(home).collect()
         }
-        InstallKind::OpenCodexPackage { npm_prefix, .. } => {
-            let real = std::fs::canonicalize(&install.command).unwrap_or_default();
-            let global = (real.ancestors()).find(|dir| dir.ends_with("install/global"));
-            let of_bun = global.filter(|_| npm_prefix.is_none()).map(of_bun);
-            (of_bun.into_iter().flatten())
-                .chain(settings_of_ocx(home))
-                .collect()
-        }
-        InstallKind::OpenCodexDesktopHeadless => settings_of_ocx(home).collect(),
         InstallKind::SelfUpdating { codex_home, .. } => {
             let names: &[&str] = match install.runtime.as_str() {
-                "codex" => &[".codex/config.toml"],
+                // Codex takes PATH from .env.
+                "codex" => &[".codex/config.toml", ".codex/.env"],
                 "claude" => &[".claude/settings.json"],
                 "agy" => &[".gemini"],
                 "opencode" => &[".config/opencode", ".opencode"],
@@ -149,7 +145,9 @@ fn settings_of(install: &RuntimeInstall, home: Option<&Path>) -> Vec<PathBuf> {
                 other => return vec![home.unwrap_or(Path::new("/")).join(format!(".{other}"))],
             };
             match codex_home {
-                Some(own) => vec![Path::new(own).join("config.toml")],
+                Some(own) => ["config.toml", ".env"]
+                    .map(|name| Path::new(own).join(name))
+                    .to_vec(),
                 None => (home.into_iter())
                     .flat_map(|home| names.iter().map(|name| home.join(name)))
                     .collect(),
@@ -276,5 +274,68 @@ impl LiveFleetBackend {
             Some(made) => (made.lines, work),
             None => (path, None),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use goat2_engine_api::vault_fence::{FenceDecision, FixedFence};
+
+    use super::*;
+
+    fn begin(runtime: &str, kind: InstallKind, writable: &str) -> Result<(), String> {
+        let install = RuntimeInstall {
+            row: runtime.into(),
+            runtime: runtime.into(),
+            command: format!("/opt/{runtime}"),
+            real: String::new(),
+            version_text: String::new(),
+            empty_version_exit_zero: false,
+            kind,
+            shadowed: Vec::new(),
+            first_on_path: true,
+        };
+        let mut fence = FixedFence::new(FenceDecision::Plain);
+        fence.writable = writable.into();
+        let begun = Around::of(&fence, &install, Some(Path::new("/home/me")));
+        begun.map(drop).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn an_update_that_reads_what_agents_can_write_is_left_to_the_person() {
+        let itself = |codex_home: Option<&str>| InstallKind::SelfUpdating {
+            args: &["update"],
+            codex_home: codex_home.map(Into::into),
+        };
+        for (runtime, home, writable) in [
+            ("codex", None, "/home/me/.codex/config.toml"),
+            ("codex", None, "/home/me/.codex/.env"),
+            ("codex", Some("/other"), "/other/.env"),
+            ("claude", None, "/home/me/.claude"),
+            ("opencode", None, "/home/me/.config"),
+            ("something", None, "/home/me/.something"),
+        ] {
+            let error = begin(runtime, itself(home), writable).unwrap_err();
+            assert!(error.contains("run it in a terminal"), "{error}");
+            assert_eq!(begin(runtime, itself(home), "/elsewhere"), Ok(()));
+        }
+        let ocx = InstallKind::OpenCodexPackage {
+            installer: "npm",
+            npm_prefix: Some("/opt".into()),
+        };
+        assert!(begin("ocx", ocx.clone(), "/home/me/.opencodex").is_err());
+        assert_eq!(begin("ocx", ocx, "/elsewhere"), Ok(()));
+    }
+
+    #[test]
+    fn bun_updates_nothing_while_the_fence_is_on() {
+        let bun = InstallKind::BunGlobal {
+            root: "/home/me/.bun".into(),
+            bun: "/home/me/.bun/bin/bun".into(),
+            package: "x",
+            relink: None,
+        };
+        let error = begin("claude", bun, "/elsewhere").unwrap_err();
+        assert!(error.contains("bun starts programs"), "{error}");
     }
 }

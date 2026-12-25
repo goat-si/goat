@@ -4,6 +4,8 @@ use super::*;
 
 /// After so many starts in a row the person hears about it.
 const MOST_FENCE_RESTARTS: u8 = 4;
+const FENCE_CHANGED: &str =
+    "What this session may access changed while it started. Ask for the goal again.";
 const FENCE_DOES_NOT_HOLD: &str = "This session was started several times, and its Vault fence did not hold each time. Send the message again, or turn the Vault fence off.";
 
 impl Actor {
@@ -89,10 +91,14 @@ impl Actor {
                         .await
                 {
                     handle.session.shutdown().await;
+                    // Only messages start a session again by themselves.
+                    if self.pending_goal_control.is_some() {
+                        self.workspace_hold = None;
+                        self.fail_pending_goal_control(Reason::NotAvailable, FENCE_CHANGED);
+                    }
                     self.fence_restarts += 1;
                     if self.fence_restarts >= MOST_FENCE_RESTARTS {
                         self.fence_restarts = 0;
-                        self.fail_pending_goal_control(Reason::NotAvailable, FENCE_DOES_NOT_HOLD);
                         self.fail_before_send(permit, FENCE_DOES_NOT_HOLD).await;
                         return;
                     }
@@ -289,6 +295,7 @@ impl Actor {
                 }
             }
             Err(reason) => {
+                self.fence_restarts = 0;
                 self.host.revoke_tokens(&self.id);
                 if let Some(pending) = self.pending_goal_control.take() {
                     drop(permit);

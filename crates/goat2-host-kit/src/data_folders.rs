@@ -812,6 +812,8 @@ mod between {
         static STEP: RefCell<Option<Step>> = const { RefCell::new(None) };
     }
 
+    // The tests that need it make links.
+    #[cfg_attr(not(unix), allow(dead_code))]
     /// Run `step` once, when `moment` comes for the file or folder `name`.
     pub fn set(moment: Moment, name: &'static str, step: impl FnOnce() + 'static) {
         STEP.with(|slot| *slot.borrow_mut() = Some((moment, name, Box::new(step))));

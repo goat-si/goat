@@ -1,6 +1,5 @@
 //! Listing folders, and walks through a tree.
 
-use std::ffi::OsString;
 use std::path::Path;
 
 use goat2_engine_api::vault_fence::FolderList;
@@ -248,7 +247,7 @@ mod links {
         let root = guard.check_root(&home.at("ws/inner")).unwrap();
         assert_eq!(
             guard.list_in(&root, Path::new("")).unwrap()[0].name,
-            OsString::from("note.txt")
+            std::ffi::OsString::from("note.txt")
         );
         refused!(
             guard.check_root(&home.at("ws/data")),

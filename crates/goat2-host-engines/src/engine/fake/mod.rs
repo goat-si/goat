@@ -293,6 +293,8 @@ struct Shared {
     /// Whether each session start came with a request for the Vault fence, in order.
     start_fences: Vec<(ThreadId, bool)>,
     vault_fence_support: goat2_engine_api::vault_fence::VaultFenceSupport,
+    /// Accounts whose sessions run without the Vault fence whatever the others do.
+    never_fenced: Vec<String>,
     /// The instructions each session start was handed, in order.
     start_instructions: Vec<Option<crate::engine::Instructions>>,
     /// P0-01.8: every EngineSession::withdraw_memory call, in order, with its replacement.

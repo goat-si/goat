@@ -40,8 +40,11 @@ fn an_installer_reads_no_settings_that_agents_could_have_written() {
                 echo \"$NPM_CONFIG_CACHE|$CURL_HOME\"\n";
     let said = shell(&made.lines, show, &work);
     let (first, second) = said.trim_end().split_once('\n').unwrap();
-    assert_eq!(first, "/dev/null|/dev/null|/bin/sh");
     let work = work.display();
+    assert_eq!(
+        first,
+        format!("/dev/null|/dev/null|{work}/bin/goat-npm-shell")
+    );
     assert_eq!(second, format!("{work}/npm-cache|{work}"));
     assert_eq!(std::fs::read(format!("{work}/.curlrc")).unwrap(), b"");
 }
@@ -54,13 +57,15 @@ fn an_installer_finds_npm_and_nothing_that_lies_beside_it() {
         std::fs::create_dir(folder).unwrap();
     }
     let npm = with_npm(&beside);
-    let show = "npm install; command -v node | grep -c 'bin/node' || true\n";
+    let show = "npm install; command -v node || echo no node\n";
     let _seen = fence_for_this_thread(FixedFence::new(FenceDecision::Plain).shared());
     let made = installer(&[&npm], Some("\"${1:?}\"")).unwrap();
     assert!(!made.path.to_string_lossy().contains("it's work"));
     let said = shell(&made.lines, show, &work);
     let own = made.lines.matches(&*beside.to_string_lossy()).count();
-    assert!(said.starts_with("npm install\n"), "{said}");
+    let (first, node) = said.split_once('\n').unwrap();
+    assert_eq!(first, "npm install");
+    assert!(!node.contains(&*beside.to_string_lossy()), "{node}");
     assert_eq!(own, 1, "only npm itself is named: {}", made.lines);
     // Without a folder for them there are no programs.
     let bare = installer(&[&npm], None).unwrap();
@@ -104,4 +109,28 @@ fn only_the_folder_for_packages_is_taken_from_the_settings_of_npm() {
         Some("/opt/packages".into())
     );
     assert_eq!(at("prefix=packages\n"), None);
+}
+
+/// npm puts `node_modules/.bin` of every folder above a package before `PATH` for its install scripts.
+#[test]
+fn the_script_of_a_package_finds_the_recorded_node_and_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let (planted, own) = (dir.path().join("node_modules/.bin"), dir.path().join("own"));
+    let work = dir.path().join("it's work");
+    for folder in [&planted, &own, &work] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    with_npm(&planted);
+    let node = with_npm(&own).with_file_name("node");
+    goat2_engine_api::spawn_guard::create_locked(|| {
+        std::fs::write(&node, "#!/bin/sh\necho \"recorded $1\"\n").unwrap();
+    });
+    let _seen = fence_for_this_thread(FixedFence::new(FenceDecision::Plain).shared());
+    let made = installer(&[&node], Some("\"${1:?}\"")).unwrap();
+    let show = format!(
+        "PATH='{}':\"$PATH\"; export PATH\nnode x\n\"$NPM_CONFIG_SCRIPT_SHELL\" -c 'node install.js'\n",
+        planted.display()
+    );
+    let said = shell(&made.lines, &show, &work);
+    assert_eq!(said, "planted\nrecorded install.js\n");
 }

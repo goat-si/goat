@@ -284,6 +284,7 @@ impl ChildProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        #[cfg(unix)]
         let marker = launch.detached_marker.as_deref().filter(|m| !m.is_empty());
         #[cfg(unix)]
         let launch_record = marker.map(|marker| orphans::LaunchRecord {

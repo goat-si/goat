@@ -36,7 +36,7 @@ async fn change_mode(host: &Host, thread: &ThreadId, mode: RuntimeMode) {
         machine: None,
         interaction_mode: None,
         req_id: "r".into(),
-        client_request_id: format!("{mode:?}"),
+        client_request_id: crate::util::new_id("mode"),
         thread_id: thread.clone(),
         model_selection: None,
         runtime_mode: Some(mode.clone()),
@@ -307,4 +307,43 @@ async fn a_thread_moves_by_itself_only_to_an_account_behind_the_fence() {
     let _seen = vault_fence_for_this_thread(Some(fence));
     assert!(host.may_move_alone(&id, account).await);
     assert!(!host.may_move_alone(&id, "missing").await);
+}
+
+/// Something can change the fence during every start.
+#[tokio::test]
+async fn a_session_whose_fence_never_fits_is_not_started_forever() {
+    let (host, codex, _dir, home) = host().await;
+    let work = home.path().canonicalize().unwrap().join("work");
+    let cwd = work.display().to_string();
+    let (id, _) = start_person_run(&host, &codex, "one", RuntimeMode::Auto, &cwd).await;
+    let fence = fence_in(home.path(), &host.options().data_dir);
+    let _seen = vault_fence_for_this_thread(Some(fence));
+    codex.finish_turn(&id, "done");
+    until("the end of the turn", || {
+        (host.runtime_of(&id)).is_some_and(|now| now.active_run.is_none())
+    })
+    .await;
+    codex.hold_starts(true);
+    send(&host, &id, "two").await;
+    for mode in [
+        RuntimeMode::FullAccess,
+        RuntimeMode::Auto,
+        RuntimeMode::FullAccess,
+        RuntimeMode::Auto,
+    ] {
+        until("a start", || codex.starts_in_flight() == 1).await;
+        change_mode(&host, &id, mode).await;
+        codex.hold_starts(false);
+        until("its end", || codex.starts_in_flight() == 0).await;
+        codex.hold_starts(true);
+    }
+    until("the reason", || {
+        let log = host.store().read_after(&id, 0).unwrap();
+        serde_json::to_string(&log.iter().map(|line| &line.event).collect::<Vec<_>>())
+            .unwrap()
+            .contains("its Vault fence did not hold each time")
+    })
+    .await;
+    codex.hold_starts(false);
+    assert_eq!(fenced(&codex, &id).len(), 5);
 }

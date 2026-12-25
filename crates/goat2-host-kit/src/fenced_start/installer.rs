@@ -59,6 +59,12 @@ pub fn installer(programs: &[&Path], work: Option<&str>) -> Option<Installer> {
         ));
     }
     if let Some(work) = work {
+        // npm puts node_modules/.bin of every folder above a package before PATH for its scripts, and agents can write there.
+        let text = format!("PATH=\"${{0%/*}}\":{folders}\nexport PATH\nexec /bin/sh \"$@\"");
+        lines.push_str(&script_file(work, "'goat-npm-shell'", &text));
+        lines.push_str(&format!(
+            "NPM_CONFIG_SCRIPT_SHELL={work}/bin/goat-npm-shell\n"
+        ));
         lines.push_str(&format!(
             "NPM_CONFIG_CACHE={work}/npm-cache\nBUN_INSTALL_CACHE_DIR={work}/bun-cache\nCURL_HOME={work}\n\
              export NPM_CONFIG_CACHE BUN_INSTALL_CACHE_DIR CURL_HOME\n: > {work}/.curlrc\n"
@@ -73,10 +79,16 @@ fn starter(work: &str, name: &Path, words: &[OsString]) -> Option<String> {
     let words: Option<Vec<String>> = (words.iter())
         .map(|word| word.to_str().map(quoted))
         .collect();
-    let text = quoted(&format!("exec {} \"$@\"", words?.join(" ")));
-    Some(format!(
+    let text = format!("exec {} \"$@\"", words?.join(" "));
+    Some(script_file(work, &name, &text))
+}
+
+/// The line that writes a script for the shell. `name` is one word already.
+fn script_file(work: &str, name: &str, text: &str) -> String {
+    let text = quoted(text);
+    format!(
         "printf '%s\\n' '#!/bin/sh' {text} > {work}/bin/{name} && chmod 700 {work}/bin/{name} || exit 1\n"
-    ))
+    )
 }
 
 /// One word of a POSIX shell.

@@ -90,6 +90,19 @@ fn settings_count_although_agents_work_in_their_home() {
     }
 }
 
+/// Linux cannot keep its name free. On macOS no fenced program can make it, so there it is from the person.
+#[test]
+fn a_setting_that_appears_later_counts_only_where_agents_cannot_make_it() {
+    let mut host = Host::new();
+    let home = host.home.join(".codex");
+    let settings = account(&mut host, &home);
+    let fence = on(&host);
+    assert_eq!(claim(&fence, &settings[1]), Ok(()));
+    file(&settings[1], "{}");
+    let is_kept_free = cfg!(target_os = "macos");
+    assert_eq!(claim(&fence, &settings[1]).is_ok(), is_kept_free);
+}
+
 #[test]
 fn without_a_machine_that_can_fence_nothing_is_asked() {
     let host = Host::new();

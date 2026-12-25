@@ -73,7 +73,7 @@ fn npm_script(package: &str, extra_args: &[&str], binary: &str, may_repair: bool
     let repair = if may_repair {
         r#"clear_leftovers "$into" "$@" || "#
     } else {
-        ""
+        "echo 'While the Vault fence is on, GOAT does not repair what a stopped npm install left behind. If this fails again, turn the Vault fence off, install, and turn it on again.'\n  "
     };
     let flags: String = npm_flags(package)
         .iter()

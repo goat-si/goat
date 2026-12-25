@@ -656,6 +656,10 @@ impl FakeEngine {
         self.fence_state().vault_fence_support = support;
     }
 
+    pub fn never_fence(&self, instance_id: &str) {
+        self.fence_state().never_fenced.push(instance_id.to_owned());
+    }
+
     pub fn start_targets(&self) -> Vec<Option<crate::engine::ProviderTarget>> {
         self.lock_shared().start_targets.clone()
     }

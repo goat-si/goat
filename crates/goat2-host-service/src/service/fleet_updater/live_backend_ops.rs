@@ -555,7 +555,7 @@ impl FleetBackend for LiveFleetBackend {
             // (#4769). It waits for the lock as long as GOAT waits; an installer that starts later
             // is reported as still running and stays marked as updating until it ends.
             let script = match &fenced {
-                Some(fenced) => fenced.around(&install, &command.script)?,
+                Some(fenced) => fenced.around(&command.script)?,
                 None => command.script.clone(),
             };
             let script = if uses_npm(&install.kind) {
@@ -643,7 +643,7 @@ impl FleetBackend for LiveFleetBackend {
                 match &fenced {
                     // Nothing starts behind the fence yet, and nobody could change it since GOAT wrote it.
                     Some(fenced) => {
-                        let check = fenced.around(&install, &check)?;
+                        let check = fenced.around(&check)?;
                         self.run_unfenced_script(target, &check, self.command_timeout)
                             .await
                     }

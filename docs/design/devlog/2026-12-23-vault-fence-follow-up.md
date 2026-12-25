@@ -352,6 +352,28 @@ Consequences while the fence is on:
 Left as it is, on purpose: a post on a board, like a report to another machine, can wake a thread without the fence. The wake holds only
 numbers that GOAT wrote. What the agent posted is read there as data, never as an instruction.
 
+### Closing reviews of the merged branch
+
+Two more independent reviewers (Opus 5.6, high) read the branch at `3bd59df83c` and found one P0 and seven P1, all on routes that the
+review before had not named. The feature was off all the time.
+
+| Found | Fixed |
+|---|---|
+| P0: `thread.launch` with `linked: false` made a thread that nobody knew as started by a fenced agent | Refused for fenced agents |
+| P1: a side chat was not known as made by a fenced agent, and that knowledge depended on what the maker was later | When a thread is created, GOAT writes down that its maker ran behind the fence, in a file that agents cannot reach. Side chats count too |
+| P1: after a usage limit a fenced thread moved by itself to an account without the fence | It moves by itself only to an account whose sessions run behind it |
+| P1: the port for agents took the token of a program outside GOAT, whose calls have no fence rules | Such a token is refused there while the fence is on. The main port takes it as before |
+| P1: the folder of npm was on the `PATH` of installs, and an agent could put its own `node` beside npm | Installs find npm and its interpreter through small scripts in a private folder, and nothing beside them |
+| P1: the npm repair step started the program that was already there | No repair step while the fence is on |
+| P1: ssh to other machines ran without the fence in the updater, and its settings can include files of an agent | It runs behind the fence |
+| P1: a bun update installs what the global `package.json` names, and an agent can write that file | Updates through bun, and those of tools that update themselves, are refused when agents can change the settings they read. The message names the file |
+
+Also fixed: answers, `goal.resume` and `thread.merge_back` reach only threads behind the fence, a session whose fence does not hold is
+started at most four times in a row, and an update of GOAT ends nothing when nothing runs behind the fence.
+
+More consequences while the fence is on: most tools that update themselves have settings that agents can change, so GOAT refuses to
+update them and says to run the update in a terminal. A side chat that a person opens on a fenced thread has to run behind the fence too.
+
 Before `VAULT_FENCE_READY` becomes true:
 
 - [ ] The two tests for keyboard and mouse (`vault_fence_macos_input`) on the final code, started from a program with the Accessibility

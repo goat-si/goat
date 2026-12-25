@@ -410,9 +410,12 @@ impl Host {
             created.launched_by.as_ref(),
             created.side_chat_of.as_ref(),
         );
+        let is_made_behind = self.is_one_behind_fence(&makers);
         self.ordered(id, || {
             let appended = self.inner.store.create(id, created)?;
-            self.note_maker(id, &makers);
+            if is_made_behind {
+                self.note_made_behind(id);
+            }
             self.publish(id, &appended);
             Ok(appended)
         })

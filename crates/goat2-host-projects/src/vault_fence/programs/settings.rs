@@ -46,7 +46,15 @@ impl Programs {
                 );
                 continue;
             }
-            known.settings.insert(choice.path.clone(), parts.covers());
+            // Without its name kept free, one that appears later can be from an agent, so then it covers nothing.
+            let covered = Parts {
+                absent: (parts.absent.iter())
+                    .filter(|_| !cfg!(target_os = "linux"))
+                    .cloned()
+                    .collect(),
+                ..parts
+            };
+            known.settings.insert(choice.path.clone(), covered.covers());
             state.is_saved = false;
         }
     }
@@ -76,7 +84,7 @@ impl Programs {
                     name: path.display().to_string(),
                 });
             };
-            let is_moved = (parts.all().iter())
+            let is_moved = (to_keep(&parts).iter())
                 .map(|path| look_up(path).map_or_else(|_| resolved(path), |found| found.real))
                 .any(|real| !covers.iter().any(|at| real.starts_with(at)));
             if is_moved {

@@ -87,9 +87,7 @@ pub(crate) fn makers_of(
 impl Host {
     /// Whether `thread` may go on with `account` although no person chose that: not when its fence would be gone there.
     pub async fn may_move_alone(&self, thread: &ThreadId, account: &str) -> bool {
-        if goat2_engine_api::vault_fence::active().is_none()
-            || !self.thread_runs_fenced(thread).await
-        {
+        if goat2_engine_api::vault_fence::active().is_none() || !self.needs_fence(thread).await {
             return true;
         }
         let (host, account) = (self.clone(), account.to_owned());
@@ -100,6 +98,17 @@ impl Host {
             })
         });
         asked.await.unwrap_or(false)
+    }
+
+    /// [Self::thread_runs_fenced], and true as well when its account cannot start now, so that nobody knows.
+    async fn needs_fence(&self, thread: &ThreadId) -> bool {
+        let card = self.inner.store.card(thread);
+        let is_unknown = card.is_some_and(|card| {
+            let account = card.engine.provider_instance_id.as_str();
+            is_full_access(&card.engine.runtime_mode)
+                && self.inner.providers.factory_for_start(account).is_err()
+        });
+        is_unknown || self.thread_runs_fenced(thread).await
     }
 
     /// Decide how the session of `spec` starts and tell its driver. None without the setting. An error is a reason for the
@@ -258,14 +267,19 @@ impl Host {
             .join("made-behind-vault-fence")
     }
 
-    /// Write down that the new `thread` was made by one of `makers`, when that one runs behind the fence or was made there itself.
-    /// The maker can have another access mode, or be gone, when the thread starts.
-    pub(crate) fn note_maker(&self, thread: &ThreadId, makers: &[ThreadId]) {
-        let is_behind =
-            |maker: &ThreadId| is_fenced(maker.as_str()) || self.maker_note(maker).exists();
-        if installed().is_none() || !makers.iter().any(is_behind) {
-            return;
-        }
+    /// Whether one of `makers` runs behind the fence, will when it starts, or was made there itself.
+    pub(crate) fn is_one_behind_fence(&self, makers: &[ThreadId]) -> bool {
+        let is_behind = |maker: &ThreadId| {
+            let card = || self.inner.store.card(maker);
+            self.maker_note(maker).exists()
+                || card().is_some_and(|card| self.card_runs_fenced(&card))
+        };
+        installed().is_some() && makers.iter().any(is_behind)
+    }
+
+    /// Write down that an agent behind the fence made the new `thread`. The maker can have another access mode, or be gone, when
+    /// the thread starts.
+    pub(crate) fn note_made_behind(&self, thread: &ThreadId) {
         if let Err(error) = std::fs::write(self.maker_note(thread), b"") {
             tracing::warn!(%thread, %error, "not written down that an agent behind the Vault fence made this thread");
         }
