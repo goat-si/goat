@@ -12,6 +12,9 @@ struct ThreadReviewCommentImagePreview: View {
     @Binding var selectedID: String
     let onClose: () -> Void
 
+    @Environment(\.locale) private var locale
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
     @State private var activeDragY: CGFloat = 0
     @State private var isZoomed = false
 
@@ -71,7 +74,7 @@ struct ThreadReviewCommentImagePreview: View {
 
     private var headerOverlay: some View {
         HStack(spacing: 10) {
-            Text(currentAttachment?.filename ?? "Image")
+            Text(currentAttachment?.filename ?? GoatL10n.sourceText("Image", locale: effectiveLocale))
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
@@ -86,7 +89,7 @@ struct ThreadReviewCommentImagePreview: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background(Capsule().fill(.white.opacity(0.16)))
-                    .accessibilityLabel("Image \(currentIndex + 1) of \(attachments.count)")
+                    .accessibilityLabel(GoatL10n.sourceText("Image \(currentIndex + 1) of \(attachments.count)", locale: effectiveLocale))
             }
 
             Button(action: onClose) {
@@ -97,7 +100,7 @@ struct ThreadReviewCommentImagePreview: View {
                     .background(Circle().fill(.white.opacity(0.18)))
             }
             .buttonStyle(GoatPlainChromeButtonStyle())
-            .accessibilityLabel("Close")
+            .accessibilityLabel(GoatL10n.sourceText("Close", locale: effectiveLocale))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -113,6 +116,7 @@ struct ThreadReviewCommentImagePreview: View {
 }
 
 private struct ReviewCommentZoomableAttachmentPage: View {
+    @Environment(\.locale) private var locale
     let attachment: ThreadReviewCommentImageAttachment
     let isSelected: Bool
     @Binding var isZoomed: Bool
@@ -144,7 +148,7 @@ private struct ReviewCommentZoomableAttachmentPage: View {
                 if let decoded {
                     zoomable(decoded, page: geometry.size)
                 } else {
-                    Text("Image unavailable")
+                    Text(GoatL10n.sourceText("Image unavailable", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.75))
                 }

@@ -48,7 +48,7 @@ public struct ThreadOpenFailure: Sendable, Equatable {
 
     public init(_ error: any Error) {
         let refusal = error as? LiveStructuredRPCError
-        details = refusal.map { "\($0.reason): \($0.message)" } ?? error.localizedDescription
+        details = refusal.map { "\($0.reason): \($0.message)" } ?? error.englishDescription
         switch error {
         case ThreadOpenError.timedOut: kind = .slow
         case ThreadOpenError.signInRequired, GoatCoreError.authExpired: kind = .signInRequired

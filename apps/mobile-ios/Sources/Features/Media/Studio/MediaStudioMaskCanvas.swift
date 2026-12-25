@@ -27,20 +27,18 @@ public enum MediaMaskBrushSize: Int, CaseIterable, Identifiable, Sendable, Equat
     }
 
     public func shortLabel(locale: Locale) -> String {
-        let ko = GoatL10n.isKoreanLocale(locale)
         switch self {
-        case .small: return ko ? "소" : "S"
-        case .medium: return ko ? "중" : "M"
-        case .large: return ko ? "대" : "L"
+        case .small: return GoatL10n.sourceText("S", locale: locale)
+        case .medium: return GoatL10n.sourceText("M", locale: locale)
+        case .large: return GoatL10n.sourceText("L", locale: locale)
         }
     }
 
     public func accessibilityLabel(locale: Locale) -> String {
-        let ko = GoatL10n.isKoreanLocale(locale)
         switch self {
-        case .small: return ko ? "작은 브러시" : "Small brush"
-        case .medium: return ko ? "중간 브러시" : "Medium brush"
-        case .large: return ko ? "큰 브러시" : "Large brush"
+        case .small: return GoatL10n.sourceText("Small brush", locale: locale)
+        case .medium: return GoatL10n.sourceText("Medium brush", locale: locale)
+        case .large: return GoatL10n.sourceText("Large brush", locale: locale)
         }
     }
 }
@@ -247,10 +245,6 @@ public struct MediaStudioMaskCanvasSheet: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
-    private var isKorean: Bool {
-        GoatL10n.isKoreanLocale(effectiveLocale)
-    }
-
     private var libraryItem: MediaLibraryItem? {
         reference.itemId.flatMap { viewModel.item(withId: $0) }
     }
@@ -298,9 +292,7 @@ public struct MediaStudioMaskCanvasSheet: View {
         NavigationStack {
             VStack(spacing: 0) {
                 Text(
-                    isKorean
-                        ? "편집할 영역을 브러시로 칠하세요. 칠한 부분이 마스크로 적용됩니다."
-                        : "Paint over the area you want to edit. Painted strokes become the editable mask."
+                    GoatL10n.sourceText("Paint over the area you want to edit. Painted strokes become the editable mask.", locale: effectiveLocale)
                 )
                 .font(.footnote)
                 .foregroundStyle(palette.foregroundMuted.color)
@@ -324,7 +316,7 @@ public struct MediaStudioMaskCanvasSheet: View {
             }
             .background(palette.screen.color.ignoresSafeArea())
             .modifier(AIDataConsentPrompt(scope: viewModel.aiDataMaskScope))
-            .navigationTitle(isKorean ? "인페인팅 마스크" : "Inpaint mask")
+            .navigationTitle(GoatL10n.sourceText("Inpaint mask", locale: effectiveLocale))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -469,24 +461,24 @@ public struct MediaStudioMaskCanvasSheet: View {
                 toolPill(
                     tool: .brush,
                     icon: "paintbrush.pointed",
-                    label: isKorean ? "브러시" : "Brush"
+                    label: GoatL10n.sourceText("Brush", locale: effectiveLocale)
                 )
                 toolPill(
                     tool: .eraser,
                     icon: "eraser",
-                    label: isKorean ? "지우개" : "Eraser"
+                    label: GoatL10n.sourceText("Eraser", locale: effectiveLocale)
                 )
                 Spacer(minLength: 4)
                 iconActionButton(
                     icon: "arrow.uturn.backward",
-                    label: isKorean ? "실행 취소" : "Undo",
+                    label: GoatL10n.sourceText("Undo", locale: effectiveLocale),
                     disabled: !canvasModel.canUndo || isExporting
                 ) {
                     canvasModel.undo()
                 }
                 iconActionButton(
                     icon: "trash",
-                    label: isKorean ? "지우기" : "Clear",
+                    label: GoatL10n.sourceText("Clear", locale: effectiveLocale),
                     disabled: !canvasModel.canClear || isExporting
                 ) {
                     canvasModel.clear()
@@ -584,14 +576,14 @@ public struct MediaStudioMaskCanvasSheet: View {
         }.value
 
         guard let pngData, !pngData.isEmpty else {
-            exportError = isKorean ? "마스크 이미지를 생성하지 못했습니다." : "Could not export mask image."
+            exportError = GoatL10n.sourceText("Could not export mask image.", locale: effectiveLocale)
             return
         }
         let ok = await viewModel.applyMaskPNG(pngData)
         if ok {
             onClose()
         } else if !AIDataConsentGate.shared.needsQuestion(viewModel.aiDataRecipient) {
-            exportError = isKorean ? "마스크를 업로드하지 못했습니다. 다시 시도해 주세요." : "Could not upload mask. Please try again."
+            exportError = GoatL10n.sourceText("Could not upload mask. Please try again.", locale: effectiveLocale)
         }
     }
 }

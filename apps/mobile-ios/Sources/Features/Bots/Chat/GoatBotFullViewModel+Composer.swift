@@ -250,7 +250,7 @@ extension GoatBotFullViewModel {
         default: break
         }
         // The error's own words, before any translation.
-        let lowered = ((error as? GoatBotServiceError)?.message ?? error.localizedDescription).lowercased()
+        let lowered = ((error as? GoatBotServiceError)?.message ?? error.englishDescription).lowercased()
         if lowered.contains("larger than 64 kb") || lowered.contains("payload_too_large") {
             return (.tooLarge, nil)
         }
@@ -464,7 +464,7 @@ extension GoatBotFullViewModel {
             break
         }
         guard let bot, let renamer = service as? any GoatBotChatTabRenaming else {
-            banner = GoatBotHomeL10n.chatTabRenameFailed("This computer cannot rename chat tabs.", GoatL10n.activeLocale)
+            banner = GoatBotHomeL10n.chatTabRenameFailed(GoatL10n.sourceText("This computer cannot rename chat tabs."), GoatL10n.activeLocale)
             return false
         }
         let captured = generation

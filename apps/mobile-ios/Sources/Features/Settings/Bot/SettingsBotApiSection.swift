@@ -38,7 +38,7 @@ struct SettingsBotApiSection: View {
                 row(SettingsBotApiCopy.state(locale), status.enabled ? SettingsBotApiCopy.enabled(locale) : SettingsBotApiCopy.off(locale))
                 if status.enabled { details(status) } else { note(SettingsBotApiCopy.offSummary(locale)) }
             } else if let error = model.statusError {
-                Text(error).foregroundStyle(palette.danger.color)
+                Text(displayError(error)).foregroundStyle(palette.danger.color)
                 Button(GoatL10n.string(.actionRetry, locale: locale)) { Task { await model.refresh() } }
             } else {
                 note(SettingsBotApiCopy.loading(locale))
@@ -71,7 +71,7 @@ struct SettingsBotApiSection: View {
 
     @ViewBuilder
     private var calls: some View {
-        if let error = model.attemptsError { Text(error).foregroundStyle(palette.danger.color) }
+        if let error = model.attemptsError { Text(displayError(error)).foregroundStyle(palette.danger.color) }
         if let attempts = model.attempts {
             if attempts.isEmpty { note(SettingsBotApiCopy.callsEmpty(locale)) }
             ForEach(Array(attempts.enumerated()), id: \.offset) { _, attempt in call(attempt) }
@@ -94,6 +94,10 @@ struct SettingsBotApiSection: View {
             if let reason = attempt.reason { note(reason) }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private func displayError(_ error: String) -> String {
+        SettingsBotSentence.text(error, locale: locale)
     }
 
     private func row(_ label: String, _ value: String) -> some View {

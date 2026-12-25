@@ -68,7 +68,7 @@ public final class SettingsServerControlsModel {
             targets = loaded
         } catch {
             guard loadGeneration == generation else { return }
-            errorMessage = Self.readableError(error, fallback: "Could not load server settings.")
+            errorMessage = Self.readableError(error, fallback: GoatL10n.sourceText("Could not load server settings."))
         }
     }
 
@@ -156,8 +156,8 @@ public final class SettingsServerControlsModel {
     // MARK: - Strict Input Guards (Strictly Read-Only, PR #6859 / #6753)
 
     public let strictInputGuardsIsReadOnly = true
-    public let strictInputGuardsTitle = "Strict input guards"
-    public let strictInputGuardsDescription = "Off by default. Turn on to stop agents from pasting into apps and to check chat sends, clicks outside the window and table-cell edits first. Changed on the host desktop app."
+    public var strictInputGuardsTitle: String { GoatL10n.sourceText("Strict input guards") }
+    public var strictInputGuardsDescription: String { GoatL10n.sourceText("Off by default. Turn on to stop agents from pasting into apps and to check chat sends, clicks outside the window and table-cell edits first. Changed on the host desktop app.") }
 
     public var strictInputGuardsDisplay: ServerControlsStrictGuardsDisplay {
         let known = targets.compactMap(\.settings.cuaStrictInputGuards)
@@ -317,7 +317,7 @@ public final class SettingsServerControlsModel {
                 targets[idx].settings = confirmed
             } catch {
                 targets[idx] = previous[idx]
-                failures.append("\(targets[idx].label): \(Self.readableError(error, fallback: "The change was not saved."))")
+                failures.append("\(targets[idx].label): \(Self.readableError(error, fallback: GoatL10n.sourceText("The change was not saved.")))")
             }
         }
         writeInFlight = false
@@ -394,9 +394,9 @@ public final class SettingsServerControlsModel {
             allowedAppErrorAlert = nil
         } catch {
             let label = targets.first(where: { $0.environmentID == environmentID })?.label ?? environmentID
-            let reason = Self.readableError(error, fallback: "The change was not saved. Try again.")
+            let reason = Self.readableError(error, fallback: GoatL10n.sourceText("The change was not saved. Try again."))
             allowedAppErrorAlert = SettingsNotice(
-                title: "Could not remove the app",
+                title: GoatL10n.sourceText("Could not remove the app"),
                 message: "\(label): \(reason)"
             )
         }
@@ -413,7 +413,7 @@ public final class SettingsServerControlsModel {
                 targets[idx].computerUseEmergencyStopped = snap.stopped
             }
         } catch {
-            errorMessage = Self.readableError(error, fallback: "Could not resume Computer Use.")
+            errorMessage = Self.readableError(error, fallback: GoatL10n.sourceText("Could not resume Computer Use."))
         }
     }
 
@@ -471,7 +471,7 @@ public final class SettingsServerControlsModel {
         do {
             fleetUpdateResult = try await service.checkFleetUpdates(environmentID: envID)
         } catch {
-            errorMessage = Self.readableError(error, fallback: "Could not check for fleet updates.")
+            errorMessage = Self.readableError(error, fallback: GoatL10n.sourceText("Could not check for fleet updates."))
         }
     }
 
@@ -500,7 +500,7 @@ public final class SettingsServerControlsModel {
                 targets[idx].settings = confirmed
             } catch {
                 targets[idx] = previous[idx]
-                failures.append("\(targets[idx].label): \(Self.readableError(error, fallback: "The change was not saved."))")
+                failures.append("\(targets[idx].label): \(Self.readableError(error, fallback: GoatL10n.sourceText("The change was not saved.")))")
             }
         }
 

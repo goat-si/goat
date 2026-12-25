@@ -1,10 +1,11 @@
 import Foundation
 
-/// Feature-local EN/KO localization for `Features/Notes/**` (S2-P1-14), reusing existing `GoatL10nKey`
-/// entries where available and providing canonical Korean copy aligned with RN `ko.json` & Android `values-ko`.
+/// Words of `Features/Notes/**` in the app's nine languages (S2-P1-14), reusing existing `GoatL10nKey` entries where
+/// available. English is the catalog key. The Korean here is only the fallback for a missing entry.
 public enum NotesL10n {
-    private static func pick(_ en: String, ko: String, locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    /// Text looked up by its English source.
+    private static func pick(_ en: GoatL10nSourceText, ko: String, locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
     // MARK: - Route & List
@@ -257,7 +258,7 @@ public enum NotesL10n {
     }
 
     public static func keepMine(locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Keep mine", ko: "내 버전 유지", locale: locale)
+        GoatL10n.sourceTextInContext("note version", "Keep mine", locale: locale)
     }
 
     public static func noUnresolvedConflictTitle(locale: Locale = GoatL10n.activeLocale) -> String {

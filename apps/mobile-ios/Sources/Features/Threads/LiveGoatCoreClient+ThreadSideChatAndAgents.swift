@@ -54,7 +54,7 @@ extension LiveGoatCoreClient {
         } ?? ""
         return ThreadSummary(
             id: scopedID,
-            title: (sideChatObj["title"] as? String) ?? (root["title"] as? String) ?? (trimmedPrompt.isEmpty ? "Side chat" : String(trimmedPrompt.prefix(60))),
+            title: (sideChatObj["title"] as? String) ?? (root["title"] as? String) ?? (trimmedPrompt.isEmpty ? GoatL10n.sourceText("Side chat") : String(trimmedPrompt.prefix(60))),
             projectName: projectTitle,
             machineName: machineName,
             previewText: trimmedPrompt,

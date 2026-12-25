@@ -361,7 +361,7 @@ public struct MediaStudioViewer: View {
                         return MediaDownloadedFile(localFileURL: dest, fileName: name, mimeType: mime)
                     }.value
                 } else {
-                    throw MediaStudioClientError.invalidInput(reason: "Media unavailable")
+                    throw MediaStudioClientError.invalidInput(reason: MediaL10n.mediaUnavailable())
                 }
                 guard !Task.isCancelled, file.localFileURL.isFileURL else {
                     if !Task.isCancelled { isShareErrorPresented = true }

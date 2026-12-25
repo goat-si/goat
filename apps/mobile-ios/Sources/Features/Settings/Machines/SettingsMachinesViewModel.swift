@@ -314,12 +314,12 @@ public final class SettingsMachinesViewModel {
 }
 
 enum SettingsHostErrorText {
-    static let genericFallback = "The action could not be completed. Try again."
+    static var genericFallback: String { GoatL10n.sourceText("The action could not be completed. Try again.") }
 
     static func message(_ error: any Error) -> String {
         if case let .rpcFailure(message) = error as? GoatCoreError {
             let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
+            if !trimmed.isEmpty { return GoatCoreErrorText.shown(trimmed) }
         }
         let described = (error as? any LocalizedError)?.errorDescription?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let described, !described.isEmpty { return described }

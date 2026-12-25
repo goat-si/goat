@@ -9,7 +9,7 @@ extension ThreadDetailViewModel {
         // Fail closed if approval metadata is missing or already resolved.
         guard let matchingApproval = messages.compactMap(\.inlineApproval).first(where: { $0.decisionID == decisionID }),
               matchingApproval.resolutionLabel == nil else {
-            sendErrorMessage = "Cannot resolve unknown or already-resolved approval \(decisionID)."
+            sendErrorMessage = GoatL10n.sourceText("Cannot resolve unknown or already-resolved approval \(decisionID).")
             return
         }
 
@@ -52,7 +52,7 @@ extension ThreadDetailViewModel {
     /// RN `isApprovalRequestNoLongerOpen` (`PendingApprovalCard.tsx:166`, `REQUEST_NO_LONGER_OPEN = "request_not_found"`):
     /// detects host refusal when another device or the agent already settled the request.
     static func isApprovalNoLongerOpenError(_ error: any Error) -> Bool {
-        let message = error.localizedDescription.lowercased()
+        let message = error.englishDescription.lowercased()
         return message.contains("request_not_found")
             || message.contains("no longer open")
             || message.contains("already resolved")
@@ -70,7 +70,7 @@ extension ThreadDetailViewModel {
         // Fail closed if ask metadata is missing or already answered.
         guard let matchingAsk = messages.compactMap(\.askRequest).first(where: { $0.decisionID == decisionID }),
               matchingAsk.answeredText == nil else {
-            sendErrorMessage = "Cannot answer unknown or already-answered question \(decisionID)."
+            sendErrorMessage = GoatL10n.sourceText("Cannot answer unknown or already-answered question \(decisionID).")
             return
         }
 

@@ -110,11 +110,11 @@ public struct SettingsHubView: View {
     }
 
     private func searchSettingsLabel(locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? "설정 검색" : "Search settings"
+        GoatL10n.sourceText("Search settings", locale: locale)
     }
 
     private func closeSearchLabel(locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? "검색 닫기" : "Close search"
+        GoatL10n.sourceText("Close search", locale: locale)
     }
 
     private var title: some View {
@@ -160,17 +160,23 @@ struct SettingsHubRowButton: View {
                     .foregroundStyle(palette.icon.color)
                     .frame(width: 24)
                     .accessibilityHidden(true)
-                Text(row.title)
-                    .font(.body)
-                    .foregroundStyle(palette.foreground.color)
-                    .layoutPriority(1)
-                Spacer(minLength: 8)
                 if let value = row.value {
-                    Text(value)
-                        .font(.body)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    // The list column of a portrait iPad has no room for both, and cut the value to a few letters.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) {
+                            title.lineLimit(1)
+                            Spacer(minLength: 8)
+                            self.value(value).lineLimit(1)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            title
+                            self.value(value).lineLimit(2)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else {
+                    title
+                    Spacer(minLength: 8)
                 }
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
@@ -182,5 +188,18 @@ struct SettingsHubRowButton: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
+    }
+
+    private var title: some View {
+        Text(row.title)
+            .font(.body)
+            .foregroundStyle(palette.foreground.color)
+    }
+
+    private func value(_ text: String) -> some View {
+        Text(text)
+            .font(.body)
+            .foregroundStyle(palette.foregroundMuted.color)
+            .truncationMode(.tail)
     }
 }

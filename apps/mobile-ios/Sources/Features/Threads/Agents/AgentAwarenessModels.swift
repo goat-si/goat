@@ -54,32 +54,38 @@ public struct AgentPillSegment: Sendable, Equatable {
         self.accessibilityLabel = accessibilityLabel
     }
 
-    /// Formats settled pill text (`"N done"`) for the active UI locale (`"N개 완료"` in Korean) while
-    /// preserving live ratios (`"1/3"`) verbatim.
+    /// The settled pill text ("N done") in `locale`. A live ratio ("1/3") stays as it is.
     public func localizedLabel(locale: Locale = GoatL10n.activeLocale) -> String {
-        guard GoatL10n.isKoreanLocale(locale),
-              label.hasSuffix(" done"),
-              let count = Int(label.dropLast(" done".count)) else {
-            return label
-        }
-        return "\(count)개 완료"
+        settledCount.map { Self.doneLabel($0, locale: locale) } ?? label
     }
 
-    /// Formats VoiceOver accessibility text for the active UI locale so Korean VoiceOver matches
-    /// the localized pill label and hint rather than falling back to English.
+    /// The VoiceOver text in `locale`, so it says the same as the pill.
     public func localizedAccessibilityLabel(locale: Locale = GoatL10n.activeLocale) -> String {
-        guard GoatL10n.isKoreanLocale(locale) else { return accessibilityLabel }
-        if label.hasSuffix(" done"), let count = Int(label.dropLast(" done".count)) {
-            return "에이전트 \(count)개 완료"
-        }
-        if label.hasSuffix("개 완료"), let count = Int(label.dropLast("개 완료".count)) {
-            return "에이전트 \(count)개 완료"
-        }
+        if let settledCount { return Self.doneAccessibilityLabel(settledCount, locale: locale) }
         let parts = label.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
         if parts.count == 2, let live = Int(parts[0]), let total = Int(parts[1]) {
-            return "에이전트 \(total)개 중 \(live)개 실행 중"
+            return Self.workingAccessibilityLabel(live: live, total: total, locale: locale)
         }
         return accessibilityLabel
+    }
+
+    /// The number in an English "N done".
+    private var settledCount: Int? {
+        label.hasSuffix(" done") ? Int(label.dropLast(" done".count)) : nil
+    }
+
+    fileprivate static func doneLabel(_ count: Int, locale: Locale) -> String {
+        GoatL10n.sourceText("\(count) done", locale: locale)
+    }
+
+    fileprivate static func doneAccessibilityLabel(_ count: Int, locale: Locale) -> String {
+        count == 1 ? GoatL10n.sourceText("\(count) agent done", locale: locale) : GoatL10n.sourceText("\(count) agents done", locale: locale)
+    }
+
+    fileprivate static func workingAccessibilityLabel(live: Int, total: Int, locale: Locale) -> String {
+        total == 1
+            ? GoatL10n.sourceText("\(live) of \(total) agent working", locale: locale)
+            : GoatL10n.sourceText("\(live) of \(total) agents working", locale: locale)
     }
 }
 public enum AgentRowTone: String, Sendable, Equatable { case working, completed, failed, stopped }
@@ -116,7 +122,10 @@ public struct AgentStopConfirmation: Sendable, Equatable {
     /// The workflow name or row title the copy names (SubagentStopButton.tsx:32-33).
     public var subject: String; public var isWorkflow: Bool
     public func accessibilityLabel(stopping: Bool) -> String {
-        (stopping ? "Stopping" : "Stop") + " " + (isWorkflow ? "workflow" : "agent") + " " + subject
+        if isWorkflow {
+            return stopping ? GoatL10n.sourceText("Stopping workflow \(subject)") : GoatL10n.sourceText("Stop workflow \(subject)")
+        }
+        return stopping ? GoatL10n.sourceText("Stopping agent \(subject)") : GoatL10n.sourceText("Stop agent \(subject)")
     }
 }
 public struct AgentOpenTarget: Sendable, Equatable { public var environmentID: String; public var threadID: String }
@@ -165,20 +174,15 @@ public func resolveAgentPillSegment(_ roster: AgentTurnRoster?, locale: Locale =
     guard let roster else { return nil }
     if !roster.turnActive, !roster.latestTurn, roster.liveCount == 0, !roster.agents.contains(where: \.isWorkflow) { return nil }
     let total = roster.agents.count
-    let isKo = GoatL10n.isKoreanLocale(locale)
     if roster.liveCount > 0 {
         return AgentPillSegment(
             label: "\(roster.liveCount)/\(total)",
-            accessibilityLabel: isKo
-                ? "에이전트 \(total)개 중 \(roster.liveCount)개 실행 중"
-                : "\(roster.liveCount) of \(total) \(total == 1 ? "agent" : "agents") working"
+            accessibilityLabel: AgentPillSegment.workingAccessibilityLabel(live: roster.liveCount, total: total, locale: locale)
         )
     }
     return AgentPillSegment(
-        label: isKo ? "\(roster.settledCount)개 완료" : "\(roster.settledCount) done",
-        accessibilityLabel: isKo
-            ? "에이전트 \(roster.settledCount)개 완료"
-            : "\(roster.settledCount) \(roster.settledCount == 1 ? "agent" : "agents") done"
+        label: AgentPillSegment.doneLabel(roster.settledCount, locale: locale),
+        accessibilityLabel: AgentPillSegment.doneAccessibilityLabel(roster.settledCount, locale: locale)
     )
 }
 
@@ -237,11 +241,19 @@ private func rowTitle(_ agent: AgentSnapshot) -> String {
     if let title = agent.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { return formatSubagentDisplayTitle(title) }
     let prompt = agent.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     if !prompt.isEmpty { return agentPromptTitle(prompt) }
-    return "Subagent"
+    return GoatL10n.sourceText("Subagent")
 }
 private func rowTone(_ status: AgentStatus) -> AgentRowTone { status.isActive ? .working : status == .completed ? .completed : status == .failed ? .failed : .stopped }
 private func rowStatusLabel(_ status: AgentStatus) -> String {
-    switch status { case .pending, .running: "Working"; case .waiting: "Waiting"; case .idle: "Idle"; case .completed: "Completed"; case .failed: "Failed"; case .cancelled: "Cancelled"; case .interrupted: "Interrupted" }
+    switch status {
+    case .pending, .running: GoatL10n.sourceText("Working")
+    case .waiting: GoatL10n.sourceText("Waiting")
+    case .idle: GoatL10n.sourceText("Idle")
+    case .completed: GoatL10n.sourceText("Completed")
+    case .failed: GoatL10n.sourceText("Failed")
+    case .cancelled: GoatL10n.sourceText("Cancelled")
+    case .interrupted: GoatL10n.sourceText("Interrupted")
+    }
 }
 
 public func resolveAgentRow(_ agent: AgentSnapshot) -> AgentRowModel {
@@ -257,21 +269,7 @@ public func resolveAgentRow(_ agent: AgentSnapshot) -> AgentRowModel {
 }
 
 public func formatAgentDuration(milliseconds: Double) -> String {
-    guard milliseconds.isFinite, milliseconds >= 0 else { return "0ms" }
-    if milliseconds < 1_000 { return "\(max(1, Int(milliseconds.rounded())))ms" }
-    if milliseconds < 10_000 {
-        let scaled = Int((milliseconds / 100).rounded())
-        if scaled >= 100 { return "10s" }
-        return "\(scaled / 10).\(scaled % 10)s"
-    }
-    let totalSeconds = Int((milliseconds / 1_000).rounded())
-    if totalSeconds < 60 { return "\(totalSeconds)s" }
-    let hours = totalSeconds / 3_600, minutes = (totalSeconds % 3_600) / 60, seconds = totalSeconds % 60
-    var parts: [String] = []
-    if hours > 0 { parts.append("\(hours)h") }
-    if minutes > 0 { parts.append("\(minutes)m") }
-    if seconds > 0 || minutes > 0 { parts.append("\(seconds)s") }
-    return parts.joined(separator: " ")
+    ThreadWorkLogText.formatDuration(milliseconds: milliseconds)
 }
 
 public func deriveAgentElapsedMs(status: AgentStatus, startedAt: Date?, completedAt: Date?, nowMs: Double) -> Double? {
@@ -296,10 +294,19 @@ public func resolveAgentStopTarget(_ agent: AgentSnapshot) -> AgentStopTarget? {
     return nil
 }
 
+func agentStopFailureTitle(isWorkflow: Bool) -> String {
+    isWorkflow ? GoatL10n.sourceText("Could not stop workflow") : GoatL10n.sourceText("Could not stop agent")
+}
+
 public func agentStopConfirmation(for agent: AgentSnapshot, target: AgentStopTarget) -> AgentStopConfirmation {
     let workflow = if case .workflow = target { true } else { false }
     let label = agent.workflowName ?? rowTitle(agent)
-    return AgentStopConfirmation(title: workflow ? "Stop workflow?" : "Stop agent?", message: workflow ? "Every running agent in \(label) stops." : "Stop \(label)?", confirmLabel: "Stop", failureTitle: workflow ? "Could not stop workflow" : "Could not stop agent", subject: label, isWorkflow: workflow)
+    return AgentStopConfirmation(
+        title: workflow ? GoatL10n.sourceText("Stop workflow?") : GoatL10n.sourceText("Stop agent?"),
+        message: workflow ? GoatL10n.sourceText("Every running agent in \(label) stops.") : GoatL10n.sourceText("Stop \(label)?"),
+        confirmLabel: GoatL10n.sourceText("Stop"), failureTitle: agentStopFailureTitle(isWorkflow: workflow),
+        subject: label, isWorkflow: workflow
+    )
 }
 
 public func resolveAgentOpenTarget(_ agent: AgentSnapshot, environmentID: String, resolveHost: (String) -> String?) -> AgentOpenTarget? {
@@ -314,10 +321,10 @@ public func resolveAgentOpenTarget(_ agent: AgentSnapshot, environmentID: String
 public func resolveAgentSheetRow(_ agent: AgentSnapshot, environmentID: String, resolveHost: (String) -> String?, nowMs: Double, metadata: String?) -> AgentSheetRow {
     let open = resolveAgentOpenTarget(agent, environmentID: environmentID, resolveHost: resolveHost)
     let hint = open != nil
-        ? "Opens this agent's thread"
+        ? GoatL10n.sourceText("Opens this agent's thread")
         : agent.remoteHost.map {
-            "Runs on \($0). Connect to it to open this agent's thread."
-        } ?? "Provider-managed agent. Its work appears in the transcript."
+            GoatL10n.sourceText("Runs on \($0). Connect to it to open this agent's thread.")
+        } ?? GoatL10n.sourceText("Provider-managed agent. Its work appears in the transcript.")
     let elapsed = deriveAgentElapsedMs(status: agent.status, startedAt: agent.startedAt, completedAt: agent.completedAt, nowMs: nowMs)
     let stop = resolveAgentStopTarget(agent)
     return AgentSheetRow(model: resolveAgentRow(agent), openTarget: open, openHint: hint, metadata: metadata, elapsedLabel: elapsed == nil || elapsed == 0 ? nil : formatAgentDuration(milliseconds: elapsed ?? 0), stop: stop, stopConfirmation: stop.map { agentStopConfirmation(for: agent, target: $0) })

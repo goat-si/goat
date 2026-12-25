@@ -207,7 +207,7 @@ extension RustRichMarkdownBridge {
             kind = .mathBlock(tex: InlineMarkScanner.restoringEscapes(tex))
         case .details(summary: let summary, summaryText: let summaryText, open: let open, closed: _):
             let mappedSummaryText = summaryText.map { mapFFIText($0) }
-            let resolvedSummary = mappedSummaryText?.text ?? summary ?? "Details"
+            let resolvedSummary = mappedSummaryText?.text ?? summary ?? GoatL10n.sourceText("Details")
             kind = .details(summary: resolvedSummary, summaryText: mappedSummaryText, open: open)
         }
         return RustRichMarkdownBlockNodeDTO(

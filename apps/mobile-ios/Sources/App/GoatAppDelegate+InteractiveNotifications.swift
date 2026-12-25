@@ -232,25 +232,14 @@ public struct GoatNotificationActionCopy: Sendable, Equatable {
     public let failureBody: String
 
     public static func resolved(for locale: Locale = GoatL10n.activeLocale) -> GoatNotificationActionCopy {
-        if GoatL10n.isKoreanLocale(locale) {
-            return GoatNotificationActionCopy(
-                replyTitle: "답장",
-                replySendButtonTitle: "보내기",
-                replyPlaceholder: "답장 입력...",
-                approveTitle: "승인",
-                denyTitle: "거부",
-                failureTitle: "GOAT",
-                failureBody: "응답을 보내지 못했습니다. 탭해서 GOAT를 여세요."
-            )
-        }
         return GoatNotificationActionCopy(
-            replyTitle: "Reply",
-            replySendButtonTitle: "Send",
-            replyPlaceholder: "Reply...",
-            approveTitle: "Approve",
-            denyTitle: "Deny",
+            replyTitle: GoatL10n.sourceText("Reply", locale: locale),
+            replySendButtonTitle: GoatL10n.sourceText("Send", locale: locale),
+            replyPlaceholder: GoatL10n.sourceText("Reply...", locale: locale),
+            approveTitle: GoatL10n.sourceText("Approve", locale: locale),
+            denyTitle: GoatL10n.sourceText("Deny", locale: locale),
             failureTitle: "GOAT",
-            failureBody: "Could not send response. Tap to open GOAT."
+            failureBody: GoatL10n.sourceText("Could not send response. Tap to open GOAT.", locale: locale)
         )
     }
 }

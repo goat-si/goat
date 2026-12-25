@@ -63,6 +63,8 @@ public struct MermaidDiagramView: View {
         self.onExpand = onExpand
     }
 
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
     private var isCompactHorizontalSizeClass: Bool {
         #if os(iOS)
         return horizontalSizeClass == .compact
@@ -252,7 +254,7 @@ public struct MermaidDiagramView: View {
                         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(showSource ? "Show diagram" : "Show code")
+                .accessibilityLabel(showSource ? GoatL10n.sourceText("Show diagram", locale: effectiveLocale) : GoatL10n.sourceText("Show code", locale: effectiveLocale))
             }
 
             Button {
@@ -265,7 +267,7 @@ public struct MermaidDiagramView: View {
                     .goatMinTouchTarget()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Copy Mermaid source")
+            .accessibilityLabel(GoatL10n.sourceText("Copy Mermaid source", locale: effectiveLocale))
 
             if onExpand != nil || hasSVGDisplay {
                 Button {
@@ -277,7 +279,7 @@ public struct MermaidDiagramView: View {
                         .goatMinTouchTarget()
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Expand Mermaid diagram fullscreen")
+                .accessibilityLabel(GoatL10n.sourceText("Expand Mermaid diagram fullscreen", locale: effectiveLocale))
             }
         }
         .padding(.leading, 12)
@@ -313,7 +315,7 @@ public struct MermaidDiagramView: View {
                 fragment: fragment,
                 mode: .svg,
                 chromeStyle: .embedded,
-                title: "Mermaid · \(diagramType.displayName)",
+                title: "Mermaid · \(diagramType.localizedName(locale: effectiveLocale))",
                 slotID: slotKey,
                 minHeight: 88,
                 maxHeight: 480,
@@ -327,12 +329,11 @@ public struct MermaidDiagramView: View {
         autoReflows: Bool
     ) -> some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        let isKorean = GoatL10n.isKoreanLocale(effectiveLocale)
         let isOverridden = (isReflowedVertical != autoReflows)
-        let label = Self.directionToggleLabel(isVertical: isReflowedVertical, isKorean: isKorean)
+        let label = Self.directionToggleLabel(isVertical: isReflowedVertical, locale: effectiveLocale)
         let accessibilityActionLabel = isReflowedVertical
-            ? (isKorean ? "원본 가로 방향으로 전환" : "Switch diagram to original horizontal layout")
-            : (isKorean ? "세로 방향으로 전환" : "Switch diagram to vertical layout")
+            ? GoatL10n.sourceText("Switch diagram to original horizontal layout", locale: effectiveLocale)
+            : GoatL10n.sourceText("Switch diagram to vertical layout", locale: effectiveLocale)
 
         return Button {
             haptics?.selectionTick()
@@ -457,8 +458,8 @@ public struct MermaidDiagramView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Mermaid diagram")
-                    .accessibilityHint("Opens the diagram full screen")
+                    .accessibilityLabel(GoatL10n.sourceText("Mermaid diagram", locale: effectiveLocale))
+                    .accessibilityHint(GoatL10n.sourceText("Opens the diagram full screen", locale: effectiveLocale))
                     .padding(8)
                 }
                 .frame(height: layout.height + 16)
@@ -476,8 +477,8 @@ public struct MermaidDiagramView: View {
                 xyChartPreview(parsed: parsed).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Mermaid diagram")
-            .accessibilityHint("Opens the diagram full screen")
+            .accessibilityLabel(GoatL10n.sourceText("Mermaid diagram", locale: effectiveLocale))
+            .accessibilityHint(GoatL10n.sourceText("Opens the diagram full screen", locale: effectiveLocale))
 
         default:
             loadingPreview
@@ -576,7 +577,7 @@ public struct MermaidDiagramView: View {
             ProgressView()
                 .controlSize(.small)
                 .tint(palette.foregroundMuted.color)
-            Text("Rendering diagram…")
+            Text(GoatL10n.sourceText("Rendering diagram…", locale: effectiveLocale))
                 .font(.system(size: 12, weight: .regular))
                 .foregroundStyle(palette.foregroundMuted.color)
         }
@@ -584,10 +585,23 @@ public struct MermaidDiagramView: View {
         .padding(12)
     }
 
+    /// The engine keeps its results, so its own messages are translated here. A syntax error from Mermaid stays as it is.
+    private static func shownError(_ message: String, locale: Locale) -> String {
+        switch message {
+        case "Empty Mermaid diagram.": GoatL10n.sourceText("Empty Mermaid diagram.", locale: locale)
+        case "The diagram could not be rendered.": GoatL10n.sourceText("The diagram could not be rendered.", locale: locale)
+        case "The diagram rendered with invalid dimensions.": GoatL10n.sourceText("The diagram rendered with invalid dimensions.", locale: locale)
+        case "The diagram renderer failed to load.": GoatL10n.sourceText("The diagram renderer failed to load.", locale: locale)
+        case "Diagram source exceeds the \(MermaidPeleEngine.maxSourceCharacters) character limit.":
+            GoatL10n.sourceText("Diagram source exceeds the \(MermaidPeleEngine.maxSourceCharacters) character limit.", locale: locale)
+        default: message
+        }
+    }
+
     /// Explicit syntax/render error banner + source matching RN `MermaidCodeBlock.tsx:141-145`.
     private func errorPreview(message: String, rawSource: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Unable to render diagram: \(message)")
+            Text(GoatL10n.sourceText("Unable to render diagram: \(Self.shownError(message, locale: effectiveLocale))", locale: effectiveLocale))
                 .font(.system(size: 12, weight: .regular))
                 .foregroundStyle(palette.foregroundMuted.color)
             let code = Text(verbatim: rawSource)
@@ -637,8 +651,8 @@ public struct MermaidDiagramView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Mermaid diagram")
-        .accessibilityHint("Opens the diagram full screen")
+        .accessibilityLabel(GoatL10n.sourceText("Mermaid diagram", locale: effectiveLocale))
+        .accessibilityHint(GoatL10n.sourceText("Opens the diagram full screen", locale: effectiveLocale))
     }
 
     /// Resolves the inline width used for automatic portrait vertical reflow:
@@ -669,10 +683,11 @@ public struct MermaidDiagramView: View {
     }
 
     nonisolated static func directionToggleLabel(isVertical: Bool, isKorean: Bool) -> String {
-        if isKorean {
-            return isVertical ? "세로" : "원본"
-        }
-        return isVertical ? "Vertical" : "Original"
+        directionToggleLabel(isVertical: isVertical, locale: Locale(identifier: isKorean ? "ko" : "en"))
+    }
+
+    nonisolated static func directionToggleLabel(isVertical: Bool, locale: Locale) -> String {
+        isVertical ? GoatL10n.sourceText("Vertical", locale: locale) : GoatL10n.sourceText("Original", locale: locale)
     }
 
     /// Bounds the longest exported PNG side to `<= 3072 px` (`<= 1024 pt` at 3x), matching RN/Android
@@ -721,26 +736,26 @@ public struct MermaidDiagramView: View {
         hasPreRenderedSVG: Bool
     ) -> String {
         if case .error = peleResult {
-            return "Mermaid diagram syntax error"
+            return GoatL10n.sourceText("Mermaid diagram syntax error", locale: effectiveLocale)
         }
         if parsed.isFallback {
             if hasPreRenderedSVG || peleResult != nil {
-                return "Mermaid \(diagramType.displayName.lowercased()) diagram"
+                return GoatL10n.sourceText("Mermaid \(diagramType.spokenName(locale: effectiveLocale)) diagram", locale: effectiveLocale)
             }
-            return "Mermaid diagram"
+            return GoatL10n.sourceText("Mermaid diagram", locale: effectiveLocale)
         }
         switch parsed.diagramType {
         case .sequence:
-            return "Mermaid sequence diagram with \(parsed.participants.count) participants and \(parsed.sequenceMessages.count) messages"
+            return GoatL10n.sourceText("Mermaid sequence diagram with \(parsed.participants.count) participants and \(parsed.sequenceMessages.count) messages", locale: effectiveLocale)
         case .xyChart:
-            return "Mermaid XY chart with \(parsed.xySeries.count) series"
+            return GoatL10n.sourceText("Mermaid XY chart with \(parsed.xySeries.count) series", locale: effectiveLocale)
         case .unknown:
-            return "Mermaid diagram"
+            return GoatL10n.sourceText("Mermaid diagram", locale: effectiveLocale)
         default:
             if parsed.subgraphs.isEmpty {
-                return "Mermaid \(parsed.diagramType.displayName.lowercased()) diagram with \(parsed.nodes.count) nodes and \(parsed.edges.count) connections"
+                return GoatL10n.sourceText("Mermaid \(parsed.diagramType.spokenName(locale: effectiveLocale)) diagram with \(parsed.nodes.count) nodes and \(parsed.edges.count) connections", locale: effectiveLocale)
             }
-            return "Mermaid \(parsed.diagramType.displayName.lowercased()) diagram with \(parsed.subgraphs.count) groups, \(parsed.nodes.count) nodes, and \(parsed.edges.count) connections"
+            return GoatL10n.sourceText("Mermaid \(parsed.diagramType.spokenName(locale: effectiveLocale)) diagram with \(parsed.subgraphs.count) groups, \(parsed.nodes.count) nodes, and \(parsed.edges.count) connections", locale: effectiveLocale)
         }
     }
 

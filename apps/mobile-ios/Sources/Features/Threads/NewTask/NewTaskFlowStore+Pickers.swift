@@ -24,7 +24,7 @@ extension NewTaskFlowStore {
         let suggested = project(for: record)
         let current = context?.environment(environmentId)?.label ?? environmentId
         guard target.isConnected else {
-            return setDraftNotice("\(target.label) is not connected, so this task starts on \(current).", draftId: draftId)
+            return setDraftNotice(GoatL10n.sourceText("\(target.label) is not connected, so this task starts on \(current)."), draftId: draftId)
         }
         guard let fleet = client as? any GoatCoreNewTaskFleetClient, fleet.fleetTarget(environmentId: target.id) != nil else {
             return place(draftId, on: target.id, carrying: suggested)
@@ -36,7 +36,7 @@ extension NewTaskFlowStore {
             guard !Task.isCancelled, let latest = self.store.record(draftId), latest.environmentId == record.environmentId,
                   latest.projectId == record.projectId, latest.workspaceFollowsProject == true else { return }
             guard let opened else {
-                return self.setDraftNotice("Could not open \(target.label), so this task starts on \(current).", draftId: draftId)
+                return self.setDraftNotice(GoatL10n.sourceText("Could not open \(target.label), so this task starts on \(current)."), draftId: draftId)
             }
             self.replaceProjects(opened, onMachine: target.id)
             self.place(draftId, on: target.id, carrying: suggested)
@@ -114,9 +114,9 @@ extension NewTaskFlowStore {
         } catch {
             let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
             alert = NewTaskFlowAlert(
-                title: "Could not start without a project",
+                title: GoatL10n.sourceText("Could not start without a project"),
                 message: message.isEmpty
-                    ? "The folder for threads without a project could not be created."
+                    ? GoatL10n.sourceText("The folder for threads without a project could not be created.")
                     : message
             )
             return .failed
@@ -163,8 +163,8 @@ extension NewTaskFlowStore {
         } catch {
             let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
             alert = NewTaskFlowAlert(
-                title: "Could not start in folder",
-                message: message.isEmpty ? "The folder could not be opened." : message
+                title: GoatL10n.sourceText("Could not start in folder"),
+                message: message.isEmpty ? GoatL10n.sourceText("The folder could not be opened.") : message
             )
             return .failed
         }
@@ -226,9 +226,9 @@ extension NewTaskFlowStore {
             } catch {
                 let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
                 alert = NewTaskFlowAlert(
-                    title: "Could not switch machine",
+                    title: GoatL10n.sourceText("Could not switch machine"),
                     message: message.isEmpty
-                        ? "The folder for threads without a project could not be created."
+                        ? GoatL10n.sourceText("The folder for threads without a project could not be created.")
                         : message
                 )
                 return .failed
@@ -253,8 +253,8 @@ extension NewTaskFlowStore {
             } catch {
                 let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
                 alert = NewTaskFlowAlert(
-                    title: "Could not open \(target.machineLabel)",
-                    message: message.isEmpty ? "The machine's projects could not be loaded." : message
+                    title: GoatL10n.sourceText("Could not open \(target.machineLabel)"),
+                    message: message.isEmpty ? GoatL10n.sourceText("The machine's projects could not be loaded.") : message
                 )
                 return .failed
             }

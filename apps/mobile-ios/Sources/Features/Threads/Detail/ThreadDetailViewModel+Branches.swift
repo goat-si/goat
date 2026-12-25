@@ -158,7 +158,7 @@ extension LiveGoatCoreClient: GoatThreadBranchClientProtocol {
         guard !HostScopedThreadID.rawThreadID(from: threadID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Thread identifier is required.")
         }
-        let unavailable = GoatCoreError.rpcFailure(message: "Branch rewind and switching are not available on this thread's machine.")
+        let unavailable = GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Branch rewind and switching are not available on this thread's machine."))
         guard !threadID.contains("goat2-fleet-remote:") else { throw unavailable }
         let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
         var params = fields
@@ -169,7 +169,7 @@ extension LiveGoatCoreClient: GoatThreadBranchClientProtocol {
         }
         let isAttached = lock.withLock { socketIDByEnv[target.transportEnvironmentID] != nil }
         guard isAttached else {
-            throw GoatCoreError.rpcFailure(message: "Branch rewind and switching need a connection to this thread's machine.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Branch rewind and switching need a connection to this thread's machine."))
         }
         return (target.transportEnvironmentID, target.wireThreadID, LiveGoatCoreClientProjections.encodeJSON(params))
     }
@@ -501,7 +501,7 @@ extension ThreadDetailViewModel {
         let state = branchState
         guard !state.isBranchMutating, !isRevertingCheckpoint, !isStreamingActive else { return nil }
         guard let branchClient = client as? any GoatThreadBranchClientProtocol else {
-            let msg = "Branch rewind is unavailable on this host."
+            let msg = GoatL10n.sourceText("Branch rewind is unavailable on this host.")
             state.lastBranchError = msg
             sessionActionAlert = ComposerAlert(title: ThreadBranchL10n.rewindFailed(GoatL10n.activeLocale), message: msg)
             return nil
@@ -558,7 +558,7 @@ extension ThreadDetailViewModel {
         let state = branchState
         guard !state.isBranchMutating, !isRevertingCheckpoint, !isStreamingActive else { return nil }
         guard let branchClient = client as? any GoatThreadBranchClientProtocol else {
-            let msg = "Branch switching is unavailable on this host."
+            let msg = GoatL10n.sourceText("Branch switching is unavailable on this host.")
             state.lastBranchError = msg
             sessionActionAlert = ComposerAlert(title: ThreadBranchL10n.switchFailed(GoatL10n.activeLocale), message: msg)
             return nil
@@ -615,7 +615,6 @@ public struct ThreadBranchSwitcherPillView: View {
 
     public var body: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
         if siblings.count > 1, siblings.indices.contains(currentIndex) {
             HStack(spacing: 4) {
                 Button {
@@ -629,7 +628,7 @@ public struct ThreadBranchSwitcherPillView: View {
                         .contentShape(Rectangle().inset(by: -11))
                 }
                 .disabled(isBusy || currentIndex <= 0)
-                .accessibilityLabel(isKo ? "이전 분기" : "Previous branch")
+                .accessibilityLabel(GoatL10n.sourceText("Previous branch", locale: effectiveLocale))
 
                 Text("\(currentIndex + 1) / \(siblings.count)")
                     .font(.caption2.weight(.medium).monospacedDigit())
@@ -646,7 +645,7 @@ public struct ThreadBranchSwitcherPillView: View {
                         .contentShape(Rectangle().inset(by: -11))
                 }
                 .disabled(isBusy || currentIndex + 1 >= siblings.count)
-                .accessibilityLabel(isKo ? "다음 분기" : "Next branch")
+                .accessibilityLabel(GoatL10n.sourceText("Next branch", locale: effectiveLocale))
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 2)

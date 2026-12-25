@@ -42,10 +42,6 @@ public struct SettingsAccountPendingDeletionCard: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
-    private var isKorean: Bool {
-        GoatL10n.isKoreanLocale(effectiveLocale)
-    }
-
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 8) {
@@ -117,7 +113,7 @@ public struct SettingsAccountPendingDeletionCard: View {
                         .font(.footnote)
                         .foregroundStyle(palette.danger.color)
                         .accessibilityHidden(true)
-                    Text(error)
+                    Text(SettingsAccountErrorCopy.display(error, locale: effectiveLocale))
                         .font(.footnote)
                         .foregroundStyle(palette.danger.color)
                         .fixedSize(horizontal: false, vertical: true)
@@ -197,18 +193,6 @@ public struct SettingsAccountPendingDeletionCard: View {
         )
     }
 
-    private func localizedStepStatus(_ raw: String) -> String {
-        guard isKorean else { return raw }
-        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "done", "completed", "ok": return "완료"
-        case "failed", "error": return "실패"
-        case "running", "in_progress", "in-progress": return "진행 중"
-        case "pending", "waiting": return "대기 중"
-        case "skipped": return "건너뜀"
-        default: return raw
-        }
-    }
-
     private func stepRow(_ step: SettingsAccountStep) -> some View {
         let lower = step.status.lowercased()
         let isFailed = lower == "failed" || lower == "error"
@@ -217,7 +201,7 @@ public struct SettingsAccountPendingDeletionCard: View {
         let statusColor: Color = isFailed
             ? palette.danger.color
             : (isDone ? palette.statusOnline.color : palette.foregroundMuted.color)
-        let localizedStatus = localizedStepStatus(step.status)
+        let localizedStatus = step.localizedStatus(effectiveLocale)
         let summary = step.detail.map { "\(localizedStatus) · \($0)" } ?? localizedStatus
         return HStack(alignment: .top, spacing: 8) {
             Image(systemName: symbolName)
@@ -232,6 +216,24 @@ public struct SettingsAccountPendingDeletionCard: View {
                 .font(.caption.weight(isFailed ? .semibold : .regular))
                 .foregroundStyle(statusColor)
                 .multilineTextAlignment(.trailing)
+        }
+    }
+}
+
+extension SettingsAccountStep {
+    /// English shows the computer's own word.
+    func localizedStatus(_ locale: Locale) -> String {
+        let raw = status
+        guard GoatSupportedLocale.resolve(from: locale) != .en else { return raw }
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "done", "completed", "ok": return GoatL10n.sourceText("Done", locale: locale)
+        case "failed", "error": return GoatL10n.sourceText("Failed", locale: locale)
+        case "running", "in_progress", "in-progress":
+            return GoatL10n.string(forKey: "remote_report_in_progress", defaultValue: raw, locale: locale)
+        case "pending", "waiting":
+            return GoatL10n.string(forKey: "account_deletion_step_pending", defaultValue: raw, locale: locale)
+        case "skipped": return GoatL10n.sourceText("Skipped", locale: locale)
+        default: return raw
         }
     }
 }
@@ -256,10 +258,10 @@ public struct SettingsAccountRelayCard: View {
     }
 
     private var localizedPlanLabel: String {
-        guard GoatL10n.isKoreanLocale(effectiveLocale) else { return planLabel }
+        guard GoatSupportedLocale.resolve(from: effectiveLocale) != .en else { return planLabel }
         switch planLabel.lowercased() {
-        case "free": return "무료"
-        case "waitlist": return "대기자 명단"
+        case "free": return GoatL10n.sourceText("Free", locale: effectiveLocale)
+        case "waitlist": return GoatL10n.sourceText("Waitlist", locale: effectiveLocale)
         default: return planLabel
         }
     }

@@ -2,8 +2,8 @@ import Foundation
 
 /// EN/KO copy for review sections, files that are not loaded yet and saved comments.
 public enum ThreadReviewSectionL10n {
-    private static func pick(_ en: String, ko: String, _ locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    private static func pick(_ en: GoatL10nSourceText, ko: String, _ locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
     public static func changes(locale: Locale = GoatL10n.activeLocale) -> String {
@@ -16,7 +16,9 @@ public enum ThreadReviewSectionL10n {
     }
 
     public static func filesChanged(_ count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
-        pick(count == 1 ? "1 file changed" : "\(count) files changed", ko: "파일 \(count)개 변경", locale)
+        count == 1
+            ? pick("1 file changed", ko: "파일 \(count)개 변경", locale)
+            : pick("\(count) files changed", ko: "파일 \(count)개 변경", locale)
     }
 
     public static func branchUnavailable(locale: Locale = GoatL10n.activeLocale) -> String {

@@ -478,7 +478,7 @@ extension GoatBotFullViewModel {
                 GoatBotHomeWorkItem.ActivityEntry(
                     id: child.id,
                     text: BotL10n.threadTitle(child.title, GoatL10n.activeLocale),
-                    actorLabel: child.machineName.isEmpty ? "Bot" : child.machineName,
+                    actorLabel: child.machineName.isEmpty ? GoatL10n.sourceText("Bot") : child.machineName,
                     at: child.updatedAt
                 )
             }

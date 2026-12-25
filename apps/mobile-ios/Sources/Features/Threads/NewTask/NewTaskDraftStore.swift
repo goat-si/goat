@@ -140,10 +140,17 @@ public final class NewTaskDraftStore: @unchecked Sendable {
     private var sticky: NewTaskStoredConfiguration?; private var project: NewTaskProjectRef?
     private var scheduled = false, failedHydration = false, writesPaused = false
     private var deletedFolders: Set<String> = [], discarded: Set<String> = []
-    private var attachmentError, error: String?
+    // Kept as source text, so a change of language also changes an error that is still shown.
+    private var attachmentError, error: GoatL10nSourceText?
 
     public var hydrationFailed: Bool { lock.withLock { failedHydration } }
-    public var lastWriteError: String? { lock.withLock { error ?? attachmentError ?? (quarantine.isEmpty ? nil : "Some new task drafts could not be read and were quarantined.") } }
+    public var lastWriteError: String? {
+        let current: GoatL10nSourceText? = lock.withLock {
+            if let known = error ?? attachmentError { return known }
+            return quarantine.isEmpty ? nil : "Some new task drafts could not be read and were quarantined."
+        }
+        return current.map { GoatL10n.sourceText($0) }
+    }
     public var quarantinedDraftIDs: [String] { lock.withLock { quarantine.keys.sorted() } }
     public var records: [NewTaskDraftRecord] { lock.withLock { drafts.values.sorted { $0.draftId < $1.draftId } } }
     public var stickyConfiguration: NewTaskStoredConfiguration? { lock.withLock { sticky } }

@@ -468,7 +468,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         if !uploadedAttachments.isEmpty {
             params["attachments"] = try uploadedAttachments.map { att -> [String: Any] in
                 guard let meta = cachedUploadedAttachmentMetadata(environmentID: att.transportEnvironmentId.isEmpty ? transportEnvironmentID : att.transportEnvironmentId, uploadedAttachmentID: att.uploadedAttachmentId) else {
-                    throw GoatCoreError.rpcFailure(message: "Upload metadata for '\(att.fileName)' is missing; attach it again.")
+                    throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Upload metadata for '\(att.fileName)' is missing; attach it again."))
                 }
                 return meta.wireDictionary()
             }
@@ -526,19 +526,19 @@ extension LiveGoatCoreClient: NewTaskMentionAppsClientProtocol {
         let enabled = (container["computerUseEnabled"] as? Bool) ?? true
         let rawUnavailable = (container["unavailableReason"] as? String)?.trimmedNonEmpty
         let unavailableReason: String? = {
-            if !enabled { return "Computer Use is turned off on this computer." }
+            if !enabled { return GoatL10n.sourceText("Computer Use is turned off on this computer.") }
             guard let rawUnavailable else { return nil }
             switch rawUnavailable {
             case "computer_use_disabled", "disabled":
-                return "Computer Use is turned off on this computer."
+                return GoatL10n.sourceText("Computer Use is turned off on this computer.")
             case "unsupported_platform":
-                return "Computer Use is not supported on this computer."
+                return GoatL10n.sourceText("Computer Use is not supported on this computer.")
             case "permissions_needed", "missing_permission":
-                return "Grant Screen Recording and Accessibility permissions on this computer."
+                return GoatL10n.sourceText("Grant Screen Recording and Accessibility permissions on this computer.")
             case "helper_unavailable":
-                return "Computer Use helper is unavailable on this computer."
+                return GoatL10n.sourceText("Computer Use helper is unavailable on this computer.")
             default:
-                return "Computer Use is unavailable on this computer."
+                return GoatL10n.sourceText("Computer Use is unavailable on this computer.")
             }
         }()
         let apps: [NewTaskMentionApp] = entries.compactMap { item in

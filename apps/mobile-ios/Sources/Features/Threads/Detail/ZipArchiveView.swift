@@ -21,9 +21,13 @@ enum ZipArchiveLimits {
 }
 
 struct ZipArchiveError: LocalizedError, Equatable {
-    let message: String
-    init(_ message: String) { self.message = message }
+    private let source: GoatL10nSourceText
+    init(_ source: GoatL10nSourceText) { self.source = source }
+    /// Looked up on every read, because the shared errors below outlive a change of language.
+    var message: String { GoatL10n.sourceText(source) }
     var errorDescription: String? { message }
+
+    static func == (left: Self, right: Self) -> Bool { left.source.text == right.source.text }
 
     static let tooLarge = ZipArchiveError("Preview limited to files under 50 MB.")
     static let unreadable = ZipArchiveError("This is not a readable ZIP archive.")
@@ -458,7 +462,7 @@ struct ZipArchiveView: View {
     }
 
     static func count(_ files: Int) -> String {
-        AttachmentViewerL10n.pick(files == 1 ? "1 file" : "\(files) files", "파일 \(files)개")
+        files == 1 ? AttachmentViewerL10n.pick("1 file", "파일 1개") : AttachmentViewerL10n.pick("\(files) files", "파일 \(files)개")
     }
 
     private func failure(_ message: String) -> some View {

@@ -2,8 +2,8 @@ import Foundation
 
 /// Words of the live view. What a phone shows is in all nine languages (RemoteBrowserL10n.Key).
 public enum RemoteBrowserL10n {
-    private static func pick(_ en: String, ko: String, locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    private static func pick(_ en: GoatL10nSourceText, ko: String, locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
     public static func defaultMachineLabel(locale: Locale = GoatL10n.activeLocale) -> String {

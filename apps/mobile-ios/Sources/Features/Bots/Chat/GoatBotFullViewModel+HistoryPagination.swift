@@ -362,11 +362,7 @@ extension GoatBotFullViewModel {
         if GoatBotRefusal.isRefusal(error) { return BotL10n.notPermitted(locale) }
         switch error {
         case GoatCoreError.environmentOffline(let name): return BotL10n.computerOffline(name, locale)
-        case GoatCoreError.rpcFailure(BotL10n.botUnavailable(Locale(identifier: "en"))): return BotL10n.botUnavailable(locale)
-        case GoatCoreError.rpcFailure(let message) where message.hasPrefix("Permission required to "):
-            // English names the action.
-            return GoatSupportedLocale.resolve(from: locale) == .en ? message : BotL10n.notPermitted(locale)
-        default: return nil
+        default: return GoatBotClientSentence.text(for: error, locale: locale)
         }
     }
 }

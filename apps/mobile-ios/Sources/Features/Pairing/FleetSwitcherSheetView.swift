@@ -156,6 +156,10 @@ public struct FleetSwitcherSheetView: View {
 /// Left-aligned RN sheet header ("Machines 1/1") with circular close button and hairline divider
 /// (`FleetSwitcherSheet.tsx:322-344`).
 struct FleetSwitcherTopBar: View {
+    @Environment(\.locale) private var locale
+    private func localized(_ text: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
     @Environment(\.goatPalette) private var palette
     let counts: FleetCounts
     let onClose: () -> Void
@@ -178,7 +182,7 @@ struct FleetSwitcherTopBar: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(GoatPlainChromeButtonStyle())
-                .accessibilityLabel("Close")
+                .accessibilityLabel(localized("Close"))
             }
             .padding(.horizontal, 16)
             .padding(.top, 18)
@@ -250,6 +254,10 @@ struct FleetSwitcherHeaderSection: View {
 
 /// RN rounded-2xl search bar (`FleetSwitcherSheet.tsx:375-410`).
 struct FleetSwitcherSearchField: View {
+    @Environment(\.locale) private var locale
+    private func localized(_ text: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
     @Environment(\.goatPalette) private var palette
     @FocusState private var isFocused: Bool
     @Binding var text: String
@@ -261,9 +269,9 @@ struct FleetSwitcherSearchField: View {
                 .font(.system(size: 15, weight: .regular))
                 .foregroundStyle(palette.iconMuted.color)
             TextField(
-                "Search machines",
+                localized("Search machines"),
                 text: $text,
-                prompt: Text("Search machines").foregroundStyle(palette.iconMuted.color)
+                prompt: Text(localized("Search machines")).foregroundStyle(palette.iconMuted.color)
             )
             .font(.system(size: 14))
             .foregroundStyle(palette.foreground.color)
@@ -274,7 +282,7 @@ struct FleetSwitcherSearchField: View {
             #endif
             .focused($isFocused)
             .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
-            .accessibilityLabel("Search machines")
+            .accessibilityLabel(localized("Search machines"))
             if !text.isEmpty {
                 Button {
                     text = ""
@@ -287,7 +295,7 @@ struct FleetSwitcherSearchField: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(GoatPlainChromeButtonStyle())
-                .accessibilityLabel("Clear search")
+                .accessibilityLabel(localized("Clear search"))
             }
         }
         .padding(.leading, 12)
@@ -348,17 +356,21 @@ struct FleetSwitcherFilterChip: View {
 }
 
 struct FleetSwitcherEmptyState: View {
+    @Environment(\.locale) private var locale
+    private func localized(_ text: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
     @Environment(\.goatPalette) private var palette
     let hasMachines: Bool
 
     var body: some View {
         VStack(spacing: 4) {
-            Text(hasMachines ? "No matching machines" : "No machines paired yet")
+            Text(hasMachines ? localized("No matching machines") : localized("No machines paired yet"))
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(palette.foreground.color)
             Text(hasMachines
-                 ? "Try a different search term or health filter."
-                 : "Pair your desktop with a QR code to control bots and threads from here.")
+                 ? localized("Try a different search term or health filter.")
+                 : localized("Pair your desktop with a QR code to control bots and threads from here."))
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)

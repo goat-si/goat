@@ -234,7 +234,7 @@ struct UsageAccountPage: View {
                     .background(palette.screen.color)
             } else if let error = model.error {
                 ScrollView {
-                    Text(error)
+                    Text(GoatCoreErrorText.shown(error, locale: effectiveLocale))
                         .font(GoatTokens.Typography.body)
                         .foregroundStyle(palette.danger.color)
                         .multilineTextAlignment(.center)

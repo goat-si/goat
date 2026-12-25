@@ -45,7 +45,7 @@ struct ComposerEffortStageView: View {
     }
 
     private var changeModelLabel: String {
-        let label = ComposerPickerL10n.changeModel(state.selectedModel?.displayName ?? state.config.modelLabel)
+        let label = ComposerPickerL10n.changeModel(ComposerPickerL10n.hostLabel(state.selectedModel?.displayName ?? state.config.modelLabel))
         return namedAccount.map { "\(label), \($0.fullLabel)" } ?? label
     }
 
@@ -78,7 +78,7 @@ struct ComposerEffortStageView: View {
                                 .lineLimit(1)
                             Text("·").font(.system(size: 14)).foregroundStyle(palette.iconMuted.color).accessibilityHidden(true)
                         }
-                        Text(state.selectedModel?.displayName ?? state.config.modelLabel)
+                        Text(ComposerPickerL10n.hostLabel(state.selectedModel?.displayName ?? state.config.modelLabel))
                             .font(.system(size: 14))
                             .foregroundStyle(palette.foregroundMuted.color)
                             .lineLimit(1)

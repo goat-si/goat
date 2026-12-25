@@ -105,8 +105,8 @@ extension LiveGoatCoreClient: ThreadReadNotingClient {
         // RN `commandMethod.ts:1230-1240`. A guessed sequence would also read news the person never saw.
         guard sequence > 0 else {
             throw GoatCoreError.rpcFailure(message: target.remoteMachineWire == nil
-                ? "Cannot mark thread read before its latest activity is observed."
-                : "Cannot mark remote thread read before its latest activity is observed.")
+                ? GoatL10n.sourceText("Cannot mark thread read before its latest activity is observed.")
+                : GoatL10n.sourceText("Cannot mark remote thread read before its latest activity is observed."))
         }
         return ThreadReadTarget(
             scopedID: scoped, environmentID: target.transportEnvironmentID, rawThreadID: target.rawThreadID,

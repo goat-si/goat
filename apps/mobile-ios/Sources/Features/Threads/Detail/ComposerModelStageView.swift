@@ -345,7 +345,7 @@ struct ComposerModelStageView: View {
     private var deck: some View {
         VStack(spacing: 4) {
             HStack(spacing: 12) {
-                Text(state.selectedModel?.displayName ?? state.config.modelLabel)
+                Text(ComposerPickerL10n.hostLabel(state.selectedModel?.displayName ?? state.config.modelLabel))
                     .font(.system(size: 12))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .lineLimit(1)

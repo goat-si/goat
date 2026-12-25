@@ -6,6 +6,7 @@ import SwiftUI
 /// it, "Dismiss without answering". Choosing an option only selects it; Submit answers sends every answer at once.
 struct ThreadPendingQuestionCard: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var environmentLocale
     @Environment(\.threadFeedStaticRendering) private var staticRendering
     @Environment(\.pendingSlotScroller) private var slotScroller
     let request: ThreadAskRequestCard
@@ -30,10 +31,12 @@ struct ThreadPendingQuestionCard: View {
     @FocusState private var focusedQuestionID: String?
     @State private var ownTapTargets = ThreadQuestionCardTapTargets()
 
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
+
     private var targets: ThreadQuestionCardTapTargets { tapTargets ?? ownTapTargets }
 
     private var questionCountLabel: String {
-        request.questions.count == 1 ? "1 question" : "\(request.questions.count) questions"
+        request.questions.count == 1 ? GoatL10n.sourceText("1 question", locale: locale) : GoatL10n.sourceText("\(request.questions.count) questions", locale: locale)
     }
 
     /// RN `ControlPill` `variant="danger"` (`PendingUserInputCard.tsx:107-115`, `ControlPill.tsx:55-68`):
@@ -53,7 +56,7 @@ struct ThreadPendingQuestionCard: View {
             .buttonStyle(.plain)
             .disabled(isStopping)
             .opacity(isStopping ? 0.5 : 1)
-            .accessibilityLabel("Stop")
+            .accessibilityLabel(GoatL10n.sourceText("Stop", locale: locale))
         }
     }
 
@@ -63,7 +66,7 @@ struct ThreadPendingQuestionCard: View {
                 Button { withAnimation(.snappy(duration: 0.22)) { isCollapsed = false } } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "questionmark.bubble").font(.system(size: 13))
-                        Text("User input needed").font(.caption.weight(.medium))
+                        Text(GoatL10n.sourceText("User input needed", locale: locale)).font(.caption.weight(.medium))
                         Text(questionCountLabel).font(.caption).foregroundStyle(palette.foregroundMuted.color)
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.up").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color)
@@ -73,7 +76,7 @@ struct ThreadPendingQuestionCard: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Expand user input, \(questionCountLabel)")
+                .accessibilityLabel(GoatL10n.sourceText("Expand user input, \(questionCountLabel)", locale: locale))
                 stopButton
             }
             .padding(.leading, 16)
@@ -96,10 +99,10 @@ struct ThreadPendingQuestionCard: View {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 6) {
                                 Image(systemName: "questionmark.bubble").font(.system(size: 13))
-                                Text("User input needed").font(.system(size: 13, weight: .medium))
+                                Text(GoatL10n.sourceText("User input needed", locale: locale)).font(.system(size: 13, weight: .medium))
                             }
                             .foregroundStyle(ThreadRNFeedStyle.footerSecondaryInk(for: palette).color)
-                            Text("Fill in the pending answers")
+                            Text(GoatL10n.sourceText("Fill in the pending answers", locale: locale))
                                 .font(.system(size: 19, weight: .bold))
                                 .foregroundStyle(palette.foreground.color)
                         }
@@ -113,7 +116,7 @@ struct ThreadPendingQuestionCard: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Collapse user input")
+                .accessibilityLabel(GoatL10n.sourceText("Collapse user input", locale: locale))
                 stopButton
             }
 
@@ -122,7 +125,7 @@ struct ThreadPendingQuestionCard: View {
                 ScrollViewReader { reader in
                     VStack(alignment: .leading, spacing: 10) {
                         if !request.canRespond {
-                            Text("The provider process for this request is no longer available. Interrupt or restart the run to continue.")
+                            Text(GoatL10n.sourceText("The provider process for this request is no longer available. Interrupt or restart the run to continue.", locale: locale))
                                 .font(.subheadline)
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .questionTextTap(onCloseKeyboard)
@@ -160,7 +163,7 @@ struct ThreadPendingQuestionCard: View {
 
             // Not an answer, so a dead request keeps it: it is the way out when the run cannot be stopped.
             if request.dismissible {
-                Button("Dismiss without answering", action: onDismiss)
+                Button(GoatL10n.sourceText("Dismiss without answering", locale: locale), action: onDismiss)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(ThreadRNFeedStyle.footerSecondaryInk(for: palette).color)
                     .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
@@ -201,7 +204,7 @@ struct ThreadPendingQuestionCard: View {
             ? ThreadMessageCardView.secondaryActionColors(palette: palette, isDisabled: disabled)
             : ThreadMessageCardView.primaryActionColors(palette: palette, isDisabled: disabled)
         Button { if let answers { submit(answers) } } label: {
-            Text("Submit answers")
+            Text(GoatL10n.sourceText("Submit answers", locale: locale))
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(colors.foreground.color)
                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -228,11 +231,11 @@ struct ThreadPendingQuestionCard: View {
                     if staticRendering {
                         // Headless evidence renders cannot draw a text field; show its placeholder or text instead.
                         let typed = drafts[question.id]?.customAnswer ?? ""
-                        Text(typed.isEmpty ? "Or type a custom answer" : typed)
+                        Text(typed.isEmpty ? GoatL10n.sourceText("Or type a custom answer", locale: locale) : typed)
                             .foregroundStyle(typed.isEmpty ? palette.foregroundMuted.color : palette.foreground.color)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
-                        TextField("Or type a custom answer", text: customAnswerBinding(question), axis: .vertical)
+                        TextField(GoatL10n.sourceText("Or type a custom answer", locale: locale), text: customAnswerBinding(question), axis: .vertical)
                             .focused($focusedQuestionID, equals: question.id)
                             .id(Self.customAnswerID(question.id))
                     }
@@ -307,7 +310,7 @@ struct ThreadPendingQuestionCard: View {
         }
         .buttonStyle(.plain)
         .disabled(disabled)
-        .accessibilityValue(question.multiSelect ? (selected ? "checked" : "unchecked") : "")
+        .accessibilityValue(question.multiSelect ? (selected ? GoatL10n.sourceText("checked", locale: locale) : GoatL10n.sourceText("unchecked", locale: locale)) : "")
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 }

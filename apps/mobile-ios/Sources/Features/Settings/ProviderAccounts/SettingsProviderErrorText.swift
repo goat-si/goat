@@ -15,8 +15,8 @@ enum SettingsProviderErrorText {
     }
     static func homeMessage(_ error: any Error, fallback: String) -> String {
         if let route = error as? SettingsProviderRouteError {
-            if route.code == "provider_instance_busy" { return "Wait for this instance's active turns to finish before changing its model route." }
-            if route.code == "provider_instance_stale" { return "Settings changed on another device. Review them and try again." }
+            if route.code == "provider_instance_busy" { return GoatL10n.sourceText("Wait for this instance's active turns to finish before changing its model route.") }
+            if route.code == "provider_instance_stale" { return GoatL10n.sourceText("Settings changed on another device. Review them and try again.") }
         }
         return message(error, fallback: fallback)
     }

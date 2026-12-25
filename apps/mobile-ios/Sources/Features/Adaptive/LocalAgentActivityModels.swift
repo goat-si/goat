@@ -64,7 +64,7 @@ public struct AgentActivityRow: Codable, Hashable, Sendable {
 }
 
 public struct AgentActivityContent: Codable, Hashable, Sendable {
-    public static let staleHeaderStatus = "Out of date"
+    public static var staleHeaderStatus: String { GoatL10n.sourceText("Out of date") }
 
     public var title: String
     public var subtitle: String
@@ -260,13 +260,13 @@ public enum LocalAgentActivity {
 
     public static func statusLabel(_ phase: AgentActivityPhase) -> String {
         switch phase {
-        case .starting: return "Connecting"
-        case .running: return "Working"
-        case .waitingForApproval: return "Approval"
-        case .waitingForInput: return "Input"
-        case .completed: return "Done"
-        case .failed: return "Failed"
-        case .stale: return "Waiting"
+        case .starting: return GoatL10n.sourceText("Connecting")
+        case .running: return GoatL10n.sourceText("Working")
+        case .waitingForApproval: return GoatL10n.sourceText("Approval")
+        case .waitingForInput: return GoatL10n.sourceText("Input")
+        case .completed: return GoatL10n.sourceText("Done")
+        case .failed: return GoatL10n.sourceText("Failed")
+        case .stale: return GoatL10n.sourceText("Waiting")
         }
     }
 
@@ -326,7 +326,7 @@ public enum LocalAgentActivity {
         let activeCount = ranked.filter { activePhases.contains($0.phase) }.count
         return fitted(AgentActivityContent(
             title: "GOAT",
-            subtitle: "Agent work in progress",
+            subtitle: GoatL10n.sourceText("Agent work in progress"),
             activeCount: activeCount,
             updatedAt: now,
             activities: withOneActionRow(Array(ranked.prefix(maxRows)))

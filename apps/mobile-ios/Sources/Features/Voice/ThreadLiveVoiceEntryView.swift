@@ -98,9 +98,9 @@ public enum ThreadLiveVoiceEntryPolicy: Equatable, Sendable {
 /// Fail-closed Live Voice provider used when a thread client does not conform to
 /// `GoatCoreLiveVoiceProviding` (e.g., Preview mode); never silently falls back to dictation.
 struct ThreadUnattachedLiveVoiceProvider: GoatCoreLiveVoiceProviding {
-    private static let error = LiveVoiceV2Error.transportUnavailable(
-        "Connect a paired computer to start a Live Voice conversation."
-    )
+    private static var error: LiveVoiceV2Error {
+        .transportUnavailable(GoatL10n.sourceText("Connect a paired computer to start a Live Voice conversation."))
+    }
 
     func fetchLiveVoiceV2Capabilities(environmentID: String) async throws -> LiveVoiceV2Capabilities { throw Self.error }
     func createLiveVoiceV2Session(environmentID: String, request: LiveVoiceV2StartRequest) async throws -> LiveVoiceV2Started { throw Self.error }

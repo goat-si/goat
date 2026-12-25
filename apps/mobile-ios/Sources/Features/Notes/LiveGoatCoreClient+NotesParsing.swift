@@ -269,7 +269,7 @@ extension LiveGoatCoreClient {
                 return true
             }
         }
-        let lower = error.localizedDescription.lowercased()
+        let lower = error.englishDescription.lowercased()
         return lower.contains("noteconflicterror") || lower.contains("changed on the hub") || lower.contains("changed_on_disk")
     }
 
@@ -300,7 +300,7 @@ extension LiveGoatCoreClient {
                 || msg.contains("method not found")
                 || msg.contains("not supported")
         }
-        let desc = error.localizedDescription.lowercased()
+        let desc = error.englishDescription.lowercased()
         return desc.contains("not a valid client frame")
             || desc.contains("unknown variant")
             || desc.contains("unknown method")

@@ -214,6 +214,8 @@ enum ThreadWorkLogL10n {
     ]
 
     static func stepTitle(_ title: String, _ locale: Locale? = nil) -> String {
-        stepTitles.contains(title) ? GoatL10n.sourceText(GoatL10nSourceText(stringLiteral: title), locale: locale) : title
+        stepTitles.contains(title)
+            ? GoatL10n.sourceText(GoatL10nSourceText(stringLiteral: title), locale: locale)
+            : GoatToolLabels.localized(title, locale)
     }
 }

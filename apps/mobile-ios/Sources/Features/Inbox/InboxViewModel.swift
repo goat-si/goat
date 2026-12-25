@@ -331,7 +331,7 @@ public final class InboxViewModel {
         guard item.canOperate && !item.isPaused else { return false }
         let optionID = decisionOptionIDs[item.id] ?? item.decision?.recommendedOptionID
         guard let optionID, !optionID.isEmpty else {
-            itemErrors[item.id] = GoatL10n.sourceText("Choose an option before submitting.")
+            itemErrors[item.id] = "Choose an option before submitting."
             return false
         }
         return await perform(item, shown: shown, client: client) { id in
@@ -346,7 +346,7 @@ public final class InboxViewModel {
     ) async -> Bool {
         guard item.canOperate && !item.isPaused else { return false }
         guard let answers = inboxAnswerPayload(for: item, selections: questionSelections, customAnswers: customAnswers) else {
-            itemErrors[item.id] = GoatL10n.sourceText("Choose or type an answer before submitting.")
+            itemErrors[item.id] = "Choose or type an answer before submitting."
             return false
         }
         guard let answerUserInput = routes.answerUserInput,
@@ -451,7 +451,7 @@ public final class InboxViewModel {
             }
             let message = GoatCoreError.userFacingMessage(
                 for: error,
-                fallback: GoatL10n.sourceText("Could not open this handoff. Check its status and your permissions.")
+                fallback: "Could not open this handoff. Check its status and your permissions."
             )
             itemErrors[item.id] = message
             actionErrorMessage = message

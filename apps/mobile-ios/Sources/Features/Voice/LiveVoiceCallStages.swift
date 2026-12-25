@@ -53,6 +53,7 @@ public struct EndedLiveCall: Equatable, Sendable {
 /// Header, content and one row of actions: the frame of the notice and of the ended call.
 private struct LiveVoiceStageLayout<Content: View, Actions: View>: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let target: LiveVoiceV2Target
     let computerName: String?
     @ViewBuilder let content: Content
@@ -61,7 +62,7 @@ private struct LiveVoiceStageLayout<Content: View, Actions: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(target.title)
+                Text(target.shownTitle(locale))
                     .font(GoatTokens.Typography.headerTitle)
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)

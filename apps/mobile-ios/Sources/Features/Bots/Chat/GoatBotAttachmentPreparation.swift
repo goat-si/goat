@@ -141,7 +141,8 @@ extension GoatBotFullViewModel {
     }
 
     private func showAttachmentFailure(_ error: any Error, name: String, title: String, in home: GoatBotAttachmentHome) {
-        let name = name.trimmingCharacters(in: .whitespaces).isEmpty ? "file" : name, locale = GoatL10n.activeLocale
+        let locale = GoatL10n.activeLocale
+        let name = name.trimmingCharacters(in: .whitespaces).isEmpty ? GoatL10n.sourceText("file", locale: locale) : name
         let message = switch error {
         case GoatBotAttachmentPreparationFailure.imageTooLarge: BotL10n.chatImageTooLarge(name, locale)
         case GoatBotAttachmentPreparationFailure.fileTooLarge(let limit): BotL10n.chatFileTooLarge(name, limit / (1024 * 1024), locale)

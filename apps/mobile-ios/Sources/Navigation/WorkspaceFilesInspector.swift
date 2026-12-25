@@ -190,7 +190,7 @@ extension WorkspaceViewModel {
             let thread = threads.first { $0.machineID == context.environmentId } ?? threads.first
             if let title = present(thread?.projectTitle) ?? present(thread?.projectName) { return title }
         }
-        return "Files"
+        return GoatL10n.sourceText("Files")
     }
 
     /// The file screen's split-view controls, or nil without the column (RN `FileHeader`,
@@ -256,13 +256,15 @@ struct WorkspaceFilesInspectorColumn: View {
 extension View {
     /// RN's files inspector is UIKit's inspector column (`createWorkspaceStackNavigator.ios.tsx:364-382,447-455`);
     /// SwiftUI's inspector is that column, sized by RN's rule (`lib/layout.ts:377-411`). Applied to the detail stack.
-    func workspaceFilesInspector(_ workspace: WorkspaceViewModel) -> some View {
-        modifier(WorkspaceFilesInspectorModifier(workspace: workspace))
+    /// A split view folded into one column has no place for it: opened there it is a sheet, and is missing once the columns are back.
+    func workspaceFilesInspector(_ workspace: WorkspaceViewModel, isFolded: Bool) -> some View {
+        modifier(WorkspaceFilesInspectorModifier(workspace: workspace, isFolded: isFolded))
     }
 }
 
 private struct WorkspaceFilesInspectorModifier: ViewModifier {
     let workspace: WorkspaceViewModel
+    let isFolded: Bool
 
     func body(content: Content) -> some View {
         content.inspector(isPresented: shown) {
@@ -286,7 +288,7 @@ private struct WorkspaceFilesInspectorModifier: ViewModifier {
     /// writes (it hides the column while the detail stack pushes a page) are ignored, so a file opened from the
     /// column keeps the column beside it (RN `ThreadFilesRouteScreen.tsx:741-749`).
     private var shown: Binding<Bool> {
-        Binding(get: { workspace.isFilesInspectorPresented }, set: { _ in })
+        Binding(get: { !isFolded && workspace.isFilesInspectorPresented }, set: { _ in })
     }
 }
 

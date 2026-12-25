@@ -8,33 +8,35 @@ enum ThreadResendCardCopy {
     }
 
     static func badge(locale: Locale) -> String {
-        isKorean(locale) ? "확인되지 않은 메시지" : "Unconfirmed message"
+        GoatL10n.sourceText("Unconfirmed message", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     static func fallbackSummary(locale: Locale) -> String {
-        isKorean(locale)
-            ? "메시지가 프로바이더에 전달되었는지 확인할 수 없습니다. 계속하려면 다시 보내거나 버리세요."
-            : "This message may not have reached the provider. Resend or drop it to continue."
+        GoatL10n.sourceText("This message may not have reached the provider. Resend or drop it to continue.",
+                            locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     static func resendLabel(locale: Locale) -> String {
-        isKorean(locale) ? "다시 보내기" : "Resend"
+        GoatL10n.sourceText("Resend", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     static func dropLabel(locale: Locale) -> String {
-        isKorean(locale) ? "버리기" : "Drop"
+        GoatL10n.sourceText("Drop", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     static func waitingLabel(locale: Locale) -> String {
-        isKorean(locale) ? "스레드 업데이트를 기다리는 중…" : "Waiting for thread update…"
+        GoatL10n.sourceText("Waiting for thread update…", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     static func pagerLabel(locale: Locale) -> String {
-        isKorean(locale) ? "확인되지 않은 메시지" : "Unconfirmed messages"
+        GoatL10n.sourceText("Unconfirmed messages", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     static func moreHeldLabel(count: Int, locale: Locale) -> String {
-        isKorean(locale) ? "외 \(count)개 메시지" : "+\(count) more message\(count == 1 ? "" : "s")"
+        let effective = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        return count == 1
+            ? GoatL10n.sourceText("+\(count) more message", locale: effective)
+            : GoatL10n.sourceText("+\(count) more messages", locale: effective)
     }
 }
 

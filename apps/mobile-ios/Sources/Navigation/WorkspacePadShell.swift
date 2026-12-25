@@ -1,9 +1,13 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// iPad workspace (RN `createWorkspaceStackNavigator.ios.tsx:340-445`, `WorkspaceNativeTabs.ios.tsx:376-405`):
 /// the selected tab fills the primary column with the tab bar at its bottom (four tabs and Settings), the
 /// workspace page fills the detail column, and a `sidebar.left` button in the detail bar toggles the column.
-/// Without room for columns the primary column shows alone and pages push over it.
+/// Without room for columns the primary column shows alone and pages push over it. Both are the same split view, which folds
+/// into one column, so an open page keeps its state (a draft in an editor) while the window is resized.
 struct WorkspacePadShell: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
@@ -12,15 +16,23 @@ struct WorkspacePadShell: View {
     @SceneStorage(AdaptiveSceneSnapshot.padShellSceneIDStorageKey) private var storedSceneID: String = ""
     @ScaledMetric(relativeTo: .title3) private var composeButtonDiameter: CGFloat = 56
     let viewModel: WorkspaceViewModel
-    let collapsed: Bool
+    /// The window has room for one column only.
+    private let isNarrow: Bool
     let explicitSceneID: String?
     let onOpenNewWindow: ((AdaptiveSceneSnapshot) -> Void)?
+    /// The split view is folded into one column. It follows `isNarrow` when no page is moving.
+    @State private var collapsed: Bool
+    /// The files column stays closed one turn longer than `collapsed`: opened in the same turn as the unfolding, the window
+    /// is left with neither the list nor the files.
+    @State private var holdsFilesColumn: Bool
+    @State private var pageMotion = WorkspacePageMotion()
     @State private var columnVisibility: NavigationSplitViewVisibility = WorkspaceSidebarChoice.visible
     /// Bumped when the split view must be told the suppressed visibility again.
     @State private var visibilityReasserts = 0
     @State private var hasRestoredPadScene = false
     /// The open command palette, or nil.
     @State private var commandPalette: WorkspaceCommandPaletteModel?
+    @State private var listPresence = WorkspaceListPresence()
 
     init(
         viewModel: WorkspaceViewModel,
@@ -29,10 +41,14 @@ struct WorkspacePadShell: View {
         onOpenNewWindow: ((AdaptiveSceneSnapshot) -> Void)? = nil
     ) {
         self.viewModel = viewModel
-        self.collapsed = collapsed
+        isNarrow = collapsed
+        _collapsed = State(initialValue: collapsed)
+        _holdsFilesColumn = State(initialValue: collapsed)
         self.explicitSceneID = sceneID
         self.onOpenNewWindow = onOpenNewWindow
     }
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     private var effectiveSceneID: String {
         if let explicitSceneID, !explicitSceneID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -60,61 +76,38 @@ struct WorkspacePadShell: View {
         // outside `body`, where Observation does not track it.
         let suppressed = viewModel.inspectorSuppressesSidebar
         let _ = visibilityReasserts
-        Group {
-            if collapsed {
-                NavigationStack(path: $navigator.path) {
-                    primaryColumn
-                        .goatRouteDestinations()
-                }
-            } else {
-                NavigationSplitView(columnVisibility: splitVisibility(suppressed: suppressed)) {
-                    primaryColumn
-                        .toolbar(removing: .sidebarToggle)
-                        .navigationSplitViewColumnWidth(
-                            min: WorkspaceInspectorLayout.listPaneMinWidth,
-                            ideal: listPaneWidth,
-                            max: max(WorkspaceInspectorLayout.listPaneMaxWidth, listPaneWidth)
-                        )
-                } detail: {
-                    // The first workspace page is the detail column's root, with no Back to the empty detail: RN
-                    // detaches the empty screen while a page is open (`createWorkspaceStackNavigator.ios.tsx:401-403`).
-                    NavigationStack(path: detailTail) {
-                        detailRoot
-                            .toolbar {
-                                ToolbarItem(placement: .navigation) {
-                                    Button {
-                                        withAnimation {
-                                            columnVisibility = viewModel.toggledPadSidebar(from: columnVisibility)
-                                        }
-                                    } label: {
-                                        Image(systemName: "sidebar.left")
-                                    }
-                                    .accessibilityLabel(GoatL10n.sourceText("Toggle sidebar"))
-                                }
-                                if canOpenNewWindow,
-                                   (sceneSyncSnapshot.selectedThreadID != nil || sceneSyncSnapshot.settingsRouteRawValue != nil) {
-                                    ToolbarItem(placement: .primaryAction) {
-                                        Button {
-                                            openCurrentInNewWindow()
-                                        } label: {
-                                            Image(systemName: "rectangle.badge.plus")
-                                        }
-                                        .accessibilityLabel(
-                                            GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-                                                ? "새 창에서 열기"
-                                                : "Open in new window"
-                                        )
-                                    }
-                                }
-                            }
-                            .goatRouteDestinations()
-                    }
-                }
-                .navigationSplitViewStyle(.balanced)
-                // The split view's own trailing column, as RN's UIKit inspector column is the split controller's
-                // (`createWorkspaceStackNavigator.ios.tsx:364-382`): pages pushed in the detail column do not hide it.
-                .workspaceFilesInspector(viewModel)
+        let shownCompactColumn: NavigationSplitViewColumn = navigator.path.isEmpty ? .sidebar : .detail
+        NavigationSplitView(
+            columnVisibility: splitVisibility(suppressed: suppressed), preferredCompactColumn: compactColumn(shownCompactColumn)
+        ) {
+            primaryColumn
+                .onAppear { if listPresence.appear(), collapsed { navigator.path.removeAll() } }
+                .onDisappear { listPresence.isOnScreen = false }
+                .toolbar(removing: .sidebarToggle)
+                .navigationSplitViewColumnWidth(
+                    min: WorkspaceInspectorLayout.listPaneMinWidth,
+                    ideal: listPaneWidth,
+                    max: max(WorkspaceInspectorLayout.listPaneMaxWidth, listPaneWidth)
+                )
+        } detail: {
+            // The first workspace page is the detail column's root, with no Back to the empty detail: RN
+            // detaches the empty screen while a page is open (`createWorkspaceStackNavigator.ios.tsx:401-403`).
+            NavigationStack(path: detailTail) {
+                detailRoot
+                    .toolbar { if !collapsed { detailToolbar } }
+                    .goatRouteDestinations()
             }
+        }
+        .navigationSplitViewStyle(.balanced)
+        // The split view's own trailing column, as RN's UIKit inspector column is the split controller's
+        // (`createWorkspaceStackNavigator.ios.tsx:364-382`): pages pushed in the detail column do not hide it.
+        .workspaceFilesInspector(viewModel, isFolded: collapsed || holdsFilesColumn)
+        .onChange(of: collapsed) { _, folded in Task { holdsFilesColumn = folded } }
+        // A window can be too narrow for two columns and still have a regular width.
+        .environment(\.horizontalSizeClass, collapsed ? .compact : .regular)
+        .background { WorkspacePageMotionReader(motion: pageMotion) }
+        .onChange(of: isNarrow) { _, narrow in
+            pageMotion.whenStill { collapsed = narrow }
         }
         .onAppear {
             restorePadSceneIfNeeded()
@@ -143,6 +136,28 @@ struct WorkspacePadShell: View {
     }
 
     private var commands: WorkspacePadCommands { WorkspacePadCommands(workspace: viewModel, collapsed: collapsed) }
+
+    @ToolbarContentBuilder
+    private var detailToolbar: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
+            Button {
+                withAnimation { columnVisibility = viewModel.toggledPadSidebar(from: columnVisibility) }
+            } label: {
+                Image(systemName: "sidebar.left")
+            }
+            .tint(palette.icon.color)
+            .accessibilityLabel(GoatL10n.sourceText("Toggle sidebar", locale: effectiveLocale))
+        }
+        if canOpenNewWindow, sceneSyncSnapshot.selectedThreadID != nil || sceneSyncSnapshot.settingsRouteRawValue != nil {
+            ToolbarItem(placement: .primaryAction) {
+                Button(action: openCurrentInNewWindow) {
+                    Image(systemName: "rectangle.badge.plus")
+                }
+                .tint(palette.icon.color)
+                .accessibilityLabel(GoatL10n.sourceText("Open in new window", locale: effectiveLocale))
+            }
+        }
+    }
 
     /// False while a sheet or popover covers the workspace, when the shell's shortcuts are off.
     private var isWorkspaceUnobstructed: Bool { commands.isUnobstructed }
@@ -176,7 +191,7 @@ struct WorkspacePadShell: View {
         case .togglePalette:
             viewModel.navigator.effects.dismissKeyboard()
             commandPalette = WorkspaceCommandPaletteModel(items: WorkspaceCommandPalette.items(
-                workspace: viewModel, commands: commands, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+                workspace: viewModel, commands: commands, locale: effectiveLocale
             ))
         case .focusSearch:
             if !collapsed, viewModel.inspectorSuppressesSidebar || columnVisibility == .detailOnly {
@@ -204,6 +219,8 @@ struct WorkspacePadShell: View {
         Binding(
             get: { WorkspaceSidebarChoice.shown(preferred: columnVisibility, suppressed: suppressed) },
             set: {
+                // Folding into one column is no choice of the person.
+                guard !collapsed else { return }
                 if WorkspaceSidebarChoice.needsReassert(written: $0, suppressed: suppressed) { visibilityReasserts += 1 }
                 columnVisibility = WorkspaceSidebarChoice.afterWrite($0, preferred: columnVisibility, suppressed: suppressed)
             }
@@ -231,6 +248,23 @@ struct WorkspacePadShell: View {
             set: { tail in
                 if let first = navigator.path.first {
                     navigator.path = [first] + tail
+                }
+            }
+        )
+    }
+
+    /// The column a window without room for two shows: the page when one is open, else the list. SwiftUI answers every step
+    /// back with the list, also a step onto a page below, so the pages close only when the list itself came back.
+    private func compactColumn(_ shown: NavigationSplitViewColumn) -> Binding<NavigationSplitViewColumn> {
+        let navigator = viewModel.navigator
+        return Binding(
+            get: { shown },
+            set: { column in
+                guard collapsed, column == .sidebar else { return }
+                if navigator.path.count == 1 || listPresence.isOnScreen {
+                    navigator.path.removeAll()
+                } else {
+                    listPresence.expect()
                 }
             }
         )
@@ -268,12 +302,7 @@ struct WorkspacePadShell: View {
                                     .workspaceFloatingGlass(palette, in: Circle(), interactive: true)
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel(
-                                GoatL10n.string(
-                                    .actionNewThread,
-                                    locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-                                )
-                            )
+                            .accessibilityLabel(GoatL10n.string(.actionNewThread, locale: effectiveLocale))
                         }
                     }
                 }
@@ -348,6 +377,97 @@ struct WorkspacePadShell: View {
             _ = GoatMultiWindowLauncher.openNewWindow(snapshot: snapshot)
         }
     }
+}
+
+/// Whether the list column is on the screen, and whether it is about to be: holding Back jumps over the pages to the list, which
+/// appears just after SwiftUI answers. A plain object, so that it draws nothing again.
+@MainActor
+private final class WorkspaceListPresence {
+    var isOnScreen = false
+    private var expectedUntil: ContinuousClock.Instant?
+
+    func expect() { expectedUntil = .now + .milliseconds(500) }
+
+    /// True when the list was expected.
+    func appear() -> Bool {
+        isOnScreen = true
+        defer { expectedUntil = nil }
+        return expectedUntil.map { .now < $0 } ?? false
+    }
+}
+
+/// Tells when no page slides in or out. A split view that folds or unfolds while one does loses the step back, and ends with
+/// nothing in either column of the wide window.
+@MainActor
+private final class WorkspacePageMotion {
+    private var next: (() -> Void)?
+    private var isWaiting = false
+    #if canImport(UIKit)
+    weak var view: UIView?
+    #endif
+
+    /// Runs the action when the pages are still, at once when they already are. A later action takes its place.
+    func whenStill(_ action: @escaping () -> Void) {
+        next = action
+        if !isWaiting { check() }
+    }
+
+    private func check() {
+        isWaiting = waitForPage()
+        guard !isWaiting else { return }
+        let action = next
+        next = nil
+        action?()
+    }
+
+    /// False when no page moves.
+    private func waitForPage() -> Bool {
+        #if canImport(UIKit)
+        guard let move = view?.window?.rootViewController.flatMap(Self.pageTransition(in:)) else { return false }
+        // The next turn, when UIKit has put the page in its place.
+        return move.animate(alongsideTransition: nil) { [weak self] _ in Task { self?.check() } }
+        #else
+        return false
+        #endif
+    }
+
+    #if canImport(UIKit)
+    /// A window that turns or is resized has a transition too, without a page that leaves.
+    private static func pageTransition(in controller: UIViewController) -> (any UIViewControllerTransitionCoordinator)? {
+        if controller is UINavigationController, let move = controller.transitionCoordinator, move.viewController(forKey: .from) != nil {
+            return move
+        }
+        return controller.children.lazy.compactMap(pageTransition(in:)).first
+    }
+    #endif
+}
+
+/// Gives `WorkspacePageMotion` a view in the window of the workspace.
+private struct WorkspacePageMotionReader: View {
+    let motion: WorkspacePageMotion
+
+    var body: some View {
+        #if canImport(UIKit)
+        Reader(motion: motion).allowsHitTesting(false).accessibilityHidden(true)
+        #else
+        Color.clear
+        #endif
+    }
+
+    #if canImport(UIKit)
+    private struct Reader: UIViewRepresentable {
+        let motion: WorkspacePageMotion
+
+        func makeUIView(context: Context) -> UIView {
+            let view = UIView()
+            view.isUserInteractionEnabled = false
+            motion.view = view
+            return view
+        }
+
+        func updateUIView(_ view: UIView, context: Context) { motion.view = view }
+    }
+    #endif
 }
 
 /// RN `WorkspaceEmptyDetail` (`features/layout/WorkspaceEmptyDetail.tsx:11-79`), which leaves Inbox and Library blank. Here

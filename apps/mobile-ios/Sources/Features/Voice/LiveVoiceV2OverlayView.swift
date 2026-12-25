@@ -254,7 +254,7 @@ public struct LiveVoiceV2OverlayView: View {
     private var headerBar: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(target.title)
+                Text(target.shownTitle(locale))
                     .font(GoatTokens.Typography.headerTitle)
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)

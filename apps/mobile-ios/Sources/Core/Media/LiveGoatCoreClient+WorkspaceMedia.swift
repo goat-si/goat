@@ -37,7 +37,7 @@ extension LiveGoatCoreClient {
             return (machine, socket)
         }
         guard canReadWorkspaceMedia(environmentID: env) else {
-            throw GoatCoreError.rpcFailure(message: "Workspace media access is not permitted.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Workspace media access is not permitted."))
         }
 
         let resolvedRoot = resolveThreadWorkspaceRoot(
@@ -178,7 +178,7 @@ extension LiveGoatCoreClient {
             return (cwd: "~", relativePath: path)
         }
         // Fail closed for relative paths when the thread's workspace root is unknown (matches RN mediaMethods.ts:320-325).
-        throw GoatCoreError.rpcFailure(message: "Workspace context is unavailable for '\(path)'.")
+        throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Workspace context is unavailable for '\(path)'."))
     }
 
     /// Keeps a file that no thread names, such as a note attachment (`LiveGoatCoreClient+Notes`), beside the machine folders.

@@ -169,8 +169,7 @@ extension LiveGoatCoreClient {
     /// Puts a visible entry where a line is missing.
     private static func marking(_ seqs: [UInt64], in pageJSON: String?, threadID: String) -> String {
         var root = LiveGoatCoreClientProjections.parseJSONObject(pageJSON) ?? ["type": "page", "threadId": threadID, "hasMore": false]
-        let text = GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
-            ? "이 항목은 너무 커서 휴대폰에서 불러올 수 없습니다." : "This item is too large to load on this phone."
+        let text = GoatL10n.sourceText("This item is too large to load on this phone.")
         let kept = (root["lines"] as? [[String: Any]]) ?? []
         // The entry takes the time of the line before it, so it sorts where the missing line was.
         let time = kept.last?["at"]

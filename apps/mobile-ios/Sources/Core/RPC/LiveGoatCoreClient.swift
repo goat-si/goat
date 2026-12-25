@@ -340,7 +340,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
 
     public func launchBotPrompt(botID: String, prompt: String, modelID: String?) async throws -> ThreadSummary {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw GoatCoreError.rpcFailure(message: "Enter a prompt before launching.") }
+        guard !trimmed.isEmpty else { throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Enter a prompt before launching.")) }
         let envID = try resolveEnvironmentID(explicit: nil)
         let raw = try await performCanonicalRPC(
             environmentID: envID, method: "start_thread",
