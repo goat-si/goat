@@ -1,6 +1,7 @@
 //! Phone automation calls through the attached phone engine.
 use super::*;
 use crate::screen;
+use goat2_host_kit::locked::Locked as _;
 
 #[path = "phone_call_helpers.rs"]
 mod helpers;
@@ -69,7 +70,7 @@ impl CellState<'_> {
             record_screen_call(actions, &frame, &resp, call_started);
             return Ok(Flow::Continue);
         };
-        actions.lock().unwrap().note_phone(method);
+        actions.locked().note_phone(method);
         if method.is_effecting()
             && !matches!(
                 method,
@@ -113,11 +114,9 @@ impl CellState<'_> {
                     .unwrap_or_else(|| json!({}));
                 let target = frame.get("targetRef");
                 let argument_target = args.get("targetRef");
-                let binding =
-                    bindings
-                        .lock()
-                        .unwrap()
-                        .resolve_phone(turn_id, target, argument_target);
+                let binding = bindings
+                    .locked()
+                    .resolve_phone(turn_id, target, argument_target);
                 let targetless = matches!(
                     method,
                     PhoneMethod::PhoneBind | PhoneMethod::PhoneEmergencyStop
@@ -136,8 +135,8 @@ impl CellState<'_> {
                 }
                 let shot_source = binding.as_ref().map(shot_dedupe::phone_source);
                 {
-                    let held = images.lock().unwrap();
-                    bindings.lock().unwrap().settle_skip_unchanged(
+                    let held = images.locked();
+                    bindings.locked().settle_skip_unchanged(
                         shot_source.as_deref(),
                         &mut args,
                         &held,
@@ -150,7 +149,7 @@ impl CellState<'_> {
                         .iter()
                         .any(|s| s.get("method").and_then(Value::as_str) == Some("open_app"))
                     {
-                        actions.lock().unwrap().note_phone_launch();
+                        actions.locked().note_phone_launch();
                     }
                     if !steps.is_empty()
                         && steps.len()
@@ -190,7 +189,7 @@ impl CellState<'_> {
                 // the engine gets what is left of the cell's image budget and can shrink a
                 // screenshot to fit it. The running-total check after the call stays the hard cap.
                 let image_bytes_left = {
-                    let held = images.lock().unwrap();
+                    let held = images.locked();
                     let used: usize = held.iter().map(|i| i.bytes.len()).sum();
                     u32::try_from((app_limits.image_bytes as usize).saturating_sub(used))
                         .unwrap_or(app_limits.image_bytes)
@@ -237,7 +236,7 @@ impl CellState<'_> {
                     cursor_batch_hook,
                 };
                 if method.is_effecting() {
-                    landed.lock().unwrap().insert(call_id);
+                    landed.locked().insert(call_id);
                 }
                 let result = phone_engine.call(ctx, method, args).await;
                 let effect = match &result {
@@ -245,9 +244,9 @@ impl CellState<'_> {
                     Err(error) => error.effect(),
                 };
                 if effect.may_have_landed() {
-                    landed.lock().unwrap().insert(call_id);
+                    landed.locked().insert(call_id);
                 } else {
-                    landed.lock().unwrap().remove(&call_id);
+                    landed.locked().remove(&call_id);
                 }
                 match result {
                     Ok(mut reply) => {
@@ -457,7 +456,7 @@ impl CellState<'_> {
                             json!({"error":{"code":"reply_too_large","message":"The phone engine reply exceeded the cell's return limit.","effectStarted":landed_flag,"nothingSent":!landed_flag,"safety":{"possibleCommit":landed_flag}}})
                         } else if let Some(image) = reply.image.take() {
                             let landed_flag = reply.effect.may_have_landed();
-                            let mut held = images.lock().unwrap();
+                            let mut held = images.locked();
                             let total: usize = held.iter().map(|i| i.bytes.len()).sum();
                             let named = reply.value.get("imageRef").and_then(Value::as_str)
                                 == Some(image.image_ref.as_str());
@@ -478,7 +477,7 @@ impl CellState<'_> {
                                     .unwrap_or_else(|e| e.into_inner())
                                     .note_last_shot(shot_source, &image_ref, &held);
                                 if let Some((ref dev_label, ref bundle_id)) = noted_phone_target {
-                                    actions.lock().unwrap().note_phone_target(
+                                    actions.locked().note_phone_target(
                                         dev_label.as_deref(),
                                         bundle_id.as_deref(),
                                     );
@@ -488,8 +487,7 @@ impl CellState<'_> {
                         } else {
                             if let Some((ref dev_label, ref bundle_id)) = noted_phone_target {
                                 actions
-                                    .lock()
-                                    .unwrap()
+                                    .locked()
                                     .note_phone_target(dev_label.as_deref(), bundle_id.as_deref());
                             }
                             wire_resp

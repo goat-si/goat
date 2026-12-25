@@ -1,5 +1,6 @@
 //! Journal steps: KV replies, lineages, request pins, replay decisions and recorded outcomes.
 use super::*;
+use goat2_host_kit::locked::Locked as _;
 
 impl CellJournalStore {
     /// Atomically replay or execute a KV operation and record its exact reply.
@@ -48,7 +49,7 @@ impl CellJournalStore {
         let now = now_epoch_ms();
         let fingerprint = step_fingerprint(path, args);
         let step_key = step_key(lineage_id, step_index);
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.conn.locked();
         let tx = conn.transaction().map_err(KvError::storage)?;
         let fenced: bool = tx
             .query_row(
@@ -346,7 +347,7 @@ impl CellJournalStore {
     /// Used by `execute_code_run` to fail closed when resuming an unknown or expired `lineageId`.
     pub fn has_lineage(&self, thread_id: &str, lineage_id: &str) -> bool {
         let now_ms = now_epoch_ms();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.locked();
         let row: Option<(i64, Option<i64>)> = conn
             .query_row(
                 "SELECT expires_at_ms, open_approval_until_ms
@@ -380,7 +381,7 @@ impl CellJournalStore {
     /// Durably register a fresh `(thread_id, lineage_id)` before running a new cell.
     pub fn create_lineage(&self, thread_id: &str, lineage_id: &str) {
         let now_ms = now_epoch_ms();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.locked();
         let _ = self.ensure_lineage_locked(&conn, thread_id, lineage_id, now_ms);
     }
 
@@ -398,7 +399,7 @@ impl CellJournalStore {
             let delta = until.saturating_duration_since(Instant::now());
             now_ms.saturating_add(duration_to_ms(delta))
         });
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.locked();
         let _ = self.ensure_lineage_locked(&conn, thread_id, lineage_id, now_ms);
         let _ = conn.execute(
             "INSERT OR REPLACE INTO code_cell_pins (request_id, thread_id, lineage_id)
@@ -422,7 +423,7 @@ impl CellJournalStore {
     /// so the agent can still resume after approval settles.
     pub fn unpin_for_request(&self, request_id: &str) {
         let now_ms = now_epoch_ms();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.locked();
         let target: Option<(String, String)> = conn
             .query_row(
                 "SELECT thread_id, lineage_id FROM code_cell_pins WHERE request_id = ?1",
@@ -460,7 +461,7 @@ impl CellJournalStore {
         let now_ms = now_epoch_ms();
         let fingerprint = step_fingerprint(path, args);
         let key = step_key(lineage_id, step_index);
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.locked();
 
         let row: Option<(i64, Option<i64>)> = conn
             .query_row(
@@ -549,7 +550,7 @@ impl CellJournalStore {
     ) -> Result<(), String> {
         let now_ms = now_epoch_ms();
         let result_json = serde_json::to_string(&result).unwrap_or_else(|_| "null".to_owned());
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.locked();
         let _ = self.ensure_lineage_locked(&conn, thread_id, lineage_id, now_ms);
         conn.execute(
             "INSERT OR REPLACE INTO code_cell_steps
@@ -603,7 +604,7 @@ impl CellJournalStore {
         key: String,
     ) -> Result<(), String> {
         let now_ms = now_epoch_ms();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.locked();
         let _ = self.ensure_lineage_locked(&conn, thread_id, lineage_id, now_ms);
         conn.execute(
             "INSERT OR REPLACE INTO code_cell_steps
@@ -647,7 +648,7 @@ impl CellJournalStore {
             args_summary,
         };
         let blocked_json = serde_json::to_string(&record).ok();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.locked();
         let _ = self.ensure_lineage_locked(&conn, thread_id, lineage_id, now_ms);
         let _ = conn.execute(
             "UPDATE code_cell_journals SET blocked_json = ?3 WHERE thread_id = ?1 AND lineage_id = ?2",
@@ -672,7 +673,7 @@ impl CellJournalStore {
     ) -> CellAbortSummary {
         let now_ms = now_epoch_ms();
         let (journal_id, all_keys) = {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.conn.locked();
             let journal_id = self.ensure_lineage_locked(&conn, thread_id, lineage_id, now_ms);
             let mut stmt = conn
                 .prepare(
@@ -725,7 +726,7 @@ impl CellJournalStore {
         lineage_id: &str,
     ) -> Vec<CodeCellCompletedStep> {
         let now_ms = now_epoch_ms();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.locked();
         let row: Option<(i64, Option<i64>)> = conn
             .query_row(
                 "SELECT expires_at_ms, open_approval_until_ms
