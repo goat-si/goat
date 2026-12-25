@@ -28,6 +28,9 @@ interface LiveVoiceAudioBridge {
      */
     suspend fun startCallAudio() = Unit
     fun setCaptureMuted(muted: Boolean)
+
+    /** Asks for the audio that another app took. A muted call wants it too, because its replies are heard. */
+    fun reclaimAudio() = Unit
     fun stopCapture()
     fun configurePlayback(sampleRateHz: Int) = Unit
     suspend fun configurePlaybackSuspended(sampleRateHz: Int) = configurePlayback(sampleRateHz)

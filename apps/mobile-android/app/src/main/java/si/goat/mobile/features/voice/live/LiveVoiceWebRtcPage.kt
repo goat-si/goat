@@ -109,7 +109,7 @@ internal fun liveMediaHtml(readsProvider: Boolean): String =
 private const val LIVE_MEDIA_SCRIPT = """
 const notify = data => window.GoatLiveMedia.postMessage(JSON.stringify(data));
 const readsProvider = __READS_PROVIDER__, providerEvents = new Set(__PROVIDER_EVENTS__);
-let peer, channel, stream, meter = null, context, analyser = null, samples = null, stopped = false, muted = true, speaker = true, cut = false;
+let peer, channel, stream, sender = null, renewing = false, renewed = false, meter = null, context, analyser = null, samples = null, stopped = false, muted = true, speaker = true, cut = false;
 const audio = document.querySelector('audio');
 function stopMeter(emitZero) {
   if (meter === null) return;
@@ -132,6 +132,55 @@ function apply() {
   if (stream) stream.getAudioTracks().forEach(t => { t.enabled = !muted; });
   syncMeter();
 }
+// The level of the microphone in use.
+function listen() {
+  try {
+    if (!context) context = new AudioContext();
+    const source = context.createMediaStreamSource(stream);
+    samples = new Float32Array(512);
+    const reader = context.createAnalyser();
+    source.connect(reader);
+    analyser = reader;
+    syncMeter();
+  } catch { stopMeter(true); analyser = null; }
+}
+function own(track) {
+  track.enabled = !muted;
+  track.onended = lost;
+}
+// The phone ended the microphone. A muted call opens a new one with Unmute, an open call at once, but only one time.
+function lost() {
+  if (stopped || muted) return;
+  if (renewed) return failed();
+  renewed = true;
+  renew();
+}
+async function renew() {
+  if (stopped || renewing || !sender || stream.getAudioTracks().some(t => t.readyState === 'live')) return;
+  renewing = true;
+  try {
+    const opened = await openMicrophone();
+    if (stopped) return opened.getTracks().forEach(t => t.stop());
+    stream = opened;
+    const track = opened.getAudioTracks()[0];
+    own(track);
+    await sender.replaceTrack(track);
+    if (!stopped) listen();
+  } catch (e) {
+    failed(microphoneError(e));
+  } finally {
+    renewing = false;
+  }
+}
+// Enabling a track starts nothing that the phone has stopped.
+function wake() {
+  renewed = false;
+  if (context && context.state !== 'running') context.resume().catch(() => {});
+  if (audio.srcObject && audio.paused) audio.play().catch(() => {});
+  renew();
+}
+const openMicrophone = () => navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true},video:false});
+const microphoneError = e => e && (e.name === 'NotAllowedError' || e.name === 'NotReadableError') ? e.name : undefined;
 function stop() {
   stopped = true;
   stopMeter(false);
@@ -147,10 +196,12 @@ function goatLiveCommand(raw) {
   const m = JSON.parse(raw);
   if (m.stop) return stop();
   if (stopped) return;
+  const wasMuted = muted;
   if (typeof m.mute === 'boolean') muted = m.mute;
   if (typeof m.speaker === 'boolean') speaker = m.speaker;
   if (typeof m.cut === 'boolean') cut = m.cut;
   apply();
+  if (wasMuted && !muted) wake();
   if (typeof m.answer === 'string' && peer) peer.setRemoteDescription({type:'answer',sdp:m.answer}).catch(() => failed());
   if (typeof m.provider === 'string' && channel && channel.readyState === 'open') channel.send(m.provider);
 }
@@ -179,23 +230,14 @@ async function start() {
     if (['disconnected','failed','closed'].includes(peer.connectionState)) failed();
   };
   peer.ontrack = e => { audio.srcObject = e.streams[0] || new MediaStream([e.track]); audio.play().catch(() => failed()); };
-  const opened = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true},video:false});
-  stream = opened;
+  stream = await openMicrophone();
   if (stopped) return stop();
-  stream.getAudioTracks().forEach(t => { t.enabled = !muted; t.onended = () => failed(); peer.addTrack(t,stream); });
+  stream.getAudioTracks().forEach(t => { own(t); sender = peer.addTrack(t,stream); });
   const offer = await peer.createOffer();
   await peer.setLocalDescription(offer);
   if (stopped) return;
   notify({offer:offer.sdp});
-  try {
-    context = new AudioContext();
-    const source = context.createMediaStreamSource(stream);
-    samples = new Float32Array(512);
-    const reader = context.createAnalyser();
-    source.connect(reader);
-    analyser = reader;
-    syncMeter();
-  } catch { analyser = null; }
+  listen();
 }
-start().catch(e => failed(e && (e.name === 'NotAllowedError' || e.name === 'NotReadableError') ? e.name : undefined));
+start().catch(e => failed(microphoneError(e)));
 """

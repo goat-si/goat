@@ -7,7 +7,6 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 import java.util.UUID
-import kotlin.coroutines.resume
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -17,7 +16,6 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.transformWhile
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import si.goat.mobile.core.auth.CoreActionResult
@@ -174,6 +172,10 @@ internal class AndroidLiveVoiceSpeaker(private val context: Context) : LiveVoice
     private var stops = 0
     private var isReady = CompletableDeferred<Boolean>()
 
+    /** The end of the words being read. An engine whose service went away never reports it, so [stop] does. */
+    @Volatile
+    private var reading: CompletableDeferred<Unit>? = null
+
     private suspend fun ready(): TextToSpeech? {
         val current = engine ?: TextToSpeech(context.applicationContext) { status -> isReady.complete(status == TextToSpeech.SUCCESS) }.also { created ->
             engine = created
@@ -191,26 +193,37 @@ internal class AndroidLiveVoiceSpeaker(private val context: Context) : LiveVoice
         if (words.isEmpty()) return
         val stopsBefore = stops
         val speech = ready() ?: return
-        if (stops != stopsBefore) return
         speech.language = Locale.getDefault()
-        suspendCancellableCoroutine { done ->
-            val finish = { if (done.isActive) done.resume(Unit) }
-            speech.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) = Unit
-                override fun onError(utteranceId: String?, errorCode: Int) = finish()
-                override fun onDone(utteranceId: String?) = finish()
-                override fun onStop(utteranceId: String?, interrupted: Boolean) = finish()
+        val id = UUID.randomUUID().toString()
+        val done = CompletableDeferred<Unit>()
+        // The end of older words can arrive late, and it must not open the microphone while these are read.
+        val finish = { ended: String? -> if (ended == id) done.complete(Unit) }
+        speech.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) = Unit
+            override fun onError(utteranceId: String?, errorCode: Int) { finish(utteranceId) }
+            override fun onDone(utteranceId: String?) { finish(utteranceId) }
+            override fun onStop(utteranceId: String?, interrupted: Boolean) { finish(utteranceId) }
 
-                @Deprecated("Android calls it before version 5.0 only")
-                override fun onError(utteranceId: String?) = finish()
-            })
-            done.invokeOnCancellation { speech.stop() }
-            if (speech.speak(words, TextToSpeech.QUEUE_FLUSH, Bundle(), UUID.randomUUID().toString()) != TextToSpeech.SUCCESS) finish()
+            @Deprecated("Android calls it before version 5.0 only")
+            override fun onError(utteranceId: String?) { finish(utteranceId) }
+        })
+        reading = done
+        var isOver = false
+        try {
+            if (stops != stopsBefore) return
+            if (speech.speak(words, TextToSpeech.QUEUE_FLUSH, Bundle(), id) != TextToSpeech.SUCCESS) return
+            done.await()
+            isOver = stops == stopsBefore
+        } finally {
+            reading = null
+            // A stop that came just before the engine took the words did not reach them.
+            if (!isOver) speech.stop()
         }
     }
 
     override fun stop() {
         stops++
+        reading?.complete(Unit)
         engine?.stop()
     }
 
