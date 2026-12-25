@@ -183,6 +183,7 @@
   "botHome.routineSucceeded": "Последний запуск прошёл успешно",
   "botHome.routineSwitchLabel": "Запускать «{title}» по расписанию",
   "botHome.routineToggleFailed": "Не удалось обновить «{title}»: {reason}",
+  "botHome.routinesCompleted": "Завершено ({count})",
   "botHome.routinesError": "Не удалось загрузить рутины.",
   "botHome.routinesLoading": "Загрузка рутин",
   "botHome.routinesNew": "Новая рутина",

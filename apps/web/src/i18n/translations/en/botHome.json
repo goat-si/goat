@@ -183,6 +183,7 @@
   "botHome.routineSucceeded": "Last run succeeded",
   "botHome.routineSwitchLabel": "Run {title} on schedule",
   "botHome.routineToggleFailed": "Couldn't update {title}: {reason}",
+  "botHome.routinesCompleted": "Completed ({count})",
   "botHome.routinesError": "Couldn't load routines.",
   "botHome.routinesLoading": "Loading routines",
   "botHome.routinesNew": "New routine",

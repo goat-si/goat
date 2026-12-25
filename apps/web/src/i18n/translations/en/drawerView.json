@@ -15,6 +15,7 @@
   "drawerView.handBackBrowserFailed": "Failed to hand back browser control.",
   "drawerView.invalidLocalPreview": "Desktop returned an invalid local preview URL.",
   "drawerView.jumpToLatest": "Jump to latest",
+  "drawerView.linkOpenHint": "Click to open",
   "drawerView.linksUnavailable": "Opening links is unavailable in this browser.",
   "drawerView.localPreviewDesktopOnly": "Local file preview is available in the GOAT desktop app.",
   "drawerView.moveCursorFailed": "Failed to move cursor",

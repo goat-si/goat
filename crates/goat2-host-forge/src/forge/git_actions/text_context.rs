@@ -1,7 +1,10 @@
 //! Read generation context without changing the real Git index or object database.
 use super::{GitActionError, non_interactive_env};
 use crate::worktree::git::{Git, GitCommandError, GitOptions};
-use std::io::Read;
+use goat2_engine_api::tagged_section::tagged_section;
+use goat2_host_skills::{
+    InstructionHead, WORKSPACE_INSTRUCTION_CLIP_BYTES, read_workspace_instruction_head,
+};
 use std::path::Path;
 
 pub(super) struct CommitContext {
@@ -719,69 +722,37 @@ pub(super) async fn read_style_examples_for_writer(git: &Git, cwd: &Path, claude
     if !subjects.is_empty() {
         parts.push(format!(
             "Recent commit subjects from this repository:\n{}",
-            subjects.join("\n")
+            super::text_generation::limit_context(&subjects.join("\n"), 8_000)
         ));
     }
     let agents = read_instruction_file(cwd, "AGENTS.md");
-    if let Some(content) = &agents
-        && !content.trim().is_empty()
-    {
-        parts.push(format!("Local AGENTS.md:\n{}", content.trim()));
-    }
-    if claude
-        && let Some(content) = read_instruction_file(cwd, "CLAUDE.md")
-        && !content.trim().is_empty()
-        && agents.as_deref().map(str::trim) != Some(content.trim())
-    {
-        parts.push(format!("Local CLAUDE.md:\n{}", content.trim()));
+    let claude = claude
+        .then(|| read_instruction_file(cwd, "CLAUDE.md"))
+        .flatten()
+        .filter(|claude| agents.as_ref() != Some(claude));
+    for (name, head) in [("AGENTS.md", agents), ("CLAUDE.md", claude)] {
+        parts.extend(head.map(|head| instruction_section(name, head)));
     }
     parts.join("\n\n")
 }
 
-pub(super) fn read_bounded_agents(reader: &mut impl Read) -> Option<String> {
-    let mut bytes = Vec::new();
-    reader.take(20_001).read_to_end(&mut bytes).ok()?;
-    if bytes.len() > 20_000 {
-        return None;
+/// An instruction file of the repository. GOAT 1 dropped a file over 20,000 bytes; its beginning is kept
+/// here, because that is where a project puts the rules that matter most.
+fn read_instruction_file(cwd: &Path, name: &str) -> Option<InstructionHead> {
+    let mut head =
+        read_workspace_instruction_head(cwd, Path::new(name), WORKSPACE_INSTRUCTION_CLIP_BYTES)
+            .ok()?;
+    if !head.is_clipped() {
+        head.text = head.text.trim().to_owned();
+        head.total_bytes = head.text.len() as u64;
     }
-    String::from_utf8(bytes).ok()
+    (!head.text.trim().is_empty()).then_some(head)
 }
 
-fn read_instruction_file(cwd: &Path, name: &str) -> Option<String> {
-    let root = std::fs::canonicalize(cwd).ok()?;
-    let candidate = root.join(name);
-    // v1 resolves repository-internal symlinks for either instruction file.
-    // Open the canonical target without following a final symlink and verify
-    // the opened inode against the canonical path before reading.
-    let candidate = std::fs::canonicalize(candidate).ok()?;
-    if candidate == root || !candidate.starts_with(&root) {
-        return None;
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    let mut file = options.open(&candidate).ok()?;
-    let opened = file.metadata().ok()?;
-    if !opened.is_file() || opened.len() > 20_000 {
-        return None;
-    }
-    let canonical = std::fs::canonicalize(candidate).ok()?;
-    if canonical == root || !canonical.starts_with(&root) {
-        return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let target = std::fs::metadata(canonical).ok()?;
-        if opened.dev() != target.dev() || opened.ino() != target.ino() {
-            return None;
-        }
-    }
-    read_bounded_agents(&mut file)
+/// The file as a section of the prompt it cannot close: it is text from the repository.
+fn instruction_section(name: &str, head: InstructionHead) -> String {
+    let section = tagged_section("repository_instructions", &head.into_prompt_text());
+    format!("Local {name}:\n{section}")
 }
 
 // v1 apps/server/src/vcs/commitConflictMarkers.ts:17-117 @ 064e2b2814d. A lone
