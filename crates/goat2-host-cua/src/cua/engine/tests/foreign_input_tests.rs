@@ -267,6 +267,14 @@ fn a_persons_input_counts_and_another_apps_does_not() {
     inputs.note_input(42, InputSource::Person);
     assert!(inputs.check(&thread, &bound, "press_key", &key).is_err());
     assert!(inputs.check(&thread, &bound, "bring_to_front", &key).is_ok());
+    // A drag between two elements goes by the elements, as a click on one does.
+    let mut rebound = BoundWindow::new(json!({"id": "t2", "generation": 1}), 42, 7, "App".into());
+    inputs.note_read(&thread, &mut rebound, SeenRead::PartOfTree);
+    let end = json!({"elementRef": {"id": "e1"}});
+    let drag = json!({"fromEnd": end, "toEnd": end});
+    let drag = drag.as_object().unwrap();
+    assert!(inputs.check(&thread, &rebound, "drag", drag).is_ok());
+    assert!(inputs.check(&thread, &bound, "drag", drag).is_err());
     // findText measures its points on a picture of its own.
     assert!(inputs.check(&thread, &bound, "click", &found).is_err());
     inputs.note_read(&thread, &mut bound, SeenRead::Found(vec![(10.0, 20.0)]));

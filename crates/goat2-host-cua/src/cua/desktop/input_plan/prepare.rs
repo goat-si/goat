@@ -171,6 +171,13 @@ pub fn prepare_with_path_return(
     } else {
         None
     };
+    if let Some(action) = &action {
+        // The guard judges the action that is sent, however the caller spelled it.
+        let name = crate::cua::desktop::tree_text::action_name(action);
+        guard_args
+            .to_mut()
+            .insert("action".into(), Value::String(name));
+    }
     let admission = {
         let view = GuardBound {
             clipboard_owned_by_cell,

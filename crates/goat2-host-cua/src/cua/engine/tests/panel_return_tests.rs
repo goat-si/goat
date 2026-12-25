@@ -339,6 +339,8 @@ async fn open_needs_the_send_flag_when_its_panel_is_not_listed() {
 async fn opening_a_file_in_a_chat_apps_open_panel_needs_the_send_flag() {
     for (sheet, action, guarded) in [
         ("open-panel", "open", true),
+        ("open-panel", "ax_open", true),
+        ("open-panel", "o-pen", true),
         ("save-panel", "open", false),
         ("open-panel", "press", false),
     ] {

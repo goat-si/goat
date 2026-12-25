@@ -163,7 +163,8 @@ what only it can see, and the host stops getting in its way.
    not verify the window (`request_accepted: true`, a `*_unverified` code), the answer is `unverifiable`, as an ordinary
    unproven input is today, and the cell goes on. `partial` is not used, because the cell turns it into
    `unknown_outcome` and halts (`child/replies.rs:143`). The answer never says that nothing was sent, names
-   `focused_window_id` when it is another window, and says a sheet or dialog may hold focus. No lease is granted.
+   `focused_window_id` when it is another window, and says a sheet or dialog may hold focus. It is a warning, because the
+   cell drops an extra next step on an ordinary reply. No lease is granted.
    `confirmed` with an open sheet comes with the driver patch.
    The change is in `engine/input.rs:362-368`: such a reply is read as an answer instead of an ambiguous error, before
    the check at line 705.
@@ -178,22 +179,19 @@ what only it can see, and the host stops getting in its way.
    - Accepted costs: an input, or a cell in a full slot queue, that waits longer than 10 s today and then works has to
      be retried. A Simulator reached both as an app and as a phone, or a browser reached both as an app and as a tab,
      sits in two lanes. The app lease and the phone's control lease still apply.
-5. **Another party's input makes an app read old.** Every thread has two marks per process and window, one for the tree
-   and one for the picture. They belong to the thread and not to a binding, so a new `screen.app()` call inherits them.
-   Input to a process sets both marks for every OTHER thread that has read a window of it. A person's live-view input sets
-   them for all threads. One helper does this at the four places that note such input today: the common send (single
-   inputs, menus, text selection and batches), select option, secret fill and live view.
-   - Only a new read of that window by that thread clears a mark. A full tree read clears only the tree's, a new picture
-     only the picture's. A query read, a further page of an earlier read and a cached zoom clear nothing. The tree rule
-     is the existing `fresh_window_read` (`child/app_call.rs`).
-   - These answer `stale_reference` with nothing sent: an element or window point while the tree is marked, a picture
-     point while the picture is marked, and a key, typing, scroll or menu command without an element while both are
-     marked.
-   - Check sites: `input()`, `invoke_menu` (`launch.rs`), `select_text` (`menu_select_wait.rs`), `plan_batch` for every
-     member (`action_batch.rs`), `option_params` (`dropdown_select.rs`) and `secret_fill.rs`.
-   - `bringToFront`, launch and release calls are allowed and clear nothing.
-   - A thread's own input never sets its own marks, in this cell or an earlier one. Tabs and phones need no such rule: a
-     tab is taken over and not shared, and a phone has a control lease.
+5. **Another party's input makes an app read old.** Built with counts and not with the two marks the audited plan named;
+   the code review judged the change. Every input to a process gets the next number, by thread, or by "a person" for the
+   live view. Every read keeps the number it was taken at: a tree with its binding and with its thread and window, a
+   picture with its region. Something seen is old once somebody else's input has a higher number.
+   - An element goes by its binding's tree, a window point by that and by the thread's last tree, a pixel by its own
+     picture, and a key, typing, scroll or menu command without an element by the newer of tree and picture.
+   - Old means `stale_reference` with nothing sent. A new `screen.app()` call, a second binding and an old picture named by
+     its region change nothing about that. A query read or a further page renews nothing. The points findText returned
+     count as fresh for exactly those points.
+   - Check sites: `input()`, `invoke_menu`, `select_text`, `plan_batch`, `option_params` and `secret_fill.rs`. Inputs are
+     counted at the common send, select option, secret fill and live view.
+   - `bringToFront`, launch and release calls are always allowed.
+   - Another thread's app lease already answers `app_busy` while that thread works. This rule covers the time after it.
 6. **Waits are reported.** The reply carries `timing` in ms (slot, child start, lane, run, finish), which adds up to
    the total. The stored cell gets one optional field, the waiting time, through the contract and its sanitizer.
    `note_cell_shown` waits at most 1 s.
@@ -209,10 +207,12 @@ what only it can see, and the host stops getting in its way.
 10. **Read the driver's real activation proof (H6).** A `bring_to_front` reply without `effect` is `confirmed` only with
     `status: "activated"`, `activated: true` and a `bring_to_front_*_verified` code. An explicit `effect` still wins.
 11. **Open in a chat app's Open panel needs `send: true`** (approved 2026-12-26). New restriction: today
-    `is_send_button` (`guards.rs:473`) matches only send and submit words. It covers the confirm button (`OKButton`) under
-    a sheet or panel that is an Open panel or cannot be told apart, by click or key. Save panels, Cancel, navigation and
-    ordinary alerts are not affected. Accepted cost: `send: true` rules out foreground delivery, so this button does not
-    get the foreground retry that decision 10 makes possible.
+    `is_send_button` (`guards.rs`) matches only send and submit words. It covers the confirm button (`OKButton`), by click or
+    key, everywhere but in a proven Save panel: a sheet whose actions the driver could not read is missing from its list,
+    and its button then hangs off the window. It also covers a named open or confirm action on a file in an Open or
+    unknown sheet. Cancel, navigation and ordinary alerts are not affected. Accepted costs: a Save panel the driver did not
+    list needs the flag too, and `send: true` rules out foreground delivery, so this button does not get the foreground
+    retry that decision 10 makes possible.
 
 Not adopted, with the coordinator's approval: changes to `finish_cell_windows` (no production caller) and
 `CALL_TIMEOUT` (not used by engine calls), `verify: true` by default, `list_tabs` retries. Splitting the engine lock is
@@ -267,7 +267,17 @@ holder proves that it holds the lane before any limit is armed. Time runs on the
 
 ## Verification Proofs
 
-NOT RUN: all tests; this entry is the Phase P plan.
+Plan audit: FAIL (6 P1), FAIL (3 P1), FAIL (1 P1), FAIL (2 P1), then PASS on `a6b900a186`. Code review: FAIL (1 P1, Open
+unguarded when its sheet is not listed), then PASS on `dd1da92bc5` with 0 P0 and 0 P1. All by an independent Opus 5.6
+reviewer at high effort, reading only.
+
+Each behavior had a test that failed first. The reported errors were reproduced as they were seen: Return without a
+target refused with `invalid_argument`, `bringToFront` behind a sheet ending the cell with `unknown_outcome`, and a cell
+that only lists apps waiting for another thread's input.
+
+Two `goat2-host-screen` tests fail on the lane machine three times out of three on the untouched base `f79941054c` as well:
+`resolve_thread_upload_roots_allows_workspace_scratch_and_downloads_and_blocks_personal_and_sibling` and
+`the_first_document_of_a_frame_is_watched_from_its_start`.
 
 NOT RUN: a probe of a real Open panel (D3, D4). A synthetic app with its own Open panel was started and removed on
 2026-12-26. The lane machine's shell has no Accessibility permission, and its GOAT is a server-only install that
@@ -281,6 +291,12 @@ real reply shapes, and its body carries this line.
 
 ## Open Gaps
 
+- A file row in an Open panel whose sheet the driver did not list: its named open action is not guarded, because it looks
+  like the same action in the chat list.
+- An input to a remote computer's app or phone takes the lane of the computer the cell runs on. The other computer has
+  no lane for it, as before.
+- The packaged app does not open the helper's agent session yet, so select option, closed menu press and findText do not
+  reach these checks there until that is wired (separate lane, 2026-12-26).
 - For the pin bump: the next driver never posts a raw Return to the Go to Folder sheet. When the sheet offers no element
   to act on, it refuses Return with nothing sent (driver lane, 2026-12-26). Its text should say to set the path on
   `PathTextField` and press Return on that element, or to press Escape. The code name is not known yet; until then the

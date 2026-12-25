@@ -178,6 +178,9 @@ fn relies_on(args: &Map<String, Value>) -> Reliance<'_> {
         .into_iter()
         .filter_map(record)
         .collect();
+    if !ends.is_empty() && ends.iter().all(|end| end.contains_key("elementRef")) {
+        return Reliance::Element;
+    }
     if in_window(args)
         || point.is_some_and(in_window)
         || ends
