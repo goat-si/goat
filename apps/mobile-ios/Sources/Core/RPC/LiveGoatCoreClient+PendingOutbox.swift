@@ -598,7 +598,9 @@ extension NativeOutboxEntryRecord {
         case "queued", "retry_scheduled": .queued; case "sending", "in_flight": .sending; case "failed", "failed_permanent": .failed(lastError ?? "")
         default: throw GoatCoreError.rpcFailure(message: "Unknown pending thread delivery state.")
         }
-        let ws = p["workspaceStrategy"] as? [String: Any], pid = p["projectId"] as? String ?? newTaskNoProjectStartLocationID
+        let ws = p["workspaceStrategy"] as? [String: Any]
+        // A task in a folder is queued with the folder alone.
+        let pid = p["projectId"] as? String ?? (p["cwd"] as? String).map(newTaskFolderStartLocationID(path:)) ?? newTaskNoProjectStartLocationID
         return NewTaskPendingCreation(
             messageId: messageID, outboxEntryID: entryID, threadRef: GoatThreadRef(environmentId: environmentID, threadId: scopeID),
             environmentId: environmentID, projectId: pid, projectTitle: projects.first { $0.id == pid }?.title, cwd: p["cwd"] as? String,

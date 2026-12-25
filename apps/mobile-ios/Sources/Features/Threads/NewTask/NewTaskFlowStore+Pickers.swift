@@ -90,6 +90,14 @@ extension NewTaskFlowStore {
 }
 
 extension NewTaskFlowStore {
+    /// The folders of a computer. One that is reached through another computer does not show them to a phone (`phone_policy.rs`).
+    func folderBrowser(on machine: NewTaskEnvironmentOption) -> NewTaskFolderBrowserModel {
+        let isReachedThroughAnother = (client as? any GoatCoreNewTaskFleetClient)?.fleetTarget(environmentId: machine.id) != nil
+        return NewTaskFolderBrowserModel(
+            client: LiveProjectFolderBrowsingClient(client: client), environmentID: machine.id, machine: machine.label, isListed: !isReachedThroughAnother
+        )
+    }
+
     /// Starts a "No project" thread on `environmentId` via `client.openScratchLocation`
     /// (`NewTaskRouteScreen.tsx:517-538`).
     @discardableResult

@@ -305,7 +305,8 @@ extension LiveGoatCoreClient {
         environmentID envID: String, threadID: String?, payloadObj queuedPayload: [String: Any],
         fallbackPayloadJSON queuedJSON: String, entryID: String? = nil, expectedAttachmentPathCount: Int = 0
     ) async throws -> (paramsJSON: String, attachments: [ThreadMessageAttachment]) {
-        let wirePayload = Self.outboxWirePayload(queuedPayload, environmentID: envID, entryID: entryID)
+        let placed = try await placedStart(queuedPayload, transportEnvironmentID: envID)
+        let wirePayload = Self.outboxWirePayload(placed ?? queuedPayload, environmentID: envID, entryID: entryID) ?? placed
         let payloadObj = wirePayload ?? queuedPayload
         let fallbackPayloadJSON = wirePayload.map { LiveGoatCoreClientProjections.encodeJSON($0) } ?? queuedJSON
         let containerRoots = ComposerDraftStore.ContainerRoots.current()
