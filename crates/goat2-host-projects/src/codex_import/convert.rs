@@ -21,7 +21,7 @@ const OUTPUT_MAX_BYTES: usize = 256 * 1024;
 const CHANGED_FILES_MAX: usize = 200;
 
 /// Starts of text Codex puts in a user message itself.
-const INJECTED: [&str; 14] = [
+const INJECTED: [&str; 15] = [
     "<environment_context",
     "<user_instructions",
     "<permissions",
@@ -35,6 +35,8 @@ const INJECTED: [&str; 14] = [
     "<apps_instructions",
     "<plugins_instructions",
     "<model_switch",
+    // A shell command the person ran; Codex does not count it as a turn.
+    "<user_shell_command",
     "# AGENTS.md instructions",
 ];
 

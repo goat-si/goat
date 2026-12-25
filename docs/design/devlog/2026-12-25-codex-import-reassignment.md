@@ -215,6 +215,11 @@ project folder, so a worktree keeps its scripts. The guide names the limit for m
   from a missing one, its conversation is left out with the reason `folder_not_responding`, and 60 s of waiting ends a batch.
 - P3: turns with only raw messages count when turns are taken back.
 
+**Round 4** (same reviewer, `11bb8af403`, the fix for round 3): PASS, 0 P0, 0 P1, 2 P2, 2 P3. Fixed after it: a share that fails
+with an error counts as not answering, a drive that drops out in a batch files nothing without its project, every wait for a folder
+counts, and a shell command run in Codex is no turn. One limit stays: a drive that stops between the bounded check and the project
+lookup right after it can still hold that import until the drive answers.
+
 Codex's rollback event was taken from its public source. No session file on the development Mac has one.
 
 ## Verification proofs

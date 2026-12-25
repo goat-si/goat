@@ -226,18 +226,26 @@ fn project_of(
 /// Finds or makes the project of a folder, once for each folder of a batch.
 struct ProjectIds<'a> {
     projects: &'a mut dyn Goat1Projects,
-    made: HashMap<String, Result<Option<ProjectId>, ()>>,
+    made: HashMap<String, Result<Option<ProjectId>, Why>>,
     created: u32,
 }
 
 impl ProjectIds<'_> {
-    /// The project's id, `None` when the folder is gone, or an error when it could not be made.
-    fn id(&mut self, folder: &ProjectFolder) -> Result<Option<ProjectId>, ()> {
+    /// The project's id, `None` when the folder is gone, or why the conversation has to stay out.
+    /// `answers` asks the folder again, because its drive can drop out in the middle of a batch.
+    fn id(
+        &mut self,
+        folder: &ProjectFolder,
+        answers: &dyn Fn(&Path) -> Option<bool>,
+    ) -> Result<Option<ProjectId>, Why> {
         if let Some(known) = self.made.get(&folder.root) {
             return known.clone();
         }
         let id = match self.projects.find(&folder.title, &folder.root) {
             ProjectChoice::Matched(id) => Ok(Some(id)),
+            ProjectChoice::Missing if answers(Path::new(&folder.root)).is_none() => {
+                return Err(Why::FolderNotResponding);
+            }
             ProjectChoice::Missing => Ok(None),
             ProjectChoice::WouldCreate | ProjectChoice::Created(_) => {
                 let id = ProjectId::new(format!("project_{}", uuid::Uuid::new_v4().simple()));
@@ -247,7 +255,7 @@ impl ProjectIds<'_> {
                         Ok(Some(id))
                     }
                     ProjectChoice::Matched(id) => Ok(Some(id)),
-                    ProjectChoice::WouldCreate | ProjectChoice::Missing => Err(()),
+                    ProjectChoice::WouldCreate | ProjectChoice::Missing => Err(Why::NotWritten),
                 }
             }
         };
@@ -360,7 +368,7 @@ fn stage(
     let cwd = cwd.unwrap_or(&host.default_cwd).to_owned();
     // Only now, with the file read once, is a project made for it.
     let project_id = match &project {
-        Some(folder) => projects.id(folder).map_err(|()| Why::NotWritten)?,
+        Some(folder) => projects.id(folder, host.folder)?,
         None => None,
     };
     let engine = (host.engine)(model.as_deref());
@@ -385,6 +393,8 @@ fn stage(
         workspace: None,
         client_request_id: None,
         request_hash: None,
+        // Unknown: Codex may have read Workspace data itself, so the host looks through the log.
+        google_workspace_connectors: None,
         engine: EngineConfig::new(engine.model_selection, host.runtime_mode.clone(), cwd),
         follow_up_mode: FollowUpMode::Steer,
     };

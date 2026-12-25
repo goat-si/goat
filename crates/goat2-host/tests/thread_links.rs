@@ -45,6 +45,7 @@ fn create(store: &LaneAStore, id: &str, ceiling: Option<BotSessionCapabilities>)
         engine,
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     };
     store.create(&ThreadId::from(id), created).unwrap();
 }

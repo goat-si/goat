@@ -423,6 +423,42 @@ fn a_silent_folder_leaves_its_conversation_for_later_and_the_others_whole() {
     assert!(card(1).project_id.is_some() && card(1).project_id != card(2).project_id);
 }
 
+/// The drive answers for the folder and is gone when its project is looked up.
+#[test]
+fn a_drive_that_drops_out_in_a_batch_files_nothing_without_its_project() {
+    struct Gone;
+    impl Goat1Projects for Gone {
+        fn find(&mut self, _: &str, _: &str) -> ProjectChoice {
+            ProjectChoice::Missing
+        }
+        fn create(&mut self, _: &ProjectId, _: &str, _: &str) -> ProjectChoice {
+            ProjectChoice::Missing
+        }
+    }
+    let f = Fixture::new();
+    f.simple(1, false);
+    let store = f.store();
+    let asked = std::cell::Cell::new(0);
+    let drops = |_: &Path| {
+        asked.set(asked.get() + 1);
+        (asked.get() == 1).then_some(true)
+    };
+    let mut away = host(&f, &codex_engine);
+    away.folder = &drops;
+    let report = import(&away, &store, &mut Gone, &[id(1)], &|_| {}).expect("import");
+    assert_eq!(reasons(&report), [(id(1), Why::FolderNotResponding)]);
+    assert_eq!(import_ids(&f, &store, &[id(1)]).imported, 1);
+}
+
+#[test]
+fn only_a_folder_that_is_not_there_counts_as_missing() {
+    let failed = |kind: std::io::ErrorKind| folders::told(Err(kind.into()));
+    assert_eq!(failed(std::io::ErrorKind::NotFound), Some(false));
+    assert_eq!(failed(std::io::ErrorKind::NotADirectory), Some(false));
+    assert_eq!(failed(std::io::ErrorKind::StaleNetworkFileHandle), None);
+    assert_eq!(failed(std::io::ErrorKind::TimedOut), None);
+}
+
 #[test]
 fn folders_are_not_asked_after_the_waiting_took_too_long() {
     let asked = std::cell::Cell::new(0);

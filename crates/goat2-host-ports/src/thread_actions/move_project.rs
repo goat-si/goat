@@ -26,6 +26,18 @@ fn refuse(message: &str) -> Refusal {
     Refusal::passing(Reason::NotAllowed, message)
 }
 
+pub fn missing() -> Refusal {
+    Refusal::passing(Reason::ThreadNotFound, "thread not found")
+}
+
+pub fn busy() -> Refusal {
+    Refusal::passing(Reason::ThreadRunning, BUSY)
+}
+
+pub fn internal(error: impl std::fmt::Display) -> Refusal {
+    Refusal::new(Reason::Internal, error.to_string())
+}
+
 /// Whether `card` may move. `with_main` is a side chat that goes along with its main thread; an
 /// archived one does too, because closing a side chat's tab archives it.
 pub fn check(

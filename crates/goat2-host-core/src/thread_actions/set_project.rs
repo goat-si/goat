@@ -4,25 +4,15 @@ use std::path::Path;
 
 use goat2_contracts::{ProjectId, RunId, RuntimeMode, ThreadCard, ThreadId};
 use goat2_host_ports::core::{branch::BranchTree, fork::source::read_source_lines};
-use goat2_host_ports::thread_actions::move_project::{self as rules, MoveTarget};
+use goat2_host_ports::thread_actions::move_project::{
+    self as rules, MoveTarget, busy, internal, missing,
+};
 
 use crate::api::Reason;
 use crate::core::Host;
 use crate::core::actor::Refusal;
 use crate::core::commands::workspace::canonical_bounded;
 use crate::worktree::{restore::card_is_busy, wiring::WorkspaceChangeGuard};
-
-fn missing() -> Refusal {
-    Refusal::passing(Reason::ThreadNotFound, "thread not found")
-}
-
-fn busy() -> Refusal {
-    Refusal::passing(Reason::ThreadRunning, rules::BUSY)
-}
-
-fn internal(error: impl std::fmt::Display) -> Refusal {
-    Refusal::new(Reason::Internal, error.to_string())
-}
 
 impl Host {
     /// Move a thread and its side chats to `project`, or out of its project. Every thread is

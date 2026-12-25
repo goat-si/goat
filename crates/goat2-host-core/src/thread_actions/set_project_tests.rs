@@ -105,6 +105,7 @@ impl Env {
             },
             follow_up_mode: FollowUpMode::Steer,
             bot_work_kind: None,
+            google_workspace_connectors: None,
         };
         edit(&mut created);
         self.host.create(&id, created).unwrap();

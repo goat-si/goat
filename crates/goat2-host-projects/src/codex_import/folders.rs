@@ -3,6 +3,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::fs::Metadata;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -17,16 +19,28 @@ pub enum Folder {
 /// The answers of one list or one import, each folder asked once.
 pub struct Folders<'a> {
     probe: &'a dyn Fn(&Path) -> Option<bool>,
-    /// Ask no more folders after this long without an answer.
+    /// Ask no more folders after waiting this long for their answers.
     patience: Option<Duration>,
     waited: Cell<Duration>,
     seen: RefCell<HashMap<PathBuf, Folder>>,
 }
 
-/// Whether `path` is a folder; nothing when its drive did not answer within five seconds.
+/// Whether `path` is a folder; nothing when its drive did not answer within five seconds or failed.
 pub fn answers(path: &Path) -> Option<bool> {
     let folder = path.to_owned();
-    goat2_engine_api::fs_gate::probe_blocking(path, move || folder.is_dir()).ok()
+    goat2_engine_api::fs_gate::probe_blocking(path, move || told(std::fs::metadata(folder)))
+        .ok()
+        .flatten()
+}
+
+/// Only an answer that nothing is there means so. A share that dropped fails in other ways.
+pub(super) fn told(answer: std::io::Result<Metadata>) -> Option<bool> {
+    match answer {
+        Ok(meta) => Some(meta.is_dir()),
+        Err(error) => {
+            matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory).then_some(false)
+        }
+    }
 }
 
 impl<'a> Folders<'a> {
@@ -39,7 +53,7 @@ impl<'a> Folders<'a> {
         }
     }
 
-    /// How long folders kept this run waiting without an answer.
+    /// How long this run waited for folders, whatever they answered.
     pub fn waited(&self) -> Duration {
         self.waited.get()
     }
@@ -55,11 +69,9 @@ impl<'a> Folders<'a> {
         let folder = match (self.probe)(path) {
             Some(true) => Folder::Present,
             Some(false) => Folder::Missing,
-            None => {
-                self.waited.set(self.waited() + asked.elapsed());
-                Folder::Silent
-            }
+            None => Folder::Silent,
         };
+        self.waited.set(self.waited() + asked.elapsed());
         self.seen.borrow_mut().insert(path.to_owned(), folder);
         folder
     }
