@@ -337,6 +337,11 @@ export function composerDraftLoading(key: string): boolean {
   return persistence.loading(key);
 }
 
+/** A long draft is stored but could not be read back here. The next write of this key replaces it. */
+export function composerDraftUnread(key: string): boolean {
+  return persistence.unread(key);
+}
+
 /** Runs `run` once this draft is read back or cannot be, at once when nothing is loading. Returns a cancel. */
 export function whenComposerDraftLoaded(key: string, run: () => void): () => void {
   return persistence.whenLoaded(key, run);

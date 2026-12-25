@@ -8,7 +8,7 @@ import { webT, type WebLocale } from "../i18n/index.ts";
 import { CodeCellApprovalContext } from "./CodeCellApprovalContext.tsx";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { newId } from "../host/client.ts";
-import { dockKeys } from "../dock/keptDocks.ts";
+import { dockKeys, useDockLoading } from "../dock/keptDocks.ts";
 import { useHostConnectionEpoch } from "../host/useHostConnectionEpoch.ts";
 import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 
@@ -75,6 +75,7 @@ export function useComposerDock(input: {
   );
   // A verified desktop owner's answers go with the drafts through a host restart and an app quit; others end with the client.
   const kept = threadId === null ? null : dockKeys(client, [input.machine?.nodeId, input.draftScope ?? threadId]);
+  const loading = useDockLoading(kept?.draftKey);
   const dock = useV1RequestDock({
     threadId,
     ...(input.machine ? { machine: input.machine } : {}),
@@ -140,6 +141,7 @@ export function useComposerDock(input: {
     cuaState: dock.cuaState,
     ...(dock.resumeComputerUsePause ? { resumeComputerUsePause: dock.resumeComputerUsePause } : {}),
     onInput: dock.onInput,
-    beforeSend: (text?: string) => (dock.active ? dock.submit(text) : Promise.resolve(true)),
+    // While the kept dock is still being read back the field may hold an answer: nothing goes out as a message.
+    beforeSend: (text?: string) => (loading ? Promise.resolve(false) : dock.active ? dock.submit(text) : Promise.resolve(true)),
   };
 }

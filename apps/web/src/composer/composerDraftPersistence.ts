@@ -80,6 +80,8 @@ export interface DraftPersistence {
   supersede(key: string, changed: boolean): boolean;
   /** This key's spilled draft is being read back: what the store holds for it says nothing yet. */
   loading(key: string): boolean;
+  /** Storage names a spilled draft for this key that could not be read back. A later page may still read it. */
+  unread(key: string): boolean;
   /** Runs `run` once this key's draft is read back or cannot be (at once when nothing is loading); returns a cancel. */
   whenLoaded(key: string, run: () => void): () => void;
   /** Forgets every pending write and what storage holds (tests: a new page). */
@@ -801,6 +803,7 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       return had;
     },
     loading,
+    unread: (key) => pending.has(key) && !loading(key),
     whenLoaded(key, run) {
       if (!loading(key)) {
         run();

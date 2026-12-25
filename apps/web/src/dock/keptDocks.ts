@@ -7,7 +7,7 @@
 // its bounds, its writes and its rules between windows. Secret, sign-in and handoff cards never enter it.
 import { useSyncExternalStore } from "react";
 import type { PendingUserInputDraftAnswer } from "@goat2/client/user-input-draft";
-import { composerDraftLoading, getComposerDraft, setComposerDraftText, whenComposerDraftLoaded } from "../composer/composerDraftStore.ts";
+import { composerDraftLoading, composerDraftUnread, getComposerDraft, setComposerDraftText, whenComposerDraftLoaded } from "../composer/composerDraftStore.ts";
 import type { HostClient } from "../host/client.ts";
 import { hostOwnerScopes } from "../host/hostIdentity.ts";
 import { joinTyped, registerTypedCarrier } from "../host/ownerHandover.ts";
@@ -39,6 +39,8 @@ export function dockKeys(client: HostClient, thread: ReadonlyArray<unknown>): { 
 export const keptDocks = new Map<string, KeptDock>();
 /** What the draft store held or got from this page, by draft key. */
 const storedHere = new Map<string, string>();
+/** Stored docks the disk did not give back: this page leaves them as they are, so a later one can still read them. */
+const unread = new Set<string>();
 
 /**
  * The stored dock is still being read back (a long message set aside for a question). Until it is here nobody knows
@@ -56,6 +58,7 @@ export function useDockLoading(draftKey: string | null | undefined): boolean {
 export function keptDock(key: string, draftKey?: string | null): KeptDock | undefined {
   const here = keptDocks.get(key);
   if (here || !draftKey) return here;
+  if (composerDraftUnread(draftKey)) unread.add(draftKey);
   const text = getComposerDraft(draftKey).text;
   storedHere.set(draftKey, text);
   try {
@@ -72,7 +75,7 @@ export function keptDock(key: string, draftKey?: string | null): KeptDock | unde
  */
 export function keepDock(key: string, dock: KeptDock, draftKey: string | null | undefined, open: ReadonlyArray<{ readonly requestId: string }> | null): void {
   keptDocks.set(key, dock);
-  if (!draftKey) return;
+  if (!draftKey || unread.has(draftKey)) return;
   const text = stored(dock, open && new Set(open.map((request) => request.requestId)));
   if (text === (storedHere.get(draftKey) ?? "")) return;
   storedHere.set(draftKey, text);
@@ -145,4 +148,5 @@ function joinAnswers(earlier: DockDrafts, typed: DockDrafts): DockDrafts {
 export function resetKeptRequestDocksForTests() {
   keptDocks.clear();
   storedHere.clear();
+  unread.clear();
 }

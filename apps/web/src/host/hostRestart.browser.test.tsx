@@ -13,8 +13,8 @@ import { preloadWorkspaceRoute } from "../app/workspaceRoutes.tsx";
 import { __resetCloudAccountStoreForTests, refreshCloudAccountStatus } from "../auth/cloudAccountClient.ts";
 import { flushDraftPersistence } from "../composerDraftIdb.ts";
 import { __releaseComposerAttachmentDraftsForTests } from "../composerAttachmentDrafts.ts";
-import { __resetComposerDraftStoreForTests, composerDraftKeyForThread, getComposerDraft, setComposerDraftText, useComposerDraft } from "../composer/composerDraftStore.ts";
-import { resetKeptRequestDocksForTests } from "../dock/keptDocks.ts";
+import { __resetComposerDraftStoreForTests, composerDraftKeyForThread, composerDraftLoading, getComposerDraft, setComposerDraftText, useComposerDraft } from "../composer/composerDraftStore.ts";
+import { keepDock, keptDock, resetKeptRequestDocksForTests } from "../dock/keptDocks.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
 import { UiStore, type UiState } from "../ui-state/uiState.ts";
 import { useComposerAttachmentUploads, type ComposerUploads } from "../useComposerAttachmentUploads.ts";
@@ -168,7 +168,8 @@ it("hands the next client a file whose write is not on disk yet", async () => {
 
 /** Text whose draft is over the size that moves it to IndexedDB. */
 const long = (label: string) => (label + " ").repeat(2_000).trim();
-const spilled = () => (localStorage.getItem("goat2:composer-drafts:v1") ?? "").split('"spill"').length - 1;
+const STORED = "goat2:composer-drafts:v1";
+const spilled = () => (localStorage.getItem(STORED) ?? "").split('"spill"').length - 1;
 
 /** A verified owner's client, the window's unconfirmed one after a restart, and the same owner's next one. */
 async function restartedClients(owner: string, removeItem?: () => void) {
@@ -201,12 +202,14 @@ it("puts back a long message set aside for a question answered elsewhere, never 
   let shown = { open: 0, text: "", asking: false, disabled: false, key: "" };
   let input: (text: string) => void = () => {};
   let show: (next: boolean) => void = () => {};
+  let send: () => Promise<boolean> = async () => false;
   function Composer() {
     const open = useThread("t-copy");
     const key = composerDraftKeyForThread("t-copy");
     const draft = useComposerDraft(key);
     const dock = useComposerDock({ threadId: "t-copy", openRequests: open.openRequests, requestItems: open.requestItems, hasOlder: false, draft: draft.text, setDraft: draft.setText });
     input = dock.onInput;
+    send = dock.beforeSend;
     shown = { ...shown, text: draft.text, asking: dock.active === "question", disabled: dock.inputDisabled, key };
     return null;
   }
@@ -234,28 +237,64 @@ it("puts back a long message set aside for a question answered elsewhere, never 
   await expect.poll(() => shown.text).toBe("the staging cache");
   await expect.poll(spilled, { timeout: 10_000 }).toBe(1);
 
-  // A new page while the question is open: it opens again with its answer, and the message still waits.
+  // The app quits here: a new page starts from what is on disk now, and nothing this page does later counts.
+  const disk = localStorage.getItem(STORED)!;
+  expect(disk).toContain("the staging cache");
   const reopen = () => {
     flushSync(() => show(false));
+    __resetComposerDraftStoreForTests({ clearStorage: true });
+    localStorage.setItem(STORED, disk);
     __resetComposerDraftStoreForTests();
     resetKeptRequestDocksForTests();
     flushSync(() => show(true));
   };
+  // While the question is open: it opens again with its answer, and the message still waits.
   reopen();
   expect(shown.disabled).toBe(true);
   await expect.poll(() => shown.disabled).toBe(false);
   expect(shown).toMatchObject({ asking: true, text: "the staging cache" });
 
   // Answered elsewhere while the app was closed.
-  await expect.poll(spilled, { timeout: 10_000 }).toBe(1);
   flushSync(() => show(false));
   add({ type: "request.resolved", requestId: "req-1", outcome: "answered" });
   restart();
   await expect.poll(() => shown.open, { timeout: 15_000 }).toBe(0);
   await expect.poll(() => app.client().storageScope?.startsWith("volatile:"), { timeout: 10_000 }).toBe(false);
+  // The disk does not answer: the chat opens for work, and the record nobody could read is not written over.
+  const get = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(() => { throw new DOMException("failed", "UnknownError"); });
   reopen();
+  await expect.poll(() => get.mock.calls.length).toBeGreaterThan(0);
+  await expect.poll(() => shown.disabled).toBe(false);
+  expect(await send()).toBe(true);
+  input("written while the disk failed");
+  await expect.poll(() => localStorage.getItem(STORED)).toContain("written while the disk failed");
+  expect(spilled()).toBe(1);
+  get.mockRestore();
+  reopen();
+  // Send does nothing while the field may still hold an answer.
+  expect(shown.text).toBe("the staging cache");
+  expect(await send()).toBe(false);
   await expect.poll(() => shown.text, { timeout: 5_000 }).toBe(message);
   expect(shown).toMatchObject({ asking: false, disabled: false });
+});
+
+it("leaves a set-aside message the disk did not give back for a later start, also when this one sets another aside", async () => {
+  const page_ = () => { __resetComposerDraftStoreForTests(); resetKeptRequestDocksForTests(); };
+  __resetComposerDraftStoreForTests({ clearStorage: true });
+  resetKeptRequestDocksForTests();
+  const [key, draftKey, message] = ["dock-unread", "owner-unread:dock:t-copy", long("set aside")];
+  keepDock(key, { drafts: {}, indexes: {}, message, shownMode: "q" }, draftKey, null);
+  await expect.poll(spilled, { timeout: 10_000 }).toBe(1);
+  const get = vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(() => { throw new DOMException("failed", "UnknownError"); });
+  page_();
+  await expect.poll(() => composerDraftLoading(draftKey)).toBe(false);
+  expect(keptDock(key, draftKey)?.message ?? null).toBeNull();
+  keepDock(key, { drafts: {}, indexes: {}, message: "another", shownMode: "q" }, draftKey, null);
+  expect(keptDock(key, draftKey)?.message).toBe("another");
+  get.mockRestore();
+  page_();
+  await expect.poll(() => composerDraftLoading(draftKey)).toBe(false);
+  expect(keptDock(key, draftKey)?.message).toBe(message);
 });
 
 it("joins what was typed meanwhile to a long earlier draft that is still being read back", async () => {
