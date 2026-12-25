@@ -46,7 +46,7 @@ object ApproveQrParser {
             else -> null
         }
         if (refusal != null) return if (isBlockedExternalApprovalDeepLink(raw)) ApproveQrClassification.Invalid(refusal) else null
-        return when (val scan = DirectSharedRuleUniFfi.approvalScan(raw, nowSec * 1000L)) {
+        return when (val scan = DirectSharedRuleUniFfi.approvalScan(raw, nowSec.coerceAtMost(Long.MAX_VALUE / 1000L) * 1000L)) {
             is RustApprovalScan.MeshJoin -> ApproveQrClassification.Valid(
                 ApproveQrPayload.MeshJoin(
                     scan.joinChallenge, scan.pubKeyHash, scan.meshId, scan.approverNodeId, scan.requestId, scan.expSec,

@@ -1,5 +1,5 @@
-//! Replays the search scores of the composer menus (`tests/fixtures/composer-scoring.json`). `ComposerScoringVectorTests.swift` and
-//! `ComposerScoringVectorsTest.kt` replay the same file, against the library or against the stand-in of a build without it.
+//! Replays the search scores of the composer menus (`tests/fixtures/composer-scoring.json`). `SharedRuleVectorTests.swift` and
+//! `SharedRuleVectorsTest.kt` replay the same file, against the library or against the stand-in of a build without it.
 
 use goat2_client_core::composer_subagent::{WeightedSearchField, score_composer_fields};
 use serde_json::{Value, json};

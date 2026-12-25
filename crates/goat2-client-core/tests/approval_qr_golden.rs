@@ -1,5 +1,5 @@
-//! Replays the approval code rules (`tests/fixtures/approval-qr.json`). `ApprovalQrVectorTests.swift` and `ApprovalQrVectorsTest.kt`
-//! replay the same file, against the library or against the stand-in of a build without it.
+//! Replays the approval code rules (`tests/fixtures/approval-qr.json`). `SharedRuleVectorTests.swift` and
+//! `SharedRuleVectorsTest.kt` replay the same file, against the library or against the stand-in of a build without it.
 
 use goat2_client_core::links::{
     ApprovalQrScan, ApprovalQrTarget, check_temp_web_origin, classify_approval_qr,

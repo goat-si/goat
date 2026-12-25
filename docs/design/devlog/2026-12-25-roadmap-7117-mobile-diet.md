@@ -72,7 +72,7 @@ Second version, after audit round 1. What changed and why is under Decisions.
 | Preferences, settings store | Kotlin store | default values in memory, and a write reports failure |
 | Redactor | Kotlin rules | a fixed placeholder, never the original text |
 
-  Each row gets a test that makes the native call fail.
+  Each row has a test of the object a release uses then. The step before it, the caught `LinkageError`, has no test.
 
 **W3. Smaller library.**
 - An export is removed only when neither app, `native/`, a smoke test, `crates/goat2-client-ffi/tests/bindgen.rs`, the Gradle gate
@@ -128,7 +128,8 @@ Push notifications, `GoatBotPageProjection*.swift`, `GoatBotReplyText.kt`, `apps
   `SnapshotRenderingSupport.swift` (66 lines). The nine files lost 213 lines and gained 9. Test functions: 7,193 before and after. The written assertion
   calls drop because the copies are gone. Every test still runs the same checks, and a failure now points at the calling test. The nine
   classes ran on the simulator with PNG output on: 20 tests, 0 failed, 32 feed and 90 Settings images written.
-- Android, the six Kotlin stand-ins moved to `src/coreStandIn`. Release sources (`src/main`) against 35f7f0c3a7: 651 lines added, 2,229 removed. Test functions 6,284
+- Android, the six Kotlin stand-ins moved to `src/coreStandIn`. They moved as text, except about ten lines
+  of the supervisor that lost their `!!` with the same behaviour. Release sources (`src/main`) against 35f7f0c3a7: 651 lines added, 2,229 removed. Test functions 6,284
   before and 6,295 after, assertion calls 36,144 and 36,175. `ThreadUiState.kt` 792 lines into 596 and 227, `ThreadsViewModelProjection.kt` 694 into 540 and 172.
 - Android, stubs, whole preview suite after the merge: 5,432 unit tests (24 skipped) and 727 Compose tests (1 skipped), 0 failed.
 - Android with the real library of this Mac, 657 tests around the moved code: 208 fail, 646 with 207 failures on the base sources. No test that passes on the base
@@ -246,6 +247,9 @@ Kept on purpose: `thread_window_ffi.rs` (SN-I3, SN-A3), `inline_marks_ffi.rs` (n
   resolve_pending_ask, set_active_tab, set_active_thread, set_group_scratch_projects, set_project_archived, set_project_grouping_mode,
   set_project_pinned, set_tab_frozen, set_thread_folder, set_turn_status, upsert_pending_approval, upsert_pending_ask, upsert_session_item,
   upsert_thread, workspace_default_drain_batch_bytes
+- 2026-12-25, final review of afe87e48b1 (independent, claude-opus-5-6 high, reading only): PASS, 0 P0, 0 P1, 1 P2, 4 P3. All five are fixed. The P2 was real: half an
+  emoji in the composer made the Android bindings throw `MalformedInputException`. Now it matches nothing, and an approval code with such text is refused. A clock too
+  large for milliseconds now makes a code expire. Both have a test that failed before the fix with the real library.
 
 ## Open Gaps
 

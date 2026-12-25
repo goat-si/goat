@@ -93,4 +93,26 @@ class SharedRuleVectorsTest {
         assertNull(ApproveQrParser.classify("goat2://pair?pen=abc\uFEFF", nowSec))
         assertNull(ApproveQrParser.classify("goat2://pair?pen=abc", -1L))
     }
+
+    /** A keyboard that deletes half of an emoji leaves text that is not valid Unicode, and the bindings cannot pass it on. */
+    @Test
+    fun brokenTextMatchesNothingAndApprovesNothing() {
+        val half = "/\uD83D"
+        rust.composerScore(half, "review", listOf(half), listOf(half to 0.5))
+        val code = approvalCode()
+        assertTrue(rust.approvalScan(code + half, 0L).let { it !is RustApprovalScan.TempWeb && it !is RustApprovalScan.MeshJoin })
+        assertTrue(ApproveQrParser.classify(code + half, 0L) !is ApproveQrClassification.Valid)
+        rust.isBlockedApprovalLink(half)
+        assertTrue(rust.webOriginRefusal("https://goat.ai$half", false) != null)
+    }
+
+    @Test
+    fun aClockTooLargeForMillisecondsMakesACodeExpire() {
+        for (nowSec in listOf(Long.MAX_VALUE / 1000 + 1, Long.MAX_VALUE)) {
+            assertTrue("$nowSec", ApproveQrParser.classify(approvalCode(), nowSec) is ApproveQrClassification.Expired)
+        }
+    }
+
+    private fun approvalCode() = cases("approval-qr.json", "scan")
+        .first { it.optJSONObject("expect")?.optString("scan") == "tempWeb" }.getJSONObject("input").getString("raw")
 }

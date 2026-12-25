@@ -7,30 +7,36 @@ import expo.modules.goatpenrs.core.approvalTempWebOriginRefusal as nativeApprova
 import expo.modules.goatpenrs.core.classifyApprovalQrPayload as nativeClassifyApprovalQrPayload
 import expo.modules.goatpenrs.core.composerScoreTriggerFields as nativeComposerScoreTriggerFields
 import expo.modules.goatpenrs.core.isBlockedApprovalDeepLink as nativeIsBlockedApprovalDeepLink
+import java.nio.charset.CharacterCodingException
 
-/** The shared rules through the generated bindings. Without the library an approval is refused and no row matches. */
+/**
+ * The shared rules through the generated bindings. Without the library an approval is refused and no row matches. The same goes for
+ * text that is not valid Unicode, such as half an emoji: the bindings throw on it before they reach the library.
+ */
 internal object DirectSharedRuleUniFfi : SharedRuleFfi {
-    private const val NO_LIBRARY = "The approval code cannot be checked on this phone"
+    private const val REFUSED = "The approval code cannot be checked on this phone"
+
+    private inline fun <T> checked(refused: T, call: () -> T): T =
+        try {
+            call()
+        } catch (_: LinkageError) {
+            refused
+        } catch (_: CharacterCodingException) {
+            refused
+        }
 
     override fun composerScore(query: String, primary: String, aliases: List<String>, secondary: List<Pair<String, Double>>): Double? =
-        try {
+        checked(null) {
             nativeComposerScoreTriggerFields(query, primary, aliases, secondary.map { FfiWeightedSearchField(it.first, it.second) })
-        } catch (_: LinkageError) {
-            null
         }
 
     override fun approvalScan(raw: String, nowMs: Long): RustApprovalScan =
-        try {
-            scan(nativeClassifyApprovalQrPayload(raw, nowMs.coerceAtLeast(0L).toULong()))
-        } catch (_: LinkageError) {
-            RustApprovalScan.Invalid(NO_LIBRARY)
-        }
+        checked(RustApprovalScan.Invalid(REFUSED)) { scan(nativeClassifyApprovalQrPayload(raw, nowMs.coerceAtLeast(0L).toULong())) }
 
-    override fun isBlockedApprovalLink(raw: String): Boolean =
-        try { nativeIsBlockedApprovalDeepLink(raw) } catch (_: LinkageError) { true }
+    override fun isBlockedApprovalLink(raw: String): Boolean = checked(true) { nativeIsBlockedApprovalDeepLink(raw) }
 
     override fun webOriginRefusal(origin: String, allowLoopback: Boolean): String? =
-        try { nativeApprovalTempWebOriginRefusal(origin, allowLoopback) } catch (_: LinkageError) { NO_LIBRARY }
+        checked(REFUSED) { nativeApprovalTempWebOriginRefusal(origin, allowLoopback) }
 
     private fun scan(native: FfiApprovalQrScan): RustApprovalScan = when (native) {
         is FfiApprovalQrScan.MeshJoin -> native.payload.let {
