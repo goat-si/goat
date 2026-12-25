@@ -115,13 +115,23 @@ public final class SettingsLegalViewModel {
     public func loadFailed(description: String, domain: String? = nil, code: Int? = nil) {
         if let domain, let code {
             if domain == NSURLErrorDomain && code == NSURLErrorCancelled { return }
-            if domain == "WebKitErrorDomain" && code == 102 { return }
+            if domain == "WebKitErrorDomain" && code == 102 {
+                // Without a reason of its own, as after an empty answer (HTTP 204), nothing would come on screen.
+                if failure == nil, progress > 0, !showsDocument { fail(.load("")) }
+                return
+            }
         }
         fail(.load(description))
     }
 
-    /// The process that draws the page ended, which leaves the web view white.
-    func pageProcessEnded() { fail(.load("")) }
+    /// The document itself has arrived. What it links, such as its style, may still be on the way.
+    func documentArrived() { showsDocument = true }
+
+    /// Ends a load that takes too long: the document stays when it is there, otherwise the page says that it did not load.
+    func loadTimedOut() {
+        guard progress > 0 else { return }
+        if showsDocument { progress = 0 } else { fail(.load("")) }
+    }
 
     private func fail(_ failure: Failure) {
         progress = 0

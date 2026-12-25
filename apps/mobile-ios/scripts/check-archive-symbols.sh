@@ -14,7 +14,7 @@ set -euo pipefail
 die() { echo "check-archive-symbols: $*" >&2; exit 1; }
 
 case "${1:-}" in
-  -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+  -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
   "") die "usage: check-archive-symbols.sh <path to .xcarchive>" ;;
 esac
 archive="${1%/}"
@@ -41,14 +41,13 @@ done < <(find "$archive/dSYMs" -path '*.dSYM/Contents/Resources/DWARF/*' -type f
 
 missing=0 count=0
 while IFS= read -r binary; do
-  case "$(file -b "$binary")" in *Mach-O*) ;; *) continue ;; esac
   count=$((count + 1))
   binary_uuids="$(uuids "$binary")"
   [ -n "$binary_uuids" ] || { echo "no UUID: ${binary#"$app"/}" >&2; missing=1; continue; }
   for uuid in $binary_uuids; do
     grep -q "^$uuid " <<<"$symbols" || { echo "no dSYM: ${binary#"$app"/} ($uuid)" >&2; missing=1; }
   done
-done < <(find "$app" -type f \( -perm -u+x -o -name '*.dylib' \))
+done < <(find "$app" -type f -exec file --mime-type {} + | sed -n -e 's/ (for architecture [^)]*)//' -e 's/: *application\/x-mach-binary.*//p' | sort -u)
 [ "$count" -gt 0 ] || die "no binary found in $app"
 [ "$missing" -eq 0 ] || die "the archive lacks dSYMs"
 

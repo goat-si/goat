@@ -210,8 +210,41 @@ struct Build33StoreHygieneTests {
         model.loadFinished(url: LegalDocumentURL.legal)
         #expect(!model.allowsNavigation(to: try #require(URL(string: "https://example.com/elsewhere"))))
         #expect(model.errorDetail == nil)
-        model.pageProcessEnded()
-        #expect(model.errorDetail == "The page could not be loaded.")
+    }
+
+    /// The style of a page can be late. A link tapped meanwhile, or the time limit, keeps the document that is there.
+    @MainActor
+    @Test func anArrivedDocumentStaysWhileItsStyleIsLate() throws {
+        let model = model()
+        model.loadStarted()
+        model.documentArrived()
+        #expect(!model.allowsNavigation(to: try #require(URL(string: "https://example.com/elsewhere"))))
+        #expect(model.failure == nil)
+        #expect(model.showsProgress)
+        model.loadTimedOut()
+        #expect(model.failure == nil)
+        #expect(!model.showsProgress)
+    }
+
+    @MainActor
+    @Test func aLoadWithoutADocumentEndsWithAReason() {
+        let slow = model()
+        slow.loadStarted()
+        slow.loadTimedOut()
+        #expect(slow.errorDetail == "The page could not be loaded.")
+        #expect(!slow.showsProgress)
+        // HTTP 204: WebKit reports only that the load was interrupted.
+        let empty = model()
+        empty.loadStarted()
+        empty.loadFailed(description: "Frame load interrupted", domain: "WebKitErrorDomain", code: 102)
+        #expect(empty.errorDetail == "The page could not be loaded.")
+        #expect(!empty.showsProgress)
+        // A limit that ends after the page is there changes nothing.
+        let done = model()
+        done.loadStarted()
+        done.loadFinished(url: LegalDocumentURL.legal)
+        done.loadTimedOut()
+        #expect(done.failure == nil)
     }
 
     @MainActor

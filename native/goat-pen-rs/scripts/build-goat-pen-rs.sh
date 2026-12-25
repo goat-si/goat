@@ -19,7 +19,8 @@
 # The slices are static libraries, not frameworks: Xcode copies an empty placeholder binary for a static framework into the
 # app and gives it a UUID of its own, for which App Store Connect then misses a dSYM. A library leaves nothing in the app
 # bundle. Its code is part of the app's binary, so the app's dSYM covers it: with file and line when Xcode archives on the
-# Mac that built the core (dsymutil reads target/), with function names otherwise.
+# Mac that built the core (dsymutil reads target/), with function names otherwise. The macOS slice is a library as well,
+# because an xcframework cannot hold both kinds.
 # apps/mobile-ios/scripts/check-archive-symbols.sh checks an archive.
 # macos needs neither the iOS SDK nor the iOS Rust targets and leaves ios/Vendor and its stamp alone. Its output has the
 # layout of ios/Vendor, so apps/mobile-ios/scripts/sync-goat-client-core.sh --source target/goat-pen-rs/macos/Vendor
@@ -271,45 +272,6 @@ verify_line_tables() {
   echo "verified: Rust line tables reach the dSYM ($(basename "$out"))"
 }
 
-# framework <out dir> <platform name> [framework root] [minimum OS key] [minimum OS]: the macOS slice, which only swift test links.
-framework() {
-  local out="$1" platform_name="$2" fw="${3:-$1}/GoatClientCoreFFI.framework"
-  local min_key="${4:-MinimumOSVersion}" min_os="${5:-$ios_min}"
-  rm -rf "$fw"
-  mkdir -p "$fw/Headers" "$fw/Modules"
-  libtool -static -o "$fw/GoatClientCoreFFI" "$out/goat2_client_ffi.o"
-  cp "$header" "$fw/Headers/GoatClientCoreFFI.h"
-  # A framework module: its header is found in Headers/, so Swift imports it as GoatClientCoreFFI (the generated
-  # bindings' canImport(GoatClientCoreFFI)). The generated non-framework map would not resolve inside a framework.
-  cat >"$fw/Modules/module.modulemap" <<'MODULEMAP'
-framework module GoatClientCoreFFI {
-    header "GoatClientCoreFFI.h"
-    export *
-    use "Darwin"
-    use "_Builtin_stdbool"
-    use "_Builtin_stdint"
-}
-MODULEMAP
-  cat >"$fw/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleDevelopmentRegion</key><string>en</string>
-  <key>CFBundleExecutable</key><string>GoatClientCoreFFI</string>
-  <key>CFBundleIdentifier</key><string>si.goat.GoatClientCoreFFI</string>
-  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleName</key><string>GoatClientCoreFFI</string>
-  <key>CFBundlePackageType</key><string>FMWK</string>
-  <key>CFBundleShortVersionString</key><string>1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
-  <key>CFBundleSupportedPlatforms</key><array><string>$platform_name</string></array>
-  <key>$min_key</key><string>$min_os</string>
-</dict>
-</plist>
-PLIST
-}
-
 # Apple slices ship with the profile's one codegen unit, for the smallest library. Splitting each crate compiles faster on
 # several cores: GOAT_PEN_RS_IOS_CODEGEN_UNITS=3 does that for a local build. The macOS slice follows it.
 # Cargo's job count is left at its default (all logical CPUs).
@@ -320,7 +282,7 @@ read_codegen_units() {
 
 # The macOS slice in $work/macos/slice, from the bindings already generated: the same prelink as the iOS slices.
 build_macos_slice() {
-  local slice="$work/macos/slice" fw name
+  local slice="$work/macos/slice" map
   read_codegen_units
   cargo_args=(--target "$macos_target")
   mobile_cargo staticlib "$apple_line_tables" "MACOSX_DEPLOYMENT_TARGET=$macos_min" "CARGO_PROFILE_RELEASE_MOBILE_CODEGEN_UNITS=$codegen_units"
@@ -329,20 +291,13 @@ build_macos_slice() {
   write_roots "$slice"
   prelink "$slice" "$repo_root/target/$macos_target/release-mobile/libgoat2_client_ffi.a" \
     "arm64-apple-macos$macos_min" macos "$macos_min" macosx
-  framework "$slice" MacOSX "$slice" LSMinimumSystemVersion "$macos_min"
-  fw="$slice/GoatClientCoreFFI.framework"
+  library "$slice"
+  map="$slice/lib/Headers/GoatClientCoreFFI/module.modulemap"
   # The app links the two system frameworks itself; a Swift package has no such setting, so the module asks for them.
-  # Any link line turns off Clang's automatic one for the framework itself, so that is named too.
-  awk '{ print } /^    export \*$/ { print "    link framework \"GoatClientCoreFFI\""; print "    link framework \"Security\""; print "    link framework \"CoreFoundation\"" }' \
-    "$fw/Modules/module.modulemap" >"$slice/module.modulemap"
-  grep -q 'link framework "Security"' "$slice/module.modulemap" || die "$fw: the module map does not link Security"
-  mv "$slice/module.modulemap" "$fw/Modules/module.modulemap"
-  # macOS frameworks are versioned bundles; Xcode rejects the flat iOS layout there.
-  mkdir -p "$fw/Versions/A/Resources"
-  mv "$fw/Info.plist" "$fw/Versions/A/Resources/"
-  mv "$fw/GoatClientCoreFFI" "$fw/Headers" "$fw/Modules" "$fw/Versions/A/"
-  ln -s A "$fw/Versions/Current"
-  for name in GoatClientCoreFFI Headers Modules Resources; do ln -s "Versions/Current/$name" "$fw/$name"; done
+  awk '{ print } /^    export \*$/ { print "    link framework \"Security\""; print "    link framework \"CoreFoundation\"" }' \
+    "$map" >"$slice/module.modulemap"
+  grep -q 'link framework "Security"' "$slice/module.modulemap" || die "$map does not link Security"
+  mv "$slice/module.modulemap" "$map"
 }
 
 build_macos() {
@@ -354,7 +309,7 @@ build_macos() {
   build_macos_slice
   local vendor="$work/macos/Vendor"
   mkdir -p "$vendor"
-  xcodebuild -create-xcframework -framework "$work/macos/slice/GoatClientCoreFFI.framework" \
+  xcodebuild -create-xcframework -library "$work/macos/slice/lib/libGoatClientCoreFFI.a" -headers "$work/macos/slice/lib/Headers" \
     -output "$vendor/GoatClientCoreFFI.xcframework" >/dev/null
   cp "$generated/GoatClientCore.swift" "$vendor/GoatClientCore.swift"
   [ "$(node "$scripts/link-state.cjs" fingerprint)" = "$build_fingerprint" ] || {
@@ -432,7 +387,7 @@ build_ios() {
   )
   if [ "$with_macos" -eq 1 ]; then
     build_macos_slice
-    slices+=(-framework "$work/macos/slice/GoatClientCoreFFI.framework")
+    slices+=(-library "$work/macos/slice/lib/libGoatClientCoreFFI.a" -headers "$work/macos/slice/lib/Headers")
   fi
   out="$module_dir/ios/Vendor/GoatClientCoreFFI.xcframework"
   rm -rf "$out" "$module_dir/ios/Vendor/GoatClientCoreFFI.stamp.json" "$module_dir/ios/Vendor/GoatClientCore.swift"

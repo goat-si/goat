@@ -19,7 +19,7 @@ Base 009d00126f. Findings of the App Store Connect upload of Build 31 and of the
 | Release build without the Rust core | `Package.swift` leaves a missing core out without a word, and the app then never reaches a computer. |
 | Live Activities declared | `NSSupportsLiveActivities` was set, but the widget extension that draws them is not embedded. |
 | Permission texts in English only | There was no `InfoPlist` catalog. |
-| Legal page | Its text was English only. It stayed blank when the first request led to another website, or when the process that draws the page ended. |
+| Legal page | Its text was English only. It stayed blank, with a spinner that did not end, when the first request led to another website or got an empty answer. |
 | Account deletion and the privacy link of the Google question | Both left the app for Safari, so the app could not notice a page that fails. |
 
 The archive was reproduced with a stand-in library on Xcode 27.0. As a static framework, the app held a `Frameworks/` entry whose UUID had no dSYM.
@@ -28,7 +28,8 @@ As a static library, nothing was embedded and the app's dSYM covered the library
 ## Decisions
 
 - **Static library in place of the framework.** This removes the binary without symbols. A second module map at the top of `Headers` would collide with
-  GhosttyKit's, so the headers have a folder of their own. The macOS slice, which only `swift test` links, stays a framework.
+  GhosttyKit's, so the headers have a folder of their own. The macOS slice is a library too, because an
+  xcframework cannot hold both kinds.
 - **Line tables only in the Apple builds.** The build script sets them for its Apple targets. `Cargo.toml` is unchanged, because the Android libraries use the
   same profile.
 - **Lines need the Mac that built the core.** dsymutil reads them from `target/`. An archive made on another Mac has the function names only.
@@ -40,6 +41,8 @@ As a static library, nothing was embedded and the app's dSYM covered the library
 - **Contact address.** pos090001@gmail.com, which the privacy policy and the deletion page on trygoat.ai name.
 - The Google apps stay closed. `googleDisconnectPurgeConfirmationUIImplemented` is still false.
 - The privacy manifest is unchanged. It covers user defaults, file timestamps, boot time and disk space.
+
+- **A page has 20 seconds.** After that the document stays if it has arrived, and otherwise the page gives the reason and the retry.
 
 ## PR/Branch Ledger
 

@@ -103,8 +103,8 @@ public struct SettingsLegalPage: View {
 
 #if os(iOS)
 struct LegalDocumentWebView: UIViewRepresentable {
-    /// WebKit waits a minute by default, with only a spinner on screen.
-    static let timeout: TimeInterval = 20
+    /// For the whole page. WebKit alone waits a minute for each file, with only a spinner on screen.
+    static let timeout: Duration = .seconds(20)
     let model: SettingsLegalViewModel
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
@@ -126,12 +126,16 @@ struct LegalDocumentWebView: UIViewRepresentable {
         guard context.coordinator.reloadGeneration != model.reloadGeneration || webView.url == nil else { return }
         context.coordinator.reloadGeneration = model.reloadGeneration
         model.loadStarted()
-        webView.load(URLRequest(url: model.documentURL, timeoutInterval: Self.timeout))
+        webView.load(URLRequest(url: model.documentURL))
+        context.coordinator.limitLoad(of: webView)
     }
+
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) { coordinator.deadline?.cancel() }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         let model: SettingsLegalViewModel
         var reloadGeneration = -1
+        fileprivate(set) var deadline: Task<Void, Never>?
 
         init(model: SettingsLegalViewModel) { self.model = model }
 
@@ -148,7 +152,18 @@ struct LegalDocumentWebView: UIViewRepresentable {
             model.loadFinished(url: webView.url ?? model.documentURL)
         }
 
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { model.pageProcessEnded() }
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { model.documentArrived() }
+
+        /// Stopping the load shows what has arrived.
+        func limitLoad(of webView: WKWebView) {
+            deadline?.cancel()
+            deadline = Task { [weak webView, model] in
+                try? await Task.sleep(for: LegalDocumentWebView.timeout)
+                guard !Task.isCancelled, let webView, model.showsProgress else { return }
+                webView.stopLoading()
+                model.loadTimedOut()
+            }
+        }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
             let nsError = error as NSError

@@ -82,12 +82,12 @@ src_swift="$src_dir/GoatClientCore.swift"
 [ -s "$src_xcf/Info.plist" ] || die "incomplete xcframework (missing Info.plist): $src_xcf"
 [ -s "$src_swift" ] || die "missing or empty Swift bindings: $src_swift"
 
-# An iOS slice is a static library. A static framework makes Xcode put a placeholder binary without a dSYM into the app.
-for old_slice in "$src_xcf"/ios-*/GoatClientCoreFFI.framework; do
-  [ ! -d "$old_slice" ] || die "xcframework has a framework slice for iOS: build it again with native/goat-pen-rs/scripts/build-goat-pen-rs.sh ios"
+# A slice is a static library. A static framework makes Xcode put a placeholder binary without a dSYM into the app.
+for old_slice in "$src_xcf"/*/GoatClientCoreFFI.framework; do
+  [ ! -d "$old_slice" ] || die "xcframework has framework slices of an older build: build it again with native/goat-pen-rs/scripts/build-goat-pen-rs.sh"
 done
-# The iOS libraries and the macOS framework that swift test links (the trailing slash traverses a symlinked xcframework).
-slice_count="$(find "$src_xcf/" -maxdepth 2 \( -name 'libGoatClientCoreFFI.a' -type f -o -name 'GoatClientCoreFFI.framework' -type d \) | wc -l | tr -d ' ')"
+# (The trailing slash traverses a symlinked xcframework.)
+slice_count="$(find "$src_xcf/" -maxdepth 2 -name 'libGoatClientCoreFFI.a' -type f | wc -l | tr -d ' ')"
 [ "$slice_count" -ge 1 ] || die "xcframework has no GoatClientCoreFFI slices: $src_xcf"
 
 dest_xcf="$dest_dir/GoatClientCoreFFI.xcframework"

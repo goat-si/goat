@@ -51,10 +51,31 @@ function shellFunction(name: string): string {
 }
 
 describe("the Rust core in the iOS app", () => {
+  it("makes one xcframework of the iOS and macOS slices, as ios --with-macos does", { skip: !onMac }, () => {
+    const root = tempDir("goat-pen-rs-slices-");
+    write(root, "one.c", "int one(void) { return 1; }\n");
+    write(root, "Headers/GoatClientCoreFFI/GoatClientCoreFFI.h", "int one(void);\n");
+    write(root, "Headers/GoatClientCoreFFI/module.modulemap", 'module GoatClientCoreFFI { header "GoatClientCoreFFI.h" }\n');
+    const slices = [["macosx", "arm64-apple-macos15.0"], ["iphoneos", "arm64-apple-ios18.0"]] as const;
+    const args = slices.flatMap(([sdk, target]) => {
+      const dir = NodePath.join(root, sdk);
+      NodeFS.mkdirSync(dir);
+      must("xcrun", ["--sdk", sdk, "clang", "-target", target, "-c", "one.c", "-o", sdk + "/one.o"], root);
+      must("xcrun", ["libtool", "-static", "-o", sdk + "/libGoatClientCoreFFI.a", sdk + "/one.o"], root);
+      return ["-library", sdk + "/libGoatClientCoreFFI.a", "-headers", "Headers"];
+    });
+    must("xcodebuild", ["-create-xcframework", ...args, "-output", "out/GoatClientCoreFFI.xcframework"], root);
+    write(root, "out/GoatClientCore.swift", "// bindings\n");
+    const synced = run("bash", [SYNC, "--source", NodePath.join(root, "out"), "--dest", NodePath.join(root, "Vendor")]);
+    assert.match(synced.output, /synced 2 slice\(s\)/);
+  });
+
   it("packages the iOS slices as static libraries, which leave no binary of their own in the app", () => {
     const ios = shellFunction("build_ios");
     assert.equal(ios.match(/-library "\$work\/ios\/(device|simulator)\/lib\/libGoatClientCoreFFI\.a" -headers /g)?.length, 2);
-    assert.doesNotMatch(ios, /-framework "\$work\/ios\//);
+    // xcodebuild refuses an xcframework with libraries and frameworks, so the macOS slice is a library as well.
+    assert.equal(BUILD.match(/-library "\$work\/macos\/slice\/lib\/libGoatClientCoreFFI\.a" -headers /g)?.length, 2);
+    assert.doesNotMatch(BUILD, /-framework "\$work/);
     // A module map at the top of Headers would collide with GhosttyKit's in Xcode's shared include folder.
     assert.match(shellFunction("library"), /"\$lib\/Headers\/GoatClientCoreFFI\/module\.modulemap"/);
   });
@@ -82,7 +103,7 @@ describe("the Rust core in the iOS app", () => {
     assert.match(sync().output, /has no GoatClientCoreFFI slices/);
 
     write(source, xcframework + "ios-arm64/libGoatClientCoreFFI.a", "!<arch>\n");
-    write(source, xcframework + "macos-arm64/GoatClientCoreFFI.framework/GoatClientCoreFFI", "!<arch>\n");
+    write(source, xcframework + "macos-arm64/libGoatClientCoreFFI.a", "!<arch>\n");
     const synced = sync();
     assert.equal(synced.status, 0, synced.output);
     assert.match(synced.output, /synced 2 slice\(s\)/);
@@ -91,7 +112,7 @@ describe("the Rust core in the iOS app", () => {
     write(source, xcframework + "ios-arm64-simulator/GoatClientCoreFFI.framework/GoatClientCoreFFI", "!<arch>\n");
     const refused = sync();
     assert.equal(refused.status, 1);
-    assert.match(refused.output, /framework slice for iOS/);
+    assert.match(refused.output, /framework slices of an older build/);
     assert.equal(NodeFS.existsSync(NodePath.join(dest, xcframework, "ios-arm64-simulator")), false);
   });
 
@@ -108,7 +129,7 @@ describe("the Rust core in the iOS app", () => {
     const link = (lines: boolean, ...objects: ReadonlyArray<string>) => {
       NodeFS.rmSync(NodePath.join(root, symbols), { recursive: true, force: true });
       must("xcrun", ["clang", "-c", lines ? "-gline-tables-only" : "-g0", "crates/goat2-client-ffi/src/lib.c", "-o", "lib.o"], root);
-      must("xcrun", ["clang", "-g", ...objects, "-o", app + "/App"], root);
+      must("xcrun", ["clang", ...objects, "-o", app + "/App"], root);
       must("xcrun", ["dsymutil", app + "/App", "-o", symbols], root);
     };
 
@@ -125,6 +146,8 @@ describe("the Rust core in the iOS app", () => {
     const other = app + "/Frameworks/Other.framework/Other";
     NodeFS.mkdirSync(NodePath.dirname(NodePath.join(root, other)), { recursive: true });
     NodeFS.copyFileSync(NodePath.join(root, "stub"), NodePath.join(root, other));
+    // A binary without the executable bit is checked too.
+    NodeFS.chmodSync(NodePath.join(root, other), 0o644);
     const withoutSymbols = check();
     assert.equal(withoutSymbols.status, 1);
     assert.match(withoutSymbols.output, /no dSYM: Frameworks\/Other\.framework\/Other \(/);

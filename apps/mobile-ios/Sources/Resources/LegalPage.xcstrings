@@ -98,7 +98,7 @@
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "문제가 계속되면 %@로 메일을 보내 주세요."
+            "value": "문제가 계속되면 %@으로 메일을 보내 주세요."
           }
         },
         "pt-BR": {
@@ -534,7 +534,7 @@
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "删除账户"
+            "value": "删除账号"
           }
         }
       }
