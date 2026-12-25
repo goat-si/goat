@@ -1,4 +1,14 @@
 {
+  "botChatTools.closedChats": "Closed chats",
+  "botChatTools.color.blue": "Blue",
+  "botChatTools.color.green": "Green",
+  "botChatTools.color.orange": "Orange",
+  "botChatTools.color.pink": "Pink",
+  "botChatTools.color.purple": "Purple",
+  "botChatTools.color.red": "Red",
+  "botChatTools.color.teal": "Teal",
+  "botChatTools.color.yellow": "Yellow",
+  "botChatTools.colored": "{title}, {color}",
   "botChatTools.export.app": "App: {name}",
   "botChatTools.export.artifact": "Artifact: {name}",
   "botChatTools.export.attachment": "Attachment: {name}",
@@ -28,6 +38,7 @@
   "botChatTools.exportChat": "Export chat…",
   "botChatTools.noClosedMatch": "No closed chat matches.",
   "botChatTools.noColor": "No color",
+  "botChatTools.openLimit": "{count} chats are open. Close one to open another.",
   "botChatTools.searchClosed": "Search closed chats",
   "botChatTools.tabColor": "Tab color",
   "botChatTools.tabMenu": "Chat tab"

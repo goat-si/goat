@@ -53,7 +53,7 @@ export function BotClosedChatsPicker({ anchor, chats, colorOf, onReopen, onDismi
   };
   return (
     <Popover open={open} onOpenChange={(next) => { if (!next) onDismiss(); }}>
-      <PopoverPopup anchor={anchor} align="end" padding="none" width="md" contentGrows aria-label={t("app.botChatTabs.closedChats")} data-closed-chats="">
+      <PopoverPopup anchor={anchor} align="end" padding="none" width="md" contentGrows aria-label={t("botChatTools.closedChats")} data-closed-chats="">
         <div className="p-2 pb-1">
           <Input
             size="sm"
@@ -70,7 +70,7 @@ export function BotClosedChatsPicker({ anchor, chats, colorOf, onReopen, onDismi
           />
         </div>
         {found.length === 0 ? <p role="status" className="px-3.5 pt-1 pb-3 text-xs text-muted-foreground">{t("botChatTools.noClosedMatch")}</p> : null}
-        <ul id={listId} role="listbox" aria-label={t("app.botChatTabs.closedChats")} className="m-0 max-h-80 list-none overflow-y-auto p-1 pt-0" hidden={found.length === 0}>
+        <ul id={listId} role="listbox" aria-label={t("botChatTools.closedChats")} className="m-0 max-h-80 list-none overflow-y-auto p-1 pt-0" hidden={found.length === 0}>
           {found.map((chat, at) => {
             const color = colorOf(chat.threadId);
             return (
@@ -86,7 +86,7 @@ export function BotClosedChatsPicker({ anchor, chats, colorOf, onReopen, onDismi
                 onClick={() => pick(chat.threadId)}
               >
                 {color ? <span className="bct-mark" data-color={color} /> : null}
-                <span className="min-w-0 flex-1 truncate">{color ? <span className="sr-only">{t(`app.botChatTabs.color.${color}`)} </span> : null}{chat.title}</span>
+                <span className="min-w-0 flex-1 truncate">{color ? <span className="sr-only">{t(`botChatTools.color.${color}`)} </span> : null}{chat.title}</span>
                 {chat.closedAt ? <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{shortTime(chat.closedAt, now())}</span> : null}
               </li>
             );

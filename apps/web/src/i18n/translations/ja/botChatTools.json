@@ -1,4 +1,14 @@
 {
+  "botChatTools.closedChats": "閉じたチャット",
+  "botChatTools.color.blue": "青",
+  "botChatTools.color.green": "緑",
+  "botChatTools.color.orange": "オレンジ",
+  "botChatTools.color.pink": "ピンク",
+  "botChatTools.color.purple": "紫",
+  "botChatTools.color.red": "赤",
+  "botChatTools.color.teal": "青緑",
+  "botChatTools.color.yellow": "黄",
+  "botChatTools.colored": "{title}、{color}",
   "botChatTools.export.app": "アプリ: {name}",
   "botChatTools.export.artifact": "アーティファクト: {name}",
   "botChatTools.export.attachment": "添付ファイル: {name}",
@@ -28,6 +38,7 @@
   "botChatTools.exportChat": "チャットを書き出す…",
   "botChatTools.noClosedMatch": "一致する閉じたチャットはありません。",
   "botChatTools.noColor": "色なし",
+  "botChatTools.openLimit": "チャットが {count} 件開いています。1 件閉じると別のチャットを開けます。",
   "botChatTools.searchClosed": "閉じたチャットを検索",
   "botChatTools.tabColor": "タブの色",
   "botChatTools.tabMenu": "チャットタブ"

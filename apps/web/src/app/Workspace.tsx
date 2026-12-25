@@ -16,7 +16,7 @@ import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenArtifactSourceThread, 
 import { useClient, useHostContext, useHostSelector, useMachineInterest } from "../host/HostProvider.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { botRows, type BotRowData } from "../host/store.ts";
-import { useBotChatSelection } from "../bot-home/BotChatTabs.tsx";
+import { useBotChatSelection } from "../bot-home/useBotChatSelection.tsx";
 import { runBotTabCommand } from "../ui-state/botTabCommands.ts";
 import { rememberBotChat } from "../bot-home/botChatTabs.ts";
 import { botNavigationIds, stepBotId } from "../ui-state/botNavigation.ts";

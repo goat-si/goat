@@ -6,6 +6,7 @@
 // boundary reloads the page once, and only the route rendering clears that guard (deferredSurface.ts reloadGuard).
 import type { ReactNode } from "react";
 import { BotChatSkeleton, BotThreadPanelSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
+import { BotChatTabsRoute } from "../bot-home/useBotChatSelection.tsx";
 import type { SplitThreadPane } from "../bot-home/SplitThreadPane.tsx";
 import type { WorkerPanel } from "../bot-home/WorkerPanel.tsx";
 import { RouteSidebarPlaceholder, RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
@@ -57,13 +58,13 @@ export const WorkerPanelRoute = deferredSurface<Parameters<typeof WorkerPanel>[0
   { pending: () => <BotThreadPanelSkeleton />, failed: ({ retry }) => <DeferredLoadFailedNotice retry={retry} /> },
 );
 
-const ROUTES: ReadonlyArray<DeferredSurface> = [BotChatRoute, ThreadModeRoute, SplitThreadPaneRoute, WorkerPanelRoute];
+const ROUTES: ReadonlyArray<DeferredSurface> = [BotChatRoute, BotChatTabsRoute, ThreadModeRoute, SplitThreadPaneRoute, WorkerPanelRoute];
 
 /** Fetches the route chunks the workspace draws for `state` (each fetched once), or null when it draws none of them. */
 export function preloadWorkspaceRoute(state: Pick<UiState, "mode" | "splitThreadId" | "panelThreadId">): Promise<void> | null {
   const routes =
     state.mode === "threads" ? [ThreadModeRoute]
-    : state.mode === "bots" ? [BotChatRoute, ...(state.splitThreadId ? [SplitThreadPaneRoute] : state.panelThreadId ? [WorkerPanelRoute] : [])]
+    : state.mode === "bots" ? [BotChatRoute, BotChatTabsRoute, ...(state.splitThreadId ? [SplitThreadPaneRoute] : state.panelThreadId ? [WorkerPanelRoute] : [])]
     : [];
   return routes.length === 0 ? null : Promise.all(routes.map((route) => route.preload())).then(() => undefined);
 }

@@ -1,4 +1,14 @@
 {
+  "botChatTools.closedChats": "Закрытые чаты",
+  "botChatTools.color.blue": "Синий",
+  "botChatTools.color.green": "Зелёный",
+  "botChatTools.color.orange": "Оранжевый",
+  "botChatTools.color.pink": "Розовый",
+  "botChatTools.color.purple": "Фиолетовый",
+  "botChatTools.color.red": "Красный",
+  "botChatTools.color.teal": "Бирюзовый",
+  "botChatTools.color.yellow": "Жёлтый",
+  "botChatTools.colored": "{title}, {color}",
   "botChatTools.export.app": "Приложение: {name}",
   "botChatTools.export.artifact": "Артефакт: {name}",
   "botChatTools.export.attachment": "Вложение: {name}",
@@ -28,6 +38,7 @@
   "botChatTools.exportChat": "Экспорт чата…",
   "botChatTools.noClosedMatch": "Нет подходящих закрытых чатов.",
   "botChatTools.noColor": "Без цвета",
+  "botChatTools.openLimit": "Открыто чатов: {count}. Закройте один, чтобы открыть другой.",
   "botChatTools.searchClosed": "Поиск по закрытым чатам",
   "botChatTools.tabColor": "Цвет вкладки",
   "botChatTools.tabMenu": "Вкладка чата"

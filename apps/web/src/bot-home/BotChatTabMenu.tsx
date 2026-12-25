@@ -56,7 +56,7 @@ export function BotChatTabMenu({ target, color, labels, onRename, onColor, onExp
         </MenuItem>
         <MenuSeparator />
         <MenuGroup>
-          <MenuGroupLabel>{t("botChatTools.tabColor")} · {color ? t(`app.botChatTabs.color.${color}`) : t("botChatTools.noColor")}</MenuGroupLabel>
+          <MenuGroupLabel>{t("botChatTools.tabColor")} · {color ? t(`botChatTools.color.${color}`) : t("botChatTools.noColor")}</MenuGroupLabel>
         </MenuGroup>
         <MenuRadioGroup
           className="grid grid-cols-9 gap-0.5 px-1 pb-1"
@@ -65,7 +65,7 @@ export function BotChatTabMenu({ target, color, labels, onRename, onColor, onExp
           onValueChange={(next: BotTabColor | "none") => onColor(threadId, next === "none" ? null : next)}
         >
           {BOT_TAB_COLORS.map((name) => (
-            <MenuRadioItem key={name} value={name} closeOnClick data-tab-color={name} aria-label={t(`app.botChatTabs.color.${name}`)} className={SWATCH}>
+            <MenuRadioItem key={name} value={name} closeOnClick data-tab-color={name} aria-label={t(`botChatTools.color.${name}`)} className={SWATCH}>
               <span className="bct-mark" data-size="swatch" data-color={name} />
             </MenuRadioItem>
           ))}
