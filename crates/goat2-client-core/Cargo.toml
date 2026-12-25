@@ -15,6 +15,7 @@ goat2-contracts.workspace = true
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 base64.workspace = true
 hmac.workspace = true
+icu_normalizer.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

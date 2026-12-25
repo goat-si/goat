@@ -178,6 +178,7 @@ pub(super) async fn post_phone_oauth_login(
             ),
         );
     };
+    let server = req.server.clone();
     match api.begin_login(req, &resolved.uri).await {
         Ok(res) => finish(
             &s,
@@ -196,10 +197,7 @@ pub(super) async fn post_phone_oauth_login(
         Err(err) => finish(
             &s,
             &headers,
-            json_response(
-                oauth_error_status(err),
-                json!({ "error": err, "message": err.message() }),
-            ),
+            super::transfer::login_failure(&*api, &server, err, oauth_error_status(err)),
         ),
     }
 }

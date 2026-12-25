@@ -193,3 +193,70 @@ fn a_traverse_only_ancestor_does_not_block_the_walk() {
     fs::set_permissions(&gate, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(loaded.unwrap().content, "behind a traverse-only folder\n");
 }
+
+#[test]
+fn a_long_file_keeps_its_beginning_within_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let read = |text: &str, max: usize| {
+        std::fs::write(dir.path().join("AGENTS.md"), text).unwrap();
+        read_workspace_instruction_head(dir.path(), Path::new("AGENTS.md"), max).unwrap()
+    };
+    // Exactly at the limit: whole, without a notice.
+    let max = WORKSPACE_INSTRUCTION_CLIP_BYTES;
+    let whole = "a".repeat(max);
+    let head = read(&whole, max);
+    assert!(!head.is_clipped());
+    assert_eq!(head.into_prompt_text(), whole);
+    // One byte over, in one line, in lines and in three-byte characters.
+    for text in [
+        "a".repeat(max + 1),
+        "- keep this rule\n".repeat(max / 10),
+        "규".repeat(max / 3 + 1),
+        "규칙\n".repeat(max / 5),
+    ] {
+        let head = read(&text, max);
+        assert!(head.is_clipped());
+        assert!(text.starts_with(&head.text));
+        assert!(head.text.len() > max * 9 / 10, "{}", head.text.len());
+        let kept = head.text.len();
+        let prompt = head.into_prompt_text();
+        assert!(prompt.len() <= max, "{}", prompt.len());
+        assert!(prompt.ends_with(&format!(
+            "[Truncated by GOAT: the first {kept} of {} bytes are shown. The rest was left out.]",
+            text.len()
+        )));
+        assert_eq!(read(&text, max).into_prompt_text(), prompt);
+    }
+    assert!(
+        read(&"- keep this rule\n".repeat(max / 10), max)
+            .text
+            .ends_with("- keep this rule")
+    );
+}
+
+#[test]
+fn a_long_file_that_is_not_text_is_refused() {
+    let mut bytes = b"rules\n".repeat(10_000);
+    bytes[100] = 0xff;
+    assert!(matches!(
+        read_head(bytes.as_slice(), bytes.len() as u64, 20_000),
+        Err(InstructionLoadError::InvalidUtf8)
+    ));
+}
+
+#[test]
+fn reading_stops_after_the_limit_even_if_the_file_grows() {
+    struct Growing(usize);
+    impl Read for Growing {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            buf.fill(b'x');
+            Ok(buf.len())
+        }
+    }
+    let mut growing = Growing(0);
+    let head = read_head(&mut growing, 5, 20_000).unwrap();
+    assert_eq!(growing.0, 20_001);
+    assert!(head.is_clipped());
+    assert!(head.into_prompt_text().len() <= 20_000);
+}

@@ -30,6 +30,8 @@ export interface ThreadSidePanelSlotProps {
   readonly onTaskMenu?: TaskRowMenu | undefined;
   readonly onEdit: () => void;
   readonly onRenameChat?: (() => void) | null | undefined;
+  /** Exports the chat on screen as Markdown; same bots as onRenameChat. */
+  readonly onExportChat?: (() => void) | null | undefined;
   readonly onOpenMemory: () => void;
   readonly onOpenMachines: () => void;
   readonly onOpenRoutines: () => void;

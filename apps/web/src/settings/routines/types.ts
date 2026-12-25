@@ -1,5 +1,5 @@
 import "../../i18n/groups/settingsRoutines.ts";
-import type { ScheduledTaskSchedule } from "@goat2/contracts-rs";
+import type { GateScriptTest, ScheduledTaskSchedule } from "@goat2/contracts-rs";
 import { t, type WebLocale } from "../../i18n/index.ts";
 import type {
   WebhookCapturedSample,
@@ -97,6 +97,8 @@ export interface RoutineEntry {
    * A bot owns a routine when this is its sessionThreadId (GOAT 1 botRoutines.ts: task.threadId === botThreadId).
    */
   readonly boundThreadId: string | null;
+  /** When the routine ends (RFC 3339); the host then turns it off. Null or absent without an end. */
+  readonly expiresAt?: string | null;
   /** Optional 0-token shell pre-check command run before waking the agent. */
   readonly gateScript?: string | null;
   /** Optional timeout (ms, 100..=120_000) for the pre-check command. */
@@ -145,6 +147,11 @@ export type RoutinesListResult =
       readonly message?: string;
     };
 
+export interface GateScriptTestInput {
+  readonly gateScript: string;
+  readonly gateTimeoutMs: number | null;
+}
+
 export type RoutinesMutationResult<T = void> =
   | { readonly ok: true; readonly routine?: T }
   | {
@@ -168,6 +175,8 @@ export interface RoutinesStorePort {
   setRoutineEnabled(id: string, enabled: boolean): Promise<RoutinesMutationResult<RoutineEntry>>;
   runRoutineNow(id: string): Promise<RoutinesMutationResult<RoutineEntry>>;
   deleteRoutine(id: string): Promise<RoutinesMutationResult>;
+  /** Runs the pre-check once without running the routine. */
+  testGateScript?(id: string, input: GateScriptTestInput): Promise<RoutinesMutationResult<GateScriptTest>>;
   rotateWebhookSecret?(id: string): Promise<RoutinesMutationResult<WebhookSecretRotateResult>>;
   replaceWebhookSigningSecret?(
     id: string,

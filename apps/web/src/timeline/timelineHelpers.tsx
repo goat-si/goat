@@ -3,12 +3,14 @@ import { use, type ReactNode } from "react";
 import { RunId, type OrchestrationV2RunStatus } from "@goat2/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import type { ChatMessage } from "../types.ts";
-import { HtmlRenderFrame } from "../components/chat/HtmlRenderFrame.tsx";
+import { HtmlRenderFrame } from "./deferredTimelineParts.tsx";
 import type { MessagesTimelineRow, TimelineLatestRun } from "../components/chat/MessagesTimeline.logic.ts";
 import { TimelineRowCtx } from "../components/chat/timelineRowContext.ts";
 import { screenCellImagesByToolItem } from "./screenCellThumbnails.tsx";
 import type { Goat2RunSummary, Goat2ThreadInput } from "./projectThread.ts";
-import { ComputerUseApprovalReceipt, ComputerUseEscStopHistoryLine, type CuaLocale } from "../cua/index.ts";
+import { ComputerUseApprovalReceipt } from "../cua/ComputerUseApprovalReceipt.tsx";
+import { ComputerUseEscStopHistoryLine } from "../cua/ComputerUseEscStopNotice.tsx";
+import type { CuaLocale } from "../cua/cuaCopy.ts";
 import type { ComputerUseHistoryEntry } from "./cuaReceipts.ts";
 
 export const RUN_STATUS: Record<string, OrchestrationV2RunStatus> = {

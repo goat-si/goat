@@ -17,7 +17,7 @@ import {
 } from "../src/engine/rig.ts";
 import { item } from "../src/engine/math.ts";
 import { FACE_SIZES, type RigMove } from "../src/engine/sizes.ts";
-import { FACE_STATES } from "../src/engine/still.ts";
+import { FACE_STATES, SHAPE_RISE } from "../src/engine/still.ts";
 import type { BotShape, FaceState } from "../src/engine/types.ts";
 import { SHAPES } from "../src/shapes.ts";
 import { GOAT_ART, GOAT_HEAD, GOAT_STROKE } from "./goat-art.ts";
@@ -246,9 +246,9 @@ function reach(outline: readonly Point[], centre: Point, angle: number): number 
 
 /**
  * The star's eyes lie on a small ball, which squeezes its mouth flat when it looks down, and the notches beside the
- * clover's stem cut the corners off. Both need the mouth higher up then.
+ * clover's stem cut the corners off. Both need the mouth higher up then. The others have little room below it in a nod.
  */
-const MOUTH_LIFT: Partial<Record<BotShape, number>> = { star: 2.6, clover: 5 };
+const MOUTH_LIFT: Partial<Record<BotShape, number>> = { star: 2.6, clover: 5, cat: 1.3, flower: 0.9, pebble: 0.6, ghost: 0.3 };
 
 function member(shape: BotShape): RigMember {
   const { body, eyes: rects } = SHAPES[shape];
@@ -269,9 +269,11 @@ function member(shape: BotShape): RigMember {
     if (row.length > 1) half = Math.min(half, (Math.max(...row) - Math.min(...row)) / 2);
   }
   const mouthLift = MOUTH_LIFT[shape];
+  const rise = SHAPE_RISE[shape];
   return {
     eyes,
     ...(mouthLift === undefined ? {} : { mouthLift }),
+    ...(rise === undefined ? {} : { rise }),
     roundScale: 0.89,
     ball: {
       centre: pair([(eyes[0][0] + eyes[1][0]) / 2, eyes[0][1] + 0.35]),

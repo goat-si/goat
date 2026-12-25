@@ -300,18 +300,6 @@ impl NativeClientHandle {
         })
     }
 
-    /// Drain pending Supervisor commands inside Rust, executing socket closes on Pen directly.
-    pub fn pump_supervisor_commands(
-        &self,
-        now_ms: u64,
-    ) -> Result<Vec<FfiSupervisorCommand>, FfiNativeClientError> {
-        self.inner.metrics.inc_ffi_call();
-        guard_ffi(|| {
-            let _ = self.inner.rpc.expire_deadlines(now_ms);
-            pump_supervisor_commands_internal(&self.inner, now_ms)
-        })
-    }
-
     /// Ingest one raw host JSON frame directly through the Rust-internal zero-ping-pong pipeline.
     pub fn ingest_raw_frame(
         &self,
@@ -331,38 +319,6 @@ impl NativeClientHandle {
                 now_ms,
             )
         })
-    }
-
-    /// Ingest a batch of raw host JSON frames in order inside one Rust call.
-    pub fn ingest_raw_batch(
-        &self,
-        environment_id: String,
-        socket_id: String,
-        attachment_epoch: u64,
-        frames: Vec<String>,
-        now_ms: u64,
-    ) -> Result<u64, FfiNativeClientError> {
-        self.inner.metrics.inc_ffi_call();
-        guard_ffi(|| {
-            let mut processed = 0u64;
-            for raw_json in frames {
-                let _ = self.inner.ingest_raw_frame_internal(
-                    &environment_id,
-                    &socket_id,
-                    attachment_epoch,
-                    raw_json,
-                    now_ms,
-                )?;
-                processed = processed.saturating_add(1);
-            }
-            Ok(processed)
-        })
-    }
-
-    /// Flush due OPT-7 coalescing windows and dirty sibling shell cards inside Rust.
-    pub fn flush_coalesced(&self, now_ms: u64) -> Result<u64, FfiNativeClientError> {
-        self.inner.metrics.inc_ffi_call();
-        guard_ffi(|| self.inner.flush_coalesced_internal(now_ms))
     }
 
     /// Read the active visible thread's incremental Markdown snapshot without crossing FFI per token.
@@ -514,11 +470,6 @@ impl NativeClientHandle {
         self.inner.metrics.snapshot()
     }
 
-    /// Reset atomic FFI boundary telemetry counters at the start of a benchmark window.
-    pub fn reset_ffi_metrics(&self) {
-        self.inner.metrics.reset();
-    }
-
     // ---- Subsystem handle accessors (100% backward-compatible direct access) ----
 
     pub fn pen_transport(&self) -> Arc<PenTransportManager> {
@@ -611,5 +562,57 @@ impl NativeClientHandle {
 
     pub fn notifications(&self) -> Arc<NotificationCoordinatorHandle> {
         Arc::clone(&self.inner.notifications)
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl NativeClientHandle {
+    /// Drain pending Supervisor commands inside Rust, executing socket closes on Pen directly.
+    pub fn pump_supervisor_commands(
+        &self,
+        now_ms: u64,
+    ) -> Result<Vec<FfiSupervisorCommand>, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| {
+            let _ = self.inner.rpc.expire_deadlines(now_ms);
+            pump_supervisor_commands_internal(&self.inner, now_ms)
+        })
+    }
+
+    /// Ingest a batch of raw host JSON frames in order inside one Rust call.
+    pub fn ingest_raw_batch(
+        &self,
+        environment_id: String,
+        socket_id: String,
+        attachment_epoch: u64,
+        frames: Vec<String>,
+        now_ms: u64,
+    ) -> Result<u64, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| {
+            let mut processed = 0u64;
+            for raw_json in frames {
+                let _ = self.inner.ingest_raw_frame_internal(
+                    &environment_id,
+                    &socket_id,
+                    attachment_epoch,
+                    raw_json,
+                    now_ms,
+                )?;
+                processed = processed.saturating_add(1);
+            }
+            Ok(processed)
+        })
+    }
+
+    /// Flush due OPT-7 coalescing windows and dirty sibling shell cards inside Rust.
+    pub fn flush_coalesced(&self, now_ms: u64) -> Result<u64, FfiNativeClientError> {
+        self.inner.metrics.inc_ffi_call();
+        guard_ffi(|| self.inner.flush_coalesced_internal(now_ms))
+    }
+
+    /// Reset atomic FFI boundary telemetry counters at the start of a benchmark window.
+    pub fn reset_ffi_metrics(&self) {
+        self.inner.metrics.reset();
     }
 }

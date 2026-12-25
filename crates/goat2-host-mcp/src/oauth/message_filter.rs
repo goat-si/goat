@@ -87,7 +87,7 @@ const ODD_LINE_ENDS: [char; 8] = [
 ];
 
 /// JSON text with those characters as escapes. They only stand inside strings, where an escape means the same.
-fn escape_line_ends(json: &str) -> String {
+pub(super) fn escape_line_ends(json: &str) -> String {
     let mut out = String::with_capacity(json.len());
     for c in json.chars() {
         if ODD_LINE_ENDS.contains(&c) {
@@ -253,7 +253,8 @@ impl MessageFilter {
         out
     }
 
-    fn event(&mut self, event: String) -> String {
+    /// What the engine gets of one whole event.
+    pub(super) fn event(&mut self, event: String) -> String {
         let odd = event.contains(ODD_LINE_ENDS);
         let Some(data) = event_data(&event) else {
             return if odd { String::new() } else { event };

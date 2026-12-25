@@ -26,7 +26,7 @@
   "setupChecklist.step.providers.action": "프로바이더 열기",
   "setupChecklist.step.providers.description": "대화를 시작할 수 있도록 프로바이더 CLI 로그인이나 모델을 설정해요.",
   "setupChecklist.step.providers.title": "AI 프로바이더 연결",
-  "setupChecklist.step.verify_connection.action": "머신 확인",
+  "setupChecklist.step.verify_connection.action": "기기 확인",
   "setupChecklist.step.verify_connection.description": "GOAT 호스트 통신이 온라인 상태인지 확인해요.",
   "setupChecklist.step.verify_connection.title": "실시간 호스트 연결 확인",
   "setupChecklist.title": "설정 체크리스트"

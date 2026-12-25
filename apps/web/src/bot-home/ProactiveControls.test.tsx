@@ -191,6 +191,18 @@ describe("briefing card", () => {
     expect(host.querySelector("[data-proactive-unread-dot]")).toBeNull();
   });
 
+  it("opens the settings of the rule that surfaced an item", async () => {
+    const seen: NavigateOptions[] = [];
+    setGoat2Navigator((options) => seen.push(options));
+    const { host } = mount(<ProactiveBriefingCard onOpenThread={() => {}} />);
+    await flush();
+    await click(host.querySelector("[data-proactive-show-more]"));
+    const links = host.querySelectorAll("[data-proactive-rule-settings]");
+    expect(links).toHaveLength(1);
+    await click(links[0] ?? null);
+    expect(seen).toEqual([{ to: "/settings/bots-channels", hash: "proactive-briefings" }]);
+  });
+
   it("marks the briefing read when Open PR is used", async () => {
     const { fake, host } = mount(<ProactiveBriefingCard onOpenThread={() => {}} />);
     await flush();

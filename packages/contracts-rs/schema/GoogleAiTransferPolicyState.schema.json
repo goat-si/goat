@@ -1,0 +1,82 @@
+{
+  "$defs": {
+    "GoogleAiTransferPolicy": {
+      "description": "How the host treats one provider sign-in for Google Workspace data.",
+      "enum": [
+        "personal_plan_confirm",
+        "free_gemini_blocked",
+        "commercial_or_api_confirm",
+        "local_only"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The policy of one provider sign-in, as shown to a person.",
+  "properties": {
+    "accountId": {
+      "description": "Opaque digest of the account; never an email or a key.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "canAttestPaidGeminiKey": {
+      "description": "True when the host can read the exact Gemini key, so a person can attest it is paid.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "fingerprint": {
+      "description": "Digest a consent or attestation is bound to. Absent when the sign-in cannot be identified.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "paidGeminiKeyAttested": {
+      "description": "True when a paid attestation of the current key is stored.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "planTier": {
+      "description": "Normalised plan or sign-in kind.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "policy": {
+      "$ref": "#/$defs/GoogleAiTransferPolicy"
+    },
+    "providerId": {
+      "description": "Provider type, for example antigravity or codex.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "providerInstanceId": {
+      "description": "Exact provider instance, or a reserved id for a voice or media key.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reason": {
+      "description": "One of [google_ai_transfer_reason], when there is something to explain.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "policy"
+  ],
+  "title": "GoogleAiTransferPolicyState",
+  "type": "object"
+}

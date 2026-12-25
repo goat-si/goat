@@ -35,6 +35,7 @@ async fn host_with_thread(dir: &std::path::Path, id: &ThreadId) -> Host {
                 engine: fixture.engine,
                 follow_up_mode: FollowUpMode::Followup,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -81,6 +82,7 @@ async fn stop(actor: &mpsc::UnboundedSender<Msg>) {
     actor
         .send(Msg::Stop {
             hold: true,
+            fence: None,
             reply: Some(tx),
         })
         .unwrap();

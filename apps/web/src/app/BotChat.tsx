@@ -16,7 +16,7 @@ import { remoteBotModelLock } from "../bot-home/remoteBotModel.ts";
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import { botChatCardsEqual } from "../bot-home/botChatCards.ts";
 import { INITIAL_COMPUTER_USE_STATE, usageLimitRecovery } from "@goat2/client";
-import { couldBeSuppressedBotAssistantReplyPrefix, isSuppressedBotAssistantReply, sanitizeBotAssistantText } from "../bot-home/botReplySanitizer.ts";
+import { couldBeSuppressedBotAssistantReplyPrefix, isBotWorkingNote, isSuppressedBotAssistantReply, sanitizeBotAssistantText } from "../bot-home/botReplySanitizer.ts";
 import { useRemoteThreadCommands, useRemoteThreadCommandsFlag } from "../host/remoteThreadCommands.ts";
 import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { useDesktopAgentCursor } from "../host/useDesktopAgentCursor.ts";
@@ -133,6 +133,11 @@ function BotModelPicker({ bot, running, openRequestNonce, welcome, machineProvid
 const BOT_NO_STREAMING: Readonly<Record<string, string>> = {};
 const BOT_NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
 const BOT_NOOP_RESTORE = () => {};
+
+/** For the export dialog, which reads it from this chunk: its own copy of the timeline's imports would split them out of the first frame's chunks. */
+export { chatExportFile } from "../bot-home/botChatExport.ts";
+export { BotChatTabs } from "../bot-home/BotChatTabs.tsx";
+export { HostConnectHub } from "../bot-home/ConnectHub.tsx";
 
 export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, onOpenComputerUseSettings, onShowTurnDiff, onOpenBotSettings, onOpenProviderSettings }: { bot: BotRowData; rightPanelOpen?: boolean; onOpenTask: (id: string) => void; onOpenWork?: () => void; onOpenComputerUseSettings?: () => void; onShowTurnDiff?: () => void; onOpenBotSettings?: () => void; onOpenProviderSettings?: (instanceId: string) => void }) {
   const client = useClient();
@@ -371,7 +376,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     activeRunId,
     running,
     fenced,
-    onStop: () => (bot.threadId ? runCommand({ type: "stop_thread", threadId: bot.threadId, ...(bot.card?.machine ? { machine: bot.card.machine } : {}) }) : Promise.resolve({ ok: false })),
+    onStop: () => (bot.threadId ? runCommand({ type: "stop_thread", threadId: bot.threadId, ...(activeRunId ? { expectedRunId: activeRunId } : {}), ...(bot.card?.machine ? { machine: bot.card.machine } : {}) }) : Promise.resolve({ ok: false })),
   });
   const handleStopBackgroundWork = async () => {
     if (!bot.card || stoppingBackgroundWork || running || fenced) return;
@@ -576,7 +581,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       if (e.kind === "user" && e.source === "system") continue;
       else if (e.kind === "user") items.push(<UserBubble key={e.key} text={e.text} />);
       // The thread and its folder let a file link open in the bot thread's panel, as the timeline's do.
-      else if (e.kind === "bot" && !(e.streaming ? couldBeSuppressedBotAssistantReplyPrefix(e.text) : isSuppressedBotAssistantReply(e.text))) items.push(<P.BotMessage key={e.key} text={<V1BotMarkdown text={sanitizeBotAssistantText(e.text)} streaming={e.streaming} streamingId={e.key.replace(/^stream-/, "")} threadId={chatKey} cwd={effectiveThreadCwd(bot.card)} />} />);
+      else if (e.kind === "bot" && !isBotWorkingNote(e) && !(e.streaming ? couldBeSuppressedBotAssistantReplyPrefix(e.text) : isSuppressedBotAssistantReply(e.text))) items.push(<P.BotMessage key={e.key} text={<V1BotMarkdown text={sanitizeBotAssistantText(e.text, e.streaming)} streaming={e.streaming} streamingId={e.key.replace(/^stream-/, "")} threadId={chatKey} cwd={effectiveThreadCwd(bot.card)} />} />);
       // Worker threads (child entries) are tasks: the right panel lists them, the chat never shows task cards (D3/D4).
       else if (e.kind === "ask") {
         items.push(<P.AskedLine key={e.key} text={webTForLocale("botChat.askedPrefix", { summary: e.summary }, locale)} state={"· " + (e.answer ? localizeAskAnswer(e.answer, locale) : webTForLocale("botChat.waitingState", undefined, locale))} />);
@@ -818,7 +823,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       hostRunStop?.state === "unresponsive" && bot.threadId
         ? () => {
             if (!bot.threadId) return;
-            void runCommand({ type: "stop_thread", threadId: bot.threadId, ...(bot.card?.machine ? { machine: bot.card.machine } : {}) });
+            void runCommand({ type: "stop_thread", threadId: bot.threadId, expectedRunId: hostRunStop.runId, ...(bot.card?.machine ? { machine: bot.card.machine } : {}) });
           }
         : stopState.requestStop,
   };
@@ -973,7 +978,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
             />
           }
           dropTargetKey={`bot:${bot.botId}`}
-          editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={bot.card?.machine !== undefined} workspaceCwd={providerCwd}
+          editorRef={canDropThreadContext ? inputRef : undefined} pinnedSkills={triggers.pinnedSkills} folderDropRemote={bot.card?.machine !== undefined} workspaceCwd={providerCwd}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
           picker={<div data-composer-model-phrase="" style={{ display: "flex", alignItems: "center", gap: 0, minWidth: 0, flexShrink: 1 }}><BotModelPicker machineProviders={machineProviders} welcome={welcome} bot={bot} running={running || (!fenced && bot.card?.status === "running")} openRequestNonce={modelPickerNonce} /><ContextUsageRing key={chatKey ?? bot.botId} provider={contextProvider} machine={bot.card?.machine} usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /></div>}

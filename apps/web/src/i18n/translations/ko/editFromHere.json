@@ -2,7 +2,7 @@
   "editFromHere.edit": "수정",
   "editFromHere.editorLabel": "메시지 수정",
   "editFromHere.fork": "분기",
-  "editFromHere.forkTooltip": "이 프롬프트로 새 스레드에 분기",
+  "editFromHere.forkTooltip": "이 프롬프트를 담아 새 대화로 분기",
   "editFromHere.forkUnavailableFirstMessage": "첫 메시지에서는 사용할 수 없습니다",
   "editFromHere.forking": "분기하는 중…",
   "editFromHere.resend": "다시 보내기",

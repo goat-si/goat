@@ -16,6 +16,7 @@ pub mod cli_dirs;
 #[cfg(windows)]
 pub mod conpty;
 pub mod fs_gate;
+pub mod gemini_api;
 pub mod headless_auth;
 pub mod home;
 pub mod image_tokens;
@@ -32,6 +33,7 @@ pub mod private_fs;
 pub mod process;
 pub mod retired_switch;
 pub mod spawn_guard;
+pub mod tagged_section;
 pub mod terminal_text;
 pub mod time;
 pub mod tool_assembler;

@@ -6,8 +6,9 @@
 // "sign-in started" expiry marker (no code, key or token) that binds the `#web_auth` return to this tab.
 import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
 import { fromBase64Url, toBase64Url } from "@goat2/pen-protocol/client/bytes";
-import { generateEd25519, generateX25519, KEY_LENGTH, type KeyPair } from "@goat2/pen-protocol/client/crypto";
+import type { KeyPair } from "@goat2/pen-protocol/client/crypto";
 import type { Random } from "@goat2/pen-protocol/client/runtime";
+import { loadHostedKeyCrypto } from "./hostedChunks.ts";
 import { clearHostedAssetBlobs } from "./hostedHttp.ts";
 import {
   HOSTED_NODE_ID_RE,
@@ -31,6 +32,9 @@ const WEB_AUTH_CODE_RE = /^[A-Za-z0-9_-]{16,128}$/;
  */
 const HOSTED_SIGN_IN_STATE_KEY = "goat2.hostedAuth.signInStarted";
 const HOSTED_SIGN_IN_STATE_TTL_MS = 10 * 60_000;
+
+/** The Noise public key length (pen-protocol KEY_LENGTH), written out so this entry module loads no crypto. */
+export const HOSTED_KEY_LENGTH = 32;
 
 export type HostedAuthProvider = "google" | "github";
 export type HostedAuthStatus = "idle" | "loading" | "unauthenticated" | "tier_gated" | "authenticated";
@@ -244,7 +248,7 @@ export function parseHostedSessionExchangePayload(
     const deviceKind = asNonEmptyString(h.deviceKind) ?? "host";
     if (!nodeId || !HOSTED_NODE_ID_RE.test(nodeId) || !hostName || !noisePub) continue;
     const decodedNoise = fromBase64Url(noisePub);
-    if (!decodedNoise || decodedNoise.length !== KEY_LENGTH) continue;
+    if (!decodedNoise || decodedNoise.length !== HOSTED_KEY_LENGTH) continue;
     hosts.push({ nodeId, name: hostName, noisePub, signPub, deviceKind });
   }
 
@@ -276,6 +280,9 @@ export async function exchangeHostedWebAuthCode(opts: {
   readonly hostedOrigin?: boolean;
 }): Promise<HostedAuthSession & { readonly assertion: HostedAuthAssertion }> {
   const random = opts.random ?? defaultBrowserRandom;
+  const { generateEd25519, generateX25519 } = await loadHostedKeyCrypto().catch(() => {
+    throw new Error(webT("appError.signInIncomplete"));
+  });
   const localSign = generateEd25519(random);
   const localNoise = generateX25519(random);
   const authBase = (opts.authOrigin ?? DEFAULT_HOSTED_AUTH_ORIGIN).replace(/\/+$/, "");
@@ -459,15 +466,17 @@ export function bootstrapHostedAuthIfNeeded(opts?: {
 
   const generation = authGeneration;
   emitAuth({ status: "loading", session: null, activeNodeId: null, error: null });
-  return exchangeHostedWebAuthCode({
+  // A sign-out while the key crypto loads sends no request at all. When it did not load, the exchange reports that.
+  const signedOut = loadHostedKeyCrypto().then(() => generation !== authGeneration, () => false);
+  return signedOut.then((stop) => (stop ? null : exchangeHostedWebAuthCode({
     webCode,
     ...(testAuthOriginOverride ? { authOrigin: testAuthOriginOverride } : {}),
     ...(testFetchOverride ? { fetchImpl: testFetchOverride } : {}),
     ...(testRandomOverride ? { random: testRandomOverride } : {}),
     hostedOrigin,
-  })
+  })))
     .then((session) => {
-      if (generation !== authGeneration) return null;
+      if (session === null || generation !== authGeneration) return null;
       const preferredNodeId = pickPreferredHostedNodeId(session.hosts);
       if (!session.account.browserWorkspace) {
         syncHostedLiveWorkspace({

@@ -666,3 +666,120 @@ prompt = "Inspect ref gate: {{gate.output}}"
 
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_gate_test_runs_the_script_and_nothing_else() {
+    let (dir, host, _fake) = open_test_host(true).await;
+    let cwd = dir.path().display().to_string();
+    let tid = start_thread(&host, "try", RuntimeMode::FullAccess, &cwd).await;
+    let seq_before = host.store().last_seq(&tid);
+    let task = host
+        .scheduled_tasks()
+        .create_task(CreateTaskRequest {
+            project_id: "default".into(),
+            title: "Tried".into(),
+            prompt: "Look".into(),
+            enabled: true,
+            bound_thread_id: Some(tid.as_str().to_owned()),
+            schedule: StoredSchedule::Interval { every_ms: 60_000 },
+            gate_script: Some("exit 1".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .scheduled_task_id;
+    let test = async |key: &str, id: &str, script: Option<&str>| {
+        let frame = ClientFrame::TestGateScript {
+            req_id: format!("req-{key}"),
+            client_request_id: format!("cid-{key}"),
+            scheduled_task_id: id.to_owned(),
+            gate_script: script.map(str::to_owned),
+            gate_timeout_ms: Some(10_000),
+        };
+        host.command(frame).await
+    };
+    let outcome = async |key: &str, script: Option<&str>| {
+        let value = test(key, &task, script).await.unwrap();
+        value.gate_script_test.expect("a test result")
+    };
+    use goat2_contracts::GateScriptOutcome::{Failed, Proceed, Skip};
+    assert_eq!(outcome("stored", None).await.outcome, Skip);
+    // The edited script runs in the thread's folder, and its secrets are hidden.
+    let secret = "ghp_123456789012345678901234567890123456";
+    let shown = outcome("edited", Some(&format!("pwd; echo {secret}"))).await;
+    assert_eq!(shown.outcome, Proceed);
+    let output = shown.output.expect("output");
+    assert!(output.contains(dir.path().file_name().unwrap().to_str().unwrap()));
+    assert!(!output.contains(secret));
+    assert_eq!(
+        outcome("broken", Some("no_such_command_987")).await.outcome,
+        Failed
+    );
+    assert_eq!(
+        test("missing", "nope", None).await.unwrap_err().reason,
+        "scheduled_task_not_found"
+    );
+    assert!(test("blank", &task, Some("  ")).await.is_err());
+
+    let after = host.scheduled_tasks().get_task(&task).unwrap().unwrap();
+    assert_eq!((after.run_count, after.last_run), (0, None));
+    assert_eq!(after.gate_script.as_deref(), Some("exit 1"));
+    assert_eq!(host.store().last_seq(&tid), seq_before);
+}
+
+#[tokio::test]
+async fn a_running_gate_test_blocks_a_second_one_but_not_a_stop() {
+    let (dir, host, _fake) = open_test_host(true).await;
+    let cwd = dir.path().display().to_string();
+    let tid = start_thread(&host, "slow", RuntimeMode::FullAccess, &cwd).await;
+    let task = host
+        .scheduled_tasks()
+        .create_task(CreateTaskRequest {
+            project_id: "default".into(),
+            title: "Slow".into(),
+            prompt: "Look".into(),
+            bound_thread_id: Some(tid.as_str().to_owned()),
+            schedule: StoredSchedule::Interval { every_ms: 60_000 },
+            // Ends when the test says so.
+            gate_script: Some("touch started; while [ ! -e done ]; do sleep 0.05; done".into()),
+            gate_timeout_ms: Some(60_000),
+            ..Default::default()
+        })
+        .unwrap()
+        .scheduled_task_id;
+    let frame = |key: &str| ClientFrame::TestGateScript {
+        req_id: format!("req-{key}"),
+        client_request_id: format!("cid-{key}"),
+        scheduled_task_id: task.clone(),
+        gate_script: None,
+        gate_timeout_ms: None,
+    };
+    let running = tokio::spawn({
+        let (host, frame) = (host.clone(), frame("first"));
+        async move { host.command(frame).await }
+    });
+    let started = dir.path().join("started");
+    for _ in 0..200 {
+        if started.exists() {
+            break;
+        }
+        // discipline-allow: test-fixed-sleep a step of a bounded poll until the script says it started
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(started.exists(), "the script started");
+    assert_eq!(
+        host.command(frame("second")).await.unwrap_err().reason,
+        "scheduled_task_busy"
+    );
+    host.command(ClientFrame::StopThread {
+        req_id: "req-stop".into(),
+        client_request_id: "cid-stop".into(),
+        thread_id: tid,
+        machine: None,
+        expected_run_id: None,
+    })
+    .await
+    .unwrap();
+    assert!(!running.is_finished(), "Stop answered while the test ran");
+    std::fs::write(dir.path().join("done"), "").unwrap();
+    running.await.unwrap().unwrap();
+}

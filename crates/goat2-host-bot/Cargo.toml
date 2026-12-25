@@ -63,6 +63,7 @@ uuid.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+goat2-host-kit = { workspace = true, features = ["test-support"] }
 goat2-host-channels.workspace = true
 goat2-host-api.workspace = true
 goat2-host-core = { workspace = true, features = ["test-support"] }

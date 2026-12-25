@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ThreadCard } from "../../host/wire.ts";
 import { threadKey } from "../../host/threadIdentity.ts";
-import { setWebLocaleForTest } from "../../i18n/index.ts";
+import { loadWebLocale, setWebLocaleForTest } from "../../i18n/index.ts";
 import { BotOverviewTasks } from "./BotOverviewTasks.tsx";
 import { taskListState } from "../../bot-home/taskListState.ts";
 
@@ -303,6 +303,42 @@ describe("BotOverviewTasks", () => {
       .join("\n");
     expect(appSource).not.toContain('<Planned id="routines"');
     expect(appSource).not.toContain("<P.RoutinesSection");
+  });
+
+  it("shows a task's times in the interface language", async () => {
+    await loadWebLocale("ko");
+    setWebLocaleForTest("ko");
+    const host = render(
+      createElement(BotOverviewTasks, {
+        tasks: [
+          makeTask("t-run-ko", { status: "running", activeRunStartedAt: "2026-12-01T11:55:48Z" }),
+          makeTask("t-still-ko", { status: "running", activeRunStartedAt: "2026-12-01T11:00:00Z" }),
+        ],
+        work: [{ workId: "w-1", threadId: "t-still-ko", state: "no_progress", since: "2026-12-01T10:50:00Z", title: "Still" }] as never,
+        now: new Date("2026-12-01T12:00:00Z"),
+        onOpenTask: vi.fn(),
+      }),
+    );
+    expect(host.querySelector('[data-task="t-run-ko"] [data-task-meta]')?.textContent).toContain("4분 12초");
+    expect(host.querySelector('[data-task="t-still-ko"] [data-task-meta]')?.textContent).toContain("1시간 10분");
+  });
+
+  it("changes a task's times with the language while the list is open", async () => {
+    await loadWebLocale("ko");
+    setWebLocaleForTest("en");
+    const host = render(
+      createElement(BotOverviewTasks, {
+        tasks: [makeTask("t-run-live", { status: "running", activeRunStartedAt: "2026-12-01T11:55:48Z" })],
+        now: new Date("2026-12-01T12:00:00Z"),
+        onOpenTask: vi.fn(),
+      }),
+    );
+    const meta = () => host.querySelector('[data-task="t-run-live"] [data-task-meta]')?.textContent;
+    expect(meta()).toContain("4m 12s");
+    act(() => setWebLocaleForTest("ko"));
+    expect(meta()).toContain("4분 12초");
+    act(() => setWebLocaleForTest("en"));
+    expect(meta()).toContain("4m 12s");
   });
 
   it("ticks elapsed duration every second while a running row exists and does not tick when idle", () => {

@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 
 use super::credential::{ConfiguredHeader, UpstreamCredential};
 use super::declarative::{Prepared, as_upstream_response};
+use super::gateway_transfer::WorkspaceCall;
 use super::host_call::HostCall;
 use super::message_filter::{EventReader, MessageFilter, event_data, requests_in};
 use super::refresh::TokenFailure;
@@ -39,7 +40,7 @@ const MAX_GRANTS: usize = 4096;
 /// Largest request body passed upstream (16 MiB).
 const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 /// Largest upstream response body streamed back through the gateway (16 MiB).
-const MAX_GATEWAY_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const MAX_GATEWAY_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 /// Longest the gateway reads an answer that is no event stream when the engine sent no request.
 const UNAWAITED_ANSWER_TIME: std::time::Duration = std::time::Duration::from_secs(30);
 /// Largest auxiliary host-initiated MCP response body (`tools/list`, `get_draft`, approved send: 1 MiB).
@@ -69,7 +70,7 @@ pub(super) async fn read_bounded_bytes(
 /// Decodes as much valid UTF-8 prefix as possible from `pending`, leaving any incomplete trailing
 /// UTF-8 sequence (1-3 bytes) in `pending` for the next chunk and replacing truly invalid bytes
 /// lossily so secret redaction NEVER skips a chunk containing split multi-byte UTF-8.
-fn drain_utf8_for_redaction(pending: &mut Vec<u8>) -> String {
+pub(super) fn drain_utf8_for_redaction(pending: &mut Vec<u8>) -> String {
     let mut out = String::new();
     loop {
         match std::str::from_utf8(pending) {
@@ -950,6 +951,15 @@ fn sign_in_required(server: &str, account_id: Option<&str>, body: &[u8]) -> Resp
     )
 }
 
+fn access_not_recorded(server: &str, error: &str) -> Response {
+    tracing::warn!(%server, %error, "a connector request was refused: its access entry failed");
+    refusal(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "connector_access_not_recorded",
+        "GOAT could not record this connector request, so it was not sent. Try again.".into(),
+    )
+}
+
 /// The sign-in could not be renewed for now. It is kept, so this asks to try again and not to sign in.
 fn refresh_unavailable(server: &str) -> Response {
     refusal(
@@ -1139,7 +1149,7 @@ async fn handle_gateway(
         server_requests::offer_capabilities(
             message,
             reach,
-            prompts.is_some_and(|p| p.can_complete()),
+            prompts.is_some_and(|p| p.can_complete(&grant.thread_id, &server)),
         );
         body = Bytes::from(message.to_string());
     } else if (answers || described.is_some())
@@ -1229,6 +1239,22 @@ async fn handle_gateway(
         .connectors_service()
         .and_then(|svc| svc.registry.get(&server))
         .and_then(|r| r.catalog_preset_id);
+    // Before the approval tiers: auto review sends the arguments to a model.
+    let workspace = match WorkspaceCall::of(
+        broker,
+        &grant,
+        catalog_preset_id.as_deref(),
+        &method,
+        parsed_json.as_ref(),
+    ) {
+        Ok(call) => call,
+        Err(resp) => return resp,
+    };
+    if let Some(call) = &workspace
+        && let Err(denied) = call.check()
+    {
+        return denied;
+    }
     // A thread that asks a Google Workspace or Microsoft 365 connector for content is marked before anything is sent
     // or resolved for it, so no later answer that repeats the content enters long-term memory.
     if goat2_host_ports::connectors::provenance::private_output::is_private_content_source(
@@ -1827,13 +1853,18 @@ async fn handle_gateway(
         Ok(req) => req,
         Err(resp) => return resp,
     };
+    // Refused before the thread is marked: a call that is not sent brings nothing.
+    if returns_data && broker.disconnect_unfinished(&server) {
+        return access_not_recorded(&server, "this connector is being disconnected");
+    }
+    // The call passed every other check: mark the thread before any data can come back.
+    if let Some(call) = &workspace
+        && let Err(denied) = call.admit()
+    {
+        return denied;
+    }
     if returns_data && let Err(error) = broker.record_google_access(&server, &grant.thread_id) {
-        tracing::warn!(%server, %error, "a connector request was refused: its access entry failed");
-        return refusal(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "connector_access_not_recorded",
-            "GOAT could not record this connector request, so it was not sent. Try again.".into(),
-        );
+        return access_not_recorded(&server, &error);
     }
     // Lane W2-B12: the one place approval receipts are consumed, all-or-nothing, right before
     // the prepared request leaves for the upstream server.
@@ -1971,6 +2002,12 @@ async fn handle_gateway(
                 ),
             );
         }
+        // The refresh took time, and the person may have answered differently meanwhile.
+        if let Some(call) = &workspace
+            && let Err(denied) = call.check()
+        {
+            return denied;
+        }
         match up.send(Some(&format!("Bearer {fresh}"))).await {
             Ok(resp) if resp.status() == reqwest::StatusCode::UNAUTHORIZED => {
                 let retry_challenge =
@@ -2098,10 +2135,14 @@ async fn handle_gateway(
         .map(|m| m.pointer("/params/cursor").is_none_or(Value::is_null));
     let asked = requests_in(parsed_json.as_ref());
     let filter = MessageFilter::new(call, asked, blocked, short_list);
-    if is_event_stream(&resp) {
-        stream_back(resp, filter)
-    } else {
-        whole_back(resp, filter).await
+    let event_stream = is_event_stream(&resp);
+    match workspace {
+        // A quota answer is read whole, whatever the server calls it.
+        Some(call) if event_stream && resp.status() != StatusCode::TOO_MANY_REQUESTS => {
+            call.stream_back(resp, filter)
+        }
+        None if event_stream => stream_back(resp, filter),
+        workspace => whole_back(resp, filter, workspace).await,
     }
 }
 
@@ -2120,7 +2161,7 @@ fn is_event_stream(resp: &reqwest::Response) -> bool {
 /// The status and headers of an upstream answer that go back, without its content type: the gateway names the kind it read,
 /// since clients accept other spellings than it does. A redirect is never followed or passed on: its Location could
 /// point the engine elsewhere.
-fn answer_head(resp: &reqwest::Response) -> (StatusCode, HeaderMap) {
+pub(super) fn answer_head(resp: &reqwest::Response) -> (StatusCode, HeaderMap) {
     let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let status = if status.is_redirection() {
         StatusCode::BAD_GATEWAY
@@ -2136,7 +2177,7 @@ fn answer_head(resp: &reqwest::Response) -> (StatusCode, HeaderMap) {
     (status, headers)
 }
 
-fn with_head((status, headers): (StatusCode, HeaderMap), body: Body) -> Response {
+pub(super) fn with_head((status, headers): (StatusCode, HeaderMap), body: Body) -> Response {
     let mut out = Response::new(body);
     *out.status_mut() = status;
     *out.headers_mut() = headers;
@@ -2145,7 +2186,12 @@ fn with_head((status, headers): (StatusCode, HeaderMap), body: Body) -> Response
 
 /// An answer that is no event stream, read whole (same cap) because its messages are checked before the engine gets one.
 /// JSON goes back as JSON whatever the server called it. The text of an error goes back as text.
-async fn whole_back(resp: reqwest::Response, filter: MessageFilter) -> Response {
+/// Google Workspace data is checked once more before any of it is read for the engine or the person.
+async fn whole_back(
+    resp: reqwest::Response,
+    filter: MessageFilter,
+    workspace: Option<WorkspaceCall>,
+) -> Response {
     let (status, mut headers) = answer_head(&resp);
     if matches!(status, StatusCode::ACCEPTED | StatusCode::NO_CONTENT) {
         // The status is the whole answer. Some servers add a word to it.
@@ -2168,8 +2214,22 @@ async fn whole_back(resp: reqwest::Response, filter: MessageFilter) -> Response 
         );
     };
     let raw = String::from_utf8_lossy(&bytes).into_owned();
+    if let Some(call) = &workspace {
+        if let Err(denied) = call.check() {
+            return denied;
+        }
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            return call.quota_answer(&raw);
+        }
+    }
     let (kind, text) = match filter.body(raw.clone()) {
-        Some(text) => ("application/json", text),
+        Some(text) => (
+            "application/json",
+            match &workspace {
+                Some(call) => call.plain_quota(text),
+                None => text,
+            },
+        ),
         None if !status.is_success() => ("text/plain; charset=utf-8", raw),
         // The engine sent no request, so it needs the status only.
         None if !awaited => ("text/plain; charset=utf-8", String::new()),

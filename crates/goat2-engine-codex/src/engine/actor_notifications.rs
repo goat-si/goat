@@ -738,7 +738,8 @@ impl Actor {
     /// search, image generation or context compaction of the owned turn shows as a running item
     /// (live only, [EngineEvent::ItemStarted]); its item/completed, with the same id and the
     /// position taken here, supersedes it. A file change shows only when it completes (v1 records
-    /// its change kinds at start and emits nothing).
+    /// its change kinds at start and emits nothing). A message that starts as commentary goes out
+    /// too, so a bot thread can leave its text out.
     pub(super) fn on_item_started(&mut self, n: crate::protocol::server::ItemNotification) {
         use crate::protocol::server::ThreadItem;
         // v1 takes a position at start for every item but reasoning; the user's own message is
@@ -757,7 +758,8 @@ impl Actor {
                 | ThreadItem::WebSearch { .. }
                 | ThreadItem::ImageGeneration { .. }
                 | ThreadItem::ContextCompaction { .. }
-        );
+        ) || matches!(&n.item, ThreadItem::AgentMessage { phase: Some(phase), .. }
+            if items::is_working_note(phase));
         let Some(owned) = self.owned.as_mut().filter(|o| o.turn_id == n.turn_id) else {
             return;
         };

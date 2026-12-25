@@ -47,7 +47,7 @@
     <string name="b25_mem_kind_all">모든 종류</string>
     <string name="b25_mem_none_in_filter">이 필터에 맞는 페이지가 없습니다.</string>
     <string name="b25_look_section">손쉬운 사용</string>
-    <string name="b25_project_defaults">새 스레드 기본값</string>
+    <string name="b25_project_defaults">새 대화 기본값</string>
     <string name="b25_project_model">기본 모델</string>
     <string name="b25_task_open_last_run">마지막 실행 열기</string>
     <string name="b25_task_webhook_address">컴퓨터는 웹훅 주소를 휴대폰으로 보내지 않습니다. 컴퓨터의 GOAT에서 복사하세요.</string>

@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::{
     ConnectorsHttpState, check_auth, finish, mcp_server_input_for_record, reject_remote_mutation,
-    service_or_503,
+    service_or_503, transfer,
 };
 use crate::account_http::{json_response, read_bounded_body};
 
@@ -143,10 +143,7 @@ pub(super) async fn register(
             if let Err(error) = svc.remove_declarative(&id) {
                 tracing::error!(connector = %id, %error, "a connector whose install failed could not be removed");
             }
-            return json_response(
-                StatusCode::BAD_REQUEST,
-                json!({ "code": "mcp_upsert_failed", "message": err.message }),
-            );
+            return transfer::save_failure(&err, "mcp_upsert_failed");
         }
     }
     verify(s, &id).await;

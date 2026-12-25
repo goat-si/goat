@@ -146,6 +146,23 @@ async fn end(wait: tokio::task::JoinHandle<PromptAnswer>) -> PromptAnswer {
 }
 
 #[tokio::test]
+async fn the_background_model_gets_no_google_data_without_consent() {
+    let f = fixture().await;
+    let thread = f.thread.to_string();
+    let background = ModelSelection {
+        instance_id: "codex".into(),
+        model: "gpt-6.1-terra".into(),
+        options: None,
+    };
+    f.host
+        .settings_store()
+        .update(|s| s.text_generation_model_selection = background)
+        .unwrap();
+    assert!(completion_route(&f.host, &thread, "docs").is_some());
+    assert!(completion_route(&f.host, &thread, "gmail").is_none());
+}
+
+#[tokio::test]
 async fn an_approval_waits_for_the_person_and_only_accept_approves() {
     let fx = fixture().await;
     let wait = fx.approval();

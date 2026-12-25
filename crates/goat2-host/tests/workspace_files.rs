@@ -93,6 +93,7 @@ async fn thread_media_asset_urls_enforce_ownership_through_ws_and_http() {
                 engine,
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -559,6 +560,7 @@ async fn thread_referenced_host_paths_open_read_only_and_secrets_stay_refused() 
                 engine,
                 follow_up_mode: FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -989,6 +991,7 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
                     engine: card.engine,
                     follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();
@@ -1026,6 +1029,7 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
                 engine: root_card.engine,
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();

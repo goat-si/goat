@@ -9,7 +9,7 @@
 //! - One writer actor (a dedicated OS thread, never an async runtime worker) owns the only read-write connection
 //!   and runs one short `BEGIN IMMEDIATE` transaction per write; a small pool of `query_only` readers serves
 //!   reads. No caller code runs while a transaction is open.
-//! - Every connection: `journal_mode=WAL`, `busy_timeout` 50 ms, `SQLITE_FCNTL_PERSIST_WAL`,
+//! - Every connection: `journal_mode=WAL` (`DELETE` in a folder shared with a virtual machine), `busy_timeout` 50 ms, `SQLITE_FCNTL_PERSIST_WAL`,
 //!   `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`, `locking_mode` NORMAL (never EXCLUSIVE).
 //! - Lifecycle: `Active -> Quiescing (pause_writes) -> Draining -> Quiescent (quiesce_and_close) -> Resuming
 //!   (resume_writes) -> Active (first admitted operation)`. Every call carries the native lifecycle generation;
@@ -27,6 +27,9 @@ mod kv_store;
 pub mod legacy_import;
 mod model;
 mod saved_page;
+// The same source goat2-host-kit compiles: this crate depends on no goat2 crate.
+#[path = "../../goat2-host-kit/src/sqlite_journal/shared_fs.rs"]
+mod shared_fs;
 pub mod shell_cards;
 mod shell_store;
 pub mod sibling_store;

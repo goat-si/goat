@@ -396,6 +396,38 @@ async fn deleting_a_thread_is_not_blocked_by_an_interrupt_the_engine_never_answe
     fx.host.shutdown().await;
 }
 
+/// It is armed before the newer start registers, and its message waits behind that start.
+#[tokio::test(start_paused = true)]
+async fn a_late_stop_never_waits_for_the_engine_of_a_newer_start() {
+    let (fx, mut entered, release) = entering_fixture().await;
+    let engine_hold = fx.fake.hold_all_turn_starts();
+    send_input(&fx.host, &fx.child).await;
+    let run = tokio::time::timeout(HANG_GUARD, entered.recv())
+        .await
+        .expect("the child enters begin_run")
+        .expect("hook sender alive");
+
+    let older = RunId::new("run-before");
+    let mut late = Box::pin(fx.host.stop_run(&fx.child, true, Some(&older)));
+    assert_waits(&mut late).await;
+    release.send_replace(true);
+    let refused = tokio::time::timeout(HANG_GUARD, late)
+        .await
+        .expect("a late Stop must answer while the engine holds the newer start")
+        .unwrap_err();
+    assert_eq!(refused.code, crate::api::Reason::StaleRun);
+
+    // The newer run goes on, and ends on its own: the message still in the mailbox does nothing after it either.
+    drop(engine_hold);
+    let mut cards = fx.host.subscribe_card_updates();
+    super::held_start_stop_tests::run_accepted(&fx, &mut cards, &fx.child, &run).await;
+    assert!(fx.fake.finish_turn(&fx.child, "done"));
+    let done = run_finished(&fx.host, &mut cards, &fx.child, &run).await;
+    assert_eq!(done.outcome, RunOutcome::Completed, "{done:?}");
+    assert!(!fx.host.is_queue_held(&fx.child));
+    fx.host.shutdown().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn another_callers_stop_does_not_retire_my_stop_request() {
     let (registered_tx, mut registered) = tokio::sync::mpsc::unbounded_channel();
@@ -426,6 +458,7 @@ async fn another_callers_stop_does_not_retire_my_stop_request() {
         &fx.child,
         Msg::Stop {
             hold: false,
+            fence: None,
             reply: None,
         }
     ));

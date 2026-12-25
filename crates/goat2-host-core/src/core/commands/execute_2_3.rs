@@ -832,10 +832,16 @@ pub(super) async fn execute_3(
             )
             .await
         }
-        Command::StopThread { thread_id, .. } => {
+        Command::StopThread {
+            thread_id,
+            expected_run_id,
+            ..
+        } => {
             // Never deadlocks behind `begin_run -> session.start_turn` while holding
             // `command_lock`: a start in flight is stopped out of band (Host::stop_thread).
-            let run_id = host.stop_thread(&thread_id, true).await?;
+            let run_id = host
+                .stop_run(&thread_id, true, expected_run_id.as_ref())
+                .await?;
             Ok(CommandValue {
                 run_id,
                 ..thread_value(&thread_id)

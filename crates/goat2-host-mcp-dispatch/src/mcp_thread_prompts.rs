@@ -18,9 +18,9 @@ use async_trait::async_trait;
 use goat2_contracts::text::clamp_chars;
 use goat2_contracts::{
     ApprovalDecision, ApprovalOption, HandoffLocation, HandoffTarget, HandoffTargetId,
-    HandoffTargetKnown, HandoffTitle, ItemId, LogEvent, ProviderRequestKind, RequestHandoff,
-    RequestId, RequestKind, RequestOpened, RequestOrigin, RequestOutcome, RequestResolved, RunId,
-    ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
+    HandoffTargetKnown, HandoffTitle, ItemId, LogEvent, ModelSelection, ProviderRequestKind,
+    RequestHandoff, RequestId, RequestKind, RequestOpened, RequestOrigin, RequestOutcome,
+    RequestResolved, RunId, ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
     limits::{NEEDS_YOU_SUMMARY_MAX_CHARS, REQUEST_CONTEXT_MAX_CHARS},
     oauth_storage_key,
 };
@@ -183,6 +183,13 @@ fn waiting_item(
     }
 }
 
+/// The background model, when it may get the Google Workspace data that the server's words can bring from the server or
+/// the thread.
+fn completion_route(host: &Host, thread_id: &str, server: &str) -> Option<ModelSelection> {
+    text_generation_route(host.provider_registry(), host.settings_store())
+        .filter(|model| host.may_review_call(&ThreadId::from(thread_id), server, model))
+}
+
 impl HostThreadPrompts {
     fn host(&self) -> Option<Host> {
         self.host.upgrade().map(|inner| Host { inner })
@@ -296,10 +303,10 @@ impl McpThreadPrompts for HostThreadPrompts {
         }
     }
 
-    fn can_complete(&self) -> bool {
+    fn can_complete(&self, thread_id: &str, server: &str) -> bool {
         self.host().is_some_and(|host| {
             let providers = host.provider_registry();
-            text_generation_route(providers, host.settings_store())
+            completion_route(&host, thread_id, server)
                 .and_then(|to| providers.factory_for_start(to.instance_id.as_str()).ok())
                 .and_then(|(factory, target, _)| factory.text_completion_isolation(&target))
                 .is_some_and(|isolation| isolation.is_tool_free())
@@ -353,10 +360,16 @@ impl McpThreadPrompts for HostThreadPrompts {
         .await
     }
 
-    async fn complete(&self, prompt: String, limit: Duration) -> Option<Completion> {
+    async fn complete(
+        &self,
+        thread_id: &str,
+        server: &str,
+        prompt: String,
+        limit: Duration,
+    ) -> Option<Completion> {
         let host = self.host()?;
         let providers = host.provider_registry();
-        let route = text_generation_route(providers, host.settings_store())?;
+        let route = completion_route(&host, thread_id, server)?;
         let (factory, target, _) = providers
             .factory_for_start(route.instance_id.as_str())
             .ok()?;

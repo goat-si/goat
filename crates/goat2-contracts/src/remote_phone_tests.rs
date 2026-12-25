@@ -359,3 +359,15 @@ fn an_observe_may_ask_for_no_picture_of_an_unchanged_screen() {
         assert!(!RemotePhoneMethod::Tap.arg_keys().contains(&key), "{key}");
     }
 }
+
+#[test]
+fn logs_and_settings_of_another_machine_need_control() {
+    for method in [
+        RemotePhoneMethod::Syslog,
+        RemotePhoneMethod::Dnd,
+        RemotePhoneMethod::Voiceover,
+    ] {
+        assert_eq!(method.need(), Some(LiveAccessMode::Control), "{method:?}");
+        assert!(method.is_input(), "{method:?}");
+    }
+}

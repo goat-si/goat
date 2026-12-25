@@ -17,7 +17,7 @@
         <item quantity="other">스레드 %1$d개 만듦</item>
     </plurals>
     <plurals name="b31_work_device">
-        <item quantity="other">기기 %1$d회 조작</item>
+        <item quantity="other">모바일 기기 %1$d회 조작</item>
     </plurals>
     <plurals name="b31_work_browser">
         <item quantity="other">브라우저 %1$d회 사용</item>
@@ -66,7 +66,7 @@
         <item>세션 상태</item>
         <item>상태 닫기</item>
         <item>모델</item>
-        <item>머신</item>
+        <item>기기</item>
         <item>작업 공간</item>
         <item>컨텍스트</item>
         <item>{0} (오프라인)</item>
@@ -105,8 +105,8 @@
         <item>메시지에 추가</item>
         <item>{0}의 현재 턴 중지</item>
         <item>{0}의 현재 턴을 중지하는 중</item>
-        <item>새 채팅</item>
-        <item>닫은 채팅 다시 열기</item>
+        <item>새 대화</item>
+        <item>닫은 대화 다시 열기</item>
         <item>{0}의 홈 열기</item>
         <item>모델 변경</item>
         <item>세션 상태 보기</item>

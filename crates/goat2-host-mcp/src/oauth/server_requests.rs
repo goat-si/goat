@@ -103,12 +103,20 @@ pub struct SignInNeed {
 #[async_trait]
 pub trait McpThreadPrompts: Send + Sync {
     fn reach(&self, thread_id: &str) -> PromptReach;
-    /// Whether the background model can answer without tools, files or a shell.
-    fn can_complete(&self) -> bool;
+    /// Whether the background model can answer this server on this thread: without tools, files or a shell, and with
+    /// leave to get the Google Workspace data the two may bring.
+    fn can_complete(&self, thread_id: &str, server: &str) -> bool;
     async fn ask_form(&self, prompt: FormPrompt) -> PromptAnswer;
     async fn ask_approval(&self, prompt: ApprovalPrompt) -> PromptAnswer;
-    /// One model answer without tools, and without anything of a thread.
-    async fn complete(&self, prompt: String, limit: Duration) -> Option<Completion>;
+    /// One model answer without tools, and without anything of the thread. None also when [Self::can_complete] says no
+    /// by now.
+    async fn complete(
+        &self,
+        thread_id: &str,
+        server: &str,
+        prompt: String,
+        limit: Duration,
+    ) -> Option<Completion>;
     /// Shows the sign-in card, once per thread, server and account.
     fn sign_in_needed(&self, need: SignInNeed);
     /// A person finished a sign-in.
@@ -589,7 +597,8 @@ async fn sampling_answer(call: &HostCall, params: &Value) -> Value {
         Ok(ask) => ask,
         Err(why) => return refused(INVALID_PARAMS, why),
     };
-    let Some(prompts) = reachable(call).filter(|p| p.can_complete()) else {
+    let Some(prompts) = reachable(call).filter(|p| p.can_complete(call.thread_id(), call.server()))
+    else {
         return refused(REJECTED, "Sampling is not available for this thread.");
     };
     let server = server_label(call.server()).into_owned();
@@ -620,8 +629,8 @@ async fn sampling_answer(call: &HostCall, params: &Value) -> Value {
         ask.max_tokens, ask.text
     );
     let limit = COMPLETION_TIME.min(deadline.saturating_duration_since(Instant::now()));
-    let Ok(Some(completion)) = tokio::time::timeout(limit, prompts.complete(prompt, limit)).await
-    else {
+    let answer = prompts.complete(call.thread_id(), call.server(), prompt, limit);
+    let Ok(Some(completion)) = tokio::time::timeout(limit, answer).await else {
         return refused(REJECTED, "The model did not answer.");
     };
     let most = MAX_SHOWN_CHARS.min(4 * ask.max_tokens as usize);

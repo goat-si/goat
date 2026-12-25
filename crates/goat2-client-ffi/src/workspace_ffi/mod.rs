@@ -233,10 +233,6 @@ impl WorkspaceHandle {
         Ok(batch.into())
     }
 
-    pub fn drain_changes_default(&self) -> Result<FfiWorkspaceChangeBatch, FfiWorkspaceError> {
-        self.drain_changes(WORKSPACE_DEFAULT_DRAIN_BATCH_BYTES)
-    }
-
     pub fn stats(&self) -> Result<FfiWorkspaceHandleStats, FfiWorkspaceError> {
         let guard = lock_state(&self.state)?;
         let core_stats = guard.core.stats();
@@ -259,54 +255,9 @@ impl WorkspaceHandle {
         self.read(|core| core.focus_state().into())
     }
 
-    pub fn set_active_tab(&self, tab: FfiWorkspaceTab) -> Result<(), FfiWorkspaceError> {
-        self.mutate(|core| {
-            core.set_active_tab(tab.into());
-            Ok(())
-        })
-    }
-
-    pub fn set_tab_frozen(
-        &self,
-        tab: FfiWorkspaceTab,
-        frozen: bool,
-    ) -> Result<(), FfiWorkspaceError> {
-        self.mutate(|core| {
-            core.set_tab_frozen(tab.into(), frozen);
-            Ok(())
-        })
-    }
-
     pub fn set_foreground(&self, foreground: bool) -> Result<(), FfiWorkspaceError> {
         self.mutate(|core| {
             core.set_foreground(foreground);
-            Ok(())
-        })
-    }
-
-    pub fn set_active_thread(
-        &self,
-        key: Option<FfiThreadSessionKey>,
-    ) -> Result<(), FfiWorkspaceError> {
-        self.mutate(|core| {
-            core.set_active_thread(key.map(Into::into))
-                .map_err(Into::into)
-        })
-    }
-
-    pub fn set_project_grouping_mode(
-        &self,
-        mode: FfiProjectGroupingMode,
-    ) -> Result<(), FfiWorkspaceError> {
-        self.mutate(|core| {
-            core.set_project_grouping_mode(mode.into());
-            Ok(())
-        })
-    }
-
-    pub fn set_group_scratch_projects(&self, enabled: bool) -> Result<(), FfiWorkspaceError> {
-        self.mutate(|core| {
-            core.set_group_scratch_projects(enabled);
             Ok(())
         })
     }
@@ -339,6 +290,126 @@ impl WorkspaceHandle {
     pub fn remove_project(&self, key: FfiProjectKey) -> Result<bool, FfiWorkspaceError> {
         let key = key.into();
         self.mutate(|core| core.remove_project(key).map_err(Into::into))
+    }
+
+    pub fn set_thread_pinned(
+        &self,
+        key: FfiThreadSessionKey,
+        pinned: bool,
+        pinned_at_ms: Option<i64>,
+        pin_order_key: Option<String>,
+    ) -> Result<bool, FfiWorkspaceError> {
+        let key = key.into();
+        self.mutate(|core| {
+            core.set_thread_pinned(key, pinned, pinned_at_ms, pin_order_key)
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn set_thread_archived(
+        &self,
+        key: FfiThreadSessionKey,
+        archived: bool,
+        archived_at_ms: Option<i64>,
+    ) -> Result<bool, FfiWorkspaceError> {
+        let key = key.into();
+        self.mutate(|core| {
+            core.set_thread_archived(key, archived, archived_at_ms)
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn project_groups(
+        &self,
+        preferred_environment_id: Option<String>,
+        include_archived: bool,
+    ) -> Result<Vec<FfiProjectGroupView>, FfiWorkspaceError> {
+        self.read(|core| {
+            core.project_groups(preferred_environment_id.as_deref(), include_archived)
+                .into_iter()
+                .map(Into::into)
+                .collect()
+        })
+    }
+
+    pub fn reset_session(
+        &self,
+        snapshot: FfiThreadSessionSnapshot,
+        force: bool,
+    ) -> Result<u64, FfiWorkspaceError> {
+        let snapshot = snapshot.into();
+        self.mutate(|core| core.reset_session(snapshot, force).map_err(Into::into))
+    }
+
+    pub fn close_session(&self, key: FfiThreadSessionKey) -> Result<bool, FfiWorkspaceError> {
+        let key = key.into();
+        self.mutate(|core| core.close_session(key).map_err(Into::into))
+    }
+
+    pub fn apply_streaming_delta(
+        &self,
+        key: FfiThreadSessionKey,
+        delta: FfiStreamingDelta,
+    ) -> Result<FfiStreamApplyOutcome, FfiWorkspaceError> {
+        let key = key.into();
+        let delta = delta.into();
+        self.mutate(|core| {
+            core.apply_streaming_delta(key, delta)
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl WorkspaceHandle {
+    pub fn drain_changes_default(&self) -> Result<FfiWorkspaceChangeBatch, FfiWorkspaceError> {
+        self.drain_changes(WORKSPACE_DEFAULT_DRAIN_BATCH_BYTES)
+    }
+
+    pub fn set_active_tab(&self, tab: FfiWorkspaceTab) -> Result<(), FfiWorkspaceError> {
+        self.mutate(|core| {
+            core.set_active_tab(tab.into());
+            Ok(())
+        })
+    }
+
+    pub fn set_tab_frozen(
+        &self,
+        tab: FfiWorkspaceTab,
+        frozen: bool,
+    ) -> Result<(), FfiWorkspaceError> {
+        self.mutate(|core| {
+            core.set_tab_frozen(tab.into(), frozen);
+            Ok(())
+        })
+    }
+
+    pub fn set_active_thread(
+        &self,
+        key: Option<FfiThreadSessionKey>,
+    ) -> Result<(), FfiWorkspaceError> {
+        self.mutate(|core| {
+            core.set_active_thread(key.map(Into::into))
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn set_project_grouping_mode(
+        &self,
+        mode: FfiProjectGroupingMode,
+    ) -> Result<(), FfiWorkspaceError> {
+        self.mutate(|core| {
+            core.set_project_grouping_mode(mode.into());
+            Ok(())
+        })
+    }
+
+    pub fn set_group_scratch_projects(&self, enabled: bool) -> Result<(), FfiWorkspaceError> {
+        self.mutate(|core| {
+            core.set_group_scratch_projects(enabled);
+            Ok(())
+        })
     }
 
     pub fn set_project_pinned(
@@ -375,33 +446,6 @@ impl WorkspaceHandle {
         self.mutate(|core| core.remove_thread(key).map_err(Into::into))
     }
 
-    pub fn set_thread_pinned(
-        &self,
-        key: FfiThreadSessionKey,
-        pinned: bool,
-        pinned_at_ms: Option<i64>,
-        pin_order_key: Option<String>,
-    ) -> Result<bool, FfiWorkspaceError> {
-        let key = key.into();
-        self.mutate(|core| {
-            core.set_thread_pinned(key, pinned, pinned_at_ms, pin_order_key)
-                .map_err(Into::into)
-        })
-    }
-
-    pub fn set_thread_archived(
-        &self,
-        key: FfiThreadSessionKey,
-        archived: bool,
-        archived_at_ms: Option<i64>,
-    ) -> Result<bool, FfiWorkspaceError> {
-        let key = key.into();
-        self.mutate(|core| {
-            core.set_thread_archived(key, archived, archived_at_ms)
-                .map_err(Into::into)
-        })
-    }
-
     pub fn set_thread_folder(
         &self,
         key: FfiThreadSessionKey,
@@ -417,33 +461,6 @@ impl WorkspaceHandle {
     ) -> Result<FfiThreadListSnapshot, FfiWorkspaceError> {
         let filter = filter.into();
         self.read(|core| core.query_threads(&filter).into())
-    }
-
-    pub fn project_groups(
-        &self,
-        preferred_environment_id: Option<String>,
-        include_archived: bool,
-    ) -> Result<Vec<FfiProjectGroupView>, FfiWorkspaceError> {
-        self.read(|core| {
-            core.project_groups(preferred_environment_id.as_deref(), include_archived)
-                .into_iter()
-                .map(Into::into)
-                .collect()
-        })
-    }
-
-    pub fn reset_session(
-        &self,
-        snapshot: FfiThreadSessionSnapshot,
-        force: bool,
-    ) -> Result<u64, FfiWorkspaceError> {
-        let snapshot = snapshot.into();
-        self.mutate(|core| core.reset_session(snapshot, force).map_err(Into::into))
-    }
-
-    pub fn close_session(&self, key: FfiThreadSessionKey) -> Result<bool, FfiWorkspaceError> {
-        let key = key.into();
-        self.mutate(|core| core.close_session(key).map_err(Into::into))
     }
 
     pub fn get_session_snapshot(
@@ -471,20 +488,6 @@ impl WorkspaceHandle {
     ) -> Result<bool, FfiWorkspaceError> {
         let key = key.into();
         self.mutate(|core| core.remove_session_item(key, item_id).map_err(Into::into))
-    }
-
-    pub fn apply_streaming_delta(
-        &self,
-        key: FfiThreadSessionKey,
-        delta: FfiStreamingDelta,
-    ) -> Result<FfiStreamApplyOutcome, FfiWorkspaceError> {
-        let key = key.into();
-        let delta = delta.into();
-        self.mutate(|core| {
-            core.apply_streaming_delta(key, delta)
-                .map(Into::into)
-                .map_err(Into::into)
-        })
     }
 
     pub fn set_turn_status(
@@ -550,7 +553,6 @@ impl WorkspaceHandle {
 }
 
 /// Default pull-drain batch budget (`64 KiB`) exposed for Swift and Kotlin callers.
-#[uniffi::export]
 pub fn workspace_default_drain_batch_bytes() -> u64 {
     WORKSPACE_DEFAULT_DRAIN_BATCH_BYTES
 }

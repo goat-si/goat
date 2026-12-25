@@ -15,6 +15,7 @@
   "drawerView.handBackBrowserFailed": "브라우저 제어를 돌려주지 못했어요.",
   "drawerView.invalidLocalPreview": "데스크톱 앱이 올바르지 않은 로컬 미리보기 URL을 보냈어요.",
   "drawerView.jumpToLatest": "최신 출력으로 이동",
+  "drawerView.linkOpenHint": "클릭하면 열려요",
   "drawerView.linksUnavailable": "이 브라우저에서는 링크를 열 수 없어요.",
   "drawerView.localPreviewDesktopOnly": "로컬 파일 미리보기는 GOAT 데스크톱 앱에서 사용할 수 있어요.",
   "drawerView.moveCursorFailed": "커서를 옮기지 못했어요",

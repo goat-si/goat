@@ -15,7 +15,7 @@
     <string name="w11f_device_tools_policy_update_pending">업데이트 대기 중입니다. 필요한 도구는 다음에 사용할 때 자동으로 설치됩니다. 호스트에 네트워크 연결이 필요하며 이전 버전으로 대체되지 않습니다.</string>
     <string name="w11f_device_tools_policy_auto">필요한 도구는 사용할 때 자동으로 설치됩니다. 버전을 확인해도 설치나 실행은 시작되지 않습니다.</string>
     <string name="w11f_device_tools_not_checked">기기 도구 버전을 아직 확인하지 않았습니다.</string>
-    <string name="w11f_device_tools_hub_name">기기 허브</string>
+    <string name="w11f_device_tools_hub_name">모바일 기기 허브</string>
     <string name="w11f_device_tools_agent_name">에이전트 도구</string>
     <string name="w11f_device_tools_none">없음</string>
     <string name="w11f_device_tools_installed_word">설치됨</string>

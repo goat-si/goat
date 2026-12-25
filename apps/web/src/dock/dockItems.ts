@@ -1,6 +1,6 @@
 import * as DateTime from "effect/DateTime";
 import { ProviderInstanceId, RunId, ThreadId, TurnItemId, type Handoff } from "@goat2/contracts";
-import { PHONE_HANDOFF_PATH } from "../components/chat/HandoffCard.tsx";
+import { PHONE_HANDOFF_PATH } from "./phoneHandoffPath.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { readSecretRequestExtras, type SecretRequestExtras } from "@goat2/client/secret-request-extras";
 import { secretRequestOrigin } from "@goat2/client/secret-request-presentation";

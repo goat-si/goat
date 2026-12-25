@@ -12,7 +12,7 @@ use super::super::{
 use super::*;
 
 /// The person and the background model, scripted.
-struct Person {
+pub(super) struct Person {
     reach: Mutex<PromptReach>,
     completes: AtomicBool,
     /// Answers to the cards, in order. None left: the card stays open until later has one.
@@ -39,7 +39,7 @@ impl Drop for CountDrop<'_> {
 }
 
 impl Person {
-    fn with(answers: impl IntoIterator<Item = PromptAnswer>) -> Arc<Self> {
+    pub(super) fn with(answers: impl IntoIterator<Item = PromptAnswer>) -> Arc<Self> {
         Arc::new(Self {
             reach: Mutex::new(PromptReach::Ready),
             completes: AtomicBool::new(true),
@@ -72,7 +72,7 @@ impl Person {
         }
     }
 
-    fn cards(&self) -> usize {
+    pub(super) fn cards(&self) -> usize {
         self.opened.load(Ordering::SeqCst)
     }
 }
@@ -82,7 +82,7 @@ impl McpThreadPrompts for Person {
     fn reach(&self, _thread_id: &str) -> PromptReach {
         *self.reach.lock().unwrap()
     }
-    fn can_complete(&self) -> bool {
+    fn can_complete(&self, _thread_id: &str, _server: &str) -> bool {
         self.completes.load(Ordering::SeqCst)
     }
     async fn ask_form(&self, prompt: FormPrompt) -> PromptAnswer {
@@ -93,7 +93,13 @@ impl McpThreadPrompts for Person {
         self.approvals.lock().unwrap().push(prompt);
         self.answer().await
     }
-    async fn complete(&self, prompt: String, _limit: Duration) -> Option<Completion> {
+    async fn complete(
+        &self,
+        _thread_id: &str,
+        _server: &str,
+        prompt: String,
+        _limit: Duration,
+    ) -> Option<Completion> {
         self.model_saw.lock().unwrap().push(prompt);
         Some(Completion {
             text: self.model_says.lock().unwrap().clone(),
@@ -116,7 +122,7 @@ fn accepted(answers: Value) -> PromptAnswer {
     PromptAnswer::Accepted(answers.as_object().unwrap().clone())
 }
 
-fn yes() -> PromptAnswer {
+pub(super) fn yes() -> PromptAnswer {
     accepted(json!({}))
 }
 
@@ -149,7 +155,7 @@ fn server_sends(e: &Env, messages: &[Value]) {
 }
 
 /// The next message the host itself sent to the server.
-async fn host_answer(e: &Env) -> (String, Value) {
+pub(super) async fn host_answer(e: &Env) -> (String, Value) {
     let found = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let next = {
@@ -174,7 +180,7 @@ async fn start(person: &Arc<Person>) -> (Env, Gateway) {
     (e, g)
 }
 
-fn form(id: Value, properties: Value) -> Value {
+pub(super) fn form(id: Value, properties: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": {
         "message": "Which project?",
         "requestedSchema": {"type": "object", "properties": properties}

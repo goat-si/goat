@@ -60,6 +60,14 @@ Independent reviewer (Opus 5.6, high), three passes. The last one ended with GO 
 
 The merge of goat2 35f7f0c3a7 brought declarative connectors into the gateway. GOAT answers for those itself, so it never sends one of its own answers to their address.
 
+The merge of goat2 b4432d48e7 brought the Google Workspace AI-transfer policy (#7355) into the gateway. The two work together like this:
+
+- An answer that can hold Workspace data is checked before each event, or before the whole body, and only then read by the
+  message filter. Without consent no card opens, no request of the server is answered and the engine gets nothing of it.
+- Sampling sends a server's words to the background model. It is offered and run only when that model may get the data of the
+  server and the thread, by the same check as the auto review of connector calls (`may_review_call`).
+- An answer of the engine that no open request waits for is refused with 400 before the policy is asked. #7355 answered 403.
+
 ## Decisions
 
 1. **Who handles a server request.** The host, always. `initialize` passes through the gateway, which sets `elicitation` and

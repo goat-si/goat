@@ -1,6 +1,6 @@
 // Media Studio controller (web): the draft, the resolved configured model, the option rules from @goat2/client
-// (expected size, tiers, quality, format, model-switch carry-over), provider ON/OFF toggles, inline Vault API key
-// updates, and the actions every studio surface calls.
+// (expected size, tiers, quality, format, model-switch carry-over), and the actions every studio surface calls. The
+// Providers panel's own actions are in mediaProviderActions.ts.
 import { useSyncExternalStore } from "react";
 import {
   buildMediaStudioRequest,
@@ -31,14 +31,8 @@ import {
   type MediaStudioMode,
   type MediaStudioOptionChange,
 } from "@goat2/client";
+import { uploadMediaInputViaApi } from "../../media-gen/api.ts";
 import {
-  deleteMediaProviderKeyViaApi,
-  saveMediaProviderKeyViaApi,
-  setMediaProviderEnabledViaApi,
-  uploadMediaInputViaApi,
-} from "../../media-gen/api.ts";
-import {
-  applyMediaCapabilities,
   useMediaCapabilities,
   type MediaCapabilitiesState,
 } from "../../media-gen/capabilitiesStore.ts";
@@ -104,12 +98,6 @@ export interface MediaStudioController {
   removeReference(path: string): void;
   /** Keeps a local image on the host and adds it as a reference; false when the upload failed. */
   addReferenceFile(file: File): Promise<boolean>;
-  /** Toggle a media provider ON or OFF (persisted on host; updates MCP + Web + Mobile). */
-  toggleProvider(provider: string, enabled: boolean): Promise<void>;
-  /** Save or rotate a BYOK API key into the host secrets vault (never localStorage). */
-  saveProviderKey(provider: string, apiKey: string): Promise<void>;
-  /** Remove a stored BYOK API key from the host secrets vault. */
-  deleteProviderKey(provider: string): Promise<void>;
   /** Starts the request(s); returns the refusal code (empty_prompt, needs_source, no_model, ...) or null. */
   generate(): string | null;
 }
@@ -179,34 +167,6 @@ export function useMediaStudioController(): MediaStudioController {
         return true;
       } catch {
         return false;
-      }
-    },
-    async toggleProvider(provider, enabled) {
-      const updated = await setMediaProviderEnabledViaApi(provider, enabled);
-      applyMediaCapabilities(updated);
-      if (!enabled && model?.provider === provider) {
-        // Keep the disabled route pinned in the draft so resolution returns null and demands an
-        // explicit model choice instead of silently switching to another (potentially paid) route.
-        setMediaStudioDraft((d) =>
-          d.modelId === null
-            ? { ...d, provider: model.provider, modelId: model.modelId }
-            : d,
-        );
-      }
-    },
-    async saveProviderKey(provider, apiKey) {
-      const updated = await saveMediaProviderKeyViaApi(provider, apiKey);
-      applyMediaCapabilities(updated);
-    },
-    async deleteProviderKey(provider) {
-      const updated = await deleteMediaProviderKeyViaApi(provider);
-      applyMediaCapabilities(updated);
-      if (model?.provider === provider) {
-        setMediaStudioDraft((d) =>
-          d.modelId === null
-            ? { ...d, provider: model.provider, modelId: model.modelId }
-            : d,
-        );
       }
     },
     generate() {
