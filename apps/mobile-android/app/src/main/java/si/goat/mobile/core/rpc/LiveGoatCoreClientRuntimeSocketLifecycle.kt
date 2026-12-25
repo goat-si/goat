@@ -585,7 +585,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 rt.outboxSync.dispatchReadyOutbox(attached, targetClientRequestId = null, targetEntryId = null)
             }
         } finally {
-            rt.firstCards.finishConnection(id, attached.socketId)
+            if (!replaceSubscriptions) rt.firstCards.finishConnection(id, attached.socketId)
             synchronized(stateLock) { stateByRuntime[rt]?.connectingEnvs?.remove(id) }
         }
     }

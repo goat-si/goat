@@ -148,6 +148,17 @@ class CardsHelloFirstTest {
     }
 
     @Test
+    fun aRefreshDuringTheSetupDoesNotEndTheWait() = runTest(UnconfinedTestDispatcher()) {
+        val computer = setUpWhileMacminiIsTheHub {
+            val runtime = it.client.runtime
+            LiveGoatCoreClientRuntimeSocketLifecycle.onHostConnected(runtime, runtime.attachedSockets.getValue(ENV), replaceSubscriptions = true)
+            it.makeHub(ENV)
+        }
+        computer.hello { can("zero_idle_bootstrap/1") }
+        assertTrue(computer.asksForLinkedComputers())
+    }
+
+    @Test
     fun aHubChangeRightAfterANewConnectionTookOverAsksNothingEarly() = runTest(UnconfinedTestDispatcher()) {
         val computer = Beta26Computer.start(this, pairsMacmini = true, saysHello = false)
         computer.connect(Beta26Computer.MINI)

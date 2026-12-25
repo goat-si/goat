@@ -337,6 +337,7 @@ class Beta22HostRebootReconnectTest {
     @Test
     fun pullingKeepsALinkThatAnswers() = phoneTest { phone ->
         val live = phone.connect()
+        phone.hello()
         val cards = phone.subscriptionsOn(live).count { it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS }
         val result = phone.pull()
         phone.answerStatusQuestions(live)
