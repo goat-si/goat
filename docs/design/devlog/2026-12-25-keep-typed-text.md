@@ -7,8 +7,8 @@ Branch `fix/sweep-keep-typed-text`, base `696a6fb18ce`, code complete at `8a2e0e
 One store, `apps/web/src/ui-state/keptText.ts`, extended from the pull request discussion store. Text is kept per place
 and thing (`keptPlace`) for one owner (`keptOwner`), in memory only.
 
-- With a confirmed owner (`presentOwner`), text goes on to that owner's next host client. A `?host=` page and the hosted
-  browser have no such owner and use their verified UI scope.
+- With a confirmed owner (`presentOwner`), text goes on to that owner's next host client. A `?host=` page has no such
+  owner and uses its verified UI scope. The hosted browser has neither, so its text ends with its client.
 - Text typed before the owner was confirmed moves to the next client when `onSameOwner` says that it is the same person's.
   If the place already holds an earlier text, both stay, the earlier one first. `ui-state/joinKept.ts` names the written
   fields of every form. Times, choices and the version an edit began from are never joined. A form without a rule does

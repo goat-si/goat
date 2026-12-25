@@ -63,8 +63,8 @@ let ownerStore: { readonly scope: string; readonly store: KeptStore<unknown> } |
 
 /**
  * Whose text this is: an opaque id that is only compared, or null while nobody is confirmed. The only place that decides
- * it. A desktop window's owner is presentOwner, the same after a host restart. A ?host= page and the hosted browser have
- * none, there it is the verified UI scope.
+ * it. A desktop window's owner is presentOwner, the same after a host restart. A ?host= page has
+ * none, there it is the verified UI scope. The hosted browser has neither: its text ends with its client.
  */
 export function keptOwner(client: HostClient): string | null {
   const base = baseClient(client);
