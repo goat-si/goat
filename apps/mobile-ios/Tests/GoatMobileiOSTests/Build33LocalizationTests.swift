@@ -96,6 +96,8 @@ final class Build33LocalizationTests: XCTestCase {
         let errors: [GoatCoreError] = [
             .rpcFailure(message: "Host connection reset. Reconnecting now."), .rpcFailure(message: "permission_denied"),
             .environmentOffline(environmentID: "nowhere"),
+            // The translation leaves the code out. The others need the Rust core, which a Mac build does not link.
+            .rpcFailure(message: "Host request artifacts.get (permission_denied) timed out after 15000ms."),
         ]
         let english = errors.map(kind)
         for locale in Self.others + [Self.ko] {
