@@ -33,10 +33,12 @@ async function mount(ui: Partial<UiState>, options: {
   readonly hold?: (frame: HostFrame) => boolean;
   readonly refuse?: (frame: ClientFrame) => string | null;
   readonly demo?: string;
+  readonly memory?: boolean;
 } = {}) {
   const world = demoWorld();
   options.world?.(world);
   const host = new FakeHost(world);
+  if (options.memory) host.enableMemoryScene();
   const wire = host as unknown as Wire;
   const emit = wire.emit.bind(host);
   const send = wire.send.bind(host);
@@ -61,7 +63,7 @@ async function mount(ui: Partial<UiState>, options: {
   ));
   await flush(60);
   return {
-    container, host, sent, store,
+    container, host, client, sent, store,
     q: (selector: string) => container.querySelector<HTMLElement>(selector),
     text: () => container.textContent ?? "",
     release: async () => { holding = false; await act(async () => { for (const frame of held.splice(0)) emit(frame); }); await flush(20); },
@@ -147,5 +149,40 @@ describe("Bot home", () => {
     await act(async () => strip.querySelector("button")!.click());
     await waitFor(() => app.q("[data-thread-subscription-error]") === null, "the chat after Retry");
     expect(app.sent.filter((frame) => frame.type === "subscribe_thread" && frame.threadId === "t-reviewer").length).toBeGreaterThan(1);
+  });
+});
+
+describe("Memory", () => {
+  it("a failed load offers Try again, which brings the page", async () => {
+    let refused = true;
+    const app = await mount({ mode: "settings", settingsPath: "/settings/memory" }, { memory: true, refuse: (frame) => refused && frame.type === "subscribe_memory" ? "The memory folder is locked." : null });
+    await waitFor(() => app.q("[data-memory-unavailable]"), "the failed load");
+    refused = false;
+    await act(async () => app.q("[data-memory-retry]")!.click());
+    await waitFor(() => app.q("[data-memory-unavailable]") === null, "the page after Try again");
+    expect(app.sent.filter((frame) => frame.type === "subscribe_memory").length).toBeGreaterThan(1);
+  });
+});
+
+describe("Routines", () => {
+  it("shows counts only of an answered list", async () => {
+    const app = await mount({ mode: "routines" }, { hold: (frame) => frame.type === "command_result" });
+    await waitFor(() => app.q("[data-routines-sidebar-loading]"), "the loading list");
+    const counts = () => [...app.container.querySelectorAll("[data-routines-sidebar-count]")].map((el) => el.textContent);
+    expect(counts()).toEqual(["", "", "", ""]);
+  });
+});
+
+describe("a refused device", () => {
+  it("says why that can be and lets the person try again", async () => {
+    const app = await mount({});
+    const reconnect = vi.spyOn(HostClient.prototype, "reconnectNow");
+    await act(async () => (app.client as unknown as { onRefusal(reason: string): void }).onRefusal("authentication"));
+    await flush(20);
+    const refused = app.q("[data-device-refused]")!;
+    expect(refused.textContent).toContain("GOAT did not accept this device.");
+    expect(refused.textContent).toContain("add this device again");
+    await act(async () => app.q("[data-device-refused-retry]")!.click());
+    expect(reconnect).toHaveBeenCalledTimes(1);
   });
 });
