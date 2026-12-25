@@ -22,7 +22,7 @@
         "notificationAccessEnabled",
         "batteryExempt",
         "secureWindow",
-        "penConnected"
+        "penConnected", "screenshotSupported", "screenCovered"
       ],
       "optionalKeys": [
         "activePackage",

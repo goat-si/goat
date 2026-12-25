@@ -34,10 +34,22 @@ interface CapturedImage {
 interface DevicePort {
     fun isLocked(): Boolean
 
+    /** Android 10 has no screenshots for accessibility services. */
+    val canCapture: Boolean
+
+    /** Whether a picture can be made without the windows of this app in it (Android 14 and later). */
+    val canCaptureWindows: Boolean
+
     /** [checkSecure] also asks Android whether each window may be captured, which takes longer. */
     suspend fun readScreen(checkSecure: Boolean): ScreenRead
 
     suspend fun capture(): CapturedImage
+
+    /** The apps and the keyboard of [read] in one picture, without the cover that lies above them. */
+    suspend fun captureWindows(read: ScreenRead): CapturedImage
+
+    /** Whether the volume keys reach this app first. */
+    fun listenToVolumeKey(on: Boolean)
 
     /** False when the touch did not run to its end, for one because [fence] was lost. Then a part of it may have landed. */
     suspend fun tap(x: Int, y: Int, fence: TouchFence): Boolean
@@ -69,6 +81,9 @@ interface DevicePort {
 
 /** The visible sign that a host is at work. */
 interface PresencePort {
+    /** The person turned the display black. Nothing may show what is below, not even for a moment. */
+    val isScreenCovered: Boolean
+
     suspend fun glideTo(x: Int, y: Int)
     suspend fun showTouch(x: Int, y: Int)
 
@@ -90,5 +105,7 @@ class HealthInfo(
     val penConnected: Boolean,
     val accessibilityDisconnect: AccessibilityDisconnect? = null,
     val notificationDisconnect: NotificationDisconnect? = null,
+    val screenshotSupported: Boolean = true,
+    val screenCovered: Boolean = false,
 )
 

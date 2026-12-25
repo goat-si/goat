@@ -117,6 +117,8 @@ class BridgeRpcDispatcher(
             .putOpt("activePackage", if (hidden) null else active?.packageName)
             .put("secureWindow", active != null && hidden)
             .put("penConnected", info.penConnected)
+            .put("screenshotSupported", info.screenshotSupported)
+            .put("screenCovered", info.screenCovered)
     }
 
     private fun controlState(params: JSONObject): JSONObject {
@@ -186,9 +188,12 @@ class BridgeRpcDispatcher(
 
     private suspend fun screenshot(generation: Long): JSONObject {
         val port = requireDevice()
+        // Asked before anything on the display changes for the picture.
+        if (!port.canCapture) throw BridgeException(ErrorCode.SCREENSHOT_UNSUPPORTED, "Screenshots need Android 11 or later.")
         val before = port.readScreen(checkSecure = true)
         if (port.isLocked() || policy.hidesScreenshot(before)) return secureScreen(before)
-        val image = captureWithoutOverlay(port, generation)
+        val covered = presence()?.isScreenCovered == true
+        val image = if (covered) captureBelowCover(port, before, generation) else captureWithoutOverlay(port, generation)
         try {
             // Another app can come to the front while the picture is taken, so the screen is judged again afterwards.
             val after = port.readScreen(checkSecure = true)
@@ -220,6 +225,14 @@ class BridgeRpcDispatcher(
         } finally {
             withContext(NonCancellable) { overlay?.suppressForScreenshot(false) }
         }
+    }
+
+    private suspend fun captureBelowCover(port: DevicePort, read: ScreenRead, generation: Long): CapturedImage {
+        if (!port.canCaptureWindows) {
+            throw BridgeException(ErrorCode.SCREEN_COVERED, "The person turned the display black. Pictures then need Android 14.")
+        }
+        control.requireActive(generation)
+        return port.captureWindows(read)
     }
 
     private fun secureScreen(read: ScreenRead): JSONObject = JSONObject()

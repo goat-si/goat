@@ -34,6 +34,8 @@ enum class ErrorCode(val wire: String, val retryable: Boolean = false) {
     GESTURE_FAILED("gesture_failed", true),
     INPUT_FAILED("input_failed"),
     SCREENSHOT_FAILED("screenshot_failed", true),
+    SCREENSHOT_UNSUPPORTED("screenshot_unsupported"),
+    SCREEN_COVERED("screen_covered"),
     CONVERSATION_CHANGED("conversation_changed"),
     NOTIFICATION_NOT_FOUND("notification_not_found"),
     REPLY_UNAVAILABLE("reply_unavailable"),

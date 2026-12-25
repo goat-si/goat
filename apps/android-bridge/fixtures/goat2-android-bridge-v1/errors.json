@@ -19,6 +19,8 @@
     "gesture_failed": true,
     "input_failed": false,
     "screenshot_failed": true,
+    "screenshot_unsupported": false,
+    "screen_covered": false,
     "conversation_changed": false,
     "notification_not_found": false,
     "reply_unavailable": false,

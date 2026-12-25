@@ -136,6 +136,27 @@ class BridgeRuntime(
 
     val isScreenControlOn: Boolean get() = device != null
 
+    val isLinked: Boolean get() = link.state.value == LinkState.CONNECTED
+
+    /** The person turned the display black. Kept, so a restart of the service does not show the screen. */
+    var isScreenCovered: Boolean
+        get() = settings.getBoolean("screenCovered", false)
+        set(value) {
+            settings.edit().putBoolean("screenCovered", value).commit()
+        }
+
+    var pausesWithVolumeKey: Boolean
+        get() = settings.getBoolean("volumePause", false)
+        set(value) {
+            settings.edit().putBoolean("volumePause", value).commit()
+            device?.listenToVolumeKey(value)
+        }
+
+    /** For the switch in this app. Called on the main thread. */
+    fun coverScreen(value: Boolean) {
+        overlay?.setCovered(value)
+    }
+
     val isNotificationAccessOn: Boolean
         get() = context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
 
@@ -262,6 +283,8 @@ class BridgeRuntime(
         penConnected = link.state.value == LinkState.CONNECTED,
         accessibilityDisconnect = accessibilityDisconnect(),
         notificationDisconnect = notificationDisconnect(),
+        screenshotSupported = device?.canCapture ?: (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R),
+        screenCovered = overlay?.isScreenCovered == true,
     )
 
     private fun hashKey(): ByteArray {

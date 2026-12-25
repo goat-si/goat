@@ -315,6 +315,39 @@ class BridgeRpcDispatcherTest {
     }
 
     @Test
+    fun aPhoneWithoutScreenshotsSaysSoBeforeAnythingChanges() = runTest {
+        val rig = Rig()
+        rig.device.canCapture = false
+        val answer = rig.call("screenshot")
+        assertEquals("screenshot_unsupported", answer.code)
+        assertFalse(answer.getJSONObject("error").getBoolean("retryable"))
+        assertTrue(rig.device.log.isEmpty())
+        assertEquals("the elements are still there", 1080, rig.call("observe").result.getInt("width"))
+    }
+
+    @Test
+    fun belowTheBlackScreenOnlyWindowsAreCaptured() = runTest {
+        val rig = Rig()
+        rig.presence.isScreenCovered = true
+        assertEquals("AQID", rig.call("screenshot").result.getString("dataBase64"))
+        assertEquals(listOf("capture windows"), rig.device.log)
+        rig.device.log.clear()
+        rig.device.canCaptureWindows = false
+        assertEquals("screen_covered", rig.call("screenshot").code)
+        assertTrue(rig.device.log.isEmpty())
+    }
+
+    @Test
+    fun aProtectedAppStaysHiddenBelowTheBlackScreen() = runTest {
+        val rig = Rig()
+        rig.presence.isScreenCovered = true
+        rig.device.onCapture = { rig.device.windows = listOf(window(BANK)) }
+        val answer = rig.call("screenshot").result
+        assertTrue(answer.getBoolean("secureScreen"))
+        assertFalse(answer.has("dataBase64"))
+    }
+
+    @Test
     fun aPictureIsDroppedWhenAProtectedAppAppearsOrThePersonPauses() = runTest {
         val switching = Rig()
         switching.device.onCapture = { switching.device.windows = listOf(window(BANK)) }

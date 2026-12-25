@@ -53,6 +53,12 @@
     <string name="on">On</string>
     <string name="turn_on">Turn on</string>
     <string name="protected_title">Protected apps</string>
+    <string name="working_title">While your computer works</string>
+    <string name="cover_screen">Black screen</string>
+    <string name="cover_screen_body">People near you see nothing of what happens. Tap Show screen on the bar to end it.</string>
+    <string name="show_screen">Show screen</string>
+    <string name="volume_pause">Pause with volume down</string>
+    <string name="volume_pause_body">While your computer is connected, one press pauses it. Resume here or on the bar.</string>
     <string name="protected_body">Your computer can only see and use apps that are turned on here.</string>
     <string name="protect_more">Show all apps</string>
     <string name="exit_system">Your phone stopped GOAT Bridge in the background. In App info, allow background activity and automatic start.</string>

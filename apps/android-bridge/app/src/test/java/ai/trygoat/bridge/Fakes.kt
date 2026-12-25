@@ -100,6 +100,8 @@ class FakeDevice(var windows: List<UiWindow>) : DevicePort {
     var onBeforeCommit: () -> Unit = {}
     var typed: String? = null
     var handler: String? = "com.example.notes"
+    override var canCapture = true
+    override var canCaptureWindows = true
 
     /** Runs while a finger is down. */
     var onTouch: () -> Unit = {}
@@ -126,6 +128,16 @@ class FakeDevice(var windows: List<UiWindow>) : DevicePort {
     }
 
     override fun handlerOf(url: String) = handler
+
+    override suspend fun captureWindows(read: ScreenRead): CapturedImage {
+        log += "capture windows"
+        onCapture()
+        return image
+    }
+
+    override fun listenToVolumeKey(on: Boolean) {
+        log += "volume key $on"
+    }
 
     override fun focusedInput() = focused
 
@@ -157,6 +169,7 @@ class FakeDevice(var windows: List<UiWindow>) : DevicePort {
 }
 
 class FakePresence(private val log: MutableList<String>) : PresencePort {
+    override var isScreenCovered = false
     var onGlide: () -> Unit = {}
     var blocked = false
 

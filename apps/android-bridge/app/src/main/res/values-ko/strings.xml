@@ -53,6 +53,12 @@
     <string name="on">켜짐</string>
     <string name="turn_on">켜기</string>
     <string name="protected_title">보호된 앱</string>
+    <string name="working_title">컴퓨터가 작업하는 동안</string>
+    <string name="cover_screen">검은 화면</string>
+    <string name="cover_screen_body">주변 사람에게 작업 내용이 보이지 않습니다. 끝내려면 표시줄에서 화면 보기를 누르세요.</string>
+    <string name="show_screen">화면 보기</string>
+    <string name="volume_pause">볼륨 작게 버튼으로 일시정지</string>
+    <string name="volume_pause_body">컴퓨터가 연결된 동안 한 번 누르면 일시정지합니다. 여기나 표시줄에서 다시 시작할 수 있습니다.</string>
     <string name="protected_body">컴퓨터는 여기서 켜진 앱만 보고 쓸 수 있습니다.</string>
     <string name="protect_more">모든 앱 보기</string>
     <string name="exit_system">휴대폰이 백그라운드에서 GOAT Bridge를 종료했습니다. 앱 정보에서 백그라운드 활동과 자동 실행을 허용해 주세요.</string>
