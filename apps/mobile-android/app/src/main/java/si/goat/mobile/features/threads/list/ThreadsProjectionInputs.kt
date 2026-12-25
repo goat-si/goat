@@ -78,6 +78,7 @@ internal data class ThreadsWorkspaceProjectionSlice(
     val connectionState: CoreConnectionState,
     val isOffline: Boolean,
     val isLoading: Boolean,
+    val awaitsThreads: Boolean,
     val hosts: List<HostConnectionSummary>,
     val threads: List<ThreadSummary>,
     val bots: List<si.goat.mobile.core.models.BotSummary>,
@@ -89,6 +90,7 @@ internal data class ThreadsWorkspaceProjectionSlice(
                 connectionState = snapshot.connectionState,
                 isOffline = snapshot.isOffline,
                 isLoading = snapshot.isLoading,
+                awaitsThreads = snapshot.awaitsThreads,
                 hosts = snapshot.hosts,
                 threads = snapshot.threads,
                 bots = snapshot.bots,
@@ -143,7 +145,7 @@ internal class ThreadsProjectionInputs(
 ) {
     /** What the person chose, and the connection and loading states that decide which screen shows. */
     fun urgentKey(): Any = listOf(
-        filters, localState, workspace.connectionState, workspace.isOffline, workspace.isLoading, workspace.threads.isEmpty(),
+        filters, localState, workspace.connectionState, workspace.isOffline, workspace.isLoading, workspace.awaitsThreads, workspace.threads.isEmpty(),
     )
 }
 
