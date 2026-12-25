@@ -1,7 +1,9 @@
 {
   "liveVoiceOrb.approveElsewhere": "La demande exacte ne peut pas encore s'afficher ici. Ouvrez le fil pour la vérifier.",
+  "liveVoiceOrb.approveQueue": "Envoyé après le travail en cours",
   "liveVoiceOrb.approveSend": "Envoyer",
   "liveVoiceOrb.approveSendTitle": "Envoyer à {thread} ?",
+  "liveVoiceOrb.approveSteer": "Rejoint maintenant le travail en cours",
   "liveVoiceOrb.callAgain": "Rappeler",
   "liveVoiceOrb.cancelJob": "Annuler",
   "liveVoiceOrb.cardAccepted": "Reçu",

@@ -171,6 +171,60 @@ async fn switch_off_answers_unavailable_and_describe_says_so() {
 }
 
 #[tokio::test]
+async fn an_agent_files_what_it_makes_and_finds_it_again() {
+    let r = rig(true).await;
+    let made = r
+        .ok(
+            "artifact.create",
+            json!({"title":"Weekly numbers","kind":"markdown","text":"x","purpose":"report","clientRequestId":"p-1"}),
+        )
+        .await;
+    assert_eq!(made["artifact"]["purpose"], "report");
+    assert_eq!(made["artifact"]["purposeSource"], "agent");
+    let ruled = r
+        .ok(
+            "artifact.create",
+            json!({"title":"배포 가이드","kind":"markdown","text":"x","clientRequestId":"p-2"}),
+        )
+        .await;
+    assert_eq!(ruled["artifact"]["purpose"], "guide");
+    assert_eq!(ruled["artifact"]["purposeSource"], "rule");
+    let found = r
+        .ok(
+            "artifact.list",
+            json!({"query":"NUMBERS","purpose":"report"}),
+        )
+        .await;
+    assert_eq!(found["artifacts"].as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(
+        found["artifacts"][0]["artifactId"],
+        made["artifact"]["artifactId"]
+    );
+    assert!(found["artifacts"][0]["link"].is_string());
+    let first = r
+        .ok("artifact.list", json!({"sort":"title","limit":1}))
+        .await;
+    let next = r
+        .ok(
+            "artifact.list",
+            json!({"sort":"title","limit":1,"cursor":first["nextCursor"]}),
+        )
+        .await;
+    assert_ne!(
+        first["artifacts"][0]["artifactId"],
+        next["artifacts"][0]["artifactId"]
+    );
+    for bad in [
+        json!({"view":"all","limit":61}),
+        json!({"purpose":"nonsense"}),
+        json!({"view":"nonsense"}),
+    ] {
+        let (code, _) = r.refused("artifact.list", bad).await;
+        assert_eq!(code, ErrorCode::InvalidRequest);
+    }
+}
+
+#[tokio::test]
 async fn create_update_read_list_delete_round_trip() {
     let r = rig(true).await;
     let described = r
@@ -657,6 +711,7 @@ async fn a_lost_create_answer_is_recovered_with_the_same_key() {
             thread_id: Some(r.thread.clone()),
             origin: Default::default(),
             capabilities: Default::default(),
+            labels: Default::default(),
             text: "<p>once</p>".into(),
         })
         .unwrap();
@@ -941,6 +996,7 @@ async fn create_and_promote_default_to_the_calling_threads_project() {
             thread_id: Some(thread.clone()),
             origin: Default::default(),
             capabilities: Default::default(),
+            labels: Default::default(),
             text: "# old".into(),
         })
         .unwrap();

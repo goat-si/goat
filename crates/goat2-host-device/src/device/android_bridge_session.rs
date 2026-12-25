@@ -21,7 +21,7 @@ use super::android_bridge_protocol::{
     ANDROID_BRIDGE_PROTOCOL, BridgeCommand, BridgeEvent, BridgeEventKind, BridgeNode,
     BridgeNotification, BridgeText, ControlAction, ControlStateResult, HealthResult,
     MAX_TYPE_CHARS, NotificationReplyResult, NotificationsResult, ObserveResult, ReplyStatus,
-    ScreenshotResult,
+    ResolveUrlResult, ScreenshotResult,
 };
 use super::android_bridge_replies::{ReplyLedger, ReplyStep};
 use super::phone_relay::{RELAY_FRAME_MAX_BYTES, relay_jpeg};
@@ -516,6 +516,45 @@ impl AndroidBridgeSession {
         self.act(
             BridgeCommand::OpenApp {
                 package_name: package.to_owned(),
+                url: None,
+            },
+            epoch,
+        )
+        .await
+    }
+
+    /// The app the phone opens a web address with. Refused when it would ask the person, and by a
+    /// companion app that is too old to say.
+    pub async fn resolve_url(&self, url: &str) -> Result<String, BridgeError> {
+        let answer: ResolveUrlResult = self
+            .client
+            .call(
+                BridgeCommand::ResolveUrl {
+                    url: url.to_owned(),
+                },
+                None,
+                READ_DEADLINE,
+            )
+            .await?;
+        goat2_phone::normalize_bundle_id(&answer.package_name)
+            .map(|_| answer.package_name)
+            .ok_or_else(|| BridgeError::refused("invalid_response"))
+    }
+
+    /// Opens a web address in the app the phone names for it, and in no other: the app is asked for
+    /// and judged right here, and the phone gets its name with the address.
+    pub async fn open_url(&self, url: &str, epoch: u64) -> Result<(), BridgeError> {
+        let _one = self.input.lock().await;
+        self.client.check_control(epoch)?;
+        let handler = self.resolve_url(url).await?;
+        if self.is_protected(Some(&handler)) {
+            return Err(BridgeError::refused("hard_denied_app"));
+        }
+        self.check_screen(&self.read_screen().await?)?;
+        self.act(
+            BridgeCommand::OpenApp {
+                package_name: handler,
+                url: Some(url.to_owned()),
             },
             epoch,
         )

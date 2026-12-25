@@ -31,10 +31,12 @@ fn git(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// A repository with one commit and an edit, under a canonical path (git reports canonical paths).
+/// A repository with one commit and an edit, under a canonical path (git reports canonical paths, on Windows
+/// without the verbatim prefix).
 fn repo() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let repo = dir.path().canonicalize().unwrap().join("repo");
+    let real = dir.path().canonicalize().unwrap();
+    let repo = goat2_engine_api::verbatim::plain_path(&real).join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q"]);
     std::fs::write(repo.join("a.txt"), "one\n").unwrap();

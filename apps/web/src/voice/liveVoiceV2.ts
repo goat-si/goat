@@ -17,9 +17,10 @@ import type {
   LiveVoiceTransportKind,
 } from "@goat2/contracts-rs";
 import type { LiveTimeline, LiveTimelineEvent } from "@goat2/client/live-transcript";
-import { isLiveV2Enabled, isLiveV2OptedIn, type LiveVoiceTransportPreference } from "./liveVoicePreferences.ts";
+import { openLiveV2Socket, reattachLiveV2Socket } from "./liveVoiceV2Reattach.ts";
+import { isLiveV2Enabled, type LiveVoiceTransportPreference } from "./liveVoicePreferences.ts";
 import { cutAssistantOutputWithRamp, resumeAssistantOutput } from "./liveVoiceAudioMeter.ts";
-import { eventSocketAuthError, openLiveVoiceSocket, postLiveVoiceStart, trackLiveVoiceRelease } from "./liveVoiceCapabilities.ts";
+import { eventSocketAuthError, postLiveVoiceStart, postLiveVoiceStop } from "./liveVoiceCapabilities.ts";
 import { createLivePcmPlayer, type LivePcmPlayer } from "./liveVoicePcm.ts";
 import { causeFromHttpStatus, causeFromV2Status, isTerminalV2Status, LIVE_CAPTURE_LIMIT_SECONDS, LiveVoiceStartError } from "./liveVoiceRecovery.ts";
 import type { LiveVoiceUiSnapshot } from "./liveVoiceStore.ts";
@@ -131,18 +132,9 @@ export function isLiveV2DirectRouteMissing(
   );
 }
 
-/** Routes that stay on v1 unless this browser opted in ("1"): see isLiveV2OptedIn. */
-const V1_UNLESS_OPTED_IN: readonly LiveV2Transport[] = ["codex_webrtc", "openai_webrtc"];
-
-/** Whether a v2 session of this transport may be started or kept now: read again at every step of a start. */
-export function isLiveV2TransportAllowed(transport: LiveV2Transport): boolean {
-  return isLiveV2Enabled() && (!V1_UNLESS_OPTED_IN.includes(transport) || isLiveV2OptedIn());
-}
-
 /**
  * The v2 transport to use, or null to stay on v1. An explicit preference maps to its v2 twin and never to a
- * different provider; "auto" keeps the v1 order and never picks Gemini. Codex and OpenAI stay on v1 (the same
- * provider) unless this browser opted in.
+ * different provider; "auto" keeps the v1 order and never picks Gemini. The kill switch turns every route off.
  */
 export function pickLiveV2Transport(
   preference: LiveVoiceTransportPreference,
@@ -155,7 +147,7 @@ export function pickLiveV2Transport(
         ? PREFERENCE_TO_V2[preference]
         : null
       : (AUTO_ORDER.find((transport) => descriptor.transports.includes(transport)) ?? null);
-  return picked !== null && isLiveV2TransportAllowed(picked) ? picked : null;
+  return isLiveV2Enabled() ? picked : null;
 }
 
 /** A name the host's target resolver takes (http.rs target_kind): not empty, no surrounding space, no colon. */
@@ -238,7 +230,7 @@ export function parseLiveV2Started(value: unknown, offered: LiveV2Transport): Li
 const CAPTION_FIELDS = ["turnId", "outputGeneration", "role", "segmentId", "utteranceId", "rev", "op", "text", "reason", "heardMs", "heardChars", "clientEventId"];
 const CAPTION_KEYS = ["kind", ...CAPTION_FIELDS];
 const PHASE_KEYS = ["kind", "turnId", "outputGeneration", "input", "output", "reason"];
-const WORK_FIELDS = ["jobId", "revision", "state", "targetRef", "title", "activity", "summary", "links", "requestId", "actions", "noticeId", "resultCode"];
+const WORK_FIELDS = ["jobId", "revision", "state", "targetRef", "title", "activity", "summary", "links", "requestId", "approval", "actions", "noticeId", "resultCode"];
 const WORK_KEYS = ["kind", ...WORK_FIELDS];
 const STATUS_KEYS = ["kind", "code", "recoverable", "retryAfterMs"];
 const SNAPSHOT_KEYS = ["kind", "throughSeq", "activeSegments", "recentFinals", "generations", "jobs", "notices"];
@@ -276,6 +268,9 @@ function isPhase(p: Rec): boolean {
   );
 }
 
+/** The exact payload an approval runs. A job whose payload is damaged is refused whole: it must never be approvable. */
+const isApproval = (p: unknown) => isRec(p) && only(p, ["action", "text", "digest"]) && isId(p["action"]) && isInput(p["text"]) && isId(p["digest"]);
+
 /** One job. inSnapshot: the job of a snapshot carries no payload tag. */
 function isWork(p: Rec, inSnapshot = false): boolean {
   return (
@@ -289,6 +284,7 @@ function isWork(p: Rec, inSnapshot = false): boolean {
     optional(p["summary"], isText) &&
     listOf(p["links"], (link) => isRec(link) && only(link, ["kind", "targetRef", "label"]) && oneOf(LINK_KINDS)(link["kind"]) && isId(link["targetRef"]) && isInput(link["label"])) &&
     optional(p["requestId"], isId) &&
+    optional(p["approval"], isApproval) &&
     listOf(p["actions"], oneOf(ACTIONS)) &&
     optional(p["noticeId"], isId) &&
     optional(p["resultCode"], isId)
@@ -709,7 +705,10 @@ export interface LiveV2SessionDeps {
   readonly channel: Omit<LiveV2ChannelDeps, "send">;
   /** One binary message: PCM16 LE mono at the rate the start answer named. */
   readonly onAudio: (pcm: ArrayBuffer) => void;
+  /** The session is gone with its socket: it could not be, or must not be, taken up again. */
   readonly onSocketClosed: () => void;
+  /** The socket was lost while the call goes on (null), or a new one carries the same session. */
+  readonly onReattach: (socket: WebSocket | null) => void;
   /** When this page last let go of a host session: the host may still hold its microphone for it. */
   readonly releasedAtMs: number;
   /** The rollout switch was turned off while this session ran: the caller ends the call. */
@@ -718,26 +717,11 @@ export interface LiveV2SessionDeps {
 
 export interface LiveV2Session {
   readonly started: LiveV2Started;
+  /** The first socket. onReattach names the ones that replace it. */
   readonly socket: WebSocket;
   readonly channel: LiveV2Channel;
   /** Sends one PCM frame of the microphone, while the socket is open and the wire is still switched on. */
   readonly sendAudio: (frame: Uint8Array) => void;
-}
-
-const liveV2SocketPath = (sessionId: string) => "/ws/speech/live/v2/" + encodeURIComponent(sessionId);
-
-/**
- * Ends a session nobody will use. The v2 wire has no stop route: a session ends with its event socket, so the
- * socket is attached and closed at once. Left alone, the host would hold its microphone until the attach
- * window passes, and the next start would be refused as busy.
- */
-async function releaseLiveV2Session(deps: Pick<LiveV2SessionDeps, "base" | "wsAuthQuery">, sessionId: string): Promise<void> {
-  try {
-    const authQuery = await deps.wsAuthQuery();
-    if (authQuery) (await openLiveVoiceSocket(deps.base, liveV2SocketPath(sessionId), authQuery, 5_000)).close();
-  } catch {
-    // The host's attach window ends the session.
-  }
 }
 
 /**
@@ -749,8 +733,9 @@ export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2
   // The switch may be turned off while the microphone or the peer is being opened, or while a busy host is
   // asked again: nothing is posted from then on, and a session the host still created is let go.
   const switchedOff = () => new LiveVoiceStartError("transport_unavailable", webT("composerView.liveV2Off"));
-  // Read at every step: the kill switch, or the opt-in of a route held on v1, can change while a start is under way.
-  const allowed = () => isLiveV2TransportAllowed(deps.transport);
+  // Read at every step: the kill switch can be set while a start is under way.
+  const allowed = isLiveV2Enabled;
+  const release = (started: LiveV2Started) => void postLiveVoiceStop(deps.base, started.sessionId, 2);
   if (!allowed()) throw switchedOff();
   const response = await postLiveVoiceStart(deps.base + "/api/speech/live/v2/sessions", deps.headers, JSON.stringify(deps.start), {
     releasedAtMs: deps.releasedAtMs,
@@ -758,7 +743,7 @@ export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2
   });
   if (!allowed()) {
     const orphan = response.ok ? parseLiveV2Started(await response.json().catch(() => null), deps.transport) : null;
-    if (orphan) void trackLiveVoiceRelease(releaseLiveV2Session(deps, orphan.sessionId));
+    if (orphan) release(orphan);
     if (!deps.isCurrent()) return null;
     throw switchedOff();
   }
@@ -773,7 +758,7 @@ export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2
   const raw: unknown = await response.json().catch(() => null);
   const started = parseLiveV2Started(raw, deps.transport);
   if (!deps.isCurrent()) {
-    if (started) void trackLiveVoiceRelease(releaseLiveV2Session(deps, started.sessionId));
+    if (started) release(started);
     return null;
   }
   if (!started) throw new LiveVoiceStartError("start_failed", webT("composerView.liveV2BadStart"));
@@ -791,10 +776,10 @@ export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2
     if (!authQuery) throw eventSocketAuthError();
     deps.onStarted(started);
     // Connected means the event socket is open: a socket that never opens is a failed attempt.
-    const socket = await openLiveVoiceSocket(deps.base, liveV2SocketPath(started.sessionId), authQuery);
+    const first = await openLiveV2Socket(deps.base, started.sessionId, authQuery);
     attached = true;
     if (!deps.isCurrent() || !allowed()) {
-      socket.close();
+      first.close();
       if (!deps.isCurrent()) return null;
       throw switchedOff();
     }
@@ -804,11 +789,7 @@ export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2
       deps.onSwitchedOff();
       return false;
     };
-    // A call with no traffic (nobody speaking) still ends soon after the switch turns it off.
-    const watch = setInterval(() => {
-      if (!deps.isCurrent() || socket.readyState !== WebSocket.OPEN) clearInterval(watch);
-      else live();
-    }, LIVE_V2_SWITCH_WATCH_MS);
+    let socket = first;
     const channel = new LiveV2Channel({ ...started, targetRef: deps.start.targetRef }, {
       ...deps.channel,
       send: (text) => {
@@ -821,21 +802,44 @@ export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2
         }
       },
     });
-    socket.onmessage = (msg: MessageEvent) => {
-      if (!deps.isCurrent() || !live()) return;
-      if (typeof msg.data === "string") channel.receive(msg.data);
-      else if (msg.data instanceof ArrayBuffer) deps.onAudio(msg.data);
-    };
-    socket.onclose = () => {
+    // PCM runs through the socket and ends with it. WebRTC media goes on, and so does the call.
+    const outlivesSocket = started.media.kind === "codex_webrtc" || started.media.kind === "openai_webrtc";
+    // A call with no traffic (nobody speaking, or its socket is away) still ends soon after the switch turns it off.
+    const watch = setInterval(() => {
+      if (deps.isCurrent()) live();
+      else clearInterval(watch);
+    }, LIVE_V2_SWITCH_WATCH_MS);
+    const gone = () => {
       clearInterval(watch);
-      if (deps.isCurrent()) deps.onSocketClosed();
+      deps.onSocketClosed();
     };
+    const listen = (next: WebSocket) => {
+      socket = next;
+      next.onmessage = (msg: MessageEvent) => {
+        if (!deps.isCurrent() || !live()) return;
+        if (typeof msg.data === "string") channel.receive(msg.data);
+        else if (msg.data instanceof ArrayBuffer) deps.onAudio(msg.data);
+      };
+      next.onclose = () => {
+        if (deps.isCurrent()) void lost();
+      };
+    };
+    const lost = async () => {
+      if (!outlivesSocket || channel.terminal) return gone();
+      deps.onReattach(null);
+      const next = await reattachLiveV2Socket({ ...deps, sessionId: started.sessionId, wanted: () => deps.isCurrent() && allowed() });
+      if (!deps.isCurrent() || !live()) return next?.close();
+      if (!next) return gone();
+      listen(next);
+      deps.onReattach(next);
+    };
+    listen(first);
     const sendAudio = (frame: Uint8Array) => {
       if (socket.readyState === WebSocket.OPEN && live()) socket.send(frame);
     };
-    return { started, socket, channel, sendAudio };
+    return { started, socket: first, channel, sendAudio };
   } finally {
-    if (!attached) void trackLiveVoiceRelease(releaseLiveV2Session(deps, started.sessionId));
+    if (!attached) release(started);
   }
 }
 

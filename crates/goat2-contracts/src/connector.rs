@@ -372,6 +372,10 @@ impl BotConnectorBindings {
             if next_access.rank() < prev_access.rank() {
                 return true;
             }
+            // Without access there was no account, tool or free approval to take away.
+            if prev_access == ConnectorAccessLevel::Off {
+                continue;
+            }
             if let Some(after_grant) = after.connectors.get(id) {
                 let prev_grant = before.connectors.get(id);
                 if let Some(after_accounts) = &after_grant.allowed_accounts {
@@ -785,7 +789,7 @@ impl ApprovalDecisionScope {
 
 #[cfg(test)]
 mod tests {
-    use super::{CONNECTOR_MOBILE_SCHEMES, is_valid_mobile_oauth_scheme};
+    use super::*;
     use crate::mcp_oauth::{McpOAuthErrorCode, McpOAuthLoginRequest};
 
     #[test]
@@ -877,5 +881,35 @@ mod tests {
                 "expected McpOAuthLoginRequest to reject mobile_scheme={rejected:?}"
             );
         }
+    }
+
+    /// A list on one side takes nothing away from a side that has no access at all.
+    #[test]
+    fn no_access_is_never_wider_than_a_list() {
+        let limited = BotConnectorBindings {
+            connectors: BTreeMap::from([(
+                "linear".to_owned(),
+                BotConnectorGrant {
+                    access: ConnectorAccessLevel::ReadWrite,
+                    allowed_accounts: Some(vec!["work".into()]),
+                    allowed_tools: Some(vec!["a".into()]),
+                    approval_override: Some(ConnectorApprovalMode::AlwaysAsk),
+                },
+            )]),
+            ..Default::default()
+        };
+        let nothing = BotConnectorBindings::default();
+        assert!(!BotConnectorBindings::narrowed(
+            Some(&nothing),
+            Some(&limited)
+        ));
+        let everything = BotConnectorBindings {
+            default_access: ConnectorAccessLevel::ReadWrite,
+            ..Default::default()
+        };
+        assert!(BotConnectorBindings::narrowed(
+            Some(&everything),
+            Some(&limited)
+        ));
     }
 }

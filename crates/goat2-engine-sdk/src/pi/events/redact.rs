@@ -157,6 +157,17 @@ impl Translator {
         text: String,
         out: &mut Vec<EngineEvent>,
     ) {
+        if crate::event_redaction::is_sign_of_life(stream_kind.as_ref(), &text)
+            && let Some(stream_kind) = stream_kind
+        {
+            out.push(EngineEvent::ContentDelta {
+                turn_id,
+                item_id,
+                stream_kind,
+                text,
+            });
+            return;
+        }
         let entry = self
             .pending_deltas
             .entry(item_id.clone())

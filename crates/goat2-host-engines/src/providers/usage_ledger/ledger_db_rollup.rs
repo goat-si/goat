@@ -684,7 +684,7 @@ fn load_resolved_key(
     let mut stmt = conn.prepare_cached(
         "SELECT provider, model, session_id, dedup_key, ts_secs, ts_nanos,
                 input_tokens, cache_read_tokens, cache_write_tokens, cache_write_5m_tokens,
-                cache_write_1h_tokens, output_tokens, reasoning_tokens, reported_cost_usd
+                cache_write_1h_tokens, output_tokens, reasoning_tokens, reported_cost_usd, NULL
          FROM rollup_resolved_keys
          WHERE provider = ?1 AND dedup_key = ?2",
     )?;
@@ -719,6 +719,11 @@ fn resolve_key_from_events(
             Some(existing) => existing.merge_duplicate(&ev),
             None => merged = Some(ev),
         }
+    }
+    // The resolved rows hold what is billed. The pin stays with the events, so it never makes two equal
+    // rows look different.
+    if let Some(event) = merged.as_mut() {
+        event.credential_header_id = None;
     }
     Ok(merged)
 }
@@ -760,7 +765,7 @@ fn recompute_single_bucket(
     let mut stmt = conn.prepare_cached(
         "SELECT provider, model, session_id, dedup_key, ts_secs, ts_nanos,
                 input_tokens, cache_read_tokens, cache_write_tokens, cache_write_5m_tokens,
-                cache_write_1h_tokens, output_tokens, reasoning_tokens, reported_cost_usd
+                cache_write_1h_tokens, output_tokens, reasoning_tokens, reported_cost_usd, NULL
          FROM rollup_resolved_keys
          WHERE bucket_30m = ?1 AND provider = ?2 AND session_id = ?3 AND model = ?4",
     )?;
@@ -979,7 +984,7 @@ fn visit_exact_bucket_events(
     let mut stmt = conn.prepare_cached(
         "SELECT provider, model, session_id, dedup_key, ts_secs, ts_nanos,
                 input_tokens, cache_read_tokens, cache_write_tokens, cache_write_5m_tokens,
-                cache_write_1h_tokens, output_tokens, reasoning_tokens, reported_cost_usd
+                cache_write_1h_tokens, output_tokens, reasoning_tokens, reported_cost_usd, NULL
          FROM rollup_resolved_keys
          WHERE bucket_30m = ?1",
     )?;

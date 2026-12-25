@@ -87,6 +87,7 @@ impl CuaAppEngine {
         let live_control_state =
             crate::cua::live_control::DesktopLiveControlState::new(live_frames_signal.clone());
         desk.set_live_frames_signal(live_frames_signal.clone());
+        let foreground_mark = foreground_mark::ForegroundSlot::default();
         let engine = Self {
             data_dir,
             boot,
@@ -119,6 +120,9 @@ impl CuaAppEngine {
                 bound: HashMap::new(),
                 foreground_ended: HashSet::new(),
                 foreground_window_leases: HashSet::new(),
+                foreground_mark: foreground_mark.clone(),
+                quiet_raise: false,
+                last_input: HashMap::new(),
                 batch_step: None,
                 last_driver_resolve_ms: None,
                 stale_targets: HashMap::new(),
@@ -171,6 +175,7 @@ impl CuaAppEngine {
             session_expiries: Arc::new(std::sync::Mutex::new(HashMap::new())),
             lease_expiries: Arc::new(std::sync::Mutex::new(HashMap::new())),
             activity_expiry_task: Arc::new(std::sync::Mutex::new(None)),
+            foreground_mark,
             in_flight_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             in_flight_threads: Arc::new(std::sync::Mutex::new(HashMap::new())),
             pending_approval_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -181,6 +186,9 @@ impl CuaAppEngine {
             helper_escape_tap: Arc::new(helper_escape_tap),
             pasteboard: Arc::new(crate::cua::desktop::clipboard_owner::SystemPasteboard),
             closed_menu: Arc::new(super::closed_menu::HelperClosedMenu),
+            stage_rpc: Arc::new(stage_placement::HelperStage),
+            stage: stage_placement::StageState::default(),
+            ended_runs: std::sync::OnceLock::new(),
             activity_tx: tokio::sync::watch::channel(CuaActivityState {
                 active: false,
                 emergency_stopped: false,

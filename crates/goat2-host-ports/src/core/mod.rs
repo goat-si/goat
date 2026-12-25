@@ -1,6 +1,8 @@
 //! The parts of goat2-host `core/` that the shared MCP model and the routers name without the
 //! host (PART_HOT Wave 2 W2-ports). goat2-host re-exports each at its old `crate::core::...` path.
 
+/// A thread's move to another account of its provider: the marks a move leaves in the log.
+pub mod account_move;
 /// Host-free attachment upload command helpers (moved from goat2-host-core).
 pub mod attachment_uploads;
 /// Durable bot memory-reset fence preventing resumption of pre-wipe engine refs.
@@ -69,6 +71,7 @@ pub mod redaction;
 pub mod repository_keys;
 /// Questions recovered after a restart: copy, supersede and answer text (moved from goat2-host-core, host free).
 pub mod restart_recovery_helpers;
+pub mod run_follow;
 /// Who started a run, from a view of its thread's log (thread.send, the remote cross-thread check).
 pub mod run_origin;
 /// Run admission scheduler with priority queue (moved from goat2-host-core, host free).

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use goat2_contracts::{
     ClientFrame, HostFrame, HostSettings, MachineRef, ProviderAccountEdit, ProviderAuthPhase,
-    ProviderConfigPatch, ProviderInstanceId, ServerProviderEntry,
+    ProviderConfigPatch, ProviderInstanceId, RunningSessionSwitchPolicy, ServerProviderEntry,
 };
 use serde_json::{Value, json};
 
@@ -115,8 +115,14 @@ async fn run(client: &mut HostClient, command: &ProviderCommand, json: bool) -> 
         } => on.login(client, account, *handoff).await?,
         ProviderCommand::Logout { account, .. } => on.logout(client, account).await?,
         ProviderCommand::Use {
-            driver, account, ..
-        } => on.use_account(client, driver, account).await?,
+            driver,
+            account,
+            move_threads,
+            ..
+        } => {
+            on.use_account(client, driver, account, *move_threads)
+                .await?
+        }
         ProviderCommand::Pause {
             account, paused, ..
         } => on.pause(client, account, *paused).await?,
@@ -311,15 +317,37 @@ impl On<'_> {
         }))
     }
 
-    async fn use_account(&self, client: &mut HostClient, driver: &str, wanted: &str) -> Answer {
+    async fn use_account(
+        &self,
+        client: &mut HostClient,
+        driver: &str,
+        wanted: &str,
+        move_threads: bool,
+    ) -> Answer {
         let providers = client.providers_of(self.machine).await?;
         let driver = resolve_driver(&providers, driver)?;
         let account = resolve_account_of(&providers, &driver, wanted)?;
         let edit = ProviderAccountEdit::SetDefault {
             instance_id: account.instance_id.clone(),
         };
-        client.edit_accounts(self.machine, &driver, edit).await?;
-        Ok(json!({ "driver": driver, "defaultAccount": account_ref(account) }))
+        let mut accounts = client.edit_accounts(self.machine, &driver, edit).await?;
+        let mut moving = move_threads;
+        if move_threads {
+            let edit = ProviderAccountEdit::MoveThreads {
+                instance_id: account.instance_id.clone(),
+                thread_ids: None,
+            };
+            accounts = client.edit_accounts(self.machine, &driver, edit).await?;
+        } else if accounts.affected_threads.is_some() {
+            let settings = client.settings_of(self.machine).await?;
+            moving = settings.effective_running_session_switch_policy()
+                == RunningSessionSwitchPolicy::Restart;
+        }
+        let mut answer = json!({ "driver": driver, "defaultAccount": account_ref(account) });
+        if let Some(count) = accounts.affected_threads {
+            answer["threads"] = json!({ "count": count, "moving": moving });
+        }
+        Ok(answer)
     }
 
     async fn pause(&self, client: &mut HostClient, wanted: &str, paused: bool) -> Answer {

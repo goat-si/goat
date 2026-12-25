@@ -148,8 +148,12 @@ fn report_child(
 /// parent was stopped too.
 pub(crate) async fn settle_recovered(host: Host, id: ThreadId, head: u64) {
     let store = host.inner.store.clone();
-    // A child that is not busy has sent its result already, so that one is recorded before this.
-    let quiet = |child: &&ThreadId| host.runtime_of(child).is_none_or(|rt| !rt.busy);
+    // A child that is not busy has sent its result already, so that one is recorded before this. One that may go
+    // on with another account has none yet.
+    let quiet = |child: &&ThreadId| {
+        host.runtime_of(child).is_none_or(|rt| !rt.busy)
+            && !host.inner.providers.is_failing_over(child)
+    };
     if let Some(fold) = store.fold(&id) {
         let completed = fold.last_run_outcome == Some(RunOutcome::Completed);
         for child in fold.running_child_ids.iter().filter(quiet) {

@@ -257,7 +257,7 @@ fn given_back(record: &Move, card: &ThreadCard) -> bool {
 }
 
 /// Input nobody has answered yet would be left behind.
-fn has_waiting_input(host: &Host, id: &ThreadId) -> bool {
+pub(super) fn has_waiting_input(host: &Host, id: &ThreadId) -> bool {
     host.store().fold(id).is_some_and(|fold| {
         !fold.held_inputs.is_empty()
             || fold

@@ -148,12 +148,13 @@ impl RemoteDispatchService {
 
     /// Whether `thread_id` was locally launched by `caller_thread_id`.
     pub fn is_local_launch_of(&self, caller_thread_id: &ThreadId, thread_id: &ThreadId) -> bool {
+        self.local_launcher_of(thread_id).as_ref() == Some(caller_thread_id)
+    }
+
+    pub fn local_launcher_of(&self, thread_id: &ThreadId) -> Option<ThreadId> {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        guard
-            .persisted
-            .local_launches
-            .get(thread_id.as_str())
-            .is_some_and(|b| &b.launcher_thread_id == caller_thread_id)
+        let binding = guard.persisted.local_launches.get(thread_id.as_str())?;
+        Some(binding.launcher_thread_id.clone())
     }
 
     /// Runs `change` with `thread`'s local launch out of the saved ledger, and puts the launch back

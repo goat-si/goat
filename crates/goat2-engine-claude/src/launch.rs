@@ -263,17 +263,43 @@ const CLAUDE_SUBAGENT_CAP_VERSION: (u64, u64, u64) = (2, 1, 217);
 /// v1 `claudeIgnoresSubagentCap` (ClaudeNativeSubagentPolicy.ts:8-11): an older or unreadable
 /// Claude Code version ignores the cap, so a capped process opens without Agent instead.
 pub fn ignores_subagent_cap(version: Option<&str>) -> bool {
-    let Some(version) = version else {
-        return true;
-    };
-    let mut parts = version.trim().split(['.', '-', '+']);
+    !at_least(version, CLAUDE_SUBAGENT_CAP_VERSION)
+}
+
+/// Whether `version` can be read and is `minimum` or newer.
+fn at_least(version: Option<&str>, minimum: (u64, u64, u64)) -> bool {
+    let mut parts = version.unwrap_or_default().trim().split(['.', '-', '+']);
     let mut next = || parts.next().and_then(|p| p.parse::<u64>().ok());
     match (next(), next(), next()) {
-        (Some(major), Some(minor), Some(patch)) => {
-            (major, minor, patch) < CLAUDE_SUBAGENT_CAP_VERSION
-        }
-        _ => true,
+        (Some(major), Some(minor), Some(patch)) => (major, minor, patch) >= minimum,
+        _ => false,
     }
+}
+
+const AWAIT_INITIALIZE: &str = "--await-initialize";
+/// The first Claude Code with [AWAIT_INITIALIZE] (published SDK types 0.3.358). An older one exits
+/// on the unknown option.
+const AWAIT_INITIALIZE_VERSION: (u64, u64, u64) = (2, 1, 261);
+
+/// Makes Claude Code read GOAT's `initialize` before it starts up, and exit with the reason when
+/// anything else arrives first (a wrapper script that writes to or reads its input), instead of
+/// GOAT waiting for its boot deadline. `initialize` must then be the first line written. Returns
+/// whether the launch has the flag.
+pub(crate) fn await_initialize(launch: &mut Launch, version: Option<&str>) -> bool {
+    let has = |flag: &str| {
+        (launch.args.iter())
+            .filter_map(|arg| arg.to_str()?.strip_prefix(flag))
+            .any(|rest| rest.is_empty() || rest.starts_with('='))
+    };
+    if has(AWAIT_INITIALIZE) {
+        return true;
+    }
+    // Claude Code refuses the two together.
+    if has("--sdk-url") || !at_least(version, AWAIT_INITIALIZE_VERSION) {
+        return false;
+    }
+    launch.args.push(AWAIT_INITIALIZE.into());
+    true
 }
 
 /// What the launch arguments fold into the session instead of argv.

@@ -1,4 +1,4 @@
-//! The per-host entries of `scheduler.status` (moved from goat2-host-core, host free).
+//! The rows of scheduler.status for one machine, from its status (moved from goat2-host-core, host free).
 
 use goat2_contracts::{HostPressureLevel, ProviderUsageStatus, ProviderUsageWindow};
 use goat2_host_peer::peer::PeerHostStatus;

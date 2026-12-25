@@ -1566,17 +1566,25 @@ fn linux_preflight_blocks_gnome50_missing_dbus_disabled_wayland_and_reports_uinp
     assert_eq!(parse_gnome_shell_major("GNOME Shell 49.0"), Some(49));
     assert_eq!(parse_gnome_shell_major("not gnome"), None);
 
-    // 1. GNOME 50+ on pure Wayland blocks and suppresses `install.sh` guidance.
+    // 1. GNOME 50+ on pure Wayland with winrects@cua blocks and suppresses `install.sh` guidance.
     let gnome50 = evaluate_linux_preflight(&LinuxPreflightSnapshot {
         xdg_session_type: Some("wayland".into()),
         wayland_display: Some("wayland-0".into()),
         xdg_current_desktop: Some("ubuntu:GNOME".into()),
         gnome_shell_major: Some(50),
         gnome_winrects_installed: Some(false),
+        gnome_winrects_present: Some(true),
         dbus_session_bus_present: Some(true),
         ..Default::default()
     });
     assert!(gnome50.has_blocking());
+    assert!(
+        gnome50
+            .next_step
+            .as_deref()
+            .unwrap()
+            .contains("gnome-extensions uninstall winrects@cua")
+    );
     let note = gnome50.diagnostic_note().unwrap();
     assert!(note.contains("GNOME Shell 50"), "{note}");
     assert!(
@@ -2276,4 +2284,79 @@ fn umbriel_socket_and_hyprland_plugin_abi_preflight_wiring() {
     let direct_note = direct.diagnostic_note().expect("direct advisory note");
     assert!(direct_note.contains("linux-hyprland-plugin-abi"));
     assert!(direct_note.contains("window->backend().pid()"));
+}
+
+#[test]
+fn gnome_50_without_winrects_is_limited_and_not_blocked() {
+    let gnome50 = |present: Option<bool>| {
+        evaluate_linux_preflight(&LinuxPreflightSnapshot {
+            xdg_session_type: Some("wayland".into()),
+            wayland_display: Some("wayland-0".into()),
+            xdg_current_desktop: Some("GNOME".into()),
+            gnome_shell_major: Some(51),
+            gnome_winrects_installed: Some(false),
+            gnome_winrects_present: present,
+            wayland_enabled: Some(true),
+            dbus_session_bus_present: Some(true),
+            ..Default::default()
+        })
+    };
+    let free = gnome50(Some(false));
+    assert!(!free.has_blocking(), "{free:?}");
+    assert_eq!(free.next_step, None);
+    let note = free.diagnostic_note().unwrap();
+    assert!(
+        note.contains("GNOME Shell 51") && note.contains("limited"),
+        "{note}"
+    );
+    // The extension that must not run there is never offered.
+    assert!(
+        !note.contains("install.sh") && !note.contains("winrects"),
+        "{note}"
+    );
+    // Not knowing is treated like having it, and each case says what to do.
+    for (present, step) in [
+        (Some(true), "uninstall winrects@cua"),
+        (None, "XDG_DATA_DIRS"),
+    ] {
+        let blocked = gnome50(present);
+        assert_eq!(blocked.blocking_code, Some("wayland_session_unsupported"));
+        assert!(
+            blocked.next_step.as_deref().unwrap().contains(step),
+            "{blocked:?}"
+        );
+    }
+}
+
+#[test]
+fn winrects_is_looked_for_in_every_extension_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+    let env = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    };
+    let (home, system) = (at("home"), format!("{}:{}", at("a"), at("b")));
+    let session = env(&[("HOME", &home), ("XDG_DATA_DIRS", &system)]);
+    assert_eq!(gnome_winrects_present(&session), Some(false));
+    assert_eq!(
+        gnome_winrects_present(&env(&[("XDG_DATA_DIRS", &system)])),
+        None
+    );
+    for folder in ["b", "home/.local/share"] {
+        let extension = dir
+            .path()
+            .join(folder)
+            .join("gnome-shell/extensions/winrects@cua");
+        // An empty or broken copy counts too.
+        std::fs::create_dir_all(&extension).unwrap();
+        assert_eq!(gnome_winrects_present(&session), Some(true), "{folder}");
+        std::fs::remove_dir(&extension).unwrap();
+    }
+    // A path that cannot be looked into is not an absent extension.
+    std::fs::write(dir.path().join("a"), "a file").unwrap();
+    let unreadable = gnome_winrects_present(&session);
+    assert!(unreadable.is_none() || cfg!(windows), "{unreadable:?}");
 }

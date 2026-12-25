@@ -1,4 +1,5 @@
 {
+  "providers.limit.moveAll": "Use {account} in all {count} stopped threads",
   "providers.limit.noAccount": "No other account available",
   "providers.limit.noAccountHint": "Your other accounts are at their limit, paused, signed out or don't offer this model.",
   "providers.limit.otherProvider": "Choose another model",

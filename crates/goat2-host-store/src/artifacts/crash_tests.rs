@@ -77,7 +77,7 @@ fn crash_after_commit_keeps_the_version() {
 }
 
 #[test]
-fn an_orphan_file_without_any_row_is_removed_at_open() {
+fn an_orphan_file_without_any_row_is_removed_after_open() {
     let dir = tempfile::tempdir().unwrap();
     let sha = sha256_hex(b"lost");
     {
@@ -89,6 +89,7 @@ fn an_orphan_file_without_any_row_is_removed_at_open() {
         std::fs::write(blobs::blobs_dir(store.root()).join("notes.txt"), b"mine").unwrap();
     }
     let (store, report) = ArtifactStore::open(config(dir.path())).unwrap();
+    let report = super::sweep_tests::finish(&store, report);
     assert_eq!(report.orphan_blobs_removed, 1);
     assert_eq!(report.unknown_files, 1);
     assert_eq!(report.unknown_file_bytes, 4);

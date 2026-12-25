@@ -9,9 +9,14 @@ use crate::speech::{
 };
 
 pub(super) fn transport(req: &LiveV2Start) -> LiveResult<Transport> {
+    let verified = |offer: &goat2_contracts::LiveV2Sdp, kind| {
+        realtime::sdp::verify_dtls_fingerprint(offer.as_str())
+            .map(|()| kind)
+            .map_err(|_| Code::InvalidFrame)
+    };
     match &req.media {
-        LiveV2Offer::CodexWebrtc { .. } => Ok(Transport::CodexWebrtc),
-        LiveV2Offer::OpenaiWebrtc { .. } => Ok(Transport::OpenaiWebrtc),
+        LiveV2Offer::CodexWebrtc { offer } => verified(offer, Transport::CodexWebrtc),
+        LiveV2Offer::OpenaiWebrtc { offer } => verified(offer, Transport::OpenaiWebrtc),
         LiveV2Offer::GeminiPcm { sample_rate_hz, .. } if sample_rate_hz.get() == 16000 => {
             Ok(Transport::GeminiPcm)
         }
@@ -27,6 +32,12 @@ pub(super) fn transport(req: &LiveV2Start) -> LiveResult<Transport> {
         }
         _ => Err(Code::InvalidFrame),
     }
+}
+
+/// A provider's answer that names no usable certificate is a provider failure, never handed to the page.
+pub(super) fn answer(sdp: String) -> LiveResult<goat2_contracts::LiveV2Sdp> {
+    realtime::sdp::verify_dtls_fingerprint(&sdp).map_err(|_| Code::ProviderError)?;
+    goat2_contracts::LiveV2Sdp::new(sdp).ok_or(Code::ProviderError)
 }
 
 pub(super) async fn history(

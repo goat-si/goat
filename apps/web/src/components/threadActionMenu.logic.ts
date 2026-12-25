@@ -37,6 +37,7 @@ export type ThreadActionMenuId =
   | "copy-thread"
   | "copy-thread-id"
   | "archive"
+  | "delete-finished"
   | "delete";
 
 export type DraftActionMenuId =

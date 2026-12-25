@@ -591,7 +591,8 @@ async fn generate_title(
             Err(e) => {
                 // Driver errors are fixed text (EngineFactory::generate_text rules); kept in the log.
                 tracing::warn!(thread = %id, error = %e, attempt, "title generation failed");
-                if matches!(e, goat2_engine_api::EngineError::Refused { .. }) {
+                use goat2_engine_api::EngineError::{Refused, SchemaEnforcement};
+                if matches!(e, Refused { .. } | SchemaEnforcement { .. }) {
                     break;
                 }
             }

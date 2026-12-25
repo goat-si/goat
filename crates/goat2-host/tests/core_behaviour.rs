@@ -8635,6 +8635,22 @@ async fn direct_child_followup_registers_before_restart() {
     let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
     eventually("followup reported on restart", || events(&t, &parent).iter().any(|event| matches!(event,
         LogEvent::ChildReported(r) if r.child_thread_id == child && r.status == ChildResultStatus::InterruptedByRestart))).await;
+    let summary = events(&t, &parent)
+        .iter()
+        .find_map(|event| match event {
+            LogEvent::ChildReported(r)
+                if r.child_thread_id == child
+                    && r.status == ChildResultStatus::InterruptedByRestart =>
+            {
+                Some(r.summary.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        summary.starts_with(goat2_host_kit::harness::restart_note::RESTART_DUPLICATE_NOTE),
+        "{summary}"
+    );
     let started = events(&t, &parent)
         .iter()
         .filter(|event| {

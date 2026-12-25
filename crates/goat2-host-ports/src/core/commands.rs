@@ -92,6 +92,7 @@ pub fn require_local_thread_for_command(
         | Command::ChangeThreadWorkspace { thread_id, .. }
         | Command::HandoffWorktree { thread_id, .. }
         | Command::OffloadThread { thread_id, .. }
+        | Command::DeleteFinishedThreads { thread_id, .. }
         | Command::ThreadPullRequest { thread_id, .. }
         | Command::LinkThreadPullRequest { thread_id, .. }
         | Command::UnlinkThreadPullRequest { thread_id, .. }
@@ -227,6 +228,12 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::CreateAssetUrl { .. }
         | Command::ArtifactList { .. }
         | Command::ArtifactGet { .. }
+        | Command::ArtifactQuery { .. }
+        | Command::ArtifactFacets { .. }
+        | Command::ArtifactPreviews { .. }
+        | Command::ArtifactSetArchived { .. }
+        | Command::ArtifactSetPurpose { .. }
+        | Command::ArtifactMarkOpened { .. }
         | Command::ArtifactReadText { .. }
         | Command::ArtifactCreate { .. }
         | Command::ArtifactPromote { .. }
@@ -247,6 +254,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::GetTurnItem { .. }
         | Command::HandoffWorktree { .. }
         | Command::OffloadThread { .. }
+        | Command::DeleteFinishedThreads { .. }
         | Command::MarkRead { .. }
         | Command::OpenProjectFolder { .. }
         | Command::RetryThread { .. }

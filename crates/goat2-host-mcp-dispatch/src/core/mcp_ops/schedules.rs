@@ -1,6 +1,7 @@
 //! report_result and the schedule writes: the [McpHost] effects behind the one-line delegates in `mcp_ops.rs` (PART_HOT W3 slice 8).
 
 use super::*;
+use crate::core::scope_ceiling::{self, TaskReach};
 use crate::scheduled_tasks::scope::creator_folder;
 
 impl McpSurface {
@@ -315,6 +316,17 @@ impl McpSurface {
             return refused;
         }
 
+        if let Err(refused) = scope_ceiling::refuse_wider_task(
+            self,
+            caller,
+            TaskReach {
+                bound_thread: bound_thread_id.as_deref(),
+                prompt: &args.prompt,
+            },
+        ) {
+            return refused.into();
+        }
+
         let thread_cwd = card.as_ref().map(|c| c.resolved_cwd().to_owned());
         let creator = ScheduleCreator {
             model_selection: card.as_ref().map(|c| c.engine.model_selection.clone()),
@@ -390,6 +402,29 @@ impl McpSurface {
             .map(|p| p.as_str().to_owned())
             .unwrap_or_else(|| "default".to_owned());
         let caller_mode = normalize_runtime_mode(&card.engine.runtime_mode);
+        // The gate checked the task as it is; this is the task as the write leaves it.
+        let bind = args.bind_to_current_thread;
+        let (task_id, new_prompt) = (args.scheduled_task_id.clone(), args.prompt.clone());
+        let within_limits = || {
+            let task = match self.scheduled_tasks().get_task(&task_id) {
+                Ok(Some(task)) => task,
+                Ok(None) => return Ok(()),
+                Err(_) => return scope_ceiling::refuse_unread_task(self, caller),
+            };
+            let stored = TaskReach::stored(&task);
+            let left = TaskReach {
+                bound_thread: match bind {
+                    Some(true) => Some(caller.thread_id.as_str()),
+                    Some(false) => None,
+                    None => stored.bound_thread,
+                },
+                prompt: new_prompt.as_deref().unwrap_or(stored.prompt),
+            };
+            scope_ceiling::refuse_wider_task(self, caller, left)
+        };
+        if let Err(refused) = within_limits() {
+            return refused.into();
+        }
         if let Err(refused) = self
             .spend_schedule_secret_ref(caller, args.schedule.as_mut())
             .await
@@ -404,6 +439,10 @@ impl McpSurface {
         let asked = person_asked.is_ok();
         if event_driven && let Err(refused) = person_asked {
             return *refused;
+        }
+        // The person may have changed the task while the secret was fetched.
+        if let Err(refused) = within_limits() {
+            return refused.into();
         }
         self.schedule_update_as(
             args,

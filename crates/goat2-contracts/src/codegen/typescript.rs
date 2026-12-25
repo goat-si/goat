@@ -16,6 +16,13 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ArtifactReference>(&cfg)?;
         export::<ArtifactErrorCode>(&cfg)?;
         export::<MeshCache>(&cfg)?;
+        export::<AutomaticUpdateWindow>(&cfg)?;
+        export::<ThreadCleanupTarget>(&cfg)?;
+        export::<ThreadCleanupState>(&cfg)?;
+        export::<ThreadCleanupReason>(&cfg)?;
+        export::<ThreadCleanupFolder>(&cfg)?;
+        export::<ThreadCleanupItem>(&cfg)?;
+        export::<ThreadCleanupResult>(&cfg)?;
         export::<StorageCleanupSettings>(&cfg)?;
         export::<StorageCleanupReport>(&cfg)?;
         export::<StorageCleanupRun>(&cfg)?;

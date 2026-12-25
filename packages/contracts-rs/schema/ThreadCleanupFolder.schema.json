@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A thread's own worktree folder and what exists only there.",
+  "properties": {
+    "branch": {
+      "type": "string"
+    },
+    "changedFiles": {
+      "description": "Changed and new files.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "ignoredFiles": {
+      "description": "Ignored files that are no build output, such as a local database.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "path": {
+      "type": "string"
+    },
+    "unpushedCommits": {
+      "description": "Commits on no remote and no other branch.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "unreadable": {
+      "description": "The folder exists but could not be read, so it counts as unsaved.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "path",
+    "changedFiles",
+    "ignoredFiles",
+    "unpushedCommits"
+  ],
+  "title": "ThreadCleanupFolder",
+  "type": "object"
+}

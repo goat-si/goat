@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use super::sdp::TEST_SDP as SDP;
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
@@ -36,7 +37,7 @@ impl CodexRealtimeStarter for FakeCodexStarter {
         request: CodexRealtimeStartRequest,
     ) -> Result<StartedCodexSession, CodexRealtimeError> {
         Ok(StartedCodexSession {
-            sdp_answer: format!("v=0\r\na=codex-v3-answer:{}\r\n", request.voice_session_id),
+            sdp_answer: format!("{SDP}a=codex-v3-answer:{}\r\n", request.voice_session_id),
             realtime_session_id: Some("rt_codex_v3_1".into()),
             voices: vec!["marin".into(), "cedar".into()],
             bridge: None,
@@ -69,7 +70,7 @@ impl ByokRealtimeBroker for FakeByokBroker {
             return Err(ByokRealtimeError::MissingSdpOffer);
         }
         Ok(LiveVoiceByokHandshake::WebrtcSdp {
-            sdp_answer: "v=0\r\na=openai-byok-answer\r\n".into(),
+            sdp_answer: format!("{SDP}a=openai-byok-answer\r\n"),
         })
     }
 }
@@ -201,7 +202,7 @@ async fn thread_live_and_bot_live_modes_validate_scope_and_start_codex_v3_and_by
         voice: Some("marin".into()),
         model: None,
         locale: None,
-        sdp_offer: Some("v=0\r\n".into()),
+        sdp_offer: Some(SDP.into()),
         byok_provider: None,
         vad_enabled: Some(true),
         remote_audio: Some(false),
@@ -254,7 +255,7 @@ async fn thread_live_and_bot_live_modes_validate_scope_and_start_codex_v3_and_by
         voice: Some("marin".into()),
         model: None,
         locale: None,
-        sdp_offer: Some("v=0\r\na=bot-offer\r\n".into()),
+        sdp_offer: Some(SDP.into()),
         byok_provider: Some(LiveVoiceByokProvider::Openai),
         vad_enabled: Some(true),
         remote_audio: Some(false),
@@ -340,7 +341,7 @@ async fn byok_rejects_consumer_oauth_token_with_403_forbidden() {
         voice: None,
         model: None,
         locale: None,
-        sdp_offer: Some("v=0\r\n".into()),
+        sdp_offer: Some(SDP.into()),
         byok_provider: Some(LiveVoiceByokProvider::Openai),
         vad_enabled: Some(true),
         remote_audio: Some(true),
@@ -509,7 +510,7 @@ fn byok_local_request(bot_id: &str) -> LiveVoiceSessionStartRequest {
         voice: Some("marin".into()),
         model: None,
         locale: None,
-        sdp_offer: Some("v=0\r\na=offer\r\n".into()),
+        sdp_offer: Some(SDP.into()),
         byok_provider: Some(LiveVoiceByokProvider::Openai),
         vad_enabled: Some(true),
         remote_audio: Some(false),
@@ -810,7 +811,7 @@ async fn initial_items_are_capped_and_framed_as_untrusted_workspace_context() {
         ) -> Result<StartedCodexSession, CodexRealtimeError> {
             *self.captured.lock().expect("lock") = Some(request);
             Ok(StartedCodexSession {
-                sdp_answer: "v=0\r\na=captured\r\n".into(),
+                sdp_answer: format!("{SDP}a=captured\r\n"),
                 realtime_session_id: Some("rt_cap_1".into()),
                 voices: vec!["marin".into()],
                 bridge: None,
@@ -855,7 +856,7 @@ async fn initial_items_are_capped_and_framed_as_untrusted_workspace_context() {
                 voice: Some("marin".into()),
                 model: None,
                 locale: Some("en-US".into()),
-                sdp_offer: Some("v=0\r\n".into()),
+                sdp_offer: Some(SDP.into()),
                 byok_provider: None,
                 vad_enabled: Some(true),
                 remote_audio: Some(true),

@@ -497,6 +497,7 @@ final class DriverService {
         }
       case "selectDropdownOption": result = try selectDropdownOption(params)
       case "pressClosedMenuItem": result = try pressClosedMenuItem(params)
+      case "windowFrame", "placeWindow": result = try stageWindow(params, method: method)
       case "axWatchdogStats": result = AXWatchdog.shared.stats().toDictionary()
       case "menubarShortcuts":
         guard let pid = params["pid"] as? Int, pid > 0, let pid32 = Int32(exactly: pid) else {
@@ -1141,7 +1142,7 @@ func runService() -> Never {
   // helper without it (GOAT2_HELPER_FEATURES in crates/goat2-host-cua/src/cua/helper.rs).
   var extraFeatures = [
     "desktopWindows", "displayLayout", "ephemeralFrame", "axReliability", "menubarShortcuts",
-    "dropdownSelect", "closedMenuPress",
+    "dropdownSelect", "closedMenuPress", "placeWindow",
   ]
   if frameCaptureAvailable { extraFeatures.append("windowText") }
   emit(

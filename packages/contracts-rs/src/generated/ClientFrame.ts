@@ -6,9 +6,16 @@ import type { AppearanceThemeAction } from "./AppearanceThemeAction.ts";
 import type { ApprovedFallback } from "./ApprovedFallback.ts";
 import type { ArtifactId } from "./ArtifactId.ts";
 import type { ArtifactKind } from "./ArtifactKind.ts";
+import type { ArtifactPurpose } from "./ArtifactPurpose.ts";
 import type { ArtifactRenderCapabilities } from "./ArtifactRenderCapabilities.ts";
 import type { ArtifactRenderShell } from "./ArtifactRenderShell.ts";
+import type { ArtifactSearchIn } from "./ArtifactSearchIn.ts";
+import type { ArtifactSort } from "./ArtifactSort.ts";
+import type { ArtifactSourceKind } from "./ArtifactSourceKind.ts";
+import type { ArtifactVersionId } from "./ArtifactVersionId.ts";
+import type { ArtifactView } from "./ArtifactView.ts";
 import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
+import type { AutomaticUpdateWindow } from "./AutomaticUpdateWindow.ts";
 import type { BoardEpoch } from "./BoardEpoch.ts";
 import type { BoardId } from "./BoardId.ts";
 import type { BoardWsAction } from "./BoardWsAction.ts";
@@ -167,6 +174,7 @@ import type { StorageCleanupSettingsPatch } from "./StorageCleanupSettingsPatch.
 import type { SurfaceFaviconDataUrl } from "./SurfaceFaviconDataUrl.ts";
 import type { TaskFolderMemberInput } from "./TaskFolderMemberInput.ts";
 import type { TerminalCursor } from "./TerminalCursor.ts";
+import type { ThreadCleanupTarget } from "./ThreadCleanupTarget.ts";
 import type { ThreadCursor } from "./ThreadCursor.ts";
 import type { ThreadEnvModeKnown } from "./ThreadEnvModeKnown.ts";
 import type { ThreadId } from "./ThreadId.ts";
@@ -347,6 +355,11 @@ keepAwakeWhileAgentsWork?: boolean,
  */
 keepAwakeDisplay?: boolean,
 /**
+ * Sets [crate::HostSettings::artifact_storage_limit_gib] (1 to 1024). Absent leaves it.
+ * A person's setting: this frame is the only way to change it.
+ */
+artifactStorageLimitGiB?: number,
+/**
  * Sets [crate::HostSettings::hub_standby_replication]. Absent leaves it; null is invalid.
  * A person's setting: this frame is the only way to change it.
  */
@@ -389,6 +402,11 @@ automaticRuntimeUpdates?: boolean,
  * A person's setting: this frame is the only way to change it.
  */
 automaticServerUpdates?: boolean,
+/**
+ * Sets [crate::HostSettings::automatic_update_window]. Absent leaves it; null waits for idle again.
+ * A person's setting: this frame is the only way to change it.
+ */
+automaticUpdateWindow?: AutomaticUpdateWindow | null,
 /**
  * Sets [crate::HostSettings::computer_use_enabled]. Absent leaves it; null is invalid.
  * A person's setting: when false, computer use fails closed on the host.
@@ -1550,7 +1568,23 @@ targetNodeId?: string,
 /**
  * Give up an unfinished move. The target may already run the continuation.
  */
-abandon?: boolean, } | { "type": "handoff_worktree", reqId: string, clientRequestId: string, threadId: ThreadId,
+abandon?: boolean, } | { "type": "delete_finished_threads", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The threads' machine when they run on another one.
+ */
+machine?: MachineRef,
+/**
+ * The last answer's nextCursor. Only without `threads`.
+ */
+cursor?: ThreadId,
+/**
+ * Delete exactly these, 1 to 50, each only while it is as the preview showed it.
+ */
+threads?: Array<ThreadCleanupTarget>,
+/**
+ * The person chose to delete threads whose folder holds unsaved work too.
+ */
+includeUnsaved?: boolean, } | { "type": "handoff_worktree", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one (host status `remoteThreadWorkspace`).
  */
@@ -1823,4 +1857,40 @@ machine?: MachineRef, } | { "type": "board_action", reqId: string, clientRequest
  * The board's machine when its owner thread runs on another one (host status `remoteBoard`):
  * this host forwards the action there. Omitted for this host's own boards.
  */
-machine?: MachineRef, };
+machine?: MachineRef, } | { "type": "artifact_query", reqId: string, clientRequestId: string,
+/**
+ * Default `all`.
+ */
+view?: ArtifactView,
+/**
+ * Every word must occur; at most 200 characters.
+ */
+query?: string,
+/**
+ * Default `title`.
+ */
+in?: ArtifactSearchIn, kind?: ArtifactKind, purpose?: ArtifactPurpose, projectId?: string, threadId?: ThreadId, sourceKind?: ArtifactSourceKind,
+/**
+ * Default `updated`.
+ */
+sort?: ArtifactSort,
+/**
+ * 1 to 60, default 40.
+ */
+limit?: number,
+/**
+ * `nextCursor` of the page before; another filter or sort refuses it (`invalid_request`).
+ */
+cursor?: string, machine?: MachineRef, } | { "type": "artifact_facets", reqId: string, clientRequestId: string,
+/**
+ * Default `all`.
+ */
+view?: ArtifactView,
+/**
+ * Every word must occur; at most 200 characters.
+ */
+query?: string,
+/**
+ * Default `title`.
+ */
+in?: ArtifactSearchIn, kind?: ArtifactKind, purpose?: ArtifactPurpose, projectId?: string, threadId?: ThreadId, sourceKind?: ArtifactSourceKind, machine?: MachineRef, } | { "type": "artifact_set_archived", reqId: string, clientRequestId: string, artifactId: ArtifactId, archived: boolean, machine?: MachineRef, } | { "type": "artifact_set_purpose", reqId: string, clientRequestId: string, artifactId: ArtifactId, purpose: ArtifactPurpose | null, machine?: MachineRef, } | { "type": "artifact_mark_opened", reqId: string, clientRequestId: string, artifactId: ArtifactId, machine?: MachineRef, } | { "type": "artifact_previews", reqId: string, clientRequestId: string, versionIds: Array<ArtifactVersionId>, machine?: MachineRef, };

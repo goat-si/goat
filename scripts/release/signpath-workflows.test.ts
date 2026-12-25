@@ -211,7 +211,8 @@ NodeTest.test("goat2-release.yml: the Windows legs leave this run exactly when S
   }
   NodeAssert.match(desktop, /\n        include: \$\{\{ fromJSON\(needs\.prepare\.outputs\.desktop_other_legs\) \}\}\n/);
   NodeAssert.match(xbuild, /\n        include: \$\{\{ fromJSON\(needs\.prepare\.outputs\.host_xbuild_legs\) \}\}\n/);
-  NodeAssert.match(jobField(desktop, "    ", "needs"), /^\[prepare\]$/, "desktop_other may need only the hosted prepare job");
+  NodeAssert.match(jobField(desktop, "    ", "needs"), /^\[prepare, third_party_notices\]$/, "desktop_other may need only hosted jobs");
+  NodeAssert.equal(jobField(releaseJobBlock(releaseYml, "third_party_notices"), "    ", "runs-on"), "ubuntu-24.04");
   // The leg waits for each part of its cross-build by job name ("$XBUILD_JOB (<part>)"); the names must line up.
   NodeAssert.equal(jobField(xbuild, "    ", "name"), "Cross-build host ${{ matrix.key }} (${{ matrix.part }})");
   NodeAssert.equal(jobField(desktop, "          ", "XBUILD_JOB"), "Cross-build host ${{ matrix.key }}");
@@ -281,7 +282,7 @@ NodeTest.test("goat2-windows-release.yml: dispatch-only, and every job runs on a
   NodeAssert.doesNotMatch(windowsYml, /: write\b/u, "no job of the signing run gets a write permission");
 
   const jobs = workflowJobs(windowsYml);
-  NodeAssert.deepEqual([...jobs.keys()], ["prepare", "host_xbuild", "desktop_windows"]);
+  NodeAssert.deepEqual([...jobs.keys()], ["prepare", "third_party_notices", "host_xbuild", "desktop_windows"]);
   NodeAssert.match(jobField(jobs.get("prepare") ?? "", "    ", "if"), /^github\.repository == 'goat-si\/goat'$/);
   for (const [id, block] of jobs) {
     const runsOn = jobField(block, "    ", "runs-on");
@@ -302,7 +303,8 @@ NodeTest.test("goat2-windows-release.yml: dispatch-only, and every job runs on a
   // for both.
   NodeAssert.deepEqual(matrixInclude(xbuild).map((leg) => [leg.key, leg.part]), [["win-x64", "host"], ["win-x64", "aux"], ["win-arm64", "host"], ["win-arm64", "aux"]]);
   NodeAssert.deepEqual(matrixInclude(desktop).map((leg) => [leg.key, leg.runner, leg.xbuild_parts]), [["win-x64", "windows-2025", "host aux"], ["win-arm64", "windows-11-arm", "host aux"]]);
-  NodeAssert.match(jobField(desktop, "    ", "needs"), /^\[prepare\]$/);
+  NodeAssert.match(jobField(desktop, "    ", "needs"), /^\[prepare, third_party_notices\]$/);
+  NodeAssert.equal(jobField(jobs.get("third_party_notices") ?? "", "    ", "runs-on"), "ubuntu-24.04");
   NodeAssert.equal(jobField(xbuild, "    ", "name"), "Cross-build host ${{ matrix.key }} (${{ matrix.part }})");
   NodeAssert.equal(jobField(desktop, "          ", "XBUILD_JOB"), "Cross-build host ${{ matrix.key }}");
   NodeAssert.equal(jobField(desktop, "      ", "XBUILD_PARTS"), "${{ matrix.xbuild_parts }}");

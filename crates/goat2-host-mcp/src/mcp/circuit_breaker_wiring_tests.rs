@@ -340,3 +340,37 @@ fn remote_run_wait_guard_covers_handshake_and_answer_margin() {
         assert!(thread_wait_guard(&wait) > Duration::from_secs(30 + 60 + 60));
     }
 }
+
+#[test]
+fn the_third_identical_invalid_input_is_blocked_until_the_input_is_accepted() {
+    let breaker = circuit_breaker::McpCircuitBreaker::with_default_config();
+    let thread = goat2_contracts::ThreadId::from("t");
+    let args = json!({"threadId": 7});
+    let refused = || {
+        SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "threadId must be a string",
+            true,
+        )
+    };
+    let call = |refused| match check_input_loop(&breaker, &thread, "thread.read", &args, refused) {
+        Some(SurfaceResult::Error { error }) => Some(error),
+        None => None,
+        other => panic!("{other:?}"),
+    };
+    for _ in 0..2 {
+        let error = call(Some(refused())).unwrap();
+        assert_eq!(error.message, "threadId must be a string");
+    }
+    let blocked = call(Some(refused())).unwrap();
+    assert!(blocked.message.starts_with("Blocked: thread.read"));
+    assert!(blocked.message.contains("threadId must be a string"));
+    assert!(!blocked.retryable);
+    // The same input has become valid: it goes through at once and the streak is over.
+    assert!(call(None).is_none());
+    assert_eq!(
+        call(Some(refused())).unwrap().message,
+        "threadId must be a string"
+    );
+}

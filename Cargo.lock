@@ -2398,6 +2398,7 @@ dependencies = [
  "goat2-host-ports",
  "goat2-host-projects",
  "goat2-host-secrets",
+ "goat2-host-testkit",
  "goat2-secret-redaction",
  "libc",
  "reqwest",
@@ -2600,6 +2601,7 @@ dependencies = [
  "futures-util",
  "goat2-contracts",
  "goat2-engine-api",
+ "goat2-fleet",
  "goat2-host-kit",
  "goat2-phone",
  "hmac 0.12.1",
@@ -3213,10 +3215,13 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "flate2",
  "futures-util",
  "goat2-contracts",
+ "goat2-engine-api",
  "goat2-host-engines",
  "goat2-host-store",
+ "goat2-host-testkit",
  "goat2-repo-map",
  "goat2-thread-store",
  "libc",
@@ -3229,6 +3234,8 @@ dependencies = [
  "tracing",
  "unicode-general-category",
  "unicode-normalization",
+ "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]
@@ -3279,6 +3286,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "chrono",
  "futures-util",
  "goat2-contracts",
  "goat2-engine-api",
@@ -3312,12 +3320,14 @@ dependencies = [
  "goat2-contracts",
  "goat2-engine-api",
  "libc",
+ "notify",
  "rand 0.9.5",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "thiserror",
  "toml 1.2.3+spec-1.1.0",
+ "tracing",
 ]
 
 [[package]]
@@ -3361,10 +3371,12 @@ dependencies = [
  "goat2-host-testkit",
  "libc",
  "libloading",
+ "opus-pure",
  "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "symphonia",
  "tempfile",
  "thiserror",
  "tokio",
@@ -3392,6 +3404,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "uuid",
  "windows-sys 0.61.2",
  "zstd",
@@ -3424,6 +3437,7 @@ dependencies = [
 name = "goat2-host-testkit"
 version = "0.0.0"
 dependencies = [
+ "goat2-engine-api",
  "tempfile",
  "tracing",
 ]
@@ -3527,6 +3541,7 @@ dependencies = [
  "goat2-secret-redaction",
  "goat2-thread-store",
  "libc",
+ "rand 0.9.5",
  "reqwest",
  "ring",
  "rusqlite",
@@ -5340,6 +5355,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "opus-pure"
+version = "0.2.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2da4787754eb8715b77c17af519b5de1e1c37d8fdb009c5aac8ae4c14da8fa79"
+
+[[package]]
 name = "ordered-stream"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5987,6 +6008,12 @@ dependencies = [
  "memchr",
  "regex-syntax",
 ]
+
+[[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "regex-syntax"
@@ -6891,6 +6918,81 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[[package]]
+name = "symphonia"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7edef6a96b696d4e0cab5ee9ebb7ca155ed95f30a6b45bbb8b97d2727f02424"
+dependencies = [
+ "lazy_static",
+ "symphonia-codec-aac",
+ "symphonia-core",
+ "symphonia-format-isomp4",
+ "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-codec-aac"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5bf8e39552d34a3c4c98333370e62f48c92456d2e814f273b5c3ad7c4a5f45c"
+dependencies = [
+ "lazy_static",
+ "log",
+ "symphonia-common",
+ "symphonia-core",
+]
+
+[[package]]
+name = "symphonia-common"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2acc3fcc18ec9b8cdd48614e259c4cf0d27b71d41e5d9b120b42c5adab12d7c4"
+dependencies = [
+ "log",
+ "symphonia-core",
+ "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-core"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01c412864d599d4750d0c3d684d7e093ec05e5309681ef5252cc1096a437f6e0"
+dependencies = [
+ "bitflags",
+ "bytemuck",
+ "lazy_static",
+ "log",
+ "num-complex",
+ "smallvec",
+]
+
+[[package]]
+name = "symphonia-format-isomp4"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e681a70e1870d34e02abf1dbc51e4267c3f1827801474e8870be8c689fc4dc3"
+dependencies = [
+ "log",
+ "symphonia-common",
+ "symphonia-core",
+ "symphonia-metadata",
+]
+
+[[package]]
+name = "symphonia-metadata"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83713a97705d77bdef7cdbc0768fd6e5a54e4cd7e48d60a806ae85639e2c87c6"
+dependencies = [
+ "lazy_static",
+ "log",
+ "regex-lite",
+ "smallvec",
+ "symphonia-core",
+]
 
 [[package]]
 name = "syn"

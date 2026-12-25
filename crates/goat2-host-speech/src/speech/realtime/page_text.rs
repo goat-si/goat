@@ -15,6 +15,15 @@ pub(super) const OPENAI: &str = "live-voice:openai";
 /// How often a call looks for a newly saved answer or newly arrived data.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
+/// The chats of a session, the way a live target names them.
+pub(crate) fn live_targets(
+    thread: Option<&str>,
+    bot: Option<&str>,
+) -> impl Iterator<Item = String> {
+    let thread = thread.map(|id| format!("thread:{id}"));
+    thread.into_iter().chain(bot.map(|id| format!("bot:{id}")))
+}
+
 /// A call whose page talks to the vendor itself.
 pub(super) struct PageCall {
     port: Arc<dyn LiveActionPort>,
@@ -78,6 +87,16 @@ impl SpeechService {
 }
 
 impl LiveVoiceManager {
+    /// The chats that have a live call now, as `thread:<id>` or `bot:<id>`.
+    pub(crate) fn live_targets(&self) -> Vec<String> {
+        let mut targets = self.v2.targets();
+        let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+        targets.extend(sessions.values().flat_map(|session| {
+            live_targets(session.thread_id.as_deref(), session.bot_id.as_deref())
+        }));
+        targets
+    }
+
     /// Ends the call once its vendor may no longer get every chat.
     pub(super) fn end_when_refused(&self, call: PageCall, session: &Arc<LiveVoiceSession>) {
         let sessions = self.sessions.clone();

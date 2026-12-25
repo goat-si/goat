@@ -407,6 +407,9 @@ fn scrub_error(error: EngineError, redaction: &EngineRedaction) -> EngineError {
             reason,
             message: redaction.scrub_text(&message),
         },
+        EngineError::SchemaEnforcement { message } => EngineError::SchemaEnforcement {
+            message: redaction.scrub_text(&message),
+        },
         other => other,
     }
 }

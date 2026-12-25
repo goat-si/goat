@@ -7,10 +7,13 @@
 //! kills the child process group (`ChildProcess::drop`) and removes the temp directory.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
-use goat2_engine_api::{EngineError, ProviderTarget, TextGenerationRequest};
+use goat2_engine_api::{
+    EngineError, MAX_SCHEMA_RETRIES, ProviderTarget, TextGenerationRequest,
+    names_schema_enforcement_failure, retry_schema_failures_counting, schema_generation_message,
+};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -161,6 +164,11 @@ pub(crate) fn extract_json_object(raw: &str) -> &str {
 /// Port of v1 `piTurnErrorDetail` (`provider-pi/src/server/textGeneration.ts:31-36`):
 /// never echoes raw provider error text (can contain credentials), only a leading HTTP status.
 fn turn_error_detail(error_message: Option<&str>, name: &str) -> EngineError {
+    if error_message.is_some_and(names_schema_enforcement_failure) {
+        return EngineError::SchemaEnforcement {
+            message: schema_generation_message(name),
+        };
+    }
     let status = error_message.and_then(|msg| {
         let trimmed = msg.trim_start();
         let code = trimmed.get(..3)?;
@@ -224,16 +232,24 @@ pub(super) async fn generate(
     request: TextGenerationRequest,
 ) -> Result<Value, EngineError> {
     let name = factory.profile().name();
-    let timeout = request.timeout;
-    tokio::time::timeout(timeout, run(factory, target, request))
-        .await
-        .unwrap_or_else(|_| Err(EngineError::Transport(format!("{name} request timed out."))))
+    // Pi may also try again by itself: those failures use up the same limit.
+    let failures = AtomicU32::new(0);
+    retry_schema_failures_counting(request.timeout, &failures, |left| {
+        let run = run(factory, target, request.clone(), &failures);
+        async move {
+            tokio::time::timeout(left, run).await.unwrap_or_else(|_| {
+                Err(EngineError::Transport(format!("{name} request timed out.")))
+            })
+        }
+    })
+    .await
 }
 
 async fn run(
     factory: &PiFactory,
     target: &ProviderTarget,
     request: TextGenerationRequest,
+    schema_failures: &AtomicU32,
 ) -> Result<Value, EngineError> {
     let profile = factory.profile();
     let name = profile.name();
@@ -292,7 +308,7 @@ async fn run(
 
     super::probe::preflight(&mut launch, profile, target.launch.as_ref(), None).await?;
     let (mut process, client, mut inbound) = spawn(&launch)?;
-    let result = run_session(profile, &client, &mut inbound, &request).await;
+    let result = run_session(profile, &client, &mut inbound, &request, schema_failures).await;
     process.shutdown().await;
     drop(scratch);
     result
@@ -303,6 +319,7 @@ async fn run_session(
     client: &super::session::Client,
     inbound: &mut mpsc::UnboundedReceiver<Inbound>,
     request: &TextGenerationRequest,
+    schema_failures: &AtomicU32,
 ) -> Result<Value, EngineError> {
     let name = profile.name();
     let model = request.model.trim();
@@ -360,10 +377,16 @@ async fn run_session(
                     && msg.get("role").and_then(Value::as_str) == Some("assistant")
                 {
                     if msg.get("stopReason").and_then(Value::as_str) == Some("error") {
-                        turn_error = Some(turn_error_detail(
+                        let error = turn_error_detail(
                             msg.get("errorMessage").and_then(Value::as_str),
                             name,
-                        ));
+                        );
+                        if matches!(error, EngineError::SchemaEnforcement { .. })
+                            && schema_failures.fetch_add(1, Ordering::Relaxed) >= MAX_SCHEMA_RETRIES
+                        {
+                            return Err(error);
+                        }
+                        turn_error = Some(error);
                     } else {
                         turn_error = None;
                     }

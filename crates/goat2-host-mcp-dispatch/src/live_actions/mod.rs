@@ -17,9 +17,9 @@ use crate::api::WsHost;
 use crate::core::Host;
 use goat2_contracts::{
     ClientFrame, ExpectedPoolOwner, InputMode, LiveV2Action as Action, LiveV2Activity as Activity,
-    LiveV2Code as Code, LiveV2Features, LiveV2Id as Id, LiveV2Input as Input, LiveV2Link,
-    LiveV2LinkKind, LiveV2Observation, LiveV2Scope as Kind, LiveV2Text, LiveV2Work as Work,
-    LiveV2WorkState as State, ThreadCard, ThreadId, ThreadKind,
+    LiveV2Approval, LiveV2Code as Code, LiveV2Features, LiveV2Id as Id, LiveV2Input as Input,
+    LiveV2Link, LiveV2LinkKind, LiveV2Observation, LiveV2Scope as Kind, LiveV2Text,
+    LiveV2Work as Work, LiveV2WorkState as State, ThreadCard, ThreadId, ThreadKind,
 };
 use goat2_host_mesh::caller_authority::{self, CallerAuthority};
 use goat2_host_speech::live_action::*;
@@ -90,6 +90,7 @@ impl Job {
                 summary: None,
                 links: vec![],
                 request_id: None,
+                approval: None,
                 actions: vec![],
                 notice_id: None,
                 result_code: None,
@@ -105,6 +106,7 @@ impl Job {
         self.work.summary = short(summary);
         self.work.actions.clear();
         self.work.request_id = None;
+        self.work.approval = None;
         self.work.notice_id = None;
     }
 }
@@ -197,10 +199,10 @@ impl LiveActionPort for Bridge {
         s: &LiveScope,
         event: &Id,
         request: &Id,
-        approve: bool,
+        decision: LiveDecision,
     ) -> LiveResult<Work> {
         self.authorize(s, LivePermission::Decide).await?;
-        self.confirm(s, event, request, approve).await
+        self.confirm(s, event, request, decision).await
     }
     async fn cancel(&self, s: &LiveScope, event: &Id, job: &Id) -> LiveResult<Work> {
         self.authorize(s, LivePermission::Cancel).await?;

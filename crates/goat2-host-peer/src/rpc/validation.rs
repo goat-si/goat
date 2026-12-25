@@ -52,6 +52,43 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "limit",
             "cursor",
         ],
+        Some("artifact_query") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "view",
+            "query",
+            "in",
+            "kind",
+            "purpose",
+            "projectId",
+            "threadId",
+            "sourceKind",
+            "sort",
+            "limit",
+            "cursor",
+        ],
+        Some("artifact_facets") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "view",
+            "query",
+            "in",
+            "kind",
+            "purpose",
+            "projectId",
+            "threadId",
+            "sourceKind",
+        ],
+        Some("artifact_previews") => &["type", "reqId", "clientRequestId", "versionIds"],
+        Some("artifact_set_archived") => {
+            &["type", "reqId", "clientRequestId", "artifactId", "archived"]
+        }
+        Some("artifact_set_purpose") => {
+            &["type", "reqId", "clientRequestId", "artifactId", "purpose"]
+        }
+        Some("artifact_mark_opened") => &["type", "reqId", "clientRequestId", "artifactId"],
         Some("artifact_get") => &["type", "reqId", "clientRequestId", "artifactId"],
         Some("artifact_read_text") => {
             &["type", "reqId", "clientRequestId", "artifactId", "version"]
@@ -166,6 +203,15 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "startFromOrigin",
             "runSetupScript",
             "continuationPrompt",
+        ],
+        Some("delete_finished_threads") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "cursor",
+            "threads",
+            "includeUnsaved",
         ],
         Some("offload_thread") => &[
             "type",

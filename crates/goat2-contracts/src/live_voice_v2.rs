@@ -384,6 +384,17 @@ pub struct LiveV2Link {
     pub label: LiveV2Input,
 }
 
+/// What an approval of this job runs, complete and unchangeable. The digest binds the request, its
+/// target, the action and the text: a decision names the digest it was shown, and the host refuses
+/// any other. Sent only to a socket that asked for it, because older clients refuse unknown fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LiveV2Approval {
+    pub action: LiveV2Id,
+    pub text: LiveV2Input,
+    pub digest: LiveV2Id,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LiveV2Work {
@@ -402,6 +413,9 @@ pub struct LiveV2Work {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub request_id: Option<LiveV2Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub approval: Option<Box<LiveV2Approval>>,
     pub actions: Vec<LiveV2Action>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -564,6 +578,10 @@ pub struct LiveV2Propose {
 pub struct LiveV2Decide {
     pub request_id: LiveV2Id,
     pub approve: bool,
+    /// The digest of the approval payload the person saw. An approval without it is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub approval_digest: Option<LiveV2Id>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]

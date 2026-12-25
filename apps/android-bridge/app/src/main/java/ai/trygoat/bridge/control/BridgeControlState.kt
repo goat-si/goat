@@ -9,9 +9,21 @@ enum class Origin { HOST, PERSON }
 
 enum class PausedBy { NOBODY, HOST, PERSON }
 
-/** [generation] grows with every change, so work that started before a pause can see that it is out of date. */
-data class ControlSnapshot(val pausedBy: PausedBy, val revoked: Boolean, val generation: Long) {
+/**
+ * [generation] grows with every change, so work that started before a pause can see that it is out of date. [pauseEpoch] grows
+ * each time control is taken away and never when it is given back, so a touch that is under way ends with the pause it met, also
+ * when the person resumes right after.
+ */
+data class ControlSnapshot(val pausedBy: PausedBy, val revoked: Boolean, val generation: Long, val pauseEpoch: Long = 0) {
     val paused: Boolean get() = pausedBy != PausedBy.NOBODY
+}
+
+/** Tells a touch that is under way when the control it was made with ends. */
+interface TouchFence {
+    val isLost: Boolean
+
+    /** Runs [action] when control ends, before anything else hears of it, until the result is closed. Check [isLost] afterwards. */
+    fun onLost(action: () -> Unit): AutoCloseable
 }
 
 interface ControlStore {
@@ -42,6 +54,7 @@ class BridgeControlState(private val store: ControlStore) {
     }
 
     private val listeners = CopyOnWriteArrayList<Listener>()
+    private val touches = CopyOnWriteArrayList<() -> Unit>()
 
     @Volatile
     private var current: ControlSnapshot = store.load().let { ControlSnapshot(it.first, it.second, 0) }
@@ -75,8 +88,23 @@ class BridgeControlState(private val store: ControlStore) {
     fun allowAfterPairing() = change(Origin.PERSON) { it.copy(revoked = false) }
 
     /** Throws unless control is allowed and nothing changed since [generation]. Returns the generation to hold on to. */
-    fun requireActive(generation: Long? = null): Long {
+    fun requireActive(generation: Long? = null): Long = requireActive(current, generation)
+
+    /** Like [requireActive], and holds the touch that follows to the control it was checked with. */
+    fun touchFence(generation: Long): TouchFence {
         val now = current
+        requireActive(now, generation)
+        return object : TouchFence {
+            override val isLost: Boolean get() = current.pauseEpoch != now.pauseEpoch
+
+            override fun onLost(action: () -> Unit): AutoCloseable {
+                touches += action
+                return AutoCloseable { touches -= action }
+            }
+        }
+    }
+
+    private fun requireActive(now: ControlSnapshot, generation: Long?): Long {
         if (now.revoked) throw BridgeException(ErrorCode.REVOKED, "Access to this phone was revoked.")
         if (now.paused || (generation != null && generation != now.generation)) {
             throw BridgeException(ErrorCode.PAUSED, "Control of this phone is paused.")
@@ -91,8 +119,14 @@ class BridgeControlState(private val store: ControlStore) {
             before = current
             val edited = edit(before)
             if (edited == before) return
-            after = edited.copy(generation = before.generation + 1)
+            val lost = (edited.paused && !before.paused) || (edited.revoked && !before.revoked)
+            after = edited.copy(
+                generation = before.generation + 1,
+                pauseEpoch = before.pauseEpoch + if (lost) 1 else 0,
+            )
             current = after
+            // A finger that is down comes first. Saving the pause takes a moment.
+            if (lost) touches.forEach { runCatching(it) }
             store.save(after.pausedBy, after.revoked)
         }
         listeners.forEach { it.onChanged(before, after, origin) }

@@ -26,6 +26,7 @@ use super::flow::pkce_challenge;
 use super::{GatewaySession, McpOAuthBroker, McpOAuthScope, NetGuard, gateway_router};
 
 mod challenge;
+mod hardening;
 mod issuer;
 mod lifecycle;
 mod private_content;
@@ -80,8 +81,16 @@ struct Fake {
     mcp_return_wrong_id: AtomicBool,
     /// Optional one-shot or persistent custom (status, WWW-Authenticate) challenge returned by `mcp`.
     mcp_challenge_override: Mutex<Option<(StatusCode, String)>>,
+    /// The authorization server says it takes client metadata documents (CIMD).
+    cimd: AtomicBool,
+    /// The last dynamic registration request.
+    last_registration: Mutex<Value>,
+    /// Answers every refresh with this (status, body) instead of tokens.
+    refresh_override: Mutex<Option<(u16, String)>>,
     /// Optional custom (status, body) answer of the MCP endpoint.
     mcp_body_override: Mutex<Option<(StatusCode, String)>>,
+    /// The last request body of the MCP endpoint.
+    last_mcp_body: Mutex<String>,
 }
 
 type S = Arc<Fake>;
@@ -106,6 +115,7 @@ async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
         .unwrap_or("")
         .to_owned();
     s.upstream_auth_seen.lock().unwrap().push(auth.clone());
+    *s.last_mcp_body.lock().unwrap() = body.clone();
     if let Some((status, challenge)) = s.mcp_challenge_override.lock().unwrap().clone() {
         return (status, [(header::WWW_AUTHENTICATE, challenge)]).into_response();
     }
@@ -233,6 +243,9 @@ async fn as_meta(State(s): State<S>) -> Response {
         "revocation_endpoint": format!("{b}/revoke"),
         "authorization_response_iss_parameter_supported": true,
     });
+    if s.cimd.load(Ordering::SeqCst) {
+        meta["client_id_metadata_document_supported"] = json!(true);
+    }
     if s.dcr.load(Ordering::SeqCst) {
         meta["registration_endpoint"] = json!(format!("{b}/register"));
     }
@@ -248,6 +261,7 @@ async fn register(State(s): State<S>, axum::Json(body): axum::Json<Value>) -> Re
     s.registrations.fetch_add(1, Ordering::SeqCst);
     assert_eq!(body["token_endpoint_auth_method"], "none");
     assert_eq!(body["redirect_uris"][0], REDIRECT);
+    *s.last_registration.lock().unwrap() = body;
     (
         StatusCode::CREATED,
         axum::Json(json!({"client_id": "dyn-client-1"})),
@@ -335,6 +349,9 @@ async fn token(State(s): State<S>, Form(f): Form<HashMap<String, String>>) -> Re
             s.refresh_entered.notify_one();
             // Slow enough that concurrent callers overlap.
             tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            if let Some((status, body)) = s.refresh_override.lock().unwrap().clone() {
+                return (StatusCode::from_u16(status).unwrap(), body).into_response();
+            }
             if s.refresh_refused.load(Ordering::SeqCst)
                 || f["refresh_token"] != *s.valid_refresh.lock().unwrap()
             {
@@ -848,8 +865,10 @@ async fn session(e: &Env, driver: &str, thread: &str) -> Option<Gateway> {
         .unwrap()
         .to_owned();
     assert!(token.starts_with("g2gw_"));
+    // The gateway token is random and may hold "at-" by chance, so this looks for the whole upstream token.
+    let upstream = e.fake.valid_access.lock().unwrap().clone();
     assert!(
-        !headers.values().any(|v| v.contains("at-")),
+        upstream.is_empty() || !headers.values().any(|v| v.contains(&upstream)),
         "no upstream token in the spec"
     );
     assert!(

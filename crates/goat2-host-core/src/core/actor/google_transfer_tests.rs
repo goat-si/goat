@@ -472,6 +472,7 @@ async fn a_deleted_chat_and_the_artifact_it_leaves_keep_their_mark() {
     let store = r.host.artifact_store().expect("artifact store");
     let artifact = |id: &ThreadId| {
         let created = store.create(CreateArtifact {
+            labels: Default::default(),
             request: None,
             title: "Notes".into(),
             kind: serde_json::from_value("markdown".into()).unwrap(),

@@ -37,7 +37,6 @@ pub mod remote_vault;
 pub mod repo_map;
 pub mod repo_map_policy;
 pub mod schedule;
-/// The per-host entries of `scheduler.status` (moved from goat2-host-core, host free).
 pub mod scheduler_status;
 pub mod secret_fetch;
 pub mod start_account;

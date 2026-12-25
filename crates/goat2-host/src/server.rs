@@ -503,6 +503,7 @@ async fn start_inner(
     cua_desk.attach(&host);
     if let Some(engine) = &cua_engine {
         engine.attach_settings(crate::api::WsHost::watch_settings(&host));
+        engine.start_run_end_worker();
     }
     if let Some((stopped_flag, signal)) = fake_preview_cua_stop
         && let Some(mut rx) = crate::api::WsHost::watch_computer_use_state(&host)
@@ -529,6 +530,17 @@ async fn start_inner(
     if let Some(index) = &search {
         host.set_search(index.clone());
     }
+    // The provider rows hold the host's skills too: list them again when a skill file changes.
+    let (weak, runtime) = (host.downgrade(), tokio::runtime::Handle::current());
+    host.global_skills().on_change(move || {
+        use goat2_host_engines::ProvidersHost;
+        if let Some(host) = weak.upgrade() {
+            let rows = host.clone();
+            host.track(&runtime.spawn(async move {
+                rows.providers().reload_host_skills(&rows).await;
+            }));
+        }
+    });
     // ACP registry agents (v1 `acpRegistry`) beside the built-in drivers: catalog and installs
     // under the data dir. The fake engine stands in for Codex alone and has none.
     if real_engine {
@@ -796,6 +808,11 @@ async fn start_inner(
         .merge(crate::assets::router(host.asset_service().clone()))
         .merge(host.artifact_render_router().layer(wire()))
         .merge(code_cell_scripts_router(host.clone(), http_guard.clone()).layer(wire()))
+        .merge(goat2_host_ws::stage_http::router(
+            cua_engine.clone(),
+            ui_token.clone(),
+            http_guard.clone(),
+        ))
         .merge(crate::control::repl::router(
             host.clone(),
             http_guard.clone(),
@@ -833,10 +850,13 @@ async fn start_inner(
             crate::search::catch_up_at_start(index, recovering.store().clone()).await;
         }
         match recovering.start(&settled).await {
-            Ok(()) => goat2_host_bot::bot::auto_hub::webhook_transfer::start_webhook_ingress(
-                &recovering,
-                gateway_store,
-            ),
+            Ok(()) => {
+                goat2_host_control_runtime::control::account_moves::start(&recovering);
+                goat2_host_bot::bot::auto_hub::webhook_transfer::start_webhook_ingress(
+                    &recovering,
+                    gateway_store,
+                );
+            }
             Err(err) => tracing::error!(%err, "recovery failed: writes and new runs stay closed"),
         }
     });

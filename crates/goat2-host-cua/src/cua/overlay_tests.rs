@@ -1616,3 +1616,44 @@ fn daemon_cursor_sync_emits_monotonic_frames_and_queues_forgets_on_unbind_end_tu
     let stop_forgets = bridge.drain_pending_cursor_forgets();
     assert!(stop_forgets.contains(&host_cursor_key(&t1, "win:11")));
 }
+
+#[test]
+fn the_staged_window_alone_keeps_a_border_whatever_the_setting_says() {
+    let mut bridge = NativeOverlayBridge::new();
+    let thread = ThreadId::new("t1");
+    let border_off = HostCursorConfig {
+        cursor_window_border: false,
+        ..HostCursorConfig::default()
+    };
+    for (target, window) in [("staged", 7), ("other", 8)] {
+        bridge.bind_target(thread.clone(), target, binding(window, "app", "bot"));
+        bridge.set_target_tool(&thread, target, Some("click"));
+    }
+    bridge.set_staged(Some(7));
+    let show = |bridge: &mut NativeOverlayBridge, target: &str, seq: u64, phase| {
+        bridge
+            .on_cursor_event(
+                &event("t1", target, seq, seq, phase, Some((0.5, 0.5))),
+                &border_off,
+            )
+            .expect("shown")
+    };
+    let staged = show(&mut bridge, "staged", 1, AgentCursorPhase::Resting);
+    assert_eq!(
+        (&staged["showBorder"], &staged["hold"]),
+        (&json!(true), &json!(true))
+    );
+    let other = show(&mut bridge, "other", 2, AgentCursorPhase::Acting);
+    assert_eq!(
+        (&other["showBorder"], other.get("hold")),
+        (&json!(false), None)
+    );
+    let staged = show(&mut bridge, "staged", 3, AgentCursorPhase::Acting);
+    assert_eq!(staged["hold"], json!(true));
+    bridge.set_staged(None);
+    let back = bridge.on_settings_changed(&border_off).expect("redrawn");
+    assert_eq!(
+        (&back["showBorder"], back.get("hold")),
+        (&json!(false), None)
+    );
+}

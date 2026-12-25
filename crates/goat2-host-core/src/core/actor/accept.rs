@@ -94,8 +94,8 @@ impl Actor {
             &input.text,
             sender_caps,
             recipient_caps,
-            sender_bot.as_ref().and_then(|bot| bot.tools.as_ref()),
-            recipient_bot.as_ref().and_then(|bot| bot.tools.as_ref()),
+            sender_bot.as_ref(),
+            recipient_bot.as_ref(),
             self.host.supplied_card_in_plan_mode(&sender),
             approved.is_some(),
         );

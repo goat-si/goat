@@ -227,12 +227,12 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
 use tokio::{
-    sync::{oneshot, watch},
+    sync::{Notify, mpsc, watch},
     time::timeout,
 };
 
@@ -285,7 +285,44 @@ pub(crate) async fn upgrade_v2(
     if !super::ws::v2_authorized(&state, &headers, &query) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    v2::upgrade(state.service, Owner::local(), id, ws, None)
+    let caps = v2::SocketCaps::parse(query.caps.as_deref());
+    claim(state.service, Owner::local(), id, ws, None, caps)
+}
+
+/// Ends one session by id, whether or not its socket is attached. A page that abandons a start needs
+/// no socket to let go of the microphone.
+pub(crate) async fn stop_v2(
+    State(state): State<SpeechRouteState>,
+    Path(session_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let mut response = if !is_bearer_authorized(&state.service, &headers) {
+        json_error(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "valid bearer token is required",
+        )
+    } else if !is_valid_session_id(&session_id) {
+        json_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_session_id",
+            "Invalid live voice session_id.",
+        )
+    } else {
+        let manager = state.service.live_voice().clone();
+        match manager.v2.stop(&Owner::local(), &session_id).await {
+            None => map_live_error(LiveVoiceError::NotFound),
+            Some(true) => Json(serde_json::json!({ "ok": true })).into_response(),
+            // The call is over, and its provider is still being shut down.
+            Some(false) => (
+                StatusCode::ACCEPTED,
+                Json(serde_json::json!({ "ok": true, "releasing": true })),
+            )
+                .into_response(),
+        }
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut response);
+    response
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -317,13 +354,29 @@ impl Owner {
 pub(super) struct Attachment {
     pub(super) socket: WebSocket,
     pub(super) cancel: Cancel,
+    pub(super) caps: v2::SocketCaps,
 }
 pub(super) struct Entry {
     pub(super) owner: Owner,
     /// The chat the call is on now, as `thread:<id>` or `bot:<id>`.
     pub(super) target: std::sync::Arc<Mutex<String>>,
-    pub(super) attach: Option<oneshot::Sender<Attachment>>,
+    pub(super) attach: mpsc::Sender<Attachment>,
+    /// The media does not run through the socket, so the call can outlive one.
+    pub(super) outlives_socket: bool,
+    pub(super) claimed: bool,
+    /// The page that holds the call said it comes back after a loss.
+    pub(super) resumable: bool,
+    /// Set by the call while no socket is attached to it and it waits for one to return.
+    pub(super) detached: Arc<AtomicBool>,
+    pub(super) end: Arc<Notify>,
     pub(super) stop: watch::Sender<bool>,
+}
+impl Entry {
+    /// The first socket always may. A later one only replaces a socket of a page that comes back:
+    /// after sleep or a network change the host can still believe in the old one.
+    fn claimable(&self, caps: v2::SocketCaps) -> bool {
+        !self.claimed || (self.resumable && caps.reattach)
+    }
 }
 #[derive(Default)]
 pub(super) struct Registry {
@@ -355,6 +408,40 @@ impl Registry {
             }
         })
         .await;
+    }
+
+    /// Ends the matching sessions and waits, within a bound, until they let go of everything. None
+    /// when there is no such session, otherwise whether all of them were released in time.
+    async fn end(&self, matches: impl Fn(&str, &Entry) -> bool) -> Option<bool> {
+        let ending: Vec<_> = lock(&self.entries)
+            .iter()
+            .filter(|(id, entry)| matches(id, entry))
+            .map(|(_, entry)| {
+                entry.end.notify_one();
+                entry.stop.clone()
+            })
+            .collect();
+        if ending.is_empty() {
+            return None;
+        }
+        let released = timeout(super::BRIDGE_STOP_TIMEOUT, async {
+            for stop in &ending {
+                stop.closed().await;
+            }
+        });
+        Some(released.await.is_ok())
+    }
+
+    pub(super) async fn stop(&self, owner: &Owner, session_id: &str) -> Option<bool> {
+        self.end(|id, entry| id == session_id && entry.owner == *owner)
+            .await
+    }
+
+    /// A new call replaces this owner's calls that only wait for a socket to come back. They hold the
+    /// microphone and a slot, and the person has moved on.
+    pub(super) async fn end_detached(&self, owner: &Owner) {
+        self.end(|_, entry| entry.owner == *owner && entry.detached.load(Ordering::Acquire))
+            .await;
     }
 }
 
@@ -511,8 +598,7 @@ pub async fn start_http(
     }
 }
 
-/// Do not consume the claim until the HTTP upgrade actually succeeded. Expiry
-/// and competing sockets take the same lock and only one can win the sender.
+/// The socket of a client that asks for nothing beyond the first version (paired phones).
 pub fn upgrade(
     service: Arc<SpeechService>,
     owner: Owner,
@@ -520,13 +606,33 @@ pub fn upgrade(
     ws: WebSocketUpgrade,
     cancel: Cancel,
 ) -> Response {
+    claim(
+        service,
+        owner,
+        session_id,
+        ws,
+        cancel,
+        v2::SocketCaps::default(),
+    )
+}
+
+/// Do not consume the claim until the HTTP upgrade actually succeeded. Expiry
+/// and competing sockets take the same lock and only one can win.
+fn claim(
+    service: Arc<SpeechService>,
+    owner: Owner,
+    session_id: String,
+    ws: WebSocketUpgrade,
+    cancel: Cancel,
+    caps: v2::SocketCaps,
+) -> Response {
     let manager = service.live_voice().clone();
     {
         let sessions = lock(&manager.v2.entries);
         let Some(entry) = sessions.get(&session_id).filter(|e| e.owner == owner) else {
             return StatusCode::NOT_FOUND.into_response();
         };
-        if entry.attach.is_none() {
+        if !entry.claimable(caps) {
             return StatusCode::CONFLICT.into_response();
         }
     }
@@ -534,12 +640,19 @@ pub fn upgrade(
         .max_frame_size(LIVE_V2_CLIENT_MAX_BYTES)
         .on_upgrade(move |socket| async move {
             let mut sessions = lock(&manager.v2.entries);
-            if let Some(tx) = sessions
+            if let Some(entry) = sessions
                 .get_mut(&session_id)
-                .filter(|e| e.owner == owner)
-                .and_then(|e| e.attach.take())
+                .filter(|e| e.owner == owner && e.claimable(caps))
             {
-                let _ = tx.send(Attachment { socket, cancel });
+                let attachment = Attachment {
+                    socket,
+                    cancel,
+                    caps,
+                };
+                if entry.attach.try_send(attachment).is_ok() {
+                    entry.claimed = true;
+                    entry.resumable = entry.outlives_socket && caps.reattach;
+                }
             }
         })
 }

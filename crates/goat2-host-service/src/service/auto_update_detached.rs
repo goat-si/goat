@@ -167,8 +167,13 @@ pub fn start_detached_server_update(
     version: &str,
     log: &std::path::Path,
     not_after_ms: u64,
+    interrupt_running: bool,
 ) -> Result<UpdaterWatch, String> {
-    start_detached_server_update_from(exe, data_dir, version, None, log, not_after_ms, None)
+    let release = interrupt_running.then_some(DialogRelease {
+        go_file: None,
+        interrupt_running,
+    });
+    start_detached_server_update_from(exe, data_dir, version, None, log, not_after_ms, release)
 }
 
 /// Whether a server updater this host started may still be running ([super::super::updater_fence::running]).
@@ -224,14 +229,15 @@ fn claim_server_updater_until(now: u64, not_after_ms: u64) -> Result<UpdaterClai
 #[cfg(test)]
 pub(crate) static CLAIM_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// How the Update dialog's own server update is let go ([start_detached_server_update_from]).
+/// How a server update is let go ([start_detached_server_update_from]): the Update dialog's own, or an
+/// automatic one inside the update window.
 #[derive(Debug, Clone, Copy)]
 pub struct DialogRelease<'a> {
     /// `--go-file`: the updater switches, stops or restarts nothing until this file exists; the
-    /// dialog's host writes it once the apply answered.
-    pub go_file: &'a std::path::Path,
-    /// `--interrupt-running`: a person's "Force update now" (#4750); the restart does not wait for
-    /// working threads.
+    /// dialog's host writes it once the apply answered. None: it goes on at once.
+    pub go_file: Option<&'a std::path::Path>,
+    /// `--interrupt-running`: a person's "Force update now" (#4750), or the update window they opted
+    /// into (#7237). The restart does not wait for working threads.
     pub interrupt_running: bool,
 }
 
@@ -305,10 +311,12 @@ pub fn start_detached_server_update_with(
         None => {}
     }
     if let Some(dialog) = dialog {
-        argv.extend([
-            "--go-file".to_owned(),
-            dialog.go_file.to_string_lossy().into_owned(),
-        ]);
+        if let Some(go_file) = dialog.go_file {
+            argv.extend([
+                "--go-file".to_owned(),
+                go_file.to_string_lossy().into_owned(),
+            ]);
+        }
         if dialog.interrupt_running {
             argv.push("--interrupt-running".to_owned());
         }

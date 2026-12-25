@@ -9,4 +9,12 @@ export type LiveVoiceTtsRequest = { text: string,
  * The chat whose answer is read out, so the host can check whether its Google Workspace data
  * may go to the voice provider.
  */
-threadId?: string, provider?: LiveVoiceByokProvider, voice?: string, model?: string, };
+threadId?: string, provider?: LiveVoiceByokProvider, voice?: string, model?: string,
+/**
+ * The Live Voice session this is spoken in. Its barge-in stops the synthesis.
+ */
+sessionId?: string,
+/**
+ * The turn the text answers. Text of a turn that is over is not spoken.
+ */
+turnId?: number, };

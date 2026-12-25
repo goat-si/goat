@@ -679,4 +679,4 @@ fn extract(archive: &Path, destination: &Path, root: &str, expected: &str) -> Re
 
 #[cfg(test)]
 #[path = "browser_install_tests.rs"]
-mod tests;
+pub(super) mod tests;

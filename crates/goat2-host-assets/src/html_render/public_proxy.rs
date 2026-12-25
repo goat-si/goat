@@ -523,6 +523,15 @@ mod tests {
         assert!(matches!(closed, Ok(0) | Err(_)));
     }
 
+    /// Without the list of this computer's addresses nothing is let through.
+    #[cfg(not(unix))]
+    #[test]
+    fn no_address_list_means_no_proxying() {
+        let error = own_addresses().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn real_interface_addresses_are_denied() {
         let own = own_addresses().unwrap();

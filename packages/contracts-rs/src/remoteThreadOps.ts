@@ -29,7 +29,7 @@ export type MachineScopedFrameType = FrameTypeWithKey<"machine">;
  */
 export interface RemoteOwnerOp { readonly remote: "owner"; readonly since?: RemoteHostCapability; readonly what?: string }
 /** Host status flags that turn on more forwarded frames. */
-export type RemoteHostCapability = "remoteArtifacts" | "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands" | "remoteThreadWorkspace" | "remoteRemoveWorktree" | "remoteMergeAndReceipts" | "remoteComputerUse" | "remoteWorktreeScripts" | "remoteConversationBranching" | "remoteMemory" | "remoteProjects" | "remoteVault";
+export type RemoteHostCapability = "remoteArtifacts" | "remoteArtifactLibrary" | "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands" | "remoteThreadWorkspace" | "remoteRemoveWorktree" | "remoteMergeAndReceipts" | "remoteComputerUse" | "remoteWorktreeScripts" | "remoteConversationBranching" | "remoteMemory" | "remoteProjects" | "remoteVault";
 /** Deliberately served by the connected host for any thread (say why). */
 export interface RemoteLocalOp { readonly remote: "local"; readonly why: string }
 /** Not available for a thread on another machine yet; `what` names the action for the person ("Renaming"). */
@@ -45,6 +45,8 @@ const cmd = (what: string): RemoteOwnerOp => ({ remote: "owner", since: "remoteT
 
 export const REMOTE_THREAD_OPS = {
   artifact_list: { remote: "owner", since: "remoteArtifacts", what: "Reading artifacts from" },
+  artifact_query: { remote: "owner", since: "remoteArtifactLibrary", what: "Browsing artifacts from" },
+  artifact_facets: { remote: "owner", since: "remoteArtifactLibrary", what: "Browsing artifacts from" },
   artifact_create: { remote: "owner", since: "remoteArtifacts", what: "Saving artifacts from" },
   artifact_promote: { remote: "owner", since: "remoteArtifacts", what: "Saving artifacts from" },
   artifact_save_to_workspace: { remote: "owner", since: "remoteArtifacts", what: "Saving an artifact into the workspace of" },
@@ -142,6 +144,7 @@ export const REMOTE_THREAD_OPS = {
   change_thread_workspace: { remote: "owner", since: "remoteThreadWorkspace", what: "Changing the workspace of" },
   handoff_worktree: { remote: "owner", since: "remoteThreadWorkspace", what: "Handing off the worktree of" },
   offload_thread: OWNER,
+  delete_finished_threads: OWNER,
   remove_worktree: { remote: "owner", since: "remoteRemoveWorktree", what: "Removing the worktree of" }, handoff_take_over: cmd("Taking over"),
   // thread organization
   // Created on the thread's machine (goat2-host-peer thread_commands.rs SideChatFork, ui_thread_control.side_chat_fork/1);

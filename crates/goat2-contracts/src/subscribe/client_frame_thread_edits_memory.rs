@@ -225,6 +225,55 @@ macro_rules! client_frame_thread_edits_memory {
                 #[schemars(with = "bool")]
                 abandon: Option<bool>,
             },
+            /// Lists what is below a thread, or deletes the finished threads named in `threads`; result is
+            /// threadCleanup. `threadId` itself is never deleted. Without `threads` nothing changes.
+            #[serde(deserialize_with = "closed_delete_finished_threads")]
+            #[schemars(extend("additionalProperties" = false))]
+            DeleteFinishedThreads {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: ThreadId,
+                /// The threads' machine when they run on another one.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+                /// The last answer's nextCursor. Only without `threads`.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ThreadId")]
+                cursor: Option<ThreadId>,
+                /// Delete exactly these, 1 to 50, each only while it is as the preview showed it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::thread_cleanup::read_targets"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "Vec<crate::ThreadCleanupTarget>", length(min = 1, max = 50))]
+                threads: Option<Vec<crate::ThreadCleanupTarget>>,
+                /// The person chose to delete threads whose folder holds unsaved work too.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                include_unsaved: Option<bool>,
+            },
             /// Move a thread into a worktree; result is worktreeHandoff.
             #[serde(deserialize_with = "closed_handoff_worktree")]
             #[schemars(extend("additionalProperties" = false))]

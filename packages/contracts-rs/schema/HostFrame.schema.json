@@ -1484,6 +1484,82 @@
       ],
       "type": "object"
     },
+    "ArtifactFacetCount": {
+      "description": "How many artifacts one value of a filter shows.",
+      "properties": {
+        "count": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "count"
+      ],
+      "type": "object"
+    },
+    "ArtifactFacetsValue": {
+      "description": "The answer to `artifact_facets`. Each list leaves its own filter out, so a person can switch to\nanother value; `total` applies every filter.",
+      "properties": {
+        "byKind": {
+          "description": "Largest count first; values without artifacts are left out.",
+          "items": {
+            "$ref": "#/$defs/ArtifactFacetCount"
+          },
+          "type": "array"
+        },
+        "byProject": {
+          "description": "The 50 projects with the most artifacts, by project id.",
+          "items": {
+            "$ref": "#/$defs/ArtifactFacetCount"
+          },
+          "type": "array"
+        },
+        "byPurpose": {
+          "items": {
+            "$ref": "#/$defs/ArtifactFacetCount"
+          },
+          "type": "array"
+        },
+        "byView": {
+          "description": "Always the four views, zero counts included.",
+          "items": {
+            "$ref": "#/$defs/ArtifactFacetCount"
+          },
+          "type": "array"
+        },
+        "indexing": {
+          "type": "boolean"
+        },
+        "revision": {
+          "description": "As in `ArtifactQueryValue`.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "byView",
+        "byKind",
+        "byPurpose",
+        "byProject",
+        "revision"
+      ],
+      "type": "object"
+    },
     "ArtifactFolder": {
       "maxLength": 1024,
       "minLength": 1,
@@ -1547,9 +1623,129 @@
         }
       ]
     },
+    "ArtifactPreview": {
+      "description": "The readable beginning of one version, for a list row.",
+      "properties": {
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "text": {
+          "description": "Plain text without markup or scripts, at most 2 KiB of UTF-8.",
+          "type": "string"
+        },
+        "truncated": {
+          "description": "More text follows in the version.",
+          "type": "boolean"
+        },
+        "versionId": {
+          "$ref": "#/$defs/ArtifactVersionId"
+        }
+      },
+      "required": [
+        "artifactId",
+        "versionId",
+        "text",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "ArtifactPreviewsValue": {
+      "description": "The answer to `artifact_previews`, in the asked order. A version that is gone or unreadable is\nleft out.",
+      "properties": {
+        "previews": {
+          "items": {
+            "$ref": "#/$defs/ArtifactPreview"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "previews"
+      ],
+      "type": "object"
+    },
+    "ArtifactPurpose": {
+      "anyOf": [
+        {
+          "enum": [
+            "report",
+            "plan",
+            "design",
+            "guide",
+            "app",
+            "visual",
+            "code",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactPurposeSource": {
+      "anyOf": [
+        {
+          "enum": [
+            "person",
+            "agent",
+            "rule"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactQueryValue": {
+      "description": "The answer to `artifact_query`: one page of the library.",
+      "properties": {
+        "indexing": {
+          "description": "The content index is still being built, so a content search may miss artifacts.",
+          "type": "boolean"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/ArtifactRecord"
+          },
+          "type": "array"
+        },
+        "nextCursor": {
+          "description": "Opaque, at most 32 KiB; it works only with the same filters and sort.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "description": "Moves with every change to the store, by one or more. Compare it for equality only.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "items",
+        "revision"
+      ],
+      "type": "object"
+    },
     "ArtifactRecord": {
       "description": "A durable artifact: identity and metadata. Its text lives in its versions.",
       "properties": {
+        "archivedAtMs": {
+          "description": "When it was archived; omitted while it is not.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "artifactId": {
           "$ref": "#/$defs/ArtifactId"
         },
@@ -1570,6 +1766,16 @@
         },
         "kind": {
           "$ref": "#/$defs/ArtifactKind"
+        },
+        "lastOpenedAtMs": {
+          "description": "When a person last opened it (`artifact_mark_opened`).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "latestVersion": {
           "format": "uint32",
@@ -1598,6 +1804,45 @@
             "string",
             "null"
           ]
+        },
+        "purpose": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactPurpose"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it is for (`artifact_set_purpose`). A host before the library omits it."
+        },
+        "purposeSource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactPurposeSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sourceId": {
+          "description": "The thread or bot id of `sourceKind`; cleared when that thread is deleted for good.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactSourceKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What made it; omitted when that is not known."
         },
         "starred": {
           "description": "The person's bookmark on the whole artifact (`artifact_set_starred`), apart from a version's\nretention pin. Omitted when false; a host before it never sends it.",
@@ -1758,6 +2003,21 @@
         "overwritten"
       ],
       "type": "object"
+    },
+    "ArtifactSourceKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "thread",
+            "bot",
+            "person"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ArtifactStatus": {
       "anyOf": [
@@ -2029,6 +2289,28 @@
         "denied"
       ],
       "type": "string"
+    },
+    "AutomaticUpdateWindow": {
+      "description": "Minutes of the day in the machine's own local time. The end is not part of it, and one before\nthe start is on the next day.",
+      "properties": {
+        "endMinute": {
+          "format": "uint16",
+          "maximum": 1439,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "startMinute": {
+          "format": "uint16",
+          "maximum": 1439,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "startMinute",
+        "endMinute"
+      ],
+      "type": "object"
     },
     "BackgroundOpacity": {
       "description": "`backgroundImage.opacity`: 0 to 1.",
@@ -8319,8 +8601,17 @@
         "artifactDetail": {
           "$ref": "#/$defs/ArtifactDetailValue"
         },
+        "artifactFacets": {
+          "$ref": "#/$defs/ArtifactFacetsValue"
+        },
         "artifactList": {
           "$ref": "#/$defs/ArtifactListValue"
+        },
+        "artifactPreviews": {
+          "$ref": "#/$defs/ArtifactPreviewsValue"
+        },
+        "artifactQuery": {
+          "$ref": "#/$defs/ArtifactQueryValue"
         },
         "artifactRender": {
           "anyOf": [
@@ -9416,6 +9707,10 @@
             "array",
             "null"
           ]
+        },
+        "threadCleanup": {
+          "$ref": "#/$defs/ThreadCleanupResult",
+          "description": "Result of `delete_finished_threads`."
         },
         "threadGroup": {
           "$ref": "#/$defs/ThreadGroup",
@@ -10853,6 +11148,13 @@
             }
           ]
         },
+        "parentToolCallId": {
+          "description": "The tool call that started the agent whose call asks (a subagent's request), when named.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "questions": {
           "items": {
             "$ref": "#/$defs/UserInputQuestion"
@@ -10864,6 +11166,13 @@
         },
         "threadId": {
           "$ref": "#/$defs/ThreadId"
+        },
+        "toolCallId": {
+          "description": "The engine's id of the tool call that asks, when the engine names one ([Self::new]). Absent for\nother requests and from hosts that predate the field.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -15632,6 +15941,13 @@
           "maxItems": 128,
           "type": "array"
         },
+        "artifactStorageLimitGiB": {
+          "description": "How much compressed text this machine's artifacts may use, in GiB (1 to 1024); the search\nindex comes on top. A lower limit refuses new writes and deletes nothing. Left out of the JSON at its default of 10. A person's setting:\nonly the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 1024,
+          "minimum": 1,
+          "type": "integer"
+        },
         "autoResumeLimitedThreads": {
           "default": false,
           "description": "Resume a thread that hit a provider usage limit once the limit resets (C5-32; v1\n`autoResumeLimitedThreads`, settings.ts:1266). Default false.",
@@ -15658,6 +15974,10 @@
           "default": true,
           "description": "This machine's GOAT 2 server updates on its own, on this build's channel, while idle (S3;\nv1 `automaticServerUpdates`, settings.ts:1219, default true). The desktop app updates\nitself. An OpenCodex Child follows its Home's switch.",
           "type": "boolean"
+        },
+        "automaticUpdateWindow": {
+          "$ref": "#/$defs/AutomaticUpdateWindow",
+          "description": "The daily time at which automatic updates stop waiting for running threads and stop them\n(#7237). None, the default, always waits. A person's setting."
         },
         "blockedBrowserHosts": {
           "default": [],
@@ -16012,7 +16332,7 @@
               "type": "null"
             }
           ],
-          "description": "What running sessions do when a person switches their driver's account; absent while not chosen."
+          "description": "What running sessions do when a person switches their driver's account; absent while not chosen, which\nmeans restart ([Self::effective_running_session_switch_policy])."
         },
         "showAgentCursor": {
           "default": true,
@@ -25258,6 +25578,16 @@
     "ProviderAccounts": {
       "description": "The account settings of one driver right after a patch_provider_accounts edit.",
       "properties": {
+        "affectedThreads": {
+          "description": "How many running or limit-stopped threads use another account of the driver, after a set_default that\nchanged the default and after move_threads. With the policy restart they are moving, with ask they wait for\nthe person's answer. Absent when there are none, with keep, and for the other edits.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "defaultInstanceId": {
           "anyOf": [
             {
@@ -30305,7 +30635,7 @@
       "type": "object"
     },
     "RunningSessionSwitchPolicy": {
-      "description": "What happens to running sessions of a driver when a person switches its account.",
+      "description": "What happens to a driver's running and limit-stopped threads when a person switches its default account.",
       "oneOf": [
         {
           "const": "ask",
@@ -30314,12 +30644,12 @@
         },
         {
           "const": "restart",
-          "description": "Restart running sessions on the new account.",
+          "description": "Move them to the new account, where they go on. What an unset policy means.",
           "type": "string"
         },
         {
           "const": "keep",
-          "description": "Keep running sessions on the account they started with.",
+          "description": "Keep them on the account they started with.",
           "type": "string"
         }
       ]
@@ -38798,6 +39128,162 @@
       },
       "type": "object"
     },
+    "ThreadCleanupFolder": {
+      "description": "A thread's own worktree folder and what exists only there.",
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "changedFiles": {
+          "description": "Changed and new files.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ignoredFiles": {
+          "description": "Ignored files that are no build output, such as a local database.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "unpushedCommits": {
+          "description": "Commits on no remote and no other branch.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unreadable": {
+          "description": "The folder exists but could not be read, so it counts as unsaved.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "changedFiles",
+        "ignoredFiles",
+        "unpushedCommits"
+      ],
+      "type": "object"
+    },
+    "ThreadCleanupItem": {
+      "properties": {
+        "folder": {
+          "$ref": "#/$defs/ThreadCleanupFolder",
+          "description": "Present when the folder holds work that exists nowhere else."
+        },
+        "message": {
+          "description": "The host's own words for a failure.",
+          "type": "string"
+        },
+        "parentThreadId": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "The thread it is directly below. A thread is deletable only once nothing is below it."
+        },
+        "reason": {
+          "$ref": "#/$defs/ThreadCleanupReason"
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/ThreadCleanupState"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "parentThreadId",
+        "title",
+        "seq",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ThreadCleanupReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "running",
+            "needs_you",
+            "queued",
+            "background_work",
+            "never_finished",
+            "pinned",
+            "bot",
+            "moved_elsewhere",
+            "has_kept_child",
+            "changed",
+            "not_below",
+            "unsaved",
+            "not_recoverable"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadCleanupResult": {
+      "description": "The answer of `delete_finished_threads`, children before their parents.",
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/ThreadCleanupItem"
+          },
+          "type": "array"
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "More rows follow: ask again with this cursor. Previews only."
+        },
+        "recoverable": {
+          "description": "Deleted threads can be restored for 7 days. False: they are gone for good.",
+          "type": "boolean"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "items",
+        "recoverable"
+      ],
+      "type": "object"
+    },
+    "ThreadCleanupState": {
+      "anyOf": [
+        {
+          "enum": [
+            "deletable",
+            "unsaved",
+            "kept",
+            "deleted",
+            "failed",
+            "not_reached"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ThreadCounters": {
       "description": "The host's authoritative thread counters (P1 of the 3-plane fleet sync, owner 2026-12-08): kept by the host\nthat runs the threads from every card change and removal, and rebuilt from its thread store at start, after a\nmissed card and periodically, so a UI never counts the cards it happens to hold. Only this host's own threads\ncount (a relayed remote card never does). Each thread is in at most one of `running` and `attention` (attention\nwins, as in [FleetMachineWork]); a fenced thread counts as stopped.\n\n- `completed`: not running, not needing the person, not queued, not archived, and its last run finished\n  (`latestRunOutcome` set, or status `failed`), whatever the outcome.\n- `completedUnread`: of `completed`, the ones with `unread`.\n- `failed`: of `completed`, the ones whose last run failed (outcome or status `failed`), read or not.\n- `total`: every thread the host's store holds (archived included, deleted excluded).\n\nEvery transition (a `running` -> `completed` move is one: `{running: -1, completed: +1}`) takes the next\n`counterSeq` within one `storeEpoch` (the host's card index epoch, new each time the store opens). A client\nreplaces its counters when `storeEpoch` differs from the one it holds, and within one epoch applies only a\nhigher `counterSeq` (never a max of the counts).",
       "properties": {
@@ -44267,6 +44753,10 @@
           "description": "[crate::ARCHIVED_PAGES_CAPABILITY]: `projectPage.archived`. Omitted when false.",
           "type": "boolean"
         },
+        "artifactLibrary": {
+          "description": "This host serves the artifact library: `artifact_query`, `artifact_facets`,\n`artifact_previews`, `artifact_set_archived`, `artifact_set_purpose` and\n`artifact_mark_opened`. Omitted when false, which is also what a host before it sends.",
+          "type": "boolean"
+        },
         "artifacts": {
           "description": "This host's durable artifact store is open (capability [crate::ARTIFACTS_CAPABILITY],\nGOAT Artifacts P1-B): it serves `subscribe_artifacts` and the `artifact.*` agent tools.\nOmitted when false, which is also what a host before this field sends.",
           "type": "boolean"
@@ -44528,6 +45018,10 @@
         },
         "push": {
           "description": "The push budget ([crate::PUSH_CAPABILITY]: `set_push`, `subscribe_cards.options`). Omitted when false.",
+          "type": "boolean"
+        },
+        "remoteArtifactLibrary": {
+          "description": "This host forwards those frames to the machine they name. Omitted when false.",
           "type": "boolean"
         },
         "remoteArtifacts": {

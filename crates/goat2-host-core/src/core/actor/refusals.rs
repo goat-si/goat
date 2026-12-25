@@ -61,7 +61,9 @@ pub(super) fn refuse(msg: Msg, gone: &dyn Fn() -> Refusal) {
             drop(reply.send(Err(gone())))
         }
         Msg::StopStalled { reply, .. } => drop(reply.send(Err(gone()))),
-        Msg::SwitchProvider { reply, .. } => drop(reply.send(Err(gone()))),
+        Msg::SwitchProvider { reply, .. } | Msg::MoveAccount(_, reply) => {
+            drop(reply.send(Err(gone())))
+        }
         Msg::ReconcileBotProvider { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Stop {
             reply: Some(reply), ..
@@ -85,7 +87,7 @@ pub(super) fn refuse(msg: Msg, gone: &dyn Fn() -> Refusal) {
         Msg::ChangeThread(_, reply) => drop(reply.send(Err(gone()))),
         Msg::Detach(_, reply) => drop(reply.send(Err(gone()))),
         Msg::ArmSettleAfter { reply, .. } => drop(reply.send(Err(gone()))),
-        Msg::Delete(reply) | Msg::DeleteIdle(reply) | Msg::StopForPurge { reply, .. } => {
+        Msg::Delete(reply) | Msg::DeleteIdle(_, reply) | Msg::StopForPurge { reply, .. } => {
             drop(reply.send(Err(gone())))
         }
         Msg::StopForProviderLogout(reply) | Msg::StopForProviderAuthChange { reply, .. } => {

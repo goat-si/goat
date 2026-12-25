@@ -99,6 +99,7 @@ impl Host {
                 .unwrap_or_else(crate::artifacts::enabled_from_env),
             &opts.data_dir,
             &persistent_environment_id,
+            initial_settings.artifact_storage_limit_gib,
         );
         let memory = crate::memory::MemoryService::open(
             opts.data_dir.clone(),

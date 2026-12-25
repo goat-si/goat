@@ -23,7 +23,13 @@ internal class ThreadsScreenRowScope(
     val onRevealSwipeByKey: (String, Boolean) -> Unit,
     val onMenuExpandedByKey: (String, Boolean) -> Unit,
     val onRowActionForEntry: (ThreadListV2Entry.ThreadRow, ThreadRowAction) -> Unit,
-)
+) {
+    /** The same rows for a place that opens a thread in its own way. */
+    fun opening(onOpenThread: (String, String) -> Unit) = ThreadsScreenRowScope(
+        state, hostAccess, manualUnread, snoozePresetsFor, canStartThreadOnBranch, hostRpc, groups, canArrange, onOpenThread, onOpenPullRequest,
+        onDismissWokeById, onRevealSwipeByKey, onMenuExpandedByKey, onRowActionForEntry,
+    )
+}
 
 /** One thread row with its swipe and long-press actions resolved against what its host allows. */
 @Composable

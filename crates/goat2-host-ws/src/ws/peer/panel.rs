@@ -243,6 +243,28 @@ pub(super) async fn peer_terminal_input_worker(
 /// Keepalive period of a panel stream that carries a live preview (see remote_panel::PREVIEW_SILENCE).
 pub(super) const PREVIEW_KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// The [PREVIEW_KEEPALIVE] timer. It is polled only while a preview is open, so by then hours of ticks
+/// can be missed: they count as one.
+pub(super) fn preview_ticker() -> tokio::time::Interval {
+    let mut tick = tokio::time::interval(PREVIEW_KEEPALIVE);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tick
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn a_preview_opened_late_gets_one_ping_not_one_per_missed_second() {
+    let mut tick = preview_ticker();
+    tokio::time::advance(std::time::Duration::from_secs(3600)).await;
+    let opened = tokio::time::Instant::now();
+    let mut pings = 0;
+    while opened.elapsed() < std::time::Duration::from_secs(5) {
+        tick.tick().await;
+        pings += 1;
+        assert!(pings <= 10, "missed ticks fire back to back");
+    }
+}
+
 pub(super) async fn write_panel_frame(
     sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     text: String,

@@ -390,6 +390,144 @@ async fn ui_artifact_commands_use_the_store_ledger_and_publish_commits() {
 }
 
 #[tokio::test]
+async fn the_library_answers_pages_counts_and_changes() {
+    let (_dir, host) = open(true).await;
+    let (url, server) = serve(&host).await;
+    let mut ws = connect(&url).await;
+    let mut feed = connect(&url).await;
+    send(&mut feed, json!({"type":"subscribe_artifacts","subId":"a"})).await;
+    host_status(&mut feed).await;
+    let mut ids = Vec::new();
+    for (n, title) in ["배포 보고서", "Release plan"].iter().enumerate() {
+        let made = command(&mut ws, json!({"type":"artifact_create","reqId":format!("c{n}"),"clientRequestId":format!("c{n}"),"title":title,"kind":"markdown","text":format!("# {title}"),"projectId":"p"})).await;
+        assert_eq!(made["ok"], true, "{made}");
+        next_where(&mut feed, |f| f["type"] == "artifact_updated").await;
+        ids.push(made["value"]["artifactWrite"]["artifact"].clone());
+    }
+    let id = &ids[0]["artifactId"];
+    let ask = |mut frame: Value, req: &str| {
+        frame["reqId"] = json!(req);
+        frame["clientRequestId"] = json!(req);
+        frame
+    };
+    let page = command(
+        &mut ws,
+        ask(json!({"type":"artifact_query","query":"배포"}), "q1"),
+    )
+    .await;
+    let page = &page["value"]["artifactQuery"];
+    assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
+    assert_eq!(&page["items"][0]["artifactId"], id);
+    assert!(page["revision"].as_u64().unwrap() > 0);
+    let first = command(
+        &mut ws,
+        ask(
+            json!({"type":"artifact_query","sort":"title","limit":1}),
+            "q2",
+        ),
+    )
+    .await;
+    let cursor = first["value"]["artifactQuery"]["nextCursor"].clone();
+    let next = command(
+        &mut ws,
+        ask(
+            json!({"type":"artifact_query","sort":"title","limit":1,"cursor":cursor}),
+            "q3",
+        ),
+    )
+    .await;
+    assert_eq!(
+        &next["value"]["artifactQuery"]["items"][0]["artifactId"], id,
+        "{next}"
+    );
+    let wrong = command(
+        &mut ws,
+        ask(
+            json!({"type":"artifact_query","sort":"created","cursor":cursor}),
+            "q4",
+        ),
+    )
+    .await;
+    assert_eq!(wrong["error"]["reason"], "invalid_request", "{wrong}");
+
+    for (n, change) in [
+        json!({"type":"artifact_set_archived","artifactId":id,"archived":true}),
+        json!({"type":"artifact_set_purpose","artifactId":id,"purpose":"report"}),
+        json!({"type":"artifact_mark_opened","artifactId":id}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let changed = command(&mut ws, ask(change, &format!("w{n}"))).await;
+        assert_eq!(changed["ok"], true, "{changed}");
+        let event = next_where(&mut feed, |f| f["type"] == "artifact_updated").await;
+        assert_eq!(
+            event["artifact"],
+            changed["value"]["artifactDetail"]["artifact"]
+        );
+        assert_eq!(event["artifact"]["updatedAtMs"], ids[0]["updatedAtMs"]);
+    }
+    let facets = command(
+        &mut ws,
+        ask(json!({"type":"artifact_facets","view":"archived"}), "f"),
+    )
+    .await;
+    let facets = &facets["value"]["artifactFacets"];
+    assert_eq!(facets["total"], 1, "{facets}");
+    assert_eq!(facets["byView"][0], json!({"value":"all","count":1}));
+    assert_eq!(facets["byPurpose"], json!([{"value":"report","count":1}]));
+    let previews = command(
+        &mut ws,
+        ask(
+            json!({"type":"artifact_previews","versionIds":[ids[0]["latestVersionId"]]}),
+            "p",
+        ),
+    )
+    .await;
+    assert_eq!(
+        previews["value"]["artifactPreviews"]["previews"][0]["text"], "# 배포 보고서",
+        "{previews}"
+    );
+    let content = command(
+        &mut ws,
+        ask(
+            json!({"type":"artifact_query","query":"plan","in":"content"}),
+            "content",
+        ),
+    )
+    .await;
+    let content = &content["value"]["artifactQuery"];
+    assert_eq!(content["items"].as_array().unwrap().len(), 1, "{content}");
+    assert_eq!(content["items"][0]["artifactId"], ids[1]["artifactId"]);
+    assert!(content.get("indexing").is_none(), "{content}");
+    // The older list keeps showing every artifact.
+    let list = command(&mut ws, ask(json!({"type":"artifact_list"}), "l")).await;
+    assert_eq!(
+        list["value"]["artifactList"]["artifacts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    server.abort();
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_storage_limit_setting_reaches_the_open_store() {
+    let (_dir, host) = open(true).await;
+    let limit = || host.artifact_store().unwrap().byte_limits().0;
+    assert_eq!(limit(), 10 << 30);
+    let (url, server) = serve(&host).await;
+    let mut ws = connect(&url).await;
+    let set = command(&mut ws, json!({"type":"update_settings","reqId":"s","clientRequestId":"s","artifactStorageLimitGiB":3})).await;
+    assert_eq!(set["ok"], true, "{set}");
+    assert_eq!(limit(), 3 << 30);
+    server.abort();
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn ui_artifact_commands_refuse_when_disabled() {
     let (_dir, host) = open(false).await;
     let (url, server) = serve(&host).await;
@@ -397,6 +535,8 @@ async fn ui_artifact_commands_refuse_when_disabled() {
     for mut frame in [
         json!({"type":"artifact_list"}),
         json!({"type":"artifact_get","artifactId":"art_00000000000000000000000000000000"}),
+        json!({"type":"artifact_query"}),
+        json!({"type":"artifact_mark_opened","artifactId":"art_00000000000000000000000000000000"}),
         json!({"type":"artifact_read_text","artifactId":"art_00000000000000000000000000000000"}),
         json!({"type":"artifact_create","title":"a","kind":"html","text":"a"}),
         json!({"type":"artifact_promote","threadId":"t","path":"a"}),

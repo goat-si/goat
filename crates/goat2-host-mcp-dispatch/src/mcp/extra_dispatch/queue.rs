@@ -3,9 +3,19 @@
 //! Split out of `extra_dispatch.rs` (PART_HOT W3 slice 5); items keep their `extra_dispatch::` paths.
 
 use super::*;
+use crate::core::scope_ceiling;
 use goat2_host_ports::remote_symmetry::{RemoteQueueCall, without_host};
 
 // ------------------------------------------------------------------ Queue
+
+/// Whether `call` changes what the thread runs or when. Reading, removing and holding do not; releasing a hold does.
+fn decides_what_runs(call: &RemoteQueueCall) -> bool {
+    match call {
+        RemoteQueueCall::List(_) | RemoteQueueCall::Read(_) | RemoteQueueCall::Cancel(_) => false,
+        RemoteQueueCall::Hold(args) => args.held == Some(false),
+        _ => true,
+    }
+}
 
 /// `queue.*` and `queued_run.start` with `host` naming another machine (owner directive 2026-12-09):
 /// sent there after this machine's own checks (the write approval, as [authorize_extra_write]
@@ -25,8 +35,14 @@ pub(crate) async fn queue_with_host(
         Err(refused) => return Some(refused),
     };
     let args = without_host(args.clone());
-    if let Err(message) = RemoteQueueCall::decode(path, args.clone()) {
-        return Some(invalid_params(message));
+    let call = match RemoteQueueCall::decode(path, args.clone()) {
+        Ok(call) => call,
+        Err(message) => return Some(invalid_params(message)),
+    };
+    if decides_what_runs(&call)
+        && let Err(refused) = scope_ceiling::refuse_other_machine(host, caller)
+    {
+        return Some(refused.into());
     }
     if ExtraWritePolicy::for_path(path).is_some()
         && let Err(res) = enforce_extra_write_approval(host, caller, path).await
@@ -89,6 +105,11 @@ async fn queue_write(
         Ok(c) => c,
         Err(err) => return (*err).into(),
     };
+    if decides_what_runs(&call)
+        && let Err(refused) = scope_ceiling::refuse_wider_thread(host, caller, &card)
+    {
+        return refused.into();
+    }
     if let RemoteQueueCall::Reorder(args) = &call
         && let Err(res) = validate_queue_reorder_args(args)
     {

@@ -1,5 +1,5 @@
 // Per-device notification delivery mode, sound presets, thread alert scope, and host-backed bot alerts.
-import { DEFAULT_HOST_NOTIFICATION_SETTINGS } from "@goat2/client";
+import { agentAlertScopeOf, DEFAULT_HOST_NOTIFICATION_SETTINGS, type AgentAlertScope } from "@goat2/client";
 import type { HostNotificationSettings } from "@goat2/contracts-rs";
 import type { BotAlerts, ThreadAlerts } from "./cards.ts";
 import type { CommandResult, HostSettings } from "../host/wire.ts";
@@ -185,6 +185,8 @@ export class NotificationPrefs {
   threadAlerts = (): ThreadAlerts => this.snapshot.threadAlerts;
   botAlerts = (): BotAlerts => this.snapshot.botAlerts;
   hostNotifications = (): HostNotificationSettings => this.snapshot.hostNotifications;
+  /** "Only my agents" (host setting agentScope), for whoever alerts from this window. */
+  agentAlertScope = (): AgentAlertScope => agentAlertScopeOf(this.snapshot.hostNotifications);
   mode = (): NotificationDeliveryMode => this.snapshot.mode;
   soundPresets = (): NotificationSoundPresets => this.snapshot.soundPresets;
 

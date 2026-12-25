@@ -4,6 +4,7 @@
 // - Routes editing shortcuts, forwarded workspace shortcuts, and the refresh and hard reload chords without
 //   disrupting native CJK/IME composition or dead-key input.
 // - Forwards guest recording pointer events to Recording.ts when recording is active.
+import { createBackgroundPointerGuard } from "./backgroundPointerGuard.ts";
 import { matchesKeybindingShortcut } from "./keybindings.ts";
 import {
   HUMAN_INPUT_CHANNEL,
@@ -347,6 +348,20 @@ export const createGuestInput = (deps: {
   const consumeRemoteEcho = (tabId: string, wc: Electron.WebContents, raw: unknown): boolean =>
     consumeEchoFrom(remoteEchoesByTab, tabId, wc, raw);
 
+  // Pointer input of a person on another machine goes out over CDP, outside withAgentInputInjection. Its depth marks it for the
+  // background pointer guard without using up the echo that the guest's own report still has to match.
+  const remotePointerDepthByTab = new Map<string, number>();
+  const withRemotePointerInput = async <T>(tabId: string, run: () => Promise<T>): Promise<T> => {
+    remotePointerDepthByTab.set(tabId, (remotePointerDepthByTab.get(tabId) ?? 0) + 1);
+    try {
+      return await run();
+    } finally {
+      const depth = (remotePointerDepthByTab.get(tabId) ?? 1) - 1;
+      if (depth > 0) remotePointerDepthByTab.set(tabId, depth);
+      else remotePointerDepthByTab.delete(tabId);
+    }
+  };
+
   const isAgentInjectingInput = (tabId: string): boolean => (agentInjectionDepthByTab.get(tabId) ?? 0) > 0;
 
   const isSuppressedByAgentInput = (tabId: string, wc: Electron.WebContents, raw: unknown): boolean => {
@@ -571,8 +586,14 @@ export const createGuestInput = (deps: {
       if (!wc.isDestroyed()) applyIgnoreMenuShortcuts(wc, true);
     };
     // Chromium navigates the outermost WebContents (the host app) on thumb buttons, even from guest iframes.
+    const pointerGuard = createBackgroundPointerGuard({ platform: hostPlatform, inBackground: () => port.windowInBackground?.(wc) === true });
     const beforeMouse = (event: Electron.Event, mouse: Electron.MouseInputEvent): void => {
-      if (isAgentInjectingInput(tabId)) return;
+      const agent = isAgentInjectingInput(tabId);
+      if (pointerGuard.swallows(mouse, agent || remotePointerDepthByTab.has(tabId))) {
+        event.preventDefault();
+        return;
+      }
+      if (agent) return;
       // Managed popups intentionally load without guestPreload; capture human pointer/wheel events in main.
       if (!store.get().get(tabId)) {
         const rawMouse =
@@ -716,6 +737,7 @@ export const createGuestInput = (deps: {
   return {
     attach,
     noteRemoteInput,
+    withRemotePointerInput,
     withAgentInputInjection,
     isAgentInjectingInput,
     isIncidentalHumanInput: (tabId: string): boolean =>

@@ -6,8 +6,7 @@ import { cardFolderOf, projectFolderLabel, stripManagedBareRepoSuffix, trimFolde
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { derivePhysicalProjectKeyFromPath, type ProjectGroupingSettings } from "../logicalProject.ts";
 import type { ProjectFaviconProject } from "../components/ProjectFavicon.tsx";
-import { artifactsScopeKey, type ArtifactsFeed } from "../host/artifacts.ts";
-import type { SidebarArtifactEntry } from "./SidebarProjectArtifacts.tsx";
+import type { SidebarArtifactTarget } from "./SidebarProjectArtifacts.tsx";
 import type { Goat2SidebarCard } from "./cardShell.ts";
 
 export interface ProjectFolderBucket {
@@ -106,38 +105,23 @@ export function cardGroupingResolutionOf(
   return { mode: settings.sidebarProjectGroupingMode, overridden: false };
 }
 
-/** A group's artifacts: this machine's of its member projects, and any machine's made by a thread it shows. */
-export function bucketArtifacts(
-  feed: ArtifactsFeed,
-  bucket: ProjectFolderBucket,
+/** Where a group's artifacts are: its member projects here, and the projects of the threads it shows on every machine. */
+export function bucketArtifactTargets(
+  bucket: Pick<ProjectFolderBucket, "localProjectIds" | "threads">,
   cardByKey: ReadonlyMap<string, Goat2SidebarCard>,
   keyOf: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => string,
-): SidebarArtifactEntry[] {
-  const entries: SidebarArtifactEntry[] = [];
-  const projectIds = new Set(bucket.localProjectIds ?? []);
-  const threadsByMachine = new Map<string, { readonly machine: { readonly nodeId: string; readonly name: string } | null; readonly ids: Set<string> }>();
+): SidebarArtifactTarget[] {
+  const targets = new Map<string, { readonly machine: SidebarArtifactTarget["machine"]; readonly ids: Set<string> }>();
+  if (bucket.localProjectIds?.length) targets.set("", { machine: null, ids: new Set(bucket.localProjectIds) });
   for (const thread of bucket.threads) {
     const card = cardByKey.get(keyOf(thread));
-    if (!card) continue;
+    if (!card?.projectId) continue;
     const nodeId = card.machine?.nodeId ?? "";
-    const entry = threadsByMachine.get(nodeId) ?? { machine: card.machine ?? null, ids: new Set<string>() };
-    entry.ids.add(card.id);
-    threadsByMachine.set(nodeId, entry);
-    if (!card.machine && card.projectId) projectIds.add(card.projectId);
+    const target = targets.get(nodeId) ?? { machine: card.machine ?? null, ids: new Set<string>() };
+    target.ids.add(card.projectId);
+    targets.set(nodeId, target);
   }
-  const localThreads = threadsByMachine.get("")?.ids;
-  for (const artifact of feed.scopes[artifactsScopeKey(null)]?.artifacts ?? []) {
-    const byProject = artifact.projectId !== undefined && projectIds.has(artifact.projectId);
-    const byThread = artifact.threadId !== undefined && localThreads?.has(artifact.threadId) === true;
-    if (byProject || byThread) entries.push({ artifact, machine: null });
-  }
-  for (const { machine, ids } of threadsByMachine.values()) {
-    if (machine === null) continue;
-    for (const artifact of feed.scopes[artifactsScopeKey(machine)]?.artifacts ?? []) {
-      if (artifact.threadId !== undefined && ids.has(artifact.threadId)) entries.push({ artifact, machine });
-    }
-  }
-  return entries.sort((a, b) => b.artifact.createdAtMs - a.artifact.createdAtMs);
+  return [...targets.values()].map(({ machine, ids }) => ({ machine, projectIds: [...ids] }));
 }
 
 /** A project is collapsed under its key or, for a folder bucket, under a key one of its folders had before. */

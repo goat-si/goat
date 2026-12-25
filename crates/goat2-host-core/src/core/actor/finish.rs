@@ -477,12 +477,14 @@ impl Actor {
                 .unwrap_or_else(|| card.engine.provider_instance_id.as_str());
             self.host.inner.usage_ledger.record_run_token_usage(
                 driver,
+                card.engine.provider_instance_id.as_str(),
                 self.id.as_str(),
                 run.run_id.as_str(),
                 &card.engine.model_selection.model,
                 usage,
             );
         }
+        let goes_on = self.goes_on(keep_usage_limit, reason_for_report.as_deref());
         let appended = self
             .host
             .append_with(&self.id, events, pause_selection, true)
@@ -619,7 +621,8 @@ impl Actor {
             }
         }
         crate::bot::guards::schedule_finished(&self.host, &run.run_id);
-        if run.no_cascade {
+        let goes_on = goes_on && self.taken_over();
+        if run.no_cascade || goes_on {
             // Interrupted on its own: the waits on its children end with it, the children run on.
             self.host.drop_waiters_of(&run.run_id);
         } else if matches!(
@@ -640,7 +643,7 @@ impl Actor {
         };
         self.settle_after_run_ended(&run_id, &outcome, &steers);
         self.last_run_end = Some((run_id.clone(), outcome.clone(), steers));
-        self.after_run(Some(run_id), status, reason_for_report.as_deref())
+        self.tell_end(goes_on, run_id, status, reason_for_report)
             .await;
         self.apply_deferred_bot_switch().await;
         if let Some(card) = self.host.inner.store.card(&self.id)
@@ -731,6 +734,7 @@ impl Actor {
         mut status: ChildResultStatus,
         reason: Option<&str>,
     ) {
+        self.untold_end = None;
         let mut last_answer = String::new();
         let mut report = None;
         self.host.runtime_update(&self.id, |rt| {

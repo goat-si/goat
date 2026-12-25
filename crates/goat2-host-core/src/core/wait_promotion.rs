@@ -149,21 +149,11 @@ impl Host {
             Err(_) => super::workspace_relay::WITHHELD.to_owned(),
         };
         let input = super::actor::NewInput {
-            caller_run: None,
-            from: goat2_contracts::InputSource::System,
-            created_by: None,
-            sender_thread_id: None,
-            creation_source: None,
-            text: format!("Background wait for thread {target} completed:\n{result}"),
-            attachments: Vec::new(),
-            context_records: Vec::new(),
             mode: Some(goat2_contracts::InputMode::Followup),
-            client_request_id: format!("background-wait:{}", crate::util::new_id("wake")),
-            kind: None,
-            source: None,
-            request_hash: None,
-            target_boundary: None,
-            model_override: None,
+            ..super::actor::NewInput::system(
+                format!("Background wait for thread {target} completed:\n{result}"),
+                format!("background-wait:{}", crate::util::new_id("wake")),
+            )
         };
         // This is a host-observed result, not a write by the waiting agent. Do not attach the
         // agent call's task-local brain deadline to the host's completion notification.

@@ -315,6 +315,9 @@ impl ClientFrame {
             | Self::HandoffWorktree {
                 client_request_id, ..
             }
+            | Self::DeleteFinishedThreads {
+                client_request_id, ..
+            }
             | Self::OffloadThread {
                 client_request_id, ..
             }
@@ -415,6 +418,24 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::ArtifactSaveToWorkspace {
+                client_request_id, ..
+            }
+            | Self::ArtifactQuery {
+                client_request_id, ..
+            }
+            | Self::ArtifactFacets {
+                client_request_id, ..
+            }
+            | Self::ArtifactSetArchived {
+                client_request_id, ..
+            }
+            | Self::ArtifactSetPurpose {
+                client_request_id, ..
+            }
+            | Self::ArtifactMarkOpened {
+                client_request_id, ..
+            }
+            | Self::ArtifactPreviews {
                 client_request_id, ..
             }
             | Self::ArtifactRenderOpen {
