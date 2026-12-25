@@ -1,6 +1,7 @@
 // A bot chat as one Markdown file. The log goes through the chat's own steps (projectThread, the timeline's rows with their
 // folds closed, botChatRows), so the file holds what the chat shows and nothing it hides: no tool work, no thinking, no
 // message between threads, no system wake.
+import "../i18n/groups/botChatTools.ts";
 import { crossThreadBody } from "@goat2/client/bot-input-notice";
 import { resolveUserMessagePresentation } from "@goat2/client/runtime/userMessage";
 import { replaceComposerContextReferences } from "@goat2/shared/composerContextReferences";
