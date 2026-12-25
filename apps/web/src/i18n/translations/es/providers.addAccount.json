@@ -13,7 +13,7 @@
   "providers.addAccount.name": "Nombre de la cuenta",
   "providers.addAccount.namePlaceholder": "Trabajo",
   "providers.addAccount.nameTaken": "Otra cuenta ya tiene este nombre.",
-  "providers.addAccount.onMachine": "Máquina: {machine}",
+  "providers.addAccount.onMachine": "Equipo: {machine}",
   "providers.addAccount.privateHint": "Si el navegador ya tiene otra cuenta iniciada, copia el enlace en una ventana privada. Si cancelas, no se añade nada.",
   "providers.addAccount.readyTitle": "{account} está lista",
   "providers.addAccount.signInTitle": "Iniciar sesión en {account}",

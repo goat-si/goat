@@ -15,6 +15,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use goat2_engine_api::vault_fence::{FenceScope, FencedCommand};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -330,18 +331,36 @@ pub struct SetupScriptGuardOptions<'a> {
 
 static PROBED_PNPM_STORE_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
 
+/// The answer of a pnpm behind the Vault fence. It is kept apart, because agents can change that pnpm, and what it says must
+/// not reach a script that runs without the fence later.
+static FENCED_PNPM_STORE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
 fn probe_pnpm_store_path() -> Option<PathBuf> {
-    let mut pnpm = std::process::Command::new("pnpm");
-    use goat2_engine_api::spawn_guard::NoConsoleWindow;
-    pnpm.no_console_window();
-    pnpm.args(["store", "path"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    // std output()'s stdio, spawned under the host's spawn lock (goat2_engine_api::spawn_guard);
-    // the wait runs outside it.
-    let output = goat2_engine_api::spawn_guard::spawn_locked(|| pnpm.spawn())
-        .and_then(std::process::Child::wait_with_output)
+    let pnpm =
+        goat2_engine_api::vault_fence::program::find("pnpm", None, Some(FenceScope::Startup));
+    let output = pnpm.and_then(|pnpm| match pnpm.fence {
+        Some(request) => FencedCommand::new(request, pnpm.path)
+            .args(["store", "path"])
+            .spawn_std()?
+            .confirm_blocking()?
+            .wait_with_output(),
+        None => {
+            let mut pnpm = std::process::Command::new(pnpm.path);
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
+            pnpm.no_console_window();
+            pnpm.args(["store", "path"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            // std output()'s stdio, spawned under the host's spawn lock (goat2_engine_api::spawn_guard);
+            // the wait runs outside it.
+            goat2_engine_api::spawn_guard::spawn_locked(|| pnpm.spawn())
+                .and_then(std::process::Child::wait_with_output)
+        }
+    });
+    // Without a store folder a script runs all the same and pnpm uses its own.
+    let output = output
+        .inspect_err(|error| goat2_host_kit::fenced_start::log_refusal("pnpm store path", error))
         .ok()?;
     if !output.status.success() {
         return None;
@@ -386,10 +405,44 @@ pub fn shared_pnpm_store_dir(_home: Option<&Path>) -> Option<PathBuf> {
     let env_npm = std::env::var("npm_config_store_dir").ok();
     let env_pnpm = std::env::var("PNPM_STORE_DIR").ok();
     resolve_pnpm_store_dir_from_env_or_probe(env_npm.as_deref(), env_pnpm.as_deref(), || {
+        if goat2_engine_api::vault_fence::installed().is_some() {
+            // A failure is not kept, because the fence can be the reason and may work next time.
+            let known = FENCED_PNPM_STORE_DIR.get().cloned();
+            return known.or_else(|| {
+                let found = probe_pnpm_store_path()?;
+                Some(FENCED_PNPM_STORE_DIR.get_or_init(|| found).clone())
+            });
+        }
         PROBED_PNPM_STORE_DIR
             .get_or_init(probe_pnpm_store_path)
             .clone()
     })
+}
+
+/// [setup_script_env_with_options] for async code. With a fence the question for the store folder can wait for the launcher.
+pub async fn setup_script_env_off_runtime(
+    project_root: &Path,
+    worktree: Option<&Path>,
+    opts: &SetupScriptEnvOptions<'_>,
+) -> std::io::Result<Vec<(String, String)>> {
+    if goat2_engine_api::vault_fence::installed().is_none() {
+        return Ok(setup_script_env_with_options(project_root, worktree, opts));
+    }
+    let (root, worktree) = (project_root.to_path_buf(), worktree.map(Path::to_path_buf));
+    let scratch = opts.scratch_dir.map(Path::to_path_buf);
+    let home = opts.home.map(Path::to_path_buf);
+    goat2_host_kit::fenced_start::off_the_runtime(move || {
+        let opts = SetupScriptEnvOptions {
+            scratch_dir: scratch.as_deref(),
+            home: home.as_deref(),
+        };
+        Ok(setup_script_env_with_options(
+            &root,
+            worktree.as_deref(),
+            &opts,
+        ))
+    })
+    .await
 }
 
 /// Builds the full setup script environment including `GOAT_SCRATCH` and the shared `pnpm` store.

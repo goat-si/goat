@@ -7,6 +7,8 @@ use goat2_contracts::{
     Project, ProjectCreateResult, ProjectId, ProjectReceiptToolKnown, ProjectText,
 };
 
+use goat2_host_kit::fenced_files::FencedCaller;
+
 use crate::projects::commands::{self, ProjectCommand, ProjectCreate, ProjectKey};
 use crate::projects::paths;
 
@@ -105,7 +107,7 @@ impl Projects {
     /// A keyed retry replays the first outcome before the folder is looked at again.
     pub fn create(&self, input: ProjectCreate) -> Result<Project, ProjectsError> {
         let _op = self.op_lock();
-        self.create_locked(input).map(|(project, _)| project)
+        self.create_locked(input, None).map(|(project, _)| project)
     }
 
     /// Register a project whose `workspace_root` was already canonically verified by handle
@@ -143,8 +145,17 @@ impl Projects {
         &self,
         input: ProjectCreate,
     ) -> Result<(Project, bool), ProjectsError> {
+        self.create_for(input, None)
+    }
+
+    /// [Self::create_with_replay] for an agent, fenced when it runs behind the Vault fence.
+    pub fn create_for(
+        &self,
+        input: ProjectCreate,
+        fenced: Option<&FencedCaller>,
+    ) -> Result<(Project, bool), ProjectsError> {
         let _op = self.op_lock();
-        self.create_locked(input)
+        self.create_locked(input, fenced)
     }
 
     /// Register a newly cloned project while atomically publishing its staged clone directory ONLY
@@ -241,6 +252,7 @@ impl Projects {
     pub(super) fn create_locked(
         &self,
         input: ProjectCreate,
+        fenced: Option<&FencedCaller>,
     ) -> Result<(Project, bool), ProjectsError> {
         if let Some(key) = &input.key
             && let Some(replayed) =
@@ -254,7 +266,7 @@ impl Projects {
                 detail: "Workspace roots must not be empty.".to_owned(),
             })?;
         let workspace_root =
-            self.normalize(raw.as_str(), input.create_workspace_root_if_missing)?;
+            self.normalize_for(raw.as_str(), input.create_workspace_root_if_missing, fenced)?;
         self.commit(
             ProjectCommand::Create {
                 project_id: input.project_id,

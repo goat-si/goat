@@ -135,6 +135,19 @@ describe("urlGuard: fail-closed private-IP, IPv6 128-bit, obfuscation, and allow
     });
   });
 
+  it("blocks a port of GOAT itself on every host name, and never allowlists one", () => {
+    const guard = new UrlGuard();
+    guard.setAllowlistedPrivateHosts(["localhost", ":4773"]);
+    expect(guard.getAllowlistedPrivateHosts()).toEqual(["localhost"]);
+    guard.setBlockedHosts([":4773"]);
+    for (const url of ["http://localhost:4773/", "https://rebound.example:4773/x"]) {
+      expect(guard.checkUrl(url)).toMatchObject({ allowed: false, code: "blocked_host" });
+    }
+    for (const url of ["http://localhost:3000/", "https://rebound.example/"]) {
+      expect(guard.checkUrl(url).allowed).toBe(true);
+    }
+  });
+
   it("classifies bracketed and bare IPv6/IPv4 addresses identically", () => {
     expect(classifyIpAddress("[::1]")).toBe("private_or_loopback");
     expect(classifyIpAddress("0:0:0:0:0:0:0:1")).toBe("private_or_loopback");

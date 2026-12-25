@@ -7,7 +7,7 @@
   "status.diskFull.label": "Disco cheio",
   "status.fenced.detail": "Esta conversa não conseguiu salvar seu registro. O GOAT está tentando de novo.",
   "status.fenced.label": "Conversa interrompida",
-  "status.hostDisconnected.detail": "A conexão com o host do GOAT foi perdida. Reconectando automaticamente. As mensagens não enviadas ficam aqui em segurança.",
+  "status.hostDisconnected.detail": "A conexão com o host do GOAT foi perdida. Reconectando automaticamente. As mensagens não enviadas esperam aqui enquanto esta janela estiver aberta.",
   "status.hostDisconnected.detailWithCount": "Conexão com o host GOAT perdida ({count}x). Reconectando automaticamente.",
   "status.hostDisconnected.label": "Host desconectado",
   "status.offline.detail": "Sem conexão com o host do GOAT. As mensagens que você enviar aguardam aqui até a conexão ser restabelecida.",

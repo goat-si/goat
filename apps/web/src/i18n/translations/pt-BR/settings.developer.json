@@ -75,6 +75,6 @@
   "settings.developer.waitingToSend": "Aguardando envio",
   "settings.developer.warningCount": "{count} aviso",
   "settings.developer.webPrototype": "Protótipo web",
-  "settings.developer.workingTree": "Árvore de trabalho",
+  "settings.developer.workingTree": "Worktree",
   "settings.developer.workspaceRoots": "Raízes de espaço de trabalho"
 }

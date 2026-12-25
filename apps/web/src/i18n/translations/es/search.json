@@ -14,7 +14,7 @@
   "search.history.empty": "Ningún mensaje coincide.",
   "search.history.failed": "No se pudo buscar en el historial del chat.",
   "search.history.hint": "Escribe al menos dos caracteres.",
-  "search.history.localOnly": "Solo se buscó en esta máquina.",
+  "search.history.localOnly": "Solo se buscó en este equipo.",
   "search.history.noProject": "Este hilo no tiene proyecto.",
   "search.history.noThread": "Abre un hilo para buscar en él y en sus subagentes.",
   "search.history.paletteAction": "Buscar en el historial del chat…",

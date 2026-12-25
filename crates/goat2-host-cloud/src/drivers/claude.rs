@@ -128,7 +128,7 @@ pub(super) async fn spawn_with(
             .as_ref()
             .map(|effort| format!("--effort={effort}")),
     );
-    let facts = tools.look(repo).await;
+    let facts = tools.look(repo).await?;
     default_branch_only(&facts)?;
     let (_, home) = claude(&call.target, &[], Path::new("/"))?;
     let folder = start::Folder::hold(base, &home).await?;
@@ -200,6 +200,7 @@ async fn send(
     let output = match cli::run(command, Some(text.to_owned()), left).await {
         Ok(output) => output,
         Err(RunError::NotStarted) => return Err(cli::missing("Claude Code")),
+        Err(RunError::Fenced(reason)) => return Err(DriverError::Refused(reason)),
         Err(RunError::TimedOut) => {
             return Err(DriverError::Unconfirmed(
                 "Claude Code did not confirm the message in time.".into(),
@@ -252,7 +253,7 @@ impl CloudAgentDriver for ClaudeCloud {
         repos: &[Repository],
     ) -> Result<Vec<ProbedRepo>, DriverError> {
         // The program says nothing about the account's GitHub connection, not even for a public repository.
-        Ok(Tools::default().probe(repos, false, Some(APP)).await)
+        Tools::default().probe(repos, false, Some(APP)).await
     }
 
     #[cfg(unix)]

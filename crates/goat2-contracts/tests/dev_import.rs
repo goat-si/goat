@@ -57,6 +57,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         descendant_pages: false,
         fleet_thread_pages: false,
         archived_pages: false,
+        zero_idle_bootstrap: false,
         remote_assets: false,
         remote_artifacts: false,
         artifact_library: false,

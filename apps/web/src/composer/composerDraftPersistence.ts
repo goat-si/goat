@@ -78,6 +78,12 @@ export interface DraftPersistence {
    * that changed nothing claims nothing (P15: it must not delete a draft another window typed). True when there was one.
    */
   supersede(key: string, changed: boolean): boolean;
+  /** This key's spilled draft is being read back: what the store holds for it says nothing yet. */
+  loading(key: string): boolean;
+  /** Storage names a spilled draft for this key that could not be read back. A later page may still read it. */
+  unread(key: string): boolean;
+  /** Runs `run` once this key's draft is read back or cannot be (at once when nothing is loading); returns a cancel. */
+  whenLoaded(key: string, run: () => void): () => void;
   /** Forgets every pending write and what storage holds (tests: a new page). */
   reset(): void;
 }
@@ -176,6 +182,8 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
   let blobs: Promise<DraftBlobStore | null> | null = null;
   /** Spilled references in storage whose draft was not read back yet. */
   const pending = new Map<string, SpillRef>();
+  /** What waits for a draft to be read back, in order. */
+  let loadWaiters: Array<{ readonly key: string; readonly run: () => void }> = [];
   /** Drafts this page changed since storage last held its version of them (P15: its own, never taken from others). */
   const unsaved = new Set<string>();
   /** Per key, the newest entry a committed blob holds exactly, and that blob. */
@@ -667,6 +675,11 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     return true;
   }
 
+  /** Until its waiters ran, so nobody reads the draft between its arrival and what waits to join it. */
+  function loading(key: string): boolean {
+    return hydrating && (pending.has(key) || loadWaiters.some((waiter) => waiter.key === key));
+  }
+
   /** Reads the pending references back; one already running reads again once it is done. */
   function requestHydrate(): void {
     if (hydrating) {
@@ -678,9 +691,14 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     void hydrateSpilled(started).finally(() => {
       if (started !== generation) return;
       hydrating = false;
-      if (!hydrateAgain) return;
-      hydrateAgain = false;
-      requestHydrate();
+      if (hydrateAgain) {
+        hydrateAgain = false;
+        requestHydrate();
+        return;
+      }
+      const waiters = loadWaiters;
+      loadWaiters = [];
+      for (const waiter of waiters) waiter.run();
     });
   }
 
@@ -784,6 +802,17 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       if (changed || had) unsaved.add(key);
       return had;
     },
+    loading,
+    unread: (key) => pending.has(key) && !loading(key),
+    whenLoaded(key, run) {
+      if (!loading(key)) {
+        run();
+        return () => {};
+      }
+      const waiter = { key, run };
+      loadWaiters.push(waiter);
+      return () => { loadWaiters = loadWaiters.filter((other) => other !== waiter); };
+    },
     reset() {
       cancelScheduled();
       generation += 1;
@@ -792,6 +821,7 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       storedComplete = false;
       hydrating = false;
       hydrateAgain = false;
+      loadWaiters = [];
       pending.clear();
       unsaved.clear();
       committed.clear();

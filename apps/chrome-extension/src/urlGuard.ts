@@ -134,10 +134,18 @@ function defaultPortForScheme(scheme: string): string {
   return "";
 }
 
+function portOfEntry(entry: string): string | null {
+  const port = /^:([1-9]\d{0,4})$/u.exec(entry)?.[1];
+  return port !== undefined && Number(port) <= 65535 ? port : null;
+}
+
 function parseHostRule(rawRule: string): ParsedHostRule | null {
   const trimmed = rawRule.trim().toLowerCase();
   if (trimmed.length === 0 || trimmed === "*" || trimmed === "*.") return null;
   if (/[\s/?#\\@]/u.test(trimmed)) return null;
+  // One of GOAT's own ports, on every host name.
+  const port = portOfEntry(trimmed);
+  if (port !== null) return { raw: trimmed, host: "", port, isIpLiteral: false, wildcard: false };
 
   let wildcard = false;
   let candidate = trimmed;
@@ -218,6 +226,7 @@ function matchesParsedRule(
   if (rule.port !== null && effectivePort !== rule.port) {
     return false;
   }
+  if (rule.host === "") return true;
   if (rule.isIpLiteral || isTargetIp) {
     return rule.isIpLiteral && isTargetIp && canonicalHost === rule.host;
   }
@@ -261,7 +270,7 @@ export class UrlGuard {
       const cleaned = host.trim().toLowerCase();
       if (cleaned.length === 0 || uniqueRaw.has(cleaned)) continue;
       const rule = parseHostRule(cleaned);
-      if (!rule) continue;
+      if (!rule || rule.host === "") continue;
       if (classifyHostname(rule.host) === "metadata_or_link_local") {
         continue;
       }

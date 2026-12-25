@@ -772,6 +772,8 @@ html:is([data-platform="win32"], [data-platform="linux"]) :is([data-slot="kbd"],
 }
 [data-host-shell] { height: 100%; display: flex; flex-direction: column; }
 [data-host-app] { flex: 1; min-height: 0; }
+/* The account is not confirmed yet after a host restart (host/OwnerPending.tsx): one quiet line above the app. */
+[data-owner-pending] { margin: 0; padding: 6px 80px; border-bottom: var(--hairline-width) solid var(--border-subtle); color: var(--fg-muted); font-size: 12px; line-height: 17px; text-align: center; }
 [data-frame] { width: 100vw !important; height: 100vh !important; }
 [data-host-app] [data-frame] { height: 100% !important; }
 [data-frame] > div { width: 100% !important; height: 100% !important; }

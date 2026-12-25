@@ -104,7 +104,9 @@ async fn list_once(
     spec: &SessionSpec,
     launch: &Launch,
 ) -> Result<Vec<(String, String)>, (String, Option<String>)> {
-    let mut child = ChildProcess::spawn(launch).map_err(|e| (e.to_string(), None))?;
+    let mut child = ChildProcess::start(launch)
+        .await
+        .map_err(|e| (e.to_string(), None))?;
     let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
         child.kill_group();
         return Err(("codex stdio unavailable".into(), None));

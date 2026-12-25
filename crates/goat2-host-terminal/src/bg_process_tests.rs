@@ -11,7 +11,7 @@ use goat2_host_kit::process_bg::{BgProcessStatus, ProcessMode, ProcessWakeMode};
 use super::{BgProcessManager, BgProcessStartParams, BgProcessWakeSink, WakeFuture};
 
 #[derive(Default)]
-struct RecordingSink {
+pub(super) struct RecordingSink {
     wakes: Mutex<Vec<(String, String, ProcessWakeMode)>>,
 }
 
@@ -30,7 +30,7 @@ impl BgProcessWakeSink for RecordingSink {
     fn notify_changed(&self, _thread_id: &ThreadId) {}
 }
 
-fn base_params(
+pub(super) fn base_params(
     tmp: &tempfile::TempDir,
     thread_id: &str,
     command: &str,

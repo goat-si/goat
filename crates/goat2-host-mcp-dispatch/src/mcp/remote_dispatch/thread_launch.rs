@@ -4,7 +4,11 @@
 
 use super::*;
 
-pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs) -> SurfaceResult {
+pub async fn thread_launch(
+    host: &Host,
+    caller: &Caller,
+    mut args: ThreadLaunchArgs,
+) -> SurfaceResult {
     // A keyed local launch answers its first launch again (catalog: idempotency "key"); the
     // fingerprint is every argument but the key, attachment paths included.
     let launch_fingerprint = {
@@ -482,6 +486,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         Err(refused) => return *refused,
     };
     let has_managed_repo = managed_repo_root.is_some();
+    let is_named = args.cwd.is_some() && managed_repo_root.is_none();
     let mut cwd = managed_repo_root
         .map(|p| p.to_string_lossy().into_owned())
         .or_else(|| args.cwd.clone());
@@ -520,6 +525,22 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             None => host.options().default_cwd.clone(),
         },
     };
+    let fenced = crate::mcp::fenced_paths::fenced(caller);
+    let cwd = match crate::mcp::fenced_paths::new_work_folder(fenced.as_ref(), cwd.clone()).await {
+        Ok(real) if is_named => real,
+        // A folder that GOAT chose keeps its name.
+        Ok(_) => cwd,
+        Err(refused) => return *refused,
+    };
+    if let Some(WorkspaceStrategy::ExistingWorktree { worktree_path, .. }) =
+        &mut args.workspace_strategy
+    {
+        let named = worktree_path.clone();
+        match crate::mcp::fenced_paths::new_work_folder(fenced.as_ref(), named).await {
+            Ok(real) => *worktree_path = real,
+            Err(refused) => return *refused,
+        }
+    }
     let started = launch_id
         .as_ref()
         .and_then(|id| host.store().card(id))

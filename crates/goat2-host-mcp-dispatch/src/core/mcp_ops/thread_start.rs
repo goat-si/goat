@@ -465,12 +465,22 @@ impl McpSurface {
         {
             return *error;
         }
+        let is_named = args.cwd.is_some();
         let child_cwd = match args.cwd.clone() {
             Some(explicit) => explicit,
             None => match crate::worktree::wiring::resolve_thread_cwd(&parent_card).await {
                 Ok(cwd) => cwd,
                 Err(e) => return err(ErrorCode::Unavailable, "worktree_missing", e.to_string()),
             },
+        };
+        let guarded = crate::mcp::fenced_paths::fenced(caller);
+        let checked =
+            crate::mcp::fenced_paths::new_work_folder(guarded.as_ref(), child_cwd.clone()).await;
+        let child_cwd = match checked {
+            Ok(real) if is_named => real,
+            // The parent's own folder keeps its name.
+            Ok(_) => child_cwd,
+            Err(refused) => return *refused,
         };
         if args.isolation == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree) {
             let root = goat2_host_worktree::home_path::expand_home_path(&child_cwd);

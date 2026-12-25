@@ -39,6 +39,8 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "codexAllowExtraCredits",
   "runningSessionSwitchPolicy",
   "claudeOAuthUsageChecks",
+  // Left out while off; absent reads as false.
+  "vaultFenceEnabled",
   // Left out of the settings feed while empty (#6330; a host that keeps stars says so in phone_hello).
   "modelFavorites",
   // Left out while automatic updates always wait for running threads (#7237).

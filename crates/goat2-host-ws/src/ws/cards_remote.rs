@@ -507,6 +507,8 @@ impl RemoteSide {
                 reachable: false,
             } => self.ready(&node_id, tx, sub_id, client),
             RemoteEvent::Reachable { .. } => {}
+            // threads this projection leaves out: only a zero-idle subscription pages them in and watches them
+            RemoteEvent::Watched { .. } => {}
             RemoteEvent::Left {
                 machine,
                 generation,

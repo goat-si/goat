@@ -43,9 +43,20 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             // A host without push/1 ignores options, as an older host does.
             let options = options.filter(|_| app.options.push);
             if let Some(Err(reason)) = options.as_ref().map(|o| o.check(after.is_some())) { error(&tx,Some(sub_id),None,"bad_frame",reason); return; }
+            let mut zero = None;
             let pages = match project_page {
                 None => None,
-                Some(goat2_contracts::ProjectCardRequest::Initial { sort, launch_children, cross_machine_launch_children, fold_descendants, archived_pages, fold_external_jobs }) => {
+                Some(goat2_contracts::ProjectCardRequest::Initial { sort, launch_children, cross_machine_launch_children, zero_idle_children: true, initial_budget, fold_descendants, archived_pages, fold_external_jobs }) => {
+                    match project_pages_rollups::ZeroIdle::new(&*app.host, sort.as_deref(), launch_children || cross_machine_launch_children || fold_descendants || archived_pages || fold_external_jobs, initial_budget) {
+                        Ok(asked) => { zero = Some(asked); None }
+                        Err(reason) => { error(tx,Some(sub_id),None,"bad_frame",reason); return; }
+                    }
+                }
+                Some(goat2_contracts::ProjectCardRequest::Initial { initial_budget: Some(_), .. }) => {
+                    error(tx,Some(sub_id),None,"bad_frame","initialBudget needs zeroIdleChildren");
+                    return;
+                }
+                Some(goat2_contracts::ProjectCardRequest::Initial { sort, launch_children, cross_machine_launch_children, fold_descendants, archived_pages, fold_external_jobs, .. }) => {
                     match project_pages::ProjectFeed::new(sort.as_deref(), launch_children, cross_machine_launch_children, fold_descendants, fold_external_jobs, app.host.this_machine().map(|m| m.node_id)) {
                         Ok(pages) => Some(pages.with_archived_pages(archived_pages)),
                         Err(reason) => { error(tx,Some(sub_id),None,"bad_frame",reason); return; }
@@ -54,6 +65,11 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 Some(request) => {
                     if subs.contains_key(&sub_id) {
                         error(tx,Some(sub_id),None,"bad_frame","project read requires a fresh subId");
+                    } else if matches!(request, goat2_contracts::ProjectCardRequest::Group { .. }) {
+                        let feeds = subs.values().filter_map(|s| s.hidden.clone()).collect();
+                        if let Err(reason) = project_pages_rollups::group_page(&app.host, tx, sub_id.clone(), request, include_remote == Some(true), feeds) {
+                            error(tx,Some(sub_id),None,"bad_frame",reason);
+                        }
                     } else if let Err(reason) = project_pages::terminal(&*app.host, tx, &sub_id, request, include_remote == Some(true), subs) {
                         error(tx,Some(sub_id),None,"bad_frame",reason);
                     }
@@ -63,9 +79,14 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             subs.remove(&sub_id);
             let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let remote=(include_remote==Some(true)).then_some(app.options.first_remote_wait);
             if let Some(trigger) = app.host.overflow_trigger() { trigger.register(&tx.dropped); }
-            let hidden = pages.as_ref().map(|feed| feed.hidden.clone());
+            let hidden = zero.as_ref().map(|zero| zero.shown.clone()).or_else(|| pages.as_ref().map(|feed| feed.hidden.clone()));
             let feed = FeedOptions { local_management: phone.is_none(), pages, policy: app.options.push.then(|| push_policy.clone()), options: options.unwrap_or_default() };
-            let handle=tokio::spawn(async move { cards(host,tx,id,after,remote,Some(feed)).await });
+            let handle=tokio::spawn(async move {
+                match zero {
+                    Some(zero) => project_pages_rollups::feed(host,tx,id,remote.is_some(),feed,zero).await,
+                    None => cards(host,tx,id,after,remote,Some(feed)).await,
+                }
+            });
             let mut sub = Sub::new(handle,None,live);
             sub.hidden = hidden;
             subs.insert(sub_id,sub);

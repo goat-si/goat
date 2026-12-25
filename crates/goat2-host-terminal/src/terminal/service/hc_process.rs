@@ -187,11 +187,15 @@ fn core_placement() -> &'static CorePlacement {
             let runtime = env_runtime
                 .clone()
                 .unwrap_or_else(|| PathBuf::from(format!("/run/user/{uid}")));
-            let systemd_run = std::env::var_os("PATH").and_then(|path| {
-                goat2_engine_api::path_env::executable_folders(&path)
-                    .map(|dir| dir.join("systemd-run"))
-                    .find(|candidate| candidate.is_file())
-            });
+            let systemd_run = std::env::var_os("PATH")
+                .and_then(|path| {
+                    goat2_engine_api::path_env::executable_folders(&path)
+                        .map(|dir| dir.join("systemd-run"))
+                        .find(|candidate| candidate.is_file())
+                })
+                .and_then(|found| {
+                    goat2_engine_api::vault_fence::program::unchangeable(found).ok()
+                });
             let placement = placement_for(
                 cgroup.as_deref(),
                 runtime.join("bus").exists(),

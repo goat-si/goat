@@ -27,6 +27,8 @@ use zeroize::Zeroizing;
 use super::transport::{Ctx, GhError};
 use crate::forge::DispatchFence;
 use crate::forge::child_env::ALLOWED_ENV_VARS;
+use crate::forge::fenced_starts::{self, CredentialFolder};
+use goat2_host_kit::fenced_start::never_ran;
 
 #[cfg(test)]
 #[path = "git_process_tests.rs"]
@@ -46,7 +48,7 @@ pub(crate) struct GitOutput {
 
 /// A scratch repository whose git children may talk to one remote with the pinned token.
 pub(crate) struct CredentialedGit {
-    directory: tempfile::TempDir,
+    directory: CredentialFolder,
     remote: String,
     config: Vec<(String, Zeroizing<String>)>,
     fence: Option<DispatchFence>,
@@ -78,8 +80,7 @@ impl CredentialedGit {
     /// spawn failures and timeouts fail, and a changed credential answers the fence's error without
     /// starting the child. Stderr is discarded: it is never shown or logged.
     pub async fn run(&self, args: &[&str], allow_nonzero: bool) -> Result<GitOutput, GhError> {
-        let mut command = self.command(args);
-        let mut running = self.spawn(&mut command)?;
+        let (mut running, is_fenced) = self.spawn(args).await?;
         let mut stdout = running.child.stdout.take().ok_or(GhError::Request)?;
         let work = async {
             let mut buffer = Vec::new();
@@ -111,6 +112,9 @@ impl CredentialedGit {
                 return Err(GhError::Request);
             }
         };
+        if never_ran(is_fenced, status.code()) {
+            return Err(GhError::Request);
+        }
         let exit_code = status.code().unwrap_or(-1);
         if exit_code != 0 && !allow_nonzero {
             return Err(GhError::Request);
@@ -121,34 +125,77 @@ impl CredentialedGit {
         })
     }
 
-    /// Start `command` as the leader of its own tree, under the fence when the call has one.
-    fn spawn(&self, command: &mut tokio::process::Command) -> Result<Running, GhError> {
-        #[cfg(unix)]
-        command.process_group(0);
-        let start = |command: &mut tokio::process::Command| {
-            ProcessTree::spawn(command, |command| spawn_locked(|| command.spawn()))
+    /// Start `git <args>` as the leader of its own tree, under the dispatch fence when the call has one. The second value says
+    /// whether it runs behind the Vault fence, where only this start sees the folder.
+    async fn spawn(&self, args: &[&str]) -> Result<(Running, bool), GhError> {
+        let refusal = std::sync::Mutex::new(None);
+        let refuse = |error| {
+            refusal
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .replace(error);
         };
-        let spawned = match &self.fence {
-            Some(fence) => fence.run(|| start(command)).map_err(GhError::Fence)?,
-            None => start(command),
+        let plain = |command: &mut tokio::process::Command| {
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            #[cfg(unix)]
+            command.process_group(0);
+            // Windows: git and what it starts share a job from the first moment, because a git that is only a wrapper
+            // starts the real one, which has the authorization too.
+            let mut start =
+                || ProcessTree::spawn(command, |command| spawn_locked(|| command.spawn()));
+            match &self.fence {
+                Some(fence) => fence.run(start).unwrap_or_else(|error| {
+                    refuse(error);
+                    Err(std::io::ErrorKind::Interrupted.into())
+                }),
+                None => start(),
+            }
         };
-        let (child, tree) = spawned.map_err(|_| GhError::Request)?;
-        Ok(Running {
-            child,
-            tree,
+        let is_current = || match self.fence.as_ref().map(|fence| fence.run(|| ())) {
+            Some(Err(error)) => {
+                refuse(error);
+                false
+            }
+            _ => true,
+        };
+        let folder = self.directory.path();
+        let private: Vec<&std::path::Path> = fenced_starts::is_on()
+            .then_some(folder)
+            .into_iter()
+            .collect();
+        let configure = |command: &mut std::process::Command| self.configure(command, args);
+        let program = std::path::Path::new("git");
+        let started = fenced_starts::start_while(
+            is_current, program, folder, &private, false, configure, plain,
+        )
+        .await;
+        let started = match (
+            started,
+            refusal
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+        ) {
+            (_, Some(error)) => return Err(GhError::Fence(error)),
+            (started, None) => started.map_err(|_| GhError::Request)?.ignore_errors(),
+        };
+        let running = Running {
+            child: started.child,
+            tree: started.tree,
             reaped: false,
-        })
+        };
+        Ok((running, started.is_fenced))
     }
 
-    fn command(&self, args: &[&str]) -> tokio::process::Command {
-        let mut command = tokio::process::Command::new("git");
+    fn configure(&self, command: &mut std::process::Command, args: &[&str]) {
         command
             .args(args)
             .current_dir(self.directory.path())
             .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
             .no_console_window();
         for name in ALLOWED_ENV_VARS {
             if let Some(value) = std::env::var_os(name) {
@@ -194,7 +241,6 @@ impl CredentialedGit {
             "GIT_CONFIG_COUNT",
             (self.config.len() + safe.len()).to_string(),
         );
-        command
     }
 }
 
@@ -295,10 +341,9 @@ impl Ctx {
     /// A scratch repository for git steps against `remote` under the pinned credential
     /// (`AUTHORIZATION: basic base64(x-access-token:<token>)` as the remote's extra header, and the
     /// committer GOAT <noreply@goat.invalid>). The folder is removed when the value drops.
-    pub fn credentialed_git(&self, remote: &str) -> Result<CredentialedGit, GhError> {
-        let directory = tempfile::Builder::new()
-            .prefix("goat-stack-rebase-")
-            .tempdir()
+    pub async fn credentialed_git(&self, remote: &str) -> Result<CredentialedGit, GhError> {
+        let directory = CredentialFolder::new("goat-stack-rebase-")
+            .await
             .map_err(|_| GhError::Request)?;
         let credential = Zeroizing::new(format!("x-access-token:{}", self.token().expose()));
         let authorization = Zeroizing::new(format!(

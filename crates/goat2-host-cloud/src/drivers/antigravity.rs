@@ -254,6 +254,7 @@ pub(super) async fn spawn_with(
     }
     let model = model_of(input)?;
     for facts in join_all(repos.iter().map(|repo| tools.look(repo))).await {
+        let facts = facts?;
         if facts.visibility != CloudAgentRepoVisibility::Public {
             return Err(DriverError::Refused(
                 "Antigravity cloud agents work on public GitHub repositories only. A private one would need this machine's GitHub sign-in inside the agent's machine. Nothing was started.".into(),
@@ -466,7 +467,7 @@ impl CloudAgentDriver for AntigravityCloud {
         repos: &[Repository],
     ) -> Result<Vec<ProbedRepo>, DriverError> {
         // The API documents public repositories, but no start of this driver was seen to clone one yet.
-        Ok(Tools::default().probe(repos, false, None).await)
+        Tools::default().probe(repos, false, None).await
     }
 
     async fn spawn(

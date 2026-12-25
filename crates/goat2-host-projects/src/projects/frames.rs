@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 
 use super::{ProjectCreate, ProjectKey, ProjectPatch, ProjectThreads, Projects, ProjectsError};
 use goat2_host_api::CommandError;
+use goat2_host_kit::fenced_files::{FencedCaller, VAULT_FENCE_REASON};
 use goat2_host_store::ThreadStore;
 
 /// A refusal, boxed (a CommandError is large).
@@ -173,12 +174,32 @@ impl ProjectFrame {
             .map(|(answer, _)| answer)
     }
 
+    /// [Self::run] for an agent, fenced when it runs behind the Vault fence.
+    pub fn run_for(
+        self,
+        projects: &Projects,
+        threads: &dyn ProjectThreads,
+        fenced: Option<&FencedCaller>,
+    ) -> Result<FrameAnswer, Fail> {
+        self.answer(projects, threads, fenced)
+            .map(|(answer, _)| answer)
+    }
+
     /// Run it and report whether the result came from an idempotent receipt replay (`true`)
     /// rather than a fresh mutation (`false`).
     pub fn run_with_replay(
         self,
         projects: &Projects,
         threads: &dyn ProjectThreads,
+    ) -> Result<(FrameAnswer, bool), Fail> {
+        self.answer(projects, threads, None)
+    }
+
+    fn answer(
+        self,
+        projects: &Projects,
+        threads: &dyn ProjectThreads,
+        fenced: Option<&FencedCaller>,
     ) -> Result<(FrameAnswer, bool), Fail> {
         match self {
             Self::Create {
@@ -216,16 +237,19 @@ impl ProjectFrame {
                     ));
                 }
                 let (project, replayed) = projects
-                    .create_with_replay(ProjectCreate {
-                        project_id,
-                        title: input.title,
-                        workspace_root: workspace_root.as_str().to_owned(),
-                        create_workspace_root_if_missing: input
-                            .create_workspace_root_if_missing
-                            .unwrap_or(false),
-                        scripts: input.scripts,
-                        key: Some(key),
-                    })
+                    .create_for(
+                        ProjectCreate {
+                            project_id,
+                            title: input.title,
+                            workspace_root: workspace_root.as_str().to_owned(),
+                            create_workspace_root_if_missing: input
+                                .create_workspace_root_if_missing
+                                .unwrap_or(false),
+                            scripts: input.scripts,
+                            key: Some(key),
+                        },
+                        fenced,
+                    )
                     .map_err(|e| Box::new(project_error(e)))?;
                 Ok((
                     FrameAnswer::Created(ProjectCreateResult {
@@ -239,7 +263,7 @@ impl ProjectFrame {
                 let mut patch = ProjectPatch::from(input);
                 patch.key = Some(key);
                 let (project, replayed) = projects
-                    .update_with_replay(patch)
+                    .update_for(patch, fenced)
                     .map_err(|e| Box::new(project_error(e)))?;
                 Ok((FrameAnswer::Project(project), replayed))
             }
@@ -313,6 +337,9 @@ pub fn project_error(error: ProjectsError) -> CommandError {
             operation: "dispatch-project-command",
             ..
         } => refusal(Code::Conflict, "idempotency_conflict", message),
+        ProjectsError::Workspace(super::WorkspaceRootError::Fence(_)) => {
+            refusal(Code::PermissionDenied, VAULT_FENCE_REASON, message)
+        }
         ProjectsError::Workspace(super::WorkspaceRootError::NotExists { .. }) => {
             refusal(Code::NotFound, "workspace_root_not_found", message)
         }

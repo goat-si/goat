@@ -17,10 +17,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Host process kill switch: `0`, `false`, `off` or `no` turns lazy-by-default off (opt-in list only).
-pub const LAZY_DEFAULT_ENV: &str = "GOAT2_MCP_LAZY_DEFAULT";
+const LAZY_DEFAULT_ENV: &str = "GOAT2_MCP_LAZY_DEFAULT";
 
 /// Whether stdio servers are lazy unless listed as eager, from the value of [LAZY_DEFAULT_ENV].
-pub fn lazy_default_enabled(value: Option<&str>) -> bool {
+fn lazy_default_enabled(value: Option<&str>) -> bool {
     !matches!(
         value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
         Some("0" | "false" | "off" | "no")
@@ -35,7 +35,7 @@ fn lazy_default_from_env() -> bool {
 /// The session's stdio servers that start on demand: every one when `lazy_default` holds, else only the opted-in
 /// ones; a server named in `mcp_eager_servers` never is. HTTP servers are not started by the provider and stay as
 /// they are.
-pub fn lazy_server_names(
+fn lazy_server_names(
     settings: &HostSettings,
     servers: &[ResolvedExternalMcpServer],
     lazy_default: bool,
@@ -49,36 +49,47 @@ pub fn lazy_server_names(
         .collect()
 }
 
+/// Where the on-demand servers of one session keep their lists and events.
+#[derive(Debug, Clone, Copy)]
+pub struct CacheFolders<'a> {
+    /// The host's. The key for the names of the lists stays in it, where no agent behind the Vault fence can read it.
+    pub data_dir: &'a Path,
+    /// The session's own folder when it runs behind the fence, which hides [LAZY_CACHE_DIR]. None = [LAZY_CACHE_DIR].
+    pub session: Option<&'a Path>,
+}
+
 /// Rewrites the session's on-demand stdio launches to the lazy proxy. Anything that prevents it (no bridge beside the
-/// host, an unreadable cache key, Windows) leaves those servers starting with the session, as before.
+/// host, an unreadable cache key, Windows) leaves those servers starting with the session, as before. `locate_bridge`
+/// gets the data dir, so that a host under test finds only its own bridge.
 pub fn apply(
-    data_dir: &Path,
+    folders: CacheFolders<'_>,
     settings: &HostSettings,
     driver_kind: &str,
     resolved: &goat2_contracts::EngineConfig,
     servers: &mut [ResolvedExternalMcpServer],
-    bridge: impl FnOnce() -> Option<PathBuf>,
+    locate_bridge: fn(&Path) -> Option<PathBuf>,
 ) -> usize {
     apply_with(
-        data_dir,
+        folders,
         settings,
         driver_kind,
         &resolved.cwd,
         servers,
         lazy_default_from_env(),
-        bridge,
+        locate_bridge,
     )
 }
 
-pub fn apply_with(
-    data_dir: &Path,
+fn apply_with(
+    folders: CacheFolders<'_>,
     settings: &HostSettings,
     driver_kind: &str,
     cwd: &str,
     servers: &mut [ResolvedExternalMcpServer],
     lazy_default: bool,
-    bridge: impl FnOnce() -> Option<PathBuf>,
+    locate_bridge: fn(&Path) -> Option<PathBuf>,
 ) -> usize {
+    let data_dir = folders.data_dir;
     let lazy = lazy_server_names(settings, servers, lazy_default);
     if lazy.is_empty() {
         return 0;
@@ -89,7 +100,7 @@ pub fn apply_with(
         );
         return 0;
     }
-    let Some(bridge) = bridge().filter(|p| p.is_absolute()) else {
+    let Some(bridge) = locate_bridge(data_dir).filter(|p| p.is_absolute()) else {
         // Once per process: with lazy-by-default every session with a stdio server reaches this.
         static WARNED: AtomicBool = AtomicBool::new(false);
         if !WARNED.swap(true, Ordering::Relaxed) {
@@ -99,7 +110,8 @@ pub fn apply_with(
         }
         return 0;
     };
-    let cache_dir = data_dir.join(LAZY_CACHE_DIR);
+    let shared = || data_dir.join(LAZY_CACHE_DIR);
+    let cache_dir = folders.session.map_or_else(shared, Path::to_path_buf);
     let cache_key = match load_or_create_cache_key(data_dir) {
         Ok(key) => key,
         Err(err) => {
@@ -156,21 +168,37 @@ mod tests {
         }
     }
 
-    /// Wraps `servers` for a host in its own data dir with the test bridge set.
+    /// Wraps `servers` for a host in its own data dir that finds [BRIDGE].
     fn run(
         settings: &HostSettings,
         servers: &mut [ResolvedExternalMcpServer],
         lazy_default: bool,
     ) -> usize {
         let dir = tempfile::tempdir().unwrap();
+        run_in(shared(dir.path()), settings, servers, lazy_default)
+    }
+
+    fn shared(data_dir: &Path) -> CacheFolders<'_> {
+        CacheFolders {
+            data_dir,
+            session: None,
+        }
+    }
+
+    fn run_in(
+        folders: CacheFolders<'_>,
+        settings: &HostSettings,
+        servers: &mut [ResolvedExternalMcpServer],
+        lazy_default: bool,
+    ) -> usize {
         apply_with(
-            dir.path(),
+            folders,
             settings,
             "codex",
             "/work",
             servers,
             lazy_default,
-            || Some(BRIDGE.into()),
+            |_| Some(BRIDGE.into()),
         )
     }
 
@@ -240,15 +268,48 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut servers = [stdio("files")];
         let wrapped = apply_with(
-            dir.path(),
+            shared(dir.path()),
             &HostSettings::default(),
             "codex",
             "/work",
             &mut servers,
             true,
-            || None,
+            |_| None,
         );
         assert_eq!(wrapped, 0);
         assert_eq!(command(&servers[0]), "files");
+    }
+
+    /// The folders of the list and of the events in a launch.
+    #[cfg(unix)]
+    fn folders_of(server: &ResolvedExternalMcpServer) -> [&Path; 2] {
+        let ExternalMcpTransport::Stdio { args, .. } = &server.transport else {
+            panic!("stdio expected");
+        };
+        ["--cache", "--events-spool"].map(|flag| {
+            let at = args.iter().position(|arg| arg == flag).unwrap();
+            Path::new(&args[at + 1]).parent().unwrap()
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fenced_session_uses_its_own_folder_and_every_other_one_the_shared() {
+        let dir = tempfile::tempdir().unwrap();
+        let common = dir.path().join("cache/mcp-lazy");
+        let own = common.join("t1");
+        let fenced = CacheFolders {
+            session: Some(&own),
+            ..shared(dir.path())
+        };
+        for (folders, expected) in [(shared(dir.path()), &common), (fenced, &own)] {
+            let mut servers = [stdio("files")];
+            let settings = HostSettings::default();
+            assert_eq!(run_in(folders, &settings, &mut servers, true), 1);
+            assert_eq!(folders_of(&servers[0]), [expected, expected]);
+        }
+        // The key is in neither of them.
+        assert!(dir.path().join("keys/mcp-lazy.key").is_file());
+        assert!(!common.join("key").exists() && !own.join("key").exists());
     }
 }

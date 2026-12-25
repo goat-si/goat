@@ -3,6 +3,9 @@
 
 use super::*;
 
+#[cfg(unix)]
+use goat2_engine_api::vault_fence::FencedCommand;
+
 /// Safely stops and reaps an owned tracked child process without any PID-reuse risk.
 ///
 /// Because the host owns the unreaped `Child`, the OS cannot reuse its PID before `try_wait`
@@ -136,7 +139,12 @@ pub async fn run_shell_script_with_env(
 ) -> std::io::Result<ScriptOutcome> {
     use tokio::io::AsyncReadExt;
 
-    let started = Instant::now();
+    let mut started = Instant::now();
+    let request = goat2_host_kit::fenced_start::work_request(cwd)
+        .await
+        .inspect_err(|error| {
+            goat2_host_kit::fenced_start::log_refusal("project script", error);
+        })?;
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
     let mut cmd = tokio::process::Command::new(shell);
     cmd.no_console_window();
@@ -158,11 +166,13 @@ pub async fn run_shell_script_with_env(
         scratch_dir: scratch_dir.as_deref(),
         home: home.as_deref(),
     };
-    for (k, v) in crate::worktree::setup_script::setup_script_env_with_options(
+    let vars = crate::worktree::setup_script::setup_script_env_off_runtime(
         project_root,
         worktree,
         &env_opts,
-    ) {
+    )
+    .await?;
+    for (k, v) in vars {
         cmd.env(k, v);
     }
     // Secrets last, so the project's own variables cannot replace them.
@@ -171,24 +181,48 @@ pub async fn run_shell_script_with_env(
     }
     let _live_secrets = secret_env.register_live();
     drop(secret_env);
-    cmd.stdin(Stdio::null()).kill_on_drop(true);
-    // The merged output pipe is made, and the child spawned, under the host's spawn lock
-    // (goat2_engine_api::spawn_guard) in two separate calls.
-    let (merged, writer) = goat2_engine_api::spawn_guard::create_locked(std::io::pipe)?;
-    cmd.stdout(Stdio::from(writer.try_clone()?))
-        .stderr(Stdio::from(writer));
-    cmd.process_group(0);
-    goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
-    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())?;
+    let (mut child, mut group_guard, mut reader) = if let Some(request) = request {
+        // The same variables. What `cmd` removes, the fenced command removes itself.
+        let set = (cmd.as_std().get_envs()).filter_map(|(key, value)| Some((key, value?)));
+        let fenced = super::fenced::prepared(
+            FencedCommand::merged(request, shell),
+            &["-l", "-c", command],
+            cwd,
+            set,
+        );
+        let launcher = fenced.spawn()?;
+        let mut child = launcher.confirm().await.inspect_err(|error| {
+            goat2_host_kit::fenced_start::log_refusal("project script", error);
+        })?;
+        let group = crate::worktree::git::GroupGuard::new(child.id());
+        // The wait for the launcher is not part of the script's time.
+        started = Instant::now();
+        let output = (child.stdout.take())
+            .ok_or_else(|| std::io::Error::other("the script has no output pipe"))?;
+        let reader: Box<dyn tokio::io::AsyncRead + Send + Unpin> = Box::new(output);
+        (child, group, reader)
+    } else {
+        cmd.stdin(Stdio::null()).kill_on_drop(true);
+        // The merged output pipe is made, and the child spawned, under the host's spawn lock
+        // (goat2_engine_api::spawn_guard) in two separate calls.
+        let (merged, writer) = goat2_engine_api::spawn_guard::create_locked(std::io::pipe)?;
+        cmd.stdout(Stdio::from(writer.try_clone()?))
+            .stderr(Stdio::from(writer));
+        cmd.process_group(0);
+        goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
+        let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())?;
+        let group = crate::worktree::git::GroupGuard::new(child.id());
+        let merged =
+            tokio::net::unix::pipe::Receiver::from_owned_fd(std::os::fd::OwnedFd::from(merged))?;
+        let reader: Box<dyn tokio::io::AsyncRead + Send + Unpin> = Box::new(merged);
+        (child, group, reader)
+    };
     drop(cmd);
 
-    let mut group_guard = crate::worktree::git::GroupGuard::new(child.id());
     let forward = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let state = Arc::new(Mutex::new(crate::worktree::redact::LineState::default()));
     // Oneshot signal cannot lose a wakeup between read_task emitting the first line and wait_res polling.
     let (first_output_tx, first_output_rx) = tokio::sync::oneshot::channel::<()>();
-    let mut reader =
-        tokio::net::unix::pipe::Receiver::from_owned_fd(std::os::fd::OwnedFd::from(merged))?;
     let forward_reader = forward.clone();
     let state_reader = state.clone();
     let read_task = tokio::spawn(async move {

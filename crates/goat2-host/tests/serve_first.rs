@@ -242,3 +242,40 @@ async fn the_agent_listener_serves_what_agents_need_and_nothing_else() {
     running.shutdown().await;
     assert!(client.get(format!("{agents}/mcp")).send().await.is_err());
 }
+
+/// A program outside GOAT keeps its token where agents can read it.
+#[tokio::test]
+async fn a_token_of_a_program_outside_does_not_count_on_the_port_for_agents_behind_the_fence() {
+    use goat2_engine_api::vault_fence::{FenceDecision, FixedFence, fence_for_this_thread};
+    let dir = tempfile::tempdir().unwrap();
+    let running = goat2_host::server::start(cfg(dir.path())).await.unwrap();
+    let main = format!("http://127.0.0.1:{}/mcp", running.ready.port);
+    let agents = running.agent_mcp_url().to_owned();
+    let asked = goat2_host_kit::auth::CreateClientTokenRequest {
+        label: "outside".into(),
+        mode: Some(goat2_host_kit::auth::ClientTokenMode::FullAccess),
+        scopes: None,
+        ttl_secs: None,
+    };
+    let tokens = running.host.secrets_state().client_tokens();
+    let token = tokens.create(asked).unwrap().token;
+    let client = reqwest::Client::new();
+    let status = async |url: &str, token: &str| {
+        let sent = client
+            .post(url)
+            .bearer_auth(token)
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/list"
+            }));
+        sent.send().await.unwrap().status().as_u16()
+    };
+    {
+        let _none = fence_for_this_thread(None);
+        assert_ne!(status(&agents, &token).await, 403);
+    }
+    let _on = fence_for_this_thread(FixedFence::new(FenceDecision::Plain).shared());
+    assert_eq!(status(&agents, &token).await, 403);
+    assert_ne!(status(&main, &token).await, 403);
+    assert_ne!(status(&agents, "another").await, 403);
+    running.shutdown().await;
+}

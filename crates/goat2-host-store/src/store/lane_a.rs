@@ -212,6 +212,10 @@ impl ThreadStore for LaneAStore {
         )
     }
 
+    fn rollups(&self) -> Option<goat2_thread_store::Rollups<'_>> {
+        Some(self.store.rollups())
+    }
+
     fn delete(&self, id: &ThreadId) -> StoreResult<()> {
         self.delete_seq(id).1
     }

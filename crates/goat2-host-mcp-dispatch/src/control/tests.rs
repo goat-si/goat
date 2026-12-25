@@ -25,6 +25,8 @@ use crate::stall::StallRecorder;
 use crate::store::LaneAStore;
 
 mod secret_fetch;
+#[cfg(unix)]
+mod vault_fence_sessions;
 
 const VALID_PEN_NODE_ID: &str = "abcdefghijklmnopqrstuvwxyz";
 const SAMPLE_TOKEN: &str = "sk-ant-api03-secretvalue1234567890abcdef";
@@ -257,6 +259,64 @@ async fn start_person_run(
         }
     };
     (id, caller)
+}
+
+/// A run that no person started, with the engine of `like`.
+pub(crate) async fn unattended_run(host: &Host, like: &ThreadId) -> Caller {
+    use crate::core::actor::{Msg, NewInput};
+    use crate::core::commands::{NewThread, ask, create_thread};
+    let person = host.store().card(like).unwrap();
+    let thread = NewThread {
+        kind: goat2_contracts::ThreadKind::User,
+        title: "scheduled".into(),
+        bot_id: None,
+        parent: None,
+        launched_by: None,
+        bot_work_kind: None,
+        side_chat_of: None,
+        engine: person.engine,
+        project_id: None,
+    };
+    let id = create_thread(host, None, thread).unwrap().id;
+    let input = NewInput {
+        caller_run: None,
+        from: goat2_contracts::InputSource::System,
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
+        text: "scheduled".into(),
+        attachments: Vec::new(),
+        context_records: Vec::new(),
+        mode: None,
+        client_request_id: "fire_cloud".into(),
+        kind: None,
+        source: None,
+        request_hash: None,
+        target_boundary: None,
+        model_override: None,
+        quoted_message: None,
+    };
+    ask(host, &id, |tx| Msg::Input(input, tx)).await.unwrap();
+    let limit = std::time::Duration::from_secs(10);
+    let live = async {
+        loop {
+            let runtime = host.runtime_of(&id);
+            if let Some((run_id, generation)) =
+                runtime.and_then(|rt| Some((rt.active_run?, rt.process_generation)))
+            {
+                return Caller {
+                    thread_id: id.clone(),
+                    run_id,
+                    process_generation: generation,
+                    kind: goat2_contracts::ThreadKind::User,
+                };
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(limit, live)
+        .await
+        .expect("the run starts")
 }
 
 async fn resolve_request(
@@ -2110,6 +2170,7 @@ fn agent_settings_boundary_rejects_person_only_keys_without_echoing_secrets() {
         "finalConfirm",
         "enableAgentBrowserAccess",
         "showAgentCursor",
+        "vaultFenceEnabled",
         "cursorNameLabel",
         "cursorWindowBorder",
         "memoryEnabled",
@@ -2181,7 +2242,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + publicWebhookBaseUrl (#6402, person only).
     // + artifactStorageLimitGiB (artifact library, person only).
     // + automaticUpdateWindow (#7237, person only).
-    assert_eq!(descriptors.len(), 72);
+    // + vaultFenceEnabled (SV-6B, person only).
+    assert_eq!(descriptors.len(), 73);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2224,8 +2286,9 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         }],
         // Left out of the JSON while true (its default).
         enable_computer_screen_capture: false,
-        // Left out of the JSON while false (its default).
+        // Left out of the JSON while false (their default).
         keep_awake_display: true,
+        vault_fence_enabled: true,
         artifact_storage_limit_gib: 20,
         // Left out of the JSON while off and empty (their defaults).
         hub_standby_replication: true,
@@ -2286,7 +2349,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // hubStandbyReplication and hubStandbyMachines made 40.
     // The eight account settings made 48.
     // publicWebhookBaseUrl (#6402) made 49, automaticUpdateWindow (#7237) 50 and artifactStorageLimitGiB 51.
-    assert_eq!(person_count, 51);
+    // vaultFenceEnabled (SV-6B) made 52.
+    assert_eq!(person_count, 52);
 }
 
 #[test]
@@ -2377,6 +2441,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     patch.insert("cursorWindowBorder".to_owned(), json!(false));
     patch.insert("cuaStrictInputGuards".to_owned(), json!(false));
     patch.insert("enableComputerScreenCapture".to_owned(), json!(false));
+    patch.insert("vaultFenceEnabled".to_owned(), json!(true));
     patch.insert("enableAgentBrowserAccess".to_owned(), json!(false));
     patch.insert("memoryEnabled".to_owned(), json!(false));
     patch.insert("memorySyncEnabled".to_owned(), json!(true));
@@ -2433,6 +2498,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             cua_strict_input_guards,
             enable_computer_screen_capture,
             final_confirm: _,
+            vault_fence_enabled,
             default_execution_machine,
             prompt_suggestions: _,
             enable_agent_browser_access,
@@ -2540,6 +2606,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(cursor_window_border, Some(false));
             assert_eq!(cua_strict_input_guards, Some(false));
             assert_eq!(enable_computer_screen_capture, Some(false));
+            assert_eq!(vault_fence_enabled, Some(true));
             assert_eq!(enable_agent_browser_access, Some(false));
             assert_eq!(memory_enabled, Some(false));
             assert_eq!(memory_sync_enabled, Some(true));
@@ -2596,6 +2663,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
         ("runningSessionSwitchPolicy", json!(secret_payload)),
         ("codexAllowExtraCredits", json!(secret_payload)),
         ("cursorNameLabel", json!(secret_payload)),
+        ("vaultFenceEnabled", json!(secret_payload)),
         ("memoryEnabled", json!(secret_payload)),
         ("memoryEpisodicRetention", json!(secret_payload)),
         ("memoryDreamEnabled", json!(secret_payload)),

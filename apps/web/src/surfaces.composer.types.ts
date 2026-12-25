@@ -29,6 +29,8 @@ export declare function useV1RequestDock(input: {
   readonly machine?: import("@goat2/contracts-rs").MachineRef;
   /** Where typed answers are kept across a remount (P1-04.1); the thread id when absent. */
   readonly draftScope?: string | null;
+  /** The draft store key that keeps them beyond this page as well (keptDocks.ts); absent: this page only. */
+  readonly keptDraftKey?: string | null;
   readonly openRequests: ReadonlyArray<V1DockRequest>;
   readonly requestItems: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>>;
   readonly resolve: (body: V1DockResolve) => Promise<string | null>;

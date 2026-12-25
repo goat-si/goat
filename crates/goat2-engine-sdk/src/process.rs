@@ -365,6 +365,7 @@ pub struct ChildProcess {
 impl ChildProcess {
     /// Start the child with piped stdio in a new process group, `nice` lower than the host.
     pub fn spawn(launch: &Launch) -> io::Result<Self> {
+        goat2_engine_api::vault_fence::refuse_unasked()?;
         goat2_engine_api::process::check_working_folder(launch.cwd.as_deref())?;
         let (program, lead_args) = launch.program_and_lead_args()?;
         // No Node inspector in a child (goat2_engine_api::node_inspector). A followed npm shim's

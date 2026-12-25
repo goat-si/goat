@@ -9,8 +9,8 @@
   "handoff.action.stopping": "Arrêt...",
   "handoff.action.takeOver": "Prendre la main",
   "handoff.action.takingOver": "Prise en main…",
-  "handoff.create": "Créer le worktree",
-  "handoff.createForThread": "Créer un worktree pour ce fil",
+  "handoff.create": "Créer l'arbre de travail",
+  "handoff.createForThread": "Créer un arbre de travail pour ce fil",
   "handoff.creating": "Création…",
   "handoff.desktopAccess": "Accès au bureau : {purpose}",
   "handoff.error.takeOver": "Impossible de prendre la main sur la cible de la passation.",
@@ -41,6 +41,6 @@
   "handoff.status.opened": "En cours",
   "handoff.status.pending": "En attente",
   "handoff.status.withdrawn": "Retirée",
-  "handoff.worktreeCreated": "Worktree créé.",
-  "handoff.worktreeFailed": "Impossible de créer le worktree."
+  "handoff.worktreeCreated": "Arbre de travail créé.",
+  "handoff.worktreeFailed": "Impossible de créer l'arbre de travail."
 }

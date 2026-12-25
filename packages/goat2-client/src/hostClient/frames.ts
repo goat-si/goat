@@ -31,6 +31,10 @@ export abstract class HostClientFrames extends HostClientConnection {
       } else this.pageAnswers.push(frame);
       return;
     }
+    if (frame.type === "group_rollups") {
+      if (frame.subId === this.snapshot.state.cardsSubId) this.groupRollupsFeed.receive(frame);
+      return;
+    }
     if (frame.type === "browser_tab_owner" || frame.type === "browser_tab_owners_caught_up") {
       receiveBrowserOwnerFrame(this.browserOwnerRegistry, frame, this.snapshot.state.threads[frame.threadId]?.subId);
       return;
@@ -539,6 +543,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       if (this.foldsDescendants) this.pageReads.dropMachine(frame.machine?.nodeId);
       else this.pageReads.cancel(true);
       this.projectPages.reset(frame.machine?.nodeId);
+      this.groupRollupsFeed.reset(frame.machine?.nodeId);
       if (!frame.machine) this.pageAnswers.length = 0;
       this.platform.recordCardsReset((this.snapshot.state.cardsResets ?? 0) + 1, frame.machine?.nodeId ?? null);
       this.platform.perfHook()?.("cards_reset");

@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::{SlackChannelScope, SlackToolGate, SlackToolOptIns};
+use goat2_host_kit::fenced_files::FencedCaller;
 use serde_json::{Value, json};
 
 pub use super::tools_exec::run;
@@ -234,6 +235,8 @@ pub struct SlackCaller {
     pub lineage_connections: Vec<String>,
     /// The bot the caller's thread belongs to, when it is not the main bot (posts use its name).
     pub bot_name: Option<String>,
+    /// The caller, when it is an agent behind the Vault fence.
+    pub fenced: Option<FencedCaller>,
 }
 
 /// What the host's lineage walk notes about Slack conversations on the way to [SlackCaller].
@@ -259,6 +262,7 @@ impl SlackLineage {
             search_ok: owner && !self.shared,
             lineage_connections: self.connections,
             bot_name: None,
+            fenced: None,
         }
     }
 }
@@ -297,6 +301,8 @@ pub struct SlackToolCall<'a> {
     pub search_ok: bool,
     /// The saved user token, loaded only for `slack.search`.
     pub user_token: Option<&'a str>,
+    /// The caller, when it is an agent behind the Vault fence.
+    pub fenced: Option<&'a FencedCaller>,
 }
 
 /// Text read from Slack, framed so the agent treats it as data. Marker look-alikes inside the
@@ -485,6 +491,7 @@ impl<'a> SlackToolRuntime<'a> {
                     && caller.owner
                     && target.as_ref().is_none_or(|t| t.is_dm),
                 user_token: user_token.as_deref(),
+                fenced: caller.fenced.as_ref(),
             };
             let out = run(self.slot, &call, path, args.clone()).await?;
             if chosen.len() == 1 {

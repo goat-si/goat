@@ -11,6 +11,7 @@ import { threadPopoutsBridge } from "../desktop/threadPopouts.ts";
 import type { DesktopThreadPopoutRef } from "../env.d.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { OwnerPendingNotice } from "../host/OwnerPending.tsx";
 import { resolveThreadOpenKey, THREAD_LINK_AMBIGUOUS, threadKey } from "../host/threadIdentity.ts";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import type { ThreadCard } from "../host/wire.ts";
@@ -44,6 +45,7 @@ export function ThreadPopoutRoute({ locationOverride }: ThreadPopoutRouteProps =
     <V1TooltipProvider delay={120} closeDelay={0} timeout={400}>
       <V1I18n>
         <div data-host-shell="">
+          <OwnerPendingNotice />
           <div data-host-app="" ref={attachPanelHost}>
             <WithProviders>
               <V1AppRootOverlay>

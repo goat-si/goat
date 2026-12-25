@@ -1,14 +1,18 @@
 import { getActiveHostClient } from "../host/HostProvider.tsx";
+import { hostDraftScope } from "../host/hostIdentity.ts";
+import { joinTyped, registerTypedCarrier } from "../host/ownerHandover.ts";
 import { registerUpdateDraftFlusher, setUpdateDraftBlocker } from "../desktop/updateDraftGuard.ts";
 import { pruneDraftChips, type ComposerDraftChips } from "./composerDraftChips.ts";
 // Per-thread and new-thread persistent composer draft store (bounded, quota-safe). Storage is written by
 // composerDraftPersistence.ts (P14-6): typing waits for a 300 ms pause and then an idle period, discrete changes
 // wait only for the idle period, lifecycle transitions write synchronously, and drafts over 16 KiB live in IndexedDB.
 import type { ComposerContextRecord, QuotedMessage } from "@goat2/contracts-rs";
+import { fallbackText } from "@goat2/client/quoted-reply";
 import { sanitizeQuotedMessage } from "../quote/quotedMessage.ts";
 import { create } from "zustand";
 import {
   areContextRecordsEqual,
+  mergeContextRecords,
   pruneStaleTabContextRecords,
   sanitizeContextRecords,
 } from "./composerContextRecords.ts";
@@ -330,12 +334,27 @@ function updateKey(
 
 export function composerDraftKeyForThread(threadId: string | null): string {
   const key = threadId ?? NEW_THREAD_DRAFT_KEY;
-  const scope = getActiveHostClient()?.storageScope;
+  const scope = hostDraftScope(getActiveHostClient());
   return scope ? `${scope}:${key}` : key;
 }
 
 export function getComposerDraft(key: string): ComposerDraftEntry {
   return useComposerDraftStoreInternal.getState().byKey[key] ?? EMPTY_COMPOSER_DRAFT;
+}
+
+/** A long draft is still being read back from IndexedDB: `getComposerDraft` does not know it yet. */
+export function composerDraftLoading(key: string): boolean {
+  return persistence.loading(key);
+}
+
+/** A long draft is stored but could not be read back here. The next write of this key replaces it. */
+export function composerDraftUnread(key: string): boolean {
+  return persistence.unread(key);
+}
+
+/** Runs `run` once this draft is read back or cannot be, at once when nothing is loading. Returns a cancel. */
+export function whenComposerDraftLoaded(key: string, run: () => void): () => void {
+  return persistence.whenLoaded(key, run);
 }
 
 export function setComposerDraftText(
@@ -493,6 +512,40 @@ export function clearComposerDraft(key: string): void {
     immediatePersist: true,
   });
 }
+
+const sameQuote = (one: QuotedMessage, other: QuotedMessage) =>
+  one.messageId === other.messageId && one.excerpt === other.excerpt && one.selectedText === other.selectedText;
+
+/**
+ * What was typed under a client nobody was confirmed for goes to the window's next client. A draft that is already there
+ * stays: its text comes first and the newly typed text after it, with the pastes, chips and records of both. A draft
+ * has one recipient: the newer draft's. An earlier draft that is still being read back is waited for.
+ */
+registerTypedCarrier((from) => (to) => {
+  const [before, after] = [hostDraftScope(from), hostDraftScope(to)];
+  if (before === null || after === null) return;
+  for (const [key, typed] of Object.entries(useComposerDraftStoreInternal.getState().byKey)) {
+    if (!key.startsWith(`${before}:`)) continue;
+    const target = after + key.slice(before.length);
+    whenComposerDraftLoaded(target, () => {
+      updateKey(target, (earlier) => ({
+        // A draft holds one quote. The earlier one stays, and another one is written above the words it was chosen for.
+        text: joinTyped(earlier.text, typed.quotedMessage && earlier.quotedMessage && !sameQuote(typed.quotedMessage, earlier.quotedMessage)
+          ? fallbackText(typed.quotedMessage, typed.text)
+          : typed.text),
+        quotedMessage: earlier.quotedMessage ?? typed.quotedMessage ?? null,
+        largePastes: [...earlier.largePastes, ...typed.largePastes.filter((chip) => !earlier.largePastes.some((known) => known.contentHash === chip.contentHash))],
+        contextRecords: mergeContextRecords(earlier.contextRecords ?? [], typed.contextRecords ?? []),
+        draftChips: {
+          pullRequestChips: [...(earlier.draftChips?.pullRequestChips ?? []), ...(typed.draftChips?.pullRequestChips ?? [])],
+          skillChips: [...(earlier.draftChips?.skillChips ?? []), ...(typed.draftChips?.skillChips ?? [])],
+        },
+        botTarget: typed.botTarget ?? null,
+      }), { immediatePersist: true });
+      clearComposerDraft(key);
+    });
+  }
+});
 
 export function useComposerDraft(key: string | null) {
   const entry = useComposerDraftStoreInternal((state) =>

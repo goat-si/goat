@@ -607,6 +607,24 @@ async fn a_limited_thread_fails_over_by_itself() {
     assert!(!t.limited(&id));
 }
 
+/// Nobody chose the account, so the thread must not lose its Vault fence there.
+#[tokio::test]
+async fn a_thread_behind_the_vault_fence_passes_over_an_account_without_it() {
+    use goat2_engine_api::vault_fence::{FenceDecision, FixedFence, fence_for_this_thread};
+    let t = setup_with(&[("codex-2", "chatgpt"), ("codex-3", "chatgpt")]).await;
+    let supported = goat2_engine_api::vault_fence::VaultFenceSupport::Supported;
+    t.fake.set_vault_fence_support(supported);
+    t.fake.never_fence("codex-2");
+    let id = t.thread("mine", "codex").await;
+    let _on = fence_for_this_thread(FixedFence::new(FenceDecision::Plain).shared());
+    t.hit_limit(&id, None).await;
+    eventually("the thread goes on with another account", || {
+        t.account(&id) != "codex"
+    })
+    .await;
+    assert_eq!(t.switches(&id), ["codex-3"]);
+}
+
 #[tokio::test]
 async fn no_failover_when_the_person_does_not_let_work_move() {
     for (key, value) in [

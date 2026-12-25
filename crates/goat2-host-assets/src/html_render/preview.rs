@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::{HtmlRenderError, MAX_HTML_LENGTH, MAX_PATH_LENGTH, Source, scan};
+use super::{HtmlRenderError, MAX_HTML_LENGTH, MAX_PATH_LENGTH, Reach, Source, scan};
 
 /// v1 `mcp/toolkits/html/tools.ts`: preview's optional arguments.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -77,6 +77,15 @@ pub fn prepare(
     internal: Option<&Path>,
     allow_local_images: bool,
 ) -> Result<(String, Vec<String>), HtmlRenderError> {
+    prepare_for(source, Reach::unfenced(internal), allow_local_images)
+}
+
+/// [prepare] with the files that the caller can reach.
+pub fn prepare_for(
+    source: Source,
+    reach: Reach<'_>,
+    allow_local_images: bool,
+) -> Result<(String, Vec<String>), HtmlRenderError> {
     let html = match source {
         Source::Html(html) => {
             if html.len() > MAX_HTML_LENGTH {
@@ -84,7 +93,7 @@ pub fn prepare(
             }
             html
         }
-        Source::Path(path) => super::read_page_file(&path, internal)?,
+        Source::Path(path) => super::read_page_file_for(&path, reach)?,
     };
     // Metric-compatible fallback font stack for headless screenshot capture.
     let bootstrap = format!(
@@ -93,7 +102,7 @@ pub fn prepare(
     );
     let page = scan::inject_bootstrap(&html, &bootstrap);
     if allow_local_images {
-        super::inline_local_images(&page, internal)
+        super::inline_local_images(&page, reach)
     } else {
         let mut seen = std::collections::HashSet::new();
         let missing = scan::find_local_images(&page)

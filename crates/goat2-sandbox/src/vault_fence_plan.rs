@@ -6,6 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::paths::{self, Found, can_be_replaced, holds, is_inside, is_missing, passed, real_path};
+use super::session::{self, Leading};
 use super::{
     FenceDataDir, FenceMount, FencePlan, FenceRefusal, FenceUnavailable, HiddenKind, HiddenPath,
     VaultFencePolicy,
@@ -37,6 +38,8 @@ struct DataFolders {
     absent: BTreeSet<PathBuf>,
     /// What lies at some of the absent ones instead. It is hidden, so that no one can use the name.
     in_the_way: BTreeMap<PathBuf, HiddenKind>,
+    /// The covers that are not the host's own and that a link leads to.
+    leading: Vec<Leading>,
 }
 
 impl DataFolders {
@@ -121,6 +124,7 @@ pub(crate) fn plan_for_homes(
         }
     }
 
+    let mut leading: Vec<Leading> = data.leading.clone();
     let mut denied = BTreeSet::new();
     let mut existing: BTreeMap<PathBuf, HiddenKind> = BTreeMap::new();
     let secrets = (policy.secret_paths.iter()).chain(&policy.control_paths);
@@ -147,6 +151,28 @@ pub(crate) fn plan_for_homes(
             Found::At(real) if real.is_dir() => (real, HiddenKind::Folder),
             Found::At(real) => (real, HiddenKind::File),
         };
+        let is_needed = || {
+            let near = |other: &PathBuf| path.starts_with(other) || other.starts_with(&path);
+            is_home_or_system(&path, homes)
+                || covers.iter().chain(&protected).any(near)
+                || (policy.workspaces.iter())
+                    .any(|work| real_path(work).is_ok_and(|work| work.starts_with(&path)))
+        };
+        let entry = entry_itself(given)?;
+        // Only on Linux, where agents can make such a name and no session counts as enforced: what the link leads to stays
+        // reachable. On macOS nobody behind the fence can make it, and the session is refused.
+        let (path, kind) = if cfg!(target_os = "linux")
+            && !is_secret
+            && kind == HiddenKind::Folder
+            && entry != path
+            && entry.is_symlink()
+            && is_needed()
+        {
+            // An agent may have aimed the name of a service there, to stop later sessions.
+            (entry, HiddenKind::Link)
+        } else {
+            (path, kind)
+        };
         if kind == HiddenKind::Folder && is_home_or_system(&path, homes) {
             if is_own {
                 return Err(FenceRefusal::unsupported(format!(
@@ -164,6 +190,12 @@ pub(crate) fn plan_for_homes(
             })
         {
             continue;
+        }
+        if is_secret && entry_itself(given)? != path {
+            leading.push(Leading {
+                link: given.clone(),
+                target: path.clone(),
+            });
         }
         denied.insert(path.clone());
         existing.insert(path, kind);
@@ -191,6 +223,20 @@ pub(crate) fn plan_for_homes(
             protected.insert(target.clone());
         }
     }
+    leading.extend((links.iter()).filter(|(_, (_, read_only))| *read_only).map(
+        |(link, (target, _))| Leading {
+            link: link.clone(),
+            target: target.clone(),
+        },
+    ));
+    // What lies in a data folder is hidden there anyway.
+    leading.retain(|to| !covers.iter().any(|cover| inside(&to.target, cover)));
+
+    let writable = own_writable(&shown, &links, &own);
+    let startup = session::startup(policy, |folder| {
+        is_home_or_system(folder, homes) || writable.iter().any(|own| holds(folder, own))
+    })?;
+    protected.extend(startup.protected);
     denied.extend(data.absent.iter().cloned());
     denied.extend(data.in_the_way.keys().cloned());
     existing.extend(data.in_the_way.clone());
@@ -221,13 +267,17 @@ pub(crate) fn plan_for_homes(
         .chain(existing.keys())
         .map(|path| identity(path))
         .collect::<Result<_, _>>()?;
+    let mounts = ordered(steps);
+    session::check_workspaces(policy, &leading, &mounts)?;
     Ok(FencePlan {
-        mounts: ordered(steps),
+        mounts,
         hidden,
         aliases: data.aliases,
         denied: denied.into_iter().collect(),
         denied_loopback_ports: policy.denied_loopback_ports.clone(),
         host_program: policy.host_program.clone(),
+        startup: startup.names.into_iter().collect(),
+        startup_parents: startup.parents.into_iter().collect(),
     })
 }
 
@@ -308,6 +358,12 @@ fn add_data_folder(
         }
         Found::At(real) => match check_data_folder(given, &real, homes) {
             Ok(()) => {
+                if !is_own && entry_itself(given)? != real {
+                    data.leading.push(Leading {
+                        link: given.clone(),
+                        target: real.clone(),
+                    });
+                }
                 if *given != real {
                     data.aliases.push((given.clone(), real.clone()));
                 }
@@ -332,7 +388,7 @@ fn add_data_folder(
 }
 
 /// `given` below its resolved folder. If it is a link, this is the link.
-fn entry_itself(given: &Path) -> Result<PathBuf, FenceRefusal> {
+pub(super) fn entry_itself(given: &Path) -> Result<PathBuf, FenceRefusal> {
     let (Some(parent), Some(name)) = (given.parent(), given.file_name()) else {
         return Ok(given.to_path_buf());
     };
@@ -354,6 +410,7 @@ fn pins(
                 .chain(&policy.secret_paths)
                 .chain(&policy.control_paths)
                 .chain(&policy.hidden_sockets)
+                .chain(&policy.startup_paths)
                 .filter(|path| !data.is_absent(path))
                 .map(PathBuf::as_path),
         );
@@ -401,11 +458,11 @@ fn identity(path: &Path) -> Result<HiddenPath, FenceRefusal> {
     })
 }
 
-fn cannot(what: &str, path: &Path, err: &io::Error) -> FenceRefusal {
+pub(super) fn cannot(what: &str, path: &Path, err: &io::Error) -> FenceRefusal {
     FenceRefusal::unsupported(format!("cannot {what} {path:?}: {err}"))
 }
 
-fn find(path: &Path) -> Result<Found, FenceRefusal> {
+pub(super) fn find(path: &Path) -> Result<Found, FenceRefusal> {
     paths::find(path).map_err(|err| cannot("resolve", path, &err))
 }
 
@@ -503,17 +560,26 @@ fn keep_own_writable(
     links: &mut BTreeMap<PathBuf, (PathBuf, bool)>,
     own: &BTreeSet<PathBuf>,
 ) {
-    let writable: Vec<PathBuf> = (shown.iter())
-        .map(|(path, read_only)| (path, path, read_only))
-        .chain((links.iter()).map(|(path, (target, read_only))| (path, target, read_only)))
-        .filter(|(path, _, read_only)| !**read_only && own.contains(*path))
-        .map(|(_, folder, _)| folder.clone())
-        .collect();
+    let writable = own_writable(shown, links, own);
     links.retain(|path, (target, read_only)| {
         own.contains(path)
             || !*read_only
             || !(writable.iter()).any(|own| holds(target, own) || holds(own, target))
     });
+}
+
+/// The folders of the host's own data folder that the agent writes to, where they really are.
+fn own_writable(
+    shown: &BTreeMap<PathBuf, bool>,
+    links: &BTreeMap<PathBuf, (PathBuf, bool)>,
+    own: &BTreeSet<PathBuf>,
+) -> Vec<PathBuf> {
+    (shown.iter())
+        .map(|(path, read_only)| (path, path, read_only))
+        .chain((links.iter()).map(|(path, (target, read_only))| (path, target, read_only)))
+        .filter(|(path, _, read_only)| !**read_only && own.contains(*path))
+        .map(|(_, folder, _)| folder.clone())
+        .collect()
 }
 
 /// Refuse a visible folder that equals, contains or lies in a hidden one. The one exception is a whole data
