@@ -353,7 +353,7 @@ export function enqueueLiveVoiceWorkNotice(id: string, summary: string): void {
 }
 
 /** A sibling thread finished: one card in the transcript, and a spoken notice when the line is quiet. */
-export function noteLiveVoiceThreadFinished(thread: { readonly id: string; readonly title: string; readonly status: string; readonly seq: number }): void {
+export function noteLiveVoiceThreadFinished(thread: { readonly id: string; readonly title: string; readonly notice: string; readonly seq: number }): void {
   if (!isLiveVoiceSessionActive()) return;
   upsertLiveActivity("notice:" + thread.id + ":" + thread.seq, {
     activity: "notice",
@@ -361,7 +361,7 @@ export function noteLiveVoiceThreadFinished(thread: { readonly id: string; reado
     title: { key: "liveVoiceOrb.cardNoticeFinished", params: { thread: thread.title } },
     target: { threadId: thread.id, title: thread.title },
   });
-  enqueueLiveVoiceWorkNotice(`${thread.id}:${thread.seq}`, `Thread "${thread.title}" finished (${thread.status}).`);
+  enqueueLiveVoiceWorkNotice(`${thread.id}:${thread.seq}`, thread.notice);
 }
 
 const approvals = createLiveToolApprovals({

@@ -5,9 +5,10 @@
 import { lazy, Suspense, useRef, useState } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { useClient } from "../host/HostProvider.tsx";
+import { threadKey } from "../host/threadIdentity.ts";
 import { threadSendTarget } from "../bot-home/poolMainBot.ts";
 import { webT } from "../i18n/index.ts";
-import { buildLiveVoiceContextDelta, redactVoiceContextText } from "./liveVoiceContext.ts";
+import { buildLiveVoiceContextDelta, liveVoiceFinishedNotice, redactVoiceContextText } from "./liveVoiceContext.ts";
 import {
   followLiveVoiceThread,
   getLiveVoiceSnapshot,
@@ -131,14 +132,15 @@ export function LiveVoiceWorkspaceHost({
         const prevRunning = runningCardsRef.current;
         const nextRunning = new Set<string>();
         for (const card of Object.values(cards)) {
+          const key = threadKey(card.id, card.machine);
           if (card.status === "running") {
-            nextRunning.add(card.id);
-          } else if (prevRunning.has(card.id) && card.id !== threadId) {
+            nextRunning.add(key);
+          } else if (prevRunning.has(key) && key !== threadId) {
             // A sibling thread finished: one card in the transcript, spoken when the line is quiet.
             noteLiveVoiceThreadFinished({
-              id: card.id,
+              id: key,
               title: redactVoiceContextText(card.title || card.id).slice(0, 64),
-              status: card.status,
+              notice: liveVoiceFinishedNotice(card),
               seq: card.appliedSeq,
             });
           }
