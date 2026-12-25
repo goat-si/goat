@@ -13,6 +13,7 @@ use goat2_host_projects::vault_fence::{
     Chosen, FenceConfig, HostEnv, Running, ThreadVaultFence, VaultFence,
     vault_fence_for_this_thread,
 };
+use goat2_host_testkit as _;
 
 const CANARY: &str = "canary-9c41";
 

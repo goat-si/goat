@@ -478,3 +478,27 @@ fn shortcuts_do_not_run() {
     let ran = fixture.run(&fixture.policy(&[1]), script);
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "runs\nend\n");
 }
+
+/// `/usr/bin/git` starts what a file in the folder for temporary files names, also when somebody outside the fence starts it.
+#[test]
+fn nobody_changes_which_git_the_system_starts() {
+    let fixture = Fixture::new();
+    let asked = Command::new("/usr/bin/getconf")
+        .arg("DARWIN_USER_TEMP_DIR")
+        .output()
+        .unwrap();
+    let folder = String::from_utf8(asked.stdout).unwrap();
+    let file = format!("{}/xcrun_db", folder.trim_end().trim_end_matches('/'));
+    // Harmless when one of them works.
+    fixture.all_fail(&[
+        format!("touch {file}"),
+        format!("ln {file} {file}-goat-test && rm {file}-goat-test && touch {file}"),
+    ]);
+    let ran = fixture.run(&fixture.policy(&[1]), "/usr/bin/git --version");
+    assert!(
+        String::from_utf8_lossy(&ran.stdout).contains("git version"),
+        "{ran:?}"
+    );
+    let beside = format!("touch {file}-goat-test && rm {file}-goat-test");
+    assert!(fixture.run(&fixture.policy(&[1]), &beside).status.success());
+}

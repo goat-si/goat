@@ -143,10 +143,10 @@ impl CredentialedGit {
                 .kill_on_drop(true);
             #[cfg(unix)]
             command.process_group(0);
-            let mut start = || {
-                spawn_locked(|| command.spawn())
-                    .map(|child| (child, goat2_engine_api::spawn_guard::ProcessTree::default()))
-            };
+            // Windows: git and what it starts share a job from the first moment, because a git that is only a wrapper
+            // starts the real one, which has the authorization too.
+            let mut start =
+                || ProcessTree::spawn(command, |command| spawn_locked(|| command.spawn()));
             match &self.fence {
                 Some(fence) => fence.run(start).unwrap_or_else(|error| {
                     refuse(error);
@@ -183,14 +183,9 @@ impl CredentialedGit {
             (_, Some(error)) => return Err(GhError::Fence(error)),
             (started, None) => started.map_err(|_| GhError::Request)?.ignore_errors(),
         };
-        // The command is not used: the child runs already, and its tree is its process group.
-        let mut none = tokio::process::Command::new(program);
-        none.no_console_window();
-        let (child, tree) =
-            ProcessTree::spawn(&mut none, |_| Ok(started.child)).map_err(|_| GhError::Request)?;
         let running = Running {
-            child,
-            tree,
+            child: started.child,
+            tree: started.tree,
             reaped: false,
         };
         Ok((running, started.is_fenced))

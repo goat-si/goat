@@ -43,6 +43,8 @@ mod settings;
 
 /// The interpreters that the providers' programs are written for. The names of those programs come with [Chosen].
 const INTERPRETERS: &[&str] = &["bun", "deno", "node", "python3"];
+/// Programs that GOAT gives a saved credential.
+const WITH_CREDENTIALS: &[&str] = &["gh", "git"];
 /// Programs of version managers. Each starts another program, which its own settings name.
 const CHOOSERS: &[&str] = &[
     "mise",

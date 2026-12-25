@@ -1,6 +1,7 @@
 //! The live backend's OpenCodex Desktop headless update and Claude Code direct retry (#4748, OpenCodex
 //! update --desktop).
 
+use super::live_backend_fence::FencedUpdate;
 use super::*;
 
 impl LiveFleetBackend {
@@ -112,7 +113,7 @@ impl LiveFleetBackend {
         login_path: &str,
         windows: bool,
         wait: Result<Duration, String>,
-        hold: Option<Box<dyn std::any::Any + Send>>,
+        fenced: Option<&FencedUpdate>,
     ) -> Option<Result<ScriptOutput, String>> {
         if !windows {
             let retry = runtime_install::claude_direct_retry(install, login_path)?;
@@ -120,10 +121,16 @@ impl LiveFleetBackend {
                 Ok(wait) => wait,
                 Err(why) => return Some(Err(why)),
             };
-            let script = match locked_program(install) {
-                Some(program) => under_cli_lock(&retry.script, program, wait),
+            let script = match fenced.map(|fenced| fenced.around(install, &retry.script)) {
+                Some(Ok(script)) => script,
+                Some(Err(why)) => return Some(Err(why)),
                 None => retry.script,
             };
+            let script = match locked_program(install) {
+                Some(program) => under_cli_lock(&script, program, wait),
+                None => script,
+            };
+            let hold = fenced.map(FencedUpdate::hold);
             return Some(
                 self.run_update_script(target, &install.row, &script, wait, hold)
                     .await,

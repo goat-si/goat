@@ -129,3 +129,43 @@ async fn a_credential_lies_in_a_hidden_folder_while_a_fence_is_installed() {
     drop(folder);
     assert!(!path.exists());
 }
+
+/// Being behind the fence does not keep a program from handing its credential on.
+#[tokio::test]
+async fn a_program_that_agents_can_change_gets_no_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    let program = program(&folder);
+    let token = |command: &mut Command| {
+        command.env("ADDED", "token");
+    };
+    let (fence, _seen) = FakeFence::working().with_writable(&folder).on_this_thread();
+    let started = start_while(|| true, &program, &folder, &[], false, token, plain).await;
+    let error = started.err().expect("nothing starts");
+    assert!(refusal(&error).is_some(), "{error}");
+    assert!(fence.starts().is_empty());
+    // Without a credential it starts, behind the fence.
+    let started = start(&program, &folder, &[], false, |_: &mut Command| {}, plain).await;
+    assert!(said(started).await.2);
+}
+
+/// gh starts git, and git its helpers.
+#[tokio::test]
+async fn a_program_with_a_credential_finds_only_programs_that_agents_cannot_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    let program = folder.join("gh");
+    goat2_engine_api::spawn_guard::create_locked(|| {
+        std::fs::write(&program, "#!/bin/sh\necho \"$PATH\"\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    });
+    let (_fence, _seen) = FakeFence::working().on_this_thread();
+    let expected = program::unchangeable_path().unwrap();
+    let own = |command: &mut Command| {
+        command.env("PATH", "/planted:/usr/bin:/bin");
+    };
+    let started = start_while(|| true, &program, &folder, &[], false, own, plain).await;
+    assert_eq!(said(started).await.0.trim_end(), expected.to_str().unwrap());
+    let started = start(&program, &folder, &[], false, own, plain).await;
+    assert_eq!(said(started).await.0, "/planted:/usr/bin:/bin\n");
+}

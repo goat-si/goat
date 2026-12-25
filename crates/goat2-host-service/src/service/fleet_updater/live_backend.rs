@@ -540,7 +540,8 @@ impl LiveFleetBackend {
         Ok(cmd)
     }
 
-    /// Runs a read-only runtime script (probe, version, role), stopped at `timeout`.
+    /// Runs a read-only runtime script (probe, version, role), stopped at `timeout`. On this machine it starts whatever has the
+    /// name of a runtime, which agents can have put there, so with a Vault fence it runs behind it.
     pub(super) async fn run_runtime_script(
         &self,
         target: &FleetTarget,
@@ -549,14 +550,18 @@ impl LiveFleetBackend {
     ) -> Result<ScriptOutput, String> {
         let mut cmd = self.runtime_command(target, script)?;
         cmd.kill_on_drop(true);
-        // Spawned under the spawn lock (macOS close-on-exec race, docs/lanes/goat2_spawn_cloexec.md).
-        let output = tokio::time::timeout(
-            timeout,
-            goat2_engine_api::spawn_guard::tokio_output_in_tree(&mut cmd),
-        )
-        .await
-        .map_err(|_| format!("the command timed out after {}s", timeout.as_secs()))?
-        .map_err(|e| format!("could not start the command: {e}"))?;
+        let output = async {
+            if target.is_local {
+                goat2_host_kit::fenced_start::output_behind_fence(&mut cmd).await
+            } else {
+                // Spawned under the spawn lock (macOS close-on-exec race, docs/lanes/goat2_spawn_cloexec.md).
+                goat2_engine_api::spawn_guard::tokio_output_in_tree(&mut cmd).await
+            }
+        };
+        let output = tokio::time::timeout(timeout, output)
+            .await
+            .map_err(|_| format!("the command timed out after {}s", timeout.as_secs()))?
+            .map_err(|e| format!("could not start the command: {e}"))?;
         Ok(ScriptOutput::from(output))
     }
 
@@ -572,7 +577,7 @@ impl LiveFleetBackend {
         wait: Duration,
         hold: Option<Box<dyn std::any::Any + Send>>,
     ) -> Result<ScriptOutput, String> {
-        let command = self.runtime_command(target, script);
+        let command = self.unfenced_command(target, script).await;
         self.run_update_child(target, row, command, wait, hold)
             .await
     }
@@ -713,11 +718,16 @@ impl LiveFleetBackend {
             .as_ref()
             .filter(|_| target.is_local)
             .map(|dir| dir.join(runtime_install::RECORD_FILE));
-        let script = runtime_install::probe_script(
-            record.as_deref(),
-            target.is_local,
-            self.runtime_app_dirs.as_deref(),
-        );
+        let app_dirs = self.runtime_app_dirs.as_deref();
+        // Behind the Vault fence nobody can read the record.
+        let is_fenced = target.is_local && goat2_engine_api::vault_fence::active().is_some();
+        let own_record = (record.as_deref())
+            .filter(|_| is_fenced)
+            .map(|file| std::fs::read_to_string(file).unwrap_or_default());
+        let script = match &own_record {
+            Some(text) => runtime_install::fenced_probe_script(text, app_dirs),
+            None => runtime_install::probe_script(record.as_deref(), target.is_local, app_dirs),
+        };
         let out = self
             .run_runtime_script(target, &script, self.command_timeout)
             .await?;
@@ -728,7 +738,11 @@ impl LiveFleetBackend {
                 out.failure()
             ));
         }
-        let facts = runtime_install::parse_probe(&out.stdout);
+        let mut facts = runtime_install::parse_probe(&out.stdout);
+        if let Some(text) = &own_record {
+            // Not as the script printed it, because an agent can have added to that.
+            facts.record = runtime_install::parse_record(text);
+        }
         let login_path = match &facts.record {
             Some(record) => Some(record.login_path.clone()),
             // This host's own PATH is its login-shell PATH (goat2-host hydrates it at start).

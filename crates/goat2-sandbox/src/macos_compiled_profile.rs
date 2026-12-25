@@ -10,10 +10,12 @@
 //! The functions of the system library behind this are not documented. They are looked up while the launcher runs, and
 //! without them it loads the text as always.
 
+#[cfg(any(target_os = "macos", test))]
 use sha2::{Digest, Sha256};
 
 /// The largest compiled form that is accepted, with its digest. Real ones have some kilobytes.
 pub const MAX_COMPILED_PROFILE_BYTES: usize = 1024 * 1024;
+#[cfg(any(target_os = "macos", test))]
 const DIGEST_BYTES: usize = 32;
 
 /// What [enter](crate::macos_vault_fence::enter_vault_fence_with) loaded.
@@ -23,11 +25,13 @@ pub enum ProfileForm {
     Compiled,
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn digest(text: &str) -> [u8; DIGEST_BYTES] {
     Sha256::digest(text.as_bytes()).into()
 }
 
 /// The digest of `text` and then `bytecode`, as the host keeps and sends it.
+#[cfg(any(target_os = "macos", test))]
 fn join(text: &str, bytecode: &[u8]) -> Vec<u8> {
     let mut out = digest(text).to_vec();
     out.extend_from_slice(bytecode);
@@ -35,6 +39,7 @@ fn join(text: &str, bytecode: &[u8]) -> Vec<u8> {
 }
 
 /// The bytecode in `compiled`, when that was made from `text`.
+#[cfg(any(target_os = "macos", test))]
 fn bytecode_for<'a>(text: &str, compiled: &'a [u8]) -> Option<&'a [u8]> {
     if compiled.len() > MAX_COMPILED_PROFILE_BYTES {
         return None;

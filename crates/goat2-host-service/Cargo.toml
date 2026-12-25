@@ -54,6 +54,7 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage
 goat2-host-testkit.workspace = true
 # A Vault fence of a test's own (service/fleet_updater/live_backend_fence.rs).
 goat2-engine-api = { workspace = true, features = ["test-support"] }
+goat2-host-kit = { workspace = true, features = ["test-support"] }
 axum.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

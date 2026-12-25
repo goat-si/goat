@@ -7,7 +7,9 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::{FenceFailure, FenceRequest, FenceScope, FenceStartError, HostFence, installed};
+use super::{
+    FenceFailure, FenceRequest, FenceScope, FenceStartError, HostFence, UnfencedStart, installed,
+};
 
 /// The programs [system] knows. All of them belong to the operating system. Git's credential helpers are not among them,
 /// because git finds them itself, behind the fence.
@@ -67,17 +69,44 @@ pub fn unchangeable(name: impl AsRef<Path>) -> io::Result<PathBuf> {
     let Some(fence) = installed() else {
         return Ok(name.to_path_buf());
     };
-    let is_bare = name.file_name() == Some(name.as_os_str());
-    let mut of_system = SYSTEM_FOLDERS
-        .iter()
-        .map(|folder| Path::new(folder).join(name));
-    if is_bare
-        && let Some(path) = of_system.find(|path| crate::path_env::runnable(path) == Some(true))
-        && !fence.agent_writable(&path)
-    {
+    if let Some(path) = of_system(fence.as_ref(), name) {
         return Ok(path);
     }
     find(name, None, None).map(|found| found.path)
+}
+
+/// The program for a start that gets a credential in its environment, which has to be the one that a person installed: the
+/// system's own, or else the one that was written down when the fence went on. Being behind the fence is not enough there,
+/// because a program of an agent would hand the credential on. None without an installed fence. It reads files.
+///
+/// Give it [unchangeable_path] as its `PATH`, because it hands the credential to what it starts.
+pub fn for_credential(name: &Path) -> io::Result<Option<UnfencedStart>> {
+    let Some(fence) = installed() else {
+        return Ok(None);
+    };
+    if let Some(program) = of_system(fence.as_ref(), name) {
+        let args = Vec::new();
+        return Ok(Some(UnfencedStart { program, args }));
+    }
+    match (fence.unfenced_start(name, &[])).map_err(io::Error::other)? {
+        Some(start) => Ok(Some(start)),
+        // Nobody is held back here.
+        None => Ok(Some(UnfencedStart {
+            program: find(name, None, None)?.path,
+            args: Vec::new(),
+        })),
+    }
+}
+
+/// The system's own program of this name, unless agents can change it.
+fn of_system(fence: &dyn HostFence, name: &Path) -> Option<PathBuf> {
+    if name.file_name() != Some(name.as_os_str()) {
+        return None;
+    }
+    (SYSTEM_FOLDERS.iter())
+        .map(|folder| Path::new(folder).join(name))
+        .find(|path| crate::path_env::runnable(path) == Some(true))
+        .filter(|path| !fence.agent_writable(path))
 }
 
 /// The folders of this process's `PATH` in which agents can put nothing. For a program that looks others up itself and runs without

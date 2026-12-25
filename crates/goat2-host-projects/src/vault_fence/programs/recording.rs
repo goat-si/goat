@@ -21,7 +21,7 @@ use goat2_engine_api::vault_fence::{
 };
 
 use super::super::tools::Tool;
-use super::{INTERPRETERS, Kind, Look, Programs, State};
+use super::{INTERPRETERS, Kind, Look, Programs, SYSTEM_PATH, State, WITH_CREDENTIALS};
 
 impl State {
     fn note_sources(&mut self, chosen: &Chosen) {
@@ -87,9 +87,16 @@ impl Programs {
         self.write_settings(&mut state, &chosen.settings);
         // A script needs its interpreter to be on the list.
         let known = (INTERPRETERS.iter().copied()).chain(Tool::ALL.map(Tool::name));
+        // The system's own is taken first and needs no entry (goat2_engine_api::vault_fence::program::for_credential).
+        let with_credentials = (WITH_CREDENTIALS.iter().copied()).filter(|name| {
+            let of_system =
+                path_env::executable_candidates(Path::new(name), Some(SYSTEM_PATH.as_ref()));
+            of_system.is_empty()
+        });
         let bare = (chosen.programs.iter()).filter_map(|choice| bare_name(&choice.path));
         let mut names: Vec<&str> = Vec::new();
         for name in known
+            .chain(with_credentials)
             .chain(chosen.names.iter().map(String::as_str))
             .chain(bare)
         {

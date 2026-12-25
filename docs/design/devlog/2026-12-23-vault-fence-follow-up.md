@@ -256,7 +256,8 @@ A fenced program there can also end other programs of the same user. Both are re
 NOT RUN: Linux on aarch64, kernels with Landlock below 6, real container and display services, and the packaged app.
 ## 5. Handover (2026-12-25)
 
-SV-6B is not finished. There is no PR, `VAULT_FENCE_READY` is false, and nothing reports `Enforced`.
+The code of SV-6B is complete, and `VAULT_FENCE_READY` is still false. So the setting does nothing yet and no session reports
+`Enforced`. Section 6 says what has to happen before that changes.
 
 DONE
 
@@ -293,21 +294,21 @@ REMAINING
   app folder is read-only. `crontab` and `at` do not start behind the fence.
 - [x] Other programs: `aws`, `op`, device tools, the helpers that keep the machine awake and the Pen supervisor run without the
   fence only when agents cannot change them. ssh runs behind it.
-- [ ] A test that lists every program start of the host with a reason.
+- [x] A test that lists every program start of the host with a reason (`crates/goat2-host/tests/vault_fence_starts.rs`). It finds the
+  places and does not prove that each of them asks.
 - Limits: in the person's own Chrome one request can reach a blocked port before the tab closes. Programs of the person that take
   commands over a socket of their own, such as a terminal with remote control or an editor server, are not covered. Building
   an app for the simulator from a fenced session may fail, which was not measured.
-- [ ] Engines: Codex through the launcher with the MCP-only listener, Claude with `--setting-sources user` last, every unfenced
+- [x] Engines: Codex through the launcher with the MCP-only listener, Claude with `--setting-sources user` last, every unfenced
   start asks `account_refusal` and passes its arguments and homes.
-- [ ] Codex home: a session works with its settings read-only (measured with 0.179.0 on macOS, a fake model and no sign-in). Codex
+- [x] Codex home: a session works with its settings read-only (measured with 0.179.0 on macOS, a fake model and no sign-in). Codex
   marks a project as trusted by itself, so sessions in other access modes then start the MCP servers of the project's
   `.codex/config.toml`. Passing `projects={"<path>"={trust_level="untrusted"}}` turned that off in every mode tried.
-- [ ] Phase 4: refusals by tool, `workflow.run`, `project.clone` with a target folder, marks on child threads and schedules, restart
+- [x] Phase 4: refusals by tool, `workflow.run`, `project.clone` with a target folder, marks on child threads and schedules, restart
   when the access mode changes, refusal of other providers.
-- [ ] Phase 5: fenced sessions end before an update switches links.
-- [ ] Phase 6: `automatic_vault_use_allowed` reads the real status, the settings page, live tests, activation.
-- [ ] An independent review of the whole branch. The last two P1 fixes of phase 2 (`4da0fef04b`) and all of phase 3 have had none
-  after they were built.
+- [x] Phase 5: fenced sessions end before an update switches links.
+- [x] Phase 6: `automatic_vault_use_allowed` reads the real status, the settings page, live tests. Activation is open.
+- [x] An independent review of the whole branch, see section 6.
 
 Verified on macOS 26.6.2 for git, browser and programs: Clippy of the changed crates with `-D warnings`, their tests, 34 tests with the
 real launcher in `goat2-sandbox` and 14 in `goat2-host`, ratchets with unchanged limits, parity and discipline. Four tests fail there for
@@ -315,3 +316,45 @@ other reasons, in code this branch does not change: an upload path test (`/var` 
 refused connection arrives as a timeout), a sandbox test without `HOME`, and under load a checkpoint test with a 250 ms limit.
 
 NOT RUN: the merged tree on Linux or Windows, PR Fast Gate.
+
+## 6. Review of the whole branch (2026-12-25)
+
+Two independent reviewers (Opus 5.6, high) read the branch at `24f1219fb4` and found one P0 and six P1. All are fixed, and every
+fix that can be tested on macOS has a test that fails without it.
+
+| Found | Fixed |
+|---|---|
+| P0: the check for updates of the command line tools started every program with the name of a runtime from the login shell's `PATH` | On this machine the check runs behind the fence. It gets the record of the login `PATH` in its text, because nobody reads the data folder there |
+| P0, second half: an update ran npm, bun and others from folders in which agents work | It runs only programs that count as unchanged since the fence went on, else it is refused with the reason |
+| P1: a planted `gh` or `git` got a saved forge token | `gh` and `git` are written down when the fence goes on. A start with a credential takes that one or the system's own, and finds only unchangeable programs on its `PATH` |
+| P1 (Linux): the look for updates kept its own session alive, so no update could begin | It holds a weak link to the session |
+| P1: `thread_group.spawn` and `continueFrom` passed the rules for other machines and threads without the fence | Each task is checked like `task.create`, and `continueFrom` like `thread.send` |
+| P1: full access chosen during a start gave a turn without the fence | The decision is compared again when the start is done, and a thread that a fenced agent made is asked before every turn |
+| P1: `screen.phone()` was open, and a simulator shares this Mac's network | Refused for fenced threads, here and on other machines |
+
+Found while fixing: `~/.npmrc`, `~/.bunfig.toml` and `~/.curlrc` are open to agents and can name another registry or shell. Installs and
+updates by GOAT run without the fence, so they read none of them now. Only the `prefix` of npm is taken over. A private registry or a
+proxy in these files does not count for them while the fence is on.
+
+Also found: `/usr/bin/git` on macOS starts the program that `xcrun_db` in the user's temporary folder names, and a fenced agent could
+write that file. So a program outside the fence, such as Claude, would have started an agent's `git`. The file is read-only for
+fenced agents now. Measured on macOS 26.6.2: git works behind the fence with it, with and without an entry in the file. When an
+entry is missing, git looks for it again each time (2.5 s for a full look, with messages on its error output) until git runs once
+outside the fence. That can happen after the system cleared the folder. GOAT does not start developer tools by itself to avoid it.
+
+Consequences while the fence is on:
+
+- Updates in GOAT are refused for tools from Homebrew and Vite+, because agents can change `brew` and `vp`. The message says so.
+- An agent cannot detach a thread from the one that started it.
+- An update of GOAT also ends commands that agents left in the background. The signed updater checks the release first.
+- When `gh` comes from Homebrew, its packages are read-only for fenced agents, as with node before.
+
+Left as it is, on purpose: a post on a board, like a report to another machine, can wake a thread without the fence. The wake holds only
+numbers that GOAT wrote. What the agent posted is read there as data, never as an instruction.
+
+Before `VAULT_FENCE_READY` becomes true:
+
+- [ ] The two tests for keyboard and mouse (`vault_fence_macos_input`) on the final code, started from a program with the Accessibility
+  permission. They passed at `8e1b8165a4`. On the final code the control without the fence could not send input, because the
+  program that ran it has no such permission.
+- [ ] Measure whether a fenced agent can use the socket of the phone helper in the temporary folder.

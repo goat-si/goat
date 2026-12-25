@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use goat2_contracts::{ProviderInstallPhase, ProviderInstallState};
-use goat2_engine_api::vault_fence::program::unchangeable_path;
 use goat2_engine_api::vault_fence::{
     HostFence, InstallHold, ProgramRefusal, begin_install, installed, is_from_own_device,
 };
+use goat2_host_kit::fenced_start::installer::installer;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::ProviderRefusal;
@@ -32,31 +32,10 @@ pub(super) async fn hold(
         .map_err(ProviderRefusal::NotAllowed)
 }
 
-/// The first line of an installer's script. The login shell gives it a `PATH` with folders in which agents work, and it runs without
-/// the fence. So it gets only the ones where they cannot put anything, and last the folder of the `npm` that was written down.
-/// Empty without a fence.
-pub(super) fn path_line() -> String {
-    let safe = goat2_engine_api::vault_fence::active()
-        .and_then(|fence| Some((fence, unchangeable_path()?)));
-    let Some((fence, safe)) = safe else {
-        return String::new();
-    };
-    let mut path = safe.to_string_lossy().into_owned();
-    // The first of its name on PATH, as it was found when the fence went on.
-    let npm = fence.unfenced_start(Path::new("npm"), &[]);
-    if let Ok(Some(start)) = npm {
-        let script = start
-            .args
-            .first()
-            .map_or(start.program.clone(), PathBuf::from);
-        for file in [&start.program, &script] {
-            if let Some(folder) = file.parent().and_then(Path::to_str) {
-                path = format!("{path}:{folder}");
-            }
-        }
-    }
-    let quoted = path.replace('\'', r"'\''");
-    format!("PATH='{quoted}'\nexport PATH\n")
+/// The first lines of an installer's script, which runs without the fence. The login shell gives it a `PATH` with folders in which
+/// agents work. `work` is as for [installer]. Empty without a fence.
+pub(super) fn first_lines(work: Option<&str>) -> String {
+    installer(&[Path::new("npm")], work).map_or_else(String::new, |made| made.lines)
 }
 
 /// An install that runs while the fence is on. Dropping it lets agents start again, whatever became of the install.

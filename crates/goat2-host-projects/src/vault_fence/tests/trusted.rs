@@ -439,3 +439,22 @@ fn what_an_older_session_could_change_is_not_recorded_when_the_setting_goes_on()
         .unwrap();
     third.programs.claim_home(&account).unwrap();
 }
+
+/// The program for a saved credential is the one that was there, also when an agent puts another one before it.
+#[test]
+fn gh_is_written_down_and_a_planted_one_is_passed_over() {
+    let host = Host::new();
+    let gh = host.home.join("tools/bin/gh");
+    file(&gh, "native");
+    let fence = on(&host, &["planted", "tools/bin"]);
+    file(&host.home.join("planted/gh"), "native");
+    let path = host.path(&["planted", "tools/bin"]);
+    let start = fence.unfenced_start(Path::new("gh"), &[], Some(&path));
+    if Path::new("/usr/bin/gh").exists() {
+        // The system's own is used, and none is written down.
+        return;
+    }
+    assert_eq!(start.unwrap().unwrap().program, gh);
+    assert!(!fence.agent_writable(&gh));
+    assert!(fence.agent_writable(&host.home.join("planted/gh")));
+}

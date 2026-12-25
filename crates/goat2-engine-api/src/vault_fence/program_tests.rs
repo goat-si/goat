@@ -170,3 +170,23 @@ fn a_refusal_a_missing_program_and_a_relative_one_are_errors() {
     let error = find(&gone, None, None).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
 }
+
+#[test]
+fn a_credential_goes_to_the_systems_program_or_one_that_was_written_down() {
+    let fixture = fixture();
+    {
+        let _none = fence_for_this_thread(None);
+        assert_eq!(for_credential(Path::new("gh")).unwrap(), None);
+    }
+    let _fence = fixture.fence(FenceDecision::Fenced(fenced()));
+    let start = for_credential(Path::new("sh")).unwrap().unwrap();
+    assert!(
+        ["/usr/bin/sh", "/bin/sh"]
+            .map(Path::new)
+            .contains(&&*start.program)
+    );
+    let written_down = fixture.system.join("aside");
+    let start = for_credential(&written_down).unwrap().unwrap();
+    assert_eq!(start.program, written_down);
+    assert!(for_credential(&fixture.planted.join("gh")).is_err());
+}

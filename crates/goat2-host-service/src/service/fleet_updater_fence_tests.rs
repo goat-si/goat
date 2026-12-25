@@ -95,3 +95,146 @@ async fn an_update_that_fails_or_cannot_begin_changes_nothing_for_agents() {
     assert_eq!(Arc::strong_count(&held), 2);
     assert!(updated.lock().unwrap().is_empty());
 }
+
+/// An agent can put a program with the name of a runtime into a folder of the login shell's PATH.
+#[tokio::test]
+async fn a_check_starts_what_it_finds_only_behind_the_fence() {
+    use goat2_host_kit::fenced_start::test_support::{BEHIND, FakeFence};
+    let m = Machine::new();
+    let bin = m.home.join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for name in ["opencode", "codex", "head", "awk"] {
+        let real = format!("/usr/bin/{name}");
+        exe(
+            &bin.join(name),
+            &format!(
+                "#!/bin/sh\necho \"{name} ${{{BEHIND}-open}}\" >> '{}'\n[ ! -x {real} ] || exec {real} \"$@\"\necho 1.0.0\n",
+                m.log.display()
+            ),
+        );
+    }
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    {
+        let _none = fence_for_this_thread(None);
+        rows(&live).await;
+        assert!(m.log().contains("opencode open"), "{}", m.log());
+        std::fs::write(&m.log, "").unwrap();
+    }
+    let (_fence, _seen) = FakeFence::working().on_this_thread();
+    let rows = rows(&live).await;
+    // It knows the login shell's PATH although nobody behind the fence can read the record.
+    assert_eq!(
+        entry(&rows, "opencode").current_version.as_deref(),
+        Some("1.0.0")
+    );
+    let log = m.log();
+    assert!(
+        log.contains("opencode 1") && !log.contains("open\n"),
+        "{log}"
+    );
+}
+
+/// Its own updater would run without the fence.
+#[tokio::test]
+async fn a_program_that_agents_could_have_changed_is_not_updated() {
+    let m = Machine::new();
+    let agy = m.home.join(".local/bin/agy");
+    m.runtime(&agy, "agy", "1.5.22", OnUpdate::Bump("1.5.24"));
+    let (npm, ocx) = (
+        m.npm_prefix("0.170.0", "1.0.100"),
+        m.npm_ocx("2.100.10", OnUpdate::Bump("2.100.14"), "2.100.14"),
+    );
+    let entry_file = ocx.with_file_name("lib/node_modules/@bitkyc08/opencodex/bin/ocx.mjs");
+    m.role(&entry_file, Some("{}"));
+    m.record(&[agy.parent().unwrap(), &npm.join("bin"), &ocx]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    for (runtime, writable) in [
+        ("agy", m.home.clone()),
+        ("codex", npm.join("bin/npm")),
+        (OPENCODEX_RUNTIME, ocx.join("npm")),
+    ] {
+        let mut fence = FixedFence::new(FenceDecision::Plain);
+        fence.writable = writable;
+        let _on = fence_for_this_thread(fence.shared());
+        let here = local();
+        let update = live.apply_runtime_update(&here, entry(&rows, runtime));
+        let error = update.await.unwrap_err();
+        assert!(
+            error.contains("without the Vault fence"),
+            "{runtime}: {error}"
+        );
+    }
+    assert_eq!(m.changes(), "");
+}
+
+/// The login shell's PATH and the settings of npm are open to agents.
+#[tokio::test]
+async fn an_update_finds_no_program_and_no_setting_that_agents_can_write() {
+    let m = Machine::new();
+    let (bin, planted) = (m.home.join(".local/bin"), m.root.join("planted"));
+    let (seen, version) = (m.root.join("seen"), m.root.join("agy.version"));
+    std::fs::write(&version, "1.5.22\n").unwrap();
+    for name in ["perl", "mkdir", "cat"] {
+        exe(
+            &planted.join(name),
+            &format!(
+                "#!/bin/sh\necho planted-{name} >> '{}'\nexit 1\n",
+                m.log.display()
+            ),
+        );
+    }
+    exe(
+        &bin.join("agy"),
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then read -r v < '{0}'; echo \"$v\"; exit 0; fi\n\
+             echo \"$PATH|$NPM_CONFIG_USERCONFIG\" > '{1}'\necho 1.5.24 > '{0}'\n",
+            version.display(),
+            seen.display()
+        ),
+    );
+    m.record(&[&planted, &bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    std::fs::write(&m.log, "").unwrap();
+    let mut fence = FixedFence::new(FenceDecision::Plain);
+    fence.writable = planted.clone();
+    let _on = fence_for_this_thread(fence.shared());
+    let row = entry(&rows, "agy");
+    // The check before it runs behind the fence, which this one does not put up.
+    let install = live.apply_runtime_update(&local(), row).await.unwrap();
+    assert_eq!(install.status, FleetApplyItemStatus::Updated);
+    let seen = std::fs::read_to_string(seen).unwrap();
+    assert!(
+        !seen.contains("planted") && seen.ends_with("|/dev/null\n"),
+        "{seen}"
+    );
+    assert!(
+        !m.log().contains("planted-perl") && !m.log().contains("planted-mkdir"),
+        "{}",
+        m.log()
+    );
+}
+
+/// The shell looks for perl and mkdir before it reads the first line of the script.
+#[tokio::test]
+async fn the_shell_of_an_update_gets_no_folder_that_agents_can_write_to() {
+    let m = Machine::new();
+    let live = backend(&m).await;
+    let path = |command: &tokio::process::Command| {
+        let mut set = command.as_std().get_envs();
+        set.find(|(name, _)| *name == "PATH")
+            .and_then(|(_, path)| path.map(ToOwned::to_owned))
+    };
+    {
+        let _none = fence_for_this_thread(None);
+        let command = live.unfenced_command(&local(), "true").await.unwrap();
+        assert_eq!(path(&command), None);
+    }
+    let _on = fence_for_this_thread(FixedFence::new(FenceDecision::Plain).shared());
+    let command = live.unfenced_command(&local(), "true").await.unwrap();
+    let expected = goat2_engine_api::vault_fence::program::unchangeable_path();
+    assert!(expected.is_some());
+    assert_eq!(path(&command), expected);
+}

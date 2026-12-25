@@ -201,12 +201,14 @@ impl GhCliPrDriver {
                 None => "Forge CLI could not be started.".to_owned(),
             })
         };
-        let program = goat2_engine_api::path_env::resolve_program(
-            &self.program,
-            child_path.as_deref(),
-            Some(cwd),
-        )
-        .map_err(not_started)?;
+        // With a credential the fence knows which gh it is.
+        let program = if binding.is_some() && fenced_starts::is_on() {
+            self.program.clone()
+        } else {
+            let path = child_path.as_deref();
+            goat2_engine_api::path_env::resolve_program(&self.program, path, Some(cwd))
+                .map_err(not_started)?
+        };
         let secret = match &binding {
             None => None,
             Some((host, snapshot)) => Some((
@@ -285,11 +287,15 @@ impl GhCliPrDriver {
             .into_iter()
             .collect();
         let has_body = stdin_body.is_some();
-        let started = fenced_starts::start_while(
-            is_current, &program, cwd, &private, has_body, configure, plain,
-        )
-        .await
-        .map_err(not_started)?;
+        let started = if binding.is_some() {
+            fenced_starts::start_while(
+                is_current, &program, cwd, &private, has_body, configure, plain,
+            )
+            .await
+        } else {
+            fenced_starts::start(&program, cwd, &private, has_body, configure, plain).await
+        };
+        let started = started.map_err(not_started)?;
         let is_fenced = started.is_fenced;
         let (mut child, tree) = (started.child, started.tree);
         let mut guard = GroupGuard::new(child.id());

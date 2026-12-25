@@ -323,18 +323,11 @@ fn an_installer_runs_no_program_that_agents_could_have_put_there() {
         let mut fence = FixedFence::new(FenceDecision::Plain);
         fence.writable = writable.to_path_buf();
         let _seen = fence_for_this_thread(fence.shared());
-        path_line()
+        first_lines(None)
     };
     let line = curl(&planted);
     assert!(
         line.starts_with("PATH='") && line.contains("/usr/bin"),
-        "{line}"
-    );
-    assert!(
-        line.ends_with(
-            "export PATH
-"
-        ),
         "{line}"
     );
     let of_own = std::env::var_os("PATH").unwrap();
@@ -348,6 +341,6 @@ fn an_installer_runs_no_program_that_agents_could_have_put_there() {
         assert!(!folders.contains(&first.to_str().unwrap()), "{without}");
     }
     let _none = fence_for_this_thread(None);
-    assert_eq!(path_line(), "");
+    assert_eq!(first_lines(None), "");
     assert!(super::super::install_recipes::script(recipe).starts_with("set -eu\n"));
 }

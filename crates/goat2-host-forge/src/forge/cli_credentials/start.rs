@@ -76,13 +76,17 @@ pub(in crate::forge) async fn run(
     };
     let scope = folder.map_or_else(fenced_starts::anywhere, Path::to_path_buf);
     let private: Vec<&Path> = hidden.into_iter().collect();
-    let started = fenced_starts::start(program, &scope, &private, false, configure, plain)
-        .await
-        .map_err(|e| match fenced_starts::refusal(&e) {
-            Some(reason) => RunError::Fenced(reason),
-            None if e.kind() == std::io::ErrorKind::NotFound => RunError::NotFound,
-            None => RunError::Failed,
-        })?;
+    let started = if credential.is_some() {
+        let always = || true;
+        fenced_starts::start_while(always, program, &scope, &private, false, configure, plain).await
+    } else {
+        fenced_starts::start(program, &scope, &private, false, configure, plain).await
+    };
+    let started = started.map_err(|e| match fenced_starts::refusal(&e) {
+        Some(reason) => RunError::Fenced(reason),
+        None if e.kind() == std::io::ErrorKind::NotFound => RunError::NotFound,
+        None => RunError::Failed,
+    })?;
     let is_fenced = started.is_fenced;
     let (mut child, tree) = (started.child, started.tree);
     let mut guard = GroupGuard::new(child.id());

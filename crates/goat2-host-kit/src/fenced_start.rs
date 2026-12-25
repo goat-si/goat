@@ -14,6 +14,7 @@ use goat2_engine_api::vault_fence::{
     installed, is_loader_variable,
 };
 
+pub mod installer;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
@@ -181,27 +182,33 @@ pub async fn find_tool(program: &Path) -> io::Result<FoundProgram> {
 pub async fn spawn_behind_fence(
     command: &mut tokio::process::Command,
 ) -> io::Result<tokio::process::Child> {
-    if installed().is_none() {
-        return goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn());
-    }
-    let program = std::path::PathBuf::from(command.as_std().get_program());
-    let found =
-        off_the_runtime(move || program::find(&program, None, Some(FenceScope::Startup))).await?;
-    if found.fence.is_none() {
-        return Err(io::Error::other("the Vault fence went off meanwhile"));
-    }
+    let found = find_behind_fence(command).await?;
     spawn_found(found, command, false).await
 }
 
-/// The answer of a `command` for [spawn_behind_fence]. Dropping the future ends everything it started.
+/// Without a fence in the answer the start is an ordinary one: none is installed, or this machine cannot put one up.
+async fn find_behind_fence(command: &tokio::process::Command) -> io::Result<FoundProgram> {
+    let program = std::path::PathBuf::from(command.as_std().get_program());
+    if installed().is_none() {
+        return program::find(program, None, None);
+    }
+    off_the_runtime(move || program::find(&program, None, Some(FenceScope::Startup))).await
+}
+
+/// The answer of a `command` for [spawn_behind_fence]. Dropping the future ends the program and its process group.
 pub async fn output_behind_fence(
     command: &mut tokio::process::Command,
 ) -> io::Result<std::process::Output> {
-    if installed().is_none() {
+    let found = find_behind_fence(command).await?;
+    if found.fence.is_none() {
         return goat2_engine_api::spawn_guard::tokio_output_in_tree(command).await;
     }
-    let child = spawn_behind_fence(command).await?;
-    child.wait_with_output().await
+    let child = spawn_found(found, command, false).await?;
+    // The launcher made a session for it.
+    let mut group = goat2_engine_api::GroupGuard::new(child.id());
+    let output = child.wait_with_output().await;
+    group.disarm();
+    output
 }
 
 /// Start `command`, which is set up already, as [find_tool] found its program. Behind the fence it has pipes for its output, and an

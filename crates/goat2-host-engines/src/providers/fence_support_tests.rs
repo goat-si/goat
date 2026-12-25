@@ -262,7 +262,8 @@ pub(super) fn in_own_home(name: &str, test: impl AsyncFnOnce(&Path)) {
         .env("HOME", &home)
         .env(
             "PATH",
-            format!("{}:/usr/bin:/bin", home.join("bin").display()),
+            // Installers write to the second one.
+            format!("{0}/bin:{0}/.local/bin:/usr/bin:/bin", home.display()),
         )
         .env(MARK, &home)
         .output()

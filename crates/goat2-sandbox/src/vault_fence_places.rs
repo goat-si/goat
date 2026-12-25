@@ -154,6 +154,34 @@ pub(super) fn startup_paths(home: Option<&Path>, zdotdir: Option<&Path>) -> Vec<
     out
 }
 
+/// The file in which macOS keeps the full paths of git, clang and the other tools in `/usr/bin` that only lead to the real ones. Whoever starts
+/// one of those, also outside the fence, starts what this file names. They work without writing to it. For [super::FenceInputs::settings_paths]. None on other systems.
+pub fn system_tool_paths() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    return user_temp_dir().map(|folder| folder.join("xcrun_db"));
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+/// The folder for temporary files that the system gives this user, whatever `TMPDIR` says.
+#[cfg(target_os = "macos")]
+fn user_temp_dir() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut name = vec![0u8; 1024];
+    // SAFETY: the buffer is valid for its whole length.
+    let length = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            name.as_mut_ptr().cast(),
+            name.len(),
+        )
+    };
+    // It counts the final zero.
+    name.truncate(length.checked_sub(1).filter(|end| *end < name.len())?);
+    let folder = PathBuf::from(std::ffi::OsString::from_vec(name));
+    folder.is_absolute().then_some(folder)
+}
+
 /// Sockets of container services and of tmux, whether or not they exist.
 pub(super) fn service_sockets(home: Option<&Path>, tmux_tmpdir: Option<&Path>) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = CONTAINER_SOCKETS.iter().map(PathBuf::from).collect();

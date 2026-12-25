@@ -197,6 +197,28 @@ fn not_started(error: std::io::Error) -> ManagedRepoError {
     ManagedRepoError::Fetch(format!("Failed to spawn descriptor-bound git: {error}"))
 }
 
+/// A git that nobody waits for yet. When its caller has gone meanwhile, dropping this ends it, and only then what it holds.
+#[cfg(unix)]
+struct Unclaimed<H>(Option<(std::process::Child, H)>);
+
+#[cfg(unix)]
+impl<H> Unclaimed<H> {
+    fn claim(mut self) -> Option<std::process::Child> {
+        self.0.take().map(|(child, _)| child)
+    }
+}
+
+#[cfg(unix)]
+impl<H> Drop for Unclaimed<H> {
+    fn drop(&mut self) {
+        if let Some((mut child, hold)) = self.0.take() {
+            goat2_engine_api::GroupGuard::new(Some(child.id())).kill_now();
+            let _ = child.wait();
+            drop(hold);
+        }
+    }
+}
+
 /// [spawn_pinned_child] behind the Vault fence. The launcher enters the open folder itself, and the child is the caller's to
 /// reap, as there.
 #[cfg(unix)]
@@ -217,8 +239,14 @@ async fn spawn_fenced_child(
         isolate_config,
         extra_env,
     ));
-    let child = tokio::task::spawn_blocking(move || command.spawn_std()?.confirm_blocking());
-    let mut child = child.await.map_err(std::io::Error::other)??;
+    let hold = target.hold_until_exit.clone();
+    let child = tokio::task::spawn_blocking(move || {
+        let child = command.spawn_std()?.confirm_blocking()?;
+        std::io::Result::Ok(Unclaimed(Some((child, hold))))
+    });
+    let mut child = (child.await.map_err(std::io::Error::other)??)
+        .claim()
+        .ok_or_else(|| std::io::Error::other("git was claimed twice"))?;
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         goat2_engine_api::GroupGuard::new(Some(child.id())).kill_now();
         let _ = child.wait();

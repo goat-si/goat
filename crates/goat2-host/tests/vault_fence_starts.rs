@@ -1,10 +1,14 @@
 //! Every place in the host's crates that starts a program, with the reason why an agent behind the Vault fence gains nothing
 //! from it. A new start fails here until somebody has decided about it.
+//!
+//! This finds the places. Whether a place really asks is for the tests beside it: one word anywhere in the file is enough here, and
+//! programs that a shell script names are not seen at all.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use goat2_host_testkit as _;
 use regex::Regex;
 
 enum Why {
@@ -83,6 +87,11 @@ const STARTS: &[(&str, usize, Why)] = &[
     ("goat2-fleet/src/naming.rs", 1, Asks),
     ("goat2-host-assets/src/assets/app_icons/icon.rs", 2, System),
     (
+        "goat2-host-assets/src/html_render/browser_capture.rs",
+        1,
+        AskedBy("goat2-host-assets/src/html_render/browser_install.rs"),
+    ),
+    (
         "goat2-host-assets/src/files/ignore_rules/git_read.rs",
         1,
         Asks,
@@ -110,6 +119,7 @@ const STARTS: &[(&str, usize, Why)] = &[
     ("goat2-host-cua/src/cua/desktop_apps/live.rs", 3, System),
     ("goat2-host-cua/src/cua/driver/embedded_start.rs", 1, DRIVER),
     ("goat2-host-cua/src/cua/driver/linux_env.rs", 2, Asks),
+    ("goat2-host-cua/src/cua/driver/macos_spawn.rs", 1, DRIVER),
     ("goat2-host-cua/src/cua/driver/stdio_start.rs", 3, DRIVER),
     ("goat2-host-cua/src/cua/helper/installer_ops.rs", 2, DRIVER),
     ("goat2-host-cua/src/cua/helper/probe.rs", 1, DRIVER),
@@ -164,11 +174,6 @@ const STARTS: &[(&str, usize, Why)] = &[
         1,
         AskedBy("goat2-host-forge/src/forge/fenced_starts.rs"),
     ),
-    (
-        "goat2-host-forge/src/forge/native/providers/github/git_process.rs",
-        1,
-        Asks,
-    ),
     ("goat2-host-kit/src/fenced_start.rs", 1, Asks),
     ("goat2-host-kit/src/keep_awake.rs", 1, Asks),
     ("goat2-host-kit/src/shell_environment.rs", 1, Asks),
@@ -197,7 +202,7 @@ const STARTS: &[(&str, usize, Why)] = &[
     ("goat2-host-mesh/src/pen_node.rs", 2, Asks),
     ("goat2-host-mesh/src/pen_supervisor/process.rs", 1, Asks),
     ("goat2-host-mesh/src/vcs_refs.rs", 1, Asks),
-    ("goat2-host-projects/src/projects/clone/spawn.rs", 1, Asks),
+    ("goat2-host-projects/src/projects/clone/spawn.rs", 2, Asks),
     ("goat2-host-projects/src/projects/named.rs", 1, Asks),
     ("goat2-host-projects/src/projects/scripts/mod.rs", 1, Asks),
     (
@@ -291,6 +296,11 @@ const STARTS: &[(&str, usize, Why)] = &[
         AskedBy("goat2-host-core/src/core/actor/handle_permits.rs"),
     ),
     ("goat2-host-worktree/src/worktree/git.rs", 1, Asks),
+    (
+        "goat2-host-worktree/src/worktree/managed_repo/pin_spawn.rs",
+        1,
+        Asks,
+    ),
     ("goat2-host-worktree/src/worktree/setup_script.rs", 1, Asks),
     (
         "goat2-host-worktree/src/worktree/setup_script/run.rs",
@@ -306,7 +316,12 @@ const STARTS: &[(&str, usize, Why)] = &[
     ("goat2-phone/src/provision.rs", 3, PHONE),
     ("goat2-phone/src/sidecar.rs", 1, PHONE),
     ("goat2-phone/src/sidecar/lifecycle.rs", 2, Asks),
-    ("goat2-sandbox/src/bin/goat2-sandbox-exec.rs", 2, LAUNCHER),
+    ("goat2-sandbox/src/bin/goat2-sandbox-exec.rs", 1, LAUNCHER),
+    (
+        "goat2-sandbox/src/bin/goat2-sandbox-exec/fence.rs",
+        1,
+        LAUNCHER,
+    ),
     (
         "goat2-sandbox/src/bin/goat2-sandbox-exec/probe.rs",
         1,
@@ -370,7 +385,7 @@ fn starts() -> BTreeMap<String, Vec<String>> {
             files(&source, &mut found);
         }
     }
-    let start = Regex::new(r"(^|[^A-Za-z])Command::new\(").unwrap();
+    let start = Regex::new(r"(^|[^A-Za-z])Command::new\(|\bposix_spawnp?\(").unwrap();
     let mut by_file = BTreeMap::new();
     for path in found {
         let name = path

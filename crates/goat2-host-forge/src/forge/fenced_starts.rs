@@ -3,13 +3,17 @@
 //! What a repository or a settings folder names can run with these programs, and agents can write both. So a start behind the
 //! fence never falls back to a plain one. Without a fence every start is the one its caller makes.
 
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use goat2_engine_api::spawn_guard::{NoConsoleWindow, ProcessTree};
-use goat2_engine_api::vault_fence::{FenceStartError, PrivateFolder, installed};
-use goat2_host_kit::fenced_start::{fenced_command, find_for_work, log_refusal, private_folder};
+use goat2_engine_api::vault_fence::program::{self, FoundProgram};
+use goat2_engine_api::vault_fence::{FenceStartError, PrivateFolder, ProgramRefusal, installed};
+use goat2_host_kit::fenced_start::{
+    fenced_command, find_for_work, log_refusal, off_the_runtime, private_folder,
+};
 use tokio::process::Child;
 
 /// A program that runs, and whether that is behind the fence.
@@ -45,20 +49,59 @@ pub(crate) async fn start(
     configure: impl Fn(&mut Command),
     plain: impl FnOnce(&mut tokio::process::Command) -> io::Result<(Child, ProcessTree)>,
 ) -> io::Result<Started> {
-    start_while(
-        || true,
-        program,
-        folder,
-        private,
-        keep_stdin,
-        configure,
-        plain,
-    )
+    let (found, _) = look_up(program, folder, private, None).await?;
+    start_found(|| true, found, None, keep_stdin, configure, plain).await
+}
+
+/// What a start with a credential adds: arguments that come first, and its `PATH`.
+struct Trusted {
+    args: Vec<OsString>,
+    path: Option<OsString>,
+}
+
+/// Find `program` and how to start it. With `trusted`, which [trusted] made, it is that one.
+async fn look_up(
+    program: &Path,
+    folder: &Path,
+    private: &[&Path],
+    trusted: Option<(PathBuf, Trusted)>,
+) -> io::Result<(FoundProgram, Option<Trusted>)> {
+    let (program, trusted) = match trusted {
+        Some((program, trusted)) => (program, Some(trusted)),
+        None => (program.to_path_buf(), None),
+    };
+    let found = find_for_work(&program, folder, private).await;
+    let found = found.inspect_err(|error| log_refusal(&name_of(&program), error))?;
+    Ok((found, trusted))
+}
+
+fn name_of(program: &Path) -> String {
+    let name = program.file_name().unwrap_or("a forge program".as_ref());
+    name.to_string_lossy().into_owned()
+}
+
+/// None without a fence.
+async fn trusted(program: &Path) -> io::Result<Option<(PathBuf, Trusted)>> {
+    if !is_on() {
+        return Ok(None);
+    }
+    let program = program.to_path_buf();
+    off_the_runtime(move || {
+        let start = program::for_credential(&program)?;
+        Ok(start.map(|start| {
+            let path = program::unchangeable_path();
+            let args = start.args;
+            (start.program, Trusted { args, path })
+        }))
+    })
     .await
 }
 
-/// [start] for a program that gets a credential, as long as `is_current` says that it still counts. `plain` asks that itself. Behind the
-/// fence it is asked before the launcher gets its policy, without which it starts nothing, and again when the program runs. Then
+/// [start] for a program that gets a credential, as long as `is_current` says that it still counts. `plain` asks that itself. With a
+/// fence it is only a program that agents cannot change, and it finds only such ones on its `PATH`. `program` is best a bare name
+/// then, so that one which an agent put earlier on `PATH` is passed over.
+///
+/// Behind the fence `is_current` is asked before the launcher gets its policy, without which it starts nothing, and again when the program runs. Then
 /// the program is ended, and the error is the one that [is_outdated] knows.
 pub(crate) async fn start_while(
     is_current: impl Fn() -> bool,
@@ -69,16 +112,33 @@ pub(crate) async fn start_while(
     configure: impl Fn(&mut Command),
     plain: impl FnOnce(&mut tokio::process::Command) -> io::Result<(Child, ProcessTree)>,
 ) -> io::Result<Started> {
-    let name = program
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned());
+    let trusted = trusted(program).await?;
+    let (found, trusted) = look_up(program, folder, private, trusted).await?;
+    start_found(is_current, found, trusted, keep_stdin, configure, plain).await
+}
+
+async fn start_found(
+    is_current: impl Fn() -> bool,
+    found: FoundProgram,
+    trusted: Option<Trusted>,
+    keep_stdin: bool,
+    configure: impl Fn(&mut Command),
+    plain: impl FnOnce(&mut tokio::process::Command) -> io::Result<(Child, ProcessTree)>,
+) -> io::Result<Started> {
+    let name = name_of(&found.path);
     let refused = |error: io::Error| {
-        log_refusal(name.as_deref().unwrap_or("a forge program"), &error);
+        log_refusal(&name, &error);
         error
     };
-    let found = find_for_work(program, folder, private)
-        .await
-        .map_err(refused)?;
+    let configure = |command: &mut Command| {
+        if let Some(trusted) = &trusted {
+            command.args(&trusted.args);
+        }
+        configure(command);
+        if let Some(path) = trusted.as_ref().and_then(|trusted| trusted.path.as_ref()) {
+            command.env("PATH", path);
+        }
+    };
     let Some(request) = found.fence else {
         let mut command = Command::new(&found.path);
         command.no_console_window();
@@ -116,7 +176,10 @@ pub(crate) fn is_outdated(error: &io::Error) -> bool {
 
 /// What to tell the person when the fence is why nothing started.
 pub(crate) fn refusal(error: &io::Error) -> Option<String> {
-    FenceStartError::of(error).map(ToString::to_string)
+    let refusal = || error.get_ref()?.downcast_ref::<ProgramRefusal>();
+    FenceStartError::of(error)
+        .map(ToString::to_string)
+        .or_else(|| refusal().map(ToString::to_string))
 }
 
 /// An empty folder in which GOAT keeps a credential, or what git or gh reads next to one. Agents run as the same user, so a

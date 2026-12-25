@@ -307,7 +307,6 @@ impl Git {
         let command = self.command_name();
         #[cfg(test)]
         super::git_probe::starting(&self.cwd, &self.args).await;
-        let _permit = permits().acquire().await.ok();
         let private = if self.real_only {
             None
         } else {
@@ -327,6 +326,8 @@ impl Git {
             .await
             .map_err(refused)?;
         let is_fenced = found.fence.is_some();
+        // Only now, because the search can wait for an install.
+        let _permit = permits().acquire().await.ok();
         // Windows: git and all it starts share a job, which ends with this call unless git exits
         // by itself (git on PATH there is a wrapper around the real one).
         let (mut child, tree) = match found.fence {

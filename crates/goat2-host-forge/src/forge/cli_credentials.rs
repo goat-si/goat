@@ -728,8 +728,11 @@ impl CliCredentials {
             env.push(("GH_HOST".to_owned(), host.into()));
             env.push(("GH_ENTERPRISE_TOKEN".to_owned(), token.into()));
         }
+        // It gets the token, and the fence knows which gh may.
+        let is_guarded = crate::forge::fenced_starts::is_on() && self.config.gh_program.is_none();
+        let program = if is_guarded { Path::new("gh") } else { gh };
         let output = run(
-            gh,
+            program,
             &["api", "--hostname", host, "user", "--jq", ".login"],
             env,
             Some(&config_dir),

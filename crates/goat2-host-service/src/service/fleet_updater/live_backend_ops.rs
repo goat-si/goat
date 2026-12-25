@@ -511,8 +511,7 @@ impl FleetBackend for LiveFleetBackend {
             None
         };
         let fenced = FencedUpdate::begin(target, &install).await?;
-        let held =
-            || -> Option<Box<dyn std::any::Any + Send>> { Some(Box::new(fenced.as_ref()?.hold())) };
+        let held = || fenced.as_ref().map(FencedUpdate::hold);
         let (label, mut out) = if windows {
             // Windows: a native program (node.exe with npm-cli.js, or the CLI's own updater),
             // never a shell (runtime_install_windows).
@@ -555,12 +554,16 @@ impl FleetBackend for LiveFleetBackend {
             // npm: run under the machine's npm lock, which the installer process itself holds
             // (#4769). It waits for the lock as long as GOAT waits; an installer that starts later
             // is reported as still running and stays marked as updating until it ends.
+            let script = match &fenced {
+                Some(fenced) => fenced.around(&install, &command.script)?,
+                None => command.script.clone(),
+            };
             let script = if uses_npm(&install.kind) {
-                under_npm_lock(&command.script, wait)
+                under_npm_lock(&script, wait)
             } else if let Some(program) = locked_program(&install) {
-                under_cli_lock(&command.script, program, wait)
+                under_cli_lock(&script, program, wait)
             } else {
-                command.script.clone()
+                script
             };
             let out = self
                 .run_update_script(target, &entry.runtime, &script, wait, held())
@@ -579,7 +582,7 @@ impl FleetBackend for LiveFleetBackend {
                     &login_path,
                     windows,
                     budget.installer_wait(self.update_wait),
-                    held(),
+                    fenced.as_ref(),
                 )
                 .await
         {
@@ -636,13 +639,21 @@ impl FleetBackend for LiveFleetBackend {
                 })
         } else {
             let check = runtime_install::version_command(&install, &login_path);
-            match budget
-                .run(
-                    "reading the version",
-                    self.run_runtime_script(target, &check, self.command_timeout),
-                )
-                .await
-            {
+            let read = async {
+                match &fenced {
+                    // Nothing starts behind the fence yet, and nobody could change it since GOAT wrote it.
+                    Some(fenced) => {
+                        let check = fenced.around(&install, &check)?;
+                        self.run_unfenced_script(target, &check, self.command_timeout)
+                            .await
+                    }
+                    None => {
+                        self.run_runtime_script(target, &check, self.command_timeout)
+                            .await
+                    }
+                }
+            };
+            match budget.run("reading the version", read).await {
                 Ok(out) if out.code == Some(0) => {
                     // A CLI that prints its version on stderr only (Vite+'s pi) is read there, as the
                     // probe does; with anything on stdout, stdout alone counts (#4769).
@@ -741,8 +752,10 @@ impl FleetBackend for LiveFleetBackend {
             )
             .await
             .map_err(|e| format!("ocx capabilities on {}: {e}", where_label(target)))?;
+        let lines = (self.lines_for_ocx(target, &ocx.command, path).await)
+            .map_err(|e| format!("ocx sync on {}: {e}", where_label(target)))?;
         let script = crate::service::opencodex_child_sync::home_sync_script(
-            &path,
+            &lines,
             &command,
             contracts.code,
             &contracts.stdout,
@@ -751,7 +764,7 @@ impl FleetBackend for LiveFleetBackend {
         let out = budget
             .run(
                 "ocx sync",
-                self.run_runtime_script(target, &script, self.command_timeout),
+                self.run_unfenced_script(target, &script, self.command_timeout),
             )
             .await
             .map_err(|e| format!("ocx sync on {}: {e}", where_label(target)))?;
@@ -886,9 +899,10 @@ impl FleetBackend for LiveFleetBackend {
         let path = login_path
             .map(|p| format!("PATH={}; export PATH\n", runtime_install::sh_quote(&p)))
             .unwrap_or_default();
+        let lines = (self.lines_for_ocx(&this, &ocx.command, path).await).map_err(failed)?;
         let script =
-            format!("{path}exec {command} sync --json --expect-link {link_id} </dev/null\n");
-        let mut cmd = self.runtime_command(&this, &script).map_err(failed)?;
+            format!("{lines}exec {command} sync --json --expect-link {link_id} </dev/null\n");
+        let mut cmd = (self.unfenced_command(&this, &script).await).map_err(failed)?;
         // Never stopped: a sync stopped midway can leave the link half applied.
         cmd.kill_on_drop(false);
         let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())

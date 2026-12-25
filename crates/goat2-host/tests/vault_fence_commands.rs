@@ -21,6 +21,7 @@ use goat2_host_terminal::bg_process::{
     BgProcessManager, BgProcessStartParams, BgProcessWakeSink, WakeFuture,
 };
 use goat2_host_terminal::paths::{Env, hc_program};
+use goat2_host_testkit as _;
 use goat2_host_worktree::handles::find_open_handles;
 use goat2_host_worktree::restore_core::run_restore_setup;
 use goat2_host_worktree::setup_script::{

@@ -96,6 +96,7 @@ pub(super) fn build(
     let settings: Vec<PathBuf> = (Tool::ALL.into_iter())
         .flat_map(|tool| env.settings_of(tool))
         .chain(account_settings.iter().cloned())
+        .chain(goat2_sandbox::system_tool_paths())
         .collect();
     let mut policy = VaultFencePolicy::for_host(&FenceInputs {
         data_dirs: &records.data_dirs,

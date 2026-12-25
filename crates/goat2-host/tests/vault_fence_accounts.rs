@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use goat2_engine_api::vault_fence::{HostFence, VaultFenceSupport, compile_profile};
 use goat2_host::config::{EngineChoice, HostConfig, HostOwner};
 use goat2_host_projects::vault_fence::{FenceConfig, HostEnv, Running, SessionInput, VaultFence};
+use goat2_host_testkit as _;
 use serde_json::json;
 
 const MARK: &str = "VAULT_FENCE_ACCOUNTS_TEST_HOME";

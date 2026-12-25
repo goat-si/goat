@@ -34,7 +34,7 @@ mod probe;
 mod session;
 #[cfg(unix)]
 pub use install::{InstallInputs, install_paths, prepare_terminal_folders, terminal_folders};
-pub use places::{ToolEnv, display_sockets, tmux_folders};
+pub use places::{ToolEnv, display_sockets, system_tool_paths, tmux_folders};
 #[cfg(all(test, unix))]
 pub(crate) use plan::plan_for_homes;
 #[cfg(unix)]

@@ -101,7 +101,7 @@ impl Fixture {
             extra_hidden_sockets: &[],
             workspaces: &[],
             zdotdir: None,
-            settings_paths: &[],
+            settings_paths: &Vec::from_iter(goat2_sandbox::system_tool_paths()),
             tmux_tmpdir: None,
             display: None,
             wayland_display: None,

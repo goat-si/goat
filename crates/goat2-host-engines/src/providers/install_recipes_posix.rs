@@ -35,7 +35,7 @@ pub(super) fn npm_flags(package: &str) -> [String; 2] {
 /// empty), `$3` `stopped` when GOAT ended its last install of this CLI before npm did.
 /// Exit codes: 0 done, 90 a missing prerequisite (its name on the last line).
 pub fn script(recipe: &Recipe) -> String {
-    let mut out = super::super::fence_install::path_line()
+    let mut out = super::super::fence_install::first_lines(Some("\"${1:?}\""))
         + ("set -eu\nmissing() { printf 'GOAT2_MISSING\\t%s\\n' \"$1\"; exit 90; }\n");
     match &recipe.method {
         Method::Npm {
@@ -174,7 +174,7 @@ pub fn remove_script(recipe: &Recipe) -> Option<String> {
     };
     Some(format!(
         "{}set -eu\ncommand -v npm >/dev/null 2>&1 || {{ printf 'GOAT2_MISSING\\tnpm\\n'; exit 90; }}\nnpm uninstall -g --prefix \"${{1:?}}\" {}\n",
-        super::super::fence_install::path_line(),
+        super::super::fence_install::first_lines(None),
         sh_quote(package)
     ))
 }
