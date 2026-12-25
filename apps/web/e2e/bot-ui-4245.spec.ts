@@ -90,23 +90,17 @@ test("the bot's right panel resizes by dragging or with the keyboard, and keeps 
   await expect.poll(async () => Math.round((await page.locator("[data-bot-panel-dock]").boundingBox())!.width)).toBe(456);
 });
 
-test("Settings > Bots in Korean: the delete confirmation keeps room under it and keeps Korean words whole", async ({ page }) => {
+test("Settings > Bots in Korean: the delete question is in sight, whole words kept", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await chooseKorean(page);
   await page.goto("/?fake=settings-bot-member");
   const card = page.locator('[data-bot-card="lifecycle"]');
   await card.getByRole("button", { name: "영구 삭제" }).click();
-  const gap = await card.evaluate((el) => {
-    let scroller = el.parentElement;
-    while (scroller && !(scroller.scrollHeight > scroller.clientHeight + 2 && getComputedStyle(scroller).overflowY === "auto")) scroller = scroller.parentElement;
-    scroller!.scrollTop = scroller!.scrollHeight;
-    return scroller!.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom;
-  });
-  // The page's own 48 px of bottom padding stays under the last card.
-  expect(gap).toBeGreaterThanOrEqual(40);
+  const dialog = page.locator("[data-delete-bot-dialog]");
+  await expect(dialog.getByRole("button").last()).toBeInViewport({ ratio: 1 });
   const memory = page.locator('[data-settings-page="bots-channels"]').getByText("공유 메모리(USER.md", { exact: false });
   await expect(memory).toHaveCSS("word-break", "keep-all");
-  await expect(card.getByText("확인하려면", { exact: false })).toHaveCSS("word-break", "keep-all");
+  await expect(dialog.getByText("확인하려면", { exact: false })).toHaveCSS("word-break", "keep-all");
 });
 
 for (const theme of ["light", "dark"] as const) {
@@ -123,11 +117,7 @@ for (const theme of ["light", "dark"] as const) {
     await page.goto("/?fake=settings-bot-member");
     const card = page.locator('[data-bot-card="lifecycle"]');
     await card.getByRole("button", { name: "영구 삭제" }).click();
-    await card.evaluate((el) => {
-      let scroller = el.parentElement;
-      while (scroller && !(scroller.scrollHeight > scroller.clientHeight + 2 && getComputedStyle(scroller).overflowY === "auto")) scroller = scroller.parentElement;
-      scroller!.scrollTop = scroller!.scrollHeight;
-    });
+    await expect(page.locator("[data-delete-bot-dialog]")).toBeVisible();
     await shot(page, "4245-delete-" + theme);
   });
 }

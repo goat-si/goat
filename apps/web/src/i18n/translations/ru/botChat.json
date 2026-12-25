@@ -3,6 +3,7 @@
   "botChat.askedPrefix": "Спрошено: {summary}",
   "botChat.cancelEditing": "Отменить редактирование",
   "botChat.questionClosed": "Вопрос закрыт",
+  "botChat.readFailed": "Не удалось загрузить этот чат. {reason}",
   "botChat.stopTurnFailed": "Не удалось остановить ход Codex.",
   "botChat.threadUpdate": "Обновление из другого треда",
   "botChat.turnLostThread": "Этот ход Codex больше не удерживает этот тред.",

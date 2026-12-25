@@ -10,10 +10,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { App } from "../App.tsx";
 import { preloadWorkspaceRoute } from "../app/workspaceRoutes.tsx";
-import { __resetCloudAccountStoreForTests, refreshCloudAccountStatus } from "../auth/cloudAccountClient.ts";
+import { __resetCloudAccountStoreForTests, refreshCloudAccountStatus, skipCloudAuthGateLocally } from "../auth/cloudAccountClient.ts";
 import { flushDraftPersistence } from "../composerDraftIdb.ts";
 import { __releaseComposerAttachmentDraftsForTests } from "../composerAttachmentDrafts.ts";
-import { __resetComposerDraftStoreForTests, composerDraftKeyForThread, composerDraftLoading, getComposerDraft, setComposerDraft, setComposerDraftText, useComposerDraft } from "../composer/composerDraftStore.ts";
+import { __resetComposerDraftStoreForTests, composerDraftKeyForThread, composerDraftLoading, flushComposerDraftPersistence, getComposerDraft, setComposerDraft, setComposerDraftText, useComposerDraft } from "../composer/composerDraftStore.ts";
 import { dockKeys, keepDock, keptDock, resetKeptRequestDocksForTests } from "../dock/keptDocks.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
 import { UiStore, type UiState } from "../ui-state/uiState.ts";
@@ -33,6 +33,8 @@ beforeEach(() => {
   __resetCloudAccountStoreForTests({ fetchImpl: host.accountFetch });
 });
 afterEach(async () => {
+  // First, so a failed test never leaves the disk broken for its own cleanup or the next test.
+  vi.restoreAllMocks();
   await close();
   delete window.goat2Host;
   vi.unstubAllGlobals();
@@ -64,6 +66,8 @@ it.each<[string, Partial<UiState>, string, typeof REMOTE | null]>([
   const app = mount(<App ui={store} scene={null} />);
   const target = { ...(ui.botId ? { botId: ui.botId } : {}), threadId, ...(machine ? { machine } : {}) };
   await expect.poll(() => app.client().getSnapshot().state.cardsCaughtUp, { timeout: 15_000 }).toBe(true);
+  // The person is in the chat: a window that never drew it would show the start screen while the host is away.
+  await expect.poll(() => app.div.querySelector('[contenteditable="true"], textarea'), { timeout: 30_000 }).not.toBeNull();
   // The process dies with the message read and not yet in its log.
   const thread = host.world.threads[threadId]!;
   host.dropNext = true;
@@ -142,6 +146,45 @@ it("brings a draft's files back after a host restart and uploads them to the new
   await flushDraftPersistence();
   // No render for any client since the switch, confirmed or not, showed one of the owner's files.
   expect([...shown].filter(([scope]) => !earlier.has(scope)).flatMap(([, names]) => [...names])).toEqual(["theirs.txt"]);
+  await __releaseComposerAttachmentDraftsForTests();
+});
+it("keeps the files of someone who uses the app without signing in, apart from an account's", async () => {
+  host.uploads = true;
+  host.account = null;
+  let uploads: ComposerUploads | undefined;
+  let owner = "";
+  function Composer() {
+    uploads = useComposerAttachmentUploads({ threadId: "t-copy" });
+    owner = useClient().storageScope ?? "";
+    return null;
+  }
+  const names = () => uploads!.items.map((item) => [item.name, item.status]);
+  const settled = (before: string) => expect.poll(() => owner !== before && !owner.startsWith("volatile:") && uploads!.available, { timeout: 10_000 }).toBe(true);
+  host.start();
+  mount(<Composer />);
+  await expect.poll(() => uploads?.available, { timeout: 10_000 }).toBe(true);
+  skipCloudAuthGateLocally();
+  await settled("");
+  uploads!.add([new File(["signed out"], "signed-out.txt", { type: "text/plain" })]);
+  await expect.poll(names).toEqual([["signed-out.txt", "ready"]]);
+  let before = owner;
+  host.stop();
+  host.start();
+  await settled(before);
+  await expect.poll(names, { timeout: 15_000 }).toEqual([["signed-out.txt", "ready"]]);
+  before = owner;
+  host.account = "someone";
+  await refreshCloudAccountStatus();
+  await settled(before);
+  uploads!.add([new File(["theirs"], "account.txt", { type: "text/plain" })]);
+  await expect.poll(names).toEqual([["account.txt", "ready"]]);
+  await flushDraftPersistence();
+  before = owner;
+  host.account = null;
+  await refreshCloudAccountStatus();
+  skipCloudAuthGateLocally();
+  await settled(before);
+  await expect.poll(names, { timeout: 15_000 }).toEqual([["signed-out.txt", "ready"]]);
   await __releaseComposerAttachmentDraftsForTests();
 });
 it("hands the next client a file whose write is not on disk yet", async () => {
@@ -267,7 +310,9 @@ it("puts back a long message set aside for a question answered elsewhere, never 
   await expect.poll(() => shown.disabled).toBe(false);
   expect(await send()).toBe(true);
   input("written while the disk failed");
-  await expect.poll(() => localStorage.getItem(STORED)).toContain("written while the disk failed");
+  // What the page writes when it goes, now: the write by itself waits for a quiet moment.
+  flushComposerDraftPersistence();
+  expect(localStorage.getItem(STORED)).toContain("written while the disk failed");
   expect(spilled()).toBe(1);
   get.mockRestore();
   reopen();

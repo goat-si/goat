@@ -23,7 +23,7 @@ pub const RECONNECT_BASE_DELAY_MS: u64 = 300;
 pub const RECONNECT_MAX_DELAY_MS: u64 = 30_000;
 /// Minimum healthy uptime before resetting the reconnect backoff attempt counter (`backoff.ts`).
 pub const RECONNECT_HEALTHY_RESET_MS: u64 = 30_000;
-/// Pen WebSocket close code signaling host socket capacity exhaustion.
+/// Close code of a relay whose monthly data cap is used up.
 pub const PEN_OVER_CAP_CLOSE_CODE: u16 = 4430;
 /// Minimum backoff floor enforced after a `4430` over-cap close.
 pub const PEN_OVER_CAP_BACKOFF_MS: u64 = 60_000;
@@ -47,6 +47,25 @@ pub const KEEPALIVE_ACTIVE_INTERVAL_MS: u64 = 5_000;
 pub const KEEPALIVE_MOBILE_QUIET_INTERVAL_MS: u64 = 45_000;
 /// Maximum wait for inbound activity/pong after emitting `SendKeepalivePing` or `ProbeSocket` (10 s).
 pub const KEEPALIVE_PONG_TIMEOUT_MS: u64 = 10_000;
+
+/// Keepalive silence interval while the app is in the foreground and visible, once the app switched it on (10 s).
+pub const KEEPALIVE_FOREGROUND_INTERVAL_MS: u64 = 10_000;
+/// Shortest wait for an answer when the app reports whether bytes arrive (3.5 s).
+pub const PROBE_ANSWER_MIN_MS: u64 = 3_500;
+/// Longest wait that a slow round trip alone gives (10 s).
+pub const PROBE_ANSWER_MAX_MS: u64 = 10_000;
+/// Longest wait after several sockets in a row ended in silence (30 s).
+pub const PROBE_ANSWER_REPEATED_MAX_MS: u64 = 30_000;
+/// Wait for an answer while the uplink is busy: the answer queues behind what is being sent (30 s).
+pub const UPLINK_BUSY_ANSWER_MS: u64 = 30_000;
+/// A dial beside a socket that does not answer starts after this long, or at once after a path change (1 s).
+pub const PARALLEL_REPLACEMENT_DELAY_MS: u64 = 1_000;
+/// How long a socket that did not answer is kept while another dial is on its way (10 s).
+pub const REPLACEMENT_LIMIT_MS: u64 = 10_000;
+/// A dial of at least this age belongs to the old path when the path changes (500 ms).
+pub const STALE_DIAL_AGE_MS: u64 = 500;
+/// Close code of a node or relay without a free slot.
+pub const PEN_BUSY_CLOSE_CODE: u16 = 4429;
 
 /// Direct-path head start window before launching parallel Pen relay fallback (150 ms).
 pub const DIRECT_HEAD_START_MS: u64 = 150;

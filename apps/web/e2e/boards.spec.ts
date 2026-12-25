@@ -53,8 +53,12 @@ test("decision answer goes to the host from the dock; the transcript keeps the r
   // A choice-only question: the composer input is disabled until the decision is answered.
   await expect(page.getByLabel("Message Reviewer")).toBeDisabled();
   await expect(primary(page, "Submit answer")).toBeDisabled();
-  // Choosing the only question's option submits it after v1's 200 ms (ComposerPendingUserInputPanel auto-advance).
-  await choice(page, "Fix first").click();
+  // A click only chooses; the visible button sends.
+  await choice(page, "Merge").click();
+  await choice(page, "Fix first").dblclick();
+  await page.waitForTimeout(1000);
+  expect(await received(page, "resolve_request")).toEqual([]);
+  await primary(page, "Submit answer").click();
   await expect.poll(() => received(page, "resolve_request")).toEqual([expect.objectContaining({ outcome: "decided", optionId: "fix" })]);
   await expect(drawer(page)).toHaveCount(0);
   await expect(page.getByText("Asked: Merge PR #7712 into main?")).toBeVisible();

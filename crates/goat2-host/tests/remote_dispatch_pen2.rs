@@ -8766,6 +8766,66 @@ async fn organize_with_host_keeps_the_runtime_mode_and_worker_rules() {
     b.host.shutdown().await;
 }
 
+/// #7315: set_project with host moves the thread on the machine that owns it, into a project of that
+/// machine and out again. A running thread and an unknown project are refused there.
+#[tokio::test]
+async fn set_project_with_host_moves_the_thread_on_the_owning_machine() {
+    let (a, b) = linked_pair().await;
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "orgp-coord",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let (tid, run) = remote_launch_running(&a, &b, &coord, "orgp-launch-1").await;
+    let folder = tempfile::tempdir().unwrap();
+    let opened = b
+        .host
+        .command(ClientFrame::OpenProjectFolder {
+            req_id: "open".into(),
+            client_request_id: "open".into(),
+            workspace_root: goat2_contracts::ProjectText::parse(folder.path().to_str().unwrap())
+                .unwrap(),
+            machine: None,
+        })
+        .await
+        .unwrap();
+    let project = opened.project_opened.unwrap().project.id;
+    let set = async |project: serde_json::Value, key: &str| {
+        let input = organize(serde_json::json!({
+            "action": "set_project", "threadId": tid, "projectId": project, "host": "peer-b",
+            "clientRequestId": key,
+        }));
+        a.host.mcp().thread_organize(&coord, input).await
+    };
+    let busy = surface_error(set(serde_json::json!(project), "orgp-1").await);
+    assert_eq!(busy.reason, "thread_running", "{busy:?}");
+    unwrap_ok(
+        a.host
+            .mcp()
+            .thread_stop(
+                &coord,
+                goat2_host::api::ThreadStopArgs {
+                    thread_id: tid.clone(),
+                    host: Some("peer-b".into()),
+                },
+            )
+            .await,
+    );
+    wait_run_finished(&b.host, &tid, &run).await;
+    let unknown = surface_error(set(serde_json::json!("nope"), "orgp-2").await);
+    assert_eq!(unknown.reason, "project_not_found", "{unknown:?}");
+    assert_eq!(b.host.store().card(&tid).unwrap().project_id, None);
+    unwrap_ok(set(serde_json::json!(project), "orgp-3").await);
+    assert_eq!(b.host.store().card(&tid).unwrap().project_id, Some(project));
+    unwrap_ok(set(serde_json::json!(null), "orgp-4").await);
+    assert_eq!(b.host.store().card(&tid).unwrap().project_id, None);
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
 /// A machine before remote_dispatch.organize/1 is told to update and is sent nothing (it would
 /// refuse the op as a bad frame).
 #[tokio::test]
@@ -8880,6 +8940,10 @@ async fn organize_on_an_older_peer_is_refused_before_sending() {
     }))).await);
     assert_eq!(refused.reason, "remote_outdated", "{refused:?}");
     assert_eq!(frames.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let refused = surface_error(a.host.mcp().thread_organize(&coord, organize(serde_json::json!({
+        "action":"set_project", "projectId":null, "threadId":"thr_remote", "host":"peer-b", "clientRequestId":"orgo-3"
+    }))).await);
+    assert_eq!(refused.reason, "remote_outdated", "{refused:?}");
     a.host.shutdown().await;
 }
 

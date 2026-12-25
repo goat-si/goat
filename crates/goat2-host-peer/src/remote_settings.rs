@@ -98,6 +98,9 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     // Settings > Providers > Codex hooks on the target (MESH_CAP_UI_REMOTE_CODEX_HOOKS):
     // global/provider-level hooks only (cwd and threadId are refused by skills_mcp_refusal).
     "codex_hooks",
+    // Import from Codex on the target (MESH_CAP_UI_REMOTE_CODEX_IMPORT), with ManageThreads there.
+    "list_codex_threads",
+    "import_codex_threads",
 ];
 
 /// Closed deserializer for `PeerRpcBody::UiSettings`: accepts only the allowlisted settings and
@@ -249,6 +252,8 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::RotateSecret { machine, .. }
         | ClientFrame::RevokeSecret { machine, .. }
         | ClientFrame::SecretProviders { machine, .. }
+        | ClientFrame::ListCodexThreads { machine, .. }
+        | ClientFrame::ImportCodexThreads { machine, .. }
         | ClientFrame::CodexHooks {
             machine,
             request:
@@ -339,6 +344,8 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::RotateSecret { machine, .. }
         | ClientFrame::RevokeSecret { machine, .. }
         | ClientFrame::SecretProviders { machine, .. }
+        | ClientFrame::ListCodexThreads { machine, .. }
+        | ClientFrame::ImportCodexThreads { machine, .. }
         | ClientFrame::CodexHooks {
             machine,
             request:
@@ -401,6 +408,16 @@ pub fn is_mcp_edit_frame(frame: &ClientFrame) -> bool {
 /// [crate::peer::MESH_CAP_UI_REMOTE_CODEX_HOOKS] accepts.
 pub fn is_codex_hooks_frame(frame: &ClientFrame) -> bool {
     matches!(frame, ClientFrame::CodexHooks { .. })
+}
+
+/// True for the Codex import frames, which only a peer advertising
+/// [crate::peer::MESH_CAP_UI_REMOTE_CODEX_IMPORT] accepts. They read the person's conversations there
+/// and add threads, so the target asks for ManageThreads.
+pub fn is_codex_import_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::ListCodexThreads { .. } | ClientFrame::ImportCodexThreads { .. }
+    )
 }
 
 /// A change of the owner's remote live access needs a peer advertising
@@ -652,14 +669,16 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
             request: goat2_contracts::CodexHooksRequest::Update { .. },
             ..
         }
-    ) || matches!(
-        frame,
-        ClientFrame::FleetRouting { request, .. } if request.changes_setup()
-    ) || matches!(
-        frame,
-        ClientFrame::ForgeGithubApp { action, .. }
-            if *action != goat2_contracts::ForgeGithubAppAction::Status
-    )
+    ) || matches!(frame, ClientFrame::ImportCodexThreads { .. })
+        || matches!(
+            frame,
+            ClientFrame::FleetRouting { request, .. } if request.changes_setup()
+        )
+        || matches!(
+            frame,
+            ClientFrame::ForgeGithubApp { action, .. }
+                if *action != goat2_contracts::ForgeGithubAppAction::Status
+        )
 }
 
 /// Provider steps a person on another machine runs on this one

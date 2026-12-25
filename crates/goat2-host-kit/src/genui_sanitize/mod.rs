@@ -303,13 +303,15 @@ pub fn sanitize_turn_item(item: &mut TurnItem) -> bool {
             prompt,
             reason,
             options,
+            exact,
             ..
         } => {
-            if let Some(p) = prompt {
-                changed |= sanitize_string_in_place(p);
-            }
-            if let Some(r) = reason {
-                changed |= sanitize_string_in_place(r);
+            for text in [prompt, reason].into_iter().flatten() {
+                if sanitize_string_in_place(text) {
+                    // What is left is not what the engine would run.
+                    *exact = false;
+                    changed = true;
+                }
             }
             if let Some(opts) = options {
                 for opt in opts {

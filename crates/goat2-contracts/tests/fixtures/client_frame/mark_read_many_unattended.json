@@ -1,0 +1,12 @@
+{
+  "type": "mark_read_many",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "entries": [
+    {
+      "threadId": "t1",
+      "seq": 3
+    }
+  ],
+  "attended": false
+}

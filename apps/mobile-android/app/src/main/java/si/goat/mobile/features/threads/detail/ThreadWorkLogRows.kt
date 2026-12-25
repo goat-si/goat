@@ -153,7 +153,7 @@ internal fun ThreadWorkActivityRow(
     val copy = threadCopy()
     val label = when {
         screenRun != null -> screenStepLabel(screenRun, hostLabel)
-        activity.kind == ThreadFeedItemKind.REASONING -> copy.phrase(hostLabel)
+        activity.kind == ThreadFeedItemKind.REASONING || activity.isUsageLimit -> copy.phrase(hostLabel)
         else -> hostLabel
     }
     val innerCalls = facts?.innerCalls

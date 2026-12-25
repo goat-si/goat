@@ -82,7 +82,7 @@ impl ProjectThreads for FakeThreads {
             .cloned()
             .collect())
     }
-    fn delete_thread(&self, id: &ThreadId) -> Result<(), String> {
+    fn delete_thread(&self, _: &ProjectId, id: &ThreadId) -> Result<(), String> {
         if self.fail_on.as_ref() == Some(id) {
             return Err("thread is running".into());
         }
@@ -166,7 +166,7 @@ fn a_thread_delete_failure_during_forced_delete_answers_project_operation() {
                 Ok(vec![])
             }
         }
-        fn delete_thread(&self, _: &ThreadId) -> Result<(), String> {
+        fn delete_thread(&self, _: &ProjectId, _: &ThreadId) -> Result<(), String> {
             Err("simulated thread delete failure".into())
         }
     }
@@ -191,7 +191,7 @@ fn open_project_folder_on_a_missing_root_answers_workspace_root_not_found() {
         fn thread_ids(&self, _: &ProjectId) -> Result<Vec<ThreadId>, String> {
             Ok(vec![])
         }
-        fn delete_thread(&self, _: &ThreadId) -> Result<(), String> {
+        fn delete_thread(&self, _: &ProjectId, _: &ThreadId) -> Result<(), String> {
             Ok(())
         }
     }

@@ -55,6 +55,14 @@ class SharedPreferencesAppPreferencesStore(
     private val _preferencesFlow = MutableStateFlow<AppPreferences?>(null)
     val preferencesFlow: StateFlow<AppPreferences?> = _preferencesFlow.asStateFlow()
 
+    private val _previewNotice = MutableStateFlow(false)
+    private val _hidesByOldDefault = MutableStateFlow(false)
+    /** Alerts still hide their content as older versions did. Saving the full preview ends it and asks for the notice. */
+    val hidesByOldDefault: StateFlow<Boolean> = _hidesByOldDefault.asStateFlow()
+
+    /** The person has not yet been told that alerts now show their content. */
+    val previewNotice: StateFlow<Boolean> = _previewNotice.asStateFlow()
+
     override fun isSystemDarkTheme(): Boolean =
         (appContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
@@ -114,7 +122,7 @@ class SharedPreferencesAppPreferencesStore(
                 darkThemeId == AppPreferences.MATERIAL_YOU_THEME_ID,
         )
 
-        val privacy = NotificationPrivacyMode.fromStored(prefs.getString(KEY_NOTIFICATION_PRIVACY, null))
+        val privacy = readPrivacy()
 
         return AppPreferences(
             themeMode = mode,
@@ -126,12 +134,40 @@ class SharedPreferencesAppPreferencesStore(
         )
     }
 
+    /**
+     * Alerts show their content from this version on. Older ones saved "hidden" with every setting, so a choice cannot be
+     * told from the old default. A phone that had the app keeps hiding until the app is opened and can say so: a push can
+     * start the app too, and nothing changes then.
+     */
+    private fun readPrivacy(): NotificationPrivacyMode {
+        val stored = prefs.getString(KEY_NOTIFICATION_PRIVACY, null)
+        if (prefs.getBoolean(KEY_CONTENT_SHOWN, false)) {
+            _previewNotice.value = prefs.getBoolean(KEY_PREVIEW_NOTICE, false)
+        } else if (stored in OLD_HIDDEN || (stored == null && isUpdatedInstall())) {
+            _hidesByOldDefault.value = true
+            return NotificationPrivacyMode.SAFE_GENERIC
+        } else {
+            prefs.edit().putBoolean(KEY_CONTENT_SHOWN, true).apply()
+        }
+        return NotificationPrivacyMode.fromStored(stored)
+    }
+
+    private fun isUpdatedInstall(): Boolean = runCatching {
+        appContext.packageManager.getPackageInfo(appContext.packageName, 0).let { it.lastUpdateTime > it.firstInstallTime }
+    }.getOrDefault(false)
+
+    fun previewNoticeAnswered() {
+        _previewNotice.value = false
+        prefs.edit().putBoolean(KEY_PREVIEW_NOTICE, false).apply()
+    }
+
     override fun save(preferences: AppPreferences) {
         synchronized(cacheLock) {
             writeGeneration.incrementAndGet()
             cached = preferences
             _preferencesFlow.value = preferences
         }
+        val moved = _hidesByOldDefault.value && preferences.notificationPrivacy == NotificationPrivacyMode.FULL
         prefs.edit()
             .putString(KEY_THEME_MODE, preferences.themeMode.name)
             .putString(KEY_THEME_ID, AppPreferences.normalizeThemeId(preferences.themeId))
@@ -139,7 +175,12 @@ class SharedPreferencesAppPreferencesStore(
             .putString(KEY_DARK_THEME_ID, AppPreferences.normalizeThemeId(preferences.darkThemeId))
             .putBoolean(KEY_DYNAMIC_COLOR, preferences.dynamicColorEnabled)
             .putString(KEY_NOTIFICATION_PRIVACY, preferences.notificationPrivacy.wireName)
+            .apply { if (moved) putBoolean(KEY_CONTENT_SHOWN, true).putBoolean(KEY_PREVIEW_NOTICE, true) }
             .apply()
+        if (moved) {
+            _hidesByOldDefault.value = false
+            _previewNotice.value = true
+        }
     }
 
     fun clear() {
@@ -163,5 +204,8 @@ class SharedPreferencesAppPreferencesStore(
         private const val KEY_DARK_THEME_ID = "dark_theme_id"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled"
         private const val KEY_NOTIFICATION_PRIVACY = "notification_privacy"
+        private const val KEY_CONTENT_SHOWN = "notification_content_shown"
+        private const val KEY_PREVIEW_NOTICE = "notification_preview_notice"
+        private val OLD_HIDDEN = setOf("safe_generic", "thread_title_only", "full_preview")
     }
 }

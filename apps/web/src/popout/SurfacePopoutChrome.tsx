@@ -6,12 +6,18 @@ import { HintTooltip } from "../HintTooltip.tsx";
 import { FileDiffIcon, FileIcon, MinimizeIcon, RefreshCwIcon, TerminalIcon } from "../components/solar";
 import { threadPopoutsBridge } from "../desktop/threadPopouts.ts";
 import { useWebT } from "../i18n/index.ts";
+import { useMacWindowChromeState, type MacWindowChromeState } from "../lib/windowControlsOverlay.ts";
 import "../motion/microMotion.css";
 import "./popoutWco.css";
 import type { PopoutSurfaceKind } from "./threadPopoutLocation.ts";
 
-/** macOS traffic lights sit at x 16 in a 40px title bar (DesktopWindowAppearance.ts): content starts after them. */
-const MAC_TITLEBAR_INSET = 84;
+/** Space between the macOS window buttons and the title, in window points. */
+const MAC_BUTTONS_GAP = 8;
+
+/** The buttons keep their place while the page zooms, so the space beside them grows in CSS px as the page zooms out. */
+function macTitleInset(chrome: MacWindowChromeState): number {
+  return chrome.fullscreen ? 16 : Math.ceil((chrome.buttonsRightEdge + MAC_BUTTONS_GAP) / chrome.zoomFactor);
+}
 
 export function PopoutWindowFrame({
   header,
@@ -22,6 +28,7 @@ export function PopoutWindowFrame({
   readonly surface?: PopoutSurfaceKind;
   readonly children: ReactNode;
 }) {
+  const macChrome = useMacWindowChromeState();
   const platform = threadPopoutsBridge() ? window.goat2Desktop?.platform : undefined;
   const headerHeight =
     platform !== undefined && platform !== "darwin"
@@ -54,7 +61,7 @@ export function PopoutWindowFrame({
           overflow: "hidden",
           paddingLeft:
             platform === "darwin"
-              ? MAC_TITLEBAR_INSET
+              ? macTitleInset(macChrome)
               : "max(16px, calc(var(--workspace-native-controls-left-inset, 0px) + 8px))",
           paddingRight: "max(12px, var(--workspace-native-controls-inset, 12px))",
         }}

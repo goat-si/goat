@@ -410,7 +410,7 @@ export function resolveSettingsRoute(
       redirected: path !== SETTINGS_FLEET_PATH,
     };
   }
-  if (path === SETTINGS_MACHINES_PATH || path === "/settings/connections") {
+  if (path === SETTINGS_MACHINES_PATH || path === "/settings/connections" || path === "/settings/hub") {
     return {
       kind: "settings",
       canonicalPath: SETTINGS_MACHINES_PATH,

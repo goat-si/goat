@@ -130,7 +130,8 @@ const defaults = {
   },
   notifications: {
     turnCompleteMode: "unfocused",
-    phoneOnlyWhenAway: true,
+    phoneDelivery: "always",
+    phoneOnlyWhenAway: false,
     awayAfterSecs: 60,
     heldEscalationSecs: 30,
     muteExemptNeedsYou: true,

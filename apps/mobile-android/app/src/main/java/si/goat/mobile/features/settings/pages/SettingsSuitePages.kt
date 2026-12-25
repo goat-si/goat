@@ -137,7 +137,7 @@ data class SettingsPageUi(
     val memoryV2Config: SettingsMemoryV2Config = SettingsMemoryV2Config(),
     val channelPlatformFilter: SettingsChannelPlatform? = null,
     val archivedEnvironmentId: String? = null,
-    val lockScreenPreview: NotificationPrivacyMode = NotificationPrivacyMode.SAFE_GENERIC,
+    val lockScreenPreview: NotificationPrivacyMode = NotificationPrivacyMode.FULL,
     /** The "Alerts from agents" option being saved, shown until the computer answers. */
     val agentScopePending: SettingsAgentAlertScope? = null,
     val agentScopeSaving: Boolean = false,

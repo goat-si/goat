@@ -18,10 +18,14 @@ fn title_for(title: &str, root: &str) -> Option<ProjectText> {
 
 impl Goat1Projects for &Projects {
     fn find(&mut self, title: &str, root: &str) -> ProjectChoice {
+        // First, and bounded: the lookup below would wait for a drive that does not answer.
+        if !crate::codex_import::folder_answers(Path::new(root)).unwrap_or(false) {
+            return ProjectChoice::Missing;
+        }
         if let Ok(Some(existing)) = self.get_by_workspace_root(root, false) {
             return ProjectChoice::Matched(existing.id);
         }
-        if !Path::new(root).is_dir() || title_for(title, root).is_none() {
+        if title_for(title, root).is_none() {
             return ProjectChoice::Missing;
         }
         ProjectChoice::WouldCreate

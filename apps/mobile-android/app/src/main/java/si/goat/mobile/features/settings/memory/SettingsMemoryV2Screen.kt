@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settings.memory
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -8,10 +9,13 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -56,10 +60,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatDiscardDialog
+import si.goat.mobile.designsystem.components.rememberDiscardGuard
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -115,6 +122,23 @@ internal fun SettingsMemoryV2Screen(
     var kindFilter by rememberSaveable(activeEnvId) { mutableStateOf("") }
     val memoryStatuses by SettingsMemoryStatusStore.statuses.collectAsStateWithLifecycle()
 
+    // One file is open at a time, so its Cancel, Back, another file and another computer all put its text away.
+    val openFile = state.memoryV2Editor
+    var afterClosing by remember { mutableStateOf({}) }
+    val discard = rememberDiscardGuard(isDirty = openFile?.dirty == true, onClose = {
+        viewModel.closeMemoryV2Editor()
+        afterClosing()
+    })
+    val closeEditor: (then: () -> Unit) -> Unit = { then ->
+        if (state.memoryV2Editor?.saving != true) {
+            afterClosing = then
+            discard.close()
+        }
+    }
+    val openMemory: (String, String) -> Unit = { env, path -> closeEditor { viewModel.openMemoryV2Editor(env, path) } }
+    BackHandler(enabled = openFile?.dirty == true) { closeEditor {} }
+    GoatDiscardDialog(discard)
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -128,7 +152,7 @@ internal fun SettingsMemoryV2Screen(
                 MemoryMachineChooser(
                     environments = snapshot.environments,
                     selectedId = activeEnvId,
-                    onSelect = { envId -> viewModel.selectMemoryV2Environment(envId) },
+                    onSelect = { envId -> closeEditor { viewModel.selectMemoryV2Environment(envId) } },
                 )
             }
         }
@@ -240,7 +264,7 @@ internal fun SettingsMemoryV2Screen(
                         dismissShrink = viewModel::dismissMemoryShrink,
                         loadTheirs = viewModel::loadTheirMemory,
                         keepMine = viewModel::keepMyMemory,
-                        close = viewModel::closeMemoryV2Editor,
+                        close = { closeEditor {} },
                         forget = { viewModel.request(SettingsConfirmation.ForgetMemory(draft.path, permanent = true, environmentId = draft.environmentId)) },
                     ),
                 )
@@ -278,7 +302,7 @@ internal fun SettingsMemoryV2Screen(
                             border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { viewModel.openMemoryV2Editor(activeEnvId, hit.path) },
+                                .clickable { openMemory(activeEnvId, hit.path) },
                         ) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(hit.path, style = MaterialTheme.typography.titleSmall, color = colors.foreground)
@@ -329,7 +353,7 @@ internal fun SettingsMemoryV2Screen(
                                 title = groupLabel,
                                 items = groupItems,
                                 disableForget = disableForget,
-                                onEdit = { item -> viewModel.openMemoryV2Editor(activeEnvId, item.path.ifBlank { item.id }) },
+                                onEdit = { item -> openMemory(activeEnvId, item.path.ifBlank { item.id }) },
                                 onForget = { item -> viewModel.request(SettingsConfirmation.ForgetMemory(item.id, item.imported, environmentId = activeEnvId)) },
                             )
                         }
@@ -538,6 +562,36 @@ private fun MemoryV2SegmentedTabs(
     }
 }
 
+/** How long daily notes stay. Each choice is written out in full in every language. */
+@Composable
+internal fun MemoryRetentionChoice(current: SettingsMemoryV2Retention?, onSelect: (SettingsMemoryV2Retention) -> Unit) {
+    val colors = GoatTheme.colors
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SettingsMemoryV2Retention.entries.forEach { option ->
+            val selected = option == current
+            OutlinedButton(
+                onClick = { onSelect(option) },
+                shape = CircleShape,
+                border = BorderStroke(GoatTokens.BorderWidth, if (selected) colors.foreground else colors.border),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .heightIn(min = GoatTokens.MinTouchTarget),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    localizedSettingsText(option.label),
+                    color = if (selected) colors.foreground else colors.foregroundMuted,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    textAlign = TextAlign.Center,
+                    // "Ne jamais supprimer" takes two. On one line only its first words were left.
+                    maxLines = 2,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun MemoryV2ConfigureSection(
     snapshot: SettingsSuiteSnapshot,
@@ -587,26 +641,7 @@ private fun MemoryV2ConfigureSection(
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(localizedSettingsText("Episodic retention"), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 4.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SettingsMemoryV2Retention.entries.forEach { option ->
-                    val selected = option == config.retention
-                    OutlinedButton(
-                        onClick = { onPatchConfig(SettingsMemoryV2ConfigPatch(retention = option)) },
-                        shape = CircleShape,
-                        border = BorderStroke(GoatTokens.BorderWidth, if (selected) colors.foreground else colors.border),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = GoatTokens.MinTouchTarget),
-                    ) {
-                        Text(
-                            localizedSettingsText(option.label),
-                            color = if (selected) colors.foreground else colors.foregroundMuted,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
+            MemoryRetentionChoice(config.retention) { onPatchConfig(SettingsMemoryV2ConfigPatch(retention = it)) }
         }
 
         if (snapshot.goatBot.members.isNotEmpty()) {

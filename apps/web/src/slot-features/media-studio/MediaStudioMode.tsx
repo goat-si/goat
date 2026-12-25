@@ -202,6 +202,13 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
                 {t("mediaGen.providers.manage")}
               </MediaButton>
             </div>
+          ) : studio.caps.status === "error" && !noHost ? (
+            <div className="ms-side-empty" role="alert" data-media-models-failed="">
+              <span className="ms-hint">{t("mediaGen.studio.modelsFailed")}</span>
+              <MediaButton className="self-start" onClick={() => ensureMediaCapabilitiesLoaded(true)}>
+                {t("mediaGen.action.retry")}
+              </MediaButton>
+            </div>
           ) : null}
         </div>
         {/* Size (shape + resolution + result) and Quality stay in place for every model; one without choices dims in place. */}

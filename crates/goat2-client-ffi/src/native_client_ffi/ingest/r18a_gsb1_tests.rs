@@ -40,6 +40,22 @@ struct LoopbackPenWsServer {
     _rt: tokio::runtime::Runtime,
 }
 
+/// The next binary message. As a relay does, it answers the ping of a link, which can come at any time once an app is in
+/// front.
+async fn next_binary(
+    ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+) -> Option<Vec<u8>> {
+    loop {
+        match ws.next().await? {
+            Ok(WsMessage::Binary(b)) => return Some(b.to_vec()),
+            Ok(WsMessage::Text(t)) if t.as_str() == "ping" => {
+                ws.send(WsMessage::Text("pong".into())).await.ok()?;
+            }
+            _ => return None,
+        }
+    }
+}
+
 impl LoopbackPenWsServer {
     fn start(grant_schema_binary: bool, send_ping_after_grant: bool) -> Self {
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -64,7 +80,7 @@ impl LoopbackPenWsServer {
             let Ok(mut outer_ws) = tokio_tungstenite::accept_async(tcp).await else {
                 return;
             };
-            let Some(Ok(WsMessage::Binary(msg1))) = outer_ws.next().await else {
+            let Some(msg1) = next_binary(&mut outer_ws).await else {
                 return;
             };
             let Ok(hs) = ResponderHandshake::read_message1(
@@ -84,7 +100,7 @@ impl LoopbackPenWsServer {
             if outer_ws.send(WsMessage::Binary(msg2.into())).await.is_err() {
                 return;
             }
-            let Some(Ok(WsMessage::Binary(confirm))) = outer_ws.next().await else {
+            let Some(confirm) = next_binary(&mut outer_ws).await else {
                 return;
             };
             let Ok(session) = pending.confirm(&[&confirm]) else {
@@ -102,8 +118,16 @@ impl LoopbackPenWsServer {
                 loop {
                     tokio::select! {
                         incoming = outer_stream.next() => {
-                            let Some(Ok(WsMessage::Binary(ct))) = incoming else {
-                                break;
+                            let ct = match incoming {
+                                Some(Ok(WsMessage::Binary(ct))) => ct,
+                                // A relay answers the ping of a link, which comes at once when the app is in front.
+                                Some(Ok(WsMessage::Text(t))) if t.as_str() == "ping" => {
+                                    if outer_sink.send(WsMessage::Text("pong".into())).await.is_err() {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                _ => break,
                             };
                             let Ok(pt) = recv_cipher.decrypt_record(&ct) else {
                                 break;
@@ -165,6 +189,13 @@ impl LoopbackPenWsServer {
                                     .any(|t| t.as_str() == Some(CODEC_SCHEMA_BINARY_V1))
                             });
                             let mut granted = vec![goat2_contracts::CLIENT_WS_ZSTD_CAP];
+                            let offered_ping = v["offer"].as_array().is_some_and(|arr| {
+                                arr.iter()
+                                    .any(|t| t.as_str() == Some(goat2_contracts::CLIENT_PING_CAP))
+                            });
+                            if offered_ping {
+                                granted.push(goat2_contracts::CLIENT_PING_CAP);
+                            }
                             if grant_schema_binary && offered_sb {
                                 granted.push(CODEC_SCHEMA_BINARY_V1);
                                 granted.push(FLOW_CREDIT_WINDOW_V1);
@@ -422,6 +453,18 @@ fn r18a_send_text_auto_routes_gsb1_when_negotiated_and_falls_back_to_utf8_text()
     grant_rx2
         .recv_timeout(Duration::from_secs(5))
         .expect("fallback grant observed");
+    assert!(
+        handle
+            .pen_transport()
+            .is_client_ping_granted("sock-fallback".into()),
+        "a managed socket offers client-ping/1 by itself"
+    );
+    assert_eq!(
+        handle
+            .pen_transport()
+            .send_client_ping("sock-fallback".into()),
+        Ok(1)
+    );
 
     let fallback_msg = r#"{"type":"subscribe_cards","subId":"sub-fallback"}"#.to_owned();
     handle
@@ -467,6 +510,18 @@ fn r18a_send_text_auto_routes_gsb1_when_negotiated_and_falls_back_to_utf8_text()
     grant_rx3
         .recv_timeout(Duration::from_secs(5))
         .expect("optout grant observed");
+    assert!(
+        handle
+            .pen_transport()
+            .is_client_ping_granted("sock-optout".into()),
+        "a managed socket offers client-ping/1 by itself"
+    );
+    assert_eq!(
+        handle
+            .pen_transport()
+            .send_client_ping("sock-optout".into()),
+        Ok(1)
+    );
 
     let optout_msg = r#"{"type":"subscribe_cards","subId":"sub-optout"}"#.to_owned();
     handle

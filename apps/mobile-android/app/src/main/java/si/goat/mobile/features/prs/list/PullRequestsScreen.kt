@@ -382,7 +382,12 @@ fun PullRequestsScreen(
                     } else if (uiState.entries.isEmpty()) {
                         uiState.emptyState?.let { empty ->
                             item(key = "empty-state") {
-                                PullRequestEmptyState(title = empty.title, detail = empty.detail)
+                                PullRequestEmptyState(
+                                    title = empty.title,
+                                    detail = empty.detail,
+                                    actionLabel = if (empty.canRetry) stringResource(R.string.action_try_again) else null,
+                                    onAction = holder::refresh,
+                                )
                             }
                         }
                     } else {

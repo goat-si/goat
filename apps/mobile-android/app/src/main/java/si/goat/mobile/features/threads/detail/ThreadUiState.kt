@@ -478,6 +478,7 @@ data class ThreadUiState(
     val runStopPhase: ThreadRunStopPhase = ThreadRunStopPhase.NONE,
     val isForceStopping: Boolean = false,
     val feedbackMessage: String? = null,
+    val feedbackIsGoodNews: Boolean = false,
     val hasSnapshot: Boolean = false,
     /** Nothing of the thread is here yet, and its card shows no open request: see [allowsColdSend]. */
     val canSendCold: Boolean = false,

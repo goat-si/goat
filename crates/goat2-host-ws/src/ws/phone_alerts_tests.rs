@@ -303,7 +303,13 @@ fn alert(event_id: &str) -> PhoneAlert {
         thread_id: goat2_contracts::ThreadId::from("t1"),
         bot_id: Some("main".into()),
         request_id: Some("req_1".into()),
-        preview: Some("Approve the deploy to staging?".into()),
+        shown: goat2_host_ports::push::content::ShownAlert {
+            title: Some("Release".into()),
+            body: Some("Approve the deploy to staging?".into()),
+            detail: Some(goat2_contracts::PhoneAlertDetail::Approval),
+            body_cut: true,
+            ..Default::default()
+        },
         via_push: false,
     }
 }
@@ -352,6 +358,9 @@ async fn a_phone_gets_the_hosts_alerts_once_it_sent_presence() {
     assert_eq!(frame["botId"], "main");
     assert_eq!(frame["requestId"], "req_1");
     assert_eq!(frame["preview"], "Approve the deploy to staging?");
+    assert_eq!(frame["title"], "Release");
+    assert_eq!(frame["detail"], "approval");
+    assert_eq!(frame["bodyCut"], true);
     assert_eq!(frame["viaPush"], false);
     assert!(frame.get("subId").is_none());
     server.abort();

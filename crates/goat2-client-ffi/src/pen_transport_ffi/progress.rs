@@ -4,11 +4,12 @@
 //! arriving. A caller that waits for an answer can then tell a slow connection from a dead one.
 
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+use goat2_mobile_transport::liveness::{LinkSnapshot, LinkStats};
 use goat2_mobile_transport::pen::client::{MAX_WS_FRAME_BYTES, PenClientError, ZstdGrantMode};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -17,6 +18,7 @@ use tokio_tungstenite::{WebSocketStream, client_async_with_config};
 
 use super::PenTransportManager;
 use super::lifecycle::wait_watch_true;
+use super::link_health::HostPings;
 use super::manager::{SocketSlot, guard_ffi};
 
 /// What arrived on an open socket so far.
@@ -52,6 +54,9 @@ pub(super) struct InboundProgress {
     frames: AtomicU64,
     /// Milliseconds after `started`.
     last_byte_ms: AtomicU64,
+    /// The relay or direct link below the socket.
+    link: OnceLock<Arc<LinkStats>>,
+    host: Mutex<HostPings>,
 }
 
 impl Default for InboundProgress {
@@ -61,12 +66,30 @@ impl Default for InboundProgress {
             bytes: AtomicU64::new(0),
             frames: AtomicU64::new(0),
             last_byte_ms: AtomicU64::new(0),
+            link: OnceLock::new(),
+            host: Mutex::default(),
         }
     }
 }
 
 impl InboundProgress {
-    fn now_ms(&self) -> u64 {
+    /// The dial is over: the socket runs on this link.
+    pub(super) fn opened(&self, link: Option<Arc<LinkStats>>) {
+        if let Some(link) = link {
+            let _ = self.link.set(link);
+        }
+        self.host().opened(self.now_ms());
+    }
+
+    pub(super) fn link(&self) -> Option<LinkSnapshot> {
+        self.link.get().map(|l| l.snapshot())
+    }
+
+    pub(super) fn host(&self) -> MutexGuard<'_, HostPings> {
+        self.host.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) fn now_ms(&self) -> u64 {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
@@ -81,7 +104,7 @@ impl InboundProgress {
         self.frames.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn snapshot(&self, generation: u64) -> PenInboundProgress {
+    pub(super) fn snapshot(&self, generation: u64) -> PenInboundProgress {
         PenInboundProgress {
             generation,
             bytes: self.bytes.load(Ordering::Relaxed),

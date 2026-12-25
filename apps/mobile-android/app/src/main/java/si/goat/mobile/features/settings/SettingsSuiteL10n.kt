@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settings
 
+import android.content.res.Resources
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -25,6 +26,13 @@ internal fun localizedSettingsText(canonical: String): String {
     }
     val filled = remember(canonical) { SettingsTextCatalog.template(canonical) } ?: return canonical
     return stringResource(filled.textRes, *filled.values.toTypedArray())
+}
+
+/** [localizedSettingsText] outside composition. */
+internal fun settingsText(resources: Resources, canonical: String): String {
+    SettingsTextCatalog.exact(canonical)?.let { return resources.getString(it) }
+    val filled = SettingsTextCatalog.template(canonical) ?: return canonical
+    return resources.getString(filled.textRes, *filled.values.toTypedArray())
 }
 
 /** [localizedSettingsText] for a row's second line, whose facts are joined with " · " or put on lines of their own. */
@@ -233,10 +241,10 @@ private val SETTINGS_TEXT_TO_RES: Map<String, Int> = mapOf(
     "Word break" to R.string.settings_suite_word_break,
     "Quiet hours" to R.string.settings_suite_quiet_hours,
     "Needs you bypasses quiet hours" to R.string.settings_suite_needs_you_bypasses,
-    "Only notify phone when away" to R.string.settings_suite_only_when_away,
+    "Only notify my phone when I'm away" to R.string.settings_suite_only_when_away,
     "Delivery & quiet hours" to R.string.settings_suite_delivery_quiet_hours,
     "Finished turns" to R.string.settings_suite_finished_turns,
-    "Desktop grace before phone alert" to R.string.settings_suite_desktop_grace,
+    "Wait before sending requests" to R.string.settings_suite_desktop_grace,
     "Allow notifications" to R.string.settings_suite_allow_notifications,
     "Send test notification" to R.string.settings_suite_send_test_notification,
     "Open system notification settings" to R.string.settings_suite_open_system_notifications,

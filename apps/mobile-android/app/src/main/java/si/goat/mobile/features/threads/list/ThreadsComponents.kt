@@ -31,12 +31,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
+import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.components.GoatSwipeActionRow
@@ -45,6 +47,7 @@ import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.l10n.appCopy
+import si.goat.mobile.navigation.LocalThreadBesideList
 
 private const val ROW_NESTING_INDENT_DP = 16
 private val NoOpOpenPullRequest: (GoatRoute) -> Unit = {}
@@ -218,6 +221,13 @@ internal fun ThreadListV2Row(
     }
 }
 
+/** True for the row of the thread that is open beside the list. */
+@Composable
+private fun ThreadSummary.isBesideList(): Boolean {
+    val open = LocalThreadBesideList.current ?: return false
+    return open.environmentId == environmentId && rawThreadIdOf(open.threadId) == rawThreadIdOf(id)
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ThreadListV2CardRow(
@@ -230,6 +240,7 @@ private fun ThreadListV2CardRow(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val isOpen = entry.thread.isBesideList()
     val navigator = LocalGoatNavigator.current
     val nestPad = (entry.depth * ROW_NESTING_INDENT_DP).dp
     val prControl = entry.prControl?.takeIf { navigator.canDraw(it.route) }
@@ -238,7 +249,7 @@ private fun ThreadListV2CardRow(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(colors.screen)
+            .background(if (isOpen) colors.navSelectedIndicator else colors.screen)
             .padding(start = nestPad),
     ) {
         Column(
@@ -250,6 +261,7 @@ private fun ThreadListV2CardRow(
                     onClick = onOpenThread,
                     onLongClick = onLongPress,
                 )
+                .semantics { if (isOpen) selected = true }
                 .describeHiddenSlots(slots, entry, prControl, onOpenPullRequest)
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -402,13 +414,14 @@ private fun ThreadListV2SlimRow(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val isOpen = entry.thread.isBesideList()
     val nestPad = (entry.depth * ROW_NESTING_INDENT_DP).dp
     val trailingText = entry.snoozeWakeLabel ?: entry.timeLabel
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(colors.screen)
+            .background(if (isOpen) colors.navSelectedIndicator else colors.screen)
             .padding(start = nestPad),
     ) {
         Column(
@@ -420,6 +433,7 @@ private fun ThreadListV2SlimRow(
                     onClick = onOpenThread,
                     onLongClick = onLongPress,
                 )
+                .semantics { if (isOpen) selected = true }
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {

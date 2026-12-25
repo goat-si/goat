@@ -172,6 +172,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::RestoreDeletedThread { .. }
         | Command::PurgeDeleteReceipt { .. }
         | Command::SetThreadParent { .. }
+        | Command::SetThreadProject { .. }
         | Command::PinThread { .. }
         | Command::RegenerateThreadTitle { .. }
         | Command::ReorderPinnedThread { .. }
@@ -487,6 +488,8 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::OpencodexSync { .. }
         | Command::ImportFromDev { .. }
         | Command::ImportGoat1Threads { .. }
+        | Command::ListCodexThreads { .. }
+        | Command::ImportCodexThreads { .. }
         | Command::DismissDevImportOffer { .. } => 13,
         Command::LinkThreadPullRequest { .. }
         | Command::UnlinkThreadPullRequest { .. }

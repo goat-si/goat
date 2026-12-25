@@ -119,10 +119,10 @@
     <string name="settings_suite_word_break">Zeilenumbruch</string>
     <string name="settings_suite_quiet_hours">Ruhezeiten</string>
     <string name="settings_suite_needs_you_bypasses">Eingaben umgehen Ruhezeiten</string>
-    <string name="settings_suite_only_when_away">Mobilgerät nur bei Abwesenheit benachrichtigen</string>
+    <string name="settings_suite_only_when_away">Smartphone nur bei Abwesenheit benachrichtigen</string>
     <string name="settings_suite_delivery_quiet_hours">Zustellung &amp; Ruhezeiten</string>
     <string name="settings_suite_finished_turns">Abgeschlossene Durchläufe</string>
-    <string name="settings_suite_desktop_grace">Desktop-Wartezeit vor Mobil-Hinweis</string>
+    <string name="settings_suite_desktop_grace">Wartezeit vor dem Senden von Anfragen</string>
     <string name="settings_suite_allow_notifications">Benachrichtigungen erlauben</string>
     <string name="settings_suite_send_test_notification">Testbenachrichtigung senden</string>
     <string name="settings_suite_open_system_notifications">System-Mitteilungseinstellungen öffnen</string>

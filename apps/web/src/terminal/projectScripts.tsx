@@ -3,7 +3,7 @@ import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
 // thread's project (v1's ProjectScriptsControl itself is ThreadProjectScriptsControl.tsx, P14-4b), over the run logic in projectScriptRun.ts (which lists every GOAT 2 difference). docs/PROVENANCE.md
 // "P3-T project scripts".
 import type { ProjectScript } from "@goat2/contracts";
-import type { MachineRef } from "@goat2/contracts-rs";
+import { cardFolderOf, type MachineRef } from "@goat2/contracts-rs";
 import type { EnvironmentProject } from "@goat2/client/runtime/state/models";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { MachineProjectsFeed, ProjectsFeed } from "../host/client.ts";
@@ -51,7 +51,7 @@ export function useThreadProjectScripts(threadId: string | null, cwd?: string | 
   const card = useCardsSelector((snapshot) => (threadId === null ? undefined : findThreadCard(snapshot.state.cards, threadId)));
   const projects = useHostProjects();
   const remote = useMachineProjects(machine);
-  return { ...threadProjectScriptsOf(card?.projectId, remote ?? projects, card?.engine.cwd ?? cwd), remote };
+  return { ...threadProjectScriptsOf(card?.projectId, remote ?? projects, (card && cardFolderOf(card)) || cwd), remote };
 }
 
 export function useProjectScriptRunError(threadId: string | null) {

@@ -91,6 +91,8 @@ export const FEATURE_PUBLIC_FILES: readonly string[] = [
   WEB + "HintTooltip.tsx",
   WEB + "confirmDialog.ts",
   WEB + "uiHelpersEntry.ts",
+  // threads
+  WEB + "threads/clearSessionConfirm.ts",
   // ui-state
   WEB + "ui-state/ime.ts",
   WEB + "ui-state/imeForm.ts",

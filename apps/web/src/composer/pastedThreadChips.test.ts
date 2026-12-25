@@ -38,6 +38,15 @@ describe("pastedThreadChipAttrs", () => {
   it("falls back to a short id for an unknown bare link", () => {
     expect(chip("goat-thread://v1/thr_1f277bfd6711ee970a91b46f00fc8dbf").title).toBe("thr_1f27…8dbf");
   });
+  it("makes a chip of a Codex app link only for a thread that is here", () => {
+    const session = "019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b";
+    const link = findPastedThreadLinks("codex://threads/" + session)[0]!;
+    expect(pastedThreadChipAttrs(link, cards)).toBeNull();
+    const imported = { id: "codex-" + session, title: "From Codex" };
+    const made = pastedThreadChipAttrs(link, { ...cards, [imported.id]: imported });
+    expect(made).toMatchObject({ threadId: imported.id, title: "From Codex" });
+    expect(made).not.toHaveProperty("host");
+  });
   it("leaves a link two other machines hold as text", () => {
     expect(pastedThreadChipAttrs(findPastedThreadLinks("goat-thread://v1/thr_twice")[0]!, cards)).toBeNull();
   });

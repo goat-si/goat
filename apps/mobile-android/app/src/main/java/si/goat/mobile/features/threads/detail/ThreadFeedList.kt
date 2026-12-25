@@ -680,6 +680,7 @@ private fun ThreadFeedRowView(
             val resolvedTitle = when {
                 facts?.preparation != null -> stringResource(R.string.b24f_preparation_failed)
                 facts?.runEnd != null -> stringResource(R.string.b24f_run_failed)
+                row.usageLimit -> threadCopy().phrase(meta?.title ?: splitLines.first.ifBlank { row.message })
                 else -> meta?.title ?: splitLines.first.ifBlank { row.message }
             }
             val resolvedMessage = listOfNotNull(

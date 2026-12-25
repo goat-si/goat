@@ -314,7 +314,7 @@ public extension GoatL10nKey {
         case .adaptiveConnectHubDetail: return "Scan the QR code your hub shows to see its sessions here."
         case .adaptiveConnectHubTitle: return "Connect your hub"
         case .notificationsLockScreenHideTitle: return "Hide message content on lock screen"
-        case .notificationsLockScreenHideDetail: return "Alerts on this device show only GOAT and the kind of update. Turn off to show thread names and message previews."
+        case .notificationsLockScreenHideDetail: return "When on, alerts on this device show only what kind of alert it is. When off, they show the conversation's name and text."
         case .notificationsAgentAlertsTitle: return "Alerts from agents"
         case .notificationsAgentScopeAll: return "All agents"
         case .notificationsAgentScopeAllDetail: return "Your threads, your bots and agents others share with you."

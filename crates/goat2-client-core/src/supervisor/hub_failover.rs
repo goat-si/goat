@@ -418,6 +418,14 @@ impl HubFailoverMachine {
 
     /// Next timestamp strictly after `now_ms` when `tick` can change state, or `None` while settled.
     pub fn next_deadline_ms(&self, now_ms: u64) -> Option<u64> {
+        self.deadlines_ms()
+            .into_iter()
+            .filter(|&d| d > now_ms)
+            .min()
+    }
+
+    /// Every such time, those that are over included.
+    pub(crate) fn deadlines_ms(&self) -> Vec<u64> {
         let mut deadlines = Vec::with_capacity(4);
         if !self.phone_offline
             && let Some(active) = &self.active_id
@@ -442,7 +450,7 @@ impl HubFailoverMachine {
                 deadlines.push(next_probe);
             }
         }
-        deadlines.into_iter().filter(|&d| d > now_ms).min()
+        deadlines
     }
 
     fn preferred_id(&self) -> Option<&str> {

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Phone alerts. The first block is crates/goat2-contracts/tests/fixtures/phone_alert_content_v1.json. -->
+    <string name="phone_alert_status_approval">Approval needed</string>
+    <string name="phone_alert_status_question">Question</string>
+    <string name="phone_alert_status_decision">Choice needed</string>
+    <string name="phone_alert_status_signin">Sign-in needed</string>
+    <string name="phone_alert_status_secret">Input needed</string>
+    <string name="phone_alert_status_needs_you">Needs you</string>
+    <string name="phone_alert_status_failed">Failed</string>
+    <string name="phone_alert_status_stalled">Stalled</string>
+    <string name="phone_alert_cause_usage_limit">You\'ve reached the usage limit.</string>
+    <string name="phone_alert_cause_auth">Sign-in expired. Sign in again.</string>
+    <string name="phone_alert_cause_network">The connection dropped and work stopped.</string>
+    <string name="phone_alert_cause_crashed">The task stopped unexpectedly.</string>
+    <string name="phone_alert_cause_stalled">No progress for a while.</string>
+    <string name="phone_alert_finished_fallback">Finished. Open GOAT to see the result.</string>
+    <string name="phone_alert_hidden_finished">New result</string>
+    <string name="phone_alert_hidden_reply">New reply</string>
+    <string name="phone_alert_hidden_request">Needs you</string>
+    <string name="phone_alert_hidden_failed">A task stopped</string>
+    <string name="phone_alert_hidden_unopened">New notification</string>
+    <string name="phone_alert_preview_notice">Notifications now show what the reply says.</string>
+    <string name="phone_alert_preview_notice_hide">Hide content</string>
+    <string name="phone_alert_channel_needs_you">Approvals, questions and choices waiting for you.</string>
+    <string name="phone_alert_channel_bot_replies">Replies from your bots.</string>
+    <string name="phone_alert_channel_turn_updates">Finished and stopped tasks.</string>
+</resources>

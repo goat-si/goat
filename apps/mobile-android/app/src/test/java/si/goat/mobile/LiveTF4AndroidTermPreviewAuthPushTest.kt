@@ -25,6 +25,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -45,6 +46,7 @@ import si.goat.mobile.core.auth.MobileOAuthContract
 import si.goat.mobile.core.auth.NotificationPrivacyMode
 import si.goat.mobile.core.auth.OAuthCallbackClient
 import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.push.PhoneAlertGroups
 import si.goat.mobile.core.push.PhoneAlertPoster
 import si.goat.mobile.core.push.PushRegistrationClient
 import si.goat.mobile.features.devtools.TerminalStatus
@@ -123,6 +125,9 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
     }
 
     // ---- 1. Terminal Live WS, VT100/PTY Parity & ThreadsTerminalClient ----
+
+    @Before
+    fun forgetEarlierAlerts() = PhoneAlertGroups.forgetForTests()
 
     @Test
     fun liveAndCutoverGatedClientsImplementThreadsTerminalClientAndLoadTerminals() = runTest {
@@ -963,8 +968,8 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             """{"type":"phone_alert","eventId":"ev-2","threadId":"t-2","requestId":"req-2","kind":"needs_you","preview":"Second","viaPush":false}""",
             NotificationPrivacyMode.FULL,
         )
-        val first = manager.activeNotifications.single { it.tag.endsWith("ev-1") }.notification.contentIntent
-        val second = manager.activeNotifications.single { it.tag.endsWith("ev-2") }.notification.contentIntent
+        val first = manager.alertOf("ev-1").notification.contentIntent
+        val second = manager.alertOf("ev-2").notification.contentIntent
         val code1 = shadowOf(first).requestCode
         val code2 = shadowOf(second).requestCode
         assertNotEquals("PendingIntent requestCode must not collide at 0", 0, code1)

@@ -1,0 +1,46 @@
+{
+  "$defs": {
+    "ProjectId": {
+      "description": "A project the thread belongs to (card index column).",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A Codex project, or the folder its conversations ran in.",
+  "properties": {
+    "exists": {
+      "description": "The folder is still there. Without it the conversations come without a project.",
+      "type": "boolean"
+    },
+    "folder": {
+      "type": "string"
+    },
+    "key": {
+      "description": "Stable within one Codex home; rows name it in `projectKey`.",
+      "type": "string"
+    },
+    "projectId": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectId"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The GOAT 2 project of the same folder, when there is one already."
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "title",
+    "folder",
+    "exists"
+  ],
+  "title": "CodexCatalogProject",
+  "type": "object"
+}

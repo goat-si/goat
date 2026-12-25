@@ -113,6 +113,12 @@ pub struct SealedPushPayload {
     pub subtitle: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    /// The kind of request, or why a run ended ([crate::PhoneAlertDetail]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<crate::PhoneAlertDetail>,
+    /// `body` is not the whole request: nothing on the phone may approve it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub body_cut: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub badge_count: Option<u32>,
     pub ts_ms: i64,
@@ -140,11 +146,16 @@ impl SealedPushPayload {
             && text(&self.title, MAX_SEALED_PUSH_TITLE_BYTES)
             && text(&self.subtitle, MAX_SEALED_PUSH_TITLE_BYTES)
             && text(&self.body, MAX_SEALED_PUSH_BODY_BYTES)
+            && self.detail.as_ref().is_none_or(|d| id(d.as_str()))
             && self.badge_count.is_none_or(|n| n <= MAX_BADGE)
             && self.ts_ms > 0
             && self.ttl_sec > 0
             && (self.op == SealedPushOp::Alert
-                || (self.title.is_none() && self.subtitle.is_none() && self.body.is_none()))
+                || (self.title.is_none()
+                    && self.subtitle.is_none()
+                    && self.body.is_none()
+                    && self.detail.is_none()
+                    && !self.body_cut))
     }
 }
 
@@ -475,6 +486,8 @@ mod tests {
             title: None,
             subtitle: None,
             body: None,
+            detail: None,
+            body_cut: false,
             badge_count: Some(0),
             ts_ms: 1,
             ttl_sec: 1,

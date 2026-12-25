@@ -99,7 +99,7 @@ final class Build25AppearanceNotifTests: XCTestCase {
             sent.append($0)
             return $0
         }
-        await restore?.value
+        await restore.value
         XCTAssertEqual(sent, [.fullPreview])
     }
 

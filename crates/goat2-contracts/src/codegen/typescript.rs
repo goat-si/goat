@@ -484,6 +484,14 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<DevImportReport>(&cfg)?;
         export::<Goat1ImportProblem>(&cfg)?;
         export::<Goat1ImportReport>(&cfg)?;
+        export::<CodexCatalogCursor>(&cfg)?;
+        export::<CodexCatalogProject>(&cfg)?;
+        export::<CodexCatalogThread>(&cfg)?;
+        export::<CodexCatalogLeftOut>(&cfg)?;
+        export::<CodexCatalog>(&cfg)?;
+        export::<CodexImportProblemReason>(&cfg)?;
+        export::<CodexImportProblem>(&cfg)?;
+        export::<CodexImportReport>(&cfg)?;
         export::<GitPullRequest>(&cfg)?;
         export::<GitPullResult>(&cfg)?;
         export::<WidgetDisplayMode>(&cfg)?;
