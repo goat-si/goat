@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b34_question_choices">Auswahl</string>
+    <string name="b34_question_other">Etwas anderes</string>
+    <string name="b34_question_other_hint">Eigene Antwort eingeben</string>
+    <string name="b34_question_answered">Deine Antwort: %1$s</string>
+    <string name="b34_question_send_own">Antwort senden</string>
+</resources>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b34_question_choices">선택지</string>
+    <string name="b34_question_other">직접 입력</string>
+    <string name="b34_question_other_hint">원하는 답변을 입력해요</string>
+    <string name="b34_question_answered">내 답변: %1$s</string>
+    <string name="b34_question_send_own">답변 보내기</string>
+</resources>

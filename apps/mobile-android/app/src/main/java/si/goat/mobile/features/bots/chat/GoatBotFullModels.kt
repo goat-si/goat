@@ -337,19 +337,11 @@ object GoatBotComposerRules {
 }
 
 object GoatBotQuestionCopy {
-    const val CHOICES = "Choices"
-    const val SOMETHING_ELSE = "Something else"
-    const val SOMETHING_ELSE_HINT = "Type your own answer in the message field"
     const val SENDING = "Sending…"
 
     fun choiceLetter(index: Int): String = if (index in 0..25) ('A' + index).toString() else (index + 1).toString()
 
     fun choiceLabel(index: Int, option: String): String = "${choiceLetter(index)}. $option"
-
-    fun answeredLabel(index: Int, picked: String, sending: Boolean): String {
-        val spoken = "You answered ${choiceLetter(index)}: $picked"
-        return if (sending) "$spoken, sending" else spoken
-    }
 }
 
 data class GoatBotStarter(val id: String, val label: String, val draft: String)

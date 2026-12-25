@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b34_question_choices">選択肢</string>
+    <string name="b34_question_other">その他</string>
+    <string name="b34_question_other_hint">自分で回答を入力</string>
+    <string name="b34_question_answered">あなたの回答: %1$s</string>
+    <string name="b34_question_send_own">回答を送信</string>
+</resources>

@@ -274,6 +274,9 @@ class Beta16BotsThreadsListTest {
         try {
             collectSemantics(controller).first { it.textOrDesc().contains("Beta") && it.isClickable() }.click()
             settleCompose()
+            assertNull("a tap only chooses", pickedIndex)
+            collectSemantics(controller).first { it.textOrDesc().contains("Submit answers") && it.isClickable() }.click()
+            settleCompose()
             assertEquals(0, pickedIndex)
 
             collectSemantics(controller).first { it.textOrDesc().contains("Something else") && it.isClickable() }.click()
