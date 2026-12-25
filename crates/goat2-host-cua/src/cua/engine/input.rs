@@ -333,6 +333,7 @@ impl CuaAppEngine {
                 )
             });
         let mut ambiguous_error: Option<Box<crate::cua::screen_error::ScreenRunError>> = None;
+        let mut activation_warning = None;
         let (dispatch, recovered_evidence_tag, recovered_token) = self
             .send_input_with_stale_recovery_locked(
                 inner,
@@ -360,10 +361,22 @@ impl CuaAppEngine {
             InputDispatch::Envelope(envelope) => envelope,
             InputDispatch::PassThroughRefusal(refused) => return Ok(refused),
             InputDispatch::Ambiguous { envelope, error } => {
-                if expected_intent.is_none() && !hit_close_button(tool, driver_value(&envelope)) {
+                if crate::cua::driver_outcome::activation_accepted_unverified(
+                    tool,
+                    driver_value(&envelope),
+                ) {
+                    // Nothing was typed or clicked, so the cell can go on and read the window.
+                    activation_warning = Some(super::input_reply::unverified_activation_warning(
+                        driver_value(&envelope),
+                        bound_window_id,
+                    ));
+                } else if expected_intent.is_none()
+                    && !hit_close_button(tool, driver_value(&envelope))
+                {
                     return Err(app_error(&error));
+                } else {
+                    ambiguous_error = Some(error);
                 }
-                ambiguous_error = Some(error);
                 envelope
             }
         };
@@ -389,6 +402,7 @@ impl CuaAppEngine {
             bound.last_clicked_table_cell = None;
         }
         let mut result = driver_result(tool, &reply);
+        result.warnings.extend(activation_warning);
         if let Some(tag) = recovered_evidence_tag {
             result.evidence.push(tag.to_owned());
         }

@@ -176,6 +176,22 @@ pub(super) enum InputDispatch {
     },
 }
 
+/// What to do after a `bring_to_front` the system took but the driver could not verify.
+pub(super) fn unverified_activation_warning(reply: Option<&Value>, bound_window: u64) -> String {
+    let focused = reply
+        .and_then(|reply| reply.get("observed"))
+        .and_then(|observed| observed.get("focused_window_id"))
+        .and_then(Value::as_u64)
+        .filter(|window| *window > 0 && *window != bound_window);
+    let holder = match focused {
+        Some(window) => format!("Window {window} has the keyboard focus"),
+        None => "Another window may have the keyboard focus".to_owned(),
+    };
+    format!(
+        "The app was asked to come to the front, but this window was not verified as focused. {holder}; an open sheet or dialog keeps it. observe() and finish or cancel that sheet or dialog before calling bringToFront() again."
+    )
+}
+
 /// Only pre-dispatch Tier 2 refusals where nothing could have been committed may pass through
 /// as a non-fatal `RefusedResult` (`Effect::NotSent`). Any error with `effect_started`,
 /// `possible_commit`, or transport/generic failure codes (`downstream_failure`, `unknown_outcome`,
