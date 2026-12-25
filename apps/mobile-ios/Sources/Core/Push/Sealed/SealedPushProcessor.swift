@@ -72,6 +72,8 @@ enum SealedPushContent {
               let content = original.mutableCopy() as? UNMutableNotificationContent else { return original }
         PhoneAlertPresentation.make(PhoneAlertFacts(kind: kind), privacy: .generic, words: words)
             .apply(to: content, conversation: original.threadIdentifier, quietBurst: quietBurst)
+        // It may name no conversation, and a later reply of another bot takes its place, so an answer opens the app.
+        if kind == "bot_reply" { content.categoryIdentifier = "GOAT_UPDATE" }
         return content
     }
 

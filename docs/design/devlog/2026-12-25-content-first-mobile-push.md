@@ -111,7 +111,7 @@ Phones (Slices 3 and 4)
    still treats "unset" as hidden.
 
 22. A phone without a key gets the relay's fixed English sentence. The relay marks such an alert `mutable-content`, and the iOS extension
-   says it in the phone's language from the kind alone. It takes effect once the extension is embedded (Slice 0) and the relay is
+   says it in the phone's language from the kind alone. It has no Reply, since it may name no conversation. It takes effect once the extension is embedded (Slice 0) and the relay is
    deployed. The older Go relay is unchanged.
 
 ## Work order and files
@@ -202,6 +202,11 @@ Wire budget: phoneDelivery adds 25 bytes to each settings message. Three ceiling
 - NOT RUN: timeout_kills_grandchild_process_group for Grok sign-in. It hangs on this Mac when the machine is busy.
 - NOT RUN: Build26NewTaskListInboxTests on iOS. It hangs on this Mac in synthetic clicks.
 - NOT RUN: web browser tests (no Chromium here), a paired phone, simulator or emulator, and a real push.
+
+Follow-up after #7382. A completion check against the spec found that decision 22 was missing. A fifth reviewer read it together with the
+commits nobody had read (77b6befb62, e1d827cccb and the later merges): no P0, one P1 in decision 22 before it was pushed (its Reply could
+lose an answer), and three P2s in landed code. All four are fixed in the same follow-up: a group read now clears the alert of a finished run, the first
+input reads only what was there at that moment, and an input after an unattended read counts again at the same position.
 
 ## Open Gaps
 

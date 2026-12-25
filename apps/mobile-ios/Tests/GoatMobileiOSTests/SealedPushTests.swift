@@ -128,8 +128,10 @@ final class SealedPushTests: XCTestCase {
                 XCTAssertEqual(shown.badge, 3)
                 XCTAssertEqual(shown.userInfo["threadId"] as? String, "thr_1", "a tap still opens the conversation")
                 XCTAssertEqual(shown.interruptionLevel, kind == "needs_you" ? .timeSensitive : .active)
-                XCTAssertFalse(shown.categoryIdentifier.contains("APPROVAL"), "nothing to approve is on screen")
+                XCTAssertTrue(["GOAT_UPDATE", "needs_you"].contains(shown.categoryIdentifier), "no buttons")
             }
+            c.userInfo = ["v": 1, "kind": kind, "eventId": "ev"]
+            XCTAssertTrue(["GOAT_UPDATE", "needs_you"].contains(SealedPushContent.unsealed(c, words: try words("en")).categoryIdentifier), "\(kind) without ids")
             let burst = SealedPushContent.unsealed(c, quietBurst: { true }, words: try words("en"))
             XCTAssertEqual(burst.sound == nil, kind != "needs_you", kind)
         }
