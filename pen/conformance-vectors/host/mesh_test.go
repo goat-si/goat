@@ -25,6 +25,9 @@ const meshViewFile = "mesh-view.json"
 // meshCaseCount is the number of seeded cases (the blueprint asks for at least 500).
 const meshCaseCount = 520
 
+// meshNoEmailCases more follow them, whose account admits are for accounts without an email (mesh.NoEmail).
+const meshNoEmailCases = 12
+
 type meshVectorFile struct {
 	Description string     `json:"description"`
 	Cases       []meshCase `json:"cases"`
@@ -97,6 +100,8 @@ type meshGen struct {
 	extra   []string
 	counter map[string]uint64
 	at      int64
+	// email is the email of its account admits.
+	email string
 }
 
 func meshID32(r *rand.Rand) []byte {
@@ -243,7 +248,7 @@ func (g *meshGen) step() {
 		}
 		f := mesh.Fields{Card: card}
 		if g.rng.IntN(5) == 0 {
-			f.Via, f.Email, f.Assertion = mesh.ViaGoogle, "who@example.com", ident.B64.EncodeToString(meshID32(g.rng))
+			f.Via, f.Email, f.Assertion = mesh.ViaGoogle, g.email, ident.B64.EncodeToString(meshID32(g.rng))
 		}
 		r = g.sign(signer, mesh.TypeAdmit, f)
 		if r != nil {
@@ -433,7 +438,10 @@ func (g *meshGen) crafted(signer *ident.Identity) string {
 
 // buildMeshCase makes case i from its own seed.
 func buildMeshCase(i int) meshCase {
-	g := &meshGen{rng: rand.New(rand.NewPCG(0x9e3779b97f4a7c15, uint64(i))), counter: map[string]uint64{}, at: 1_700_000_000_000}
+	g := &meshGen{rng: rand.New(rand.NewPCG(0x9e3779b97f4a7c15, uint64(i))), counter: map[string]uint64{}, at: 1_700_000_000_000, email: "who@example.com"}
+	if i >= meshCaseCount {
+		g.email = mesh.NoEmail
+	}
 	channel := "release"
 	if i%9 == 4 {
 		channel = "dev"
@@ -599,7 +607,7 @@ func buildMeshVectors() meshVectorFile {
 	f := meshVectorFile{Description: "Seeded mesh record sets (Pen host P1-B). Each case: wire records as Go reads them, " +
 		"Go's Verify per record, Go's Compute over the verified ones in list order, and Go's Store.Merge over the batches. " +
 		"Written by: cd pen && go test ./conformance-vectors/host -run TestMeshViewVectors -update-host-vectors"}
-	for i := range meshCaseCount {
+	for i := range meshCaseCount + meshNoEmailCases {
 		f.Cases = append(f.Cases, buildMeshCase(i))
 	}
 	return f
@@ -634,7 +642,7 @@ func TestMeshViewCoverage(t *testing.T) {
 	if len(f.Cases) < 500 {
 		t.Fatalf("%d cases, want at least 500", len(f.Cases))
 	}
-	var opaque, refused, undecoded, shared, dev, bound, locked, owned, revoked, bare int
+	var opaque, refused, undecoded, shared, dev, bound, locked, owned, revoked, bare, noEmail int
 	for _, c := range f.Cases {
 		for _, v := range c.Verify {
 			switch {
@@ -662,13 +670,17 @@ func TestMeshViewCoverage(t *testing.T) {
 			bound += strings.Count(s, `"account":{`)
 			locked += strings.Count(s, `"explicitLock":true`)
 			owned += strings.Count(s, `"owner":{`)
+			noEmail += strings.Count(s, `"via":"google"`) - strings.Count(s, `"email":"who@example.com"`)
+			if strings.Contains(s, `"email":"-"`) {
+				t.Errorf("%s: a view shows the placeholder of an account without an email", c.Name)
+			}
 			if !strings.Contains(s, `"revoked":[]`) {
 				revoked++
 			}
 		}
 	}
 	for name, n := range map[string]int{"opaque": opaque, "refused": refused, "undecoded": undecoded, "shared": shared, "dev": dev,
-		"bound": bound, "locked": locked, "owned": owned, "revoked": revoked, "bare": bare} {
+		"bound": bound, "locked": locked, "owned": owned, "revoked": revoked, "bare": bare, "noEmail": noEmail} {
 		if n == 0 {
 			t.Errorf("no case covers %s", name)
 		}

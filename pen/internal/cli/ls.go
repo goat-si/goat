@@ -73,7 +73,11 @@ func printMembers(w io.Writer, ls daemon.LsReply) {
 	}
 	for _, m := range ls.Members {
 		if m.Via == mesh.ViaGoogle && time.Since(time.UnixMilli(m.Since)) < announceFor {
-			fmt.Fprintf(w, "%s joined via Google %s, fingerprint %s (%s)\n", m.Name, safe(m.Email), m.Fingerprint, ago(m.Since))
+			account := "Google " + safe(m.Email)
+			if m.Email == "" {
+				account = "an account without an email"
+			}
+			fmt.Fprintf(w, "%s joined via %s, fingerprint %s (%s)\n", m.Name, account, m.Fingerprint, ago(m.Since))
 		}
 	}
 }
@@ -149,6 +153,8 @@ func printNotAMember(w io.Writer, ls daemon.LsReply) {
 
 func via(m mesh.Member) string {
 	switch {
+	case m.Via == mesh.ViaGoogle && m.Email == "":
+		return "account"
 	case m.Via == mesh.ViaGoogle:
 		return "google " + safe(m.Email)
 	case m.AdmittedBy == "":

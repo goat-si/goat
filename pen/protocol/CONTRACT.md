@@ -469,7 +469,7 @@ The card signature is `Ed25519-sign(member, P + "-mesh/1 card" || SHA-256(cardBo
 | Type | Members after the head | Rules | Effect in the view |
 |---|---|---|---|
 | `found` | `card` | card `mesh` and `inviter` are `"-"`; card `signPub` is `by` | the signer becomes the first member |
-| `admit` | `card`, optionally `via`, `email`, `assertion` | card `mesh` is this mesh; card `inviter` is `nodeId(by)`. With `via`: `via` is `"google"`, `email` 1 to 254 bytes, `assertion` a valid hash, all three present | the card's key becomes a member, admitted by the signer |
+| `admit` | `card`, optionally `via`, `email`, `assertion` | card `mesh` is this mesh; card `inviter` is `nodeId(by)`. With `via`: `via` is `"google"`, `email` 1 to 254 bytes (`"-"` for an account without one), `assertion` a valid hash, all three present | the card's key becomes a member, admitted by the signer |
 | `revoke` | `subjects`, `compromised` | 1 to 16 distinct keys (b64); `compromised` boolean, required | the subjects stop being members (section "View") |
 | `name` | `subject`, `name` | a key and a valid node name | the subject member's name |
 | `hostkeys` | `keys`, optionally `user` | 0 to 8 lines (`keys` present, may be empty), each 1 to 1024 bytes, no CR, LF or NUL, at least two space-separated fields, the first starting with `ssh-`, `ecdsa-` or `sk-`; `user` matches `[a-z_][a-z0-9_.-]{0,31}` | the signer's SSH host keys and login name |
@@ -511,7 +511,7 @@ Replay walks the records in canonical order, skipping forks, records that break 
 
 - **found**: takes effect only if its mesh id is this mesh's and the view has no member yet. The card's key becomes a member (name from the card, `since` = `at`) and the card nonce is used.
 - Every other record takes effect only if its signer is a current member at that point.
-- **admit**: the card's key becomes a member unless it is revoked, its card nonce was already used, it is already a member, or its `noisePub` or nodeId equals a current member's. A Google admit also records `via` and `email` on the member. The signer is remembered as the admitter.
+- **admit**: the card's key becomes a member unless it is revoked, its card nonce was already used, it is already a member, or its `noisePub` or nodeId equals a current member's. A Google admit also records `via` and `email` on the member (no email when it is `"-"`). The signer is remembered as the admitter.
 - **revoke**: each subject stops being a member and is listed as revoked (keeping its last member entry; a key that never was a member is listed with its nodeId alone). With `compromised: true` the revocation cascades: every key the subject admitted during replay is revoked too, recursively, and all of these keys are marked compromised.
 - **name**: renames the subject if it is a current member.
 - **hostkeys**: replaces the signer's host keys and login user (absent `user` clears it).
@@ -643,7 +643,7 @@ A mesh may be bound to one Google account at one login service. Then a machine t
 
 **Version gate.** A node signs an `account` or `lock` record only after it has synced with every member and every other member's last announced version is `"1.1"` or `"2.0"`; otherwise it refuses and names the members that have not announced it. (Version 1.0 nodes reject these record types.) A `lock` record that does not change the view's lock state after signing is reported as having had no effect.
 
-**Admits via Google.** An account admit carries `"via":"google"`, the account's `email`, and `assertion`: the hash (b64 SHA-256) of the login assertion's body. Its `prev` has at most 8 entries.
+**Admits via Google.** An account admit carries `"via":"google"`, the account's `email`, and `assertion`: the hash (b64 SHA-256) of the login assertion's body. Its `prev` has at most 8 entries. An account may share no email (Sign in with Apple lets a person hide it): the assertion's `email` is then empty and the signer writes `"email":"-"`, because every version of a node refuses an admit whose `email` is empty. A reader shows such a member without an email. A node that does not know the rule accepts the record and shows `-`.
 
 **Pending requests.** A member queues an account join on a locked mesh (`pending.json`): up to 32 requests, the oldest dropped first, each kept for 24 hours, one per `signPub` (a new request replaces the old). A request's id is the first 9 characters of the joiner's fingerprint (8 hex digits and the space between them). `approve` takes the full fingerprint (40 hex digits, spaces ignored) or an 8-digit id that matches exactly one request, and signs the admit if the mesh is still bound to the same `sub`, `loginUrl` and key id that the request was checked against and the key is not revoked. `deny` drops the request and refuses that `signPub` for 15 minutes, for 2 hours when the previous denial was less than 24 hours ago, and for 24 hours from the third such denial on. `pending.json` keeps the end of each denial under `denied` (by `signPub`, the only thing that refuses a key) and its details under `denyMeta` (`id`, `fingerprint`, `name`, `noisePub`, `strikes`, `lastDeniedAt`, `until`); a file without `denyMeta` is one of an older node, whose denials count as one. `account.denied` lists the denials in force without any key and `account.undeny` ends one and forgets its count; both refuse a remote caller.
 
