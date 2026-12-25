@@ -1,7 +1,8 @@
 // Interactive Decision card for Inbox: renders full prompt, required profile badge,
 // radio options with descriptions & Recommended tag, keyboard shortcuts 1-9, optional
 // custom free-text textarea, Not now (defer) and Submit answer buttons.
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
+import type { MachineRef } from "@goat2/contracts-rs";
 import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import ChatMarkdown from "../components/ChatMarkdown";
@@ -12,8 +13,10 @@ import { isEditableFocused } from "../lib/editableFocus";
 import { markdownProseDirection, textDirection } from "../textDirection";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { unlessChanged, useKeptText } from "../ui-state/keptText.ts";
 import { hasBlockingShortcutOverlay } from "../keybindingsStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { inboxAnswerPlace } from "./answerPlace.ts";
 import { decisionAge, type InboxDecisionView } from "./inboxModel";
 
 export function OptionRadio({ checked }: { readonly checked: boolean }) {
@@ -30,6 +33,7 @@ export function OptionRadio({ checked }: { readonly checked: boolean }) {
 export function DecisionCardBody({
   decision,
   threadId,
+  machine,
   cwd,
   createdAt,
   nowMs,
@@ -41,6 +45,7 @@ export function DecisionCardBody({
 }: {
   readonly decision: InboxDecisionView;
   readonly threadId: string;
+  readonly machine: MachineRef | undefined;
   readonly cwd: string | undefined;
   readonly createdAt: string;
   readonly nowMs: number;
@@ -50,13 +55,15 @@ export function DecisionCardBody({
     body:
       | { readonly outcome: "decided"; readonly optionId: string }
       | { readonly outcome: "answered"; readonly text: string },
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   readonly onSkip: () => void;
   readonly onOpenThread: () => void;
 }) {
   const t = useWebT();
-  const [selectedOptionId, setSelectedOptionId] = useState<string | null>(null);
-  const [customText, setCustomText] = useState("");
+  // Kept for this request while another row, another page or a lost connection takes the card away.
+  const [kept, keep] = useKeptText<{ readonly optionId: string | null; readonly text: string }>(inboxAnswerPlace(threadId, machine, decision.requestId));
+  const selectedOptionId = kept?.optionId ?? null;
+  const customText = kept?.text ?? "";
   const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
 
   const trimmedText = customText.trim();
@@ -95,21 +102,24 @@ export function DecisionCardBody({
       const option = decision.options[digit - 1];
       if (!option) return;
       event.preventDefault();
-      setSelectedOptionId(option.id);
-      setCustomText("");
+      keep({ optionId: option.id, text: "" });
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [decision.options, decision.truncated, disabled, submitting]);
+  }, [decision.options, decision.truncated, disabled, keep, submitting]);
 
+  // A sent answer leaves nothing behind; one that failed stays to be sent again.
+  const submit = async (body: Parameters<typeof onSubmit>[0]) => {
+    if (await onSubmit(body)) keep(unlessChanged(kept));
+  };
   const handleSubmit = () => {
     if (!canSubmit) return;
     if (decision.allowFreeText && trimmedText.length > 0) {
-      void onSubmit({ outcome: "answered", text: trimmedText });
+      void submit({ outcome: "answered", text: trimmedText });
       return;
     }
     if (selectedOptionId !== null) {
-      void onSubmit({ outcome: "decided", optionId: selectedOptionId });
+      void submit({ outcome: "decided", optionId: selectedOptionId });
     }
   };
 
@@ -192,8 +202,7 @@ export function DecisionCardBody({
                     data-selected={isSelected ? "true" : "false"}
                     disabled={disabled || submitting}
                     onClick={() => {
-                      setSelectedOptionId(option.id);
-                      setCustomText("");
+                      keep({ optionId: option.id, text: "" });
                     }}
                     className="goat2-inbox-option"
                   >
@@ -254,8 +263,7 @@ export function DecisionCardBody({
                 }
                 onChange={(event) => {
                   const next = event.target.value;
-                  setCustomText(next);
-                  if (next.trim().length > 0) setSelectedOptionId(null);
+                  keep({ optionId: next.trim().length > 0 ? null : selectedOptionId, text: next });
                 }}
                 onKeyDown={(event) => {
                   if (!event.metaKey && !event.ctrlKey && isImeComposingEvent(event)) return;
