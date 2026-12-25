@@ -50,7 +50,7 @@
     <string name="library_rn_732335dfdf7e7ef7" formatted="false">机器未连接。</string>
     <string name="library_rn_7f99aaba0befc867" formatted="false">设备</string>
     <string name="library_rn_daf2d32015369cd8" formatted="false">我</string>
-    <string name="library_rn_32f5b805bc37a878" formatted="false">保存在 {machine} 的 ~/.goat2/memory 中的记忆将显示在此处。</string>
+    <string name="library_rn_32f5b805bc37a878" formatted="false">保存在 {machine} 的 {path} 中的记忆将显示在此处。</string>
     <string name="library_rn_2f890e1e55af5ae5" formatted="false">记忆</string>
     <string name="library_rn_830837a9da9b58cb" formatted="false">未找到记忆文件。</string>
     <string name="library_rn_f938f53ce737dbd1" formatted="false">此机器重新连接后，{path} 中的记忆文件将可用。</string>

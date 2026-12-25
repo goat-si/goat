@@ -50,7 +50,7 @@
     <string name="library_rn_732335dfdf7e7ef7" formatted="false">Machine is not connected.</string>
     <string name="library_rn_7f99aaba0befc867" formatted="false">Machines</string>
     <string name="library_rn_daf2d32015369cd8" formatted="false">Me</string>
-    <string name="library_rn_32f5b805bc37a878" formatted="false">Memories saved on {machine} in ~/.goat2/memory will appear here.</string>
+    <string name="library_rn_32f5b805bc37a878" formatted="false">Memories saved on {machine} in {path} will appear here.</string>
     <string name="library_rn_2f890e1e55af5ae5" formatted="false">Memory</string>
     <string name="library_rn_830837a9da9b58cb" formatted="false">Memory file was not found.</string>
     <string name="library_rn_f938f53ce737dbd1" formatted="false">Memory files in {path} become available once this machine reconnects.</string>

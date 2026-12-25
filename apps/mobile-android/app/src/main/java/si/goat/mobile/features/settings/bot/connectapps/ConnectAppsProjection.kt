@@ -29,7 +29,9 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
         val others = input.installed.filter { it.id !in taken }.distinctBy { it.id }.map { app ->
             appOf(null, app, null, input, local, id = if (listed.any { it.id == app.id }) "connector:${app.id}" else app.id)
         }
-        val apps = (listed + others).map { if (input.googleAppsUnreleased && it.isUnusedGoogleApp) it.copy(isUnlisted = true) else it }
+        // Set up and only out of reach right now. An older computer names no accounts for it.
+        val setUp = input.installed.filter { it.setupState in SET_UP }.mapTo(HashSet()) { it.id }
+        val apps = (listed + others).map { if (input.googleAppsUnreleased && it.isUnusedGoogleApp && it.connectorId !in setUp) it.copy(isUnlisted = true) else it }
         val recommended = recommended(input, apps)
         return ConnectAppsView(
             apps = apps,
@@ -47,6 +49,8 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
      */
     private val ConnectApp.isUnusedGoogleApp: Boolean
         get() = sharesGoogleData && approval == null && accounts.isEmpty() && !turnedOff && state in NEVER_CONNECTED
+
+    private val SET_UP = setOf("connected", "active", "")
 
     private val NEVER_CONNECTED = setOf(ConnectAppState.NOT_CONNECTED, ConnectAppState.CONNECTING, ConnectAppState.FAILED, ConnectAppState.CANCELLED)
 
@@ -119,7 +123,7 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
     private fun hostState(app: InstalledApp?, channel: AppChannel?, closed: Boolean): ConnectAppState {
         if (channel != null) return if (channel.connected) ConnectAppState.CONNECTED else ConnectAppState.NOT_CONNECTED
         if (app == null) return ConnectAppState.NOT_CONNECTED
-        val setUp = app.setupState in setOf("connected", "active", "")
+        val setUp = app.setupState in SET_UP
         return when {
             app.setupState == "pending_approval" -> ConnectAppState.PENDING_APPROVAL
             isTurnedOff(app) -> ConnectAppState.NOT_CONNECTED

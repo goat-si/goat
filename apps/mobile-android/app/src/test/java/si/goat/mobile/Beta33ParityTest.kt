@@ -27,6 +27,7 @@ import si.goat.mobile.features.inbox.InboxQueueSnapshot
 import si.goat.mobile.features.inbox.InboxQueueViewModel
 import si.goat.mobile.features.inbox.InboxRequestBody
 import si.goat.mobile.features.library.GoatMemoryClient
+import si.goat.mobile.features.library.MemoryFile
 import si.goat.mobile.features.library.MemoryStatus
 import si.goat.mobile.features.library.memory.MemoryBrowser
 import si.goat.mobile.features.library.memory.memoryRootLabel
@@ -113,6 +114,12 @@ class Beta33ParityTest {
             assertTrue("${texts()}", settleUntil { named.isNotEmpty() })
         }
         assertEquals(listOf("/Users/jun/.goat2-dev/memory"), named)
+        val empty = object : GoatMemoryClient by client {
+            override suspend fun memoryListFiles(environmentId: String) = emptyList<MemoryFile>()
+        }
+        shown({ MemoryBrowser(empty, "env", "mini", true, true, false, "", {}, null) }) {
+            assertTrue("${texts()}", settleUntil { has("Memories saved on mini in ~/.goat2-dev/memory will appear here.") })
+        }
         shown({ MemoryBrowser(client, "env", "mini", false, true, false, "", {}, null, rootPath = named.single()) }) {
             assertTrue("${texts()}", has("Memory files in ~/.goat2-dev/memory become available once this machine reconnects."))
         }

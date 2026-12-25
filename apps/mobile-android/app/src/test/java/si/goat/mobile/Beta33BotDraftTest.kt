@@ -5,9 +5,11 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
+import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -21,19 +23,25 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.bots.chat.GoatBotChatTab
 import si.goat.mobile.features.bots.chat.GoatBotComposerTarget
+import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotDraftAttachment
+import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullFixtures
 import si.goat.mobile.features.bots.chat.GoatBotFullService
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
+import si.goat.mobile.features.bots.chat.GoatBotQueueCalls
 import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
+import si.goat.mobile.features.bots.chat.addLinkedPrompt
 import si.goat.mobile.features.bots.chat.draftKey
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.threads.detail.SharedPreferencesThreadDraftPersistence
+import si.goat.mobile.features.threads.detail.ThreadDraftHandOver
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 
 /** AND-B33-L5: unsent words of a bot chat stay in that chat, over tabs, bots and a restart (iOS Build31BotDraftTests). */
@@ -61,6 +69,8 @@ class Beta33BotDraftTest {
         )
         val sent = mutableListOf<String>()
         var gate: CompletableDeferred<Unit>? = null
+        var opens: CompletableDeferred<Unit>? = null
+        var whileSending: suspend () -> Unit = {}
         var fails = false
 
         override suspend fun loadSnapshot() = M4CResult.Success(now)
@@ -69,8 +79,13 @@ class Beta33BotDraftTest {
             now = now.copy(activeChatTabId = tabId, activeThreadId = threadId)
             return M4CResult.Success(now)
         }
+        override suspend fun openChat(threadId: String): M4CResult<GoatBotFullSnapshot> {
+            opens?.await()
+            return selectChatTab(now.chatTabs.first { it.threadId == threadId }.tabId, threadId)
+        }
         override suspend fun sendMessage(text: String): M4CResult<GoatBotFullSnapshot> {
             sent += text
+            whileSending()
             gate?.await()
             return if (fails) M4CResult.Failure(M4CServiceError.ValidationFailed("No")) else M4CResult.Success(now)
         }
@@ -186,6 +201,112 @@ class Beta33BotDraftTest {
         assertEquals("newer", below.box)
         above.send()
         assertEquals("sent words are not offered again", "", below.box)
+    }
+
+    // MARK: What else writes into the box
+
+    @Test fun theTextOfALinkGoesToTheChatTheLinkOpens() {
+        val computer = Computer("main")
+        val model = open(computer)
+        model.second()
+        model.updateComposer("mine in the second")
+        model.first()
+        model.updateComposer("mine in the first")
+        computer.opens = CompletableDeferred()
+        model.openChat("thr_main_2")
+        model.addLinkedPrompt("From the link")
+        assertEquals("not in the chat that is still open", "mine in the first", model.box)
+        computer.opens!!.complete(Unit)
+        assertEquals("mine in the second\n\nFrom the link", model.box)
+        model.first()
+        assertEquals("mine in the first", model.box)
+    }
+
+    @Test fun aLinkThatOpensTheBotKeepsTheSavedDraft() {
+        open(Computer("main")).updateComposer("Saved earlier")
+        val model = GoatBotFullViewModel(service = Computer("main"), draftStore = restarted())
+        model.addLinkedPrompt("From the link")
+        assertEquals("", model.box)
+        model.load()
+        assertEquals("Saved earlier\n\nFrom the link", model.box)
+    }
+
+    @Test fun wordsTypedBeforeTheChatIsKnownJoinItsDraft() {
+        open(Computer("main")).updateComposer("Saved earlier")
+        val model = GoatBotFullViewModel(service = Computer("main"), draftStore = restarted())
+        model.updateComposer("Typed at once")
+        model.load()
+        assertEquals("Saved earlier\n\nTyped at once", model.box)
+    }
+
+    /** The phone keeps showing a chat that another device closed, and the first tab then counts as the open one. */
+    @Test fun aChatClosedElsewhereDoesNotTakeTheDraftOfTheFirstTab() {
+        val computer = Computer("main")
+        val model = open(computer)
+        model.updateComposer("for the first chat")
+        model.second()
+        model.updateComposer("for the second chat")
+        computer.now = computer.now.copy(chatTabs = computer.now.chatTabs.take(1), activeChatTabId = "tab_main")
+        model.load()
+        assertEquals("for the second chat", model.box)
+        model.openChat("thr_main")
+        assertEquals("for the first chat", model.box)
+    }
+
+    @Test fun anotherScreenOfTheChatKeepsTheRecipient() {
+        val computer = Computer("main")
+        val below = open(computer)
+        val above = open(Computer("main"))
+        above.updateComposer("Deploy")
+        above.setComposerTarget(GoatBotComposerTarget("ops", "Ops"))
+        assertEquals("ops", below.uiState.value.composerTarget?.botId)
+        below.load()
+        assertEquals("ops", open(Computer("main"), restarted()).uiState.value.composerTarget?.botId)
+    }
+
+    @Test fun aMessageTakenBackReturnsToItsOwnChat() {
+        val computer = Computer("main")
+        val waiting = GoatBotEntry.User(id = "outbox-1", text = "Take me back", createdAtMillis = 1L, delivery = GoatBotDelivery.QUEUED)
+        computer.now = computer.now.copy(entries = listOf(waiting))
+        val cancelled = CompletableDeferred<CoreActionResult>()
+        val calls = GoatBotQueueCalls(cancel = { _, _ -> cancelled.await() }, retry = { _, _ -> CoreActionResult.Accepted }, edit = { _, _, _ -> CoreActionResult.Accepted })
+        val model = GoatBotFullViewModel(service = computer, queueCalls = calls, draftStore = store).also { it.load() }
+        model.editFailedMessage("outbox-1")
+        model.second()
+        model.updateComposer("for the second chat")
+        cancelled.complete(CoreActionResult.Accepted)
+        assertEquals("for the second chat", model.box)
+        model.first()
+        assertEquals("Take me back", model.box)
+    }
+
+    /** The outbox holds the message before the send returns. A restart in between offers nothing that will go out anyway. */
+    @Test fun aMessageTheOutboxHoldsIsNotOfferedAfterARestart() {
+        val computer = Computer("main")
+        computer.gate = CompletableDeferred()
+        computer.whileSending = { currentCoroutineContext()[ThreadDraftHandOver]!!.onOutboxAccepted() }
+        val model = open(computer)
+        model.updateComposer("Once is enough")
+        model.send()
+        assertEquals("", open(Computer("main"), restarted()).box)
+        computer.gate!!.complete(Unit)
+        assertEquals("", model.box)
+        assertEquals("", open(Computer("main"), restarted()).box)
+    }
+
+    @Test fun aKeyPressForTheChatThatJustClosedStaysThere() {
+        val model = open(Computer("main"))
+        model.updateComposer("one")
+        val first = model.uiState.value.snapshot?.draftKey
+        model.second()
+        model.updateComposer("two")
+        model.updateComposerOf(first, "one more")
+        assertEquals("two", model.box)
+        model.first()
+        assertEquals("one more", model.box)
+        // Every edit of the box names its chat.
+        val source = File("src/main/java/si/goat/mobile/features/bots/chat/GoatBotTriggerPopover.kt").readText()
+        assertFalse("viewModel.updateComposer(" in source)
     }
 
     /** Removing a computer clears every draft whose key names it. */

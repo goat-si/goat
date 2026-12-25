@@ -46,6 +46,8 @@ import si.goat.mobile.features.bots.face.BotFacePlace
 import si.goat.mobile.features.bots.face.BotFaceState
 import si.goat.mobile.features.bots.tab.BotDrawnFace
 import si.goat.mobile.features.demo.LocalDemoModeEntry
+import si.goat.mobile.features.pairing.pairing.AccountSessionSnapshot
+import si.goat.mobile.features.pairing.pairing.AccountSessionStatus
 import si.goat.mobile.features.pairing.pairing.PenPairingView
 
 /** The space above the first part of the page (PairingRouteScreen). */
@@ -182,12 +184,13 @@ internal fun FirstConnectionHero(state: PairingRouteUiState, isUsingPage: Boolea
 
 /**
  * The way into the demo, for someone who has no computer at hand. It stays below the ways to connect and goes away while the phone
- * pairs. Nothing is here when the app has no demo.
+ * pairs or signs in, because leaving the page would end that. Nothing is here when the app has no demo.
  */
 @Composable
-internal fun FirstConnectionDemoAction(state: PairingRouteUiState) {
+internal fun FirstConnectionDemoAction(state: PairingRouteUiState, account: AccountSessionSnapshot = AccountSessionSnapshot()) {
     val explore = LocalDemoModeEntry.current ?: return
-    if (state.isFirstConnection != true || !state.isAtRest) return
+    val isAccountBusy = account.busyMachineId != null || account.status == AccountSessionStatus.SIGNING_IN || account.status == AccountSessionStatus.AWAITING_APPROVAL
+    if (state.isFirstConnection != true || !state.isAtRest || isAccountBusy) return
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         GoatSecondaryButton(stringResource(R.string.demo_explore), explore, Modifier.testTag("explore-demo"))
         Text(

@@ -64,7 +64,7 @@ class GoatBotFullViewModel(
     private val filesController = GoatBotFilesController(service, viewModelScope, { _uiState.value }, ::edit)
     private val homeTasksController = GoatBotHomeTaskController(service, viewModelScope, { _uiState.value }, ::edit)
     private val waitingMessages = GoatBotWaitingMessages(
-        service, viewModelScope, writeMutex, queueCalls, discardedEntryIds, { _uiState.value }, ::edit, { applySnapshot(it) }, ::pullRefresh,
+        service, viewModelScope, writeMutex, queueCalls, discardedEntryIds, { _uiState.value }, ::edit, { applySnapshot(it) }, drafts, ::pullRefresh,
     )
     private val historyRefreshController = GoatBotHistoryRefreshController(
         service, viewModelScope, loadGeneration, snapshotEpoch, { _uiState.value }, ::edit,
@@ -218,7 +218,7 @@ class GoatBotFullViewModel(
             try {
                 writeMutex.withLock {
                     if (!isRouted) GoatBotFollowUpBridge.stage(state.snapshot, state.followUpChoice) else GoatBotFollowUpBridge.clear(state.snapshot)
-                    val result = when {
+                    val result = drafts.sending(state.snapshot?.draftKey, staged) { when {
                         // Another chat may have opened while this one waited for its turn to send.
                         isAnotherChat(state.snapshot, _uiState.value.snapshot) -> M4CResult.Failure(M4CServiceError.ValidationFailed(LiveGoatBotSendAndProactive.CHAT_CHANGED))
                         clearing -> service.resetSession()
@@ -231,7 +231,7 @@ class GoatBotFullViewModel(
                             is M4CResult.Success -> service.sendMessageWithAttachments(outgoing, uploaded.value)
                         }
                         else -> service.sendMessage(outgoing)
-                    }
+                    } }
                     when (result) {
                         is M4CResult.Failure -> edit { it.copy(actionErrorMessage = result.error.message) }
                         is M4CResult.Success -> {
@@ -240,7 +240,6 @@ class GoatBotFullViewModel(
                                 submittedText = text,
                                 submittedAttachmentIds = staged.mapTo(HashSet()) { it.id },
                             )
-                            state.snapshot?.draftKey.let { key -> if (key != _uiState.value.snapshot?.draftKey) drafts.sent(key, text) }
                             edit { it.copy(sendGeneration = it.sendGeneration + 1, composerTarget = it.composerTarget.takeIf { now -> now != state.composerTarget }) }
                         }
                     }

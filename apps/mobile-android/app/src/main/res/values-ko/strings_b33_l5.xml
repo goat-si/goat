@@ -104,4 +104,5 @@
     <string name="b33_handoff_step">한 단계를 마쳐 주세요</string>
     <string name="b33_handoff_requested">직접 처리 요청</string>
     <string name="b33_secret_requested">비밀 값 요청</string>
+    <string name="b33_memory_empty">{machine}에 저장된 메모리가 여기에 표시됩니다.</string>
 </resources>

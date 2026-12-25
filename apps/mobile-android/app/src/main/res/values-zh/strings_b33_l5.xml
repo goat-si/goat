@@ -104,4 +104,5 @@
     <string name="b33_handoff_step">请完成一个步骤</string>
     <string name="b33_handoff_requested">请求你接手</string>
     <string name="b33_secret_requested">请求机密信息</string>
+    <string name="b33_memory_empty">保存在 {machine} 上的记忆将显示在此处。</string>
 </resources>

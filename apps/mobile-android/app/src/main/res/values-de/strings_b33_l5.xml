@@ -104,4 +104,5 @@
     <string name="b33_handoff_step">Einen Schritt abschließen</string>
     <string name="b33_handoff_requested">Übergabe angefragt</string>
     <string name="b33_secret_requested">Geheimnis angefragt</string>
+    <string name="b33_memory_empty">Auf {machine} gespeicherte Erinnerungen erscheinen hier.</string>
 </resources>

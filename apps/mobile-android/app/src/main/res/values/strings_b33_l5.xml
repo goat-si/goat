@@ -107,4 +107,5 @@
     <string name="b33_handoff_step">Finish a step</string>
     <string name="b33_handoff_requested">Handoff requested</string>
     <string name="b33_secret_requested">Secret requested</string>
+    <string name="b33_memory_empty">Memories saved on {machine} will appear here.</string>
 </resources>

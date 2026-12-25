@@ -52,8 +52,8 @@
     <string name="b33_effort_minimal">最小</string>
     <string name="b33_effort_minimal_short">最小</string>
     <string name="b33_effort_medium_short">中</string>
-    <string name="b33_effort_extra_high">最高</string>
-    <string name="b33_effort_extra_high_short">最高</string>
+    <string name="b33_effort_extra_high">非常に高い</string>
+    <string name="b33_effort_extra_high_short">超高</string>
     <string name="b33_effort_max">最大</string>
     <string name="b33_effort_ultra">ウルトラ</string>
     <string name="b33_memory_offline">このマシンが再接続すると、メモリファイルを表示できます。</string>
@@ -104,4 +104,5 @@
     <string name="b33_handoff_step">手順を1つ完了してください</string>
     <string name="b33_handoff_requested">引き継ぎの依頼</string>
     <string name="b33_secret_requested">シークレットの依頼</string>
+    <string name="b33_memory_empty">{machine} に保存されたメモリがここに表示されます。</string>
 </resources>

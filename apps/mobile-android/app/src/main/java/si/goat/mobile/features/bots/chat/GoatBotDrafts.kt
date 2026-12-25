@@ -2,12 +2,16 @@ package si.goat.mobile.features.bots.chat
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.threads.detail.ThreadDraftHandOver
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.features.threads.detail.mergeLinkedPrompt
 import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /**
@@ -24,8 +28,16 @@ internal class GoatBotDrafts(
     private var openKey: String? = null
     private var following: Job? = null
 
+    /** Keys of a chat from before it had a tab, or since it lost it, with the key it has now. */
+    private val moved = HashMap<String, String>()
+
+    /** Text, and the other bot it is for. */
+    private data class Words(val text: String, val target: GoatBotComposerTarget?)
+
     /** The box and the stored words when they last agreed. Other stored words come from another screen of the same chat. */
-    private var agreed = ""
+    private var agreed = Words("", null)
+
+    private val GoatBotFullUiState.words: Words get() = Words(composerText, composerTarget.takeIf { composerText.isNotEmpty() })
 
     fun textOf(key: String): String = store.get(key).draftText
 
@@ -40,7 +52,16 @@ internal class GoatBotDrafts(
         }
         // Words typed before the chat was known, or before its tab was, go on in it.
         val hasWork = next.composerText.isNotEmpty() || next.attachments.isNotEmpty() || next.editingQueuedId != null
-        if (hasWork && prev.snapshot.isSameChatAs(next.snapshot)) return next
+        if (hasWork && prev.snapshot.isSameChatAs(next.snapshot)) {
+            val stored = textOf(to)
+            if (next.editingQueuedId != null || stored.isBlank() || stored == next.composerText) return next
+            // The chat has unsent words from earlier, so both stay.
+            return next.copy(
+                composerText = mergeLinkedPrompt(stored, next.composerText),
+                composerTarget = next.composerTarget ?: targetOf(to),
+                attachments = (attachments[to].orEmpty() + next.attachments).distinctBy { it.id },
+            )
+        }
         return next.copy(
             composerText = textOf(to),
             composerTarget = targetOf(to),
@@ -54,10 +75,18 @@ internal class GoatBotDrafts(
     fun save(prev: GoatBotFullUiState, state: GoatBotFullUiState) {
         val key = state.snapshot?.draftKey ?: return
         val left = prev.snapshot?.draftKey
-        if (left != null && left != key && prev.snapshot.isSameChatAs(state.snapshot)) forget(left)
+        if (left != null && left != key && prev.snapshot.isSameChatAs(state.snapshot)) {
+            forget(left)
+            moved[left] = key
+        }
+        moved.remove(key)
         if (state.editingQueuedId == null) {
-            agreed = state.composerText
-            write(key, state.composerText, state.composerTarget)
+            if (key != openKey) agreed = stored(key)
+            // A box nobody changed is not written, or it would undo what another screen of this chat just saved.
+            if (state.words != agreed) {
+                agreed = state.words
+                write(key, agreed)
+            }
             if (state.attachments.isEmpty()) attachments.remove(key) else attachments[key] = state.attachments
         }
         if (key != openKey) watch(key)
@@ -65,24 +94,54 @@ internal class GoatBotDrafts(
 
     /** Words for a chat that may no longer be the one on screen, such as the end of a dictation. False when it is on screen. */
     fun saveElsewhere(key: String?, open: GoatBotFullUiState, text: String): Boolean {
-        if (key == null || key == open.snapshot?.draftKey) return false
-        write(key, text, targetOf(key))
+        if (key == null || isOf(key, open)) return false
+        write(key, Words(text, targetOf(key)))
         return true
     }
 
-    /** The message of [key] went out. Words that were typed meanwhile stay. */
-    fun sent(key: String?, text: String) {
-        if (key != null && textOf(key) == text) forget(key)
+    /** Puts [text] of a message that was taken back into the box of its chat, or beside its draft when another chat is open by now. */
+    fun giveBack(key: String?, text: String, target: GoatBotComposerTarget?) {
+        var isShown = false
+        update { state ->
+            isShown = key == null || (isOf(key, state) && state.editingQueuedId == null)
+            if (!isShown) state
+            else state.copy(composerText = joined(state.composerText, text), composerTarget = target ?: state.composerTarget, actionErrorMessage = null)
+        }
+        if (!isShown && key != null) write(key, Words(joined(textOf(key), text), target ?: targetOf(key)))
     }
 
+    /**
+     * Sends the words of [key]. The saved copy goes as soon as the outbox holds the message, so a restart does not offer sent words
+     * again. When it went out the draft goes too, whichever chat is open by then. Words typed meanwhile stay.
+     */
+    suspend fun <T> sending(key: String?, files: List<GoatBotDraftAttachment>, send: suspend () -> M4CResult<T>): M4CResult<T> {
+        val reservation = key?.let(store::tryReserveSend) ?: return send()
+        val handOver = ThreadDraftHandOver(store, key, reservation)
+        var result: M4CResult<T>? = null
+        try {
+            return withContext(handOver) { send() }.also { result = it }
+        } finally {
+            val isGone = result?.let { it is M4CResult.Success } ?: handOver.isAccepted
+            store.finishSend(key, reservation, clearDraftIfUnchanged = isGone)
+            if (textOf(key).isEmpty()) put(key + RECIPIENT, "")
+            if (isGone) attachments[key]?.let { kept -> attachments[key] = kept.filterNot { file -> files.any { it.id == file.id } } }
+        }
+    }
+
+    private fun isOf(key: String, state: GoatBotFullUiState): Boolean = state.snapshot?.draftKey.let { it != null && (it == key || it == moved[key]) }
+
+    private fun joined(draft: String, text: String): String = if (draft.isBlank()) text else mergeLinkedPrompt(draft, text)
+
     private fun forget(key: String) {
-        write(key, "", null)
+        write(key, Words("", null))
         attachments.remove(key)
     }
 
-    private fun write(key: String, text: String, target: GoatBotComposerTarget?) {
-        put(key, text)
-        put(key + RECIPIENT, target?.takeIf { text.isNotEmpty() }?.let { it.botId + "\n" + it.name }.orEmpty())
+    private fun stored(key: String) = Words(textOf(key), targetOf(key))
+
+    private fun write(key: String, words: Words) {
+        put(key + RECIPIENT, words.target?.takeIf { words.text.isNotEmpty() }?.let { it.botId + "\n" + it.name }.orEmpty())
+        put(key, words.text)
     }
 
     private fun put(key: String, text: String) {
@@ -100,12 +159,13 @@ internal class GoatBotDrafts(
         openKey = key
         following?.cancel()
         following = scope.launch {
-            store.observe(key).map { it.draftText }.distinctUntilChanged().collect { stored ->
-                if (stored == agreed) return@collect
+            combine(store.observe(key), store.observe(key + RECIPIENT)) { text, target -> text.draftText to target.draftText }.distinctUntilChanged().collect {
+                val now = stored(key)
                 val box = agreed
+                if (now == box) return@collect
                 update { state ->
-                    if (state.snapshot?.draftKey != key || state.editingQueuedId != null || state.composerText != box) state
-                    else state.copy(composerText = stored, composerTarget = targetOf(key))
+                    if (state.snapshot?.draftKey != key || state.editingQueuedId != null || state.words != box) state
+                    else state.copy(composerText = now.text, composerTarget = now.target)
                 }
             }
         }
@@ -133,11 +193,16 @@ internal fun GoatBotFullUiState.typed(text: String): GoatBotFullUiState {
     )
 }
 
-/** Where the words of this chat are kept. Null without a chat. "bot-chat" keeps it apart from the same chat opened as a thread. */
+/**
+ * Where the words of this chat are kept. Null without a chat. "bot-chat" keeps it apart from the same chat opened as a thread.
+ * A chat that was closed on another device stays on screen while the first tab counts as the open one, so a tab counts only for its own thread.
+ */
 internal val GoatBotFullSnapshot.draftKey: String?
     get() {
         val environment = environmentId?.takeIf { it.isNotBlank() } ?: return null
-        val chat = activeChatTabId?.takeIf { it.isNotBlank() } ?: activeThreadId?.takeIf { it.isNotBlank() } ?: return null
+        val thread = activeThreadId?.takeIf { it.isNotBlank() }
+        val tab = activeChatTabId?.takeIf { id -> id.isNotBlank() && (thread == null || chatTabs.none { it.tabId == id && it.threadId != thread }) }
+        val chat = tab ?: thread ?: return null
         return HostScopedThreadId.format(environment, "bot-chat:${botId.orEmpty()}:$chat")
     }
 

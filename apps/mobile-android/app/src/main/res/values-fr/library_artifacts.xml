@@ -50,7 +50,7 @@
     <string name="library_rn_732335dfdf7e7ef7" formatted="false">La machine n’est pas connectée.</string>
     <string name="library_rn_7f99aaba0befc867" formatted="false">Machines</string>
     <string name="library_rn_daf2d32015369cd8" formatted="false">Moi</string>
-    <string name="library_rn_32f5b805bc37a878" formatted="false">Les souvenirs enregistrés sur {machine} dans ~/.goat2/memory apparaîtront ici.</string>
+    <string name="library_rn_32f5b805bc37a878" formatted="false">Les souvenirs enregistrés sur {machine} dans {path} apparaîtront ici.</string>
     <string name="library_rn_2f890e1e55af5ae5" formatted="false">Mémoire</string>
     <string name="library_rn_830837a9da9b58cb" formatted="false">Fichier mémoire introuvable.</string>
     <string name="library_rn_f938f53ce737dbd1" formatted="false">Les fichiers mémoire dans {path} seront disponibles dès la reconnexion de cette machine.</string>

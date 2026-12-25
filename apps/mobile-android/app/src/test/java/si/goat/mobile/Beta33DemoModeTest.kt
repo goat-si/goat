@@ -24,16 +24,18 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.app.GoatNativeApplication
 import si.goat.mobile.app.MainActivity
-import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.core.transport.PenChannel
-import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.demo.DemoModeHost
 import si.goat.mobile.features.demo.DemoModeSession
 import si.goat.mobile.features.demo.LocalDemoModeEntry
+import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.pairing.flow.FirstConnectionDemoAction
 import si.goat.mobile.features.pairing.flow.PairingRouteParams
 import si.goat.mobile.features.pairing.flow.PairingRouteScreen
 import si.goat.mobile.features.pairing.flow.PairingRouteUiState
+import si.goat.mobile.features.pairing.pairing.AccountSessionSnapshot
+import si.goat.mobile.features.pairing.pairing.AccountSessionStatus
 import si.goat.mobile.features.pairing.pairing.PairingConnectionsSnapshot
 import si.goat.mobile.features.pairing.pairing.PairingHost
 import si.goat.mobile.features.pairing.pairing.PenMachinesSnapshot
@@ -44,9 +46,9 @@ import si.goat.mobile.navigation.WorkspaceTab
 @Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h891dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class Beta33DemoModeTest {
-    private fun saved(): Map<String, Long> {
+    private fun saved(): Map<String, String> {
         val root = File(ApplicationProvider.getApplicationContext<Application>().applicationInfo.dataDir)
-        return root.walkTopDown().filter { it.isFile }.associate { it.path to it.length() }
+        return root.walkTopDown().filter { it.isFile }.associate { it.path to it.readBytes().toList().hashCode().toString() }
     }
 
     private fun page(isFirst: Boolean? = true) = PairingRouteUiState(isFirstConnection = isFirst)
@@ -170,10 +172,13 @@ class Beta33DemoModeTest {
 
     /** Only the page of a first connection at rest offers it. */
     @Test fun theOfferIsOnlyForAPhoneWithoutAComputer() {
-        fun offers(state: PairingRouteUiState, entry: (() -> Unit)? = {}): Boolean {
-            val screen = Beta25TestScreen { GoatNativeTheme { Text("page"); CompositionLocalProvider(LocalDemoModeEntry provides entry) { FirstConnectionDemoAction(state) } } }
+        fun offers(state: PairingRouteUiState, entry: (() -> Unit)? = {}, account: AccountSessionSnapshot = AccountSessionSnapshot()): Boolean {
+            val screen = Beta25TestScreen { GoatNativeTheme { Text("page"); CompositionLocalProvider(LocalDemoModeEntry provides entry) { FirstConnectionDemoAction(state, account) } } }
             return try { screen.has("Explore demo") } finally { screen.close() }
         }
+        assertTrue("signed in without a computer", offers(page(), account = AccountSessionSnapshot(status = AccountSessionStatus.SIGNED_IN)))
+        assertFalse("leaving would end the connection", offers(page(), account = AccountSessionSnapshot(status = AccountSessionStatus.SIGNED_IN, busyMachineId = "n")))
+        assertFalse("leaving would end the sign-in", offers(page(), account = AccountSessionSnapshot(status = AccountSessionStatus.SIGNING_IN)))
         assertTrue(offers(page()))
         assertFalse("a computer is paired", offers(page(isFirst = false)))
         assertFalse("not known yet", offers(page(isFirst = null)))

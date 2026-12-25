@@ -174,6 +174,8 @@ class Beta33CardCopyTest {
             assertEquals(folder, english.keys, words.keys)
             for ((key, text) in words) {
                 assertTrue("$folder $key", text.isNotBlank())
+                val slot = Regex("""%\d\$[sd]|\{\w+\}""")
+                assertEquals("$folder $key has other placeholders", slot.findAll(english.getValue(key)).map { it.value }.sorted().toList(), slot.findAll(text).map { it.value }.sorted().toList())
                 assertEquals("$folder $key has other lines", english.getValue(key).split("\\n").size, text.split("\\n").size)
                 if (folder in listOf("values-ko", "values-ja", "values-zh", "values-ru")) assertFalse("$folder $key is English", text == english.getValue(key))
             }

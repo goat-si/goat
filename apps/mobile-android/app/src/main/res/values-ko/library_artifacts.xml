@@ -50,7 +50,7 @@
     <string name="library_rn_732335dfdf7e7ef7" formatted="false">머신이 연결되어 있지 않습니다.</string>
     <string name="library_rn_7f99aaba0befc867" formatted="false">기기</string>
     <string name="library_rn_daf2d32015369cd8" formatted="false">나</string>
-    <string name="library_rn_32f5b805bc37a878" formatted="false">{machine}의 ~/.goat2/memory에 저장된 메모리가 여기에 표시됩니다.</string>
+    <string name="library_rn_32f5b805bc37a878" formatted="false">{machine}의 {path}에 저장된 메모리가 여기에 표시됩니다.</string>
     <string name="library_rn_2f890e1e55af5ae5" formatted="false">메모리</string>
     <string name="library_rn_830837a9da9b58cb" formatted="false">메모리 파일을 찾을 수 없습니다.</string>
     <string name="library_rn_f938f53ce737dbd1" formatted="false">이 머신이 다시 연결되면 {path}의 메모리 파일을 사용할 수 있습니다.</string>

@@ -126,7 +126,7 @@ fun MemoryBrowser(client: GoatMemoryClient?, environmentId: String?, machine: St
                 val rows = memoryRows(ready.files, folder, query)
                 if (rows.isEmpty()) {
                     if (query.isNotBlank()) MemoryCard("No matching memory files", libraryFormat("No memory entries match \"{query}\".", "query" to query.trim())) {}
-                    else MemoryCard("No memory files yet", libraryFormat("Memories saved on {machine} in ~/.goat2/memory will appear here.", "machine" to machine.orEmpty())) { OutlinedButton(onClick = controller::load, modifier = Modifier.semantics { contentDescription = refreshLabel }) { Text(libraryText("Refresh")) }; OutlinedButton(onClick = onBrowseFiles) { Text(libraryText("Browse files")) } }
+                    else MemoryCard("No memory files yet", (ready.status?.rootPath ?: rootPath).let { root -> if (root == null) libraryFormat("Memories saved on {machine} will appear here.", "machine" to machine.orEmpty()) else libraryFormat("Memories saved on {machine} in {path} will appear here.", "machine" to machine.orEmpty(), "path" to memoryRootLabel(root)) }) { OutlinedButton(onClick = controller::load, modifier = Modifier.semantics { contentDescription = refreshLabel }) { Text(libraryText("Refresh")) }; OutlinedButton(onClick = onBrowseFiles) { Text(libraryText("Browse files")) } }
                 } else {
                     Column(Modifier.fillMaxWidth()) {
                         rows.forEach { row ->

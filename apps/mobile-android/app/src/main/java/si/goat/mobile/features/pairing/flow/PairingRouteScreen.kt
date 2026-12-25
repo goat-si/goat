@@ -293,7 +293,7 @@ fun PairingRouteScreen(
                 }
                 NoAccountPairingNotes(hasAccount = state.hasAccount)
             }
-            FirstConnectionDemoAction(state)
+            FirstConnectionDemoAction(state, account)
             PairedPenMachinesSection(
                 machines = state.listedPenMachines,
                 loading = state.penMachinesLoading,

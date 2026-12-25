@@ -132,6 +132,7 @@ class GoogleReleaseGateTest {
         val neverUsed = shipped(Wire.connector("gmail", "needs_auth"))
         assertFalse("Set up on the computer, never signed in", neverUsed.shows("gmail"))
         assertTrue("The connectors page still knows that it is shut", neverUsed.app("gmail")!!.let { it.unavailable && it.sharesGoogleData })
+        for (health in listOf("degraded", "refused", "unreachable", "stopped")) assertTrue("Set up, and $health now", shipped(Wire.connector("gmail", "connected", health)).shows("gmail"))
         val connected = shipped(Wire.connector("gmail", "connected"))
         assertEquals(listOf("gmail"), google.filter { connected.shows(it) })
         assertEquals(ConnectAppAction.MANAGE, connected.app("gmail")?.action)
