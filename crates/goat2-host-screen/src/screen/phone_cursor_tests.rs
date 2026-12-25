@@ -49,6 +49,7 @@ fn test_ctx(binding: Option<PhoneBinding>, hook: Option<PhoneCursorBatchHook>) -
         deadline: tokio::time::Instant::now() + Duration::from_secs(10),
         secret_requests: None,
         cursor_batch_hook: hook,
+        upload_roots: Default::default(),
     }
 }
 

@@ -1,10 +1,13 @@
 package ai.trygoat.bridge.access
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.KeyguardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Path
 import android.graphics.Rect
 import android.net.Uri
@@ -12,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.DisplayMetrics
 import android.view.Display
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -41,6 +45,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var overlay: AgentPresenceOverlay? = null
+    private var volumeKey: VolumePauseKey? = null
     private val touch = FencedGesture { gesture, callback -> dispatchGesture(gesture, callback, null) }
 
     @Volatile
@@ -49,9 +54,29 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
     override fun onServiceConnected() {
         super.onServiceConnected()
         val runtime = (application as BridgeApplication).runtime
-        val overlay = AgentPresenceOverlay(this, runtime.control, scope, ::screenSize)
+        val overlay = AgentPresenceOverlay(
+            this,
+            runtime.control,
+            scope,
+            covered = runtime.isScreenCovered,
+            onCovered = { runtime.isScreenCovered = it },
+            screenSize = ::screenSize,
+        )
         this.overlay = overlay
+        volumeKey = VolumePauseKey(runtime.control) { runtime.pausesWithVolumeKey && runtime.isLinked }
+        listenToVolumeKey(runtime.pausesWithVolumeKey)
         runtime.attachDevice(this, overlay)
+    }
+
+    override fun onKeyEvent(event: KeyEvent): Boolean =
+        volumeKey?.onKey(event.keyCode, event.action == KeyEvent.ACTION_DOWN, event.repeatCount) ?: false
+
+    /** Android sends keys to this app only while the person wants that. */
+    override fun listenToVolumeKey(on: Boolean) {
+        val info = serviceInfo ?: return
+        val flag = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+        info.flags = if (on) info.flags or flag else info.flags and flag.inv()
+        serviceInfo = info
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
@@ -149,9 +174,32 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
         return withTimeoutOrNull(CAPTURE_TIMEOUT_MS) { answer.await() }
     }
 
+    override val canCapture: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+    override val canCaptureWindows: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+
+    override suspend fun captureWindows(read: ScreenRead): CapturedImage {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            throw BridgeException(ErrorCode.SCREEN_COVERED, "Pictures below the black screen need Android 14.")
+        }
+        return WindowPicture.compose(read, ::pictureOfWindow)
+    }
+
+    /** The check for protected windows just took a picture of this window, and Android makes the next one wait. */
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private suspend fun pictureOfWindow(windowId: Int): Bitmap? {
+        repeat(WINDOW_ATTEMPTS) {
+            val (picture, code) = pictureOnce { callback ->
+                takeScreenshotOfWindow(windowId, Dispatchers.Default.asExecutor(), callback)
+            }
+            if (code != ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) return picture
+            delay(CAPTURE_INTERVAL_MS)
+        }
+        return null
+    }
+
     override suspend fun capture(): CapturedImage {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            throw BridgeException(ErrorCode.SCREENSHOT_FAILED, "Screenshots need Android 11 or later.", retryable = false)
+            throw BridgeException(ErrorCode.SCREENSHOT_UNSUPPORTED, "Screenshots need Android 11 or later.")
         }
         var outcome = captureOnce()
         if (outcome.second == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
@@ -164,11 +212,14 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
     }
 
     @RequiresApi(Build.VERSION_CODES.R)
-    private suspend fun captureOnce(): Pair<Bitmap?, Int> {
+    private suspend fun captureOnce(): Pair<Bitmap?, Int> = pictureOnce { callback ->
+        takeScreenshot(Display.DEFAULT_DISPLAY, Dispatchers.Default.asExecutor(), callback)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private suspend fun pictureOnce(take: (TakeScreenshotCallback) -> Unit): Pair<Bitmap?, Int> {
         val answer = CompletableDeferred<Pair<Bitmap?, Int>>()
-        takeScreenshot(
-            Display.DEFAULT_DISPLAY,
-            Dispatchers.Default.asExecutor(),
+        take(
             object : TakeScreenshotCallback {
                 override fun onSuccess(screenshot: ScreenshotResult) {
                     val copy = screenshot.hardwareBuffer.use { buffer ->
@@ -320,6 +371,7 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
         const val TAP_MS = 60L
         const val CAPTURE_TIMEOUT_MS = 3000L
         const val CAPTURE_INTERVAL_MS = 350L
+        const val WINDOW_ATTEMPTS = 3
         const val INPUT_TIMEOUT_MS = 600L
         const val INPUT_POLL_MS = 40L
         const val SUBMIT_DELAY_MS = 80L

@@ -171,6 +171,7 @@ fn ctx(call_id: u64, bound: bool, left: std::time::Duration) -> PhoneCallCtx {
         deadline: tokio::time::Instant::now() + left,
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     }
 }
 

@@ -282,6 +282,7 @@ async fn screenshot_cache_isolates_callers_and_evicts_on_pause_lock_curtain_and_
                         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
                         secret_requests: None,
                         cursor_batch_hook: None,
+                        upload_roots: Default::default(),
                     },
                     PhoneMethod::PhoneObserve,
                     json!({ "screenshot": true }),

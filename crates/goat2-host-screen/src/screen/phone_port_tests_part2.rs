@@ -196,6 +196,7 @@ async fn phone_bind_surfaces_honest_phone_unavailable_when_sidecar_not_provision
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
 
     let auto_err = engine
@@ -266,6 +267,7 @@ async fn phone_bind_transport_error_surfaces_phone_unavailable_not_sent() {
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
 
     let auto_err = engine
@@ -392,6 +394,7 @@ async fn phone_bind_prefers_booted_simulator_and_matches_explicit_udid_case_inse
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
 
     let auto_reply = engine
@@ -607,6 +610,7 @@ async fn phone_observe_with_screenshot_and_include_media_attaches_png_and_enforc
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(30),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     };
 
     // 1. screenshot: true attaches PNG AppImage, sets imageIncluded: true + imageRef, strips base64.
