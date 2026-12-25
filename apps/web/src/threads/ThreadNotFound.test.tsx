@@ -13,6 +13,7 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { DEFAULT_UI } from "../ui-state/uiState.ts";
 import { clearComposerDraft, composerDraftKeyForThread, getComposerDraft, setComposerDraftText } from "../composer/composerDraftStore.ts";
+import { composerAttachmentDraftKey, writeComposerAttachmentDraft, type ComposerAttachmentDraftEntry } from "../composerAttachmentDrafts.ts";
 import { deletingHere, forgetDeletedHere } from "./threadsDeletedHere.ts";
 import { forgetLinkedThreadKey, markLinkedThreadKey } from "./linkedThreadKeys.ts";
 import { ThreadMode } from "./ThreadMode.tsx";
@@ -105,6 +106,41 @@ describe("the open thread is deleted while the person writes in it", () => {
     await vi.waitFor(() => expect(container.querySelector("[data-thread-not-found]")?.textContent).toContain("Start a new thread"));
     expect(container.querySelector("[data-thread-unsent-text]")).toBeNull();
     expect(container.textContent).not.toContain("Copy text");
+  });
+
+  it("moves the focus from the composer that went away to the heading, and leaves it alone anywhere else", async () => {
+    const first = await openThread("t-billing", loaded);
+    await act(async () => { first.container.querySelector<HTMLElement>("[data-chat-column] [role=textbox]")!.focus(); });
+    expect(document.activeElement?.getAttribute("role")).toBe("textbox");
+    await removeElsewhere(first.host, "t-billing");
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("This thread was deleted"));
+    expect(document.activeElement?.tagName).toBe("H2");
+    for (const c of cleanups.splice(0)) c();
+
+    const second = await openThread("t-billing", loaded);
+    const elsewhere = document.createElement("button");
+    document.body.appendChild(elsewhere);
+    elsewhere.focus();
+    await removeElsewhere(second.host, "t-billing");
+    await vi.waitFor(() => expect(second.container.querySelector("[data-thread-not-found]")).not.toBeNull());
+    expect(document.activeElement).toBe(elsewhere);
+  });
+
+  it("says before the click how many attachments stay behind, and leaves pasted text out of the count", async () => {
+    const { container, host, client } = await openThread("t-billing", loaded);
+    const key = composerAttachmentDraftKey(null, "t-billing", null, client.storageScope);
+    const file = (id: string, more: Partial<ComposerAttachmentDraftEntry> = {}) =>
+      ({ attachment: { type: "file", id, name: id + ".pdf", mimeType: "application/pdf", sizeBytes: 3, file: new File(["abc"], id + ".pdf") }, ...more }) as unknown as ComposerAttachmentDraftEntry;
+    const stage = (entries: ReadonlyArray<ComposerAttachmentDraftEntry>) => act(async () => writeComposerAttachmentDraft(client, key, entries));
+    await write("t-billing", "Half a message");
+    await stage([file("a"), file("b"), file("paste", { pasteChipId: "chip" })]);
+    await removeElsewhere(host, "t-billing");
+    const notice = () => container.querySelector("[data-thread-files-stay]")?.textContent;
+    await vi.waitFor(() => expect(notice()).toBe("2 attachments stay behind. Attach them again in the new thread."));
+    await stage([file("a")]);
+    expect(notice()).toBe("1 attachment stays behind. Attach it again in the new thread.");
+    await stage([]);
+    expect(notice()).toBeUndefined();
   });
 
   it("goes on as before when the person deleted it here", async () => {

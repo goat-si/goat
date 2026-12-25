@@ -4,10 +4,11 @@
 // it reads as missing), nowhere it says the thread is not found, and a lookup that failed or could not reach every
 // machine says so (as RemoteThreadPending does). Either way the person leaves with an explicit action.
 // A thread that was open and went away while the person was in it (deleted on another device) ends here too, with the
-// message they had not sent: to copy, or to go on with in a new thread.
-import { Suspense, use } from "react";
+// message they had not sent: to copy, or to go on with in a new thread. Its images and files do not go along, and it says so.
+import { Suspense, use, useSyncExternalStore } from "react";
 import type { ThreadLocation } from "@goat2/contracts-rs";
 import { composerDraftKeyForThread, useComposerDraft } from "../../composer/composerDraftStore.ts";
+import { composerAttachmentDraftKey, readComposerAttachmentDraft, subscribeComposerAttachmentDrafts } from "../../composerAttachmentDrafts.ts";
 import { unwrapLargePasteIntoText } from "../../composer/largePaste.ts";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useClient, useHostSelector } from "../../host/HostProvider.tsx";
@@ -64,6 +65,24 @@ function useUnsentText(threadId: string): string {
   }, text).trim();
 }
 
+/** How many images and files wait in the thread's composer. A pasted text is one of them too, but goes along as text. */
+function useStagedFiles(threadId: string): number {
+  const client = useClient();
+  const remote = threadKeyParts(threadId);
+  const key = composerAttachmentDraftKey(null, remote?.threadId ?? threadId, remote?.nodeId ?? null, client.storageScope);
+  const read = () => readComposerAttachmentDraft(client, key);
+  return useSyncExternalStore(subscribeComposerAttachmentDrafts, read, read).filter((entry) => entry.pasteChipId === undefined).length;
+}
+
+/** The composer the person wrote in went away with the focus: it goes on here, before workspaceFocus.ts gives it to the
+ * whole conversation area. Focus that is anywhere else stays where it is. */
+function takeLostFocus(element: HTMLElement | null) {
+  if (!element) return;
+  const active = document.activeElement;
+  if (active === null || active === document.body || (active !== element && active.matches("[data-workspace-area]") && active.contains(element)))
+    element.focus({ preventScroll: true });
+}
+
 function UnsentText({ unsent }: { unsent: string }) {
   const locale = useWebLocale();
   if (unsent === "") return null;
@@ -75,30 +94,31 @@ function UnsentText({ unsent }: { unsent: string }) {
   );
 }
 
-function Searching({ unsent = "" }: { unsent?: string }) {
+function Searching({ wasOpen, unsent }: { wasOpen: boolean; unsent: string }) {
   const locale = useWebLocale();
   return (
     <div data-thread-not-found-pending="" style={{ alignItems: "center", display: "flex", flex: 1, flexDirection: "column", justifyContent: "center", minHeight: 0, padding: 24 }}>
-      <div role="status" style={{ color: "var(--goat2-faint)", fontSize: 12 }}>{webT("thread.notFound.searching", undefined, locale)}</div>
+      <div ref={wasOpen ? takeLostFocus : undefined} tabIndex={-1} role="status" style={{ color: "var(--goat2-faint)", fontSize: 12, outline: "none" }}>{webT("thread.notFound.searching", undefined, locale)}</div>
       <UnsentText unsent={unsent} />
     </div>
   );
 }
 
-function Located({ lookup, wasOpen, wasHere, unsent, onNewThread }: { lookup: Promise<Answer>; wasOpen: boolean; wasHere: boolean; unsent: string; onNewThread: () => void }) {
+function Located({ lookup, wasOpen, wasHere, unsent, files, onNewThread }: { lookup: Promise<Answer>; wasOpen: boolean; wasHere: boolean; unsent: string; files: number; onNewThread: () => void }) {
   const answer = use(lookup);
   const locale = useWebLocale();
   const { copyToClipboard, isCopied } = useCopyToClipboard({ target: "text" });
-  if (answer === "moved") return <Searching unsent={unsent} />;
+  if (answer === "moved") return <Searching wasOpen={wasOpen} unsent={unsent} />;
   // A thread this machine held until now needs no other machine's word to be deleted.
   const deleted = wasOpen && (answer === "missing" || (wasHere && answer === "not_here"));
   const failed = !deleted && answer !== "missing";
   const canGoBack = typeof window !== "undefined" && window.history.length > 1;
   return (
     <div data-thread-not-found={failed ? "failed" : "missing"} role="alert" style={{ alignItems: "center", display: "flex", flex: 1, flexDirection: "column", gap: 8, justifyContent: "center", minHeight: 0, padding: 24, textAlign: "center" }}>
-      <div style={{ color: "var(--goat2-ink)", fontSize: 14, fontWeight: 600 }}>{webT(failed ? "thread.notFound.failedTitle" : deleted ? "thread.deleted.title" : "thread.notFound.title", undefined, locale)}</div>
+      <h2 ref={wasOpen ? takeLostFocus : undefined} tabIndex={-1} style={{ color: "var(--goat2-ink)", fontSize: 14, fontWeight: 600, margin: 0, outline: "none" }}>{webT(failed ? "thread.notFound.failedTitle" : deleted ? "thread.deleted.title" : "thread.notFound.title", undefined, locale)}</h2>
       <div style={{ color: "var(--goat2-muted)", fontSize: 12, lineHeight: "17px", maxWidth: 420 }}>{webT(failed ? "thread.notFound.failedBody" : deleted ? "thread.deleted.body" : "thread.notFound.body", undefined, locale)}</div>
       <UnsentText unsent={unsent} />
+      {files > 0 ? <div data-thread-files-stay="" style={{ color: "var(--goat2-ink)", fontSize: 12, lineHeight: "17px", maxWidth: 420 }}>{webT(files === 1 ? "thread.deleted.filesStayOne" : "thread.deleted.filesStayOther", { count: files }, locale)}</div> : null}
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center", marginTop: 4 }}>
         {canGoBack ? <Button onClick={() => window.history.back()}>{webT("thread.notFound.back", undefined, locale)}</Button> : null}
         {unsent !== "" ? <Button onClick={() => copyToClipboard(unsent)}>{webT(isCopied ? "thread.deleted.copied" : "thread.deleted.copy", undefined, locale)}</Button> : null}
@@ -120,14 +140,15 @@ export function ThreadNotFound({ threadId, wasOpen = false, onRedirect, onNewThr
   // Asked once the host answers: a lookup sent while disconnected would only fail.
   const connected = useHostSelector((s) => s.connection === "open", Object.is);
   const unsent = useUnsentText(threadId);
+  const files = useStagedFiles(threadId);
   const known = lookups.get(client)?.get(threadId);
   if (known === undefined || !answered.has(known)) redirects.set(threadId, onRedirect);
   // Leaving through Start a new thread forgets the answer, so the same link opened later asks again.
   const startNew = () => { lookups.get(client)?.delete(threadId); redirects.delete(threadId); onNewThread(unsent); };
-  if (!connected && (known === undefined || !answered.has(known))) return <Searching unsent={unsent} />;
+  if (!connected && (known === undefined || !answered.has(known))) return <Searching wasOpen={wasOpen} unsent={unsent} />;
   return (
-    <Suspense fallback={<Searching unsent={unsent} />}>
-      <Located lookup={locate(client, threadId)} wasOpen={wasOpen} wasHere={threadKeyParts(threadId) === null} unsent={unsent} onNewThread={startNew} />
+    <Suspense fallback={<Searching wasOpen={wasOpen} unsent={unsent} />}>
+      <Located lookup={locate(client, threadId)} wasOpen={wasOpen} wasHere={threadKeyParts(threadId) === null} unsent={unsent} files={files} onNewThread={startNew} />
     </Suspense>
   );
 }

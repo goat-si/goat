@@ -51,6 +51,8 @@
   "thread.deleted.continue": "Continuar em uma nova conversa",
   "thread.deleted.copied": "Copiado",
   "thread.deleted.copy": "Copiar texto",
+  "thread.deleted.filesStayOne": "{count} anexo não será levado. Anexe-o de novo na nova conversa.",
+  "thread.deleted.filesStayOther": "{count} anexos não serão levados. Anexe-os de novo na nova conversa.",
   "thread.deleted.title": "Esta conversa foi excluída",
   "thread.deleted.unsent": "O que você ainda não tinha enviado",
   "thread.dismiss": "Dispensar",

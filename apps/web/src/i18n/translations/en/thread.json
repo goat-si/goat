@@ -51,6 +51,8 @@
   "thread.deleted.continue": "Continue in a new thread",
   "thread.deleted.copied": "Copied",
   "thread.deleted.copy": "Copy text",
+  "thread.deleted.filesStayOne": "{count} attachment stays behind. Attach it again in the new thread.",
+  "thread.deleted.filesStayOther": "{count} attachments stay behind. Attach them again in the new thread.",
   "thread.deleted.title": "This thread was deleted",
   "thread.deleted.unsent": "What you had not sent yet",
   "thread.dismiss": "Dismiss",

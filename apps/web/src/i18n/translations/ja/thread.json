@@ -51,6 +51,8 @@
   "thread.deleted.continue": "新しいスレッドで続ける",
   "thread.deleted.copied": "コピーしました",
   "thread.deleted.copy": "テキストをコピー",
+  "thread.deleted.filesStayOne": "添付ファイル{count}件は引き継がれません。新しいスレッドでもう一度添付してください。",
+  "thread.deleted.filesStayOther": "添付ファイル{count}件は引き継がれません。新しいスレッドでもう一度添付してください。",
   "thread.deleted.title": "このスレッドは削除されました",
   "thread.deleted.unsent": "まだ送信していない内容",
   "thread.dismiss": "閉じる",

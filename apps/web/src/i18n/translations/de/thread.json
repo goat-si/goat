@@ -51,6 +51,8 @@
   "thread.deleted.continue": "In neuem Thread fortfahren",
   "thread.deleted.copied": "Kopiert",
   "thread.deleted.copy": "Text kopieren",
+  "thread.deleted.filesStayOne": "{count} Anhang wird nicht übernommen. Füge ihn im neuen Thread erneut hinzu.",
+  "thread.deleted.filesStayOther": "{count} Anhänge werden nicht übernommen. Füge sie im neuen Thread erneut hinzu.",
   "thread.deleted.title": "Dieser Thread wurde gelöscht",
   "thread.deleted.unsent": "Was du noch nicht gesendet hast",
   "thread.dismiss": "Ausblenden",

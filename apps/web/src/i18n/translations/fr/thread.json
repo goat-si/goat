@@ -51,6 +51,8 @@
   "thread.deleted.continue": "Continuer dans un nouveau fil",
   "thread.deleted.copied": "Copié",
   "thread.deleted.copy": "Copier le texte",
+  "thread.deleted.filesStayOne": "{count} pièce jointe ne sera pas transférée. Joignez-la à nouveau dans le nouveau fil.",
+  "thread.deleted.filesStayOther": "{count} pièces jointes ne seront pas transférées. Joignez-les à nouveau dans le nouveau fil.",
   "thread.deleted.title": "Ce fil a été supprimé",
   "thread.deleted.unsent": "Ce que vous n’aviez pas encore envoyé",
   "thread.dismiss": "Masquer",

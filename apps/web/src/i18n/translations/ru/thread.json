@@ -51,6 +51,8 @@
   "thread.deleted.continue": "Продолжить в новом треде",
   "thread.deleted.copied": "Скопировано",
   "thread.deleted.copy": "Копировать текст",
+  "thread.deleted.filesStayOne": "Не будет перенесено вложений: {count}. Прикрепите их снова в новом треде.",
+  "thread.deleted.filesStayOther": "Не будет перенесено вложений: {count}. Прикрепите их снова в новом треде.",
   "thread.deleted.title": "Этот тред удалён",
   "thread.deleted.unsent": "Что вы ещё не отправили",
   "thread.dismiss": "Скрыть",
