@@ -177,14 +177,16 @@ export async function loadHostFromLocation(loc: Location = window.location): Pro
 }
 
 /**
- * How a boot screen tries again: undefined (reload) on the desktop, whose preload hands the token back; elsewhere a reload
- * would drop the token hostHttpBase.ts scrubbed from the address, so it reconnects the socket and reads the account again.
+ * How a boot screen tries again: in place, by reconnecting the socket and reading the account at once. The read keeps its
+ * place in Pen's retries (silent), so a retry never makes the wait longer. A ?host= page must not reload, which would drop
+ * the token hostHttpBase.ts scrubbed from the address. The desktop's preload tells of a host started again with another
+ * port or token (onHostEndpointChanged) and both follow it; only an older preload without that needs the reload (undefined).
  */
 export function bootRetry(client: HostClient): (() => void) | undefined {
-  if (typeof window !== "undefined" && window.goat2Host) return undefined;
+  if (typeof window !== "undefined" && window.goat2Host && !window.goat2Host.onHostEndpointChanged) return undefined;
   return () => {
     client.reconnectNow();
-    void refreshCloudAccountStatus();
+    void refreshCloudAccountStatus({ silent: true, immediate: true });
   };
 }
 
@@ -195,7 +197,6 @@ function InitialAccount({ children, offline }: { children: ReactNode; offline: R
   const client = useClient();
   const closed = useHostSelector((s) => s.connection === "closed" || Boolean(s.accessRefused), Object.is);
   if (!pending || !client.storageScope?.startsWith("volatile:")) return children;
-  // A desktop page reloads to retry (its preload hands the token back); a ?host= page reconnects in place.
   return closed && offline ? offline : <BootScreen phase="starting" retry={bootRetry(client)} />;
 }
 
