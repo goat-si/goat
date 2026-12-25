@@ -214,6 +214,11 @@ branch does not touch it.
 - The external jobs of #7302 stop whatever a job's threads do now, so their Stop names no run. Their new store
   (`goat2-host-ports/src/external_jobs/db.rs`) still uses a write-ahead log on shared folders: one more open gap.
 
+Run on `f21927e959`, one cargo job at a time: Clippy on ten crates, the contract files, all lib tests of client core (783) and ports (683),
+the web typecheck, the web unit tests and every gate. All pass. `goat2-host-mcp` passes 447 lib tests and failed 3 upload tests, because this
+machine has a stray file at `/tmp/x`, a path those tests expect to be empty. With an empty `/tmp` they pass. Run one merge earlier, on
+`a9ce69ce92`: all lib tests of core (733), peer (94) and scheduler (161), and 214 selected tests of `goat2-host-mcp-dispatch`. All pass.
+
 The independent review covers the code up to `454c6ac7dd`. What came later had no second reader: the draft step, the conflict resolutions,
 the move of the refusals, the shorter path of the gate test and a test helper without `expect`.
 
