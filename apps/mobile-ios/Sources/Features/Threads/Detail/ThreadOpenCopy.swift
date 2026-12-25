@@ -280,6 +280,13 @@ struct ThreadOpenCopy {
 
     // MARK: VoiceOver
 
+    var announceReconnected: String {
+        BotL10n.text(
+            locale, en: "Connection restored", de: "Verbindung wiederhergestellt", es: "Conexión restablecida", fr: "Connexion rétablie",
+            ja: "接続が回復しました", ko: "다시 연결되었습니다", ptBR: "Conexão restabelecida", ru: "Соединение восстановлено", zh: "连接已恢复"
+        )
+    }
+
     var announceLoading: String { String(loading.dropLast()) }
 
     var announceSlow: String {

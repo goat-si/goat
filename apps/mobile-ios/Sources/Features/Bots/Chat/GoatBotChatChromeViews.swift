@@ -43,6 +43,7 @@ struct GoatBotToolbarTitleCluster: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(viewModel.bot?.name ?? "GOAT Bot")
+            .accessibilityValue(viewModel.linkSubtitle(locale: GoatL10n.activeLocale) ?? "")
             .accessibilityHint(BotL10n.opensHome(viewModel.bot?.name ?? "GOAT Bot", GoatL10n.activeLocale))
 
             if viewModel.canOpenNewChat {

@@ -69,6 +69,16 @@ final class Build34ReconnectUXTests: XCTestCase {
         XCTAssertEqual(shown(&timeline, after: 0), .reconnecting)
     }
 
+    /// The time without a network says nothing about the computer.
+    func testAPhoneThatIsBackStartsToReconnect() {
+        var timeline = GoatBotChatLinkTimeline()
+        timeline.note(.init(isPhoneOffline: true, isDown: true), at: start)
+        XCTAssertEqual(shown(&timeline, after: 30), .phoneOffline)
+        timeline.note(.init(isDown: true), at: start.addingTimeInterval(31))
+        XCTAssertEqual(shown(&timeline, after: 32), .reconnecting)
+        XCTAssertEqual(shown(&timeline, after: 46), .unreachable)
+    }
+
     // MARK: - What the strip says
 
     private func presentation(
@@ -93,6 +103,7 @@ final class Build34ReconnectUXTests: XCTestCase {
 
     func testANoticeAboutAnotherComputerTakesThePlaceOfTheStrip() {
         XCTAssertNil(presentation(.live, .unreachable, isExplained: true).strip)
+        XCTAssertNotNil(presentation(.live, .slow, isExplained: true).strip, "the computer that answers now is slow")
         XCTAssertNil(GoatBotChatLinkPresentation.subtitle(.unreachable, isExplained: true, copy: copy()))
         XCTAssertNotNil(presentation(.live, .phoneOffline, isExplained: true).strip, "that notice is not about the phone")
         func thread(_ link: ThreadLinkState, phone: Bool = false, away: Bool = false, explained: Bool = false) -> MobileLinkStatus? {
@@ -120,7 +131,7 @@ final class Build34ReconnectUXTests: XCTestCase {
             XCTAssertNil(next(.reconnecting, "Again"))
             XCTAssertNil(next(.unreachable, "Away"))
         }
-        XCTAssertEqual(next(.quiet, nil), "Messages updated")
+        XCTAssertEqual(next(.quiet, nil), "Connection restored")
         XCTAssertNil(next(.quiet, nil))
     }
 
@@ -147,8 +158,80 @@ final class Build34ReconnectUXTests: XCTestCase {
         XCTAssertEqual(order.steps, ["connection after 0 reads"])
         XCTAssertEqual(reads, before + 1)
         XCTAssertFalse(model.link.isAsked)
-        XCTAssertFalse(model.link.needsTransport)
+        XCTAssertFalse(model.link.isTrouble)
         XCTAssertNil(model.visibleBanner)
+    }
+
+    /// The strip takes the place of an outage's words only while there is an outage.
+    func testAnErrorAfterAnOutageIsSaid() async {
+        let service = ScriptedGoatBotService()
+        let model = await GoatBotFullTestHarness.loaded(service)
+        model.link.isPhoneOffline = { false }
+        model.recovery.delay = { _ in .seconds(600) }
+        defer { model.cancelAllTasks() }
+        await service.setError("loadChat", Self.offline)
+        await model.loadChat(generation: model.generation)
+        XCTAssertNotNil(model.banner)
+        XCTAssertNil(model.visibleBanner)
+        await service.setError("loadChat", GoatBotServiceError.failed("The log is damaged."))
+        await model.loadChat(generation: model.generation)
+        XCTAssertEqual(model.visibleBanner, "The log is damaged.")
+        XCTAssertFalse(model.link.isTrouble)
+    }
+
+    /// The home computer counts as offline while the phone still connects to it.
+    func testAHomeComputerThatIsAwayReconnectsFirst() async {
+        let model = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        model.link.isPhoneOffline = { false }
+        defer { model.cancelAllTasks() }
+        var time = start
+        model.link.now = { time }
+        var away = model.parity.live
+        away.isHomeOffline = true
+        model.applyParity(away)
+        model.syncLink()
+        time = start.addingTimeInterval(3)
+        model.link.advance()
+        XCTAssertEqual(model.link.shown, .reconnecting)
+        time = start.addingTimeInterval(16)
+        model.link.advance()
+        XCTAssertEqual(model.link.shown, .unreachable)
+    }
+
+    func testLeavingTheChatEndsTheAttempt() async {
+        let service = ScriptedGoatBotService()
+        let model = await GoatBotFullTestHarness.loaded(service)
+        model.recovery.delay = { _ in .seconds(600) }
+        await service.setError("loadChat", Self.offline)
+        await model.loadChat(generation: model.generation)
+        let before = await service.count("loadChat")
+        let (asked, ask) = AsyncStream<Void>.makeStream(), (allowed, allow) = AsyncStream<Void>.makeStream()
+        model.onRequestTransportReconnect = {
+            ask.finish()
+            for await _ in allowed {}
+        }
+        model.reconnect()
+        for await _ in asked {}
+        XCTAssertTrue(model.link.isAsked)
+        let attempt = model.reconnectTask
+        model.cancelReconnect()
+        model.cancelAllTasks()
+        XCTAssertFalse(model.link.isAsked)
+        allow.finish()
+        await attempt?.value
+        let after = await service.count("loadChat")
+        XCTAssertEqual(after, before, "the chat is not read off screen")
+    }
+
+    /// A new chat or the return to the app ends what was said without a word.
+    func testAnotherChatStartsItsOwnWords() async {
+        let model = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        defer { model.cancelAllTasks() }
+        let before = model.link.epoch
+        model.link.noteWake()
+        XCTAssertEqual(model.link.epoch, before + 1)
+        model.selectChat("chat-release")
+        XCTAssertEqual(model.link.epoch, before + 2)
     }
 
     func testAHealthyConnectionIsNotReplaced() async {
@@ -204,6 +287,21 @@ final class Build34ReconnectUXTests: XCTestCase {
 
     private func state(_ facts: MobileOutboxFacts, isQuiet: Bool = false) -> MobileOutboxStatusPresentation.State {
         MobileOutboxStatusPresentation(facts, isQuiet: isQuiet, locale: Self.en).state
+    }
+
+    /// The computer can have a message whose answer was lost, and Edit sends it under a new name.
+    func testAMessageThatLostItsConnectionIsNotCalledFailed() async {
+        let model = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        defer { model.cancelAllTasks() }
+        func standing(_ error: any Error) -> MobileOutboxFacts.Standing? {
+            let (rejection, reason) = GoatBotFullViewModel.classifySendFailure(error)
+            return model.outboxFacts(for: GoatBotChatRow(
+                id: "local-1", kind: .user, text: "Ship it", createdAt: start, delivery: .failed(rejection: rejection, reason: reason)
+            ))?.standing
+        }
+        XCTAssertEqual(standing(Self.offline), .unconfirmed)
+        XCTAssertEqual(standing(GoatCoreError.rpcFailure(message: "Host request timed out after 15000ms.")), .unconfirmed)
+        XCTAssertEqual(standing(GoatBotServiceError.failed("The provider refused it.")), .failed)
     }
 
     func testCaptionsTellWhatAMessageWaitsFor() {
@@ -292,6 +390,7 @@ final class Build34ReconnectUXTests: XCTestCase {
                 open.phoneOffline, open.unreachable, open.savedKept, open.tryNow, open.tryNowLabel, open.reconnectingToMachine,
                 outbox.sendsWhenBack("Studio"), outbox.sendsWhenBack(" "), outbox.waitingForEarlier, outbox.queued, outbox.notDelivered,
                 outbox.notConfirmed, outbox.reviewBeforeResending,
+                open.announceReconnected,
             ]
         }
         let english = words("en")

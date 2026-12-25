@@ -178,21 +178,29 @@ struct MobileOutboxQuietWindow<Content: View>: View {
     }
 }
 
-/// Lowers the opacity of a bubble that still waits after its quiet window.
+/// Lowers the opacity of a bubble that still waits after its quiet window. The bubble stays the same view when its message arrives.
 struct MobileOutboxDimming: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let facts: MobileOutboxFacts?
     let start: Date
+    @State private var isOver: Bool
+
+    init(facts: MobileOutboxFacts?, start: Date) {
+        self.facts = facts
+        self.start = start
+        _isOver = State(initialValue: MobileOutboxStatusPresentation.quietTimeLeft(since: start, now: Date()) <= 0)
+    }
 
     func body(content: Content) -> some View {
-        if let facts {
-            MobileOutboxQuietWindow(since: start) { isQuiet in
-                let opacity = MobileOutboxStatusPresentation(facts, isQuiet: isQuiet, locale: GoatL10n.activeLocale).opacity
-                content.opacity(opacity).animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: opacity)
+        let opacity = facts.map { MobileOutboxStatusPresentation($0, isQuiet: !isOver, locale: GoatL10n.activeLocale).opacity } ?? 1
+        content
+            .opacity(opacity)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: opacity)
+            .task(id: start) {
+                let left = MobileOutboxStatusPresentation.quietTimeLeft(since: start, now: Date())
+                if left > 0 { try? await Task.sleep(for: .seconds(left)) }
+                if !Task.isCancelled, !isOver { isOver = true }
             }
-        } else {
-            content
-        }
     }
 }
 

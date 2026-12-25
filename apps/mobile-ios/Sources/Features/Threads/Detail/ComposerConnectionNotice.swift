@@ -42,20 +42,21 @@ public struct ComposerConnectionNotice: Sendable, Equatable {
     static func status(
         link: ThreadLinkState, isPhoneOffline: Bool, isAway: Bool, isExplained: Bool = false, savedAt: Date?, now: Date, copy: ThreadOpenCopy
     ) -> MobileLinkStatus? {
+        let age = savedAt.map { copy.saved(age: copy.age(from: $0, to: now)) }
+        let kept = [copy.savedKept, age].compactMap { $0 }.joined(separator: " · ")
         let status: MobileLinkStatus? = switch link {
         case .quiet, .syncing: nil
         case .slow: .init(kind: .slow, title: copy.slow, detail: copy.showingSaved, action: copy.tryNow, actionLabel: copy.tryNowLabel)
         case .stale: .init(
-            kind: .stale, title: copy.couldNotUpdate, detail: savedAt.map { copy.saved(age: copy.age(from: $0, to: now)) } ?? copy.showingSaved,
-            action: copy.retry, actionLabel: copy.retryLabel
+            kind: .stale, title: copy.couldNotUpdate, detail: age ?? copy.showingSaved, action: copy.retry, actionLabel: copy.retryLabel
         )
-        case .offline where isPhoneOffline: MobileLinkRules.phoneOffline(copy, hasMessages: true)
-        case .offline: isAway ? MobileLinkRules.unreachable(copy, hasMessages: true) : MobileLinkRules.reconnecting(copy, isAsked: false)
+        case .offline where isPhoneOffline: MobileLinkRules.phoneOffline(copy, detail: kept)
+        case .offline: isAway ? MobileLinkRules.unreachable(copy, detail: kept) : MobileLinkRules.reconnecting(copy, detail: age, isAsked: false)
         case .reconnecting: MobileLinkRules.reconnecting(copy, isAsked: true)
         case .signInRequired: .init(kind: .signInRequired, title: copy.signInNeeded)
         }
-        // It says nothing about a phone without a network, or about a sign-in.
-        if isExplained, ![.phoneOffline, .signInRequired].contains(status?.kind) { return nil }
+        // It says nothing about a phone without a network, a sign-in, or the computer that answers now.
+        if isExplained, [.reconnecting, .unreachable].contains(status?.kind) { return nil }
         return status
     }
 
@@ -128,10 +129,12 @@ struct ComposerConnectionNoticeView: View {
     private func followOutage(_ thread: ThreadDetailViewModel) async {
         isLongGone = false
         guard thread.linkState == .offline else { return }
-        let start = Date()
+        var start = Date()
         while !Task.isCancelled {
             let isOffline = PairingNetworkMonitor.shared.isOffline()
             if isPhoneOffline != isOffline { isPhoneOffline = isOffline }
+            // Without a network the phone cannot tell how long the computer is away.
+            if isOffline { start = Date() }
             if !isLongGone, Date().timeIntervalSince(start) >= MobileLinkRules.unreachableAfter { isLongGone = true }
             try? await Task.sleep(for: .seconds(1))
         }

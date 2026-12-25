@@ -35,18 +35,19 @@ enum MobileLinkRules {
     /// A computer that did not come back for this long is called unreachable. Until then the phone is reconnecting to it.
     static let unreachableAfter: TimeInterval = 15
 
-    static func phoneOffline(_ copy: ThreadOpenCopy, hasMessages: Bool) -> MobileLinkStatus {
-        .init(kind: .phoneOffline, title: copy.phoneOffline, detail: hasMessages ? copy.savedKept : nil, action: copy.tryNow, actionLabel: copy.tryNowLabel)
+    static func phoneOffline(_ copy: ThreadOpenCopy, detail: String?) -> MobileLinkStatus {
+        .init(kind: .phoneOffline, title: copy.phoneOffline, detail: detail, action: copy.tryNow, actionLabel: copy.tryNowLabel)
     }
 
-    static func unreachable(_ copy: ThreadOpenCopy, hasMessages: Bool) -> MobileLinkStatus {
-        .init(kind: .unreachable, title: copy.unreachable, detail: hasMessages ? copy.savedKept : nil, action: copy.tryNow, actionLabel: copy.tryNowLabel)
+    static func unreachable(_ copy: ThreadOpenCopy, detail: String?) -> MobileLinkStatus {
+        .init(kind: .unreachable, title: copy.unreachable, detail: detail, action: copy.tryNow, actionLabel: copy.tryNowLabel)
     }
 
     /// `isAsked`: the person just asked for it, so there is nothing to press.
-    static func reconnecting(_ copy: ThreadOpenCopy, isAsked: Bool) -> MobileLinkStatus {
+    static func reconnecting(_ copy: ThreadOpenCopy, detail: String? = nil, isAsked: Bool) -> MobileLinkStatus {
         .init(
-            kind: .reconnecting, title: copy.reconnectingToMachine, action: isAsked ? nil : copy.tryNow, actionLabel: isAsked ? nil : copy.tryNowLabel
+            kind: .reconnecting, title: copy.reconnectingToMachine, detail: detail, action: isAsked ? nil : copy.tryNow,
+            actionLabel: isAsked ? nil : copy.tryNowLabel
         )
     }
 }

@@ -342,6 +342,48 @@ final class Build20ComposerQueueOutboxTests: XCTestCase {
         XCTAssertTrue(healthyRemaining.isEmpty, "Healthy thread outbox entry must drain even when another thread fails")
     }
 
+    /// Build 34: the host can have a message whose answer did not come in time. A refusal stays one.
+    func testATimedOutSendFromTheOutboxIsNotCalledFailed() async throws {
+        let recordingBridge = Build20FailureRecordingBridge(inner: FakeNativeClientBridge())
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub(), accessGroup: "test.b34.outbox.\(UUID().uuidString)")
+        store.savePairedMachines([
+            PersistedPairedMachineRecord(
+                environmentID: "env-hub", nodeID: "env-hub", displayName: "Hub Mac", remoteNoisePubB64: "bm9pc2VwdWI",
+                relays: ["wss://relay.goat.si"], direct: [], hostAddress: "wss://relay.goat.si", routeKindRaw: "pen_relay"
+            ),
+        ])
+        let client = LiveGoatCoreClient(bridge: recordingBridge, identity: .dev, machineStore: store, enableNetworkMonitor: false)
+        _ = try await client.loadWorkspaceSnapshot()
+        let socketID = try XCTUnwrap(recordingBridge.inner.openedSockets.first?.socketID)
+        client.lock.withLock { client.lastDrainedSocketIDByEnv["env-hub"] = socketID }
+        recordingBridge.inner.emitInboundFrame(
+            environmentID: "env-hub", socketID: socketID,
+            rawJSON: #"{"type":"phone_hello","protocolVersion":2,"hostLabel":"Hub Mac","scopes":["threads:read","threads:write"]}"#
+        )
+        for name in ["late", "refused"] {
+            _ = try recordingBridge.enqueueOutbox(
+                entryID: "outbox-\(name)", clientRequestID: "cid-\(name)", environmentID: "env-hub", scopeID: "thr-\(name)", kind: .threadMessage,
+                payloadJSON: #"{"threadId":"thr-\#(name)","text":"Hi","mode":"followup"}"#, attachmentPaths: []
+            )
+        }
+        recordingBridge.inner.rpcResponder = { method, params in
+            guard method == "send_input" else { return (true, "{}", nil) }
+            return (false, nil, params.contains("thr-late") ? "RPC 'send_input' timed out after 15000ms." : "Thread is archived and read-only")
+        }
+        // A drain that runs already makes this one return at once, so ask until both were tried.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while recordingBridge.recordedFailures.count < 2, ContinuousClock.now < deadline {
+            await client.drainPendingOutbox(environmentID: "env-hub")
+            await Task.yield()
+        }
+        let late = try XCTUnwrap(try recordingBridge.listOutbox(environmentID: "env-hub", scopeID: "thr-late").first)
+        XCTAssertEqual(late.waitReason, .deliveryUncertain)
+        XCTAssertEqual(late.status, "retry_scheduled", "it goes out again under the same request ID")
+        let refused = try XCTUnwrap(try recordingBridge.listOutbox(environmentID: "env-hub", scopeID: "thr-refused").first)
+        XCTAssertNotEqual(refused.waitReason, .deliveryUncertain)
+        XCTAssertEqual(refused.status, "failed_permanent")
+    }
+
     func testS2_P0_2_NativeDispatchHonorsBackoffReconcilesStaleInFlightAndRequeuesAbortedBatch() async throws {
         // 1. Transient HTTP 429/5xx & disconnect classification.
         XCTAssertFalse(LiveGoatCoreClient.isPermanentOutboxDrainError(GoatCoreError.rpcFailure(message: "Attachment upload failed (HTTP 429).")))

@@ -49,9 +49,13 @@ final class LiveDirectSendLedger: @unchecked Sendable {
 }
 
 extension LiveGoatCoreClient {
+    /// The outbox core's one text for a send without an answer (`DELIVERY_UNCERTAIN_ERROR`, outbox_delivery/uncertain.rs).
+    static var uncertainDeliveryError: String { "socket reconnected before delivery ack" }
+
     /// The connection dropped or the answer never came, so the host may have the message.
     static func mayHaveReachedHost(_ error: any Error) -> Bool {
-        switch error as? GoatCoreError {
+        if isUnknownOutcome(error) { return true }
+        return switch error as? GoatCoreError {
         case .environmentOffline: true
         case .rpcFailure(let message): message.contains("timed out after")
         default: false

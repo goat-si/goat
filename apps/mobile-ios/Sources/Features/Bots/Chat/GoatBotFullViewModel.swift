@@ -75,6 +75,7 @@ public final class GoatBotFullViewModel {
     /// How the transport judges the connection to the bot's computer. Without it the chat goes by its own loads and streams.
     @ObservationIgnored public var linkHealthProvider: (() -> BotLinkHealthSignal)?
     @ObservationIgnored let link = GoatBotChatLink()
+    @ObservationIgnored var reconnectTask: Task<Void, Never>?
 
     // MARK: Approvals
 

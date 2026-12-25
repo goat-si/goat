@@ -1,11 +1,18 @@
 import Foundation
 
 extension LiveGoatCoreClient {
-    private static func unwrapStructuredRPCError(_ error: any Error, preserveStructuredReason: Bool) -> any Error {
+    private static func unwrapStructuredRPCError(_ error: any Error, method: String? = nil, preserveStructuredReason: Bool) -> any Error {
         if let structured = error as? LiveStructuredRPCError, !preserveStructuredReason {
+            // Without this reason a message that may have arrived reads as refused.
+            if method == "send_input", isUnknownOutcome(structured) { return structured }
             return GoatCoreError.rpcFailure(message: structured.message)
         }
         return error
+    }
+
+    /// The host, or the hub in front of it, cannot tell whether the request got there.
+    static func isUnknownOutcome(_ error: any Error) -> Bool {
+        ["unknown_outcome", "outcome_unknown"].contains((error as? LiveStructuredRPCError)?.reason)
     }
 
     func pairedWireHostsSnapshot() -> [MobileWirePairedHost] {
@@ -314,7 +321,7 @@ extension LiveGoatCoreClient {
                 self?.resolvePendingRPCOnly(requestID: requestID, result: .failure(CancellationError()))
             }
         } catch {
-            throw Self.unwrapStructuredRPCError(error, preserveStructuredReason: preserveStructuredReason)
+            throw Self.unwrapStructuredRPCError(error, method: method, preserveStructuredReason: preserveStructuredReason)
         }
     }
 

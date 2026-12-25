@@ -355,6 +355,8 @@ extension LiveGoatCoreClient {
         func dispatchOne(_ rec: NativeOutboxEntryRecord, dispatchGeneration: UInt64) async -> Bool {
             let newThreadMsgID = Self.newThreadMessageID(entryID: rec.entryID)
             let method = rec.kind == .offlineApproval ? "resolve_request" : (newThreadMsgID != nil ? "start_thread" : "send_input")
+            // An upload that timed out sent nothing yet.
+            var hasLeft = false
             do {
                 let dispatchPayload: String
                 if rec.kind == .threadMessage {
@@ -372,6 +374,7 @@ extension LiveGoatCoreClient {
                     dispatchPayload = rec.payloadJSON
                 }
 
+                hasLeft = true
                 let rpcJSON = rec.kind == .offlineApproval
                     ? try await performCanonicalRPCWithStructuredError(environmentID: envID, method: method, paramsJSON: dispatchPayload, clientRequestID: rec.clientRequestID)
                     : try await performCanonicalRPC(environmentID: envID, method: method, paramsJSON: dispatchPayload, clientRequestID: rec.clientRequestID)
@@ -397,8 +400,11 @@ extension LiveGoatCoreClient {
                 return false
             } catch {
                 // The outbox keeps this text, so it is saved in English and translated where it is shown.
-                let errorMessage = GoatCoreError.userFacingMessage(for: error, locale: Locale(identifier: "en"))
-                let permanent = rec.kind == .offlineApproval ? Self.isApprovalRefusal(error) : Self.isPermanentOutboxDrainError(error)
+                let isUnanswered = hasLeft && method == "send_input" && Self.mayHaveReachedHost(error)
+                let errorMessage = isUnanswered
+                    ? Self.uncertainDeliveryError : GoatCoreError.userFacingMessage(for: error, locale: Locale(identifier: "en"))
+                let permanent = !isUnanswered
+                    && (rec.kind == .offlineApproval ? Self.isApprovalRefusal(error) : Self.isPermanentOutboxDrainError(error))
                 GoatCoreLog.warning("drainPendingOutbox entry=\(rec.entryID) failed permanent=\(permanent) env=\(envID): \(error)")
                 if let failureBridge {
                     do {

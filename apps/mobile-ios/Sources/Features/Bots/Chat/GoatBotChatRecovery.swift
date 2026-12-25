@@ -13,6 +13,8 @@ final class GoatBotChatRecovery {
     var delay: @Sendable (_ failures: Int) -> Duration = { GoatBotChatRecovery.delay(afterFailures: $0) }
     /// This outage was put into words. A banner the person closed does not return with every try.
     private var hasSaidIt = false
+    /// All that was said is that the connection is gone. Another error after it is news.
+    private var hasOnlySaidOutage = false
     /// The app was in the background, so its connections are gone and come back by themselves.
     private var isWaking = false
     static let quietFailures = 2
@@ -70,11 +72,12 @@ final class GoatBotChatRecovery {
     }
 
     /// Whether to say this failure. What usually passes by itself waits for a few tries first.
-    func shouldSay(_ error: any Error) -> Bool {
-        guard !hasSaidIt else { return false }
+    func shouldSay(_ error: any Error, isOutage: Bool = false) -> Bool {
+        guard !hasSaidIt || (hasOnlySaidOutage && !isOutage) else { return false }
         let mayPass = isWaking || GoatBotRefusal.isRefusal(error) || GoatBotRefusal.isRosterOnItsWay(error)
         guard !mayPass || failures >= Self.quietFailures else { return false }
         hasSaidIt = true
+        hasOnlySaidOutage = isOutage
         return true
     }
 
@@ -142,8 +145,9 @@ extension GoatBotFullViewModel {
         let signal = linkHealthProvider?()
         link.note(GoatBotChatLinkFacts(
             isPhoneOffline: signal?.isPhoneOffline ?? link.isPhoneOffline(),
-            isDown: signal?.path == .reconnecting || link.failure == .offline || bot?.isConnected == false,
-            isUnreachable: signal?.isMachineUnreachable == true || link.failure == .unreachable || parity.live.isHomeOffline,
+            // The home computer also counts as offline while the phone still connects to it.
+            isDown: signal?.path == .reconnecting || link.failure == .offline || (bot != nil && !isBotOnline),
+            isUnreachable: signal?.isMachineUnreachable == true || link.failure == .unreachable,
             isSlow: signal?.showsSlowNotice == true || link.failure == .slow
         ))
     }
@@ -151,7 +155,7 @@ extension GoatBotFullViewModel {
     /// Whether a new try needs another connection. The one there is does not answer.
     var needsReconnect: Bool {
         syncLink()
-        return link.needsTransport
+        return link.isTrouble
     }
 
     /// The person asks again: the connection first when it is the trouble, then the chat, then the messages that wait.
@@ -161,29 +165,32 @@ extension GoatBotFullViewModel {
             retry()
             return pumpOutbox()
         }
-        taskBox.set("reconnect", Task { [weak self] in await self?.reconnectNow() })
+        reconnectTask = Task { [weak self] in await self?.reconnectNow() }
+    }
+
+    /// The screen goes away. It catches up by itself when it returns.
+    func cancelReconnect() {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        link.stopAsking()
     }
 
     func reconnectNow() async {
         guard !link.isAsked else { return }
-        let captured = generation
-        link.setAsked(true)
+        let captured = generation, attempt = link.beginAsking()
         defer {
-            // Another chat has its own connection state, and it began with its own words.
-            if captured == generation {
-                link.setAsked(false)
-                syncLink()
-            }
+            link.endAsking(attempt)
+            syncLink()
         }
         if let request = onRequestTransportReconnect {
             await GoatBotChatRecovery.wait(for: Task { await request() }, atMost: GoatBotChatRecovery.transportWait)
         }
-        guard captured == generation, !Task.isCancelled else { return }
+        guard captured == generation, !Task.isCancelled, !needsResumeRefresh else { return }
         retry()
         if let reading = bot == nil ? startTask : loadTask {
             await GoatBotChatRecovery.wait(for: reading, atMost: GoatBotChatRecovery.answerWait)
         }
-        guard captured == generation, !Task.isCancelled else { return }
+        guard captured == generation, !Task.isCancelled, !needsResumeRefresh else { return }
         pumpOutbox()
     }
 
@@ -200,10 +207,10 @@ extension GoatBotFullViewModel {
     /// started on. A client without bot calls can never load the chat.
     func recoverChat(after error: any Error, generation captured: Int, startedOn connection: String?) {
         if case GoatCoreError.coreBindingNotAttached = error { return }
-        // The return to the app reads the chat again. Until then nothing is tried.
-        guard !wasInBackground else { return }
         link.noteFailure(Self.linkFailure(error), isCold: false)
         syncLink()
+        // The return to the app reads the chat again. Until then nothing is tried.
+        guard !wasInBackground else { return }
         recovery.schedule(isBack: isBackCheck(startedOn: connection)) { [weak self] in
             guard let self, captured == self.generation, self.bot != nil, self.chatID != nil else { return }
             self.streamTask?.cancel()
@@ -214,10 +221,13 @@ extension GoatBotFullViewModel {
 
     func showRecoveryBanner(_ error: any Error) {
         if GoatBotRefusal.isRefusal(error) { GoatCoreLog.warning("A computer refused to sync a bot chat: \(error.localizedDescription)") }
-        guard recovery.shouldSay(error) else { return }
+        // Without a connection the computer's bots are not known, and a chat reads as gone.
+        let isOutage = [.offline, .slow, .unreachable].contains(Self.linkFailure(error).kind)
+            || (link.isTrouble && GoatBotRefusal.isRosterOnItsWay(error))
+        guard recovery.shouldSay(error, isOutage: isOutage) else { return }
         banner = Self.message(for: error)
         recovery.banner = banner
-        link.noteOutageBanner([.offline, .slow, .unreachable].contains(Self.linkFailure(error).kind) ? banner : nil)
+        link.noteOutageBanner(isOutage ? banner : nil)
     }
 
     func noteChatRecovered() {

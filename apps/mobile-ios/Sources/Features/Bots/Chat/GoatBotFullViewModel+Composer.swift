@@ -247,6 +247,7 @@ extension GoatBotFullViewModel {
         switch error {
         // The busy connection says so in the app's language.
         case GoatCoreError.environmentOffline, GoatCoreError.transportBackpressure: return (nil, .connection)
+        case _ where LiveGoatCoreClient.isUnknownOutcome(error): return (nil, .unknownDelivery)
         default: break
         }
         // The error's own words, before any translation.

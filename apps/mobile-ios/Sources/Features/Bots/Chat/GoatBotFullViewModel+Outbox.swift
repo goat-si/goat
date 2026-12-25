@@ -163,7 +163,8 @@ extension GoatBotFullViewModel {
     func outboxFacts(for row: GoatBotChatRow) -> MobileOutboxFacts? {
         let standing: MobileOutboxFacts.Standing
         switch row.delivery {
-        case .failed(rejection: nil, reason: .unknownDelivery): standing = .unconfirmed
+        // A connection that broke, or an answer that never came, does not tell whether the computer has the message.
+        case .failed(rejection: nil, reason: .unknownDelivery), .failed(rejection: nil, reason: .connection): standing = .unconfirmed
         case .failed: standing = .failed
         case .sending: standing = outboxLine[row.id] == nil ? .inFlight : .waiting
         case .queued, .waitingForConnection: standing = .waiting

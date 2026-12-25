@@ -81,6 +81,7 @@ public struct GoatBotChatView: View {
             viewModel.setOnScreen(false)
             scrollTracker.cancelDisclosureSettle()
             scrollTracker.cancelOlderHistory()
+            viewModel.cancelReconnect()
             viewModel.cancelAllTasks()
         }
         .onChange(of: scenePhase) { _, nextPhase in
@@ -382,11 +383,10 @@ public struct GoatBotChatView: View {
             }
             .padding(.horizontal, 24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .failed where viewModel.rows.isEmpty, .idle where viewModel.rows.isEmpty, .loading where viewModel.rows.isEmpty:
-            GoatBotColdChatView(
-                content: viewModel.contentState, caption: viewModel.linkPresentation(locale: effectiveLocale).skeletonCaption, viewModel: viewModel,
-                locale: effectiveLocale, isStatic: staticLayout
-            )
+        case .failed where viewModel.rows.isEmpty:
+            coldChat
+        case .idle where viewModel.rows.isEmpty, .loading where viewModel.rows.isEmpty:
+            coldChat
         default:
             if staticLayout {
                 feedStack(width: feedWidth)
@@ -394,6 +394,13 @@ public struct GoatBotChatView: View {
                 liveScrollFeed
             }
         }
+    }
+
+    private var coldChat: some View {
+        GoatBotColdChatView(
+            content: viewModel.contentState, caption: viewModel.linkPresentation(locale: effectiveLocale).skeletonCaption, viewModel: viewModel,
+            locale: effectiveLocale, isStatic: staticLayout
+        )
     }
 
     private var liveScrollFeed: some View {

@@ -3,8 +3,8 @@ import SwiftUI
 extension GoatBotFullViewModel {
     var contentState: GoatBotChatContentState {
         guard rows.isEmpty else { return isShowingSavedMessages ? .saved : .live }
-        // The person asked again, so the failure from before is over.
-        if link.isAsked { return .skeleton }
+        // The person asked again, so the failure from before is over. A chat that loaded without a message stays as it is.
+        if link.isAsked, loadPhase != .loaded { return .skeleton }
         switch loadPhase {
         case .idle, .loading: return .skeleton
         case .failed(let message): return .coldFailure(link.coldFailure ?? ThreadOpenFailure(kind: .hostError, details: message))
@@ -28,9 +28,9 @@ extension GoatBotFullViewModel {
         return GoatBotChatLinkPresentation.subtitle(link.shown, isExplained: visibleFailover != nil, copy: linkCopy(locale))
     }
 
-    /// The banner without the words of an outage, which the strip names.
+    /// The banner without the words of an outage, as long as there is one. The strip names it.
     var visibleBanner: String? {
-        guard let banner, banner != link.outageBanner else { return nil }
+        guard let banner, !link.isTrouble || banner != link.outageBanner else { return nil }
         return banner
     }
 }
@@ -111,6 +111,11 @@ struct GoatBotChatLinkEffects: ViewModifier {
     let isLive: Bool
     @State private var announcer = GoatBotLinkAnnouncer()
 
+    private struct Spoken: Equatable {
+        let shown: GoatBotChatLinkState
+        let epoch: Int
+    }
+
     func body(content: Content) -> some View {
         content
             .task(id: scenePhase == .background) {
@@ -122,11 +127,12 @@ struct GoatBotChatLinkEffects: ViewModifier {
                     try? await Task.sleep(for: .seconds(1))
                 }
             }
-            .onChange(of: viewModel.link.shown) { _, shown in
+            .onChange(of: Spoken(shown: viewModel.link.shown, epoch: viewModel.link.epoch)) { old, new in
                 guard isLive else { return }
+                if old.epoch != new.epoch { announcer = GoatBotLinkAnnouncer() }
                 let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
                 let title = viewModel.linkPresentation(locale: effectiveLocale).strip?.title
-                if let message = announcer.next(shown, title: title, copy: viewModel.linkCopy(effectiveLocale)) {
+                if let message = announcer.next(new.shown, title: title, copy: viewModel.linkCopy(effectiveLocale)) {
                     AccessibilityNotification.Announcement(message).post()
                 }
             }

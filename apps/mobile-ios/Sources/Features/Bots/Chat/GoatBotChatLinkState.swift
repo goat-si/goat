@@ -61,6 +61,8 @@ struct GoatBotChatLinkTimeline: Equatable {
 
     private(set) var facts = GoatBotChatLinkFacts()
     private(set) var troubleSince: Date?
+    /// Since when the phone has a network and still no connection. A phone without one cannot tell how long the computer is away.
+    private(set) var downSince: Date?
     /// The person asked to connect again.
     var isAsked = false
     private(set) var shown: GoatBotChatLinkState = .quiet
@@ -70,26 +72,28 @@ struct GoatBotChatLinkTimeline: Equatable {
     mutating func note(_ next: GoatBotChatLinkFacts, at now: Date) {
         facts = next
         troubleSince = next.isTrouble ? troubleSince ?? now : nil
+        downSince = next.isDown && !next.isPhoneOffline ? downSince ?? now : nil
     }
 
     /// The app came back. Its connections were closed with it, so the quiet time starts again.
     mutating func noteWake(at now: Date) {
         if troubleSince != nil { troubleSince = now }
+        if downSince != nil { downSince = now }
         shown = .quiet
         shownAt = nil
     }
 
     func target(at now: Date) -> GoatBotChatLinkState {
         if isAsked { return .reconnecting }
-        guard passed(Self.quietDelay, at: now) else { return .quiet }
+        guard passed(Self.quietDelay, since: troubleSince, at: now) else { return .quiet }
         if facts.isPhoneOffline { return .phoneOffline }
         if facts.isUnreachable { return .unreachable }
-        if facts.isDown { return passed(MobileLinkRules.unreachableAfter, at: now) ? .unreachable : .reconnecting }
+        if facts.isDown { return passed(MobileLinkRules.unreachableAfter, since: downSince, at: now) ? .unreachable : .reconnecting }
         return .slow
     }
 
-    private func passed(_ delay: TimeInterval, at now: Date) -> Bool {
-        troubleSince.map { now.timeIntervalSince($0) >= delay - Self.tolerance } ?? false
+    private func passed(_ delay: TimeInterval, since start: Date?, at now: Date) -> Bool {
+        start.map { now.timeIntervalSince($0) >= delay - Self.tolerance } ?? false
     }
 
     /// Moves to `now` and returns when to look again, or nil when only a new fact can change the state.
@@ -102,10 +106,11 @@ struct GoatBotChatLinkTimeline: Equatable {
             shown = next
             shownAt = now
         }
-        isProlonged = shown != .quiet && passed(Self.prolongedDelay, at: now)
-        guard let troubleSince else { return nil }
-        return [Self.quietDelay, Self.prolongedDelay, MobileLinkRules.unreachableAfter]
-            .map { troubleSince.addingTimeInterval($0) }.filter { $0 > now }.min()
+        isProlonged = shown != .quiet && passed(Self.prolongedDelay, since: troubleSince, at: now)
+        return [
+            troubleSince?.addingTimeInterval(Self.quietDelay), troubleSince?.addingTimeInterval(Self.prolongedDelay),
+            downSince?.addingTimeInterval(MobileLinkRules.unreachableAfter),
+        ].compactMap { $0 }.filter { $0 > now }.min()
     }
 }
 
@@ -120,6 +125,10 @@ final class GoatBotChatLink {
     private(set) var outageBanner: String?
     private(set) var coldFailure: ThreadOpenFailure?
     private(set) var isAsked = false
+    /// Something is wrong, also before the screen says so. Asking the same connection again would not help then.
+    private(set) var isTrouble = false
+    /// Another chat, or the return to the app. What was said before is over without a word.
+    private(set) var epoch = 0
 
     @ObservationIgnored var now: @MainActor () -> Date = { Date() }
     @ObservationIgnored var isPhoneOffline: @MainActor () -> Bool = { PairingNetworkMonitor.shared.isOffline() }
@@ -127,13 +136,12 @@ final class GoatBotChatLink {
     @ObservationIgnored private(set) var failure: ThreadOpenFailure.Kind?
     @ObservationIgnored private var timeline = GoatBotChatLinkTimeline()
     @ObservationIgnored private var wake: Task<Void, Never>?
-
-    /// Asking the same connection again would not help.
-    var needsTransport: Bool { timeline.facts.isTrouble }
+    @ObservationIgnored private var attempt = 0
 
     func note(_ facts: GoatBotChatLinkFacts) {
         guard facts != timeline.facts else { return }
         timeline.note(facts, at: now())
+        if isTrouble != facts.isTrouble { isTrouble = facts.isTrouble }
         advance()
     }
 
@@ -154,10 +162,28 @@ final class GoatBotChatLink {
 
     func noteWake() {
         timeline.noteWake(at: now())
+        epoch += 1
         advance()
     }
 
-    func setAsked(_ asked: Bool) {
+    /// Returns what ends this attempt.
+    func beginAsking() -> Int {
+        attempt += 1
+        setAsked(true)
+        return attempt
+    }
+
+    /// An attempt that was replaced ends without a trace.
+    func endAsking(_ ended: Int) {
+        if ended == attempt { setAsked(false) }
+    }
+
+    func stopAsking() {
+        attempt += 1
+        setAsked(false)
+    }
+
+    private func setAsked(_ asked: Bool) {
         guard isAsked != asked else { return }
         isAsked = asked
         timeline.isAsked = asked
@@ -166,7 +192,10 @@ final class GoatBotChatLink {
 
     func reset() {
         noteLoaded()
+        attempt += 1
         isAsked = false
+        isTrouble = false
+        epoch += 1
         timeline = GoatBotChatLinkTimeline()
         advance()
     }
@@ -194,7 +223,7 @@ struct GoatBotChatLinkPresentation: Equatable {
     let skeletonCaption: String?
 
     /// `isExplained`: a notice about another computer taking over is on screen. It says more than a lost connection does, but
-    /// nothing about a phone without a network.
+    /// nothing about a phone without a network or about the computer that answers now.
     init(
         content: GoatBotChatContentState, link: GoatBotChatLinkState, isAsked: Bool, hasMessages: Bool, isExplained: Bool, copy: ThreadOpenCopy
     ) {
@@ -203,13 +232,13 @@ struct GoatBotChatLinkPresentation: Equatable {
         case .slow: .init(
             kind: .slow, title: copy.slow, detail: content == .saved ? copy.showingSaved : nil, action: copy.tryNow, actionLabel: copy.tryNowLabel
         )
-        case .reconnecting: MobileLinkRules.reconnecting(copy, isAsked: isAsked)
-        case .phoneOffline: MobileLinkRules.phoneOffline(copy, hasMessages: hasMessages)
-        case .unreachable: MobileLinkRules.unreachable(copy, hasMessages: hasMessages)
+        case .reconnecting: MobileLinkRules.reconnecting(copy, detail: content == .saved ? copy.showingSaved : nil, isAsked: isAsked)
+        case .phoneOffline: MobileLinkRules.phoneOffline(copy, detail: hasMessages ? copy.savedKept : nil)
+        case .unreachable: MobileLinkRules.unreachable(copy, detail: hasMessages ? copy.savedKept : nil)
         }
         switch content {
         case .saved, .live:
-            strip = isExplained && link != .phoneOffline ? nil : status
+            strip = isExplained && [.reconnecting, .unreachable].contains(link) ? nil : status
             skeletonCaption = nil
         case .skeleton:
             strip = nil
@@ -242,7 +271,7 @@ struct GoatBotLinkAnnouncer: Equatable {
         if link == .reconnecting, last != .quiet { return nil }
         guard link != .quiet else {
             last = .quiet
-            return copy.announceUpdated
+            return copy.announceReconnected
         }
         guard let title else { return nil }
         last = link
