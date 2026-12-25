@@ -87,6 +87,7 @@ It covers everything below. Never send these fields to a host without it.
 - Active means running, queued, needs you, failed and unread, or pinned, and not archived. Each bot's session thread is always sent.
 - Afterwards every changed card is sent live, as today. A refresh (same `cardSeq`) arrives for every card this connection
   was sent, by the subscription or by any page or lookup, and for any card that is active.
+- `card_removed` arrives only for a card this connection was sent.
 - Of a linked machine, a changed idle card arrives when the client was sent it before, or when it is a top-level thread that
   is newer than everything its machine had. The hub also reads old cards again to fill its own list, and those are not
   news. The rows of the groups always change.
@@ -206,6 +207,14 @@ Independent review, Opus 5.6 (high), 2026-12-24, on `4e96a72516`: no P0, three P
 - P2, left to the lane that adds it: the shared TypeScript pager has no group page request yet. When it gets one, its cards must not
   be treated as temporary, and a card with an equal `cardSeq` must replace the held one.
 
+Round 2, same reviewer, 2026-12-25, on `87266567b8`: no P0 and no P1 in this branch, and the three P1 of round 1 are fixed.
+
+- P2, fixed: a bulk deletion no longer sends `card_removed` for threads the client was never sent.
+- P2, fixed: the counts this host makes for older machines share one sequence, so a phone that replaces its subscription does
+  not ignore the new counts.
+- P1 and P2 in the phone apps already on goat2, reported to the mobile lane: both apps ask for cards before the hello, so
+  a large host still builds most cards for that first request. Android also counts late cards of an old subscription.
+
 ## Implementation notes
 
 - The feed is its own loop in `crates/goat2-host-ws/src/ws/project_pages_rollups.rs`, with `_machines.rs` (linked machines) and
@@ -257,4 +266,5 @@ run on macOS or Windows.
 - The store still loads every card into memory at start, so start time and memory grow with the stored threads.
 - Pages have no `unread` filter. The mobile lane asked for one as a later addition.
 - The mobile apps ask for the zero-idle answer as soon as a host announces it (#7319), so landing this turns it on for phones.
-  The apps were tested against the published shapes only. No phone has run against this host, and the iOS build was not run.
+  Until the apps wait for the hello, their first request on a connection is still the plain one, and a large host answers
+  it with every launched thread. The apps were tested against the published shapes only. No phone has run against this host, and the iOS build was not run.
