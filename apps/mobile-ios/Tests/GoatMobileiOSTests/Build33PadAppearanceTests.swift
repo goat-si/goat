@@ -216,7 +216,8 @@ final class Build33PadAppearanceTests: XCTestCase {
     private func picture(_ window: UIWindow) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 2
-        // The tests have no app and so no render server, and drawHierarchy would be black.
+        // The tests have no app and so no render server, and drawHierarchy would be black. Without one, glass is missing, and
+        // parts the system blends (bar buttons, separators in the sidebar) come out white in Light and Dark.
         return UIGraphicsImageRenderer(size: window.bounds.size, format: format).image { window.layer.render(in: $0.cgContext) }
     }
 
