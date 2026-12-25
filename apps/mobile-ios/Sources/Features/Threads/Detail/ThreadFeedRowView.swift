@@ -121,6 +121,7 @@ public struct ThreadFeedRowView: View {
     private var feedState: ThreadFeedState { viewModel.feedState }
 
     public var body: some View {
+        let _ = ThreadFeedRowProbe.note(row.id)
         switch row {
         case .message(let model):
             messageRow(model)
@@ -543,17 +544,19 @@ public struct ThreadFeedRowView: View {
                 .equatable()
                 .environment(\.threadMessageForkAction, forkState.action)
                 .environment(\.threadMessageForkBusy, forkState.isBusy)
-                .confirmationDialog(
-                    ThreadLiveFeedL10n.forkFromHere,
-                    isPresented: Binding(get: { forkChoiceRunID != nil }, set: { if !$0 { forkChoiceRunID = nil } }),
-                    titleVisibility: .visible, presenting: forkChoiceRunID
-                ) { runID in
-                    Button(ThreadLiveFeedL10n.forkInPlace) { Task { await viewModel.forkThread(runID: runID) } }
-                    Button(ThreadLiveFeedL10n.forkInWorktree) {
-                        Task { await viewModel.forkThread(runID: runID, worktree: ThreadForkWorktreeOptions()) }
+                .modifier(ThreadPresentsOnDemand(isPresented: forkChoiceRunID != nil) {
+                    Color.clear.confirmationDialog(
+                        ThreadLiveFeedL10n.forkFromHere,
+                        isPresented: Binding(get: { forkChoiceRunID != nil }, set: { if !$0 { forkChoiceRunID = nil } }),
+                        titleVisibility: .visible, presenting: forkChoiceRunID
+                    ) { runID in
+                        Button(ThreadLiveFeedL10n.forkInPlace) { Task { await viewModel.forkThread(runID: runID) } }
+                        Button(ThreadLiveFeedL10n.forkInWorktree) {
+                            Task { await viewModel.forkThread(runID: runID, worktree: ThreadForkWorktreeOptions()) }
+                        }
+                        Button(ThreadLiveFeedL10n.cancel, role: .cancel) {}
                     }
-                    Button(ThreadLiveFeedL10n.cancel, role: .cancel) {}
-                }
+                })
                 .environment(\.threadMessageEditQueuedAction, Self.resolveEditQueuedAction(for: displayMessage, viewModel: viewModel))
                 .environment(\.threadMessageCancelQueuedAction, cancelQueuedAction(for: displayMessage))
                 .environment(\.threadMessageCheckDeliveryAction, viewModel.checkDeliveryAction(for: displayMessage))

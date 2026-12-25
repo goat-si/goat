@@ -272,7 +272,8 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         if needsApply(context.coordinator) {
             view.ensurePositiveContainerWidth(fallback: view.window?.windowScene?.screen.bounds.width ?? GoatSelectableProseUITextView.defaultContainerWidth)
             show(in: view, context.coordinator)
-            view.syncTextLayoutIfNeeded()
+            // Without a size yet, this would lay the text out for a width it does not get. The measurement does it for the right one.
+            if view.bounds.width > 0 { view.syncTextLayoutIfNeeded() }
             view.invalidateIntrinsicContentSize()
             view.setNeedsLayout()
         } else {
@@ -325,8 +326,8 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
             if attr.length > 0, (attr.attribute(.goatBlockquoteSurface, at: attr.length - 1, effectiveRange: nil) as? Bool) == true {
                 height += 6
             }
-            if !resizes {
-                // Nothing to put back.
+            if !resizes || (uiView.bounds.width <= 0 && measureWidth < SelectableMarkdownSizing.maxMeasureWidth) {
+                // Nothing to put back. A view that has no size yet is about to get this one, and its text is laid out for it now.
             } else if savedSize.width > 0 {
                 uiView.textContainer.size = savedSize
             } else if uiView.bounds.width > 0 {
@@ -788,11 +789,13 @@ private struct ProseSegmentMediaPreviewModifier: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content.threadMediaViewer(
-            isPresented: Binding(get: { item != nil }, set: { if !$0 { item = nil } }),
-            items: item.map { [$0] } ?? [],
-            index: 0,
-            loader: loader
-        )
+        content.modifier(ThreadPresentsOnDemand(isPresented: item != nil) {
+            Color.clear.threadMediaViewer(
+                isPresented: Binding(get: { item != nil }, set: { if !$0 { item = nil } }),
+                items: item.map { [$0] } ?? [],
+                index: 0,
+                loader: loader
+            )
+        })
     }
 }

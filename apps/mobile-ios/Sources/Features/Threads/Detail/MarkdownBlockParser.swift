@@ -103,6 +103,7 @@ public enum MarkdownBlockParser {
     public static func trimMemory() {
         cache.trimMemory()
         tableAlignmentCache.reset()
+        ThreadCodeHighlightCache.trimMemory()
     }
 
     public static func parse(_ source: String, startingBlockID: Int, preserveSoftBreaks: Bool = true) -> [MarkdownBlock] {

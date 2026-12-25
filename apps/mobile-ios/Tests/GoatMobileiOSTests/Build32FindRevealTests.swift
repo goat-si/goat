@@ -128,6 +128,45 @@ final class Build32FindRevealTests: XCTestCase {
         XCTAssertEqual(screen.look().offset, left.offset, accuracy: 1, "the reader went on")
     }
 
+    /// A long reply that comes back is laid out in parts, in the space it had. Find waits for the part that holds the match.
+    func testAMatchInAReplyWithSomeOfItsPartsIsShown() async throws {
+        let part = "A few words before the code.\n\n" + "```swift\nlet one = 1\nlet two = 2\nlet three = 3\n```\n\n"
+        // One line here is many lines on the screen, so nothing but the text itself tells where the match is.
+        let tall = String(repeating: "Many more words that need the room of several lines. ", count: 14) + "\n\n"
+        let reply = String(repeating: part, count: 40) + "Here is the \(Self.needle).\n\n" + String(repeating: tall + part, count: 20)
+        var lines: [[String: Any]] = []
+        for (offset, text) in (["Write a long one", reply] + (0..<30).flatMap { ["Question \($0)", Build30ThreadScreen.reply(900)] } + ["Thanks", "The last \(Self.needle)."]).enumerated() {
+            var line = SlowNetHost.message(1 + offset, text, user: offset.isMultiple(of: 2))
+            line["runId"] = "run-\(1 + offset / 2)"
+            lines.append(line)
+        }
+        let screen = try await Build30ThreadScreen(lines), previous = FindL10n.previousMatch(locale: Locale(identifier: "en"))
+        addTeardownBlock { @MainActor in screen.close() }
+        let keeper = try XCTUnwrap(screen.keeper)
+        let long = try XCTUnwrap(screen.vm.feedState.rows(for: screen.vm.feedState.resolved(for: try XCTUnwrap(screen.vm.feedDetail))).first(where: \.isLongReply)?.id)
+        screen.chrome.openFind(messages: screen.vm.branchVisibleMessages)
+        try await screen.settle(0.4)
+        let find = try XCTUnwrap(screen.chrome.findViewModel)
+        find.query = Self.needle
+        try await screen.settle(1)
+        XCTAssertEqual(find.matches.count, 2)
+        try press(previous, on: screen)
+        try await screen.settle(1)
+        XCTAssertEqual(find.activeIndex, 0)
+        let first = try XCTUnwrap(needles(screen).first).midY
+        try press(previous, on: screen)
+        await eventually("the long reply is gone") { !keeper.window.ids.contains(long) }
+        XCTAssertEqual(find.activeIndex, 1)
+        _ = try await screen.drag(by: -160, times: 400) { keeper.unfinishedRows.contains(long) }
+        XCTAssertTrue(keeper.unfinishedRows.contains(long), "it has some of its parts")
+        try press(previous, on: screen)
+        try await screen.settle(1)
+        XCTAssertEqual(find.activeIndex, 0)
+        let match = try XCTUnwrap(needles(screen).first), visible = try visible(screen)
+        XCTAssertTrue(match.minY >= visible.lowerBound && match.maxY <= visible.upperBound, "match at \(match), visible \(visible)")
+        XCTAssertEqual(match.midY, first, accuracy: 2, "at the same height as the first time")
+    }
+
     /// Find showed the newest message, and the reader answers it at once. The message goes up with the composer.
     func testTheNewestMessageRisesWithTheComposerRightAfterFind() async throws {
         let screen = try await show()
