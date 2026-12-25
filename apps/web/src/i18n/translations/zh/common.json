@@ -21,6 +21,8 @@
   "common.channelsHostUnexpectedReply": "主机返回了意外的频道响应。",
   "common.channelsHubConnectedMany": "已连接 {count} 个频道",
   "common.channelsHubConnectedOne": "{platform} 已连接",
+  "common.channelsHubConnectedShortMany": "已连接 {count} 个",
+  "common.channelsHubConnectedShortOne": "已连接 1 个",
   "common.channelsHubConnecting": "正在连接",
   "common.channelsHubError": "频道错误",
   "common.channelsHubNotSetUp": "未配置",

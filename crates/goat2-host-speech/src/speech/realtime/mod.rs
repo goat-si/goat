@@ -22,6 +22,7 @@ pub mod grok_realtime;
 pub mod http;
 pub mod modular_stt;
 pub mod modular_tts;
+mod page_text;
 mod playout;
 mod sdp;
 pub mod turn_gate;
@@ -49,6 +50,7 @@ use goat2_engine_codex::realtime::{
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 pub use self::http::{MAX_LIVE_CONTROL_BODY_BYTES, map_live_error};
+pub(crate) use self::page_text::live_targets;
 pub use self::ws::run_live_ws_with_cancel;
 
 use crate::speech::{AudioCaptureKind, AudioCaptureLock, AudioLockOwner, SpeechService};
@@ -243,6 +245,10 @@ pub enum LiveVoiceError {
     NotFound,
     #[error("consumer OAuth token proxying is forbidden: {0}")]
     AuthForbidden(String),
+    #[error(
+        "A chat here holds Google Workspace data that this voice provider may not receive. Allow it in Settings > Connectors, or use another voice provider."
+    )]
+    TransferBlocked,
     #[error("transport unavailable: {0}")]
     Unavailable(String),
     #[error("upstream live voice error: {0}")]
@@ -625,6 +631,7 @@ impl LiveVoiceManager {
             .collect();
         let mut codex_bridge: Option<CodexRealtimeBridge> = None;
         let mut codex_events: Option<mpsc::Receiver<RealtimeNotification>> = None;
+        let mut page_call = None;
 
         let auth_policy = match req.transport {
             LiveVoiceTransportKind::CodexWebrtcV3Byos => {
@@ -646,12 +653,15 @@ impl LiveVoiceManager {
                     .clone();
                 let mut remaining_bytes = MAX_INITIAL_ITEMS_TOTAL_BYTES;
                 let mut initial_items = Vec::new();
-                for item in req
-                    .initial_items
-                    .unwrap_or_default()
-                    .into_iter()
-                    .take(MAX_INITIAL_ITEMS_COUNT)
+                let quoted = req.initial_items.unwrap_or_default();
+                let quoted = if speech
+                    .may_send_page_context(req.thread_id.as_deref(), req.bot_id.as_deref())
                 {
+                    quoted
+                } else {
+                    Vec::new()
+                };
+                for item in quoted.into_iter().take(MAX_INITIAL_ITEMS_COUNT) {
                     if remaining_bytes == 0 {
                         break;
                     }
@@ -699,6 +709,7 @@ impl LiveVoiceManager {
                     sdp::verify_dtls_fingerprint(offer)
                         .map_err(|err| LiveVoiceError::InvalidRequest(err.to_string()))?;
                 }
+                page_call = speech.admit_page_call()?;
                 let broker = self
                     .byok_broker
                     .read()
@@ -874,6 +885,18 @@ impl LiveVoiceManager {
             return Err(LiveVoiceError::ShuttingDown);
         }
         self.spawn_attach_reaper(&session);
+        let linked_chats_allowed = match req.transport {
+            // The host checks each text the page writes for Codex again.
+            LiveVoiceTransportKind::CodexWebrtcV3Byos => {
+                (speech.live_action_port()).is_some_and(|port| port.may_quote_linked_chats("codex"))
+            }
+            _ => page_call
+                .as_ref()
+                .is_some_and(page_text::PageCall::linked_chats_allowed),
+        };
+        if let Some(call) = page_call {
+            self.end_when_refused(call, &session);
+        }
 
         Ok(LiveVoiceSessionStartResponse {
             session_id,
@@ -887,6 +910,7 @@ impl LiveVoiceManager {
             voices,
             auth_policy,
             consumer_oauth_proxying_allowed: CONSUMER_OAUTH_PROXYING_ALLOWED,
+            linked_chats_allowed,
         })
     }
 

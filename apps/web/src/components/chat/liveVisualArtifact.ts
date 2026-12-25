@@ -3,7 +3,7 @@
 // as a final patch when the page loads, with the chart runtime when the fragment uses it. The artifact render route
 // serves it under the Visualize sandbox CSP, as the chat's frame does.
 import type { HtmlRenderTheme } from "@goat2/client/html-render";
-import { buildLiveVisualShellHtml } from "~/lib/liveVisual/liveVisualShell";
+import { buildLiveVisualShellHtml } from "~/lib/liveVisual/liveVisualShellDocument";
 
 /** JSON for an inline <script>: nothing inside can close the script element or open a comment. */
 export function inlineScriptJson(value: unknown): string {

@@ -62,6 +62,27 @@ fn only_the_hosts_own_ids_are_companion_ids() {
 }
 
 #[tokio::test]
+async fn an_observation_without_a_picture_says_why_and_keeps_its_elements() {
+    let dir = tempfile::tempdir().unwrap();
+    let (adapter, _) = sidecar(dir.path(), json!([]));
+    let driver = connect(&adapter).await;
+    for (code, reason) in [
+        ("screen_covered", "screen_covered"),
+        ("screenshot_unsupported", "screenshot_unsupported"),
+        ("anything else", "screenshot_failed"),
+    ] {
+        driver.refuse_pictures(code);
+        let mut detail = json!({ "locked": false, "secureScreenDetected": false, "elements": [1] });
+        adapter
+            .attach_in_process_image(COMPANION, &mut detail)
+            .await;
+        assert_eq!(detail["screenshotUnavailable"], reason);
+        assert_eq!(detail["elements"], json!([1]));
+        assert!(detail.get("screenshotBase64").is_none());
+    }
+}
+
+#[tokio::test]
 async fn the_sidecar_is_told_nothing_about_a_companion_phone() {
     let dir = tempfile::tempdir().unwrap();
     let (adapter, heard) = sidecar(dir.path(), json!([]));

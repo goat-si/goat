@@ -9,6 +9,7 @@ use goat2_contracts::SidecarEventEnvelope;
 use goat2_contracts::{
     SidecarDeliveryFailureReason, SidecarDeliveryReceipt, SidecarDeliveryReceiptState,
 };
+use goat2_host_kit::sqlite_journal::Journal;
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Terminal inbound rows older than this are pruned on open. Dedup holds for this window.
@@ -179,13 +180,14 @@ fn err(e: impl std::fmt::Display) -> String {
 /// and a file created without it is rebuilt once with `VACUUM` (the setting applies only then).
 /// The `-wal` file is bounded by [JOURNAL_SIZE_LIMIT_BYTES] after each checkpoint.
 fn configure(conn: &Connection) -> rusqlite::Result<()> {
+    let journal = Journal::prepare(conn, "sidecar-state")?;
     conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
     let auto_vacuum: i64 = conn.pragma_query_value(None, "auto_vacuum", |row| row.get(0))?;
     if auto_vacuum != AUTO_VACUUM_INCREMENTAL {
         conn.execute_batch("VACUUM;")?;
     }
     conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)?;
-    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")
+    journal.apply(conn, "FULL").map(|_| ())
 }
 
 fn receipt_state_str(s: SidecarDeliveryReceiptState) -> &'static str {

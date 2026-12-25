@@ -1243,6 +1243,9 @@ mod live_port {
     }
     #[async_trait::async_trait]
     impl LiveActionPort for TestPort {
+        fn may_send_page_text(&self, _: &str, _: bool) -> bool {
+            true
+        }
         async fn resolve(
             &self,
             principal: &LivePrincipal,

@@ -9,37 +9,13 @@ use goat2_contracts::McpServerConfig;
 use goat2_host_ports::connectors::provenance::private_output::{
     PrivateOutputStatus, is_google_workspace_source, names_google_workspace_tool,
 };
+use goat2_host_ports::core::google_ai_transfer::names_configured_server;
 use goat2_host_ports::core::thread_links::{
     adjacency, collect_known_thread_ids, connected_component,
 };
 use goat2_host_ports::thread_actions::detach::linked;
 
 use super::*;
-
-/// Matches Codex (`<server>.<tool>`), Claude (`mcp__<server>__<tool>`), Gemini
-/// (`mcp_<server>_<tool>`), and OpenCode (`<server>_<tool>`, including hyphen-to-underscore
-/// server sanitization).
-fn names_configured_server(tool_name: &str, server: &str) -> bool {
-    if server.is_empty() {
-        return false;
-    }
-    let opencode_matches = |prefix: &str| {
-        tool_name
-            .strip_prefix(prefix)
-            .and_then(|rest| rest.strip_prefix('_'))
-            .is_some_and(|tool| !tool.is_empty())
-    };
-    if crate::diagnostics::mcp_telemetry::names_server(tool_name, server)
-        || opencode_matches(server)
-    {
-        return true;
-    }
-    if server.contains('-') {
-        let underscored = server.replace('-', "_");
-        return opencode_matches(&underscored);
-    }
-    false
-}
 
 impl Host {
     fn thread_links(&self) -> Vec<(String, String)> {
@@ -130,8 +106,10 @@ impl Host {
 }
 
 impl Actor {
-    /// Marks the thread when an engine reports a Google Workspace tool, GOAT's or the engine's own.
+    /// Marks the thread's output private when an engine reports a Google Workspace tool, GOAT's or its
+    /// own. The AI-transfer mark covers only the engine's own: the gateway sets it for GOAT's.
     pub(super) fn note_private_tool(&self, item: &TurnItem) {
+        self.host.note_workspace_item(&self.id, item);
         let TurnItemBody::DynamicTool {
             tool_name: Some(tool),
             ..

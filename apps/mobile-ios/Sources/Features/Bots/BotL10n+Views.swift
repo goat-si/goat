@@ -120,20 +120,20 @@ extension BotL10n {
 
     static func newChat(_ l: Locale) -> String {
         text(
-            l, en: "New chat", de: "Neuer Chat", es: "Nuevo chat", fr: "Nouvelle discussion", ja: "新しいチャット", ko: "새 채팅",
+            l, en: "New chat", de: "Neuer Chat", es: "Nuevo chat", fr: "Nouvelle discussion", ja: "新しいチャット", ko: "새 대화",
             ptBR: "Novo chat", ru: "Новый чат", zh: "新聊天"
         )
     }
 
     static func chats(_ l: Locale) -> String {
-        text(l, en: "Chats", de: "Chats", es: "Chats", fr: "Discussions", ja: "チャット", ko: "채팅", ptBR: "Chats", ru: "Чаты", zh: "聊天")
+        text(l, en: "Chats", de: "Chats", es: "Chats", fr: "Discussions", ja: "チャット", ko: "대화", ptBR: "Chats", ru: "Чаты", zh: "聊天")
     }
 
     static func closeChatHint(_ l: Locale) -> String {
         text(
             l, en: "Long press to close this chat", de: "Lange drücken, um diesen Chat zu schließen",
             es: "Mantén pulsado para cerrar este chat", fr: "Appui long pour fermer cette discussion",
-            ja: "長押しでこのチャットを閉じます", ko: "길게 눌러 이 채팅을 닫아요", ptBR: "Toque e segure para fechar este chat",
+            ja: "長押しでこのチャットを閉じます", ko: "길게 눌러 이 대화를 닫아요", ptBR: "Toque e segure para fechar este chat",
             ru: "Удерживайте, чтобы закрыть этот чат", zh: "长按可关闭此聊天"
         )
     }

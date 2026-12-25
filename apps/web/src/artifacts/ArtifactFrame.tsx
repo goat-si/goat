@@ -10,9 +10,9 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ARTIFACT_IFRAME_PERMISSIONS_POLICY,
-  injectSandboxEgressLockdown,
   scheduleDoubleRafReveal,
 } from "@goat2/client";
+import { injectSandboxEgressLockdown } from "@goat2/client/sandbox-lockdown";
 import type { ArtifactRender } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { hostHttpBase } from "../host/hostHttpBase.ts";

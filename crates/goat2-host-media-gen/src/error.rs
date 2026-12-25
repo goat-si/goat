@@ -37,6 +37,8 @@ pub enum MediaGenError {
     Provider(String),
     #[error("{0}")]
     Storage(String),
+    #[error("This chat holds Google Workspace data that this media provider may not receive.")]
+    WorkspaceData,
 }
 
 impl MediaGenError {
@@ -58,6 +60,7 @@ impl MediaGenError {
             Self::CircuitOpen(_) => "circuit_open",
             Self::Provider(_) => "provider_error",
             Self::Storage(_) => "storage_error",
+            Self::WorkspaceData => goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED,
         }
     }
 

@@ -293,6 +293,7 @@ async fn a_persons_queued_message_can_still_be_started_while_archived() {
             &id,
             goat2_host::core::actor::Msg::Stop {
                 hold: true,
+                fence: None,
                 reply: None
             }
         ));
@@ -384,6 +385,7 @@ async fn an_agent_cannot_start_the_queue_of_its_archived_child() {
         &child,
         goat2_host::core::actor::Msg::Stop {
             hold: true,
+            fence: None,
             reply: None
         }
     ));

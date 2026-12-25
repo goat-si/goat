@@ -3,4 +3,9 @@ import type { LiveV2Features } from "./LiveV2Features.ts";
 import type { LiveV2Id } from "./LiveV2Id.ts";
 import type { LiveV2Media } from "./LiveV2Media.ts";
 
-export type LiveV2Started = { sessionId: LiveV2Id, epoch: LiveV2Id, scopeRevision: number, acceptedFeatures: LiveV2Features, media: LiveV2Media, expiresAt: number, };
+export type LiveV2Started = { sessionId: LiveV2Id, epoch: LiveV2Id, scopeRevision: number, acceptedFeatures: LiveV2Features, media: LiveV2Media, expiresAt: number,
+/**
+ * As in [crate::LiveVoiceSessionStartResponse]. Only a page on this machine gets it: phones
+ * refuse a field they do not know, and quote no chats.
+ */
+linkedChatsAllowed?: boolean, };

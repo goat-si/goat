@@ -5,7 +5,7 @@
 // GoatBotChatView.answer.browser.test.tsx:139-160), never across bots or computers (same file :162-187).
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { item } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { emptyState } from "../host/store.ts";
@@ -15,6 +15,7 @@ import type { TurnItem } from "../host/wire.ts";
 import { useV1RequestDock, type Goat2ResolveRequest } from "./useRequestDock.tsx";
 import { resetKeptRequestDocksForTests } from "./keptDocks.ts";
 import type { Goat2OpenRequest } from "./requests.ts";
+import { DOCK_PANELS } from "./deferredDockPanels.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -94,6 +95,8 @@ function type(text: string) {
     el.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
+
+beforeAll(async () => { await Promise.all(DOCK_PANELS.map((panel) => panel.preload())); });
 
 describe("an open question across a task switch", () => {
   it("keeps the typed answer and the message set aside when the chat comes back from a task (#3474)", async () => {

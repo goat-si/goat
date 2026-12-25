@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { threadKey } from "../host/threadIdentity.ts";
 import * as context from "./liveVoiceContext.ts";
+import { buildByokSessionInstructions, evaluateLiveVoiceToolCall } from "./liveVoiceTools.ts";
 import type { LiveVoiceWorkspaceContextSource } from "./liveVoiceContext.ts";
 
 const LEAK = '::browser-complete{title="Checked browser availability only"}';
@@ -25,14 +26,14 @@ const source = (cards: Record<string, object>, lines: Record<string, object[]> =
 /** Everything a voice model can get about these chats. */
 const everything = (src: LiveVoiceWorkspaceContextSource): string => {
   const tool = (name: string, args: object = {}) => {
-    const outcome = context.evaluateLiveVoiceToolCall("call-1", name, JSON.stringify(args), src);
+    const outcome = evaluateLiveVoiceToolCall("call-1", name, JSON.stringify(args), src);
     return outcome.kind === "output" ? outcome.output : "";
   };
   return [
     ...context.buildLiveVoiceInitialItems(src).map((item) => item.text),
     context.buildLiveVoiceContextDelta(src, "turn_updated"),
     context.buildLiveVoiceContextDelta(src, "thread_switched"),
-    context.buildByokSessionInstructions(src),
+    buildByokSessionInstructions(src),
     tool("list_active_threads"),
     tool("peek_current_thread"),
     ...Object.keys(src.client.getSnapshot().state.cards).map((threadId) => tool("read_thread_status", { threadId })),
@@ -124,9 +125,9 @@ describe("Live Voice and chats of linked machines", () => {
 
   it("still shows the person the title on screen and lets them approve a message to it", () => {
     const src = source({ [key]: linked }, { [key]: lines }, key);
-    const read = context.evaluateLiveVoiceToolCall("c1", "read_thread_status", JSON.stringify({ threadId: key }), src);
+    const read = evaluateLiveVoiceToolCall("c1", "read_thread_status", JSON.stringify({ threadId: key }), src);
     expect(read.card?.title.params).toEqual({ thread: linked.title });
-    const send = context.evaluateLiveVoiceToolCall("c2", "delegate_to_thread", JSON.stringify({ threadId: key, text: "Go on" }), src);
+    const send = evaluateLiveVoiceToolCall("c2", "delegate_to_thread", JSON.stringify({ threadId: key, text: "Go on" }), src);
     expect(send).toMatchObject({ kind: "confirm", pending: { threadId: key, threadTitle: linked.title, text: "Go on" } });
   });
 

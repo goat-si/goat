@@ -71,6 +71,9 @@ fn is_zero(n: &usize) -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct PeerSearchRequest {
     pub query: String,
+    /// [SearchRequest::for_person]. An older caller does not say, which counts as an agent.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub for_person: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_ids: Option<Vec<ProjectId>>,
     #[serde(default)]
@@ -120,6 +123,7 @@ impl PeerSearchRequest {
                 .chars()
                 .take(THREAD_SEARCH_QUERY_MAX_CHARS)
                 .collect(),
+            for_person: req.for_person,
             project_ids: req.project_ids.as_ref().map(|ids| {
                 ids.iter()
                     .take(THREAD_SEARCH_PROJECT_IDS_MAX)
@@ -1067,6 +1071,7 @@ mod tests {
                         },
                         follow_up_mode: FollowUpMode::Steer,
                         bot_work_kind: None,
+                        google_workspace_connectors: None,
                     },
                 )
                 .unwrap();

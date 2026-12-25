@@ -404,7 +404,6 @@ pub fn pen_new_identity() -> Result<PenIdentityKeys, PenTransportError> {
     })
 }
 
-#[uniffi::export]
 pub fn pen_noise_pub_from_key(noise_key_b64: String) -> Result<String, PenTransportError> {
     let noise_key_b64 = Zeroizing::new(noise_key_b64);
     guard_ffi(None, || {
@@ -425,7 +424,6 @@ pub fn pen_noise_pub_from_key(noise_key_b64: String) -> Result<String, PenTransp
     })
 }
 
-#[uniffi::export]
 pub fn pen_sign_pub_from_key(sign_key_b64: String) -> Result<String, PenTransportError> {
     let sign_key_b64 = Zeroizing::new(sign_key_b64);
     guard_ffi(None, || {
@@ -450,7 +448,6 @@ pub fn pen_sign_pub_from_key(sign_key_b64: String) -> Result<String, PenTranspor
     })
 }
 
-#[uniffi::export]
 pub fn pen_node_id_from_sign_pub(sign_pub_b64: String) -> Result<String, PenTransportError> {
     guard_ffi(None, || {
         let raw = decode_b64url(&sign_pub_b64).map_err(|e| PenTransportError::InvalidArgument {

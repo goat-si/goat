@@ -136,7 +136,7 @@ it("reads the status in the person's language", async () => {
   await openList();
   await expect.poll(() => rowText("cc-07")).toContain("과부하");
   expect(rowText("mini-node")).toContain("부하 높음");
-  expect(document.querySelector<HTMLInputElement>('input[aria-label="머신 또는 프로젝트 검색…"]')).not.toBeNull();
+  expect(document.querySelector<HTMLInputElement>('input[aria-label="기기 또는 프로젝트 검색…"]')).not.toBeNull();
 });
 
 it("lists each machine's projects, finds a machine by project and keeps the project on the machine picked", async () => {

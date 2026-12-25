@@ -173,7 +173,7 @@ export { generalElapsed, generalStepName, generalWorkCopy, projectGeneralWork, t
 import {
   ThreadComputerUseStrip as ThreadComputerUseStripComp,
   hasActiveComputerUseStrip as hasActiveComputerUseStripFn,
-} from "./cua/index.ts";
+} from "./cua/ThreadComputerUseStrip.tsx";
 export const ThreadComputerUseStrip: typeof Api.ThreadComputerUseStrip = ThreadComputerUseStripComp;
 export const hasActiveComputerUseStrip: typeof Api.hasActiveComputerUseStrip = hasActiveComputerUseStripFn;
 

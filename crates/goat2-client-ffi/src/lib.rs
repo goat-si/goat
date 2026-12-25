@@ -160,7 +160,6 @@ pub fn default_engine_config() -> EngineConfig {
 }
 
 /// Budget units each change or snapshot entry costs besides its text bytes.
-#[uniffi::export]
 pub fn change_overhead_bytes() -> u64 {
     goat2_client_core::CHANGE_OVERHEAD_BYTES
 }

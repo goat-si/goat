@@ -148,10 +148,14 @@ impl CellActions {
             | PhoneFillSecret
             | PhoneFillLogin
             | PhoneClipboard
+            | PhoneDnd
+            | PhoneVoiceover
+            | PhoneFiles
             | PhoneBatch => self.input = true,
             PhoneBind | PhoneDescribe | PhoneObserve | PhoneClaimControl | PhoneReleaseControl
             | PhoneEmergencyStop | PhoneWaitFor | PhoneWaitGone | PhoneWaitStable
-            | PhoneReleaseHid | PhoneWaitAuth | PhoneListApps | PhoneAssert => {}
+            | PhoneReleaseHid | PhoneWaitAuth | PhoneListApps | PhoneAssert | PhoneSyslog
+            | PhoneRecord => {}
         }
         let verb = match method {
             PhoneBind => "phoneBind",
@@ -181,6 +185,11 @@ impl CellActions {
             PhoneBatch => "phoneBatch",
             PhoneListApps => "phoneListApps",
             PhoneAssert => "phoneAssert",
+            PhoneSyslog => "phoneSyslog",
+            PhoneRecord => "phoneRecord",
+            PhoneDnd => "phoneDnd",
+            PhoneVoiceover => "phoneVoiceover",
+            PhoneFiles => "phoneFiles",
         };
         self.push_step(verb);
     }

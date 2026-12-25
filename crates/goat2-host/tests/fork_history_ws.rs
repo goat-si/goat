@@ -110,6 +110,7 @@ async fn fork_subscription_includes_source_through_boundary() {
         engine: card.engine,
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     };
     store.create(&source, created.clone()).unwrap();
     store
@@ -280,6 +281,7 @@ async fn inherited_and_child_page_share_the_encoded_budget() {
         engine: card.engine,
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     };
     store.create(&source, created.clone()).unwrap();
     store

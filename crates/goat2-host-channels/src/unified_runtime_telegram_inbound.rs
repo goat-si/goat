@@ -30,6 +30,7 @@ pub(super) async fn process_telegram_inbound(
         chat_id,
         sender_id,
         update_id,
+        album_update_ids,
         callback_query_id,
         normalized_thread_id,
         is_direct_message,
@@ -39,12 +40,19 @@ pub(super) async fn process_telegram_inbound(
         event.chat_id.clone(),
         event.user_id.clone(),
         event.update_id,
+        event.album_update_ids.clone(),
         event.callback_query_id.clone(),
         normalize_message_thread_id(event.message_thread_id),
         event.is_direct_message,
     );
+    // An album is named by exactly the parts it has: the host takes a repeated name for the same message.
     let msg_key = update_id
-        .map(|u| u.to_string())
+        .map(|first| {
+            let later = album_update_ids.iter();
+            later.fold(first.to_string(), |key, part| {
+                format!("{key}+{}", part - first)
+            })
+        })
         .or_else(|| callback_query_id.clone())
         .unwrap_or_else(|| event.message_id.clone());
     let chat_title = event.chat_title.clone();
@@ -271,6 +279,7 @@ pub(super) async fn process_telegram_inbound(
                 &TelegramDedupKeys {
                     connection_id: cid.clone(),
                     update_id,
+                    album_update_ids,
                     callback_query_id,
                 },
                 now,
@@ -298,6 +307,7 @@ pub(super) async fn process_telegram_inbound(
                 &TelegramDedupKeys {
                     connection_id: cid.clone(),
                     update_id,
+                    album_update_ids,
                     callback_query_id,
                 },
                 now,
@@ -324,6 +334,7 @@ pub(super) async fn process_telegram_inbound(
                 &TelegramDedupKeys {
                     connection_id: cid.clone(),
                     update_id,
+                    album_update_ids,
                     callback_query_id,
                 },
                 now,

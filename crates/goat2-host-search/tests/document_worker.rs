@@ -83,6 +83,7 @@ fn worker() -> WorkerCommand {
 fn thread(f: &Fixture, id: &str, cwd: &Path) -> ThreadId {
     let id = ThreadId::from(id);
     let created = ThreadCreated {
+        google_workspace_connectors: None,
         capability_ceiling: None,
         kind: ThreadKind::User,
         title: "Quiet title".into(),

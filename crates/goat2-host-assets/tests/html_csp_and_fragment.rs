@@ -470,6 +470,27 @@ fn non_canonical_document_with_leading_script_gets_egress_lockdown_first() {
 }
 
 #[test]
+fn prepared_pages_have_the_frame_guard_first_and_no_declarative_shadow_root() {
+    let root = "<div><template shadowrootmode=\"closed\"><p>x</p></template></div>";
+    for page in [
+        root.to_owned(),
+        format!("<!doctype html>{root}"),
+        format!("<html><body>{root}</body></html>"),
+        format!("<!doctype html><html><head><title>t</title></head><body>{root}</body></html>"),
+    ] {
+        let prepared = prepare(&page, None).expect("prepare should succeed");
+        let guard = prepared
+            .find("__goatSandboxFrameGuard")
+            .expect("frame guard must be injected");
+        let author = prepared
+            .find("<template shadowrootmodx=\"closed\">")
+            .expect("author markup is renamed");
+        assert!(guard < author);
+        assert!(!prepared.contains("<template shadowrootmode"));
+    }
+}
+
+#[test]
 fn bootstrap_matches_recessed_precision_live_html_kit_and_enforces_12px_floor() {
     // 1. Recessed Precision Light & Dark canvas, code/card wells, inks, signals, hairline, and Korean font stack.
     for required in [

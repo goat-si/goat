@@ -79,8 +79,8 @@ import {
   createLiveToolApprovals,
   sendByokDataChannelJson,
   stopMediaStream,
-  wireByokDataChannel,
   type ByokChannelHandle,
+  type WireEvents,
 } from "./liveVoiceByokChannel.ts";
 import { createHeldWorkNotifier, isOutsideLiveTextField, LIVE_VOICE_IDLE_SNAPSHOT, liveVoiceCallIdentity, liveVoiceInputOf, resolveLiveVoiceKey } from "./liveVoiceStateMachine.ts";
 import {
@@ -130,6 +130,7 @@ let activeSocket: WebSocket | null = null;
 let activePeer: RTCPeerConnection | null = null;
 let activeDataChannel: RTCDataChannel | null = null;
 let activeByok: ByokChannelHandle | null = null;
+let wireActiveEvents: WireEvents | null = null;
 let activeV2: LiveV2Channel | null = null;
 let activePcm: LivePcmPlayer | null = null;
 let activeCapture: VoiceCapture | null = null;
@@ -583,9 +584,9 @@ async function startPcmCapture(gen: number, send: (frame: Uint8Array) => void, m
   if (limited) patchLiveVoiceSnapshot({ limitAtMs: Date.now() + maxSeconds * 1_000 });
 }
 
-function wireByok(gen: number, channel: RTCDataChannel, mode: LiveVoiceMode, initialItems: ReturnType<typeof buildLiveVoiceInitialItems>, v2: boolean): void {
+function wireByok(gen: number, channel: RTCDataChannel, mode: LiveVoiceMode, initialItems: () => ReturnType<typeof buildLiveVoiceInitialItems>, v2: boolean): void {
   // Attach DataChannel listeners BEFORE setRemoteDescription so open/events never race.
-  activeByok = wireByokDataChannel(channel, mode, initialItems, {
+  activeByok = wireActiveEvents?.(channel, mode, initialItems, {
     isCurrent: () => gen === activeGeneration,
     getState: () => getLiveVoiceSnapshot(),
     getAudioElement: () => activeAudioElement,
@@ -614,13 +615,13 @@ function wireByok(gen: number, channel: RTCDataChannel, mode: LiveVoiceMode, ini
           targetRefFor: (threadId: string) => liveV2ProposalTarget(getLiveVoiceSnapshot(), activeV2, threadId),
         }
       : {}),
-  });
+  }) ?? null;
 }
 
-async function openWebRtc(gen: number): Promise<string | undefined> {
+async function openWebRtc(gen: number, providerEvents: boolean): Promise<string | undefined> {
   const devices = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
   const created = await createLiveWebRtcOffer({
-    isMuted: () => micMuted,
+    isMuted: () => micMuted, providerEvents,
     openMicrophone: async () => (devices?.getUserMedia ? openLiveMicrophone(devices) : null),
     // The new output starts at the gain the call asks for: a muted speaker stays muted across a reconnect.
     onRemoteStream: (stream) => {
@@ -640,12 +641,13 @@ async function openWebRtc(gen: number): Promise<string | undefined> {
   applyMicMute();
   activePeer = created.peer;
   activeDataChannel = created.dataChannel;
-  return created.sdpOffer;
+  wireActiveEvents = await created.wireEvents;
+  return gen === activeGeneration ? created.sdpOffer : undefined;
 }
 
 async function connectV1(gen: number, base: string, input: StartLiveVoiceInput, transport: LiveVoiceTransportKind, prefsVoice: string, bargeIn: boolean): Promise<void> {
   const contextSource = resolveLiveVoiceContextSource({ mode: input.mode, threadId: input.threadId ?? null, botId: input.botId ?? null, botName: input.botName ?? null });
-  const initialItems = contextSource ? buildLiveVoiceInitialItems(contextSource) : [];
+  const initialItems = () => (contextSource ? buildLiveVoiceInitialItems(contextSource) : []);
   let startedSessionId: string | null = null;
   const abandonStarted = () => {
     if (startedSessionId !== null) void postLiveVoiceStop(base, startedSessionId, 1);
@@ -654,22 +656,20 @@ async function connectV1(gen: number, base: string, input: StartLiveVoiceInput, 
   try {
     let sdpOffer: string | undefined;
     if (transport === "codex_webrtc_v3_byos" || transport === "byok_realtime") {
-      sdpOffer = await openWebRtc(gen);
+      sdpOffer = await openWebRtc(gen, transport === "byok_realtime");
       if (gen !== activeGeneration) return;
       if (transport === "byok_realtime" && activeDataChannel) wireByok(gen, activeDataChannel, input.mode, initialItems, false);
     }
     const startBody: LiveVoiceSessionStartRequest = {
       mode: input.mode,
       transport,
-      ...(input.mode === "thread_live"
-        ? { threadId: input.threadId ?? input.scopeKey }
-        : { botId: input.botId ?? input.scopeKey }),
+      ...(input.mode === "thread_live" ? { threadId: input.threadId ?? input.scopeKey } : { botId: input.botId ?? input.scopeKey }),
       voice: prefsVoice,
       locale: voiceLocale(readVoicePreferences()),
       vadEnabled: bargeIn,
       ...(sdpOffer !== undefined ? { sdpOffer } : {}),
       ...(transport === "byok_realtime" ? { byokProvider: "openai" as const } : {}),
-      ...(initialItems.length > 0 ? { initialItems } : {}),
+      ...(contextSource ? { initialItems: initialItems() } : {}),
     };
     const response = await postLiveVoiceStart(base + liveVoiceSessionsPath(1), liveVoiceAuthHeaders(), JSON.stringify(startBody), { releasedAtMs, isCurrent: () => gen === activeGeneration });
     if (gen !== activeGeneration) {
@@ -688,6 +688,7 @@ async function connectV1(gen: number, base: string, input: StartLiveVoiceInput, 
     startedSessionId = started.sessionId;
     if (gen !== activeGeneration) return abandonStarted();
     turnGuard.reset(started.turnId);
+    patchLiveVoiceSnapshot({ linkedChatsAllowed: started.linkedChatsAllowed === true }); // before the answer opens the channel
     if (activePeer && started.sdpAnswer) {
       await activePeer.setRemoteDescription({ type: "answer", sdp: started.sdpAnswer });
       if (gen !== activeGeneration) return abandonStarted();
@@ -732,10 +733,10 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
     targetRef: liveV2TargetOf(input),
     voice,
     locale: voiceLocale(readVoicePreferences()),
-    openWebRtc: () => openWebRtc(gen),
+    openWebRtc: () => openWebRtc(gen, transport === "openai_webrtc"),
     wireProviderChannel: () => {
       // The host seeds the history and sets the instructions on v2 (v2/startup.rs, byok.rs, #6170): no items from here.
-      if (activeDataChannel) wireByok(gen, activeDataChannel, input.mode, [], true);
+      if (activeDataChannel) wireByok(gen, activeDataChannel, input.mode, () => [], true);
     },
     applyAnswer: async (sdp) => {
       await activePeer?.setRemoteDescription({ type: "answer", sdp });
@@ -743,7 +744,7 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
     onStarted: (started) => {
       // A fresh reducer bound to this session and epoch: a frame of any other session is refused from the first one.
       rolloverLiveTimeline({ sessionId: started.sessionId, epoch: started.epoch, scopeRevision: started.scopeRevision });
-      patchLiveVoiceSnapshot({ sessionId: started.sessionId, protocol: 2 });
+      patchLiveVoiceSnapshot({ sessionId: started.sessionId, protocol: 2, linkedChatsAllowed: started.linkedChatsAllowed === true });
     },
     channel: { dispatch: dispatchLiveTimeline, getTimeline: getLiveTimeline, now: liveTimelineNow, onEffect: handleV2Effect, onScopeSettled: () => activeV2 && providerQueue.flush(activeV2) },
     onSocketClosed: () => handleSocketClosed(gen),
@@ -798,7 +799,7 @@ async function connect(input: StartLiveVoiceInput, reason: "start" | "reconnect"
     transport = v2Transport ? liveV1KindForV2(v2Transport) : resolvePreferredLiveTransport(prefs.liveTransport, caps);
     if (!v2Transport && transport !== "byok_realtime" && liveTargetIsRemote(input)) return failLiveVoiceCall("remote_machine", null);
     turnGuard.reset(1);
-    patchLiveVoiceSnapshot({ transport, protocol: v2Transport ? 2 : 1, v2Transport });
+    patchLiveVoiceSnapshot({ transport, protocol: v2Transport ? 2 : 1, v2Transport, linkedChatsAllowed: false });
     if (v2Transport) await connectV2(gen, base, input, v2Transport, prefs.liveVoice);
     else await connectV1(gen, base, input, transport, prefs.liveVoice, prefs.liveBargeInEnabled);
     if (gen !== activeGeneration) return;

@@ -1,3 +1,4 @@
+import { ACCOUNT_DELETED_REASON } from "./accountDeletion.ts";
 import {
   assertRevocationFresh,
   authenticateHostRequest,
@@ -459,7 +460,7 @@ export class HostHub {
       return true;
     }
     if (sub.length > 0 && sess.accountId === sub) {
-      if (sess.iat <= 0 || sess.iat <= revokedAt) {
+      if (payload.reason === ACCOUNT_DELETED_REASON || sess.iat <= 0 || sess.iat <= revokedAt) {
         return true;
       }
     }

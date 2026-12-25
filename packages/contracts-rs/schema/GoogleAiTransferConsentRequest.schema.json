@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Request body for [GOOGLE_AI_TRANSFER_CONSENT_PATH].",
+  "properties": {
+    "connectorId": {
+      "type": "string"
+    },
+    "consented": {
+      "type": "boolean"
+    },
+    "fingerprint": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "connectorId",
+    "fingerprint",
+    "consented"
+  ],
+  "title": "GoogleAiTransferConsentRequest",
+  "type": "object"
+}

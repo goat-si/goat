@@ -273,6 +273,7 @@ export const LIVE_VOICE_IDLE_SNAPSHOT: LiveVoiceUiSnapshot = Object.freeze({
   limitAtMs: null,
   targetMode: "follow",
   replyPaused: false,
+  linkedChatsAllowed: false,
   phase: null,
   noticeCause: null,
   typing: false,

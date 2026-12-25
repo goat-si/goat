@@ -19,6 +19,7 @@ import { findCatalogModel, type Selection } from "./defaultSelection.ts";
 import { FAINT, INK, Logo, MUTED, text } from "./ui.tsx";
 import { shouldDeferProviderSwitch, type ProviderLock } from "./lock.ts";
 import { useWebT, webT } from "../i18n/index.ts";
+import { useDocumentListener } from "../hooks/useGlobalListener.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { consumeEscape } from "../ui-state/escapeStack.ts";
 import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
@@ -259,33 +260,32 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
     setSeenOpenNonce(openNonce);
     if (openNonce > 0 && !off) setOpen(true);
   }
-  useEffect(() => {
-    if (!applying && restoreEffortFocus.current) {
-      restoreEffortFocus.current = false;
-      if (document.activeElement === document.body && !off) effortRef.current?.focus();
-    }
-    if (!open && !effortOpen) return;
-    const close = (e: MouseEvent) => { const target = e.target as Node; if (!ref.current?.contains(target) && !popupRef.current?.contains(target) && !effortPopupRef.current?.contains(target)) { setOpen(false); setEffortOpen(false); } };
-    const onKey = (e: KeyboardEvent) => {
-      if (isImeComposingEvent(e)) return;
-      // Escape stack tier 3 (ui-state/escapeStack.ts): the Escape that closes the picker never also stops the turn.
-      if (e.key === "Escape") { consumeEscape(e); if (effortOpen) { setEffortOpen(false); if (effortRef.current?.disabled && applying) restoreEffortFocus.current = true; else effortRef.current?.focus(); } else setOpen(false); return; }
-      if (effortOpen) return;
-      if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-      // Search is not auto-focused on open; let ArrowDown/ArrowUp from the trigger (or body) enter the pickable model list.
-      const activeEl = document.activeElement;
-      if (activeEl !== document.body && !ref.current?.contains(activeEl)) return;
-      const buttons = [...(popupRef.current?.querySelectorAll<HTMLButtonElement>("button[data-model-row]:not(:disabled)") ?? [])];
-      if (buttons.length === 0) return;
-      e.preventDefault();
-      const target = e.key === "ArrowDown" ? buttons[0] : buttons[buttons.length - 1];
-      target?.focus();
-      target?.scrollIntoView({ block: "nearest" });
-    };
-    document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", onKey);
-    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", onKey); };
-  }, [open, effortOpen, applying, off]);
+  // Escape closed the effort popup while a change was applied and the button was disabled: it gets the focus back once it
+  // is enabled again, unless the person went elsewhere.
+  const attachEffort = (button: HTMLButtonElement | null) => {
+    effortRef.current = button;
+    if (!button || applying || !restoreEffortFocus.current) return;
+    restoreEffortFocus.current = false;
+    if (document.activeElement === document.body && !off) button.focus();
+  };
+  const popupOpen = open || effortOpen;
+  useDocumentListener("mousedown", (e) => { const target = e.target as Node; if (!ref.current?.contains(target) && !popupRef.current?.contains(target) && !effortPopupRef.current?.contains(target)) { setOpen(false); setEffortOpen(false); } }, { enabled: popupOpen });
+  useDocumentListener("keydown", (e) => {
+    if (isImeComposingEvent(e)) return;
+    // Escape stack tier 3 (ui-state/escapeStack.ts): the Escape that closes the picker never also stops the turn.
+    if (e.key === "Escape") { consumeEscape(e); if (effortOpen) { setEffortOpen(false); if (effortRef.current?.disabled && applying) restoreEffortFocus.current = true; else effortRef.current?.focus(); } else setOpen(false); return; }
+    if (effortOpen) return;
+    if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    // Search is not auto-focused on open; let ArrowDown/ArrowUp from the trigger (or body) enter the pickable model list.
+    const activeEl = document.activeElement;
+    if (activeEl !== document.body && !ref.current?.contains(activeEl)) return;
+    const buttons = [...(popupRef.current?.querySelectorAll<HTMLButtonElement>("button[data-model-row]:not(:disabled)") ?? [])];
+    if (buttons.length === 0) return;
+    e.preventDefault();
+    const target = e.key === "ArrowDown" ? buttons[0] : buttons[buttons.length - 1];
+    target?.focus();
+    target?.scrollIntoView({ block: "nearest" });
+  }, { enabled: popupOpen });
   const entry = entries.find((e) => e.instanceId === selection.instanceId);
   const model = findCatalogModel(entry?.probe.models, selection.model);
   const short = model ? resolveModelShortName(model, entry?.driver) ?? model.name : selection.model;
@@ -365,7 +365,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
       {hasComposerEffort ? (
         <>
           <HintTooltip label={applying ? t("modelChip.effort.pending") : persistent ? t("modelChip.persistent") : effortText || undefined} describe={applying === true}>
-            <button ref={effortRef} type="button" data-model-effort="" data-persistent={persistent ? "" : undefined}
+            <button ref={attachEffort} type="button" data-model-effort="" data-persistent={persistent ? "" : undefined}
               aria-label={persistent ? t("providers.modelChip.effortAria", { label, effort: t("modelChip.persistent") }) : effortText ? t("providers.modelChip.effortAria", { label, effort: effortText }) : t("providers.modelChip.effortAriaEmpty", { label })} aria-haspopup="dialog" aria-expanded={effortOpen}
               disabled={off || applying}
               onClick={() => { setOpen(false); setEffortOpen((value) => !value); }}
