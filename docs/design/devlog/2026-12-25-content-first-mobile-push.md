@@ -95,12 +95,13 @@ Phones (Slices 3 and 4)
 18. One table decides title, subtitle, text, level, group and actions on both phones. The host and both phones read it from
    `crates/goat2-contracts/tests/fixtures/phone_alert_content_v1.json`.
 19. Approve and Deny need `detail: approval`, visible text and no `bodyCut`. Reply needs a bot reply or a question that is visible in full.
-   The host calls a question whole only when it is an agent's own ask with one question. An engine looks an answer up by the id of the
+   The host calls a question whole only when it is an agent's own ask with nothing more to read or choose from. An engine looks an answer up by the id of the
    question, which an alert does not carry, so its questions open the app. On Android the kind of the request has to fit too, as the
    inbox lists it or the alert names it (#7369).
    Android's pop-up alert shows the buttons next to one line of text and cuts the rest. So on Android a request has buttons only
    when it has no line break and its measured width fits that line. Otherwise the alert opens the app. Codex adds the
-   working directory on a second line, so its approvals open the app on Android and keep their buttons on iOS.
+   working directory on a second line, and offers "cancel" (which also stops the turn) in place of "decline". Both buttons have to be
+   answers the engine takes, so its approvals open the app on both phones.
    An alert of an older host has no `detail`, so a request from it only opens the app.
 20. Both routes use the same notification id, so a late push replaces the live copy. Android also stores the event ids it showed, since
    the tag now names the conversation and a swiped alert leaves no trace.
@@ -192,6 +193,7 @@ Wire budget: phoneDelivery adds 25 bytes to each settings message. Three ceiling
 - Slice 0: no shipped app can receive a real push until the owner supplies the Apple and Firebase credentials.
 - No phone was paired for this. The build Mac has neither the Rust iOS targets nor the Android NDK, so the captures are
   headless renders from the head. The real lock screen, pop-up and sound need a look on both phones, on Android 16 too.
+- Codex approvals have no Approve and Deny on either phone. Sending "cancel" for Deny would bring them back, and stops the turn.
 - A start failure that told nobody (started by hand, or with a snoozed thread) silences the start failures after it until a run
   starts or succeeds. Closing that needs a stored mark for "told".
 - A read and a new reply within the same moment: the reply's live copy can be cleared unread (dismiss.rs, read).

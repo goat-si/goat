@@ -165,11 +165,18 @@ fn detail_of(kind: &RequestKind) -> Option<PhoneAlertDetail> {
 
 /// Whether words typed into the alert reach whoever asked. An agent's own ask takes them as they are. An engine looks its
 /// answer up by the id of the question, which an alert does not carry: it would go on without one, and may want one of
-/// its choices or a secret. A form of several questions is answered in the app too.
+/// its choices or a secret. An ask with more to read or to choose from than its summary is answered in the app too.
 fn takes_typed_answer(opened: &RequestOpened, item: Option<&TurnItemBody>) -> bool {
     opened.origin == Some(RequestOrigin::Agent)
+        && opened
+            .context
+            .as_deref()
+            .is_none_or(|c| c.trim().is_empty())
+        && opened.options.is_none()
         && match item {
-            Some(TurnItemBody::UserInputRequest { questions, .. }) => questions.len() == 1,
+            Some(TurnItemBody::UserInputRequest { questions, .. }) => {
+                matches!(questions.as_slice(), [q] if q.options.is_empty() && q.question.trim() == opened.summary.trim())
+            }
             Some(_) => false,
             None => opened.item_id.is_none(),
         }

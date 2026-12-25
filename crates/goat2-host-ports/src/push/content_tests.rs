@@ -279,17 +279,22 @@ fn an_agents_own_approval_is_whole_in_its_own_words() {
 /// "Reply" is offered for a question whose text is whole (phone_alert_content_v1.json, alerts).
 #[test]
 fn a_question_takes_typed_words_only_when_they_reach_whoever_asked() {
-    let cut = |origin: &str, item_id: Option<&str>, questions: usize| {
-        let question =
+    let ask = |origin: &str,
+               item_id: Option<&str>,
+               questions: usize,
+               change: fn(&mut Value, &mut Value)| {
+        let mut question =
             json!({ "id": "q", "header": "Branch", "question": "Which branch?", "options": [] });
-        let item = json!({ "id": "i", "threadId": "t", "runId": "run_1", "providerThreadId": null, "providerTurnId": null,
+        let mut item = json!({ "id": "i", "threadId": "t", "runId": "run_1", "providerThreadId": null, "providerTurnId": null,
             "nativeItemRef": null, "parentItemId": null, "ordinal": 1, "status": "waiting", "title": null, "startedAt": null,
             "completedAt": null, "updatedAt": "2026-12-25T00:00:00Z", "type": "user_input_request", "requestId": "r",
-            "questions": vec![question; questions] });
+            "questions": [] });
+        let mut request = json!({ "requestId": "r", "runId": "run_1", "itemId": item_id, "kind": "question", "origin": origin,
+            "summary": "Which branch?" });
+        change(&mut request, &mut question);
+        item["questions"] = json!(vec![question; questions]);
         let line = json!({ "v": 1, "seq": 1, "at": "2026-12-25T00:00:00Z", "type": "item.completed", "runId": "run_1",
             "engineLocator": null, "item": item });
-        let request = json!({ "requestId": "r", "runId": "run_1", "itemId": item_id, "kind": "question", "origin": origin,
-            "summary": "Which branch?" });
         let content = AlertContent::request(
             &serde_json::from_value(request).unwrap(),
             &[serde_json::from_value(line).unwrap()],
@@ -297,6 +302,9 @@ fn a_question_takes_typed_words_only_when_they_reach_whoever_asked() {
         assert_eq!(content.body.as_deref(), Some("Which branch?"));
         assert_eq!(content.detail, Some(PhoneAlertDetail::Question));
         content.body_cut
+    };
+    let cut = |origin: &str, item_id: Option<&str>, questions: usize| {
+        ask(origin, item_id, questions, |_, _| {})
     };
     assert!(!cut("agent", None, 1), "an agent's own words");
     assert!(
@@ -310,4 +318,17 @@ fn a_question_takes_typed_words_only_when_they_reach_whoever_asked() {
         "an engine needs the id of the question"
     );
     assert!(cut("engine", None, 1), "an engine without an item");
+    let more = |change: fn(&mut Value, &mut Value)| ask("agent", Some("i"), 1, change);
+    assert!(
+        more(|r, _| r["context"] = json!("main is frozen")),
+        "an explanation"
+    );
+    assert!(
+        more(|_, q| q["question"] = json!("Which branch, and why?")),
+        "other words in the form"
+    );
+    assert!(
+        more(|_, q| q["options"] = json!([{ "label": "main", "description": "" }])),
+        "choices that are not on screen"
+    );
 }
