@@ -1,7 +1,7 @@
 {
   "browser.annotationAttached": "Аннотация прикреплена к полю ввода",
   "browser.annotationOne": "{count} аннотация",
-  "browser.annotationOther": "{count} аннотаций",
+  "browser.annotationOther": "Аннотаций: {count}",
   "browser.annotationsToSend": "Аннотации предпросмотра для отправки",
   "browser.ask": "Спросить",
   "browser.bridge.uninstallConfirm": "Удалить мост? Его регистрация нужна GOAT для работы с вкладками браузера. Она будет удалена для {browsers}. Регистрации других установок GOAT останутся.",

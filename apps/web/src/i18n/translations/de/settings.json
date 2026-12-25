@@ -167,7 +167,7 @@
   "settings.connectors.openChannels": "Kanäle öffnen",
   "settings.connectors.pendingApprovalsTitle": "Ausstehende Freigaben",
   "settings.connectors.placement.localHost": "Lokaler Host",
-  "settings.connectors.placement.machineBound": "Gerät: {machine}",
+  "settings.connectors.placement.machineBound": "Maschine: {machine}",
   "settings.connectors.placement.remoteUrl": "Remote-MCP",
   "settings.connectors.remoteReadOnlyBanner": "Connectors auf {machine} werden schreibgeschützt angezeigt. Öffne GOAT auf dieser Maschine, um Änderungen oder Geheimnisse zu speichern.",
   "settings.connectors.removeAccount": "Konto {label} entfernen",

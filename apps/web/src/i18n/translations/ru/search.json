@@ -41,7 +41,7 @@
   "search.matchAgent": "Агент:",
   "search.matchCase": "Учитывать регистр",
   "search.matchOne": "{count} совпадение",
-  "search.matchOther": "{count} совпадений",
+  "search.matchOther": "Совпадений: {count}",
   "search.matchYou": "Вы:",
   "search.messagesFailed": "Не удалось выполнить поиск по сообщениям тредов.",
   "search.messagesFailedLocalFallback": "Не удалось выполнить поиск по сообщениям тредов. Показаны локальные совпадения.",

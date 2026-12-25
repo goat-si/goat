@@ -115,7 +115,7 @@
   "settings.memory.dreamReview.resolving": "Применение…",
   "settings.memory.dreamReview.retry": "Попробовать ещё раз",
   "settings.memory.dreamReview.title": "Проверьте предложенные изменения MEMORY.md",
-  "settings.memory.dreamReview.titleMulti": "Проверить предложенные изменения памяти ({count} файлов)",
+  "settings.memory.dreamReview.titleMulti": "Проверить предложенные изменения памяти (файлов: {count})",
   "settings.memory.dreamReview.titleUser": "Проверить предложенные изменения USER.md",
   "settings.memory.editor.aria": "Редактировать файл памяти",
   "settings.memory.editor.cancel": "Отмена",

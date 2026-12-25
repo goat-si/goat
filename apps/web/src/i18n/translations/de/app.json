@@ -26,7 +26,7 @@
   "app.errorBoundary.tryAgain": "Erneut versuchen",
   "app.executionMachine.botDescription": "Der Bot beginnt seine Arbeit auf dieser Maschine, wenn du kein anderes angibst.",
   "app.executionMachine.botTitle": "Standardgerät für die Arbeit",
-  "app.executionMachine.choose": "Gerät auswählen",
+  "app.executionMachine.choose": "Maschine auswählen",
   "app.executionMachine.default": "Standard",
   "app.executionMachine.description": "Hier starten neue Threads, Bots und Terminals.",
   "app.executionMachine.empty": "Auf {machine} gibt es noch keine Ordner. Starte dort zuerst einen Thread.",

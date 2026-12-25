@@ -6,7 +6,7 @@
   "rail.account.actionReportProblem": "Problem melden",
   "rail.account.actionSettings": "Einstellungen",
   "rail.account.actionShortcuts": "Tastenkürzel",
-  "rail.account.editNames": "Besitzer- und Gerätenamen bearbeiten",
+  "rail.account.editNames": "Besitzer- und Maschinennamen bearbeiten",
   "rail.account.localHost": "Lokaler Host",
   "rail.account.localMode": "Lokaler Modus",
   "rail.account.machines": "Maschinen · {count}",

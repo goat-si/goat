@@ -13,7 +13,7 @@
   "hosted.hostLastSeen": "Zuletzt online {time}",
   "hosted.hostOnline": "Online",
   "hosted.hostStatusCommand": "goat2-host status",
-  "hosted.howToBringOnlineStep1": "1. Öffne GOAT 2 auf einem verknüpften Mac-, Linux- oder Windows-Gerät.",
+  "hosted.howToBringOnlineStep1": "1. Öffne GOAT 2 auf einer verknüpften Maschine mit macOS, Linux oder Windows.",
   "hosted.howToBringOnlineStep2": "2. Lass die Maschine wach oder prüfe den Host-Hintergrunddienst:",
   "hosted.howToBringOnlineTitle": "So bringst du einen Host online",
   "hosted.installGoat2": "GOAT 2 installieren",

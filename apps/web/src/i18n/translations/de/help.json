@@ -24,7 +24,7 @@
   "help.docs.topic.capabilities.title": "Was GOAT kann",
   "help.docs.topic.connect.action": "Maschinen öffnen",
   "help.docs.topic.connect.step1": "Installiere und starte GOAT 2 auf dem zweiten Computer (Mac, Windows oder Linux).",
-  "help.docs.topic.connect.step2": "Öffne auf diesem Computer Einstellungen → Maschinen (Machines) und klicke auf Gerät hinzufügen.",
+  "help.docs.topic.connect.step2": "Öffne auf diesem Computer Einstellungen → Maschinen (Machines) und klicke auf „Maschine hinzufügen“.",
   "help.docs.topic.connect.step3": "Nutze den GOAT-Kopplungscode (oder QR-Code für Mobilgeräte) und bestätige das Vertrauen — kein SSH nötig.",
   "help.docs.topic.connect.step4": "Aufgaben auf einer verknüpften Maschine nutzen deren Anbieter und Tokens; Zugangsdaten bleiben lokal.",
   "help.docs.topic.connect.summary": "Verbinde Mac, Windows, Linux und Mobilgeräte ohne manuelle SSH- oder IP-Konfiguration.",

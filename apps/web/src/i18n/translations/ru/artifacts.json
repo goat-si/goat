@@ -175,7 +175,7 @@
   "artifacts.viewer.olderVersion": "Предыдущая версия",
   "artifacts.viewer.pin": "Закрепить",
   "artifacts.viewer.pinAria": "Закрепить версию {version}, чтобы очистка её сохранила",
-  "artifacts.viewer.pinLimit": "Закреплено {max} версий — это максимум для артефакта. Открепите одну, чтобы закрепить эту.",
+  "artifacts.viewer.pinLimit": "Закреплено версий: {max}. Это максимум для артефакта. Открепите одну, чтобы закрепить эту.",
   "artifacts.viewer.pinnedMark": "закреплена",
   "artifacts.viewer.preview": "Просмотр",
   "artifacts.viewer.restoreAs": "Восстановить как v{version}",

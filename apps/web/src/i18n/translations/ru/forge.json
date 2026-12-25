@@ -146,7 +146,7 @@
   "forge.pushDefault": "Push в ref по умолчанию?",
   "forge.pushDefaultHelp": "Действие отправит локальные коммиты в «{branch}». Продолжите в этой ref или создайте ref функции.",
   "forge.pushDescriptionOne": "Отправить {count} локальный коммит из {branch}.",
-  "forge.pushDescriptionOther": "Отправить {count} локальных коммитов из {branch}.",
+  "forge.pushDescriptionOther": "Отправить локальные коммиты из {branch}: {count}.",
   "forge.pushTo": "Push в {branch}",
   "forge.pushUnavailable": "Push сейчас недоступен.",
   "forge.pushedBranch": "Отправлено: {branch}",

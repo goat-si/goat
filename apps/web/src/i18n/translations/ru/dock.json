@@ -8,7 +8,7 @@
   "dock.decision.header": "Решение",
   "dock.decision.headerProfile": "Решение · {profile}",
   "dock.decision.recommended": "{consequence} (рекомендуется)",
-  "dock.defer.capMany": "Ожидают {count} запроса · {type}",
+  "dock.defer.capMany": "Ожидают запросы: {count} · {type}",
   "dock.defer.capOne": "{type} ожидает",
   "dock.defer.notNow": "Не сейчас",
   "dock.defer.review": "Открыть",

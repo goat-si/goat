@@ -8,7 +8,7 @@
   "status.fenced.detail": "Не удалось сохранить журнал этого треда. GOAT пробует ещё раз.",
   "status.fenced.label": "Тред остановлен",
   "status.hostDisconnected.detail": "Соединение с хостом GOAT потеряно. Идёт автоматическое переподключение, неотправленные сообщения надёжно хранятся здесь.",
-  "status.hostDisconnected.detailWithCount": "Соединение с хостом GOAT потеряно ({count} раз). Выполняется автоматическое переподключение.",
+  "status.hostDisconnected.detailWithCount": "Соединение с хостом GOAT потеряно (раз: {count}). Выполняется автоматическое переподключение.",
   "status.hostDisconnected.label": "Хост отключён",
   "status.offline.detail": "Нет подключения к хосту GOAT. Отправленные сообщения подождут здесь до подключения.",
   "status.offline.label": "Оффлайн",

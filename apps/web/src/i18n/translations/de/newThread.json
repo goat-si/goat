@@ -1,8 +1,8 @@
 {
-  "newThread.addProject.anotherMachine": "Projekt auf anderem Gerät hinzufügen…",
+  "newThread.addProject.anotherMachine": "Projekt auf anderer Maschine hinzufügen…",
   "newThread.addProject.anotherMachineHint": "Anderen verbundenen Computer wählen, um Ordner zu öffnen oder anzulegen",
   "newThread.addProject.browseRemoteFolder": "Ordner auf {name} durchsuchen",
-  "newThread.addProject.chooseMachine": "Gerät auswählen",
+  "newThread.addProject.chooseMachine": "Maschine auswählen",
   "newThread.addProject.connectingMachine": "Verbindung zu {name} wird hergestellt…",
   "newThread.addProject.newFolder": "Neuer Ordner „{name}“",
   "newThread.addProject.newFolderFailed": "Ordner konnte nicht erstellt werden",

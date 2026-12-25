@@ -17,7 +17,7 @@
   "settings.sourceControl.githubApp.notConfigured": "Die Anmeldung mit GitHub App ist auf dieser Maschine nicht eingerichtet.",
   "settings.sourceControl.githubApp.openGithub": "GitHub öffnen",
   "settings.sourceControl.githubApp.pending": "Warte auf GitHub",
-  "settings.sourceControl.githubApp.remoteOnly": "Die Anmeldung mit GitHub App gilt pro Gerät. Öffne die Einstellungen auf {target}, um dich dort anzumelden.",
+  "settings.sourceControl.githubApp.remoteOnly": "Die Anmeldung mit GitHub App gilt pro Maschine. Öffne die Einstellungen auf {target}, um dich dort anzumelden.",
   "settings.sourceControl.githubApp.renews": "GOAT erneuert diese Anmeldung vor {time}.",
   "settings.sourceControl.githubApp.reviewAccess": "Zugriff auf GitHub prüfen",
   "settings.sourceControl.githubApp.signIn": "Anmelden",

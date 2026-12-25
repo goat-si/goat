@@ -185,7 +185,7 @@
   "threadView.planSaved": "План сохранён в рабочей области",
   "threadView.planUpdated": "План обновлён",
   "threadView.prChain": "цепочка",
-  "threadView.prOthers": "{pullRequest} и ещё {count} связанных, общий статус: {state}",
+  "threadView.prOthers": "{pullRequest}, связано ещё: {count}. Общий статус: {state}",
   "threadView.prPending": "{name} #{number}, статус уточняется",
   "threadView.prStack": "стек",
   "threadView.prStackOf": "Стек pull request: {count}, {state}",

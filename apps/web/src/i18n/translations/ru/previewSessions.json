@@ -36,7 +36,7 @@
   "previewSessions.remoteViewer.cutLabel": "Завершить удалённое управление",
   "previewSessions.remoteViewer.detail": "{viewer} · {tabs}",
   "previewSessions.remoteViewer.failed": "Не удалось изменить удалённое управление",
-  "previewSessions.remoteViewer.machine": "Другую машину",
+  "previewSessions.remoteViewer.machine": "Другая машина",
   "previewSessions.remoteViewer.pause": "Пауза",
   "previewSessions.remoteViewer.paused": "Удалённое управление приостановлено",
   "previewSessions.remoteViewer.phone": "Сопряжённый телефон",

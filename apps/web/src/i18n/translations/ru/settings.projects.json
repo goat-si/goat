@@ -74,7 +74,7 @@
   "settings.projects.badge.setupWaits": "Настройка рабочего дерева (с ожиданием)",
   "settings.projects.badge.stopOnSettle": "Остановка при завершении работы",
   "settings.projects.changeFolder": "Сменить папку",
-  "settings.projects.checkouts.ahead": "+{count} впереди",
+  "settings.projects.checkouts.ahead": "Впереди: +{count}",
   "settings.projects.checkouts.description": "Актуальные копии Git, о которых сообщает этот хост для репозитория проекта.",
   "settings.projects.checkouts.detachedHead": "Отсоединённый HEAD",
   "settings.projects.checkouts.dirty": "Изменений: {count}",

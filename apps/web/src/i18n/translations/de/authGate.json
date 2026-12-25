@@ -41,7 +41,7 @@
   "authGate.meshJoinJoiningTitle": "Verbindung zur Flotte",
   "authGate.meshJoinKeepFleetHint": "Schreibe dem GOAT-Support von der E-Mail-Adresse deines Kontos und bitte darum, nur die Flottenregistrierung des Kontos zurückzusetzen, statt das Konto zu löschen. Gib die Flotten-ID unten an. Melde dich nach dem Zurücksetzen hier erneut an, um diese Flotte zu verbinden.",
   "authGate.meshJoinKeepFleetTitle": "Diese Flotte behalten",
-  "authGate.meshJoinPendingHint": "Öffne GOAT auf einem Online-Gerät deiner Flotte, prüfe den Code und klicke auf Zulassen.",
+  "authGate.meshJoinPendingHint": "Öffne GOAT auf einer Online-Maschine deiner Flotte, prüfe den Code und klicke auf Zulassen.",
   "authGate.meshJoinPendingQueuedBy": "Freigabe auf {machine} angefordert. Prüfe den Code und klicke dort auf Zulassen.",
   "authGate.meshJoinPendingTitle": "Warte auf Freigabe",
   "authGate.meshJoinQrExpired": "QR-Code abgelaufen. Aktualisiere, um einen neuen Code zu erzeugen.",

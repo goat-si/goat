@@ -63,11 +63,11 @@ export function buildApplicationMenuTemplate(
             ]
           : []),
         { type: "separator" },
-        { role: "services" },
+        { role: "services", label: t("menuServices") },
         { type: "separator" },
         { role: "hide", label: t("hide", { name: displayName }) },
-        { role: "hideOthers" },
-        { role: "unhide" },
+        { role: "hideOthers", label: t("menuHideOthers") },
+        { role: "unhide", label: t("menuShowAll") },
         { type: "separator" },
         { role: "quit", label: t("quitNamed", { name: displayName }) },
       ],
@@ -111,21 +111,24 @@ export function buildApplicationMenuTemplate(
       label: t("edit"),
       // No Find item: Cmd/Ctrl+F reaches the renderer, which opens the thread and bot find bar (or the preview's own find).
       submenu: [
-        { role: "undo" },
-        { role: "redo" },
+        { role: "undo", label: t("menuUndo") },
+        { role: "redo", label: t("menuRedo") },
         { type: "separator" },
-        { role: "cut" },
-        { role: "copy" },
-        { role: "paste" },
-        { role: "delete" },
+        { role: "cut", label: t("menuCut") },
+        { role: "copy", label: t("menuCopy") },
+        { role: "paste", label: t("menuPaste") },
+        { role: "delete", label: t("menuDelete") },
         { type: "separator" },
-        { role: "selectAll" },
+        { role: "selectAll", label: t("menuSelectAll") },
         ...(platform === "darwin"
           ? [
               { type: "separator" as const },
               {
                 label: t("speech"),
-                submenu: [{ role: "startSpeaking" as const }, { role: "stopSpeaking" as const }],
+                submenu: [
+                  { role: "startSpeaking" as const, label: t("menuStartSpeaking") },
+                  { role: "stopSpeaking" as const, label: t("menuStopSpeaking") },
+                ],
               },
             ]
           : []),
@@ -205,7 +208,7 @@ export function buildApplicationMenuTemplate(
               { type: "separator" as const },
             ]
           : []),
-        { role: "togglefullscreen" },
+        { role: "togglefullscreen", label: t("menuFullScreen") },
       ],
     },
     {
@@ -213,15 +216,15 @@ export function buildApplicationMenuTemplate(
       role: "windowMenu",
       label: t("windowMenu"),
       submenu: [
-        { role: "minimize" },
+        { role: "minimize", label: t("menuMinimize") },
         ...(platform === "darwin"
           ? [
-              { role: "zoom" as const },
+              { role: "zoom" as const, label: t("menuZoom") },
               ...(actions.keepOnTop
                 ? [{ id: "keep-on-top", label: t("keepOnTop"), type: "checkbox" as const, ...actions.keepOnTop.state(), click: () => actions.keepOnTop?.toggle() }]
                 : []),
               { type: "separator" as const },
-              { role: "front" as const },
+              { role: "front" as const, label: t("menuBringAllToFront") },
             ]
           : []),
       ],

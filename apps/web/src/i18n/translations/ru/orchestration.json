@@ -13,7 +13,7 @@
   "orchestration.board.stopFor": "Остановить {title}",
   "orchestration.board.stopPending": "«{title}» ещё не ответил; остановка сработает, когда он ответит.",
   "orchestration.board.summary": "Выполняется {running} · Ждут вас {needsYou} · Простаивают {idle} · Токенов: {tokens} · Открытых PR: {pullRequests}",
-  "orchestration.board.thisMachine": "Эту машину",
+  "orchestration.board.thisMachine": "Эта машина",
   "orchestration.board.title": "Группа тредов",
   "orchestration.board.tokens": "Токенов: {tokens}",
   "orchestration.error.changeFailed": "Не удалось изменить раздел.",

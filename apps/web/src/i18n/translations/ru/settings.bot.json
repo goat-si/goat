@@ -191,7 +191,7 @@
   "settings.bot.picker.unsaved": "Не сохранён",
   "settings.bot.proactive.auditEmpty": "Недавние проактивные запуски не записаны.",
   "settings.bot.proactive.auditError": "Не удалось загрузить журнал проактивных действий.",
-  "settings.bot.proactive.auditHeadline": "{outcome} · {tokens} токенов",
+  "settings.bot.proactive.auditHeadline": "{outcome} · Токенов: {tokens}",
   "settings.bot.proactive.auditLoading": "Загрузка журнала активности…",
   "settings.bot.proactive.auditToggle": "Журнал недавней активности",
   "settings.bot.proactive.channels.add": "Добавить",

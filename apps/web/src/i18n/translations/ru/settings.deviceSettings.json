@@ -13,7 +13,7 @@
   "settings.deviceSettings.blockSensitiveAppsTitle": "Блокировать чувствительные приложения",
   "settings.deviceSettings.checking": "Проверка…",
   "settings.deviceSettings.connectPhysical": "Подключить физическое устройство",
-  "settings.deviceSettings.connected": "{count} подключено",
+  "settings.deviceSettings.connected": "Подключено: {count}",
   "settings.deviceSettings.deviceActionNeeded": "Требуется действие",
   "settings.deviceSettings.deviceControlAllowed": "Управление разрешено",
   "settings.deviceSettings.deviceLocked": "Заблокировано",

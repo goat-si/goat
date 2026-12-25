@@ -164,7 +164,7 @@
   "files.searchingProgress": "Поиск файлов...",
   "files.showFileFailed": "Не удалось показать файл.",
   "files.showTree": "Показать дерево файлов",
-  "files.truncatedMatches": "Показаны первые {count} результатов (список сокращён)",
+  "files.truncatedMatches": "Показаны первые результаты: {count} (список сокращён)",
   "files.workspaceFiles": "Файлы рабочей области",
   "files.workspaceRequired": "Откройте тред с папкой рабочей области для поиска файлов."
 }
