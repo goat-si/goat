@@ -310,7 +310,8 @@ impl FileAcl {
             .collect()
     }
 
-    /// The list with this entry for "sid" and no other that allows it something, in the order Windows wants.
+    /// The list with this entry for "sid" in place of its other plain ones, in the order Windows wants. Inherited
+    /// ones and those with a condition stay, so whoever needs exactly this one has to look again.
     fn with_entry(
         &self,
         path: &Path,
@@ -618,11 +619,8 @@ pub(crate) fn apply(
     // Who can move a folder can put another one in its place, with control files of his own.
     let with_above = |path: &Path| path.ancestors().map(Path::to_path_buf).collect::<Vec<_>>();
     let mut open = BTreeSet::new();
-    for root in &policy.write_paths {
-        open.extend(with_above(&real_root(root)?));
-    }
-    for path in &policy.read_paths {
-        open.insert(real_root(path)?);
+    for path in policy.write_paths.iter().chain(&policy.read_paths) {
+        open.extend(with_above(&real_root(path)?));
     }
     refuse_open(open)?;
     // Only now, because this creates folders.
@@ -631,7 +629,8 @@ pub(crate) fn apply(
     // Nothing is changed in a git folder outside, such as the one a linked worktree shares.
     for git in &protection.git_dirs_outside {
         open.extend(with_above(git));
-        open.extend(["hooks", "config"].map(|name| git.join(name)));
+        let control = ["hooks", "config", "config.worktree", "info/attributes"];
+        open.extend(control.map(|name| git.join(name)));
     }
     refuse_open(open)?;
     let mut write: Vec<(PathBuf, Sid)> = Vec::new();

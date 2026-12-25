@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND,
-    ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE,
-    WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, ERROR_WRITE_PROTECT, HANDLE,
+    INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile,
@@ -601,13 +601,14 @@ fn open_to_containers(
     Ok(tried || lets_all_containers(path, all))
 }
 
-/// Whether the system says that this thread may not do this to "path", or that there is nothing. Any other error,
-/// such as a file that somebody holds open, says nothing about rights.
+/// Whether the system says that this thread may not do this to "path", that nobody may, or that there is nothing.
+/// Any other error, such as a file that somebody holds open, says nothing about rights.
 fn is_closed(path: &Path, right: u32) -> bool {
     let closed = [
         ERROR_ACCESS_DENIED,
         ERROR_FILE_NOT_FOUND,
         ERROR_PATH_NOT_FOUND,
+        ERROR_WRITE_PROTECT,
     ];
     let code = open(path, right)
         .err()

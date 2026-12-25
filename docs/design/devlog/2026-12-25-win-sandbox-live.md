@@ -98,22 +98,24 @@ Plan, before any product change.
    the file ones, and is in the job. Before that the launcher, with the container's token, tries a server of its own on loopback that
    it just reached without the token, and two documentation addresses. The first must stay silent for 100 ms. The others must
    be refused with 10013 or have no route, and without a route only the first counts. Anything else refuses the launch.
-5. **Files.** The launch is refused when every container can already change a write path, a folder above it, or one on the way to a protected path: who can
-   move such a folder can put another one in its place. This is read from the access list, because opening a file always asks for more rights than one.
+5. **Files.** The launch is refused when every container can already change a write path, a read path, a folder above them, or one on the way to a protected
+   path: who can move such a folder can put another one in its place. The same goes for a git folder outside that a linked worktree shares, with the folders
+   above it, its hooks and its config. The launcher tries to open the path and reads its access list as well, because opening always asks for two rights more.
    An AppContainer needs entries on the paths it may use. For each `(folder, access)` there is a capability SID. Its name is a hash of
    the path, the volume and the file ID, so it follows neither a renamed folder nor a new one in its place. It is granted once and stays, and only a
    launch whose policy names the folder carries it. The container's own SID is never on a file. A read path that all containers can read
    already (Windows, Program Files) is not touched. A grant that is not allowed, or a drive without permissions, refuses the launch and
    names the path. A second entry marks a grant as complete, so one that was cut off is repeated. The rights never include removing
-   children, changing permissions or taking ownership.
+   children, changing permissions or taking ownership. A grant that holds more than it should is set anew, or refuses the launch.
 6. **Protected control files.** Because deny entries are ignored, these get a protected ACL in which every entry for containers is reduced to reading. Git cannot run in a
    container, so on Windows every git folder the resolver finds in a writable root is read-only as a whole, under any name. What git creates there
    inherits that. The settings folders are the same.
    Every file in them is looked at on each launch. `DenyDelete` folders outside `.git` lose the right to delete themselves. A missing `.git` or
    settings folder is created empty, as on Linux. A protected path that is a link refuses the launch, and so does a write path that is a git folder.
    A workspace of another launch inside a settings folder, such as `.claude/worktrees/x`, keeps its own grant and
-   nothing else. A program can make a folder that looks like one, and gains nothing by it. A list whose inherited deny would end up
-   behind an allow of the file refuses the launch: sorting it anew could change who has access.
+   nothing else. A program can make a folder that looks like one, and that opens it to nobody else. A list whose inherited deny would end up
+   behind an allow of the file refuses the launch: sorting it anew could change who has access. Entries with a condition are treated like
+   those without. An entry of another type refuses the launch.
 7. **Masked paths**, which include the credential stores with `mask_credentials`, refuse the launch when they lie in a granted path or a granted path
    lies in them. A masked path that is open to every container refuses it as well. That looks at the path itself, not at every file in it.
 8. **Stored variables.** With `mask_credentials` the launch is refused when the user's or the computer's stored environment holds a variable with the
@@ -143,6 +145,7 @@ Tests first. In `tests/windows_egress.rs`, against the real launcher and kernel:
 | a write to `.git` and `.claude`, renames, and the same after `git config` ran outside | protected paths hold, ordinary files can be written, the user keeps access |
 | a folder renamed after a grant, two overlapping workspaces, a masked path, a stored credential name | the capability of one folder does not open another |
 | a workspace and a masked folder that are open to all containers, a second launch in `.claude/worktrees`, a list with a deny entry | the launch is refused or protection holds, the other launch goes on, no list loses its order |
+| entries with a condition and of an unusual type, a read path and the git folder of a linked worktree that are open to all containers | protection holds or the launch is refused |
 | the check is given a server that the container can reach | the check can fail |
 | a profile of a launcher that is gone | it is deleted, and one of a running launcher stays |
 | the launcher is killed while a grandchild runs | the tree ends |
@@ -155,14 +158,21 @@ Tests first. In `tests/windows_egress.rs`, against the real launcher and kernel:
   approval outlives the program that got it. A program in the container that sends from the same port to the same server gets through. It worked at once
   and after 20 s, and no longer in a try that came at least 60 s later. The source port can be found by trying: in a stress run 3,158 of about 8,000
   datagrams arrived. So a UDP service on this computer that programs outside use, such as a local DNS resolver, can be reached, and a resolver that
-  forwards names would carry data out. TCP and public addresses did not open this way. Closing it takes filters that need elevation (Open Gaps 1).
+  forwards names would carry data out. TCP to 127.0.0.1 and one public address did not open this way. Another computer on the local network was not tried.
+  Closing it takes filters that need elevation (Open Gaps 1). The test prints whether the datagram arrived and fails only when one comes from another port.
+  The LAN address, the times and the stress run come from probes that are not in the repository.
 - Programs that need the null device or ordinary named pipes fail inside a container. Git does (observed), and so do programs that read
   a child's output through a named pipe (observed with Rust's `Command::output`). Node uses such pipes too, so npm scripts probably fail (inferred).
 - What every container may read is readable without a policy entry: Windows, Program Files, much of the registry including the user's
-  part, and files on drives without permissions. A file keeps its permissions when it is moved. Moved into a granted folder it stays closed, moved out it stays open to later launches
+  part, and files on drives without permissions. What every container may change can be changed too, when the policy does not name it. Of a read path only the
+  path itself and the folders above it are checked for this, not every file in it.
+- A file keeps its permissions when it is moved. Moved into a granted folder it stays closed, moved out it stays open to later launches
   for that folder, and moved by the user from the workspace into a protected folder it stays writable until the next launch. A program can also open what it creates in
   its workspace to other containers.
 - A readable file in a masked folder that itself is closed is not noticed.
+- A file that the user moves from a linked worktree into the hooks of the shared git folder outside stays writable for launches of that worktree.
+- A workspace marked inside another marked one, in a protected folder, loses writing when the outermost one launches, until its own next launch.
+- A launch that is refused after its paths were checked can leave empty `.git` and settings folders.
 - That the check notices a stopped Windows Firewall service follows from how it works and was not tried.
 - The limits on open files and file size have no counterpart in a job.
 - The proxy checks the name in the request, not the one in the TLS handshake (as on macOS and Linux).
@@ -181,16 +191,23 @@ no reason for another round. The two overstated claims it named are corrected.
 |---|---|---|---|
 | `goat/b090574b` | WIN-SANDBOX-LIVE lane | this entry | built on `029408514e` |
 
+`goat2` at `039284051d` was merged into it once, before the pull request.
+
 ### Code review
 
 Independent review by Claude Opus 5.6 (high), 2026-12-25. Round 1 of `2c13bc94d2`: FAIL, no P0, two P1, both reproduced: a workspace that is open to all
 containers kept `.git` writable, and a masked path that is open to all containers could be read. Both are fixed, and so are its six smaller findings. One was solved in
 another way than proposed: the launch is refused where sorting a list anew could change who has access. The new tests fail on the reviewed code (4 of 12).
 
-Round 2 of `da10cf009f`: FAIL, three P1, all where something else had opened a folder to all containers. Full rights on the workspace let the program replace
+Round 2 of `da10cf009f`: FAIL, three P1. Full rights for all containers on the workspace let the program replace
 `.git`, rights on a folder above a protected one let it move that folder, and a forged mark of another workspace kept a folder writable after the user had moved it
 into `.claude`. Such a launch is refused now, and a marked folder keeps nothing but the grant of its own launches. While testing one right at a time the check itself
 turned out to miss some, because opening a file always asks for two rights more, so it reads the access list as well.
+
+Before its verdict on these fixes the reviewer's model refused the request. A new reviewer (the same model) read the code at `0cbc081566` without running the launcher: FAIL,
+two P1. Entries with a condition or of an unusual type were not seen as opening a file, and neither read paths nor the git folder a linked worktree shares were checked.
+Both are fixed at `0056ac2ad1`, with live tests that fail on the code before. The same reviewer on that commit: **PASS**, no P0 or P1. Of its smaller
+points the folders above a read path, two more control files, write-protected media and a comment were taken up afterwards, and nobody reviewed those lines again.
 
 ## Verification Proofs
 
@@ -199,17 +216,23 @@ All on native Windows 11 build 26200, rustc 1.95.0, not elevated.
 | `cargo test -p goat2-sandbox -p goat2-host-projects --no-fail-fast` | Passed | Failed | Ignored |
 |---|---|---|---|
 | Before, `029408514e` | 240 | 6 | 2 |
-| After | 267 | 0 | 4 |
+| After, with `goat2` at `039284051d` merged | 272 | 0 | 4 |
 
 The two new ignored ones are the program that the other tests start inside the container, and the chain from the host's builder, which needs the launcher's path. The
 second passed on request: an unlisted host got 403, a listed one without an address 502, and curl without the proxy could not connect.
 
-FULLRUN
+| The 14 crates of #7332, same command | Passed | Failed | Ignored |
+|---|---|---|---|
+| Before, as #7332 recorded it on `aa43d2b51b` | 3979 | 6 | not recorded |
+| After, with `goat2` at `039284051d` merged | 4213 | 0 | 11 |
 
+The totals differ by more than this change adds, because the base moved.
+
+- The Windows live tests ran 21 times in a row at `32aff35430`, all green. In each run the datagram from a port that was used outside arrived, and no other did.
 - With `GOAT2_LIVE_EGRESS=1` example.com answered over HTTPS and HTTP through the proxy, example.org got 403, and a DNS lookup and a direct connection
   to a public address failed.
 - One launch, development build, median of 50: 173 ms with `deny`, 201 ms with a host list. 100 ms of it is the wait of the check on loopback. With 20,000 files in
-  `.git` the first launch took 3.6 s and later ones about 1 s.
+  `.git` the first launch took 3.6 s and later ones about 1 s. Both were measured at `da10cf009f` and not again after the later fixes.
 - `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` on both crates: clean. `check-ratchets`: pass, no cap changed. `check-surface-parity`:
   0 findings. `check-layers.py --manifests`: 0 violations. `check-discipline`: 0 findings.
 - After the tests no container profile and no process of theirs was left.
@@ -220,9 +243,12 @@ A stopped Windows Firewall service. Windows 10, Windows Server and Arm. An eleva
 ## Open Gaps
 
 1. Git and other programs that open the null device or capture output through named pipes fail in a container. Without elevation Windows offers no other
-   way to close the network. Next step: a mode for elevated hosts with the filter plan of `windows_wfp.rs`, which needs no container files.
+   way to close the network. Next step: a mode for elevated hosts with the filter plan of `windows_wfp.rs`, which needs no container files. It would also close
+   the UDP gap.
 2. The Windows packages carry no `goat2-sandbox-exec`, and no host setting on any system makes a host list. Both belong to the change that adds such a setting.
 3. `enforce` and `loopback` of `GOAT2_SANDBOX_MODE`, and dynamic workflows, are still refused on Windows. The launcher already starts programs with `deny`, so
    those are the next users. They need a decision on item 1 first.
 4. The grants stay on the folders. Nothing removes them when a project is deleted from GOAT. They open nothing without a launch that names the folder.
 5. Each launch looks at every file in `.git` and the settings folders, which costs about 40 µs per file.
+6. The host makes the git folder of a linked worktree writable (`build_workspace_policy`), and the launcher refuses that. No setting reaches this yet. Whoever adds
+   one has to leave that folder out on Windows.

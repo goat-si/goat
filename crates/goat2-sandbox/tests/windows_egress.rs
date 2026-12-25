@@ -699,6 +699,13 @@ fn what_a_launch_may_only_read_is_not_open_to_every_container() {
         .unwrap()
         .push(json!(outside));
     assert_eq!(bench.run(policy.clone(), &["write|../outside/x"]), [DENIED]);
+    // Who can change the folder above can put another one in its place.
+    let above = bench.ws.with_file_name("above");
+    std::fs::create_dir_all(above.join("read")).unwrap();
+    icacls(&above, &["/grant", "*S-1-15-2-1:(DC)"]);
+    let mut below = policy.clone();
+    below["read_paths"][1] = json!(above.join("read"));
+    assert!(refusal(&below, &bench.program).contains("let every container change it"));
     icacls(&outside, &["/grant", &format!("{ALL_CONTAINERS}M")]);
     assert!(refusal(&policy, &bench.program).contains("let every container change it"));
 
