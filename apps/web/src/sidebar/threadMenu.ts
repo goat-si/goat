@@ -17,7 +17,9 @@ import { threadRuntimeCanArchive, type EnvironmentThreadShell } from "@goat2/cli
 import type { HostClient } from "../host/client.ts";
 import { remoteActionDetail, remoteProjectSettingsDetail } from "../host/remoteAction.ts";
 import type { Goat2SidebarCard as ThreadCard } from "./cardShell.ts";
+import { cardRunGoing } from "../host/cardSelectors.ts";
 import { cardSnoozed } from "../host/cardSnooze.ts";
+import { confirmClearSession } from "../threads/clearSessionConfirm.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { canSnooze } from "@goat2/client/runtime/state/threadSettled";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "@goat2/client/snooze-presets";
@@ -235,6 +237,7 @@ export function threadMenuItems(
   const formatTime = (date: Date) => formatShortTimestamp(date.toISOString(), timestampFormat);
   const snoozePresets = resolveSnoozePresets(now, { presets: presetSettings, formatTime });
   const running = card.status === "running";
+  const runGoing = cardRunGoing(card);
   const branch = card.workspace?.branch?.trim() ? card.workspace.branch : null;
   const items = buildThreadActionMenuItems({
     canOperate: true,
@@ -252,6 +255,7 @@ export function threadMenuItems(
     isRegeneratingTitle: card.titleRegeneration != null,
     // v1 disables archive while a run is going (archive rejects attached providers).
     isRunning: running,
+    canSettleNow: !runGoing,
     // Live client-side read state (useReadBaselines / ThreadMode); hidden while running by buildThreadActionMenuItems.
     hasCompletedRun: true,
     supports: { settlement: true, autoSettleOptOut: true, snooze: true, pinning: true, titleRegeneration: true },
@@ -898,16 +902,20 @@ export function openSidebarThreadMenu(input: {
           input.onError(webT("sidebar.toast.notConnected"));
           return;
         }
-        void hostClient
-          .command({
+        void confirmClearSession({
+          title: card.title,
+          action: webT("sidebar.menu.clearSession"),
+          card: () => hostClient.getSnapshot().state.cards[threadKey(card.id, card.machine)] ?? card,
+        })
+          .then((confirmed) => !confirmed ? null : hostClient.command({
             type: "clear_session",
             threadId: card.id,
             reason: card.kind === "bot" ? "bot_session_reset" : "user_clear",
             ...(card.machine ? { machine: card.machine } : {}),
-          })
+          }))
           .then(
             (res) => {
-              if (!res.ok) {
+              if (res !== null && !res.ok) {
                 input.onError(
                   res.error?.message ? localizeHostError(res.error.message) : webT("thread.clearSessionFailed"),
                 );

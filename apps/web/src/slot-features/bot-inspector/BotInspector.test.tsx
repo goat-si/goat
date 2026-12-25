@@ -6,6 +6,7 @@
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "../../host/client.ts";
+import { completeConfirmDialogClose, readConfirmDialogState, respondToConfirmDialog } from "../../confirmDialog.ts";
 import { click, flush, mountBotHome, setUpDom, tearDown, waitFor } from "../../bot-home/botHomeAppHarness.tsx";
 import { slackStatusStore } from "../../bot-home/connectStatus.ts";
 import { libraryItems } from "./libraryItems.ts";
@@ -366,5 +367,30 @@ describe("Activity counts filter the lists (#7221)", () => {
     await click(q(panel, '[data-inspector-tab="activity"]'), "Activity");
     expect(bucket()).toBeNull();
     expect(qa(panel, "[data-task]").length).toBeGreaterThan(1);
+  });
+});
+
+describe("Reset session asks first", () => {
+  it("sends nothing until the question that names the loss is confirmed", async () => {
+    const sent: string[] = [];
+    const { container } = await mountBotHome({}, (client) => {
+      const real = client.command.bind(client) as (...args: unknown[]) => ReturnType<HostClient["command"]>;
+      client.command = ((frame: { type: string }, ...rest: unknown[]) => { sent.push(frame.type); return real(frame, ...rest); }) as HostClient["command"];
+    });
+    const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
+    await click(q(panel, '[data-inspector-tab="settings"]'), "Settings");
+    const asked = () => { const state = readConfirmDialogState(); return state.status === "confirming" ? state : null; };
+    const press = () => click(q(panel, '[data-settings-row="reset-session"]'), "Reset session");
+    await press();
+    await flush();
+    expect(sent).not.toContain("clear_session");
+    expect(asked()?.message).toContain('"Reviewer"');
+    expect(asked()?.labels).toEqual({ confirm: "Reset session" });
+    await act(async () => { respondToConfirmDialog(false); completeConfirmDialogClose(); });
+    expect(sent).not.toContain("clear_session");
+    await press();
+    await act(async () => { respondToConfirmDialog(true); completeConfirmDialogClose(); });
+    await waitFor(() => sent.includes("clear_session"), "the reset");
+    await waitFor(() => q(panel, '[data-bot-inspector-reset-feedback="ok"]'), "the answer");
   });
 });

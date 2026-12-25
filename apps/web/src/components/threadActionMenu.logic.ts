@@ -95,6 +95,8 @@ export interface ThreadActionMenuState {
   readonly autoSettleEnabled: boolean;
   readonly isSnoozed: boolean;
   readonly canSnoozeNow: boolean;
+  /** False while a run is going: Mark done stays in its place, disabled. */
+  readonly canSettleNow?: boolean;
   readonly isRegeneratingTitle: boolean;
   /** The thread is a delegated task the user may turn into a top-level thread. */
   readonly canPromote?: boolean | undefined;
@@ -273,7 +275,13 @@ export function buildThreadActionMenuItems(
       ? [
           state.isSettled
             ? { id: "unsettle" as const, label: webT("sidebar.row.reopen"), icon: "circle-check" }
-            : { id: "settle" as const, label: webT("sidebar.row.markDone"), icon: "circle-check" },
+            : {
+                id: "settle" as const,
+                label: webT("sidebar.row.markDone"),
+                icon: "circle-check",
+                // GOAT 2: the host refuses to settle a thread while its run is going.
+                ...(state.canSettleNow === false ? { disabled: true, detail: webT("threadMenu.stillRunning") } : {}),
+              },
         ]
       : []),
     ...(state.supports.snooze
