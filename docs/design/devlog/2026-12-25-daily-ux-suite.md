@@ -1,6 +1,6 @@
 # Daily web and desktop UX suite
 
-Lane P2-02. Class C3. Base `origin/goat2` `bd2d82d892`. Scope: `apps/web` only. No Rust, no wire change.
+Lane P2-02. Class C3. Base `origin/goat2` `bd2d82d892`. Scope: `apps/web` and this entry. No Rust, no wire change.
 Issues: #6615, #6599, #6571, #6316.
 
 ## Goal
@@ -74,6 +74,44 @@ Issues: #6615, #6599, #6571, #6316.
 Round 1 (independent reviewer, 2026-12-24): no P0, three P1, five P2. All accepted. The first plan paged through scroll-back, which can end early or lose lines. It filtered raw log lines, which can mislabel or leak hidden messages. Its mute had no end and could hide an approval.
 
 Round 2: near-pass. Export paging and content closed. One banner per muted source could still lose a request, so it is one per waiting thread (above). Also taken from round 2: halve a page the host refuses as too large, check the epoch from the starting cursor, time out the wait for an unopened tab and release its subscription, compute missed runs in the host's time zone and keep the row when it is unknown.
+
+## Code review
+
+Independent reviewer, two rounds.
+Round 1: two P1, one P2, five P3. An export of an already open chat started at the position where its view caught up and missed every line that came in live since then. A muted request could arrive with neither banner nor sound while the window was in front or the Inbox was open. Both are fixed, with tests that fail on the reviewed code.
+Round 2 at `1c2420036d`: pass, three P3. All are closed: a message for an unreachable machine, a mute text that is true in every case, and the missing tests.
+Not reviewed independently, because it came after round 2: the P3 fixes, and the moves listed under Bundle.
+
+## Bundle
+
+No cap changed. Plain `goat2` at `039284051d` leaves 252 B in the tightest state, a thread with a terminal drawer (2,959,748 of 2,960,000 B gzip). This branch leaves 5,128 B (2,954,872 B).
+- The chat export builder, the bot tab bar and the bot sidebar's Computers and Channels block load from the bot chat's chunk (`app/BotChat.tsx`). `preloadWorkspaceRoute` fetches them before the first frame of a page that starts with a bot.
+- A bot's first frame grew by about 9 KB gzip for it and stays under its cap (2,570,475 of 2,593,000 B).
+- `live-voice-session` is 20,935 of 21,000 B.
+
+The web typecheck needs more memory than its 6144 MB. `goat2` alone uses about 6.70 GB when it may, this branch 6.75 GB, and at 6144 MB it ran out in all four runs. The script now gives 7168 MB.
+
+## Verification
+
+At `d5b8d73a5f`, merged with `goat2` `039284051d`, one step at a time on a 4-core Linux machine:
+
+| Check | Result |
+|---|---|
+| `pnpm check:ratchets` | exit 0 |
+| `pnpm check:i18n` | exit 0, 9 languages, 0 missing keys |
+| `pnpm lint:oxlint`, `pnpm check:frontend`, `pnpm check:parity` | exit 0 |
+| `node apps/web/scripts/check-web-flat.mjs` | exit 0 |
+| `node scripts/check-discipline.ts origin/goat2 HEAD` | 0 findings |
+| `pnpm typecheck` in `apps/web` | exit 0 |
+| `pnpm check:entry-bundle` in `apps/web` | exit 0 |
+| Vitest, the folders this branch touches | 516 files, 3,669 passed, 3 skipped |
+| Playwright `daily-ux-suite.spec.ts` | 14 passed, light and dark |
+| Playwright `bot-remote-tabs`, `bot-pending-list-and-suggestion` | passed |
+
+Failures that `goat2` has too on this machine: 11 specs in `terminal-drawer.spec.ts` (the same 11 at `039284051d`), and 6 unit tests in `developerSettings`, `FinalScreenshotCard` and `ProofTimelineCard` (`object.stream is not a function` under Node 22.24).
+The whole web unit project ran once, at `7c36a2aa3f`: 11,581 passed, 7 failed, which are those 6 and one string group import that is fixed since.
+
+NOT RUN: Rust, mobile and Pen checks (no such files changed), the `*.browser.test.tsx` project, a real desktop build with system banners, a live export from another machine, a screen reader.
 
 ## Out of scope
 
