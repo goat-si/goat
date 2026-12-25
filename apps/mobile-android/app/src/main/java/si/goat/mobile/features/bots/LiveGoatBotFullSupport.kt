@@ -55,6 +55,8 @@ import si.goat.mobile.features.threads.SubagentRunStatus
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ToolCallStatus
 import si.goat.mobile.features.threads.resolveApprovalPresentation
+import si.goat.mobile.core.rpc.itemsWithGaps
+import si.goat.mobile.core.rpc.isHistoryGapId
 
 internal data class BotTargetRoute(
     val transportEnvId: String?,
@@ -229,7 +231,7 @@ internal object LiveGoatBotFullSupport {
         proposals: List<GoatBotProposal> = emptyList(),
     ): List<GoatBotEntry> {
         val threadSnap = scopedKey?.let { runtime.threadFlows[it]?.value }
-        val hostItems = threadSnap?.items?.asReversed().orEmpty()
+        val hostItems = threadSnap?.itemsWithGaps()?.asReversed().orEmpty()
         val projected = ArrayList<GoatBotEntry>(hostItems.size + proposals.size + 4)
         val seenApprovalIds = HashSet<String>()
         val seenArtifactIds = HashSet<String>()
@@ -319,6 +321,10 @@ internal object LiveGoatBotFullSupport {
                     }
                 }
                 ThreadMessageKind.SYSTEM -> {
+                    if (isHistoryGapId(item.id)) {
+                        projected.add(GoatBotEntry.Event(item.id, "", ts, isNotice = true))
+                        continue
+                    }
                     if (item.source == "fixed" && item.stallNotice == null && item.body.isNotBlank()) {
                         // A webhook post or another line the computer wrote for the person. It exists nowhere else.
                         projected.add(GoatBotEntry.Event(item.id, item.body, ts, isNotice = true))

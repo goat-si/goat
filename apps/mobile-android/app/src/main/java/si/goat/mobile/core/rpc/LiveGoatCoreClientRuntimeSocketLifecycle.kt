@@ -540,6 +540,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                         rt.subscribedThreads.add(threadScope)
                         rt.threadSubIdsByScopedId[threadScope] = id to dispatchedSubId
                         rt.outboxSync.openLoader.attach(rt)
+                        rt.frames.coverage.continueFilling(threadScope)
                         if (rt.outboxSync.needsPage(threadScope)) rt.scope.launch { rt.outboxSync.loadThreadPage(threadScope) }
                     }
                 }

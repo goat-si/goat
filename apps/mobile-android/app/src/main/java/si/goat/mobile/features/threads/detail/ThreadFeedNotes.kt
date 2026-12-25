@@ -50,6 +50,19 @@ internal fun ThreadOlderHistoryRow(state: ThreadOlderHistory, onRetry: () -> Uni
     }
 }
 
+/** Stands where messages are missing until they arrive. */
+@Composable
+internal fun ThreadHistoryGapRow() {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).testTag("history_gap"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CircularProgressIndicator(Modifier.size(14.dp), color = GoatTheme.colors.foregroundMuted, strokeWidth = 1.5.dp)
+        NoticeText(stringResource(R.string.b33h_loading_between))
+    }
+}
+
 /** What a waiting message needs to say under its bubble: a refused steer, or a send nobody confirmed. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

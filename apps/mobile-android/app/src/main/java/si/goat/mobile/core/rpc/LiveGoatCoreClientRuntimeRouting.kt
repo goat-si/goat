@@ -365,6 +365,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
             )
             if (subId != null) {
                 rt.threadSubIdsByScopedId[scoped.compositeId] = targetEnv to subId
+                rt.frames.coverage.continueFilling(scoped.compositeId)
             } else {
                 rt.subscribedThreads.remove(scoped.compositeId)
             }

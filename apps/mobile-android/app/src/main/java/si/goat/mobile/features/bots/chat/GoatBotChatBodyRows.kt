@@ -1,9 +1,11 @@
 package si.goat.mobile.features.bots.chat
 
 import androidx.compose.runtime.Composable
+import si.goat.mobile.core.rpc.isHistoryGapId
 import si.goat.mobile.features.threads.detail.ThreadFeedRow
 import si.goat.mobile.features.threads.detail.ThreadHtmlRenderRetainedCard
 import si.goat.mobile.features.bots.work.LocalBotChatRequests
+import si.goat.mobile.features.threads.detail.ThreadHistoryGapRow
 
 @Composable
 internal fun GoatBotEntryBody(
@@ -114,7 +116,9 @@ internal fun GoatBotEntryBody(
             ),
         )
         is GoatBotEntry.PeerMessage -> GoatBotPeerMessageRow(entry, isFound)
-        is GoatBotEntry.Event -> if (GoatBotSessionCleared.isSessionClearedEntryId(entry.id)) {
+        is GoatBotEntry.Event -> if (isHistoryGapId(entry.id)) {
+            ThreadHistoryGapRow()
+        } else if (GoatBotSessionCleared.isSessionClearedEntryId(entry.id)) {
             GoatBotSessionClearedDividerRow(entryId = entry.id)
         } else if (entry.isNotice) {
             GoatBotNoticeRow(entry.text, entry.createdAtMillis)

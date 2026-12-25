@@ -1,0 +1,56 @@
+# Android Beta .33, lane 3: Bot Chat and thread history
+
+Branch `goat2_android_b33_l3_bot_scroll_history_parity` off `origin/goat2` at `039284051d7dae5322ed0c14946bb1ec2e9afaa5`. Only `apps/mobile-android` and this file
+change. No Rust crate, FFI, `Cargo.lock` or Gradle setting changes.
+
+## Goal
+
+Find out which of the history bugs the owner met on iOS Build 30 and 31 also exist on Android, and fix those. The iOS work is described in
+`2026-12-24-ios-b31-l3-bot-scroll-sync-composer-logo.md`, `2026-12-24-ios-b31-l4-thread-history-oscillation.md` and
+`2026-12-24-ios-b32-l3-feed-newline-find-bot-jump.md`.
+
+## What Android had
+
+| iOS bug | Android before | Now |
+|---|---|---|
+| Bot Chat stops on the way up | Yes. One failed page, a page without a row, or a page of tool calls ended it | Goes on to the first message, offers Retry after a failure |
+| Position lost when a chat is opened again | Yes. Each screen kept its own position, and the newest page replaced all rows | The position is kept with the thread |
+| Rows past 400 dropped | No limit | Guarded by a test with 950 messages |
+| A reply and its copy on two pages show twice | Bot Chat no, thread yes | One rule for both |
+| `list_bots` without a machine | Never sent | Guarded by a test |
+| Loaded history goes after an absence | Yes, in Bot Chat always, in a thread when a page lands after a gap | It stays above a marked gap until the lines between are there |
+| A running thread switches between all pages and the newest one | Yes, when a turn writes more than a page between two refreshes | It only grows |
+| No way to the end in Bot Chat | Fixed in Beta .31 | The jump now ends at the newest row also when rows come in on the way |
+| An open group of tool calls closes when an older page adds to it | Yes | It keeps its first name |
+
+## How it works now
+
+- `ThreadPagePlacer` decides for threads and bot chats where a newest page goes. Rows from before the page always stay, unless the computer began the
+  log anew. `LiveGoatBotThreadPages` has no position of its own any more and loads older pages through `LiveThreadOlderPages`.
+- `ThreadDetailSnapshot.gaps` names the lines that are missing. Live lines, replays, backfill parts and pages take their lines out of it. The feed
+  and Bot Chat draw "Loading the messages in between…" there, in nine languages.
+- Above a gap an open request only asks while the computer still lists it. Checkpoint numbers and "Work locally" wait until no gap is open.
+- A gap is filled up to 600 lines, or 2,000 when somebody loaded older messages. After that the older rows go and "Load earlier" continues from
+  there without a hole. iOS Bot Chat has the same limit.
+- Bot Chat asks for older messages for as long as the start is on screen, up to 12 pages for one message.
+- Rows that come in below the reader do not move him. Bot Chat uses the place rule of the thread feed (`feedPlaceAfter`).
+- `ThreadWorkGroupNames` keeps the first name of a tool group, in the current feed and in the older one.
+
+## Tests that describe the old behaviour
+
+Three tests expected loaded rows to go when a page lands after a gap, and now expect them above the mark: `c7` (renamed to
+`c7_aNewestPageAfterAGapKeepsTheRowsAboveIt`) and `c8` (`c8_anOlderPageStillBelongsAboveTheRowsItWasAskedFor`) of `Beta25ScrollUpPaginationTest`, and
+`nothingMoreIsLoadedForAThreadThatWasLeft` of `Beta24SlowNetThreadOpenTest`. `r13_messagesStayWhileTheThreadIsReadAnewDuringALoad` of
+`Beta25BotActiveTurnReentryTest` now answers twice, because a page that was asked for before the log began anew is asked for again.
+
+Two older Bot Chat tests changed with the older pages. `d4_botChatLoadOlderHistoryTerminatesSpinnerOnEmptyPageAndError` of `Beta14RealBugParityTest`
+expected the general error message after a failed page, and now expects the Retry row at the top of the chat.
+`build5_loadOlderHistoryStopsWhenHostReturnsEmptyPage` of `LiveTF5CBotsMcpLibraryTest` expected the first empty page to be the end of the history. That
+was the stall. One load now goes through at most 8 empty pages, then the chat stops asking by itself and offers Retry.
+
+## Verification
+
+Red on `039284051d`: 16 of the first 24 tests in `Beta33BotHistoryTest`, `Beta33BotTranscriptScrollTest` and `Beta33ThreadHistoryGapTest`. One of the 16,
+`aReaderWhoFollowsTheEndAndThenScrollsUpGetsOlderMessages`, failed because of its own scroll helper and is only a guard.
+
+RESULTS_PENDING

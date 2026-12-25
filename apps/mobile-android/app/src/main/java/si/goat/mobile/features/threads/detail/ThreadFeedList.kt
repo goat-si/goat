@@ -46,6 +46,7 @@ import si.goat.mobile.core.rpc.Beta18NoReplySuppression
 import si.goat.mobile.core.rpc.FeedRowFactsStore
 import si.goat.mobile.core.rpc.GoatToolNames
 import si.goat.mobile.core.rpc.TurnItemRichMetadataStore
+import si.goat.mobile.core.rpc.isHistoryGapId
 import si.goat.mobile.core.rpc.isTooLargeLineId
 import si.goat.mobile.features.liveview.overlay.Wave11FBoardBinding
 import si.goat.mobile.features.threads.OutboxMessageItem
@@ -332,6 +333,10 @@ private fun ThreadFeedRowView(
         }
         is ThreadFeedRow.Message -> {
             val item = row.message.item
+            if (isHistoryGapId(item.id)) {
+                ThreadHistoryGapRow()
+                return
+            }
             if (isTooLargeLineId(item.id)) {
                 ThreadTooLargeLineRow()
                 return

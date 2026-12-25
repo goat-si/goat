@@ -1,11 +1,14 @@
 package si.goat.mobile.core.rpc
 
 import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
 
 /** Puts a fresh newest page over the rows a thread already shows, when the two touch. */
 internal object ThreadPageMerge {
+    private const val COPY_ID_PREFIX = "notified-"
+
     /**
      * Newest first. The page decides about the lines it covers. Around it stay the older rows, and what is newer than the page: a
      * line that arrived while the page was on its way, or a row that [stays] because it still runs and has no place in the log yet.
@@ -17,10 +20,23 @@ internal object ThreadPageMerge {
         val oldest = page.oldestSeq ?: page.minSeq
         val newer = rest.filter { row -> row.seq?.takeIf { it > 0L }?.let { it > page.maxSeq } ?: stays(row) }
         val older = rest.filter { row -> (row.seq ?: 0L) in 1L until oldest }
-        val rows = (newer + page.items + older).toMutableList()
+        val rows = withoutCopies(newer + page.items + older).toMutableList()
         // An older request can be answered on the new page.
         ThreadLogFactsStore.outcomesFor(threadId).resolutions.forEach { LiveGoatCoreClientFeedParser.applyRequestResolution(it, rows) }
         return rows
+    }
+
+    /**
+     * The computer logs the reply of a turn and then a copy of it for the person ("user.notified"). On one page the copy is left out. On two
+     * pages each has an id of its own, so the two are found by their turn and their words.
+     */
+    fun withoutCopies(rows: List<ThreadFeedItem>): List<ThreadFeedItem> {
+        fun ThreadFeedItem.isReply() = kind == ThreadMessageKind.ASSISTANT && !isStreaming && runId != null && body.isNotBlank()
+        fun ThreadFeedItem.isCopy() = id.startsWith(COPY_ID_PREFIX) && isReply()
+        val turns = rows.mapNotNullTo(HashSet()) { row -> row.runId.takeIf { row.isCopy() } }
+        if (turns.isEmpty()) return rows
+        val replies = rows.mapNotNullTo(HashSet()) { row -> (row.runId to row.body.trim()).takeIf { row.runId in turns && row.isReply() && !row.isCopy() } }
+        return if (replies.isEmpty()) rows else rows.filterNot { it.isCopy() && (it.runId to it.body.trim()) in replies }
     }
 
     /** Newest first: rows that came live after the page was asked for, when the thread had [knownBefore] as its newest line, and what [stays]. */
