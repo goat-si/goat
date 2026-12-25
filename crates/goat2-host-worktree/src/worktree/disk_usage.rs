@@ -4,7 +4,8 @@
 //! The walk is bounded (entries and an optional deadline) and safe on any tree a thread left behind:
 //! it never follows a symbolic link (or a Windows junction / mount point, which std reports as one),
 //! never crosses into another file system (a mount point inside the worktree is skipped whole), and
-//! counts a hard-linked file once. A file's bytes are the blocks it occupies; on macOS, the bytes only
+//! counts a hard-linked file once, and only when every name of it is in the tree: a file a package store
+//! or a compiler cache also has stays on disk when the tree goes. A file's bytes are the blocks it occupies; on macOS, the bytes only
 //! it owns (APFS `ATTR_CMNEXT_PRIVATESIZE`), so a pnpm or kache clone that shares its blocks with
 //! a store counts only what removing it would free, as the contract's `sizeBytes` says. A walk that
 //! hits a bound or an unreadable folder answers [Incomplete]: callers show "not measured", never a
@@ -28,7 +29,8 @@ mod macos;
 /// What a finished walk found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Usage {
-    /// Bytes on disk (allocated blocks; on macOS the blocks only these files own).
+    /// Bytes removing the tree frees (allocated blocks of files that have no name outside it; on macOS
+    /// the blocks only these files own).
     pub bytes: u64,
     /// Entries counted (files, folders and links, the root excluded).
     pub files: u64,
@@ -113,7 +115,7 @@ fn walk(root: &Path, limits: &Limits) -> Walk {
 /// The walk on any platform: `read_dir`, then an lstat per entry (and on macOS a getattrlist per
 /// file). macOS uses it only where the volume does not support `getattrlistbulk`.
 fn portable_walk(root: &Path, device: u64, limits: &Limits) -> Walk {
-    let mut seen_links: HashSet<(u64, u64)> = HashSet::new();
+    let mut links = Links::default();
     let mut usage = Usage { bytes: 0, files: 0 };
     let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
     let stop = |reason: Incomplete, usage: &Usage| Walk {
@@ -149,17 +151,12 @@ fn portable_walk(root: &Path, device: u64, limits: &Limits) -> Walk {
                 stack.push(path);
                 continue;
             }
-            if let Some(key) = link_key(&meta)
-                && !seen_links.insert(key)
+            if let Some((key, names)) = link_key(&meta)
+                && !links.complete(key, names)
             {
                 continue;
             }
-            let bytes = if meta.is_file() {
-                private_size(&path).unwrap_or_else(|| allocated(&meta))
-            } else {
-                allocated(&meta)
-            };
-            usage.bytes = usage.bytes.saturating_add(bytes);
+            usage.bytes = usage.bytes.saturating_add(file_bytes(&path, &meta));
         }
     }
     Walk {
@@ -333,16 +330,39 @@ fn allocated(meta: &std::fs::Metadata) -> u64 {
     if meta.is_file() { meta.len() } else { 0 }
 }
 
-/// (device, inode) of a file with more than one name, so it counts once.
+/// (device, inode) of a file with more than one name, and how many it has.
 #[cfg(unix)]
-fn link_key(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+fn link_key(meta: &std::fs::Metadata) -> Option<((u64, u64), u64)> {
     use std::os::unix::fs::MetadataExt;
-    (meta.nlink() > 1).then(|| (meta.dev(), meta.ino()))
+    (meta.nlink() > 1).then(|| ((meta.dev(), meta.ino()), meta.nlink()))
 }
 
 #[cfg(not(unix))]
-fn link_key(_meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+fn link_key(_meta: &std::fs::Metadata) -> Option<((u64, u64), u64)> {
     None
+}
+
+/// Files with several names seen so far in one walk, and how many names of each are still missing.
+#[derive(Default)]
+struct Links(HashMap<(u64, u64), u64>);
+
+impl Links {
+    /// Takes one more name of the file "key" that has "names" in all: true for the last one, when the
+    /// whole file is known to be in the tree and its bytes count.
+    fn complete(&mut self, key: (u64, u64), names: u64) -> bool {
+        let missing = self.0.entry(key).or_insert(names);
+        *missing = missing.saturating_sub(1);
+        *missing == 0
+    }
+}
+
+/// The bytes of one file (or link) itself, whatever other names it has.
+pub fn file_bytes(path: &Path, meta: &std::fs::Metadata) -> u64 {
+    if meta.is_file() {
+        private_size(path).unwrap_or_else(|| allocated(meta))
+    } else {
+        allocated(meta)
+    }
 }
 
 /// The bytes only this file owns (APFS clones share the rest), never through a link; `None` where

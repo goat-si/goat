@@ -526,6 +526,17 @@ async fn pack_snapshot(
     }
     complete(OP, source, &out)?;
     let pack = out.stdout_bytes;
+    #[cfg(test)]
+    let probed = source.to_path_buf();
+    let (pack, pack_sha256, chunk_sha256) = crate::worktree::blocking::off_worker(move || {
+        #[cfg(test)]
+        crate::worktree::blocking::step_probe::hit("pack hashes", &probed);
+        let whole = sha256_hex(&pack);
+        let chunks = pack.chunks(HANDOFF_CHUNK_BYTES).map(sha256_hex).collect();
+        (pack, whole, chunks)
+    })
+    .await
+    .map_err(|e| HandoffError::new(HandoffRefusal::Failed, e.to_string()))?;
     let branch = run_git(
         &hardened.run,
         source,
@@ -549,9 +560,9 @@ async fn pack_snapshot(
         snapshot: snapshot.to_owned(),
         source_branch,
         pack_bytes: pack.len() as u64,
-        pack_sha256: sha256_hex(&pack),
+        pack_sha256,
         chunk_bytes: HANDOFF_CHUNK_BYTES as u32,
-        chunk_sha256: pack.chunks(HANDOFF_CHUNK_BYTES).map(sha256_hex).collect(),
+        chunk_sha256,
         transcript: TranscriptSlice::tail(request.transcript),
     };
     manifest.validate()?;

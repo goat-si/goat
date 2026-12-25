@@ -1,0 +1,16 @@
+{
+  "artifactAi.allow": "Autoriser",
+  "artifactAi.ask": "Cette page veut utiliser l'IA. Modèle : {model}",
+  "artifactAi.askNote": "Le texte de la page est envoyé au modèle avec votre compte, jusqu'à {count} appels par jour. Le modèle ne peut ni utiliser d'outils ni lire vos fichiers.",
+  "artifactAi.changed": "La page a changé depuis que vous avez autorisé l'IA.",
+  "artifactAi.decline": "Pas maintenant",
+  "artifactAi.failed": "Impossible de modifier le réglage de l'IA.",
+  "artifactAi.off": "Cette page peut utiliser l'IA. Modèle : {model}",
+  "artifactAi.on": "L'IA est activée. Modèle : {model}. Appels restants aujourd'hui : {count}",
+  "artifactAi.pause": "Suspendre pour tous les artefacts",
+  "artifactAi.paused": "L'IA est en pause pour tous les artefacts.",
+  "artifactAi.resume": "Reprendre",
+  "artifactAi.stop": "Désactiver",
+  "artifactAi.unavailable": "Cette page peut utiliser l'IA, mais aucun modèle de cette machine n'est prêt.",
+  "artifactAi.workspaceData": "Cette page peut contenir des données Google Workspace que le modèle d'IA de cette machine n'a pas le droit de recevoir."
+}

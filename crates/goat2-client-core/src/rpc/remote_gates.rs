@@ -332,6 +332,10 @@ pub fn classify_client_frame_machine_support(method: &str) -> Option<ClientFrame
         Some(ClientFrameMachineSupport::ScreenRelayMachine)
     } else if contains_sorted(CLIENT_FRAME_LOCAL_ONLY, method) {
         Some(ClientFrameMachineSupport::LocalOnly)
+    } else if method == "set_thread_project" {
+        // #7315: the tables follow the contract, which gets this frame with the host's side. Until then a phone may
+        // already talk to a newer host.
+        Some(ClientFrameMachineSupport::OptionalMachineRef)
     } else {
         None
     }

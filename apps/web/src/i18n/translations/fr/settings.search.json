@@ -134,11 +134,11 @@
   "settings.search.voiceDictation.title": "Voix et dictée",
   "settings.search.wordWrap.description": "Renvoyer à la ligne les lignes longues dans le code, les diffs et les aperçus.",
   "settings.search.wordWrap.title": "Retour à la ligne",
-  "settings.search.worktreeCleanup.description": "Rétention et nettoyage automatiques des worktrees des fils inactifs ou archivés.",
-  "settings.search.worktreeCleanup.title": "Nettoyage des worktrees",
-  "settings.search.worktreeKeepLocal.description": "Protéger les worktrees ayant des modifications non validées du nettoyage automatique.",
-  "settings.search.worktreeKeepLocal.title": "Conserver les worktrees contenant des modifications locales",
-  "settings.search.worktreeLocation.description": "Chemin du dossier où sont enregistrés les worktrees des fils.",
-  "settings.search.worktreeLocation.title": "Emplacement des worktrees",
+  "settings.search.worktreeCleanup.description": "Rétention et nettoyage automatiques des arbres de travail des fils inactifs ou archivés.",
+  "settings.search.worktreeCleanup.title": "Nettoyage des arbres de travail",
+  "settings.search.worktreeKeepLocal.description": "Protéger les arbres de travail ayant des modifications non validées du nettoyage automatique.",
+  "settings.search.worktreeKeepLocal.title": "Conserver les arbres de travail contenant des modifications locales",
+  "settings.search.worktreeLocation.description": "Chemin du dossier où sont enregistrés les arbres de travail des fils.",
+  "settings.search.worktreeLocation.title": "Emplacement des arbres de travail",
   "settings.search.writingStyle.description": "Style des messages de commit et des textes de pull request rédigés par GOAT."
 }

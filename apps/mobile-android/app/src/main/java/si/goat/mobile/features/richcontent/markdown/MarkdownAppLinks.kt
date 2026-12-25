@@ -1,5 +1,6 @@
 package si.goat.mobile.features.richcontent.markdown
 
+import si.goat.mobile.core.models.CodexThreadLink
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -60,10 +61,10 @@ private val THREAD_LINK_PREFIXES = listOf("goat-thread://v1/", "t3-thread://v1/"
 
 /**
  * RN `parseThreadLinkHref` (packages/shared/src/threadLinks.ts:155): the thread id of a `goat-thread://v1/<id>` or
- * legacy `t3-thread://v1/<id>` link, as written (ids can hold percent escapes of their own), or null.
+ * legacy `t3-thread://v1/<id>` link, as written (ids can hold percent escapes of their own), or the one a Codex link names, or null.
  */
 fun parseThreadLinkHref(href: String): String? {
-    val prefix = THREAD_LINK_PREFIXES.firstOrNull { href.startsWith(it) } ?: return null
+    val prefix = THREAD_LINK_PREFIXES.firstOrNull { href.startsWith(it) } ?: return CodexThreadLink.threadIdOf(href)
     return href.substring(prefix.length).takeIf { id -> id.isNotEmpty() && id.none { it.isWhitespace() || it.isISOControl() } }
 }
 

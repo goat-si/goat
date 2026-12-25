@@ -159,6 +159,7 @@ class M3IntAndroidRealHubTest {
                 ),
             )
             assertTrue(client.workspace.value.connectionState is CoreConnectionState.Connected)
+            bridge.emitInboundFrame("env-mbp", "sock-1", """{"type":"phone_hello","environmentId":"env-mbp","hello":{"capabilities":[]}}""")
             val topics = bridge.sentSubscriptions.map { it.topic }.toSet()
             assertTrue("subscribe_cards" in topics)
             assertTrue("subscribe_inbox" in topics)

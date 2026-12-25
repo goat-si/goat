@@ -140,6 +140,8 @@ class Beta24ThreadOpenScreenTest {
         assertShown(if (ko) "연결 느림 · 저장된 메시지 표시 중" else "Slow connection · Showing saved messages")
         assertShown(if (ko) "연결 느림" else "Slow connection")
         assertNothingSays("ffline", "오프라인")
+        val retry = requireNotNull(byTag("thread_open_retry")) { "A slow thread can be asked for again" }
+        assertTrue("${retry.size}", retry.size.height >= 48 * density && retry.size.width >= 48 * density)
     }
 
     @Test
@@ -200,13 +202,14 @@ class Beta24ThreadOpenScreenTest {
     }) {
         assertShown(if (ko) "최신 상태 확인 중…" else "Checking the latest status…")
         assertShown("cargo test")
-        val buttons = listOf("Allow once", "Allow session", "Decline").map(::button)
+        val labels = if (ko) listOf("한 번 허용", "이 세션에서 허용", "거절") else listOf("Allow once", "Allow session", "Decline")
+        val buttons = labels.map(::button)
         assertNothingSays("Decline with feedback", "피드백과 함께 거절")
         assertTrue("$buttons", buttons.all { it.config.getOrNull(SemanticsProperties.Disabled) != null })
         ThreadOpenStore.confirmed(key, System.currentTimeMillis())
         idle(300)
         assertNothingSays("Checking the latest", "최신 상태 확인")
-        assertNull("Confirmed, it can be answered", button("Allow once").config.getOrNull(SemanticsProperties.Disabled))
+        assertNull("Confirmed, it can be answered", button(labels.first()).config.getOrNull(SemanticsProperties.Disabled))
     }
 
     // ---- What must never happen ----
@@ -290,6 +293,7 @@ class Beta24ThreadOpenScreenTest {
             Shown(controller.get().window.decorView, shownClient).apply {
                 idle(waitMs)
                 if (name?.startsWith("2-") == true || name?.startsWith("4-slow-cold") == true) awaitTag("thread_open_skeleton")
+                draw() // What just came has no size before this.
                 if (name != null) save("$name-${if (dark) "dark" else "light"}")
                 check()
             }
@@ -352,10 +356,11 @@ class Beta24ThreadOpenScreenTest {
             idle(200)
         }
 
+        fun draw(): Bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888).also { root.draw(Canvas(it)) }
+
         fun save(name: String) {
             val dir = System.getenv("AND_B24_RENDER_DIR") ?: return
-            val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
-            root.draw(Canvas(bitmap))
+            val bitmap = draw()
             File(dir).mkdirs()
             File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }

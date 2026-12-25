@@ -20,6 +20,16 @@ export const WorktreeKeepRecent = Schema.NullOr(
 export const DEFAULT_WORKTREE_KEEP_RECENT = 15;
 export const DEFAULT_WORKTREE_AFTER_DAYS = 7;
 export const DEFAULT_WORKTREE_SNAPSHOT_DAYS = 30;
+export const DEFAULT_WORKTREE_BUILD_OUTPUT_HOURS = 24;
+export const DEFAULT_WORKTREE_BUILD_OUTPUT_BUDGET_GIB = 50;
+/** Hours an idle worktree keeps the debug output a build tool made in it; null keeps it. */
+export const WorktreeBuildOutputHours = Schema.NullOr(
+  Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 8760 })),
+);
+/** GiB of such output idle worktrees may hold before the oldest goes sooner; null: no limit. */
+export const WorktreeBuildOutputBudgetGib = Schema.NullOr(
+  Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100000 })),
+);
 export const HistoryBudgetBytes = Schema.Int.check(
   Schema.isBetween({ minimum: 268435456, maximum: 1099511627776 }),
 );
@@ -142,6 +152,12 @@ export const StorageCleanupSettings = Schema.Struct({
   worktreeSnapshotDays: StorageRetentionDays.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_WORKTREE_SNAPSHOT_DAYS)),
   ),
+  worktreeBuildOutputHours: WorktreeBuildOutputHours.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_WORKTREE_BUILD_OUTPUT_HOURS)),
+  ),
+  worktreeBuildOutputBudgetGib: WorktreeBuildOutputBudgetGib.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_WORKTREE_BUILD_OUTPUT_BUDGET_GIB)),
+  ),
   browserArtifactsAfterDays: StorageRetentionDays.pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -197,6 +213,8 @@ export const StorageCleanupSettingsPatch = Schema.Struct({
   worktreeKeepRecent: Schema.optionalKey(WorktreeKeepRecent),
   worktreeCleanupPreview: Schema.optionalKey(Schema.Boolean),
   worktreeSnapshotDays: Schema.optionalKey(StorageRetentionDays),
+  worktreeBuildOutputHours: Schema.optionalKey(WorktreeBuildOutputHours),
+  worktreeBuildOutputBudgetGib: Schema.optionalKey(WorktreeBuildOutputBudgetGib),
   browserArtifactsAfterDays: Schema.optionalKey(StorageRetentionDays),
   logsAfterDays: Schema.optionalKey(StorageRetentionDays),
   historyBudgetBytes: Schema.optionalKey(HistoryBudgetBytes),

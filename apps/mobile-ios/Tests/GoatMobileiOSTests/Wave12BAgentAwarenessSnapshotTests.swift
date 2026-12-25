@@ -23,7 +23,6 @@ final class Wave12BAgentAwarenessSnapshotTests: XCTestCase {
             openDevicePreview: {},
             openBrowserPreview: {},
             openAgents: {},
-            openQueue: {},
             stop: {},
             scrollToEnd: {}
         )
@@ -143,7 +142,6 @@ final class Wave12BAgentAwarenessSnapshotTests: XCTestCase {
                 devicePreviewCount: 1,
                 browserTabCount: 3,
                 agents: AgentPillSegment(label: "2/4", accessibilityLabel: "2 of 4 agents working"),
-                queuedCount: 2,
                 stop: FloatingStopAction(label: "Stop", accessibilityLabel: "Stop working", disabled: false)
             ),
             actions: actions()

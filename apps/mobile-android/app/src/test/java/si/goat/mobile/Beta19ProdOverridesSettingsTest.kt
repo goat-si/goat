@@ -42,6 +42,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import android.os.Looper
 import java.time.Duration
+import si.goat.mobile.features.prs.PullRequestRoutingPermissions
+import si.goat.mobile.features.settings.earlierPullRequestRoutingImpl
 import si.goat.mobile.app.CutoverMigrationState
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.auth.PairingState
@@ -333,7 +335,8 @@ class Beta19ProdOverridesSettingsTest {
 
     @Test
     fun s1p114_desktopManagedServerControlsRejectAndLocalDevicePrefsPersistAcrossRestart() = runTest {
-        val harness1 = createHostConnectorHarness()
+        val savedByThePhone = LinkedHashMap<String, String>()
+        val harness1 = createHostConnectorHarness(savedByThePhone)
         try {
             harness1.connectDirectHost("env-mac", "Mac Studio")
 
@@ -372,7 +375,7 @@ class Beta19ProdOverridesSettingsTest {
             harness1.runtime.scope.cancel()
         }
 
-        val harness2 = createHostConnectorHarness()
+        val harness2 = createHostConnectorHarness(savedByThePhone)
         try {
             harness2.connectDirectHost("env-mac", "Mac Studio")
             val snap = (harness2.settings.loadSnapshot() as M4CResult.Success).value
@@ -890,7 +893,7 @@ class Beta19ProdOverridesSettingsTest {
         }
     }
 
-    private fun createHostConnectorHarness(): ConnectorHarness {
+    private fun createHostConnectorHarness(secretMap: MutableMap<String, String> = LinkedHashMap()): ConnectorHarness {
         val bridge = FakeNativeClientBridge()
         val workspace = MutableStateFlow(
             WorkspaceSnapshot(
@@ -898,7 +901,6 @@ class Beta19ProdOverridesSettingsTest {
                 emptyList(), emptyList(), emptyList(), emptyList(),
             ),
         )
-        val secretMap = LinkedHashMap<String, String>()
         val secretStore = object : si.goat.mobile.core.storage.SecureSecretStore {
             override fun getString(key: String): String? = secretMap[key]
             override fun putString(key: String, value: String): Boolean { secretMap[key] = value; return true }
@@ -966,6 +968,11 @@ class Beta19ProdOverridesSettingsTest {
             removeHostDirectAddress = { envId, addr -> connector.removeHostDirectAddress(envId, addr) },
             pairedHostLookup = { pairing.getHost(it) },
             contextProvider = { context },
+        )
+        pairing.earlierRouting = settings.earlierPullRequestRoutingImpl()
+        runtime.pullRequestRouting = PullRequestRoutingPermissions(
+            read = pairing::getPullRequestRouting,
+            write = { id, routing -> pairing.setPullRequestRouting(id, routing); CoreActionResult.Accepted },
         )
         bridge.subscribeWake { _, _ -> runtime.scheduleDrain() }
         return ConnectorHarness(bridge, runtime, pairing, connector, settings)

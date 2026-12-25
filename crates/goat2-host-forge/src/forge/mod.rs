@@ -34,6 +34,7 @@ pub mod host;
 pub mod merge_proof;
 pub mod native;
 pub mod pr_read_decode;
+mod pr_read_params;
 pub mod pr_watch;
 pub mod protocol;
 pub mod quota;
@@ -44,6 +45,7 @@ mod vcs_broadcaster_loops;
 mod vcs_noisy_policy;
 mod vcs_watcher;
 
+pub use pr_read_params::PrReadParams;
 use protocol::{ForgeProviderStatus, PullRequestActivity, PullRequestDetail};
 
 use crate::secrets::SecretValue;
@@ -110,58 +112,6 @@ pub struct PullRequestSearchRef {
     pub query: Option<String>,
     pub limit: u8,
     pub cursor: Option<goat2_contracts::PullRequestSearchCursor>,
-}
-
-/// All parameters that affect a PR read belong to its flight and cache key.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum PrReadParams {
-    Issue,
-    CheckoutInfo,
-    Timeline,
-    ViewedFiles,
-    CheckLog {
-        check_url: String,
-    },
-    WorkflowRuns {
-        run_id: Option<u64>,
-        include_workflows: bool,
-    },
-    Deployments,
-    Diff {
-        cursor: Option<String>,
-        commit: Option<String>,
-        path: Option<String>,
-        revision: Option<(String, String)>,
-    },
-    Contents {
-        commit: Option<String>,
-        change_type: String,
-        old_path: String,
-        new_path: String,
-    },
-    IssueComments {
-        page: u16,
-    },
-    IssueSearch {
-        input: goat2_contracts::IssueSearchInput,
-    },
-}
-impl PrReadParams {
-    fn operation(&self) -> ForgeOperation {
-        match self {
-            Self::Issue => ForgeOperation::IssueGet,
-            Self::IssueComments { .. } => ForgeOperation::IssueComments,
-            Self::IssueSearch { .. } => ForgeOperation::IssueSearch,
-            Self::CheckoutInfo => ForgeOperation::PullRequestCheckoutInfo,
-            Self::Timeline => ForgeOperation::PullRequestTimeline,
-            Self::ViewedFiles => ForgeOperation::PullRequestViewedFiles,
-            Self::CheckLog { .. } => ForgeOperation::PullRequestCheckLog,
-            Self::WorkflowRuns { .. } => ForgeOperation::PullRequestWorkflowRuns,
-            Self::Deployments => ForgeOperation::PullRequestDeployments,
-            Self::Diff { .. } => ForgeOperation::PullRequestDiff,
-            Self::Contents { .. } => ForgeOperation::PullRequestDiffFileContents,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

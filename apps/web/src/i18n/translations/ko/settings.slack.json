@@ -141,7 +141,7 @@
   "settings.slack.manifest.appNameAria": "Slack 앱 이름",
   "settings.slack.manifest.copyJson": "JSON 복사",
   "settings.slack.manifest.copyYaml": "YAML 복사",
-  "settings.slack.manifest.create": "Create Slack App ↗",
+  "settings.slack.manifest.create": "Slack 앱 만들기 ↗",
   "settings.slack.manifest.createAria": "이 매니페스트로 Slack 앱 만들기(Slack이 열려요)",
   "settings.slack.manifest.fallback": "Slack이 매니페스트 없이 열리면 From a manifest를 고르고 복사한 YAML을 붙여넣으세요.",
   "settings.slack.manifest.hidePreview": "매니페스트 숨기기",

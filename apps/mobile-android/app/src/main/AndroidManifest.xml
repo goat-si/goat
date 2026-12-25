@@ -15,9 +15,6 @@
     <!-- Live voice call mode and its speaker, earpiece and headset switch. Android ignores both without it. No prompt. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
-    <!-- U-P0-9: Foreground service permissions for active Live Voice V2 audio sessions (Android 14+). -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
     <!-- Match apps/mobile/app.config.ts:354-357 Play Store permission hygiene. -->
     <uses-permission
@@ -78,16 +75,13 @@
                 <data android:scheme="${rnAppScheme}" />
             </intent-filter>
 
-            <!-- U-P0-11: Verified HTTPS App Links for allowlisted GOAT domains. -->
+            <!-- U-P0-11: HTTPS App Links. Only a host that answers belongs here: Android checks each one, and one that fails can fail them all. -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" />
-                <data android:host="goat.si" />
-                <data android:host="app.goat.si" />
                 <data android:host="trygoat.ai" />
-                <data android:host="app.trygoat.ai" />
                 <data android:pathPrefix="/threads" />
                 <data android:pathPrefix="/bots" />
                 <data android:pathPrefix="/bot" />
@@ -203,11 +197,5 @@
             android:name=".app.GoatBackgroundSyncWorker"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
-
-        <!-- U-P0-9: Live Voice V2 microphone foreground service (Android 14+ foregroundServiceType). -->
-        <service
-            android:name=".app.LiveVoiceForegroundService"
-            android:exported="false"
-            android:foregroundServiceType="microphone" />
     </application>
 </manifest>

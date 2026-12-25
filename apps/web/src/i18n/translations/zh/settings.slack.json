@@ -141,7 +141,7 @@
   "settings.slack.manifest.appNameAria": "Slack 应用名称",
   "settings.slack.manifest.copyJson": "复制 JSON",
   "settings.slack.manifest.copyYaml": "复制 YAML",
-  "settings.slack.manifest.create": "Create Slack App ↗",
+  "settings.slack.manifest.create": "创建 Slack 应用 ↗",
   "settings.slack.manifest.createAria": "用此清单创建 Slack 应用(打开 Slack)",
   "settings.slack.manifest.fallback": "如果 Slack 打开时没有清单,请选择 From a manifest 并粘贴复制的 YAML。",
   "settings.slack.manifest.hidePreview": "隐藏清单",

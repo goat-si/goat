@@ -1225,10 +1225,11 @@ class LiveTF5CBotsMcpLibraryTest {
         val svc = client.goatBotFull(botId = "goat", rosterEnvironmentId = "env-hub-1")
         val initial = (svc.loadSnapshot() as M4CResult.Success).value
         assertTrue("Initial page should indicate hasMoreHistory", initial.hasMoreHistory)
-        val afterEmptyOlder = (svc.loadOlderHistory() as M4CResult.Success).value
-        assertFalse(
-            "Empty/non-advancing older page must latch hasMoreHistory = false to prevent infinite loadOlder loop",
-            afterEmptyOlder.hasMoreHistory,
-        )
+        // One line further back with each empty page. The chat must not go on by itself like that, so it offers to try again.
+        assertTrue("Nothing but empty pages is no success", svc.loadOlderHistory() is M4CResult.Failure)
+        assertEquals("One load is bounded", 1 + 8, readPageCalls)
+        val atTheStart = (svc.loadOlderHistory() as M4CResult.Success).value
+        assertFalse("And it ends at the first line", atTheStart.hasMoreHistory)
+        assertEquals(1 + 8 + 1, readPageCalls)
     }
 }

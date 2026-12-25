@@ -12,7 +12,7 @@
   "pullRequest.changedFiles": "Archivos modificados",
   "pullRequest.checkRequired": "Obligatoria",
   "pullRequest.checkoutAgain": "Volver a hacer checkout",
-  "pullRequest.checkoutDescription": "Prepara el pull request en el repositorio principal o en un worktree dedicado y luego inicia un hilo.",
+  "pullRequest.checkoutDescription": "Prepara el pull request en el repositorio principal o en un árbol de trabajo dedicado y luego inicia un hilo.",
   "pullRequest.checkoutTitle": "Hacer checkout del pull request",
   "pullRequest.checksOne": "{count} comprobación",
   "pullRequest.checksOther": "{count} comprobaciones",
@@ -74,7 +74,7 @@
   "pullRequest.pendingOne": "{count} pendiente",
   "pullRequest.pendingOther": "{count} pendientes",
   "pullRequest.preparingLocal": "Preparando copia local…",
-  "pullRequest.preparingWorktree": "Preparando worktree…",
+  "pullRequest.preparingWorktree": "Preparando árbol de trabajo…",
   "pullRequest.rebaseMerge": "Rebasar y fusionar",
   "pullRequest.receivesChanges": "recibe cambios de",
   "pullRequest.referenceCopied": "{label} copiado",
@@ -94,6 +94,6 @@
   "pullRequest.unavailable": "Pull request no disponible.",
   "pullRequest.updated": "actualizado {time}",
   "pullRequest.workspaceRequired": "Se necesita una carpeta de trabajo para cargar los detalles de la pull request.",
-  "pullRequest.worktree": "Worktree",
-  "pullRequest.worktreeUnavailableOn": "El checkout en worktree no está disponible en {machine}."
+  "pullRequest.worktree": "Árbol de trabajo",
+  "pullRequest.worktreeUnavailableOn": "El checkout en árbol de trabajo no está disponible en {machine}."
 }

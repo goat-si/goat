@@ -1,6 +1,7 @@
 //! Browser tab calls routed through the desktop relay, with emergency-stop and vault gates.
 use super::*;
 use crate::screen;
+use goat2_host_kit::locked::Locked as _;
 
 pub(in crate::screen) fn clipboard_paste_blocked_error() -> Value {
     json!({
@@ -141,7 +142,7 @@ impl CellState<'_> {
         if method.effecting()
             && let Some(halted_id) = *cell_halted_by
         {
-            actions.lock().unwrap().note_tab(method);
+            actions.locked().note_tab(method);
             let response = not_run_response(halted_id);
             let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});
             reply
@@ -161,7 +162,7 @@ impl CellState<'_> {
                 .as_ref()
                 .is_some_and(|rx| rx.borrow().emergency_stopped)
         }) {
-            actions.lock().unwrap().note_tab(method);
+            actions.locked().note_tab(method);
             let err_obj = json!({
                 "code": "computer_use_emergency_stopped",
                 "message": "Computer use emergency stop is active; nothing was sent.",
@@ -293,9 +294,9 @@ impl CellState<'_> {
         // Only a call that can change the tab can have landed; a read that is
         // stopped mid-wait is never counted.
         if method.effecting() {
-            landed.lock().unwrap().insert(call_id);
+            landed.locked().insert(call_id);
         }
-        actions.lock().unwrap().note_tab(method);
+        actions.locked().note_tab(method);
         let ctx = screen::tabs::TabCallCtx {
             thread,
             run_id,
@@ -427,7 +428,7 @@ impl CellState<'_> {
             origins: reply_outcome.delivered_site_note_origins,
         };
         if !may_have_landed {
-            landed.lock().unwrap().remove(&call_id);
+            landed.locked().remove(&call_id);
         } else if method.effecting() && body.get("error").is_some() {
             // 3-surface cell halt interlock (G-06): an effecting tab call that fails after
             // effect may have landed halts subsequent effecting calls across App, Tab, and Phone.
@@ -473,8 +474,7 @@ impl CellState<'_> {
             )
         {
             bindings
-                .lock()
-                .unwrap()
+                .locked()
                 .tab_ids
                 .insert(minted_id.to_owned(), tid.to_owned());
         }
@@ -483,7 +483,7 @@ impl CellState<'_> {
                 .get("targetRef")
                 .and_then(|t| t.get("id"))
                 .and_then(Value::as_str)?;
-            bindings.lock().unwrap().tab_ids.get(target_id).cloned()
+            bindings.locked().tab_ids.get(target_id).cloned()
         });
         if body.get("error").is_none()
             && let Some(url) = tab_url
@@ -494,8 +494,7 @@ impl CellState<'_> {
                     .favicon_hash_for_tab(&thread_id, tid, url)
             });
             actions
-                .lock()
-                .unwrap()
+                .locked()
                 .note_tab_url(url, tab_id.as_deref(), icon_hash);
         }
         let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});

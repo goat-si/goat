@@ -12,7 +12,7 @@ impl Shared {
         // Any inbound agent-to-client request (MCP, fs/read, terminal, permission, elicitation,
         // extension) proves the agent is actively working or waiting on the client.
         if (self.idle_turn_settlement.is_some() || self.transcript_settlement.is_some())
-            && let Some(turn) = self.state.lock().expect("state").turn.as_mut()
+            && let Some(turn) = self.state().turn.as_mut()
         {
             turn.idle_generation += 1;
             if let Some(timer) = turn.idle_timer.take() {
@@ -153,7 +153,7 @@ impl Shared {
                     response,
                 } => {
                     let mut out = Vec::new();
-                    if let Some(turn) = self.state.lock().expect("state").turn.as_mut() {
+                    if let Some(turn) = self.state().turn.as_mut() {
                         // v1 `extractXAiExitPlanMarkdown(params, lastProposedPlanMarkdown)`.
                         let markdown = markdown
                             .or_else(|| turn.projector.last_proposed_plan())
@@ -174,7 +174,7 @@ impl Shared {
                     answer,
                 } => {
                     let mut out = Vec::new();
-                    if let Some(turn) = self.state.lock().expect("state").turn.as_mut() {
+                    if let Some(turn) = self.state().turn.as_mut() {
                         let markdown = markdown
                             .or_else(|| turn.projector.last_proposed_plan())
                             .unwrap_or(fallback);
@@ -276,13 +276,7 @@ impl Shared {
             Some("execute"),
             &crate::policy::ChangedPaths::Known(Vec::new()),
         );
-        let turn = self
-            .state
-            .lock()
-            .expect("state")
-            .turn
-            .as_ref()
-            .map(|t| t.turn_id.clone());
+        let turn = self.state().turn.as_ref().map(|t| t.turn_id.clone());
         let granted = self
             .execute_grants
             .lock()
@@ -368,7 +362,7 @@ impl Shared {
         // Which tool this approval is for, and the strict MCP sandbox's answer, decided under one
         // lock: a refusal is recorded in the critical section that decided it (STEER-01).
         let (step, recorded) = {
-            let mut state = self.state.lock().expect("state");
+            let mut state = self.state();
             let extra_goat_tools = self.strict_mcp_only_tools.as_deref().unwrap_or(&[]);
             let call_id = text_field(&tool_call, "toolCallId");
             let permission = approval_identity::claim_of_payload_with_extra_goat_tools(
@@ -435,7 +429,7 @@ impl Shared {
         // lock that records a denial (STEER-01): no reply or prompt settle sees the request
         // handled before its decline is recorded.
         let disposition = {
-            let mut state = self.state.lock().expect("state");
+            let mut state = self.state();
             let session = text_field(&params, "sessionId");
             let own = session
                 .as_deref()
@@ -550,7 +544,7 @@ impl Shared {
         }
         let mut out = Vec::new();
         {
-            let mut state = self.state.lock().expect("state");
+            let mut state = self.state();
             let Some(turn) = state.turn.as_mut() else {
                 drop(state);
                 let _ = responder.respond(cancelled());

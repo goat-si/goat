@@ -36,6 +36,7 @@ sealed interface ThreadRowAction {
 
     /** Opens the picker for the thread to move under. */
     data object ChooseParent : ThreadRowAction
+    data object ChooseProject : ThreadRowAction
 
     /** Moves the thread under [parentThreadId], or to the top level when it is null. */
     data class SetParent(val parentThreadId: String?) : ThreadRowAction
@@ -84,6 +85,7 @@ enum class ThreadRowActionIcon {
     FORK,
     MOVE_UNDER,
     MOVE_TO_TOP,
+    MOVE_TO_PROJECT,
     GROUP,
     REMOVE_FROM_GROUP,
     ARRANGE,
@@ -136,6 +138,8 @@ internal data class ThreadRowActionContext(
     val canMoveDown: Boolean = entry.canMoveDown,
     val canStartThreadOnBranch: Boolean = false,
     val canSetParent: Boolean = false,
+    /** The computer of the thread moves threads between projects for this phone. */
+    val canMoveToProject: Boolean = false,
     val canArrange: Boolean = false,
     /** The paired host forwards archive and delete to the machine that owns the thread. */
     val remoteDeleteArchive: Boolean = false,

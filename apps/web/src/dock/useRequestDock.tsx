@@ -85,7 +85,8 @@ import {
   type Goat2Resolve,
 } from "./requests.ts";
 import type { TurnItem } from "../host/wire.ts";
-import { extractSafeHttpsUrl, toDockHandoff, toDockSecretItem, toSecretHostFacts } from "./dockItems.ts";
+import { extractSafeHttpsUrl, toDockSecretItem, toSecretHostFacts } from "./dockItems.ts";
+import { DockHandoffCard } from "./DockHandoffCard.tsx";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 const noop = () => {};
@@ -838,15 +839,13 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
               )
             : userInput && handoffEntry
               ? wrapDrawer(
-                  <HandoffCard
+                  <DockHandoffCard
                     key={userInput.requestId}
-                    environmentId={GOAT2_ENVIRONMENT_ID}
-                    handoff={toDockHandoff(threadId ?? "pending", handoffEntry, t("dock.handoff.header"))}
-                    inherited={false}
-                    layout="dock"
-                    offline={disabled}
-                    location={handoffEntry.handoff.location}
-                    {...(canTakeOverHandoff ? { onTakeOver: takeOverHandoff } : {})}
+                    threadId={threadId ?? "pending"}
+                    entry={handoffEntry}
+                    machine={resolvedMachine}
+                    disabled={disabled}
+                    onTakeOver={canTakeOverHandoff ? takeOverHandoff : undefined}
                     onResolve={resolveHandoff}
                   />,
                   { variant: "info", attrs: { "data-chat-composer-handoff-drawer": "true" } },

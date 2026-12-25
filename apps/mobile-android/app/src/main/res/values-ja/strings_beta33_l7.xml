@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_l7_folder_title">フォルダ · %1$s</string>
+    <string name="b33_l7_folder_search">フォルダ名またはパス</string>
+    <string name="b33_l7_folder_path">フォルダのフルパス</string>
+    <string name="b33_l7_folder_start">ここで開始 · %1$s</string>
+    <string name="b33_l7_folder_home">ホームフォルダ</string>
+    <string name="b33_l7_folder_parent">親フォルダ</string>
+    <string name="b33_l7_folder_new">新規フォルダ</string>
+    <string name="b33_l7_folder_new_message">%1$s に新しいフォルダを作成します。</string>
+    <string name="b33_l7_folder_name">フォルダ名</string>
+    <string name="b33_l7_folder_empty">%1$s に表示できるフォルダはありません</string>
+    <string name="b33_l7_folder_no_match">「%1$s」に一致するフォルダはありません</string>
+    <string name="b33_l7_folder_truncated">一部のフォルダのみ表示しています。名前を入力すると残りも探せます。</string>
+    <string name="b33_l7_folder_not_listed">このスマートフォンでは %1$s のフォルダを一覧表示したり確認したりできません。そこに存在するフォルダのフルパスを入力してください。</string>
+    <string name="b33_l7_folder_retry">再試行</string>
+    <string name="b33_l7_folder_missing">「%1$s」は %2$s に存在しません。</string>
+    <string name="b33_l7_folder_unreadable">%2$s で「%1$s」を開けませんでした。</string>
+    <string name="b33_l7_folder_no_answer">%1$s が応答しません。接続を確認して、もう一度お試しください。</string>
+    <string name="b33_l7_folder_full_path">/ または C:\\ のようなドライブ文字で始まるフルパスを入力してください。</string>
+    <string name="b33_l7_folder_bad_name">この名前はフォルダに使用できません。</string>
+    <string name="b33_l7_folder_name_taken">「%1$s」はすでに存在します。</string>
+    <string name="b33_l7_folder_not_created">「%1$s」を作成できませんでした。</string>
+    <string-array name="b33_l7_start_text">
+        <item>フォルダ {0} はこのコンピュータに存在しません。別のフォルダを選択してください。</item>
+        <item>このコンピュータでフォルダ {0} を開けませんでした。別のフォルダを選択してください。</item>
+        <item>別のコンピュータ経由で接続しているコンピュータでは {0} を調べられません。フルパスでフォルダを選択してください。</item>
+    </string-array>
+</resources>

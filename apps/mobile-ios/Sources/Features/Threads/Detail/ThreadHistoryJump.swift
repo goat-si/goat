@@ -250,11 +250,15 @@ struct ThreadHistoryJumpModifier: ViewModifier {
         controller.start(
             source: ThreadHistoryJumpSource(viewModel: viewModel, messageID: request.messageID), locale: locale
         ) {
+            let reveals = viewModel.scrollState.findReveals
             Task { @MainActor in
                 // The feed lays out a screen or page it just got before it can scroll to a row in it.
                 try? await Task.sleep(for: .milliseconds(300))
+                // Another match was picked meanwhile, the reader moves the feed, or the screen is gone.
+                guard isVisible, reveals == viewModel.scrollState.findReveals, !viewModel.scrollState.isUserDragging else { return }
+                let match = chrome.findViewModel?.activeMatch
                 scrolledMessageID = request.messageID
-                viewModel.markFindReveal()
+                viewModel.markFindReveal(match?.entryId == request.messageID ? match : nil)
             }
         }
     }

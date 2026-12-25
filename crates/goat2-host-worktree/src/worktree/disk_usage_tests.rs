@@ -188,6 +188,32 @@ fn hard_links_in_different_folders_count_once() {
     );
 }
 
+/// A file that also has a name outside the tree (a package store, a compiler cache) stays on disk
+/// when the tree goes, so its bytes are not what a removal frees.
+#[cfg(unix)]
+#[test]
+fn a_file_with_a_link_outside_the_tree_frees_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("wt");
+    let store = dir.path().join("store");
+    std::fs::create_dir_all(root.join("a")).unwrap();
+    std::fs::create_dir_all(&store).unwrap();
+    write_synced(&store.join("shared.bin"), &vec![7u8; 1024 * 1024]);
+    std::fs::hard_link(store.join("shared.bin"), root.join("a/one.bin")).unwrap();
+    std::fs::hard_link(store.join("shared.bin"), root.join("two.bin")).unwrap();
+    let shared = measure(&root, &big(), "test").unwrap();
+    // a, one.bin, two.bin: every name is still an entry.
+    assert_eq!(shared.files, 3, "{shared:?}");
+    assert!(shared.bytes < 512 * 1024, "{shared:?}");
+    // Once the outside name is gone, the tree owns the bytes and they count once.
+    std::fs::remove_file(store.join("shared.bin")).unwrap();
+    let owned = measure(&root, &big(), "test").unwrap();
+    assert!(
+        owned.bytes >= 1024 * 1024 && owned.bytes < 1024 * 1024 + 512 * 1024,
+        "{owned:?}"
+    );
+}
+
 #[test]
 fn forgetting_a_worktree_forgets_its_measured_folders() {
     let dir = tempfile::tempdir().unwrap();
@@ -262,6 +288,9 @@ fn the_bulk_walk_agrees_with_the_portable_walk() {
     std::fs::create_dir_all(root.join("a/b")).unwrap();
     write_synced(&root.join("a/b/x.bin"), &vec![9u8; 300 * 1024]);
     std::fs::hard_link(root.join("a/b/x.bin"), root.join("a/y.bin")).unwrap();
+    // A name outside the tree: neither walk counts these bytes.
+    write_synced(&dir.path().join("outside.bin"), &vec![8u8; 2 * 1024 * 1024]);
+    std::fs::hard_link(dir.path().join("outside.bin"), root.join("a/z.bin")).unwrap();
     for index in 0..600 {
         write_synced(&root.join(format!("a/f{index}")), b"x");
     }
@@ -272,10 +301,13 @@ fn the_bulk_walk_agrees_with_the_portable_walk() {
         .result
         .unwrap();
     let portable = portable_walk(&root, device, &big()).result.unwrap();
-    // a, b, x.bin, y.bin, 600 files and the link.
-    assert_eq!(bulk.files, 605, "{bulk:?}");
+    // a, b, x.bin, y.bin, z.bin, 600 files and the link.
+    assert_eq!(bulk.files, 606, "{bulk:?}");
     assert_eq!(bulk.files, portable.files);
-    assert!(bulk.bytes >= 300 * 1024, "{bulk:?}");
+    assert!(
+        bulk.bytes >= 300 * 1024 && bulk.bytes < 2 * 1024 * 1024,
+        "{bulk:?}"
+    );
     assert!(
         bulk.bytes.abs_diff(portable.bytes) <= 64 * 1024,
         "{bulk:?} {portable:?}"

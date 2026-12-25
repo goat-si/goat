@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+mod details;
 #[cfg(not(unix))]
 mod fallback;
 #[cfg(unix)]
@@ -28,6 +29,8 @@ mod unix_cleanup;
 
 #[cfg(test)]
 mod tests;
+
+pub use details::DetailUsage;
 
 /// Logical host storage category reported by [`StorageBreakdownService::disk_usage_breakdown`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -121,6 +124,9 @@ pub struct DiskUsageBreakdown {
     pub total_files: u64,
     pub categories: BTreeMap<DiskUsageCategory, CategoryDiskUsage>,
     pub threads: BTreeMap<String, ThreadDiskUsage>,
+    /// Named parts beside the categories; those with `inTotal` are already counted in one.
+    #[serde(default)]
+    pub details: BTreeMap<String, DetailUsage>,
     pub skipped_symlinks: u64,
     pub skipped_cross_device: u64,
     pub visited_entries: usize,
@@ -144,6 +150,7 @@ impl DiskUsageBreakdown {
             total_files: 0,
             categories,
             threads: BTreeMap::new(),
+            details: BTreeMap::new(),
             skipped_symlinks: 0,
             skipped_cross_device: 0,
             visited_entries: 0,
@@ -358,13 +365,11 @@ impl StorageBreakdownService {
     ) -> DiskUsageBreakdown {
         let normalized_active = normalize_active_ids(active_thread_ids);
         #[cfg(unix)]
-        {
-            unix::scan_breakdown(self, limits, &normalized_active)
-        }
+        let mut report = unix::scan_breakdown(self, limits, &normalized_active);
         #[cfg(not(unix))]
-        {
-            fallback::scan_breakdown(self, limits, &normalized_active)
-        }
+        let mut report = fallback::scan_breakdown(self, limits, &normalized_active);
+        report.details = details::scan(&self.data_dir, limits);
+        report
     }
 
     /// Runs TOCTOU-safe, strictly bounded cleanup over explicit targets beneath managed scratch/cache roots.

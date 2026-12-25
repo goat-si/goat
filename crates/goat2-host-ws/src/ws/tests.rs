@@ -4696,7 +4696,7 @@ async fn setup_served(
     let listener = super::test_listener();
     let addr = listener.local_addr().unwrap();
     let router = router_paused(host.clone(), options, pause);
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    tokio::spawn(async move { super::tcp_drain::serve(listener, router).await.unwrap() });
     (dir, host, format!("ws://{addr}/ws"))
 }
 
@@ -5049,6 +5049,41 @@ async fn a_client_that_stops_reading_resumes_instead_of_an_unbounded_queue() {
             break;
         }
     }
+}
+
+/// A write that waits keeps the connection loop from its heartbeat check, so nothing else would notice this client.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_client_that_never_reads_again_loses_its_connection() {
+    let (_dir, host, url) = setup_with_options(WsOptions {
+        ping_interval: Duration::from_millis(500),
+        ..WsOptions::default()
+    })
+    .await;
+    let mut ws = connect_slow_reader(&url).await;
+    subscribe_to_snapshot(&mut ws).await;
+    assert_eq!(host.lines.receiver_count(), 1);
+    let chunk = "y".repeat(4096);
+    let gone = tokio::time::timeout(Duration::from_secs(20), async {
+        let mut offset = 5;
+        // Sending fails once the subscription went with its connection.
+        while host
+            .lines
+            .send(ThreadLive::Text {
+                stream: 1,
+                item_id: ItemId::from("item"),
+                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+                offset,
+                text: chunk.clone(),
+            })
+            .is_ok()
+        {
+            offset += 4096;
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    });
+    gone.await.expect("the connection is still there");
+    drop(ws);
 }
 
 #[tokio::test]

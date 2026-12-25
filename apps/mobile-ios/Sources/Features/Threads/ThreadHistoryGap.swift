@@ -11,6 +11,11 @@ struct ThreadLinesBehind {
 }
 
 extension ThreadParsedPage {
+    /// What stands in a hole, in a thread and in a bot chat.
+    static var gapNotice: String {
+        GoatL10n.isKoreanLocale(GoatL10n.activeLocale) ? "이 사이의 메시지를 불러오는 중입니다." : "Loading the messages in between."
+    }
+
     var overtaken: ThreadParsedPage {
         var page = self
         page.isOvertaken = true
@@ -40,7 +45,7 @@ extension ThreadParsedPage {
         let seq = (LiveGoatCoreClientProjections.uint64Value(line["seq"]) ?? 0) + 1
         var marker: [String: Any] = ["v": 1, "seq": seq, "type": "item.completed", "item": [
             "id": "history-gap-\(seq)", "type": "system_notice", "severity": "warning",
-            "message": GoatL10n.isKoreanLocale(GoatL10n.activeLocale) ? "이 사이의 메시지를 불러오는 중입니다." : "Loading the messages in between.",
+            "message": gapNotice,
         ]]
         marker["at"] = line["at"]
         marker["runId"] = line["runId"]

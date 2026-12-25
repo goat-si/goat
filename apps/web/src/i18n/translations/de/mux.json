@@ -61,7 +61,7 @@
   "mux.terminal.exitedSignal": "Durch Signal {signal} gestoppt.",
   "mux.terminal.fallbackHome": "{missing} existiert nicht mehr. Stattdessen im Home-Ordner geöffnet.",
   "mux.terminal.fallbackProject": "{missing} existiert nicht mehr. Stattdessen im Projektordner geöffnet.",
-  "mux.terminal.hostOffline": "{machine} ist offline. Terminals öffnen nur auf ihrem eigenen Rechner, daher wurde keines geöffnet.",
+  "mux.terminal.hostOffline": "{machine} ist offline. Terminals öffnen nur auf ihrer eigenen Maschine, daher wurde keines geöffnet.",
   "mux.terminal.hostOfflineBar": "{machine} ist offline. Eingabe pausiert.",
   "mux.terminal.mute": "Hinweise von diesem Terminal stummschalten",
   "mux.terminal.newOutput": "↓ Neue Ausgabe",

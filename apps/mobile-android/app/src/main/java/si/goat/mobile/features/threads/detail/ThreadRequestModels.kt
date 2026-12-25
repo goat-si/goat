@@ -94,6 +94,9 @@ internal data class ThreadUserAttribution(
     val agentSenderLabel: String?,
 )
 
+/** Stands in for a usage limit that came without words. The card shows it in the phone's language. */
+internal const val USAGE_LIMIT_SUMMARY = "Usage limit reached."
+
 internal const val DEFAULT_SECRET_PRIVACY_NOTE =
     "Stored encrypted on your computer. Never sent to the model or logs."
 internal const val AUTOMATION_AUTHOR_LABEL = "Automation"

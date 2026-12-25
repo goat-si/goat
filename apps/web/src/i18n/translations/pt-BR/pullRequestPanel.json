@@ -62,7 +62,7 @@
   "pullRequestPanel.convertDraft": "Converter em rascunho",
   "pullRequestPanel.currentMilestone": "Marco atual",
   "pullRequestPanel.deleteComment": "Excluir comentário",
-  "pullRequestPanel.deleteExplanation": "Isso exclui a branch remota. Branches e árvores de trabalho locais não são alteradas.",
+  "pullRequestPanel.deleteExplanation": "Isso exclui a branch remota. Branches e worktrees locais não são alterados.",
   "pullRequestPanel.deleteQuestion": "Excluir a branch {branch}?",
   "pullRequestPanel.deploymentsApprove": "Aprovar",
   "pullRequestPanel.deploymentsComment": "Comentário (opcional)",

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { LIVE_SETTINGS_SEARCH_ITEMS } from "../components/settings/settingsSearch.ts";
-import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
+import { loadWebLocale, setWebLocaleForTest, type WebLocale } from "../i18n/index.ts";
 import { resolveSettingsRoute } from "./SettingsMode.tsx";
 import {
   GENERAL_SECTION_ANCHORS,
@@ -184,6 +184,24 @@ describe("settingsSearch", () => {
       const hit = searchSettingsEntries(query, { isMac: true, entries: allEntries }).some((e) => e.path === expectedPath);
       expect(hit, `query "${query}" should match ${expectedPath}`).toBe(true);
     }
+  });
+
+  it("still finds a page by the word its texts used before a language settled on one name", async () => {
+    const former: ReadonlyArray<readonly [WebLocale, string, string]> = [
+      ["de", "Rechner", "/settings/machines"],
+      ["es", "máquinas", "/settings/machines"],
+      ["pt-BR", "árvores de trabalho", "/settings/storage"],
+      ["ru", "компьютеры", "/settings/machines"],
+      ["ru", "потоки", "/settings/fleet"],
+      ["zh", "机器", "/settings/machines"],
+      ["ja", "コンピュータ操作", "/settings/computer-use"],
+    ];
+    for (const [locale, word, path] of former) {
+      await loadWebLocale(locale);
+      setWebLocaleForTest(locale);
+      expect(searchSettingsEntries(word, EVERYTHING).map((entry) => entry.path), locale + " " + word).toContain(path);
+    }
+    setWebLocaleForTest(null);
   });
 
   it("maintains unique ids and valid anchors across all search entries", () => {

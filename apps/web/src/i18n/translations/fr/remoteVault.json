@@ -9,7 +9,7 @@
   "remoteVault.saved": "Enregistré sur {host}. Cette tâche s’exécute sur {machine}.",
   "remoteVault.sendOnce": "Envoyer une fois depuis {host}",
   "remoteVault.sentOnce": "Envoyé une fois depuis {host}. {machine} ne l’enregistre pas.",
-  "remoteVault.title": "Enregistré sur un autre appareil",
+  "remoteVault.title": "Enregistré sur une autre machine",
   "remoteVault.typeHere": "Saisir ici",
   "remoteVault.unknown": "L’envoi a peut-être eu lieu. Vérifiez la tâche avant de réessayer."
 }

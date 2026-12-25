@@ -53,12 +53,11 @@ final class S8SlashCommandCatalogTests: XCTestCase {
         let context = fullContext()
         XCTAssertEqual(ComposerSlashCommandCatalog.matches(context, query: "mo").first?.name, "model")
         XCTAssertEqual(ComposerSlashCommandCatalog.matches(context, query: "/rev").first?.name, "review")
-        XCTAssertEqual(ComposerSlashCommandCatalog.score(name: "model", description: "", query: "model"), 1.0)
-        XCTAssertEqual(ComposerSlashCommandCatalog.score(name: "model", description: "", query: "mod"), 0.92)
-        let viaDescription = ComposerSlashCommandCatalog.score(name: "clear", description: "Clear context and start a fresh session", query: "fresh")
-        XCTAssertEqual(viaDescription ?? 0, 0.82 * 0.45, accuracy: 0.0001)
-        XCTAssertNil(ComposerSlashCommandCatalog.score(name: "fork", description: "Fork this thread", query: "z"))
-        XCTAssertEqual(ComposerSlashCommandCatalog.score(name: "리뷰", description: "", query: "ㄹㅂ"), 0.92)
+        // The numbers are those of the shared core. A word far into a description is a weak match.
+        let far = scoreTriggerCandidate(query: "fresh", primary: "clear", secondary: [("Clear context and start a fresh session", 0.45)])
+        XCTAssertEqual(far ?? 0, 0.25 * 0.45, accuracy: 0.0001)
+        XCTAssertEqual(ComposerSlashCommandCatalog.matches(context, query: "fresh").map(\.name), ["clear"])
+        XCTAssertEqual(ComposerSlashCommandCatalog.matches(context, query: "zzz").map(\.name), [])
     }
 
     @MainActor

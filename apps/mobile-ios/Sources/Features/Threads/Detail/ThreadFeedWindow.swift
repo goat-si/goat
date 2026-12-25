@@ -21,11 +21,18 @@ struct ThreadFeedWindow {
     private(set) var ids: [String] = []
     /// The row above the first one.
     private var before: String?
+    /// Where they were in the rows of the last call. A hint: rows come and go between two calls.
+    private var place = 0..<0
     private(set) var reachesEnd = true
+    var hasRowsAbove: Bool { before != nil }
+    /// See ThreadFeedWindow+Steps.
+    var work = Work()
     private(set) var heights: [String: CGFloat] = [:]
     /// What rows that were never laid out are likely to measure.
     private var guesses: [String: CGFloat] = [:]
     private var width: CGFloat = 0
+    /// How high a message of one line is.
+    var lines: [ThreadFeedRow.Line: CGFloat] = [:]
 
     var isEmpty: Bool { ids.isEmpty }
 
@@ -35,23 +42,32 @@ struct ThreadFeedWindow {
     mutating func note(width: CGFloat) {
         guard abs(width - self.width) > 0.5 else { return }
         if self.width > 0 { heights = [:] }
+        lines = [:]
         self.width = width
     }
 
-    func height(of row: ThreadFeedRow) -> CGFloat { heights[row.id] ?? guesses[row.id] ?? row.likelyHeight }
+    func height(of row: ThreadFeedRow) -> CGFloat {
+        if let height = heights[row.id] { return height }
+        if !lines.isEmpty, let line = row.line, let height = lines[line] { return height }
+        return guesses[row.id] ?? row.likelyHeight
+    }
 
     func height(of rows: ArraySlice<ThreadFeedRow>) -> CGFloat { rows.reduce(0) { $0 + height(of: $1) } }
 
     /// The rows to lay out now. Rows come, go and change their ID between two calls. `reading` is the row at the top of the
     /// screen, which stays laid out however many rows arrive around it.
-    mutating func resolve(_ rows: [ThreadFeedRow], following: Bool, viewport: CGFloat, reading: String? = nil) -> Range<Int> {
+    /// `areSame` says that these are the rows of the last call.
+    mutating func resolve(
+        _ rows: [ThreadFeedRow], following: Bool, viewport: CGFloat, reading: String? = nil, areSame: Bool = false
+    ) -> Range<Int> {
         guard !rows.isEmpty else {
             ids = []
             before = nil
+            place = 0..<0
             reachesEnd = true
             return 0..<0
         }
-        for row in rows where heights[row.id] == nil && guesses[row.id] == nil { guesses[row.id] = row.likelyHeight }
+        if !areSame { for row in rows where heights[row.id] == nil && guesses[row.id] == nil { guesses[row.id] = row.likelyHeight } }
         var range = known(in: rows) ?? tail(of: rows, viewport: viewport)
         let most = max(Self.mostJoined, ids.count)
         if range.count > most {
@@ -64,8 +80,9 @@ struct ThreadFeedWindow {
         return range
     }
 
-    private func known(in rows: [ThreadFeedRow]) -> Range<Int>? {
+    func known(in rows: [ThreadFeedRow]) -> Range<Int>? {
         guard !ids.isEmpty else { return nil }
+        if isPlace(in: rows) { return place }
         let mine = Set(ids)
         let above = before.flatMap { id in rows.lastIndex { $0.id == id } }
         guard let first = rows.firstIndex(where: { mine.contains($0.id) }), let last = rows.lastIndex(where: { mine.contains($0.id) }) else {
@@ -77,6 +94,12 @@ struct ThreadFeedWindow {
         return lower..<(reachesEnd ? rows.count : last + 1)
     }
 
+    /// Whether the rows still stand where they stood, which costs four looks.
+    private func isPlace(in rows: [ThreadFeedRow]) -> Bool {
+        place.count == ids.count && place.upperBound <= rows.count && rows[place.lowerBound].id == ids.first && rows[place.upperBound - 1].id == ids.last
+            && before == (place.lowerBound > 0 ? rows[place.lowerBound - 1].id : nil) && reachesEnd == (place.upperBound == rows.count)
+    }
+
     private func tail(of rows: [ThreadFeedRow], viewport: CGFloat) -> Range<Int> {
         var start = rows.count, height: CGFloat = 0
         while start > 0, height < viewport * (1 + Self.reach) || rows.count - start < Self.atLeast {
@@ -86,7 +109,8 @@ struct ThreadFeedWindow {
         return start..<rows.count
     }
 
-    private mutating func hold(_ range: Range<Int>, in rows: [ThreadFeedRow]) {
+    mutating func hold(_ range: Range<Int>, in rows: [ThreadFeedRow]) {
+        place = range
         ids = rows[range].map(\.id)
         before = range.lowerBound > 0 ? rows[range.lowerBound - 1].id : nil
         reachesEnd = range.upperBound == rows.count

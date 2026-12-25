@@ -1,0 +1,20 @@
+{
+  "sessionId": "session_1",
+  "epoch": "epoch_1",
+  "scopeRevision": 1,
+  "acceptedFeatures": {
+    "canType": true,
+    "canSaveSummary": false,
+    "workScopes": [
+      "thread"
+    ],
+    "playbackFeedback": false,
+    "observations": []
+  },
+  "media": {
+    "kind": "openai_webrtc",
+    "answer": "v=0\\r\\n"
+  },
+  "expiresAt": 1800000000000,
+  "linkedChatsAllowed": true
+}

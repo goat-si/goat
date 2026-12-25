@@ -34,11 +34,19 @@ extension ThreadDetailViewModel {
             sendErrorMessage = Self.keyNeedsConnection
             return false
         }
-        guard await enqueueSnapshotToOutbox(rawDraft: rawDraft, trimmed: trimmed, attachments: attachments) else { return false }
-        // A key that was taken out of the message has its own note.
-        if isComputerConnected || sendErrorMessage != nil { return true }
-        sendErrorMessage = ThreadDetailCopy.queuedOffline(openMachineName)
-        return true
+        return await enqueueSnapshotToOutbox(rawDraft: rawDraft, trimmed: trimmed, attachments: attachments)
+    }
+
+    /// Why this phone's messages still wait. The queue strip says it, so nothing else in the thread repeats it.
+    func queuedOfflineNote(locale: Locale) -> String? {
+        // A failed or unconfirmed message has its own words.
+        guard outboxEntries.contains(where: { $0.status == .queued && ($0.waitReason == nil || $0.waitReason == .offline) }) else { return nil }
+        // The link state is observed, so the note goes away with the connection it is about.
+        let link = linkState
+        // The header waits a few seconds before it calls a dropped connection offline. A message that waits already does not.
+        let hasDropped = !isComputerConnected && (opening.client != nil || !isDetailLoaded)
+        let isAway = link == .offline || hasDropped || isMachineOffline || connection.phase == .offline
+        return isAway ? ThreadDetailCopy.queuedOffline(openMachineName, locale) : nil
     }
 
     private var isComputerConnected: Bool {

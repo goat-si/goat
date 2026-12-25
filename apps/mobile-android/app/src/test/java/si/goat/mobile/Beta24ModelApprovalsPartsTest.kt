@@ -41,7 +41,6 @@ import si.goat.mobile.features.threads.detail.ModelPickerState
 import si.goat.mobile.features.threads.detail.ThreadControlCoordinator
 import si.goat.mobile.features.threads.detail.ThreadFeedActions
 import si.goat.mobile.features.threads.detail.ThreadMessageActionKind
-import si.goat.mobile.features.threads.detail.ThreadMessageActionSheetHost
 import si.goat.mobile.features.threads.detail.ThreadMessageActionTarget
 import si.goat.mobile.features.threads.detail.ThreadMessageActionsResolver
 import si.goat.mobile.features.threads.detail.ThreadReadAloud
@@ -226,7 +225,7 @@ class Beta24ModelApprovalsPartsTest : Beta23BranchingHarness() {
                 onRetryPending = {}, onCancelPending = {}, onEditPending = {}, onFork = null, onOpenThread = null,
                 controlCoordinator = ThreadControlCoordinator(thread, env, PreviewGoatCoreClient(), scope) {},
             )
-            GoatNativeTheme { ThreadMessageActionSheetHost(ThreadMessageActionTarget("a", item, isUser = false, "Hi", null), actions, { _, _ -> }, {}, reader) }
+            GoatNativeTheme { MessageMenuOf(ThreadMessageActionTarget("a", item, isUser = false, "Hi", null), actions, { _, _ -> }, reader) }
         }
         fun ui() = Ui(requireNotNull(root)).apply { settle() }
         fun close(activity: ActivityController<MainActivity>) { activity.pause().stop().destroy(); settle() }

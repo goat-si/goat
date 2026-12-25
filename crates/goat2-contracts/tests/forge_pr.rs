@@ -210,3 +210,76 @@ fn issue_recheck_search_rejects_unsafe_or_combined_qualifiers() {
     frame["input"]["query"] = "qualifier".into();
     assert!(serde_json::from_value::<goat2_contracts::ClientFrame>(frame).is_err());
 }
+
+fn pr_frame(kind: &str, extra: serde_json::Value) -> serde_json::Value {
+    let mut frame = json!({"type":kind,"reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":1}});
+    for (key, value) in extra.as_object().unwrap() {
+        frame[key] = value.clone();
+    }
+    frame
+}
+
+fn assert_frames(kind: &str, good: &[serde_json::Value], bad: &[serde_json::Value]) {
+    for extra in good {
+        let frame = pr_frame(kind, extra.clone());
+        let parsed: goat2_contracts::ClientFrame =
+            serde_json::from_value(frame.clone()).unwrap_or_else(|e| panic!("{extra}: {e}"));
+        assert_eq!(serde_json::to_value(parsed).unwrap(), frame);
+    }
+    for extra in bad {
+        let frame = pr_frame(kind, extra.clone());
+        assert!(
+            serde_json::from_value::<goat2_contracts::ClientFrame>(frame).is_err(),
+            "{extra}"
+        );
+    }
+}
+
+#[test]
+fn diff_batch_options_are_closed_and_exclusive() {
+    let many: Vec<String> = (0..21).map(|n| format!("f{n}")).collect();
+    assert_frames(
+        "pull_request_diff",
+        &[
+            json!({}),
+            json!({"patchesDeferred": true}),
+            json!({"patchesDeferred": true, "cursor": "next"}),
+            json!({"cursor": "page", "paths": ["a", "b c"]}),
+        ],
+        &[
+            json!({"patchesDeferred": null}),
+            json!({"patchesDeferred": true, "mergeProof": true}),
+            json!({"patchesDeferred": true, "path": "a"}),
+            json!({"patchesDeferred": true, "commit": "abc1234"}),
+            json!({"patchesDeferred": true, "cursor": "page", "paths": ["a"]}),
+            json!({"paths": ["a"]}),
+            json!({"cursor": "page", "paths": []}),
+            json!({"cursor": "page", "paths": ["a", "a"]}),
+            json!({"cursor": "page", "paths": [""]}),
+            json!({"cursor": "page", "paths": many}),
+            json!({"cursor": "page", "paths": ["a"], "mergeProof": true}),
+        ],
+    );
+}
+
+#[test]
+fn artifact_queries_are_closed_and_exclusive() {
+    assert_frames(
+        "pull_request_workflow_runs",
+        &[
+            json!({}),
+            json!({"artifacts": {}}),
+            json!({"artifacts": {"artifactId": 7}}),
+            json!({"artifacts": {"artifactId": 7, "entry": "logs/out.txt"}}),
+        ],
+        &[
+            json!({"artifacts": null}),
+            json!({"artifacts": {"artifactId": 0}}),
+            json!({"artifacts": {"entry": "logs/out.txt"}}),
+            json!({"artifacts": {"artifactId": 7, "entry": ""}}),
+            json!({"artifacts": {"unknown": 1}}),
+            json!({"artifacts": {}, "runId": 3}),
+            json!({"artifacts": {}, "includeWorkflows": true}),
+        ],
+    );
+}

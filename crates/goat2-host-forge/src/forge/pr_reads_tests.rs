@@ -35,6 +35,9 @@ async fn removed_commit_is_rejected_for_diff_and_file_contents() {
                         revision: None,
                         withheld_files_readable: None,
                         merge_proof: None,
+                        patches_deferred: None,
+                        files: None,
+                        patches_cursor: None,
                     }))
                 }
                 PrReadParams::Contents { .. } => Ok(ForgeRead::DiffFileContents(
@@ -103,6 +106,9 @@ async fn aggregate_revision_is_not_cached_when_provider_ignores_it() {
                 revision: None,
                 withheld_files_readable: None,
                 merge_proof: None,
+                patches_deferred: None,
+                files: None,
+                patches_cursor: None,
             }))
         }
     }
@@ -299,6 +305,9 @@ async fn different_diff_parameters_do_not_share_flights_or_cache() {
                 revision: None,
                 withheld_files_readable: None,
                 merge_proof: None,
+                patches_deferred: None,
+                files: None,
+                patches_cursor: None,
             }))
         }
     }
@@ -426,6 +435,9 @@ async fn host_forwards_diff_arguments_to_fake_backend() {
                 revision: None,
                 withheld_files_readable: None,
                 merge_proof: None,
+                patches_deferred: None,
+                files: None,
+                patches_cursor: None,
             }))
         }
     }
@@ -489,6 +501,9 @@ async fn diff_read_attaches_a_merge_proof_only_when_asked() {
                 revision: None,
                 withheld_files_readable: None,
                 merge_proof: Some(forged),
+                patches_deferred: None,
+                files: None,
+                patches_cursor: None,
             }))
         }
     }

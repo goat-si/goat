@@ -1,5 +1,6 @@
 //! `goat2 config`, `mcp`, `bot`, `secret` and `schedule` argument parsing.
 
+use super::offline::{flag_value, is_flag};
 use super::*;
 
 pub(super) fn parse_config(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
@@ -578,7 +579,7 @@ pub(super) fn parse_secret(args: &[String], json: bool) -> Result<CliCommand, Pa
     let Some((sub, rest)) = args.split_first() else {
         return Err(ParseError::new(
             "invalid_arguments",
-            "secret requires a subcommand: list | set | delete",
+            "secret requires a subcommand: list | set | delete | discover",
             json,
         ));
     };
@@ -601,12 +602,40 @@ pub(super) fn parse_secret(args: &[String], json: bool) -> Result<CliCommand, Pa
         )
         .map(|name| CliCommand::Secret(SecretCommand::Delete { name })),
         "set" => parse_secret_set(rest, json),
+        "discover" => parse_secret_discover(rest, json),
         other => Err(ParseError::new(
             "invalid_arguments",
-            format!("unknown secret subcommand '{other}'; expected list, set, or delete"),
+            format!("unknown secret subcommand '{other}'; expected list, set, delete, or discover"),
             json,
         )),
     }
+}
+
+fn parse_secret_discover(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let usage = "usage: goat2 secret discover --provider <id> [--vault <name>]";
+    let invalid = || ParseError::new("invalid_arguments", usage, json);
+    let (mut provider, mut vault) = (None, None);
+    let mut at = 0;
+    while at < args.len() {
+        let (flag, slot) = if is_flag(&args[at], "--provider") {
+            ("--provider", &mut provider)
+        } else if is_flag(&args[at], "--vault") {
+            ("--vault", &mut vault)
+        } else {
+            return Err(invalid());
+        };
+        let value = flag_value(args, &mut at, flag).filter(|value| !value.is_empty());
+        if slot.is_some() || value.is_none() {
+            return Err(invalid());
+        }
+        *slot = value.map(str::to_owned);
+        at += 1;
+    }
+    let provider = provider.ok_or_else(invalid)?;
+    Ok(CliCommand::Secret(SecretCommand::Discover {
+        provider,
+        vault,
+    }))
 }
 
 pub(super) fn parse_secret_set(args: &[String], json: bool) -> Result<CliCommand, ParseError> {

@@ -12,7 +12,14 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { WEB_I18N_CATALOGS, WEB_I18N_CONFIG, checkWebI18n, formatWebI18nReport, untranslatableGtStrings } from "./lib/web-i18n.ts";
+import {
+  WEB_I18N_CATALOGS,
+  WEB_I18N_CONFIG,
+  checkWebI18n,
+  formatWebI18nReport,
+  missingLiftedTranslations,
+  untranslatableGtStrings,
+} from "./lib/web-i18n.ts";
 import { type FlatCatalog, compareCatalogs, fixCatalogLayout, readWebCatalog } from "./lib/web-i18n-layout.ts";
 import {
   HARDCODED_UI_BASELINE,
@@ -68,9 +75,13 @@ const report = checkWebI18n(repoRoot);
 console.log(formatWebI18nReport(report));
 const untranslatable = untranslatableGtStrings(repoRoot);
 console.log(
-  "GOAT 2 seam text sent to gt-react without a GOAT 1 translation (stays English; capped in scripts/lib/web-i18n.test.ts): " +
+  "text sent to gt-react without an entry in the lifted catalog (stays English; capped in scripts/lib/web-i18n.test.ts): " +
     untranslatable.length,
 );
+for (const entry of untranslatable) console.log("  " + entry.file + ": " + entry.text);
+const missingLifted = missingLiftedTranslations(repoRoot, allLocales);
+console.log("lifted catalog entries a language lacks: " + missingLifted.length);
+for (const line of missingLifted) console.log("  " + line);
 
 const hardcoded = hardcodedUiReport(repoRoot);
 let baseline = readHardcodedBaseline(repoRoot);
@@ -91,5 +102,7 @@ if (check.added.length > 0) {
 if (check.stale.length > 0) {
   console.log("no longer hard-coded (run with --shrink-hardcoded-baseline):\n" + check.stale.map((e) => e.file + " " + JSON.stringify(e.text)).join("\n"));
 }
-const failed = report.problems.length > 0 || check.added.length > 0 || check.stale.length > 0 || hardcoded.staleKeep.length > 0;
+const failed =
+  report.problems.length > 0 || untranslatable.length > 0 || missingLifted.length > 0 || check.added.length > 0 || check.stale.length > 0 ||
+  hardcoded.staleKeep.length > 0;
 process.exit(failed ? 1 : 0);

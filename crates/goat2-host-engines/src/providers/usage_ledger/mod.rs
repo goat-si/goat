@@ -23,6 +23,7 @@ mod provider_scanners;
 mod refused;
 pub mod scanner;
 pub mod service;
+pub mod stored_receipt;
 pub mod types;
 
 #[cfg(test)]

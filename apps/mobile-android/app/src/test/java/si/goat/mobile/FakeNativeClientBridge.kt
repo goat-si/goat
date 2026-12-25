@@ -90,6 +90,12 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     var openManagedSocketError: Throwable? = null
     var identityFromNoiseKeyError: Throwable? = null
     var subscribeError: Throwable? = null
+    /** Gives every subscription an id of its own, as the Rust client does. */
+    var numbersSubscriptions = false
+    /** Runs while a connection is being set up. */
+    var onTransportOffer: (() -> Unit)? = null
+    /** Runs when a new connection has taken the place of an older one, before it is set up. */
+    var onSocketClosed: (() -> Unit)? = null
     val recordedEpochs = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, Long>()
     var deviceLoginStartHandler: ((noiseKeyB64: String, loginUrl: String, provider: String, deviceName: String) -> String)? = null
     var deviceTokenPollHandler: ((noiseKeyB64: String, loginUrl: String, deviceCode: String) -> String)? = null
@@ -180,6 +186,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
 
     override fun closePenSocket(socketId: String, code: Int, reason: String) {
         closedSocketIds.add(Triple(socketId, code, reason))
+        onSocketClosed?.invoke()
     }
 
     override fun offerClientWsZstd(socketId: String, reqId: String, includeSchemaBinary: Boolean): Boolean {
@@ -195,6 +202,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         includeSchemaBinary: Boolean,
         includeTerminalBinary: Boolean,
     ): Boolean {
+        onTransportOffer?.invoke()
         offeredTransportCapabilities.add(
             OfferedTransportCapabilities(socketId, reqId, includeZstd, includeSchemaBinary, includeTerminalBinary),
         )
@@ -272,7 +280,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
             attachmentEpoch = attachmentEpoch,
             requestId = null,
             clientRequestId = null,
-            subscriptionId = "sub-$scopeId",
+            subscriptionId = if (numbersSubscriptions) "sub-${sentSubscriptions.size}" else "sub-$scopeId",
             payloadJson = paramsJson ?: "{}",
         )
     }
@@ -300,6 +308,18 @@ internal class FakeNativeClientBridge : NativeClientBridge {
 
     override fun sendRawTextFrame(socketId: String, payloadJson: String) {
         sentRawTextFrames.add(socketId to payloadJson)
+        if (answersLinkQuestions) answerLinkQuestion(socketId, payloadJson)
+    }
+
+    /** A computer that is there answers whoever asks. Without this, every connection of a test looks dead after some seconds. */
+    @Volatile var answersLinkQuestions = true
+    /** It goes away in the end, or a test that leaves its phone connected would never come to rest. */
+    private val linkAnswersLeft = java.util.concurrent.atomic.AtomicInteger(200)
+
+    private fun answerLinkQuestion(socketId: String, payloadJson: String) {
+        val (subId, environmentId) = LINK_QUESTION.find(payloadJson)?.destructured ?: return
+        if (linkAnswersLeft.getAndDecrement() <= 0) return
+        registeredInboundFrameListener?.invoke(environmentId, socketId, """{"type":"host_status","subId":"$subId"}""")
     }
 
     val ingestedRawFrames: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
@@ -543,3 +563,5 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         registeredSocketOpenPathListener = listener
     }
 }
+
+private val LINK_QUESTION = Regex("\"subId\":\"((?:link-check|keepalive)-(.+)-\\d+)\"")

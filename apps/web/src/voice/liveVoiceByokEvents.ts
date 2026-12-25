@@ -36,7 +36,7 @@ const fitsV2Proposal = (text: string) => [...text].length <= 240 && text.split("
 export function wireByokDataChannel(
   dataChannel: RTCDataChannel,
   mode: LiveVoiceMode,
-  initialItems: readonly LiveVoiceInitialItem[],
+  initialItems: () => readonly LiveVoiceInitialItem[],
   callbacks: ByokDataChannelCallbacks,
 ): ByokChannelHandle {
   let currentReplyId: string | null = null;
@@ -73,7 +73,7 @@ export function wireByokDataChannel(
       });
     }
     // v2: the history is the host's; the page's own items would repeat it.
-    for (const item of callbacks.forward ? [] : initialItems) {
+    for (const item of callbacks.forward ? [] : initialItems()) {
       sendByokDataChannelJson(dataChannel, {
         type: "conversation.item.create",
         item: {

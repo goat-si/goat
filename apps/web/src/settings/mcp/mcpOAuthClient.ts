@@ -42,7 +42,8 @@ export interface McpOAuthStore {
   subscribe(listener: () => void): () => void;
   getSnapshot(): McpOAuthSnapshot;
   refresh(): Promise<void>;
-  signIn(server: string, clientId?: string): Promise<boolean>;
+  /** accountId: the connector account to sign in, when the server has more than one. */
+  signIn(server: string, clientId?: string, accountId?: string): Promise<boolean>;
   signOut(server: string): Promise<boolean>;
 }
 
@@ -215,7 +216,7 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
     }
   }
 
-  async function signIn(server: string, clientId?: string): Promise<boolean> {
+  async function signIn(server: string, clientId?: string, accountId?: string): Promise<boolean> {
     const config = deps.config();
     if (!config || snapshot.busy) return false;
     // Before any await: a plain browser opens its tab only during the click.
@@ -223,9 +224,10 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
     let handedOver = false;
     set({ busy: server, failure: null });
     try {
-      const body: { server: string; clientId?: string } = { server };
+      const body: { server: string; clientId?: string; accountId?: string } = { server };
       const trimmed = clientId?.trim();
       if (trimmed) body.clientId = trimmed;
+      if (accountId) body.accountId = accountId;
       const resp = await deps.fetch(route(config.baseUrl, "login"), {
         method: "POST",
         headers: headers(config.token, true),

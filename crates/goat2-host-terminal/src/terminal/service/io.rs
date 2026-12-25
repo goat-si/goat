@@ -1,5 +1,6 @@
 //! Listing, attaching, reading, writing and resizing this host's terminals.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -17,11 +18,12 @@ use super::super::lease::{
     TypingLeaseSnapshot,
 };
 use super::super::osc7501::{EffectiveProgramState, NativeAgentStatus, ProgramStateRecord};
+use super::super::ports;
 use super::attach::{AttachTask, attach_task};
 use super::{
-    AttachHandle, Attached, GridChange, LABEL_DATA, LABEL_THREAD, Subscription, TerminalCursor,
-    TerminalError, TerminalEvent, TerminalInfo, TerminalRead, TerminalService, Viewer, brain_holds,
-    check_address, queue_resize_frame,
+    AttachHandle, Attached, GridChange, LABEL_DATA, LABEL_THREAD, Subscription, TerminalActivity,
+    TerminalCursor, TerminalError, TerminalEvent, TerminalInfo, TerminalRead, TerminalService,
+    Viewer, brain_holds, check_address, queue_resize_frame,
 };
 
 impl AttachHandle {
@@ -710,6 +712,36 @@ impl TerminalService {
             });
         }
         Ok(effective)
+    }
+
+    /// What the programs of these terminals do, by address. A mirrored CLI's terminal is left out: it is not this
+    /// thread's own program.
+    pub async fn activity(&self, terminals: &[TerminalInfo]) -> HashMap<String, TerminalActivity> {
+        let own = || terminals.iter().filter(|info| !info.is_mirror);
+        let roots = own().filter(|info| info.live).filter_map(|info| info.pid);
+        let ports = ports::listening(roots.collect()).await;
+        let activity = |info: &TerminalInfo| {
+            if !info.live {
+                return TerminalActivity {
+                    ports: Some(Vec::new()),
+                    resume_announced: Some(false),
+                };
+            }
+            TerminalActivity {
+                ports: info.pid.and_then(|pid| ports.get(&pid).cloned()),
+                resume_announced: self.registered(&info.address).and_then(|attached| {
+                    attached
+                        .control
+                        .program_state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .resume_announced()
+                }),
+            }
+        };
+        own()
+            .map(|info| (info.address.clone(), activity(info)))
+            .collect()
     }
 
     /// Returns the current effective program state (native agent status or active OSC 7501 state).

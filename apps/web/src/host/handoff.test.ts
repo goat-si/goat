@@ -55,8 +55,9 @@ it("narrows hand-off targets with isKnownHandoffTarget", () => {
   const known = { kind: "browser", tabId: "tab-1" } as HandoffTarget;
   const desktop = { kind: "desktop", controlId: "control:1" } as HandoffTarget;
   const phone = { kind: "phone", deviceId: "00008110-001A" } as HandoffTarget;
+  const mcpSignIn = { kind: "mcp_sign_in", server: "linear" } as HandoffTarget;
   const unknown = JSON.parse('{"kind":"kiosk","kioskId":"kiosk-1"}') as HandoffTarget;
-  expect([isKnownHandoffTarget(known), isKnownHandoffTarget(desktop), isKnownHandoffTarget(phone), isKnownHandoffTarget(unknown)]).toEqual([true, true, true, false]);
+  expect([isKnownHandoffTarget(known), isKnownHandoffTarget(desktop), isKnownHandoffTarget(phone), isKnownHandoffTarget(mcpSignIn), isKnownHandoffTarget(unknown)]).toEqual([true, true, true, true, false]);
   expect(JSON.parse(JSON.stringify(unknown))).toEqual({ kind: "kiosk", kioskId: "kiosk-1" });
 });
 

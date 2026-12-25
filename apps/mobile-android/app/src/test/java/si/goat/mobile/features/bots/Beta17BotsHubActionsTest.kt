@@ -506,7 +506,7 @@ class Beta17BotsHubActionsTest {
             GoatBotMessageActionsResolver.formatQuotedReply("Line one\nLine two"),
         )
         val longText = "a".repeat(GoatBotMessageActionsCopy.MAX_QUOTE_CHARS + 50)
-        val quotedLong = GoatBotMessageActionsResolver.formatQuotedReply(longText)
+        val quotedLong = GoatBotMessageActionsResolver.formatQuotedReply(GoatBotMessageActionsResolver.quoteExcerpt(longText))
         assertTrue(quotedLong.startsWith("> "))
         assertTrue(quotedLong.endsWith("…\n\n"))
 

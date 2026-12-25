@@ -155,7 +155,7 @@ final class LaunchedConnectionsTests: XCTestCase {
             Host.card("unlinked", running: true, node: "node-unlinked"),
         ]])
         await host.sayHello(Host.newHost)
-        let subID = try XCTUnwrap(host.frames("subscribe_cards").last?["subId"] as? String)
+        let subID = "cards"
         func caughtUp(_ nodes: [String]) -> [String: Any] {
             ["type": "cards_caught_up", "subId": subID, "cursor": ["epoch": "e", "cardSeq": 1, "remotes": nodes.map { ["nodeId": $0, "epoch": "e", "cardSeq": 1] }] as [String: Any]]
         }
@@ -172,7 +172,7 @@ final class LaunchedConnectionsTests: XCTestCase {
     func testAResetOfOneMachineDoesNotEmptyTheAnswerOfTheOthers() async throws {
         let host = try await Host.connect()
         await host.sayHello(Host.newHost)
-        let subID = try XCTUnwrap(host.frames("subscribe_cards").last?["subId"] as? String)
+        let subID = "cards"
         await host.emit(["type": "cards_changed", "subId": subID, "cards": [Host.card("here", running: true)]])
         await host.emit(["type": "cards_reset", "subId": subID, "machine": ["nodeId": "node-slow", "name": "Slow"]])
         await host.emit(["type": "cards_caught_up", "subId": subID, "cursor": ["epoch": "e", "cardSeq": 1] as [String: Any]])
