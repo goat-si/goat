@@ -24,11 +24,11 @@ import {
 import { getLiveTimelineItems } from "./liveVoiceTimeline.ts";
 import { LIVE_CORRECTION_PREFIX, sendLiveVoiceCorrection } from "./liveVoiceCorrection.ts";
 import {
-  buildByokSessionInstructions,
   buildLiveVoiceInitialItems,
   redactVoiceContextText,
   wrapUntrustedWorkspaceContext,
 } from "./liveVoiceContext.ts";
+import { buildByokSessionInstructions } from "./liveVoiceTools.ts";
 
 import { FakeSocket } from "./voiceTestFakes.ts";
 

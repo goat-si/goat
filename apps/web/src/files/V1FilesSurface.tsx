@@ -438,8 +438,8 @@ export function V1FilesSurface({
     });
   // Intercept file tree drags in native capture phase BEFORE FileBrowserPanel's own capture dragstart
   // listener runs, so taking over with OS native startFileDrag never wedges dragMention.isDragInProgress().
-  useEffect(() => {
-    const aside = treeAsideRef.current;
+  const attachTree = (aside: HTMLElement | null) => {
+    treeAsideRef.current = aside;
     if (!aside || !treeOpen || isRemote || isExternalRoot) return;
     const onNativeTreeDragStart = (event: DragEvent) => {
       if (isRemote || isExternalRoot || !hasDesktopFileDrag()) return;
@@ -455,8 +455,11 @@ export function V1FilesSurface({
       void startDesktopFileDrag(absPath);
     };
     aside.addEventListener("dragstart", onNativeTreeDragStart, true);
-    return () => aside.removeEventListener("dragstart", onNativeTreeDragStart, true);
-  }, [cwd, isExternalRoot, isRemote, subRel, treeOpen]);
+    return () => {
+      treeAsideRef.current = null;
+      aside.removeEventListener("dragstart", onNativeTreeDragStart, true);
+    };
+  };
 
   const selectedDragPath =
     !isRemote && !isExternalRoot && selected
@@ -567,7 +570,7 @@ export function V1FilesSurface({
         )}
       </section>
       <aside
-        ref={treeAsideRef}
+        ref={attachTree}
         data-files-tree
         data-files-tree-open={treeOpen ? "true" : "false"}
         aria-hidden={!treeOpen}
