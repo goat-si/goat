@@ -15,7 +15,7 @@ import {
 } from "../files/hostFiles.ts";
 import { installForgePort, notifyWorkspaceMutation, type ForgePort } from "./forgePort.ts";
 import { GIT_STATUS_RETRY_DELAYS_MS, V1GitActionsControl } from "./V1GitActionsControl.tsx";
-import { __resetNewThreadDraftForTests, setNewThreadWorkspace } from "../newThreadDraft.ts";
+import { __resetNewThreadDraftForTests, beginNewThreadDraft, setNewThreadWorkspace } from "../newThreadDraft.ts";
 
 function baseGitStatus(insertions = 100, deletions = 2): GitStatusResult {
   return {
@@ -223,6 +223,123 @@ describe("V1GitActionsControl ChangesAction and live refresh", () => {
     if (action === "commit_push_pr") await type("Pull request title", "Named title");
     await press(dialog(), submit);
     expect(run).toHaveBeenCalledWith(expect.objectContaining({ action }), expect.anything());
+  });
+
+  it("keeps the typed message and title through Escape, Cancel, a failure and a closed card, for this thread and repository only", async () => {
+    const base = makePort(async () => baseGitStatus());
+    const run = vi.fn(base.runGitAction).mockRejectedValueOnce(new Error("remote said no"));
+    installForgePort({ ...base, runGitAction: run });
+    const typed = () => [field("Commit message")?.value, field("Pull request title")?.value];
+    await show("keeps-a");
+    await press(container, "Commit, push & PR");
+    await type("Commit message", "My message");
+    await type("Pull request title", "My title");
+    await act(async () => { dialog()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    await flush();
+    expect(field("Commit message")).toBeNull();
+
+    await press(container, "Commit, push & PR");
+    expect(typed()).toEqual(["My message", "My title"]);
+    await press(dialog(), "Cancel");
+
+    // Another thread, and another repository of this thread, start empty.
+    for (const [thread, repo] of [["keeps-b", "/repo"], ["keeps-a", "/other"]] as const) {
+      await show(thread, repo);
+      await press(container, "Commit, push & PR");
+      expect(typed(), thread + repo).toEqual(["", ""]);
+      await press(dialog(), "Cancel");
+    }
+
+    // The details card closes and opens again.
+    await act(async () => root.render(null));
+    await show("keeps-a");
+    await press(container, "Commit, push & PR");
+    expect(typed()).toEqual(["My message", "My title"]);
+    await press(dialog(), "Commit, push & PR");
+    expect(run).toHaveBeenCalledTimes(1);
+
+    // The first run failed: the text is still there. The second one succeeds and clears it.
+    await press(container, "Commit, push & PR");
+    expect(typed()).toEqual(["My message", "My title"]);
+    await press(dialog(), "Commit, push & PR");
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ commitMessage: "My message", prTitle: "My title" }), expect.anything());
+    await act(async () => root.render(null));
+    await show("keeps-a");
+    await press(container, "Commit, push & PR");
+    expect(typed()).toEqual(["", ""]);
+  });
+
+  it("starts the excluded files fresh when the dialog opens again", async () => {
+    const files = ["a.ts", "b.ts"].map((path) => ({ path, insertions: 1, deletions: 0 }));
+    const base = makePort(async () => ({ ...baseGitStatus(), behindCount: 1, workingTree: { rootPath: "/repo", files, insertions: 2, deletions: 0 } }));
+    const run = vi.fn(base.runGitAction);
+    installForgePort({ ...base, runGitAction: run });
+    await show("files");
+    await press(container, "Commit");
+    await type("Commit message", "Only a");
+    await press(dialog(), "Edit");
+    await act(async () => { dialog()!.querySelector<HTMLElement>('[aria-label="Include b.ts"]')!.click(); });
+    expect(dialog()?.textContent).toContain("Excluded");
+    await press(dialog(), "Cancel");
+    await press(container, "Commit");
+    expect(field("Commit message")?.value).toBe("Only a");
+    expect(dialog()?.textContent).not.toContain("Excluded");
+    await press(dialog(), "Commit");
+    expect(run.mock.calls[0]?.[0]).not.toHaveProperty("filePaths");
+  });
+
+  it("keeps a new thread's text for that draft only", async () => {
+    installForgePort(makePort(async () => ({ ...baseGitStatus(), behindCount: 1 })));
+    const draft = async () => {
+      await act(async () => root.render(<V1Boundary><V1GitActionsControl activeThreadRef={{ threadId: "goat2-new-thread" }} draftId="goat2-new-thread" gitCwd="/repo" displayMode="panel" /></V1Boundary>));
+      await flush();
+      await press(container, "Commit");
+    };
+    await draft();
+    await type("Commit message", "From the draft");
+    await press(dialog(), "Cancel");
+    await draft();
+    expect(field("Commit message")?.value).toBe("From the draft");
+    await press(dialog(), "Cancel");
+    await act(async () => beginNewThreadDraft({ intent: "explicit", machine: null }));
+    await draft();
+    expect(field("Commit message")?.value).toBe("");
+  });
+
+  it("never sends a kept title or description that its dialog does not show", async () => {
+    let status: GitStatusResult = { ...baseGitStatus(0, 0) };
+    const base = makePort(async () => status);
+    const run = vi.fn(base.runGitAction);
+    installForgePort({ ...base, runGitAction: run });
+    // Without text generation the title is asked for; with it the commit dialog of a base-choosing host hides it.
+    let generation: ((status: { gitTextGeneration?: boolean }) => void) | undefined;
+    const client = { setDocumentHidden: () => {}, getSnapshot: () => ({ state: { cards: {} } }), watchHostStatus: (callback: typeof generation) => { generation = callback; return () => {}; } } as unknown as HostClient;
+    const render = async () => {
+      await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId="hidden" gitCwd="/repo" displayMode="panel" /></V1Boundary></HostProvider>));
+      await flush();
+    };
+    await render();
+    await press(container, "Push & create PR");
+    await type("Pull request title", "Typed title");
+    await type("Pull request description", "Typed description");
+    await press(dialog(), "Cancel");
+    await press(container, "Push & create PR");
+    expect([field("Pull request title")?.value, field("Pull request description")?.value]).toEqual(["Typed title", "Typed description"]);
+    await press(dialog(), "Cancel");
+
+    status = { ...baseGitStatus() };
+    await act(async () => root.render(null));
+    await render();
+    await press(container, "Commit, push & PR");
+    await type("Commit message", "With a visible description");
+    expect(field("Pull request description")?.value).toBe("Typed description");
+    await act(async () => generation?.({ gitTextGeneration: true }));
+    expect(field("Pull request title")).toBeNull();
+    await press(dialog(), "Commit, push & PR");
+    const sent = run.mock.calls.at(-1)?.[0];
+    expect(sent).not.toHaveProperty("prTitle");
+    expect(sent).toMatchObject({ prBody: "Typed description" });
   });
 
   it("blocks new worktree draft writes and explains why", async () => {
