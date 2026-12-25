@@ -62,7 +62,11 @@ export function createOwnerHandover(outboxKey: (storageScope: string) => string)
       if (same && prior && owner) {
         priorOwnerStores.set(next, prior);
         next.adoptOutboxEntries(prior.entries);
-        if (next.storageScope !== prior.storageScope) prior.store.removeItem(outboxKey(prior.storageScope));
+        try {
+          if (next.storageScope !== prior.storageScope) prior.store.removeItem(outboxKey(prior.storageScope));
+        } catch {
+          // Storage refused: the old list stays behind, sealed under a credential no host has any more.
+        }
       }
       if (same) for (const deliver of typed) deliver(next);
       typed = [];

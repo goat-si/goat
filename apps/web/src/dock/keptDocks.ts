@@ -5,8 +5,9 @@
 // While a question is open the composer's draft IS its answer and the person's message waits here, so where that draft
 // outlives the page (a verified desktop owner's) this goes with it: one more entry of the composer draft store, with
 // its bounds, its writes and its rules between windows. Secret, sign-in and handoff cards never enter it.
+import { useSyncExternalStore } from "react";
 import type { PendingUserInputDraftAnswer } from "@goat2/client/user-input-draft";
-import { getComposerDraft, setComposerDraftText } from "../composer/composerDraftStore.ts";
+import { composerDraftLoading, getComposerDraft, setComposerDraftText, whenComposerDraftLoaded } from "../composer/composerDraftStore.ts";
 import type { HostClient } from "../host/client.ts";
 import { hostOwnerScopes } from "../host/hostIdentity.ts";
 import { joinTyped, registerTypedCarrier } from "../host/ownerHandover.ts";
@@ -22,6 +23,8 @@ export interface KeptDock {
   readonly shownMode: string | null;
   /** A dock that lists its requests: the open one and what is new, so coming back finds the same question open. */
   readonly arrivals?: PendingArrivals | undefined;
+  /** The person's own message in this chat now: the one set aside, else the composer's text. This page only. */
+  readonly own?: string | undefined;
   /** Puts the set-aside message back into the composer's draft, also after the chat is gone. */
   readonly restore?: ((message: string) => void) | undefined;
 }
@@ -36,6 +39,18 @@ export function dockKeys(client: HostClient, thread: ReadonlyArray<unknown>): { 
 export const keptDocks = new Map<string, KeptDock>();
 /** What the draft store held or got from this page, by draft key. */
 const storedHere = new Map<string, string>();
+
+/**
+ * The stored dock is still being read back (a long message set aside for a question). Until it is here nobody knows
+ * whether the composer's draft is an answer or a message: the dock takes, gives back and writes nothing.
+ */
+export function useDockLoading(draftKey: string | null | undefined): boolean {
+  return useSyncExternalStore(
+    (changed) => (draftKey && composerDraftLoading(draftKey) ? whenComposerDraftLoaded(draftKey, changed) : () => {}),
+    () => Boolean(draftKey) && composerDraftLoading(draftKey!),
+    () => false,
+  );
+}
 
 /** This page's kept dock, else the one the draft store holds under `draftKey` (none: nothing outlives the page). */
 export function keptDock(key: string, draftKey?: string | null): KeptDock | undefined {
@@ -85,13 +100,21 @@ registerTypedCarrier((from) => {
     if (dock.message !== null) dock.restore?.(dock.message);
     const settled: KeptDock = { drafts: dock.drafts, indexes: dock.indexes, message: null, shownMode: null };
     keepDock(key, settled, own.draftKey, null);
-    left.push({ thread, dock: settled });
+    left.push({ thread, dock: { ...settled, own: dock.own } });
   }
   return (to) => {
     for (const { thread, dock } of left) {
       const { key, draftKey } = dockKeys(to, thread);
-      const earlier = keptDock(key, draftKey);
-      keepDock(key, { drafts: joinAnswers(earlier?.drafts ?? {}, dock.drafts), indexes: { ...earlier?.indexes, ...dock.indexes }, message: null, shownMode: null }, draftKey, null);
+      const join = () => {
+        const earlier = keptDock(key, draftKey);
+        // The app quit while a question held the composer: the draft there is its answer, the message still waits here.
+        // "suspended" owns nothing, so the next commit puts either the open question's answer or the message in place.
+        const message = earlier?.message == null ? null : joinTyped(earlier.message, dock.own ?? "");
+        const drafts = joinAnswers(earlier?.drafts ?? {}, dock.drafts);
+        keepDock(key, { drafts, indexes: { ...earlier?.indexes, ...dock.indexes }, message, shownMode: message === null ? null : "suspended" }, draftKey, null);
+      };
+      if (draftKey) whenComposerDraftLoaded(draftKey, join);
+      else join();
     }
   };
 });

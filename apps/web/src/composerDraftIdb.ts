@@ -291,7 +291,7 @@ type PendingWrite = {
 };
 
 const pendingWrites = new Map<string, PendingWrite>();
-/** The newest entries of each draft whose write has not settled. */
+/** The newest entries of each draft that no commit holds yet, also when the disk refused them. */
 const unsettledWrites = new Map<string, ReadonlyArray<ComposerAttachmentDraftEntry>>();
 const localWriteRevision = new Map<string, number>();
 let writeChain: Promise<void> = Promise.resolve();
@@ -392,8 +392,9 @@ async function drainPersistenceWrites(): Promise<void> {
       tx.abort();
     }
     const written = await done;
+    if (!written) continue;
     for (const [key, write] of batch) if (unsettledWrites.get(key) === write.entries) unsettledWrites.delete(key);
-    if (written) broadcastWrites(batch);
+    broadcastWrites(batch);
   }
 }
 
@@ -410,6 +411,7 @@ async function adoptRemoteWrite(host: PersistenceHost, message: DraftWriteMessag
   if (newerLocalWrite()) return;
   const record = await readPersistedDraft(message.key);
   if (record === undefined || newerLocalWrite()) return;
+  unsettledWrites.delete(message.key);
   const observingClients = [...host.clients].filter((client) => {
     if (!ownsDraft(client, message.key)) return false;
     const held = host.drafts.get(client);

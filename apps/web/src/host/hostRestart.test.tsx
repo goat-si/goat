@@ -411,6 +411,58 @@ describe("an open question's answer and the message set aside for it", () => {
     expect(app.field()?.value).toBe("the message I was writing");
   });
 
+  it("keep the message set aside before a quit when the account is confirmed late, with what was typed meanwhile", async () => {
+    host.start();
+    const app = await asked(await renderer());
+    await app.input("the message I was writing");
+    const answered = ask();
+    host.stop();
+    host.start();
+    await app.pass(2_000);
+    await app.input("the staging cache");
+    expect(app.field()?.value).toBe("the staging cache");
+    app.close();
+
+    host.account = "network-error";
+    host.start();
+    const next = await asked(await renderer());
+    expect(next.asking()).toBe(true);
+    expect(next.field()?.value).toBe("");
+    await next.input("or the shared one");
+    host.account = "owner";
+    await next.pass(15_000);
+    expect(next.asking()).toBe(true);
+    expect(next.field()?.value).toBe("the staging cache\n\nor the shared one");
+    answered();
+    host.stop();
+    host.start();
+    await next.pass(2_000);
+    expect(next.asking()).toBe(false);
+    expect(next.field()?.value).toBe("the message I was writing");
+  });
+
+  it("keep a message typed before the late confirmation beside the one set aside, out of the answer", async () => {
+    host.start();
+    const app = await asked(await renderer());
+    await app.input("the message I was writing");
+    const answered = ask();
+    host.stop();
+    host.start();
+    await app.pass(2_000);
+    await app.input("the staging cache");
+    app.close();
+
+    answered();
+    host.account = "network-error";
+    host.start();
+    const next = await asked(await renderer());
+    expect(next.asking()).toBe(false);
+    await next.input("typed meanwhile");
+    host.account = "owner";
+    await next.pass(15_000);
+    expect(next.field()?.value).toBe("the message I was writing\n\ntyped meanwhile");
+  });
+
   it("are not shown to another account", async () => {
     host.start();
     ask();

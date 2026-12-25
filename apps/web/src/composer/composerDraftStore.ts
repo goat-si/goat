@@ -332,6 +332,16 @@ export function getComposerDraft(key: string): ComposerDraftEntry {
   return useComposerDraftStoreInternal.getState().byKey[key] ?? EMPTY_COMPOSER_DRAFT;
 }
 
+/** A long draft is still being read back from IndexedDB: `getComposerDraft` does not know it yet. */
+export function composerDraftLoading(key: string): boolean {
+  return persistence.loading(key);
+}
+
+/** Runs `run` once this draft is read back or cannot be, at once when nothing is loading. Returns a cancel. */
+export function whenComposerDraftLoaded(key: string, run: () => void): () => void {
+  return persistence.whenLoaded(key, run);
+}
+
 export function setComposerDraftText(
   key: string,
   update: string | ((current: string) => string),
@@ -477,24 +487,27 @@ export function clearComposerDraft(key: string): void {
 /**
  * What was typed under a client nobody was confirmed for goes to the window's next client. A draft that is already there
  * stays: its text comes first and the newly typed text after it, with the pastes, chips and records of both. A draft
- * has one recipient: the newer draft's.
+ * has one recipient: the newer draft's. An earlier draft that is still being read back is waited for.
  */
 registerTypedCarrier((from) => (to) => {
   const [before, after] = [hostDraftScope(from), hostDraftScope(to)];
   if (before === null || after === null) return;
   for (const [key, typed] of Object.entries(useComposerDraftStoreInternal.getState().byKey)) {
     if (!key.startsWith(`${before}:`)) continue;
-    updateKey(after + key.slice(before.length), (earlier) => ({
-      text: joinTyped(earlier.text, typed.text),
-      largePastes: [...earlier.largePastes, ...typed.largePastes.filter((chip) => !earlier.largePastes.some((known) => known.contentHash === chip.contentHash))],
-      contextRecords: mergeContextRecords(earlier.contextRecords ?? [], typed.contextRecords ?? []),
-      draftChips: {
-        pullRequestChips: [...(earlier.draftChips?.pullRequestChips ?? []), ...(typed.draftChips?.pullRequestChips ?? [])],
-        skillChips: [...(earlier.draftChips?.skillChips ?? []), ...(typed.draftChips?.skillChips ?? [])],
-      },
-      botTarget: typed.botTarget ?? null,
-    }), { immediatePersist: true });
-    clearComposerDraft(key);
+    const target = after + key.slice(before.length);
+    whenComposerDraftLoaded(target, () => {
+      updateKey(target, (earlier) => ({
+        text: joinTyped(earlier.text, typed.text),
+        largePastes: [...earlier.largePastes, ...typed.largePastes.filter((chip) => !earlier.largePastes.some((known) => known.contentHash === chip.contentHash))],
+        contextRecords: mergeContextRecords(earlier.contextRecords ?? [], typed.contextRecords ?? []),
+        draftChips: {
+          pullRequestChips: [...(earlier.draftChips?.pullRequestChips ?? []), ...(typed.draftChips?.pullRequestChips ?? [])],
+          skillChips: [...(earlier.draftChips?.skillChips ?? []), ...(typed.draftChips?.skillChips ?? [])],
+        },
+        botTarget: typed.botTarget ?? null,
+      }), { immediatePersist: true });
+      clearComposerDraft(key);
+    });
   }
 });
 
