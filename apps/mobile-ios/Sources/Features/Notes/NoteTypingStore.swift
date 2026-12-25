@@ -61,7 +61,14 @@ final class NoteTypingStore {
     }
 
     func record(for key: NoteDeliveryKey) -> NoteTypingRecord? {
-        if records[key] == nil, read.insert(key).inserted { records[key] = disk.record(for: key) }
+        guard records[key] == nil, !read.contains(key) else { return records[key] }
+        do {
+            records[key] = try disk.record(for: key)
+            read.insert(key)
+        } catch {
+            // A phone that was not unlocked yet cannot read its files, so this is tried again.
+            GoatCoreLog.warning("Unsaved note text could not be read back: \(type(of: error))")
+        }
         return records[key]
     }
 
@@ -130,17 +137,12 @@ private final class NoteTypingDisk: Sendable {
 
     private static func hash(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
 
-    func record(for key: NoteDeliveryKey) -> NoteTypingRecord? {
-        queue.sync {
+    func record(for key: NoteDeliveryKey) throws -> NoteTypingRecord? {
+        try queue.sync {
             let file = file(of: key)
             guard FileManager.default.fileExists(atPath: file.path) else { return nil }
-            do {
-                let record = try JSONDecoder().decode(NoteTypingRecord.self, from: Data(contentsOf: file))
-                return record.key == key ? record : nil
-            } catch {
-                GoatCoreLog.warning("Unsaved note text could not be read back: \(type(of: error))")
-                return nil
-            }
+            let record = try JSONDecoder().decode(NoteTypingRecord.self, from: Data(contentsOf: file))
+            return record.key == key ? record : nil
         }
     }
 

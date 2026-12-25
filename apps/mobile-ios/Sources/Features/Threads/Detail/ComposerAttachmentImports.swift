@@ -25,7 +25,8 @@ final class ComposerAttachmentImports {
 
     private(set) var items: [Item] = []
     @ObservationIgnored private var copies: [UUID: Task<URL?, any Error>] = [:]
-    @ObservationIgnored private var running: Task<Void, Never>?
+    /// The last pick of each chat. A download that hangs in one chat does not hold up another.
+    @ObservationIgnored private var running: [String: (pick: UUID, task: Task<Void, Never>)] = [:]
 
     /// Copies the files one after another, in the order they were picked, and hands each one over. The copy is deleted afterwards.
     @discardableResult
@@ -36,7 +37,7 @@ final class ComposerAttachmentImports {
     ) -> Task<Void, Never> {
         let queue = files.map { (item: Item(id: UUID(), isVideo: $0.isVideo, home: home), file: $0) }
         items += queue.map(\.item)
-        let earlier = running
+        let earlier = running[home]?.task, pick = UUID()
         let task = Task {
             await earlier?.value
             for (item, file) in queue where isWaiting(item.id) {
@@ -51,8 +52,9 @@ final class ComposerAttachmentImports {
                 }
                 if let url { try? FileManager.default.removeItem(at: url) }
             }
+            if running[home]?.pick == pick { running[home] = nil }
         }
-        running = task
+        running[home] = (pick, task)
         return task
     }
 

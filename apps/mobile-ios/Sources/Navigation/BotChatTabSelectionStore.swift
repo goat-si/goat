@@ -19,12 +19,6 @@ final class BotChatTabSelectionStore {
         var typed = ""
     }
 
-    /// What was typed or attached in a chat before the screen showed another one.
-    struct HeldDraft {
-        let text: String
-        let attachments: [ComposerAttachmentItem]
-    }
-
     static let shared = BotChatTabSelectionStore()
     /// A screen that never opened does not change its chat minutes later.
     static let lifetime: TimeInterval = 30
@@ -32,7 +26,8 @@ final class BotChatTabSelectionStore {
     private(set) var pending: Request?
     @ObservationIgnored private weak var screen: AnyObject?
     @ObservationIgnored private var sequence = 0
-    @ObservationIgnored private var held: [String: HeldDraft] = [:]
+    /// What was typed in a chat before a link moved the screen to another chat of the same bot.
+    @ObservationIgnored private var held: [String: String] = [:]
 
     func request(_ conversation: BotConversation, now: Date = Date()) {
         sequence += 1
@@ -65,18 +60,6 @@ final class BotChatTabSelectionStore {
 
     func note(typed text: String, for id: Int) { if pending?.id == id, pending?.typed != text { pending?.typed = text } }
 
-    func hold(_ draft: HeldDraft, for chat: String) { held[chat] = draft }
-    func takeDraft(for chat: String) -> HeldDraft? { held.removeValue(forKey: chat) }
-
-    /// Files of a chat that is not open, beside what is already held for it.
-    func keep(_ files: [ComposerAttachmentItem], for chat: String) {
-        guard !files.isEmpty else { return }
-        held[chat] = HeldDraft(text: held[chat]?.text ?? "", attachments: (held[chat]?.attachments ?? []) + files)
-    }
-
-    func takeAttachments(for chat: String) -> [ComposerAttachmentItem] {
-        guard let draft = held[chat] else { return [] }
-        held[chat] = draft.text.isEmpty ? nil : HeldDraft(text: draft.text, attachments: [])
-        return draft.attachments
-    }
+    func hold(_ text: String, for chat: String) { held[chat] = text }
+    func takeText(for chat: String) -> String? { held.removeValue(forKey: chat) }
 }

@@ -238,16 +238,20 @@ final class Build33PickedPhotoTests: XCTestCase {
     /// A camera photo is larger than a message takes, so it is made smaller first. It exists nowhere else.
     func testAPhotoBeingMadeSmallerStaysWithItsChat() async throws {
         let model = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
-        model.attachmentsBeingFitted = 1
-        let main = model.openAttachmentHome
+        // Too large and no picture, so its own chat has to hear about it.
+        let large = Data(count: GoatBotAttachmentLimits.maxImageBytes + 1)
+        model.stageData(large, fileName: "camera.jpg", mimeType: "image/jpeg", failureTitle: GoatBotChatCopy.takePhotoFailed)
+        XCTAssertEqual(model.attachmentsBeingFitted, 1)
         model.selectChat("chat-release")
         XCTAssertEqual(model.attachmentsBeingFitted, 0)
-        model.fittingEnded(in: main)
-        model.add(photo("camera"), to: main)
-        XCTAssertTrue(model.attachments.isEmpty)
+        let main = try XCTUnwrap(model.attachmentHome(of: model.generation - 1)).chat
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        // discipline-allow: test-fixed-sleep looks again until the photo is settled, with a deadline
+        while model.unsentFiles[main].beingFitted > 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertNil(model.attachmentAlert, "nothing about it in the other chat")
         model.selectChat("chat-main")
         XCTAssertEqual(model.attachmentsBeingFitted, 0)
-        XCTAssertEqual(model.attachments, [photo("camera")])
+        XCTAssertEqual(model.attachmentAlert?.title, GoatBotChatCopy.takePhotoFailed)
         await GoatBotFullTestHarness.settle(model)
     }
 
@@ -278,18 +282,78 @@ final class Build33PickedPhotoTests: XCTestCase {
         model.cancelAllTasks()
     }
 
-    /// The app's store outlives the bot's screen.
-    func testFilesOfAnotherChatOutliveTheScreen() async throws {
-        let store = BotChatTabSelectionStore()
-        let first = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
-        first.attachmentHomes.store = store
-        first.attachments = [photo("kept")]
-        first.selectChat("chat-release")
-        await GoatBotFullTestHarness.settle(first)
+    /// Going back to the list of bots closes the screen, and the bot opens with a new model.
+    private func screen(_ files: GoatBotUnsentFiles) async -> GoatBotFullViewModel {
+        let model = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        model.unsentFiles = files
+        return model
+    }
 
-        let second = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
-        second.attachmentHomes.store = store
-        second.bringBackText(from: store)
-        XCTAssertEqual(second.attachments, [photo("kept")])
+    func testFilesOutliveTheScreen() async throws {
+        let files = GoatBotUnsentFiles()
+        var first: GoatBotFullViewModel? = await screen(files)
+        first?.stageData(Data("x".utf8), fileName: "a.txt", mimeType: "text/plain", failureTitle: GoatBotChatCopy.attachFailed)
+        let staged = try XCTUnwrap(first?.attachments.first)
+        first?.cancelAllTasks()
+        first = nil
+
+        let second = await screen(files)
+        XCTAssertEqual(second.attachments, [staged])
+        XCTAssertEqual(try words(of: staged), "x")
+        XCTAssertTrue(second.canSubmit)
+        second.selectChat("chat-release")
+        XCTAssertEqual(second.attachments, [])
+        await GoatBotFullTestHarness.settle(second)
+    }
+
+    /// Review round 1: the reopened chat did not know about the photo, so its words went alone.
+    func testAReopenedChatStillWaitsForItsPhoto() async throws {
+        let files = GoatBotUnsentFiles()
+        var first: GoatBotFullViewModel? = await screen(files)
+        let copying = first?.importPickedFiles([library.pick("photo"), library.pick("lost")])
+        first?.cancelAllTasks()
+        first = nil
+
+        let second = await screen(files)
+        second.composerText = "Look at this"
+        XCTAssertEqual(second.pendingAttachmentImports.count, 2)
+        XCTAssertFalse(second.canSubmit)
+        second.sendWithComposerTriggers()
+        XCTAssertEqual(second.composerText, "Look at this")
+        try await library.arrive("photo")
+        await library.fail("lost", NotDownloaded())
+        await copying?.value
+        XCTAssertEqual(try second.attachments.map(words), ["photo"])
+        XCTAssertEqual(second.attachmentAlert?.message, "The photo could not be downloaded.")
+        XCTAssertTrue(second.canSubmit)
+    }
+
+    func testASlowPhotoInOneChatDoesNotHoldUpAnother() async throws {
+        let model = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        let slow = model.importPickedFiles([library.pick("slow")])
+        model.selectChat("chat-release")
+        let quick = model.importPickedFiles([library.pick("quick")])
+        try await library.arrive("quick")
+        await quick?.value
+        XCTAssertEqual(try model.attachments.map(words), ["quick"])
+        try await library.arrive("slow")
+        await slow?.value
+        await GoatBotFullTestHarness.settle(model)
+    }
+
+    func testARemovedComputerTakesItsFilesAlong() async throws {
+        let files = GoatBotUnsentFiles()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("b33-removed-\(UUID().uuidString).txt")
+        try Data("x".utf8).write(to: file)
+        let item = ComposerAttachmentItem(id: "a", fileName: "a.txt", mimeType: "text/plain", sizeLabel: "1 KB", localURI: file.absoluteString)
+        let gone = GoatBotFullViewModel.chatKeyPrefix(machineID: "env") + "main\nthr", kept = GoatBotFullViewModel.chatKeyPrefix(machineID: "env2") + "main\nthr"
+        files[gone].attachments = [item]
+        files[kept].attachments = [photo("kept")]
+        files.imports.start([library.pick("late")], home: gone) { _ in XCTFail("nobody wants it any more") }
+        files.removeAll(machineID: "env")
+        XCTAssertTrue(files[gone].attachments.isEmpty)
+        XCTAssertEqual(files.imports.items, [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(files[kept].attachments, [photo("kept")])
     }
 }

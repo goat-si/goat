@@ -86,18 +86,14 @@ extension GoatBotFullViewModel {
 
     /// Puts back what was typed in this chat before a link left it. The draft store brings the words back by itself.
     func restoreHeldDraft(from store: BotChatTabSelectionStore = .shared) {
-        guard let key = chatDraftKey, draftStore != nil || composerText.isEmpty, let draft = store.takeDraft(for: key) else { return }
-        if draftStore == nil { composerText = draft.text }
-        attachments = draft.attachments + attachments
+        guard draftStore == nil, let key = chatDraftKey, composerText.isEmpty, let text = store.takeText(for: key) else { return }
+        composerText = text
     }
 
     private func holdDraft(in store: BotChatTabSelectionStore) {
         // A second copy of words the draft store keeps would come back after they were sent.
-        let text = draftStore == nil ? composerText : ""
-        guard let key = chatDraftKey, !text.isEmpty || !attachments.isEmpty else { return }
-        store.hold(.init(text: text, attachments: attachments), for: key)
-        // The change of chat deletes the files of attachments that are still listed.
-        attachments = []
+        guard draftStore == nil, let key = chatDraftKey, !composerText.isEmpty else { return }
+        store.hold(composerText, for: key)
     }
 
     /// A link's prompt, by the rules of the thread page (`ComposerDraftStore.applyLinkedPrompt`).
@@ -116,12 +112,15 @@ extension GoatBotFullViewModel {
         }
     }
 
-    /// Names the open chat for its held draft and its link notice.
+    /// Names the open chat for its held draft, its unsent files and its link notice.
     var chatDraftKey: String? {
         guard let bot, let chatID else { return nil }
-        return ["bot-chat", bot.machineID ?? "", HostScopedThreadID.rawThreadID(from: bot.id), HostScopedThreadID.rawThreadID(from: chatID)]
-            .joined(separator: "\n")
+        return Self.chatKeyPrefix(machineID: bot.machineID ?? "")
+            + [bot.id, chatID].map(HostScopedThreadID.rawThreadID(from:)).joined(separator: "\n")
     }
+
+    /// What the keys of a computer's bot chats start with.
+    static func chatKeyPrefix(machineID: String) -> String { "bot-chat\n\(machineID)\n" }
 }
 
 /// Says above the composer that a link wrote the message, as the thread page does.

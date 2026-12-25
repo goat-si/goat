@@ -350,8 +350,8 @@ extension GoatBotFullViewModel {
 
     /// A pick that failed before staging (camera unavailable, unreadable photo).
     public func reportAttachmentFailure(title: String, message: String, expectedGeneration: Int? = nil) {
-        if let expectedGeneration, expectedGeneration != generation { return }
-        attachmentAlert = GoatBotAlertMessage(title: title, message: message)
+        guard let home = attachmentHome(of: expectedGeneration) else { return }
+        unsentFiles[home.chat].alert = GoatBotAlertMessage(title: title, message: message)
     }
 
     static func mimeType(for url: URL) -> String {

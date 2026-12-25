@@ -47,8 +47,9 @@ enum GoatBotAttachmentPreparation {
 
 extension GoatBotFullViewModel {
     /// Copies picked files into the chat's staging folder (RN pickComposerFiles), under the RN count and image limits.
-    public func stageFiles(_ urls: [URL], expectedGeneration: Int? = nil) {
-        guard let home = attachmentHome(of: expectedGeneration) else { return }
+    public func stageFiles(_ urls: [URL]) { stageFiles(urls, in: openAttachmentHome) }
+
+    func stageFiles(_ urls: [URL], in home: GoatBotAttachmentHome) {
         for url in urls {
             let accessing = url.startAccessingSecurityScopedResource()
             defer { if accessing { url.stopAccessingSecurityScopedResource() } }
@@ -60,8 +61,7 @@ extension GoatBotFullViewModel {
                     throw GoatBotAttachmentPreparation.fileTooLarge(maxUploadBytes: home.maxUploadBytes)
                 }
                 stageData(
-                    try Data(contentsOf: url), fileName: name, mimeType: mimeType, failureTitle: GoatBotChatCopy.attachFailed,
-                    expectedGeneration: expectedGeneration
+                    try Data(contentsOf: url), fileName: name, mimeType: mimeType, failureTitle: GoatBotChatCopy.attachFailed, in: home
                 )
             } catch {
                 showAttachmentFailure(error, name: name, title: GoatBotChatCopy.attachFailed, in: home)
@@ -74,8 +74,13 @@ extension GoatBotFullViewModel {
     /// time, away from the main thread. Send waits for it.
     public func stageData(_ data: Data, fileName: String, mimeType: String, failureTitle: String, expectedGeneration: Int? = nil) {
         guard let home = attachmentHome(of: expectedGeneration) else { return }
-        guard !isOpen(home) || attachments.count + attachmentsBeingFitted < GoatBotAttachmentLimits.maxCount else {
-            attachmentAlert = GoatBotAlertMessage(
+        stageData(data, fileName: fileName, mimeType: mimeType, failureTitle: failureTitle, in: home)
+    }
+
+    private func stageData(_ data: Data, fileName: String, mimeType: String, failureTitle: String, in home: GoatBotAttachmentHome) {
+        let waiting = unsentFiles[home.chat]
+        guard waiting.attachments.count + waiting.beingFitted < GoatBotAttachmentLimits.maxCount else {
+            unsentFiles[home.chat].alert = GoatBotAlertMessage(
                 title: failureTitle,
                 message: BotL10n.chatAttachmentLimit(GoatBotAttachmentLimits.maxCount, GoatL10n.activeLocale)
             )
@@ -90,12 +95,12 @@ extension GoatBotFullViewModel {
             }
             return
         }
-        fittingStarted(in: home)
+        unsentFiles[home.chat].beingFitted += 1
         Task { [self] in
             let result = await Task.detached(priority: .userInitiated) {
                 Result { try GoatBotAttachmentPreparation.prepare(data: data, fileName: fileName, mimeType: mimeType, maxUploadBytes: limit) }
             }.value
-            fittingEnded(in: home)
+            unsentFiles[home.chat].beingFitted = max(0, unsentFiles[home.chat].beingFitted - 1)
             do { try keep(result.get(), in: home) } catch { showAttachmentFailure(error, name: fileName, title: failureTitle, in: home) }
         }
     }
@@ -108,26 +113,24 @@ extension GoatBotFullViewModel {
         let safeName = prepared.fileName.replacingOccurrences(of: "/", with: "_")
         let staged = folder.appendingPathComponent(GoatBotOutbox.fileName(id: key, original: safeName))
         try prepared.data.write(to: staged, options: .atomic)
-        add(
+        unsentFiles[home.chat].attachments.append(
             ComposerAttachmentItem(
                 id: "att-\(key)",
                 fileName: safeName,
                 mimeType: prepared.mimeType,
                 sizeLabel: ByteCountFormatter.string(fromByteCount: Int64(prepared.data.count), countStyle: .file),
                 localURI: staged.absoluteString
-            ),
-            to: home
+            )
         )
     }
 
     private func showAttachmentFailure(_ error: any Error, name: String, title: String, in home: GoatBotAttachmentHome) {
-        guard isOpen(home) else { return }
         let name = name.trimmingCharacters(in: .whitespaces).isEmpty ? "file" : name, locale = GoatL10n.activeLocale
         let message = switch error {
         case GoatBotAttachmentPreparationFailure.imageTooLarge: BotL10n.chatImageTooLarge(name, locale)
         case GoatBotAttachmentPreparationFailure.fileTooLarge(let limit): BotL10n.chatFileTooLarge(name, limit / (1024 * 1024), locale)
         default: BotL10n.failedToRead(name, locale)
         }
-        attachmentAlert = GoatBotAlertMessage(title: title, message: message)
+        unsentFiles[home.chat].alert = GoatBotAlertMessage(title: title, message: message)
     }
 }
