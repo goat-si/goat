@@ -167,3 +167,35 @@ async fn a_message_sent_during_the_card_sync_is_answered_before_the_rest_of_the_
     assert_eq!(before, Vec::<String>::new());
     phone.assert_all_cards().await;
 }
+
+/// `client-ping/1` measures the link: its answer passes the limit and both queues, with nothing confirmed.
+#[tokio::test]
+async fn a_client_ping_is_answered_before_anything_queued() {
+    let mut phone = behind_on_cards().await;
+    send(
+        &mut phone.socket,
+        json!({"type":"transport_negotiate","offer":["client-ping/1"]}),
+    )
+    .await;
+    send(
+        &mut phone.socket,
+        json!({"type":"client_ping","id":7,"clientTsMs":1_234}),
+    )
+    .await;
+    let mut answers = Vec::new();
+    while answers.len() < 2 {
+        let (kind, frame, _) = read(&mut phone.socket).await;
+        if kind == "ping" {
+            phone.pings.push(frame);
+        } else {
+            answers.push(frame);
+        }
+    }
+    assert_eq!(answers[0]["granted"], json!(["client-ping/1"]));
+    assert_eq!(answers[1]["type"], "client_pong");
+    assert_eq!(
+        (&answers[1]["id"], &answers[1]["clientTsMs"]),
+        (&json!(7), &json!(1_234))
+    );
+    phone.assert_all_cards().await;
+}

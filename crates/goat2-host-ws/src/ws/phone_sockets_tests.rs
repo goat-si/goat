@@ -59,7 +59,26 @@ async fn an_older_socket_that_answers_outlives_a_silent_one() {
     let (mut older, mut silent, phones, server, _tmp) = two_sockets().await;
     answer_ping(&mut older).await;
     let mut newest = another_socket(&older).await;
-    answer_ping(&mut older).await;
+    // Any message is an answer. A phone that measures the link says this one at that moment.
+    send(
+        &mut older,
+        json!({"type":"client_ping","id":1,"clientTsMs":1}),
+    )
+    .await;
+    let mut kinds = Vec::new();
+    while kinds.len() < 2 {
+        let frame = tokio::time::timeout(LONG, older.next()).await.unwrap();
+        let frame: serde_json::Value =
+            serde_json::from_str(&frame.unwrap().unwrap().into_text().unwrap()).unwrap();
+        kinds.push(frame["type"].as_str().unwrap().to_owned());
+    }
+    kinds.sort();
+    assert_eq!(kinds, ["client_pong", "ping"]);
+    send(
+        &mut older,
+        json!({"type":"client_ping","id":2,"clientTsMs":2}),
+    )
+    .await;
     tokio::time::timeout(LONG, async {
         while let Some(Ok(frame)) = silent.next().await {
             assert!(frame.into_text().unwrap().contains("\"ping\""));
@@ -67,6 +86,13 @@ async fn an_older_socket_that_answers_outlives_a_silent_one() {
     })
     .await
     .expect("the silent socket is still open");
+    let pong = tokio::time::timeout(LONG, next_frame(&mut older))
+        .await
+        .unwrap();
+    assert_eq!(
+        (&pong["type"], &pong["id"]),
+        (&json!("client_pong"), &json!(2))
+    );
     for socket in [&mut older, &mut newest] {
         send(socket, json!({"type":"transport_negotiate","offer":[]})).await;
         let reply = tokio::time::timeout(LONG, next_frame(socket))
