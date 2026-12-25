@@ -385,6 +385,10 @@ fn build_url(
     }
     if let Some(Value::Object(extra)) = request.query_from.as_ref().and_then(|name| args.get(name))
     {
+        // By name, so one call is one address: a JSON object keeps the caller's order when serde_json's
+        // `preserve_order` is on, as it is in a whole-workspace build.
+        let mut extra: Vec<_> = extra.iter().collect();
+        extra.sort_unstable_by_key(|(key, _)| *key);
         for (key, value) in extra {
             if super::validate::is_request_override(key) {
                 return Err(format!(
