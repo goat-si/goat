@@ -63,7 +63,10 @@ Baseline 009d00126f. Found by reading the code:
     overtaken answer above would look like this.
 - Observed on f842bda1c8: native ratchets and discipline 0 findings.
 - Review round 1 on 6bd742f5e4: 0 P0, 1 P1. 470e2de465 answers it.
-- Review round 2 on f842bda1c8: the same P1 was still open for a large page behind a small one. The commit after 89ccca01c0 answers it and the P2s.
+- Review round 2 on f842bda1c8: the same P1 was still open for a large page behind a small one. 6d45ff33be answers it and the P2s.
+- Check of 6d45ff33be by the same reviewer, from the source: 0 P0, 0 P1. Its two P2s, a gap that stayed open because smaller pages read fewer lines and a
+  test that waited for a read nobody asked for, are answered in the commit after it.
+- Reported by the build lane, macOS, 054d98cf4c: warnings-as-errors build exit 0. Focused suite 525 tests, 1 skipped, 0 failed.
 
 NOT RUN: build and tests of the newest commit, the full suite, the iOS type-check, a failing run without the fix for the pictures, the overtaken answer
 and the answers to review round 2, a simulator, a physical phone, a throttled network and real 5G.
@@ -71,3 +74,5 @@ and the answers to review round 2, a simulator, a physical phone, a throttled ne
 ## Open Gaps
 
 - The transport could say when it last received bytes. A probe would then never close a connection that a large page is still using.
+- After several closures within 120 s a dead connection can stay unnoticed for about 46 s, in a rare order of events about 68 s.
+- Bot chats number their pages under one lock for the whole app, which also covers saving a page.

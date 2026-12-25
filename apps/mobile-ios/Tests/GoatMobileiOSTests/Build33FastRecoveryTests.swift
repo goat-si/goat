@@ -116,6 +116,8 @@ final class Build33FastRecoveryTests: XCTestCase {
             MainActor.assumeIsolated { vm.handleLiveThreadNotification(info) }
         }
         defer { NotificationCenter.default.removeObserver(token) }
+        // The thread is on screen, so a new connection reads it again.
+        client.surfaceLock.withLock { client.focusedThreadSurface = .thread(environmentID: "env-1", threadID: "thr-1") }
         host.bridge.setLog(SlowNetHost.messages(1...1_500))
         host.bridge.holdsOlderPages = true
         await vm.refreshInPlace(afterSave: false, isAsked: true)

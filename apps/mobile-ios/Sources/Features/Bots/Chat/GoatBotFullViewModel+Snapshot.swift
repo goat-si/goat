@@ -6,7 +6,8 @@ extension GoatBotFullViewModel {
         if let order = snapshot.readOrder {
             // A later read was faster. This one would take its messages off the screen.
             guard order >= shownReadOrder else { return }
-            shownReadOrder = order
+            // A page without readable lines leaves the messages as they are.
+            if !snapshot.hasNoLines { shownReadOrder = order }
         }
         let mergedRows = snapshot.isWindow ? windowRows(after: snapshot, isOlder: false) : Self.reconcileSnapshotRows(
             existing: rows,
