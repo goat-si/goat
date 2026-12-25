@@ -37,7 +37,13 @@ const fn argument(index: u32) -> u32 {
 pub fn build_vault_fence_seccomp(arch: SeccompArch) -> SeccompFilterPlan {
     let mut denied_syscalls = syscalls::vault_fence_syscalls(arch).to_vec();
     denied_syscalls.sort_unstable();
-    let mut program = compile_seccomp_bpf(arch, &denied_syscalls, false, None, false);
+    let mut program = compile_seccomp_bpf(
+        arch,
+        &denied_syscalls,
+        false,
+        None,
+        super::SocketRule::Unrestricted,
+    );
     // The final "allow" comes back at the end. Until then the accumulator holds the syscall number.
     program.pop();
 

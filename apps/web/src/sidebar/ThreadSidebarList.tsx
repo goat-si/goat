@@ -2,7 +2,8 @@
 // SidebarLaunchGroup, Priority holds, Snoozed & Threads shelves, and createSidebarListMotion. Cards become v1 shells in cardShell.ts.
 import { cardProjectLabel } from "@goat2/contracts-rs";
 import { projectOf, pruneProjectCache } from "./sidebarProjectCache.ts";
-import { useProjectLaunchFold } from "./useProjectLaunchFold.ts";
+import { useLaunchRows } from "./useProjectLaunchFold.ts";
+import { heldUnreadOf, heldUnreadUnder, readHeldUnread } from "./heldLaunches.ts";
 import { useListProps, type ShownProps } from "./useSidebarListProps.ts";
 import { runPriorityRead } from "./runPriorityRead.ts";
 import { useSidebarRowActions } from "./useSidebarRowActions.ts";
@@ -63,6 +64,7 @@ import { CustomSnoozeDialogHost } from "../components/CustomSnoozeDialogHost.tsx
 import { TooltipProvider } from "../components/ui/tooltip.tsx";
 import { useClientSettings } from "../hooks/useSettings.ts";
 import { useNavigate } from "../npm-shims/tanstack-react-router";
+import { hasThreadsBelow } from "./threadCleanupStore.ts";
 import { delegatedChildMenuItems, openSidebarThreadMenu, pinnedReorderAllowed, stopDelegatedChildThread } from "./threadMenu.ts";
 import { useRemoteThreadCommandsFlag } from "../host/remoteThreadCommands.ts";
 import { openSubagent } from "./subagentIndex.ts";
@@ -191,13 +193,16 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // The header's project scope (v1 projectScopeKeys) arranges finished history; active work stays listed
   // (v1 isInSidebarProjectScope). Search combines v1's title matches with live host message matches (Sidebar.tsx:972-978, 1095-1140).
   const search = useThreadSidebarSearch();
-  const isSearching = search.query.trim().length > 0;
+  // The archived view searches archived titles itself, so the live list does not search while it is open.
+  const archivedOnly = useSidebarArchivedOnly();
+  const isSearching = !archivedOnly && search.query.trim().length > 0;
   const [shownMessageOrder, setShownMessageOrder] = useState<ShownOrder | null>(null);
   const hostClient = useOptionalHostClient();
   const threadParent = useThreadParent(hostClient, cards, cardByKey, localNodeId, props.onError, props.onOpenThread);
   const pager = hostClient?.projectPages;
   const pages = useSidebarPages(pager);
   const launchPages = useSidebarLaunchPages(pager);
+  const heldUnread = heldUnreadOf(launchPages);
   const budgets = useProjectBudgets();
   const artifactFeed = useSidebarArtifactFeed(hostClient, cards); // GOAT Artifacts P1-D: the "Artifacts (N)" rows
   const threadGroups = useKeptThreadGroups(hostClient); // P15-6 (#5498): projects view sections, "Move to section"
@@ -207,7 +212,6 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const projectsSidebarEnabled = useClientSettings((s) => s.projectsSidebarEnabled);
   const extraGroupMode = useSidebarExtraGroupMode();
-  const archivedOnly = useSidebarArchivedOnly();
   const baseSidebarView = props.sidebarView ?? (projectsSidebarEnabled ? "projects" : "activity");
   const effectiveGroupMode = resolveSidebarGroupMode(baseSidebarView === "projects", extraGroupMode);
   const isGroupedNonActivity = effectiveGroupMode !== "goat";
@@ -243,7 +247,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const memberPages = scopedKeys === null ? pages : pages.filter(page => scopedKeys.has(pageScope(page)));
   const launchHeld = launchPages.some((page) => page.remaining > 0);
   const threadSearch = usePagedThreadSearch(memberPages.some((page) => page.remaining > 0) || launchHeld ? pager : undefined,
-    search.query, scopedProjectIds, memberPages, shellsData.shells, scopedKeys, launchHeld);
+    archivedOnly ? "" : search.query, scopedProjectIds, memberPages, shellsData.shells, scopedKeys, launchHeld);
   useEffect(() => { if (widensScope) clearThreadSidebarScope(); }, [widensScope]);
   // The reveal is spent once the open thread is listed (v1 completes it when the open row mounts), so a scope the person
   // chooses afterwards is never widened again by the same route; a route whose card has not arrived yet keeps it pending.
@@ -272,6 +276,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       projectScopeKey,
       sidebarThreadSortOrder,
       releaseVersion,
+      heldUnread,
       holds,
       releasedKeys,
       releasingKeys,
@@ -286,7 +291,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     now, nowMs, visible, attentionByOwnerKey, sectionByKey,
     priorityRows, sortedPins, snoozedRows, activeRows, threads, urgentKeys,
   } = partition;
-  const { fold, launchSummaryByParentKey } = useProjectLaunchFold(partition, effectiveGroupMode === "project" && !isSearching && !archivedOnly, cardByKey, keyOf);
+  const { fold, launchSummaryByParentKey, remaining, loadMore } = useLaunchRows(partition, effectiveGroupMode === "project" && !isSearching && !archivedOnly, cardByKey, keyOf, pager, launchPages);
   const childAttentionOf = (key: string) => attentionByOwnerKey.get(key) ?? liftedChildAttention(fold.liftByKey.get(key));
   const activeRootKey = launchRootKey(fold, activeKey);
 
@@ -342,7 +347,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     }),
   );
   const searchResultsKey = `${searchResultIds.join("\n")}\0${threadSearch.query}\0${[...searchResultFinds.entries()].map(([id, f]) => `${id}:${f.query}:${f.start?.entryId ?? ""}`).join("|")}`;
-  useLayoutEffect(() => { publishThreadSidebarResults(searchResultIds, searchResultFinds); }, [searchResultsKey]);
+  useLayoutEffect(() => { if (!archivedOnly) publishThreadSidebarResults(searchResultIds, searchResultFinds); }, [searchResultsKey, archivedOnly]);
 
   // Grouped views without a Priority section (Project, Status, None) isolate ALL non-snoozed pinned roots into Pinned
   // via partition.allSortedPins (maintained incrementally in sidebarPartitionCache.ts with O(1) read here).
@@ -370,15 +375,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // every row drops its sort transform.
   const [pinContextDrag, setPinContextDrag] = useState(false);
   const settledOrder = props.foldOpen ? shelf.listed : shelf.rendered;
-  const launchPage = (key: string) => {
-    const card = cardByKey.get(key);
-    return card ? launchPages.find((page) => page.parentThreadId === card.id && page.nodeId === card.machine?.nodeId) : undefined;
-  };
-  const remaining = (key: string) => launchPage(key)?.remaining ?? 0;
-  const groups = useLaunchGroupShowMore(fold, activeKey, launchSummaryByParentKey, (key) => {
-    const card = cardByKey.get(key);
-    if (card && remaining(key) > 0) void pager?.nextChildren(card.id, card.machine?.nodeId);
-  });
+  const groups = useLaunchGroupShowMore(fold, activeKey, launchSummaryByParentKey, loadMore);
   const shownChildrenOf = groups.shownChildren;
   // PERF-P0-05: the launched threads folded out of sight keep the cards the list has through their routine frames.
   usePublishFoldedOutOfSight({ roots: fold.roots, childrenByParentKey: fold.childrenByParentKey, isExpanded: groups.isExpanded, shownChildrenOf, keyOf, machineOf: (key) => cardByKey.get(key)?.machine, searching: isSearching });
@@ -394,7 +391,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         snoozedOpen: props.snoozedOpen,
         settledRows: shelf.rendered, settledControls: shelf.controls, settledOrder,
         settledCount: shelf.count, foldOpen: props.foldOpen, keyOf, openKey: openKeyOf,
-        launch: { layout: rowLayout, childrenByParentKey: fold.childrenByParentKey, shownChildren: shownChildrenOf, sectionOf: foldedSectionOf, remaining },
+        launch: { layout: rowLayout, childrenByParentKey: fold.childrenByParentKey, shownChildren: shownChildrenOf, sectionOf: foldedSectionOf, remaining, isExpanded: groups.isExpanded },
         isUnread: (key) => cardByKey.get(key)?.unread === true,
       })
     : null;
@@ -519,7 +516,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     const card = cardByKey.get(key);
     if (!card) return;
     openSidebarThreadMenu({
-      card, position, fromSearch: from === true, isActiveThread: key === selectedKey, projectGroups, scopeKeys: search.scopeKeys,
+      card, position, fromSearch: from === true, isActiveThread: key === selectedKey, threadsBelow: hasThreadsBelow(card, cards), projectGroups, scopeKeys: search.scopeKeys,
       setScopeKeys: setThreadSidebarScopeKeys, hostClient, forkingRef,
       threadParent: threadParent.menu(key, card),
       onNewTopSection: setNewSectionMember,
@@ -683,7 +680,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const clearPlan = () => withFolded(clearOf(priorityRows, useUiStateStore.getState().threadLastVisitedAtById));
   // withFoldedUnseen visits every row's folded unread work and releases a row held only by it, so: Mark all read does
   // something when a row is a target or has folded unread work; Clear read when a row is released or held only by it.
-  const hasFoldedUnseen = (row: EnvironmentThreadShell) => foldedUnseenUnder(fold, keyOf(row)).length > 0;
+  const heldUnder = (row: EnvironmentThreadShell) => heldUnreadUnder(fold, heldUnread, keyOf(row), keyOf);
+  const hasFoldedUnseen = (row: EnvironmentThreadShell) => foldedUnseenUnder(fold, keyOf(row)).length > 0 || heldUnder(row).length > 0;
   // Per row, cached by shell (and, for Clear read, the child-attention flag v1's plan reads): an unchanged row is not asked
   // again on the next update (mesh-30).
   const markable = (row: EnvironmentThreadShell) => {
@@ -703,16 +701,20 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   };
   const canMarkAllRead = priorityRows.some((row) => markable(row) || hasFoldedUnseen(row));
   const canClearRead = priorityRows.some((row) => clearable(row) || (hasFoldedUnseen(row) && ownRank(row) === null));
-  const runRead = (plan: ThreadPriorityReadPlan<EnvironmentThreadShell>) => runPriorityRead(plan, {
-    releasingKeys: releasingKeys.current,
-    releasedKeys: releasedKeys.current,
-    ranks: () => partitionCacheRef.current?.rankOf,
-    keyOf,
-    storeKeyOf: (thread) => threadKey(thread.id as string, cardByKeyRef.current.get(keyOf(thread))?.machine),
-    takePendingCards: props.takePendingCards,
-    redraw: () => setReleaseVersion((v) => v + 1),
-    markThreadsRead: props.onMarkThreadsRead,
-  });
+  const runRead = (base: ThreadPriorityReadPlan<EnvironmentThreadShell>) => {
+    const heldRows = priorityRows.flatMap((row) => { const keys = heldUnder(row); return keys.length > 0 ? [{ row, key: keyOf(row), launchers: keys.flatMap((key) => cardByKey.get(key) ?? []) }] : []; });
+    const plan = { ...base, releaseKeys: [...new Set([...base.releaseKeys, ...heldRows.flatMap(({ row, key }) => (ownRank(row) === null ? [key] : []))])] };
+    runPriorityRead(plan, {
+      releasingKeys: releasingKeys.current,
+      releasedKeys: releasedKeys.current,
+      ranks: () => partitionCacheRef.current?.rankOf,
+      keyOf,
+      storeKeyOf: (thread) => threadKey(thread.id as string, cardByKeyRef.current.get(keyOf(thread))?.machine),
+      takePendingCards: props.takePendingCards,
+      redraw: () => setReleaseVersion((v) => v + 1),
+      markThreadsRead: props.onMarkThreadsRead,
+    }, heldRows.length > 0 ? readHeldUnread(heldRows, pager, props.onMarkThreadsRead) : undefined);
+  };
   // Unread is the --signal-unread dot (DESIGN.md §4.3); virtualized rows use data-goat2-unread in sidebar.css (O(1)),
   // grouped views emit bounded rules only for their windowed rows, and Activity non-virtualized mode checks only drawn rows.
   const unreadRules = (() => {
@@ -793,6 +795,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             scopedKeys={scopedKeys}
             projectLookup={projectLookup}
             sidebarThreadSortOrder={sidebarThreadSortOrder}
+            query={search.query}
+            highlightedIndex={activeResultIndex(search)}
             onOpenThread={props.onOpenThread}
             onError={props.onError}
           />
@@ -888,7 +892,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             renderThreadRow={renderRow}
             launchAnchor={launchAnchor}
             onShowMore={more}
-            extraData={{ rowLayout, detailLine, rowSlots, launchSummaryByParentKey, activeKey, openedChildKey: openedChild ? threadKey(openedChild.child.id, openedChild.child.machine) : null, stoppingDelegatedChildKey, renaming, pinDrop, pinContextDrag, canMarkAllRead, canClearRead, providerEntries, timestampFormat, remoteHueKey: remoteHues.key }}
+            extraData={{ rowLayout, detailLine, rowSlots, launchSummaryByParentKey, launchPages, activeKey, openedChildKey: openedChild ? threadKey(openedChild.child.id, openedChild.child.machine) : null, stoppingDelegatedChildKey, renaming, pinDrop, pinContextDrag, canMarkAllRead, canClearRead, providerEntries, timestampFormat, remoteHueKey: remoteHues.key }}
           />
         ) : (
         <ul ref={attachList} role="presentation" data-goat2-thread-list="" data-sidebar-view="activity" className="relative flex min-w-0 flex-1 flex-col gap-px px-1">

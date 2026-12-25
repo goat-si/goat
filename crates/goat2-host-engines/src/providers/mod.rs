@@ -159,6 +159,7 @@ pub mod binary_identity;
 pub mod bot_api_confined;
 pub mod capability_manifest;
 pub mod catalog_cache;
+pub mod cli_scan;
 pub mod cloud_accounts;
 pub mod codex_hooks;
 mod entries;
@@ -168,6 +169,7 @@ pub mod fence_choices;
 mod fence_install;
 #[cfg(all(test, unix))]
 mod fence_support_tests;
+mod host_skills;
 pub mod install_recipes;
 mod installer_output;
 mod instances;
@@ -505,6 +507,8 @@ pub struct Providers {
     /// Installs this host runs with a vendor's installer for drivers that do not install
     /// themselves ([install_recipes]).
     recipe_installs: Arc<install_recipes::RecipeInstalls>,
+    /// Set once the host stops with nobody watching: no install starts after that. Held while one starts.
+    installs_closed: tokio::sync::Mutex<bool>,
     /// Serializes per-flow auth-barrier acquisition and release so concurrent responses cannot
     /// bypass an in-progress session stop.
     auth_barrier_gate: tokio::sync::Mutex<()>,
@@ -516,6 +520,8 @@ pub struct Providers {
     managed_path: PathBuf,
     /// Serializes writes to `<dataDir>/provider-catalog-cache.json` across concurrent probe tasks.
     catalog_cache_writer: tokio::sync::Mutex<()>,
+    /// One reload of the host's skills at a time, so an older listing never lands last.
+    host_skills_reload: tokio::sync::Mutex<()>,
     /// Per driver: admission of an install or a removal, one at a time ([lifecycle]), and the
     /// drivers whose CLI is being removed (an install waits for none and is refused meanwhile).
     lifecycle_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -629,6 +635,7 @@ impl Providers {
             )),
             managed_path: data_dir.join(lifecycle::MANAGED_FILE),
             catalog_cache_writer: tokio::sync::Mutex::new(()),
+            host_skills_reload: tokio::sync::Mutex::new(()),
             lifecycle_gates: Mutex::default(),
             auth_gates: Mutex::default(),
             removing: Mutex::default(),
@@ -679,6 +686,7 @@ impl Providers {
             routes: Mutex::new(routes::RouteTable::default()),
             routes_version: watch::channel(0).0,
             recipe_installs: Arc::default(),
+            installs_closed: Default::default(),
             auth_barrier_gate: tokio::sync::Mutex::new(()),
             install_recipes_enabled: std::sync::atomic::AtomicBool::new(false),
         }

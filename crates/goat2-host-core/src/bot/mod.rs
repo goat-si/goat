@@ -111,8 +111,8 @@ pub(crate) fn start(host: &Host) {
 pub fn engine_steers(host: &Host, card: &ThreadCard) -> bool {
     host.inner
         .providers
-        .factory_for_start(card.engine.provider_instance_id.as_str())
-        .is_ok_and(|(factory, _, _)| factory.capabilities().turns.supports_active_steering)
+        .startable(card.engine.provider_instance_id.as_str())
+        .is_ok_and(|(factory, _)| factory.capabilities().turns.supports_active_steering)
 }
 
 /// Hook (accept): the mode of a person's message to a bot. GOAT 2 decision (owner 2026-11-28):

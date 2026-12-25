@@ -262,6 +262,7 @@ impl<'a> Rules<'a> {
                 if removed {
                     e.engine_locator = None;
                     e.blob = None;
+                    e.full_item = None;
                 }
             }
             LogEvent::RequestOpened(e) => {
@@ -434,10 +435,13 @@ impl Rules<'_> {
                     && !matches!(created_by, Actor::Agent | Actor::System)
                     && *creation_source != CreationSource::Mcp
                 {
-                    if let Some(own) = self.own_words(text) {
+                    // Rewritten: a blob with the text as it was goes too.
+                    let own = self.own_words(text);
+                    let rewritten = own.is_some();
+                    if let Some(own) = own {
                         *text = own;
                     }
-                    return false;
+                    return rewritten;
                 }
                 *text = gone();
                 attachments.clear();

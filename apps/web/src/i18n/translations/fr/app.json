@@ -55,5 +55,11 @@
   "app.hostStartRelaunchHint": "Corrigez le problème, puis quittez GOAT et rouvrez-le pour réessayer.",
   "app.loading": "Chargement…",
   "app.loadingBots": "Chargement des bots…",
-  "app.reload": "Recharger"
+  "app.reload": "Recharger",
+  "app.spinner": "Chargement",
+  "app.toast.copyError": "Copier l’erreur",
+  "app.toast.copyFailed": "Échec de la copie",
+  "app.toast.dismiss": "Fermer la notification",
+  "app.toast.errorCopied": "Erreur copiée",
+  "app.toast.showDetails": "Afficher les détails"
 }

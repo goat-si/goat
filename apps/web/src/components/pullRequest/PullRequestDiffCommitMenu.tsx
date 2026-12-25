@@ -11,6 +11,8 @@ import {
   DropdownMenuItem,
 } from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { useWebT } from "../../i18n/index";
+import "../../i18n/groups/prDetail";
 
 export function PullRequestDiffCommitMenu({
   commits: orderedCommits,
@@ -25,14 +27,15 @@ export function PullRequestDiffCommitMenu({
   readonly onSelectedCommitChange: (oid: string | null) => void;
   readonly onShowMore: () => void;
 }) {
+  const t = useWebT();
   const selectedCommit = orderedCommits.find((entry) => entry.oid === commit);
-  const scopeLabel = selectedCommit ? selectedCommit.messageHeadline : "All commits";
+  const scopeLabel = selectedCommit ? selectedCommit.messageHeadline : t("prDetail.allCommits");
   return orderedCommits.length > 0 ? (
     <DropdownMenu>
       <DropdownMenuTrigger
         render={<Button size="xs" variant="secondary" />}
         className="min-w-0 max-w-64 shrink-[999]"
-        aria-label={`Diff scope: ${scopeLabel}`}
+        aria-label={t("prDetail.diffScope", { scope: scopeLabel })}
       >
         <span className={cn("truncate", selectedCommit && "hidden @xl:inline")}>{scopeLabel}</span>
         {selectedCommit ? (
@@ -46,7 +49,7 @@ export function PullRequestDiffCommitMenu({
           onValueChange={(value) => onSelectedCommitChange(value === "all" ? null : value)}
         >
           <DropdownMenuRadioItem value="all" closeOnClick>
-            <span>All commits</span>
+            <span>{t("prDetail.allCommits")}</span>
           </DropdownMenuRadioItem>
           {orderedCommits.slice(0, visibleCommitCount).map((entry) => (
             <DropdownMenuRadioItem key={entry.oid} value={entry.oid} closeOnClick>
@@ -67,7 +70,7 @@ export function PullRequestDiffCommitMenu({
         {orderedCommits.length > visibleCommitCount ? (
           <DropdownMenuItem closeOnClick={false} onClick={onShowMore}>
             <span className="text-muted-foreground">
-              Show more ({orderedCommits.length - visibleCommitCount} left)
+              {t("prDetail.showMoreCommits", { count: orderedCommits.length - visibleCommitCount })}
             </span>
           </DropdownMenuItem>
         ) : null}

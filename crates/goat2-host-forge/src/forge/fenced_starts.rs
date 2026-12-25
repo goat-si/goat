@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use goat2_engine_api::spawn_guard::NoConsoleWindow;
+use goat2_engine_api::spawn_guard::{NoConsoleWindow, ProcessTree};
 use goat2_engine_api::vault_fence::{FenceStartError, PrivateFolder, installed};
 use goat2_host_kit::fenced_start::{fenced_command, find_for_work, log_refusal, private_folder};
 use tokio::process::Child;
@@ -15,6 +15,8 @@ use tokio::process::Child;
 /// A program that runs, and whether that is behind the fence.
 pub(crate) struct Started {
     pub(crate) child: Child,
+    /// On Windows all it started, which has no fence. Empty elsewhere.
+    pub(crate) tree: ProcessTree,
     pub(crate) is_fenced: bool,
 }
 
@@ -41,7 +43,7 @@ pub(crate) async fn start(
     private: &[&Path],
     keep_stdin: bool,
     configure: impl Fn(&mut Command),
-    plain: impl FnOnce(&mut tokio::process::Command) -> io::Result<Child>,
+    plain: impl FnOnce(&mut tokio::process::Command) -> io::Result<(Child, ProcessTree)>,
 ) -> io::Result<Started> {
     start_while(
         || true,
@@ -65,7 +67,7 @@ pub(crate) async fn start_while(
     private: &[&Path],
     keep_stdin: bool,
     configure: impl Fn(&mut Command),
-    plain: impl FnOnce(&mut tokio::process::Command) -> io::Result<Child>,
+    plain: impl FnOnce(&mut tokio::process::Command) -> io::Result<(Child, ProcessTree)>,
 ) -> io::Result<Started> {
     let name = program
         .file_name()
@@ -81,9 +83,10 @@ pub(crate) async fn start_while(
         let mut command = Command::new(&found.path);
         command.no_console_window();
         configure(&mut command);
-        let child = plain(&mut command.into())?;
+        let (child, tree) = plain(&mut command.into())?;
         return Ok(Started {
             child,
+            tree,
             is_fenced: false,
         });
     };
@@ -101,6 +104,7 @@ pub(crate) async fn start_while(
     }
     Ok(Started {
         child,
+        tree: ProcessTree::default(),
         is_fenced: true,
     })
 }

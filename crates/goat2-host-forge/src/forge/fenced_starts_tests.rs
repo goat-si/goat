@@ -20,13 +20,14 @@ fn program(folder: &Path) -> PathBuf {
     path
 }
 
-fn plain(command: &mut tokio::process::Command) -> io::Result<Child> {
+fn plain(command: &mut tokio::process::Command) -> io::Result<(Child, ProcessTree)> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
     goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+        .map(|child| (child, ProcessTree::default()))
 }
 
 async fn said(started: io::Result<Started>) -> (String, Option<i32>, bool) {
@@ -65,7 +66,7 @@ async fn both_starts_have_the_same_setup_and_a_refusal_starts_nothing() {
         assert_eq!(fence.asked().len(), 1);
         assert_eq!(fence.starts().len(), 1);
     }
-    let never = |_: &mut tokio::process::Command| -> io::Result<Child> {
+    let never = |_: &mut tokio::process::Command| -> io::Result<(Child, ProcessTree)> {
         panic!("a plain start although a fence is installed")
     };
     for fence in [

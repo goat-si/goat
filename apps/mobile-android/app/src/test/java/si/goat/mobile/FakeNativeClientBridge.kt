@@ -302,13 +302,15 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         sentRawTextFrames.add(socketId to payloadJson)
     }
 
+    val ingestedRawFrames: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
+
     override fun ingestRawFrame(
         environmentId: String,
         socketId: String,
         attachmentEpoch: Long,
         rawJson: String,
         nowMs: Long,
-    ) = Unit
+    ) { ingestedRawFrames += rawJson }
 
     override fun compiledRelays(): List<String> = PenChannel.DEFAULT_RELEASE_RELAYS
 

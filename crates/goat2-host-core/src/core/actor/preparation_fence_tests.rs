@@ -106,7 +106,7 @@ async fn idle_delete_refuses_inflight_preparation() {
     let actor = host.actor(&id).unwrap();
     begin_attempt(&actor, preparing_workspace(dir.path())).await;
     let refusal = host
-        .delete_idle_thread_maybe_receipt(&id)
+        .delete_idle_thread_maybe_receipt(&id, Default::default())
         .await
         .unwrap_err();
     assert_eq!(refusal.code, Reason::NotAllowed);

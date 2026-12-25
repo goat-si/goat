@@ -39,6 +39,7 @@ impl LiveFleetBackend {
             windows_path: None,
             checked_installs: Mutex::new(HashMap::new()),
             running_updates: Arc::new(Mutex::new(HashSet::new())),
+            installs_closed: Default::default(),
             staged_server: Mutex::new(None),
             update_wait: Duration::from_secs(240),
             // The coordinator's 30-second host deadline must fire first so an unanswered
@@ -289,7 +290,7 @@ impl LiveFleetBackend {
             .kill_on_drop(true);
         let output = tokio::time::timeout(
             timeout,
-            goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+            goat2_engine_api::spawn_guard::tokio_output_in_tree(&mut cmd),
         )
         .await
         .map_err(|_| format!("command `{name}` timed out after {}s", timeout.as_secs()))?
@@ -408,7 +409,7 @@ impl LiveFleetBackend {
                 &data_dir.join("server-update.log"),
                 not_after_ms,
                 Some(crate::service::auto_update::DialogRelease {
-                    go_file: &go_arg,
+                    go_file: Some(&go_arg),
                     interrupt_running,
                 }),
             )
@@ -467,19 +468,18 @@ impl LiveFleetBackend {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-        let output = async {
-            let child = goat2_host_kit::fenced_start::spawn_behind_fence(&mut cmd).await?;
-            child.wait_with_output().await
-        };
-        let output = tokio::time::timeout(timeout, output)
-            .await
-            .map_err(|_| {
-                format!(
-                    "SSH command to `{host}` timed out after {}s",
-                    timeout.as_secs()
-                )
-            })?
-            .map_err(|e| format!("failed to invoke ssh for `{host}`: {e}"))?;
+        let output = tokio::time::timeout(
+            timeout,
+            goat2_host_kit::fenced_start::output_behind_fence(&mut cmd),
+        )
+        .await
+        .map_err(|_| {
+            format!(
+                "SSH command to `{host}` timed out after {}s",
+                timeout.as_secs()
+            )
+        })?
+        .map_err(|e| format!("failed to invoke ssh for `{host}`: {e}"))?;
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         Ok((output.status.success(), stdout, stderr))
@@ -552,7 +552,7 @@ impl LiveFleetBackend {
         // Spawned under the spawn lock (macOS close-on-exec race, docs/lanes/goat2_spawn_cloexec.md).
         let output = tokio::time::timeout(
             timeout,
-            goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+            goat2_engine_api::spawn_guard::tokio_output_in_tree(&mut cmd),
         )
         .await
         .map_err(|_| format!("the command timed out after {}s", timeout.as_secs()))?
@@ -593,6 +593,12 @@ impl LiveFleetBackend {
                 .running_updates
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
+            if self
+                .installs_closed
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err("GOAT is stopping for its own update".to_owned());
+            }
             if !running.insert(key.clone()) {
                 return Err(format!(
                     "an update of {row} on {} is still running; check again when it ends",
@@ -655,7 +661,7 @@ impl LiveFleetBackend {
             cmd.kill_on_drop(true);
             let output = tokio::time::timeout(
                 Duration::from_secs(60),
-                goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+                goat2_engine_api::spawn_guard::tokio_output_in_tree(&mut cmd),
             )
             .await
             .map_err(|_| {

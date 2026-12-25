@@ -2237,8 +2237,9 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + hubStandbyReplication and hubStandbyMachines (standby copies of bots, person only).
     // + the eight account settings (multi-account PR 1, person only).
     // + publicWebhookBaseUrl (#6402, person only).
+    // + automaticUpdateWindow (#7237, person only).
     // + vaultFenceEnabled (SV-6B, person only).
-    assert_eq!(descriptors.len(), 71);
+    assert_eq!(descriptors.len(), 72);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2268,6 +2269,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         worktree_cleanup: Some(WorktreeCleanup::Off),
         cli_proxy_endpoint: Some("http://127.0.0.1:8317".to_owned()),
         lan_connections: Some(false),
+        automatic_update_window: goat2_contracts::AutomaticUpdateWindow::new(240, 300),
         public_webhook_base_url: Some("https://hooks.example.com".to_owned()),
         direct_mode: Some(goat2_contracts::DirectMode::Tailnet),
         // Left out of the JSON while rust (its default).
@@ -2341,9 +2343,9 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // modelFavorites (#6330) made 36, penImpl (Phase 4a-1) 37, and keepAwakeDisplay 38.
     // hubStandbyReplication and hubStandbyMachines made 40.
     // The eight account settings made 48.
-    // publicWebhookBaseUrl (#6402) made 49.
-    // vaultFenceEnabled (SV-6B) made 50.
-    assert_eq!(person_count, 50);
+    // publicWebhookBaseUrl (#6402) made 49 and automaticUpdateWindow (#7237) 50.
+    // vaultFenceEnabled (SV-6B) made 51.
+    assert_eq!(person_count, 51);
 }
 
 #[test]
@@ -2481,6 +2483,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             pen_impl,
             automatic_runtime_updates,
             automatic_server_updates,
+            automatic_update_window,
             computer_use_enabled,
             show_agent_cursor,
             cursor_name_label,
@@ -2588,6 +2591,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(default_execution_machine.as_deref(), Some("hub"));
             assert_eq!(automatic_runtime_updates, None);
             assert_eq!(automatic_server_updates, None);
+            assert_eq!(automatic_update_window, None);
             assert_eq!(computer_use_enabled, Some(false));
             assert_eq!(show_agent_cursor, Some(false));
             assert_eq!(cursor_name_label, Some(CursorNameLabel::Always));

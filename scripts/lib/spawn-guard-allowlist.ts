@@ -23,4 +23,5 @@ export const SPAWN_GUARD_ALLOWLIST: Readonly<Record<string, { readonly maxMatche
   "crates/goat2-host-scheduler/src/gate_script.rs": { maxMatches: 1, reason: "name match only: FencedCommand::spawn takes the lock itself (goat2-engine-api vault_fence/command/start.rs)" },
   "crates/goat2-host-terminal/src/bg_process_fenced.rs": { maxMatches: 1, reason: "name match only: FencedCommand::spawn takes the lock itself (goat2-engine-api vault_fence/command/start.rs)" },
   "crates/goat2-host-worktree/src/worktree/setup_script/run.rs": { maxMatches: 2, reason: "name match only: FencedCommand::spawn takes the lock itself (goat2-engine-api vault_fence/command/start.rs)" },
+  "crates/goat2-sandbox/src/broker/linux_net.rs": { maxMatches: 1, reason: "Linux only (cfg target_os), where std makes the pair close-on-exec in one call; the launcher process has one thread, and this layer 0 crate cannot use goat2_engine_api" },
 };

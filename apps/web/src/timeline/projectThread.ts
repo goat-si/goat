@@ -20,6 +20,7 @@ import type { FirstSeen } from "../host/firstSeen.ts";
 import { ORCHESTRATION_V2_MAX_COMMAND_ACTIONS, ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, type OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import { isKnownTurnItem, type TurnItemKnown } from "@goat2/contracts-rs";
 import { botInputNotice, botNoticeText, hasSenderNote } from "@goat2/client/bot-input-notice";
+import { localizeAskAnswer } from "../i18n/askAnswerText.ts";
 import { webT } from "../i18n/index.ts";
 import type { ContentStreamKind, LineOf, LogLine, RequestOpened, TurnItem } from "../host/wire.ts";
 import { askAnswer } from "../host/askAnswer.ts";
@@ -481,9 +482,10 @@ export function projectGoat2Lines(
       else if (resolved.outcome === "withdrawn") status = webT("timeline.status.withdrawn");
       return webT("timeline.handoffRequested", { title, status });
     }
-    return resolved
-      ? `Asked: ${r.summary.split("\n")[0] ?? ""} · ${askAnswer(r, resolved)}`
-      : webT("ux.runtime.askWaiting", { question: r.summary.split("\n")[0] ?? "" });
+    const question = r.summary.split("\n")[0] ?? "";
+    const approval = r.kind === "approval";
+    if (!resolved) return webT(approval ? "ux.runtime.approvalWaiting" : "ux.runtime.askWaiting", { question });
+    return webT(approval ? "ux.runtime.approvalResolved" : "ux.runtime.askResolved", { question, answer: localizeAskAnswer(askAnswer(r, resolved)) });
   };
   const asks = new Map<string, { opened: RequestOpened; entry: Encoded }>();
   // Same open set as deriveThread: a checkpoint adds its fold, request.opened adds, request.resolved removes.

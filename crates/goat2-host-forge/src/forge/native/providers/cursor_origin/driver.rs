@@ -127,6 +127,7 @@ pub(super) async fn status(program: &str, cwd: &str) -> Value {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+            .map(|child| (child, goat2_engine_api::spawn_guard::ProcessTree::default()))
     };
     let (program, folder) = (std::path::Path::new(program), std::path::Path::new(cwd));
     let installed = if let Ok(started) =

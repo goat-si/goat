@@ -48,8 +48,8 @@ use service::*;
 use slot::*;
 pub use storage::StorageCommand;
 use storage::*;
-pub use thread::ThreadWaitArgs;
 use thread::*;
+pub use thread::{ThreadDeleteFinishedArgs, ThreadWaitArgs};
 pub use uninstall::UninstallArgs;
 use uninstall::*;
 /// Top-level usage text printed for `-h` / `--help`.
@@ -149,6 +149,7 @@ Commands:
   cloud wake <session_id> --allow-wake [--request-id <id>]
   cloud keep-awake <session_id> [--off] [--request-id <id>]
   cloud raise-budget <session_id> --max-cost-cents <n> --allow-wake [--request-id <id>]
+  doctor    (checks GOAT, its databases, the provider CLIs and this machine, and says how to fix what is wrong; exit 1 when something failed)
   doctor --reindex-threads    (GOAT 2 must not be running on the data folder)
   doctor --storage [--dry-run] [--days <n>]
   storage audit [--days <n>] [--cache-dir <path>]
@@ -161,6 +162,7 @@ Commands:
   repl guide
   wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
   thread wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
+  thread delete-finished <thread_id> [--include-unsaved] [--yes]    (lists the finished threads below it, deletes them with --yes)
   board status <board_id> [--machine <node_id_or_name>]
   board watch <board_id> [--machine <node_id_or_name>] [--after-seq <n>] [--timeout <secs>]
   board wake <board_id> [--member <id_or_alias>] [--urgent] [--machine <node_id_or_name>]
@@ -324,6 +326,8 @@ pub enum ChannelCommand {
 /// Subcommands for `goat2 doctor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DoctorCommand {
+    /// Look at everything and change nothing.
+    Check,
     /// Rebuild `cards.sqlite` from the thread folders (#5518).
     ReindexThreads,
     /// Move threads idle for `days` days (default 7) into cold storage: through the running host
@@ -508,6 +512,7 @@ pub enum CliCommand {
     Auth(AuthCommand),
     Repl(ReplCommand),
     ThreadWait(ThreadWaitArgs),
+    ThreadDeleteFinished(ThreadDeleteFinishedArgs),
     Board(BoardCommand),
     Doctor(DoctorCommand),
     Storage(StorageCommand),

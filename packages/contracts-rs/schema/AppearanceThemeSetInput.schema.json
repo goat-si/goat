@@ -54,6 +54,16 @@
             }
           ]
         },
+        "sidebarRowSlots": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SidebarRowSlots"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "sidebarStyle": {
           "anyOf": [
             {
@@ -175,25 +185,47 @@
       ],
       "type": "string"
     },
+    "EnvironmentThemeVariant": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "The colors of one appearance of a theme, and how it paints inline marks there. Reads as its color map.",
+      "properties": {
+        "marks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarksThemeConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Overrides the theme's own `marks`, field by field."
+        }
+      },
+      "type": "object"
+    },
     "EnvironmentThemeVariants": {
       "description": "Optional light/dark color role variants for an environment theme.",
       "properties": {
         "dark": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "type": [
-            "object",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentThemeVariant"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "light": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "type": [
-            "object",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentThemeVariant"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -203,6 +235,201 @@
       "description": "`layout.typography.fontScale`: multiplies the person's own text sizes. A finite number; the host clamps it to\n[MIN_FONT_SCALE]..=[MAX_FONT_SCALE].",
       "format": "double",
       "type": "number"
+    },
+    "InlineMarkColor": {
+      "description": "A hex color.",
+      "pattern": "^#([0-9A-Fa-f]{3,4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$",
+      "type": "string"
+    },
+    "InlineMarkIntensity": {
+      "description": "Which ranks are painted. The look of a rank never depends on it.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "No rank.",
+          "type": "string"
+        },
+        {
+          "const": "low",
+          "description": "Rank 1.",
+          "type": "string"
+        },
+        {
+          "const": "medium",
+          "description": "Ranks 1 and 2.",
+          "type": "string"
+        },
+        {
+          "const": "high",
+          "description": "Every rank.",
+          "type": "string"
+        }
+      ]
+    },
+    "InlineMarkRankColors": {
+      "description": "The color of a rank whose tone is neutral, by its number.",
+      "properties": {
+        "1": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "2": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "3": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "InlineMarkShape": {
+      "description": "How a painted mark is drawn.",
+      "oneOf": [
+        {
+          "const": "highlighter",
+          "description": "A fill behind the words, square at the ends.",
+          "type": "string"
+        },
+        {
+          "const": "plate",
+          "description": "A fill with small rounded corners.",
+          "type": "string"
+        },
+        {
+          "const": "band",
+          "description": "A fill as high as the line. A client whose design allows it adds a bar in the margin.",
+          "type": "string"
+        },
+        {
+          "const": "underline",
+          "description": "A line under the words. The text keeps its color.",
+          "type": "string"
+        },
+        {
+          "const": "pill",
+          "description": "A fill with round ends and an outline.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Plain text, for every rank.",
+          "type": "string"
+        }
+      ]
+    },
+    "InlineMarkToneColors": {
+      "description": "The color of each tone. `neutral` is the color of a rank that has none of its own.",
+      "properties": {
+        "danger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "good": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "neutral": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "warn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "InlineMarksThemeConfig": {
+      "description": "How a theme paints inline marks (`marks` of a theme, or of one of its variants). Every field is optional: what a\ntheme leaves out comes from the built-in look.",
+      "properties": {
+        "intensity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkIntensity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent is `low`."
+        },
+        "ranks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkRankColors"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shape": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkShape"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The shape of rank 1. Ranks 2 and 3 are always underlined, so nothing outshines the conclusion. Absent is\n`highlighter`."
+        },
+        "tones": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkToneColors"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
     },
     "LayoutChatWidth": {
       "description": "`layout.chatWidth`: the reading width of the timeline and composer. The person's own Chat width\nsetting wins over it when that setting is not its default.",
@@ -223,6 +450,30 @@
       ],
       "type": "string"
     },
+    "SidebarRowItem": {
+      "description": "One item of a sidebar thread row, with an optional width after a colon.",
+      "enum": [
+        "projectIcon",
+        "projectName",
+        "title",
+        "title:truncate",
+        "title:wrap",
+        "environment",
+        "environment:wide",
+        "environment:compact",
+        "branch",
+        "branch:wide",
+        "branch:compact",
+        "terminals",
+        "subagents",
+        "pullRequest",
+        "issues",
+        "agents",
+        "time",
+        "spacer"
+      ],
+      "type": "string"
+    },
     "SidebarRowLayout": {
       "description": "`layout.sidebarRowLayout`: thread rows in the sidebar. `slim` one line, `compact` two lines for active and\npinned threads and one for settled ones, `card` two-line cards for every thread. The person's own sidebar row\nsetting wins over it when that setting is not its default.",
       "enum": [
@@ -231,6 +482,51 @@
         "card"
       ],
       "type": "string"
+    },
+    "SidebarRowLine": {
+      "description": "A line [SidebarRowSlots::keep] names.",
+      "enum": [
+        "middle",
+        "bottom"
+      ],
+      "type": "string"
+    },
+    "SidebarRowSlots": {
+      "additionalProperties": false,
+      "description": "`layout.sidebarRowSlots`: which items a sidebar thread row draws on its three lines, left to right.\nEach item appears at most once, except `spacer` (at most [MAX_SIDEBAR_ROW_SPACERS], never hidden). The title\ncan never be hidden. `keep` names lines that stay even when nothing on them has a value. Empty is the default row.",
+      "properties": {
+        "bottom": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowItem"
+          },
+          "type": "array"
+        },
+        "hidden": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowItem"
+          },
+          "type": "array"
+        },
+        "keep": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowLine"
+          },
+          "type": "array"
+        },
+        "middle": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowItem"
+          },
+          "type": "array"
+        },
+        "top": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowItem"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
     },
     "SidebarStyle": {
       "description": "`layout.sidebarStyle`: sidebar row spacing.",
@@ -311,6 +607,17 @@
         }
       ],
       "description": "Layout slots; replaces the current layout (`{}` = defaults). Absent leaves it."
+    },
+    "marks": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/InlineMarksThemeConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "How the theme paints inline marks (`:mark[text]{rank=1 tone=good}`)."
     },
     "themeId": {
       "type": [

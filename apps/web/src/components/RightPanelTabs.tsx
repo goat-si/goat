@@ -224,7 +224,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
       onClick: props.onAddFiles,
     },
     {
-      label: t("settings.general.jump.diff"),
+      label: t("common.generalJumpDiff"),
       kind: "diff",
       icon: FileDiff,
       shortcut: "D",
@@ -251,7 +251,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
       onClick: props.onAddPullRequests,
     },
     {
-      label: t("settings.memory.sync.columnDevice"),
+      label: t("common.memorySyncColumnDevice"),
       kind: "device",
       icon: Smartphone,
       shortcut: "M",
@@ -324,7 +324,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
       items.push({ id: "open-full-thread", label: t("sideChat.overflow.openFullThread") });
     }
     items.push(
-      { id: "close", label: t("settings.memory.prompt.close") },
+      { id: "close", label: t("common.memoryPromptClose") },
       {
         id: "close-others",
         label: t("rightPanel.closeOthers"),

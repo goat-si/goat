@@ -33,19 +33,17 @@ describe("Live v2 targets", () => {
     const codexOnly = parseLiveV2Capabilities({ ...descriptor, transports: ["codex_webrtc"], providers: ["codex"] });
     try {
       localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
-      // Held on v1 by default: no Live controls or composer action come from this descriptor alone.
-      expect(liveV2Usable(codexOnly)).toBe(false);
-      expect(liveV2Usable(parseLiveV2Capabilities({ ...descriptor, transports: ["gemini_pcm"], providers: ["gemini"] }))).toBe(true);
-      localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");
       expect(liveV2Usable(codexOnly)).toBe(true);
+      expect(liveV2Usable(parseLiveV2Capabilities({ ...descriptor, transports: ["gemini_pcm"], providers: ["gemini"] }))).toBe(true);
+      // The kill switch takes every v2 route away.
+      localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "0");
+      expect(liveV2Usable(codexOnly)).toBe(false);
     } finally {
       localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
     }
   });
 
   it("keeps an explicit preference on its own provider and never switches provider by itself", () => {
-    // A browser that opted every route into v2 ("1"); the default holds OpenAI on v1 (liveVoiceV2Scope.test.ts).
-    localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");
     const caps = parseLiveV2Capabilities(threeRoutes);
     expect(pickLiveV2Transport("byok_realtime", caps)).toBe("openai_webrtc");
     expect(pickLiveV2Transport("composable_pipeline", caps)).toBe("local_stt");
@@ -55,28 +53,23 @@ describe("Live v2 targets", () => {
     expect(pickLiveV2Transport("auto", parseLiveV2Capabilities({ ...threeRoutes, transports: ["local_stt", "gemini_pcm"] }))).toBe("local_stt");
     expect(pickLiveV2Transport("auto", parseLiveV2Capabilities({ ...threeRoutes, unavailableReason: "overloaded" }))).toBeNull();
     expect(pickLiveV2Transport("auto", null)).toBeNull();
-    localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
   });
 
-  it("keeps the Codex and OpenAI routes on v1 unless this browser opted in, and never trades them for another provider", () => {
+  it("runs the Codex and OpenAI routes on v2 by default, whatever an older opt-in left behind, until the kill switch is set", () => {
     const codexFirst = parseLiveV2Capabilities({ ...descriptor, transports: ["codex_webrtc", "openai_webrtc", "local_stt"] });
     try {
-      localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
-      // Default: auto's first route is Codex, which stays on v1 (null), not OpenAI on v2.
-      expect(pickLiveV2Transport("auto", codexFirst)).toBeNull();
-      expect(pickLiveV2Transport("codex_webrtc_v3_byos", codexFirst)).toBeNull();
-      // OpenAI too: v2 turns its sends into host jobs this page cannot approve yet.
-      expect(pickLiveV2Transport("byok_realtime", codexFirst)).toBeNull();
-      expect(pickLiveV2Transport("auto", parseLiveV2Capabilities({ ...descriptor, transports: ["openai_webrtc", "local_stt"] }))).toBeNull();
-      expect(pickLiveV2Transport("composable_pipeline", codexFirst)).toBe("local_stt");
-      expect(pickLiveV2Transport("gemini_live", parseLiveV2Capabilities({ ...descriptor, transports: ["gemini_pcm"] }))).toBe("gemini_pcm");
-      localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");
-      expect(pickLiveV2Transport("auto", codexFirst)).toBe("codex_webrtc");
-      expect(pickLiveV2Transport("codex_webrtc_v3_byos", codexFirst)).toBe("codex_webrtc");
-      expect(pickLiveV2Transport("byok_realtime", codexFirst)).toBe("openai_webrtc");
-      // The kill switch wins over everything.
+      for (const stored of [null, "1"]) {
+        if (stored === null) localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
+        else localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, stored);
+        expect(pickLiveV2Transport("auto", codexFirst)).toBe("codex_webrtc");
+        expect(pickLiveV2Transport("codex_webrtc_v3_byos", codexFirst)).toBe("codex_webrtc");
+        expect(pickLiveV2Transport("byok_realtime", codexFirst)).toBe("openai_webrtc");
+        expect(pickLiveV2Transport("composable_pipeline", codexFirst)).toBe("local_stt");
+      }
       localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "0");
-      expect(pickLiveV2Transport("composable_pipeline", codexFirst)).toBeNull();
+      for (const preference of ["auto", "codex_webrtc_v3_byos", "byok_realtime", "composable_pipeline"] as const) {
+        expect(pickLiveV2Transport(preference, codexFirst)).toBeNull();
+      }
     } finally {
       localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
     }
@@ -412,7 +405,7 @@ describe("a running v2 call on a moving target (v2 host)", () => {
     expect(socket.controls().map((control) => (control as unknown as { kind: string }).kind)).not.toContain("typed_input");
   });
 
-  it("activates nothing once the opt-in is withdrawn while the start answer is read", async () => {
+  it("activates nothing once the kill switch is set while the start answer is read", async () => {
     localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");
     writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "byok_realtime" });
     const setRemoteDescription = vi.fn(async () => {});
@@ -440,8 +433,8 @@ describe("a running v2 call on a moving target (v2 host)", () => {
         if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("byok_realtime"));
         if (url.endsWith("/api/speech/live/v2/sessions")) {
           const answer = json(openaiStarted, 201);
-          // The person withdraws the opt-in while the host's answer is still being read.
-          return Object.assign(answer, { json: async () => (localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY), openaiStarted) });
+          // The person sets the kill switch while the host's answer is still being read.
+          return Object.assign(answer, { json: async () => (localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "0"), openaiStarted) });
         }
         if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
         return json({ ok: true });
@@ -452,8 +445,9 @@ describe("a running v2 call on a moving target (v2 host)", () => {
       for (let i = 0; i < 6; i += 1) await flushPromises();
       expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "transport_unavailable" });
       expect(setRemoteDescription).not.toHaveBeenCalled();
-      // The host's session is let go through its socket (attached and closed at once), never used.
-      expect(FakeSocket.instances.every((socket) => socket.sent.length === 0 && socket.readyState === 3)).toBe(true);
+      // The host's session is let go by its stop route. No socket is ever opened for it.
+      expect(FakeSocket.instances).toHaveLength(0);
+      expect(vi.mocked(fetch).mock.calls.some(([url, init]) => String(url).endsWith("/api/speech/live/v2/sessions/v2-1/stop") && init?.method === "POST")).toBe(true);
     } finally {
       delete (navigator as { mediaDevices?: unknown }).mediaDevices;
     }

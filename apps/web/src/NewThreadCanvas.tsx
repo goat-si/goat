@@ -26,8 +26,6 @@ import { useResolvedKeybindings } from "./keybindingsStore";
 import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, chooseNewThreadEnvMode, newThreadProject, setNewThreadWorkspace, setNewWorktreesStartFromOrigin, useNewThreadDraft } from "./newThreadDraft";
 import "./motion/microMotion.css";
 
-/** Fallback for the disconnected started-thread details surface. */
-export const GOAT2_SCRIPTS_UNAVAILABLE = "This connection cannot change project actions.";
 const NO_MACHINES: readonly never[] = [];
 
 export function NewThreadCanvas({ children }: { readonly children: ReactNode }) {

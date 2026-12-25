@@ -259,7 +259,7 @@ export function usePullRequestLinking(_environmentId: EnvironmentId | null | und
           stackedThreadToast({
             type: "error",
             title: failureTitle,
-            description: result.error?.message ?? "An error occurred.",
+            description: result.error?.message ?? webT("branchDelete.genericError"),
           }),
         );
         return false;

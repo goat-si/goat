@@ -95,6 +95,15 @@ pub(super) fn validate_declaration_strict(decl: &Declaration) -> Result<(), CssS
     // (including custom properties `--*`).
     scan_value_functions(&decl.raw_value, false)?;
 
+    // The checks below read the value as text, where an escaped quote or bracket would hide the rest of it.
+    if decl.raw_value.contains('\\') {
+        return Err(CssSanitizerRejection::new(
+            CssSanitizerErrorCode::CssParseError,
+            "A value in theme CSS cannot contain a backslash.",
+            Some(prop.to_owned()),
+        ));
+    }
+
     // Pass 4: Cap visual extents, reject transparent foregrounds, and restrict custom properties
     // to safe color tokens so allowed properties cannot cover or collapse UI.
     validate_allowed_property_value(prop, &decl.decoded_value)?;
@@ -168,25 +177,36 @@ pub(super) fn validate_allowed_property_value(
                 Some(prop.to_owned()),
             ));
         }
+        // A length beside the color would reach whatever property uses the variable.
+        let holds_length = strip_function_args(&lower)
+            .split(|c: char| c.is_ascii_whitespace() || c == ',' || c == '/')
+            .any(|token| split_number_and_unit(token).is_some());
+        if holds_length {
+            return Err(CssSanitizerRejection::new(
+                CssSanitizerErrorCode::ProtectedUiHidden,
+                format!("Custom property `{prop}` must hold a color and no length."),
+                Some(prop.to_owned()),
+            ));
+        }
+        if visible::is_ink_variable(prop) {
+            visible::check_ink(prop, &lower)?;
+        }
         return Ok(());
     }
 
     match prop {
-        "color" | "fill" | "stroke" => {
-            if let Some(rgba) = parse_css_color(clean)
-                && rgba.a < 0.2
-            {
-                return Err(CssSanitizerRejection::new(
-                    CssSanitizerErrorCode::ProtectedUiHidden,
-                    format!("Property `{prop}` cannot make text or icons transparent."),
-                    Some(clean.to_owned()),
-                ));
-            }
+        "color" | "fill" | "stroke" => visible::check_ink(prop, &lower)?,
+        // Borders of nested elements add up, and wide ones push Send and Stop out of the window.
+        "border" | "border-width" => {
+            visible::check_no_hidden_length(prop, &lower)?;
+            validate_bounded_lengths(prop, &lower, 0.0, 4.0, false)?;
         }
-        "outline" | "outline-width" | "border" | "border-width" => {
+        "outline" | "outline-width" => {
+            visible::check_no_hidden_length(prop, &lower)?;
             validate_bounded_lengths(prop, &lower, 0.0, 16.0, false)?;
         }
         "box-shadow" | "text-shadow" => {
+            visible::check_no_hidden_length(prop, &lower)?;
             validate_bounded_lengths(prop, &lower, -32.0, 32.0, false)?;
         }
         "letter-spacing" if lower != "normal" => {
@@ -292,8 +312,6 @@ pub(super) fn validate_line_height(lower: &str) -> Result<(), CssSanitizerReject
     let ok = match unit {
         "" => (1.0..=3.0).contains(&num),
         "px" => (12.0..=64.0).contains(&num),
-        "em" | "rem" => (0.8..=4.0).contains(&num),
-        "%" => (100.0..=300.0).contains(&num),
         _ => false,
     };
     if !num.is_finite() || !ok {
@@ -306,20 +324,37 @@ pub(super) fn validate_line_height(lower: &str) -> Result<(), CssSanitizerReject
     Ok(())
 }
 
+/// The value without what is inside its functions, except the fallback of var(): that is a value of its own.
 pub(super) fn strip_function_args(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    let mut depth = 0usize;
-    for ch in s.chars() {
+    // Whether each open bracket is a var() whose text still counts.
+    let mut open: Vec<bool> = Vec::new();
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
         match ch {
+            // A bracket inside a string opens and closes nothing.
+            '"' | '\'' => {
+                while let Some(inner) = chars.next() {
+                    if inner == '\\' {
+                        chars.next();
+                    } else if inner == ch {
+                        break;
+                    }
+                }
+            }
             '(' => {
-                depth += 1;
+                let counts = open.last().copied().unwrap_or(true);
+                let is_var = out.strip_suffix("var").is_some_and(|before| {
+                    !before.ends_with(|c: char| c.is_alphanumeric() || c == '-' || c == '_')
+                });
+                open.push(counts && is_var);
                 out.push(' ');
             }
             ')' => {
-                depth = depth.saturating_sub(1);
+                open.pop();
                 out.push(' ');
             }
-            _ if depth == 0 => out.push(ch),
+            _ if open.last().copied().unwrap_or(true) => out.push(ch),
             _ => {}
         }
     }

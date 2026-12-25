@@ -6,9 +6,11 @@ import {
   StarIcon,
   TriangleAlertIcon,
 } from "~/components/solar";
+import "../../i18n/groups/threadView.ts";
+import type { WebTranslationKey } from "../../i18n/index.ts";
 
 type GithubAlertPresentation = {
-  label: string;
+  labelKey: WebTranslationKey;
   Icon: typeof InfoIcon;
   surfaceClassName: string;
   titleClassName: string;
@@ -16,37 +18,37 @@ type GithubAlertPresentation = {
 
 const PRESENTATIONS: Record<string, GithubAlertPresentation> = {
   insight: {
-    label: "Insight",
+    labelKey: "threadView.alertInsight",
     Icon: StarIcon,
     surfaceClassName: "border-(--border-subtle) bg-(--surface-code-well)",
     titleClassName: "text-info-foreground",
   },
   note: {
-    label: "Note",
+    labelKey: "threadView.alertNote",
     Icon: InfoIcon,
     surfaceClassName: "border-(--border-subtle) bg-(--surface-code-well)",
     titleClassName: "text-info-foreground",
   },
   tip: {
-    label: "Tip",
+    labelKey: "threadView.alertTip",
     Icon: LightbulbIcon,
     surfaceClassName: "border-(--border-subtle) bg-(--surface-code-well)",
     titleClassName: "text-success-foreground",
   },
   important: {
-    label: "Important",
+    labelKey: "threadView.alertImportant",
     Icon: MessageSquareWarningIcon,
     surfaceClassName: "border-(--border-subtle) bg-(--surface-code-well)",
     titleClassName: "text-foreground",
   },
   warning: {
-    label: "Warning",
+    labelKey: "threadView.alertWarning",
     Icon: TriangleAlertIcon,
     surfaceClassName: "border-warning/28 bg-(--surface-code-well)",
     titleClassName: "text-warning-foreground",
   },
   caution: {
-    label: "Caution",
+    labelKey: "threadView.alertCaution",
     Icon: OctagonAlertIcon,
     surfaceClassName: "border-destructive/28 bg-(--surface-code-well)",
     titleClassName: "text-destructive-foreground",

@@ -128,12 +128,11 @@ pub fn hold_roots(host: &impl AttachmentHost, candidates: &[RootCandidate]) -> R
         .flat_map(|p| [real(&p), Some(p)])
         .flatten()
         .collect();
-    let is_raw_tmp = |p: &Path| temp_roots.iter().any(|root| root == p);
     let policy = BoundaryPolicy {
         home: home_real.as_deref(),
         data_dirs: &data_dirs,
         managed_worktrees: &worktrees,
-        is_raw_tmp: &is_raw_tmp,
+        temp_roots: &temp_roots,
     };
     Roots::hold(candidates, &policy)
 }

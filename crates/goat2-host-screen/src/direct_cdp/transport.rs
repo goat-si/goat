@@ -126,7 +126,18 @@ pub trait CdpTransport: Send + Sync {
     fn is_closed(&self) -> bool;
 
     async fn close(&self);
+
+    /// Resolves once every event received before now was handled. None when the transport cannot tell.
+    fn mark_events(&self) -> Option<oneshot::Receiver<()>> {
+        None
+    }
+
+    /// The event loop reached the mark `id`.
+    fn events_marked(&self, _id: u64) {}
 }
+
+/// Event the transport puts into its own queue for [CdpTransport::mark_events].
+pub(crate) const EVENTS_MARK: &str = "Goat.eventsMark";
 
 /// Type alias naming the headless WebSocket implementation of [`CdpTransport`].
 pub type WsCdpTransport = CdpConnection;
@@ -174,6 +185,9 @@ pub struct CdpConnection {
     next_id: AtomicU64,
     pending: Pending,
     out: mpsc::UnboundedSender<String>,
+    /// Weak, so the event stream still ends with its reader.
+    events: mpsc::WeakUnboundedSender<CdpEvent>,
+    marks: Mutex<HashMap<u64, oneshot::Sender<()>>>,
     closed_tx: watch::Sender<bool>,
     closed: watch::Receiver<bool>,
     ws_guard: super::stability::WsInstanceGuard,
@@ -284,6 +298,7 @@ impl CdpConnection {
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let (closed_tx, closed_rx) = watch::channel(false);
         let ws_id = ws_guard.activate_new();
+        let weak_events = events_tx.downgrade();
         let wiring = Wiring {
             pending: pending.clone(),
             events: events_tx,
@@ -295,6 +310,8 @@ impl CdpConnection {
             next_id: AtomicU64::new(1),
             pending,
             out,
+            events: weak_events,
+            marks: Mutex::default(),
             closed_tx,
             closed: closed_rx,
             ws_guard,
@@ -597,6 +614,35 @@ impl CdpTransport for CdpConnection {
 
     async fn close(&self) {
         self.close_now();
+    }
+
+    fn mark_events(&self) -> Option<oneshot::Receiver<()>> {
+        let events = self.events.upgrade()?;
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (reached, wait) = oneshot::channel();
+        let mut marks = self.marks.lock().unwrap_or_else(|e| e.into_inner());
+        // A reader that stopped waiting leaves its mark behind.
+        marks.retain(|_, reached| !reached.is_closed());
+        marks.insert(id, reached);
+        drop(marks);
+        let mark = CdpEvent {
+            session_id: None,
+            method: EVENTS_MARK.to_owned(),
+            params: json!({"id": id}),
+        };
+        events.send(mark).ok()?;
+        Some(wait)
+    }
+
+    fn events_marked(&self, id: u64) {
+        let mark = self
+            .marks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
+        if let Some(reached) = mark {
+            let _ = reached.send(());
+        }
     }
 }
 

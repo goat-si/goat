@@ -262,25 +262,27 @@ describe("code join without an account (Part 10 #2b)", () => {
     const container = await mount(fake);
     click(container, '[data-peer-ssh="100.64.0.21"]');
     await settle();
-    const dialog = container.querySelector<HTMLElement>('[role="dialog"]');
+    // The overlay under it is a dialog too.
+    const addDialog = () => container.querySelector<HTMLElement>('[role="dialog"]:not([data-code-join-overlay])');
+    const dialog = addDialog();
     expect(dialog?.textContent).toContain("Add a machine");
     expect(dialog?.querySelector<HTMLInputElement>('input[name="ssh-host"]')?.value).toBe("100.64.0.21");
     const press = (label: string) => {
-      const found = [...(container.querySelector('[role="dialog"]')?.querySelectorAll("button") ?? [])].find((b) => b.textContent?.trim() === label);
+      const found = [...(addDialog()?.querySelectorAll("button") ?? [])].find((b) => b.textContent?.trim() === label);
       expect(found, label).toBeDefined();
       act(() => found?.click());
     };
     press("Connect");
     await settle();
-    expect(container.querySelector('[role="dialog"]')?.textContent).toContain("Trust this SSH host?");
+    expect(addDialog()?.textContent).toContain("Trust this SSH host?");
     press("Approve");
     await settle();
     // The machine joined, so this Mac is no longer alone: the gate goes away but the dialog stays to say so.
-    expect(container.querySelector('[role="dialog"]')?.textContent).toContain("mini joined your fleet.");
+    expect(addDialog()?.textContent).toContain("mini joined your fleet.");
     expect(container.querySelector("[data-code-join-overlay]")).toBeNull();
     press("Done");
     await settle();
-    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(addDialog()).toBeNull();
     expect(container.querySelector("[data-code-join-overlay]")).toBeNull();
   });
 
@@ -324,6 +326,75 @@ describe("code join without an account (Part 10 #2b)", () => {
     await settle();
     expect(fake.codeJoinCalls).toEqual([expect.objectContaining({ type: "code_join_answer", id: "AAAAAAAAAAAAAAAA", accept: true })]);
     expect(container.querySelector("[data-code-join-dock]")).toBeNull();
+  });
+});
+
+describe("the code join overlay as a dialog", () => {
+  const overlayOf = (container: HTMLElement) => container.querySelector<HTMLElement>("[data-code-join-overlay]")!;
+  const tab = (shiftKey = false) => {
+    const event = new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
+    act(() => void document.activeElement!.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  const controls = (overlay: HTMLElement) => [...overlay.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)")];
+
+  it("is a named modal dialog in every step", async () => {
+    const container = await mount(newMac("joined"));
+    const named = () => {
+      const overlay = overlayOf(container);
+      expect(overlay.getAttribute("role")).toBe("dialog");
+      expect(overlay.getAttribute("aria-modal")).toBe("true");
+      return overlay.getAttribute("aria-label");
+    };
+    expect(named()).toBe(container.querySelector("h1")!.textContent);
+    click(container, '[data-peer-connect="100.64.0.20"]');
+    await settle();
+    expect(container.querySelector('[data-onboarding-step="j3"]')).not.toBeNull();
+    expect(named()).toBe(container.querySelector("h1")!.textContent);
+    click(container, '[data-onboarding-action="sas-confirm"]');
+    await settle();
+    expect(container.querySelector("[data-code-join-joined]")).not.toBeNull();
+    expect(named()).toBe(container.querySelector("h2")!.textContent);
+  });
+
+  it("takes the focus, keeps it through the steps and gives it back", async () => {
+    const page = document.createElement("button");
+    document.body.append(page);
+    page.focus();
+    const container = await mount(newMac("declined"));
+    // No button of the overlay has it, so a key meant for the page presses nothing.
+    expect(document.activeElement).toBe(overlayOf(container));
+
+    expect(tab(true)).toBe(true);
+    expect(document.activeElement).toBe(controls(overlayOf(container)).at(-1));
+    expect(tab()).toBe(true);
+    expect(document.activeElement).toBe(controls(overlayOf(container))[0]);
+
+    const connect = container.querySelector<HTMLElement>('[data-peer-connect="100.64.0.20"]')!;
+    connect.focus();
+    act(() => connect.click());
+    await settle();
+    expect(container.querySelector('[data-onboarding-step="j3"]')).not.toBeNull();
+    expect(document.activeElement).toBe(overlayOf(container));
+
+    click(container, '[data-onboarding-action="sas-confirm"]');
+    await settle();
+    expect(document.activeElement).toBe(overlayOf(container));
+    act(() => void overlayOf(container).dispatchEvent(plainEscape()));
+    await settle();
+    expect(overlayOf(container)).toBeNull();
+    expect(document.activeElement).toBe(page);
+  });
+
+  it("leaves the focus in a dialog that outlives it", async () => {
+    const container = await mount(newMac("joined"));
+    const other = document.createElement("button");
+    document.body.append(other);
+    other.focus();
+    act(() => void overlayOf(container).dispatchEvent(plainEscape()));
+    await settle();
+    expect(overlayOf(container)).toBeNull();
+    expect(document.activeElement).toBe(other);
   });
 });
 

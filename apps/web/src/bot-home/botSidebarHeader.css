@@ -12,7 +12,7 @@
 .bh-header-search {
   align-items: center;
   background: transparent;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   box-sizing: border-box;
   color: var(--goat2-muted, #595D66);
   display: flex;
@@ -83,7 +83,7 @@
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 4px;
+  border-radius: max(0px, calc(var(--radius-mark) - 2px));
   box-sizing: border-box;
   color: var(--goat2-muted, #595D66);
   cursor: pointer;
@@ -111,7 +111,7 @@
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   box-sizing: border-box;
   color: var(--goat2-muted, #595D66);
   cursor: pointer;

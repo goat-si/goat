@@ -1,3 +1,4 @@
+import "../../i18n/groups/settings.ts";
 import type { HostClient } from "../../host/client.ts";
 import type { CommandBody, CommandResult } from "../../host/wire.ts";
 import { webT } from "../../i18n/index.ts";

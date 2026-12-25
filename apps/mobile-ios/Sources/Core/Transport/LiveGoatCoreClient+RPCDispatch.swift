@@ -193,6 +193,7 @@ extension LiveGoatCoreClient {
         // that are intentionally outside Rust's `ClientFrame` table and handle host `bad_frame` fallbacks locally.
         guard !method.hasPrefix("notes."),
               method != "decision.list",
+              method != "mark_group_read",
               method != "cancel_worktree_setup" else { return paramsJSON }
         let normalized = paramsJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "{}" : paramsJSON
         guard let obj = LiveGoatCoreClientProjections.parseJSONObject(normalized) else { return paramsJSON }

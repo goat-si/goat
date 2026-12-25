@@ -1,0 +1,155 @@
+name: Formal verification
+
+# P1-09: the state kernels (crates/goat2-state-kernels) against their Kani proofs, TLA+ models and recorded traces
+# (formal/README.md). A workflow of its own, like wire-budget.yml, so it is not a release gate. The crate has no
+# dependencies, so Cargo.toml and Cargo.lock do not start it; the weekly run covers toolchain and runner changes.
+
+on:
+  pull_request:
+    branches:
+      - goat2
+      - main
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+    paths:
+      - "crates/goat2-state-kernels/**"
+      - "formal/**"
+      - "scripts/check-formal-*"
+      - "scripts/check-kani-results.ts"
+      - "scripts/formal-traces/**"
+      - ".github/workflows/formal-verify.yml"
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # As wire-budget.yml: dispatched runs get their own group, PRs cancel superseded runs.
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || format('{0}-{1}', github.event_name, github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  # Every job runs on hosted ubuntu-latest, so the self-hosted slots stay free. Draft PRs skip unless a maintainer applies
+  # ci:run or ci:full. A Dependabot PR skips until a maintainer adds one, and always while DEPENDABOT_PAUSED is 'true'.
+  traces:
+    name: Kernel tests and traces
+    if: "${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && (vars.DEPENDABOT_PAUSED == 'true' || (!contains(github.event.pull_request.labels.*.name, 'ci:run') && !contains(github.event.pull_request.labels.*.name, 'ci:full')))) }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Matches rust-toolchain.toml (channel = "1.95").
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
+        with:
+          toolchain: "1.95"
+          components: clippy, rustfmt
+
+      # Matches engines.node ("26.12.1") in root package.json. The scripts are plain Node, so no pnpm.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Kernel tests, Clippy and format
+        run: |
+          set -euo pipefail
+          cargo test -p goat2-state-kernels --locked
+          cargo clippy -p goat2-state-kernels --all-targets --locked -- -D warnings
+          cargo fmt -p goat2-state-kernels --check
+
+      - name: The committed traces are what the kernels write now
+        run: |
+          set -euo pipefail
+          cargo run -p goat2-state-kernels --locked --example emit_traces -- "$RUNNER_TEMP/traces"
+          diff -r "$RUNNER_TEMP/traces" formal/traces/positive
+
+      - name: Checker tests
+        run: node --test scripts/check-formal-traces.test.ts
+
+      - name: Positive traces pass
+        run: node scripts/check-formal-traces.ts formal/traces/positive/*.ndjson
+
+      # Each must fail with exit 1 and name its line and invariant. A crash or an unreadable file does not count.
+      - name: Every negative trace fails
+        run: |
+          set -euo pipefail
+          count=0
+          for file in formal/traces/negative/*.ndjson; do
+            kernel="$(basename "$file" .ndjson)"
+            want="$(jq -er --arg k "$kernel" '.[$k] | "\(.line): \(.invariant): "' formal/traces/negative/expected.json)"
+            status=0
+            node scripts/check-formal-traces.ts "$file" 2> "$RUNNER_TEMP/negative.log" || status=$?
+            cat "$RUNNER_TEMP/negative.log"
+            if [ "$status" -ne 1 ] || ! grep -qF "$file:$want" "$RUNNER_TEMP/negative.log"; then
+              echo "::error file=$file::expected exit 1 and '$want', got exit $status"
+              exit 1
+            fi
+            count=$((count + 1))
+          done
+          [ "$count" -eq 5 ]
+
+  models:
+    name: TLA+ models
+    needs: traces
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.12.1"
+
+      # ubuntu-latest has a Java runtime.
+      - name: Check the models and replay the traces with TLC 1.7.4
+        run: |
+          set -euo pipefail
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$RUNNER_TEMP/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo '936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  '"$RUNNER_TEMP/tla2tools.jar" | sha256sum -c
+          node scripts/check-formal-models.ts "$RUNNER_TEMP/tla2tools.jar"
+
+  proofs:
+    name: Kani proofs
+    needs: traces
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
+        with:
+          toolchain: "1.95"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.12.1"
+
+      # The bundle is pinned by checksum and given to the setup, which then adds only the Rust toolchain it names.
+      - name: Install Kani 0.69.0
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/kani-0.69.0-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$bundle" https://github.com/model-checking/kani/releases/download/kani-0.69.0/kani-0.69.0-x86_64-unknown-linux-gnu.tar.gz
+          echo '1e1085ea784c153027bc0160b37fc530efbebad31751158f2a8063684de23e35  '"$bundle" | sha256sum -c
+          cargo install --locked --version 0.69.0 kani-verifier
+          cargo kani setup --use-local-bundle "$bundle"
+
+      - name: Prove every harness and reach every cover line
+        run: |
+          set -euo pipefail
+          status=0
+          cargo kani -p goat2-state-kernels --output-format terse -j 4 > "$RUNNER_TEMP/kani.log" 2>&1 || status=$?
+          grep -E 'Checking harness|VERIFICATION:|Failed Checks|cover properties|Verification Time|^error|^Complete' "$RUNNER_TEMP/kani.log" || true
+          node scripts/check-kani-results.ts "$RUNNER_TEMP/kani.log"
+          exit "$status"

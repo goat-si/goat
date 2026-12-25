@@ -5,6 +5,7 @@ use super::{SendMediaRequest, SendMessageOutcome, SendMessageRequest, TelegramAp
 use crate::bridge_client::BridgeError;
 use crate::channel_tools::read_upload;
 use goat2_contracts::{AgentSurfaceErrorCode as Code, ChannelConnectionMode as Mode};
+use goat2_host_kit::inline_marks::strip_inline_marks;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
@@ -72,7 +73,9 @@ impl TelegramToolRuntime<'_> {
             let mut args = json!({});
             let op = match r.op {
                 "send" | "reply" => {
-                    args["text"] = r.args["text"].clone();
+                    if let Some(text) = r.args["text"].as_str() {
+                        args["text"] = json!(strip_inline_marks(text));
+                    }
                     if let Some(t) = target.topic {
                         args["messageThreadId"] = json!(t)
                     }
@@ -108,7 +111,7 @@ impl TelegramToolRuntime<'_> {
                         chat_id: target.chat,
                         message_thread_id: target.topic,
                         reply_to_message_id: r.message,
-                        text: text("text")?.to_owned(),
+                        text: strip_inline_marks(text("text")?).into_owned(),
                         parse_mode: None,
                         plain_text_fallback: None,
                         reply_markup: None,
@@ -121,11 +124,12 @@ impl TelegramToolRuntime<'_> {
                 let file = file.map_err(|message| {
                     Error::new(Code::FailedPrecondition, "telegram_upload_refused", message)
                 })?;
+                let caption = args["caption"].as_str().map(strip_inline_marks);
                 let req = SendMediaRequest {
                     chat_id: target.chat,
                     message_thread_id: target.topic,
                     reply_to_message_id: None,
-                    caption: args["caption"].as_str(),
+                    caption: caption.as_deref(),
                     parse_mode: None,
                     filename: &file.filename,
                     bytes: &file.bytes,

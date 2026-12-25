@@ -33,6 +33,8 @@ export interface SpeakModularTtsOptions {
   readonly voice?: string | undefined;
   readonly model?: string | undefined;
   readonly ignoreCallMute?: boolean | undefined;
+  /** The call and turn this speech belongs to. The host stops making it when the person speaks. */
+  readonly call?: { readonly sessionId: string; readonly turnId: number | undefined } | undefined;
   readonly fetchImpl?: typeof fetch | undefined;
 }
 
@@ -72,6 +74,7 @@ export async function speakModularLiveTts(
         ...(options.provider ? { provider: options.provider } : {}),
         ...(options.voice ? { voice: options.voice } : {}),
         ...(options.model ? { model: options.model } : {}),
+        ...(options.call ? { sessionId: options.call.sessionId, turnId: options.call.turnId } : {}),
       }),
     });
   } catch {

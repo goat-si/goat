@@ -81,7 +81,7 @@
   "botSidebar.slackNotSetUp": "Slack 설정 전",
   "botSidebar.slackOff": "Slack 꺼짐",
   "botSidebar.slackReconnecting": "Slack 다시 연결 중…",
-  "botSidebar.slackUnavailable": "이 호스트에서는 사용할 수 없음",
+  "botSidebar.slackUnavailable": "이 호스트에 없음",
   "botSidebar.statusNeedsYou": "확인 필요",
   "botSidebar.statusWorking": "작업 중",
   "botSidebar.suggestPinBody": "사이드바 맨 위에 둘 수 있어요.",

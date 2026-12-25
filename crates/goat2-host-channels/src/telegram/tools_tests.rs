@@ -347,6 +347,9 @@ async fn managed_projections_strip_nested_data_and_never_retry_unknown_writes() 
         assert!(!body.contains("private"));
         assert_eq!(body.matches("GOAT_UNTRUSTED_TELEGRAM_DATA").count(), 2);
     }
+    let args = json!({"chatId":"-42","text":":mark[done]{rank=1 tone=good}","clientRequestId":"m"});
+    r.run(true, "telegram.send", args).await.unwrap();
+    assert_eq!(b.calls.lock().unwrap().pop().unwrap().1["text"], "done");
     b.revoked.store(true, Ordering::Relaxed);
     let err = r
         .run(
@@ -407,10 +410,13 @@ async fn byob_uses_only_bound_bot_api_routes_and_direct_multipart() {
         assert!(!v.to_string().contains("private"));
     }
     for (op, fields) in [
-        ("send", json!({"text":"plain"})),
+        ("send", json!({"text":":mark[plain]{rank=2}"})),
         ("reply", json!({"text":"answer","replyToMessageId":12})),
         ("react", json!({"messageId":12,"emoji":"👍","remove":true})),
-        ("upload", json!({"path":file,"caption":"pic","photo":true})),
+        (
+            "upload",
+            json!({"path":file,"caption":":mark[pic]{rank=1}","photo":true}),
+        ),
         ("upload", json!({"path":file})),
     ] {
         let mut args = fields;
@@ -448,6 +454,7 @@ async fn byob_uses_only_bound_bot_api_routes_and_direct_multipart() {
         let payload = String::from_utf8_lossy(&requests[i].1);
         assert!(payload.contains(&format!("name=\"{field}\"")));
         assert!(payload.contains("image.png") && payload.contains("-42"));
+        assert!(!payload.contains(":mark"));
     }
 }
 

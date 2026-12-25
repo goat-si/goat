@@ -23,10 +23,20 @@ internal class BotRosterStandIn {
 
     private fun sorted() = bots.filter { it.string("name") != null }.sortedWith(compareByDescending<JSONObject> { it.isMain }.thenBy { it.getString("name").lowercase() }.thenBy { it.key })
 
+    private fun openChats(bot: JSONObject) =
+        (listOf(bot.optString("sessionThreadId")) + bot.optJSONArray("chatTabs").objects().filter { it.string("closedAt") == null }.map { it.getString("threadId") })
+            .distinct().mapNotNull(cards::get).filterNot { it.optBoolean("isArchived") }
+
+    /** Else when the bot was made. An empty tab does not count. */
+    private fun lastActivity(bot: JSONObject): Long? {
+        val session = cards[bot.optString("sessionThreadId")]?.takeUnless { it.optBoolean("isArchived") }
+        return openChats(bot).filter { it.has("lastActivityAtMs") }.maxOfOrNull { it.getLong("lastActivityAtMs") }
+            ?: session?.takeIf { it.has("createdAtMs") }?.getLong("createdAtMs")
+    }
+
     private fun entry(bot: JSONObject, onScreen: JSONObject?): JSONObject {
         val session = bot.optString("sessionThreadId")
-        val open = (listOf(session) + bot.optJSONArray("chatTabs").objects().filter { it.string("closedAt") == null }.map { it.getString("threadId") })
-            .distinct().mapNotNull(cards::get).filterNot { it.optBoolean("isArchived") }
+        val open = openChats(bot)
         fun asks(card: JSONObject) = card.optBoolean("needsAttention") || card.has("needsYou")
         fun works(card: JSONObject) = card.optBoolean("isRunning") || card.optString("status") == "queued"
         val owned = cards.count { (id, card) ->
@@ -40,6 +50,7 @@ internal class BotRosterStandIn {
             .put("sessionArchived", card?.optBoolean("isArchived") == true)
             .put("startedAtMs", card?.let(::started) ?: open.filter(::works).mapNotNull(::started).minOrNull())
             .put("latestAnswer", card?.string("lastMessagePreview"))
+            .put("lastActivityAtMs", lastActivity(bot))
     }
 
     fun view(request: JSONObject): JSONObject = JSONObject()
@@ -52,7 +63,8 @@ internal class BotRosterStandIn {
         val defaults = shown.take(3)
         val chosen = request.strings("pinnedKeys") ?: defaults
         val pinned = (shown.filter { it == main } + shown.filter { it != main && it in chosen }).take(6)
-        val unpinned = shown - pinned.toSet()
+        val times = rows.associate { it.key to lastActivity(it) }
+        val unpinned = (shown - pinned.toSet()).sortedByDescending { times[it] ?: Long.MIN_VALUE }
         val visible = if (request.optBoolean("showAll")) unpinned else unpinned.take(6)
         return JSONObject().put("defaultPinnedKeys", JSONArray(defaults)).put("pinnedKeys", JSONArray(pinned)).put("unpinnedKeys", JSONArray(unpinned))
             .put("visibleUnpinnedKeys", JSONArray(visible)).put("foldedUnpinnedCount", unpinned.size - visible.size).put("hiddenKeys", JSONArray(hidden))

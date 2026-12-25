@@ -158,6 +158,7 @@ async fn run(
             .stderr(Stdio::null())
             .kill_on_drop(true);
         goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+            .map(|child| (child, goat2_engine_api::spawn_guard::ProcessTree::default()))
     };
     let folder = cwd.map_or_else(fenced_starts::anywhere, Path::to_path_buf);
     let mut child = fenced_starts::start(path, &folder, &[], false, configure, plain)

@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use goat2_contracts::{SlackToolGate, SlackToolTier};
+use goat2_host_kit::inline_marks::strip_inline_marks;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -338,7 +339,7 @@ impl Exec<'_, '_> {
 
     async fn reply(&self, args: ReplyArgs) -> Result<Value, SlackToolError> {
         let target = self.target()?;
-        let text = non_empty("text", &args.text, 12_000)?;
+        let text = non_empty("text", &strip_inline_marks(&args.text), 12_000)?;
         let mut params = json!({"channelId": target.channel_id});
         if let Some(ts) = target.thread_ts() {
             params["threadTs"] = json!(ts);
@@ -483,7 +484,7 @@ impl Exec<'_, '_> {
             params["title"] = json!(clean_title);
         }
         if let Some(comment) = args.comment {
-            let clean_comment = non_empty("comment", &comment, 4000)?;
+            let clean_comment = non_empty("comment", &strip_inline_marks(&comment), 4000)?;
             goat2_host_secrets::check_outbound_upload_text(&clean_comment)
                 .map_err(|err| SlackToolError::refused(err.code, err.message))?;
             params["comment"] = json!(clean_comment);
@@ -562,7 +563,7 @@ impl Exec<'_, '_> {
 
     async fn send(&self, args: SendArgs) -> Result<Value, SlackToolError> {
         self.owner_only()?;
-        let text = non_empty("text", &args.text, 12_000)?;
+        let text = non_empty("text", &strip_inline_marks(&args.text), 12_000)?;
         let thread_ts = args
             .thread_ts
             .map(|t| slack_ts("threadTs", &t))

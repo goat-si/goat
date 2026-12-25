@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 
 // v1 goat@916b5ccc1b2 vite.config.ts:235-240,328-370 (package test settings).
 // The setup files below live in packages/shared, and pnpm can give shared a different vite-plus peer instance than
-// the package under test (shared's has jsdom@31, contracts' adds @vitest/ui; pen-protocol has its own). A second
+// the package under test (contracts and shared use one, pen-protocol has its own). A second
 // instance has no running suite, so longTempDir.ts's afterAll threw "Vitest failed to find the current suite" and
 // every file failed at setup. Setup files and tests must import the runner's own copy.
 const runnerTestEntry = resolve(process.cwd(), "node_modules/vite-plus/dist/test/index.js");

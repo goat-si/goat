@@ -226,23 +226,23 @@ function resultOf(result: CommandResult): BotChannelResult {
     const reason = result.error?.reason ?? "";
     const unavailable =
       reason === "not_available" || reason === "not_connected" || reason === "bad_frame" || reason === "unsupported";
-    const message = redactSidecarError(result.error?.message || webT("settings.channels.host.requestFailed"));
+    const message = redactSidecarError(result.error?.message || webT("common.channelsHostRequestFailed"));
     throw new BotChannelCommandError(message, unavailable);
   }
   const value = result.value?.botChannel;
   if (value === undefined) {
-    throw new BotChannelCommandError(webT("settings.channels.host.noAnswer"), true);
+    throw new BotChannelCommandError(webT("common.channelsHostNoAnswer"), true);
   }
   const narrowed = toMessengerBotChannelResult(value);
   if (narrowed === null) {
-    throw new BotChannelCommandError(webT("settings.channels.host.unexpectedReply"), true);
+    throw new BotChannelCommandError(webT("common.channelsHostUnexpectedReply"), true);
   }
   return narrowed;
 }
 
 function expectConnection(result: BotChannelResult): BotChannelConnectionSnapshot {
   if (result.kind !== "connection") {
-    throw new Error(webT("settings.channels.host.unexpectedReply"));
+    throw new Error(webT("common.channelsHostUnexpectedReply"));
   }
   return { connection: result.connection, linkedUsers: result.linkedUsers };
 }
@@ -258,7 +258,7 @@ export function createBotChannelHostPort(client: HostClient): BotChannelHostPort
       try {
         const result = await send({ op: "list_connections", ...(platform ? { platform } : {}) });
         if (result.kind !== "connections") {
-          return { kind: "error", message: webT("settings.channels.host.unexpectedReply") };
+          return { kind: "error", message: webT("common.channelsHostUnexpectedReply") };
         }
         return { kind: "ready", connections: result.connections };
       } catch (error: unknown) {
@@ -267,13 +267,13 @@ export function createBotChannelHostPort(client: HostClient): BotChannelHostPort
         }
         return {
           kind: "error",
-          message: error instanceof Error ? error.message : webT("settings.channels.host.loadFailed"),
+          message: error instanceof Error ? error.message : webT("common.channelsHostLoadFailed"),
         };
       }
     },
     async listConnections(platform) {
       const result = await send({ op: "list_connections", ...(platform ? { platform } : {}) });
-      if (result.kind !== "connections") throw new Error(webT("settings.channels.host.unexpectedReply"));
+      if (result.kind !== "connections") throw new Error(webT("common.channelsHostUnexpectedReply"));
       return result.connections;
     },
     async getConnection(platform, connectionId) {
@@ -288,7 +288,7 @@ export function createBotChannelHostPort(client: HostClient): BotChannelHostPort
         ...(input.callbackOrigin ? { callbackOrigin: input.callbackOrigin } : {}),
         ...(input.clientSurface ? { clientSurface: input.clientSurface } : {}),
       });
-      if (result.kind !== "oauth_start") throw new Error(webT("settings.channels.host.unexpectedReply"));
+      if (result.kind !== "oauth_start") throw new Error(webT("common.channelsHostUnexpectedReply"));
       return result.oauthStart;
     },
     async completeOAuth(input) {
@@ -334,7 +334,7 @@ export function createBotChannelHostPort(client: HostClient): BotChannelHostPort
     },
     async testPing(platform, connectionId) {
       const result = await send({ op: "test_ping", platform, connectionId });
-      if (result.kind !== "ping") throw new Error(webT("settings.channels.host.unexpectedReply"));
+      if (result.kind !== "ping") throw new Error(webT("common.channelsHostUnexpectedReply"));
       return { ping: result.ping, ...(result.connection ? { connection: result.connection } : {}) };
     },
     async reconnect(platform, connectionId) {
@@ -345,7 +345,7 @@ export function createBotChannelHostPort(client: HostClient): BotChannelHostPort
     },
     async removeConnection(platform, connectionId) {
       const result = await send({ op: "remove_connection", platform, connectionId });
-      if (result.kind !== "removed") throw new Error(webT("settings.channels.host.unexpectedReply"));
+      if (result.kind !== "removed") throw new Error(webT("common.channelsHostUnexpectedReply"));
       return {
         connectionId: result.connectionId,
         ...(result.remoteRevokeWarning ? { remoteRevokeWarning: result.remoteRevokeWarning } : {}),
@@ -353,7 +353,7 @@ export function createBotChannelHostPort(client: HostClient): BotChannelHostPort
     },
     async issueLinkCode(platform, connectionId) {
       const result = await send({ op: "issue_link_code", platform, connectionId });
-      if (result.kind !== "link_code") throw new Error(webT("settings.channels.host.unexpectedReply"));
+      if (result.kind !== "link_code") throw new Error(webT("common.channelsHostUnexpectedReply"));
       return result.linkCode;
     },
     async unlinkUser(platform, connectionId, externalUserId) {
@@ -361,7 +361,7 @@ export function createBotChannelHostPort(client: HostClient): BotChannelHostPort
     },
     async listScopes(platform, connectionId) {
       const result = await send({ op: "list_scopes", platform, connectionId });
-      if (result.kind !== "scopes") throw new Error(webT("settings.channels.host.unexpectedReply"));
+      if (result.kind !== "scopes") throw new Error(webT("common.channelsHostUnexpectedReply"));
       return result.scopes;
     },
     async sidecarsAvailable() {
@@ -370,16 +370,16 @@ export function createBotChannelHostPort(client: HostClient): BotChannelHostPort
     },
     async listSidecarSlots() {
       const result = await send({ op: "list_sidecar_slots" });
-      if (result.kind !== "sidecar_slots") throw new Error(webT("settings.channels.host.unexpectedReply"));
+      if (result.kind !== "sidecar_slots") throw new Error(webT("common.channelsHostUnexpectedReply"));
       return result.slots;
     },
     async upsertSidecarSlot(slot) {
       try {
         const result = await send({ op: "upsert_sidecar_slot", slot });
-        if (result.kind !== "sidecar_slot") throw new Error(webT("settings.channels.host.unexpectedReply"));
+        if (result.kind !== "sidecar_slot") throw new Error(webT("common.channelsHostUnexpectedReply"));
         return result.slot;
       } catch (error: unknown) {
-        const raw = error instanceof Error ? error.message : webT("settings.channels.host.requestFailed");
+        const raw = error instanceof Error ? error.message : webT("common.channelsHostRequestFailed");
         const message = redactSidecarError(raw, slot.bearerToken);
         if (error instanceof BotChannelCommandError) throw new BotChannelCommandError(message, error.unavailable);
         throw new Error(message);
@@ -387,17 +387,17 @@ export function createBotChannelHostPort(client: HostClient): BotChannelHostPort
     },
     async reconnectSidecarSlot(slotId) {
       const result = await send({ op: "reconnect_sidecar_slot", slotId });
-      if (result.kind !== "sidecar_slot") throw new Error(webT("settings.channels.host.unexpectedReply"));
+      if (result.kind !== "sidecar_slot") throw new Error(webT("common.channelsHostUnexpectedReply"));
       return result.slot;
     },
     async stopAndRestartSidecarSlot(slotId) {
       const result = await send({ op: "stop_and_restart_sidecar_slot", slotId });
-      if (result.kind !== "sidecar_slot") throw new Error(webT("settings.channels.host.unexpectedReply"));
+      if (result.kind !== "sidecar_slot") throw new Error(webT("common.channelsHostUnexpectedReply"));
       return result.slot;
     },
     async removeSidecarSlot(slotId) {
       const result = await send({ op: "remove_sidecar_slot", slotId });
-      if (result.kind !== "removed") throw new Error(webT("settings.channels.host.unexpectedReply"));
+      if (result.kind !== "removed") throw new Error(webT("common.channelsHostUnexpectedReply"));
       return { connectionId: result.connectionId };
     },
   };
@@ -496,7 +496,7 @@ export function useBotChannelsHost(override: BotChannelHostPort | null | undefin
         } catch (error: unknown) {
           if (!live || mutationEpochRef.current !== epochAtStart) return;
           const message = redactSidecarError(
-            error instanceof Error ? error.message : webT("settings.channels.host.loadFailed"),
+            error instanceof Error ? error.message : webT("common.channelsHostLoadFailed"),
           );
           setSidecars({ kind: "error", message });
         }

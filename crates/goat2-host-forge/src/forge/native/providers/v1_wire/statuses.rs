@@ -110,6 +110,7 @@ impl Prober for SystemProber {
                 .stderr(std::process::Stdio::null())
                 .kill_on_drop(true);
             goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+                .map(|child| (child, goat2_engine_api::spawn_guard::ProcessTree::default()))
         };
         let started = fenced_starts::start(program, cwd, &[], false, configure, plain).await;
         let Ok(started) = started else {

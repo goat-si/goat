@@ -52,6 +52,7 @@ goat2-repo-map = { path = "crates/goat2-repo-map" }
 goat2-sandbox = { path = "crates/goat2-sandbox" }
 goat2-screen-cell = { path = "crates/goat2-screen-cell" }
 goat2-secret-redaction = { path = "crates/goat2-secret-redaction" }
+goat2-state-kernels = { path = "crates/goat2-state-kernels" }
 goat2-thread-store = { path = "crates/goat2-thread-store" }
 # goat2-host split (PART_HOT, docs/structure/41_host_crates.md).
 goat2-host-kit = { path = "crates/goat2-host-kit" }

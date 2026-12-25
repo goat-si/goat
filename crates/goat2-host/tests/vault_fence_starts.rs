@@ -38,6 +38,11 @@ const STARTS: &[(&str, usize, Why)] = &[
         2,
         NotTheHost("the agent's program starts the bridge, behind the same fence"),
     ),
+    (
+        "goat2-engine-acp/src/agents/antigravity_disposable.rs",
+        1,
+        System,
+    ),
     ("goat2-engine-acp/src/agents/grok_sign_in.rs", 1, Asks),
     ("goat2-engine-acp/src/agents/grok_skills.rs", 1, Asks),
     ("goat2-engine-acp/src/probe_grok.rs", 1, Asks),
@@ -84,6 +89,11 @@ const STARTS: &[(&str, usize, Why)] = &[
     ),
     ("goat2-host-checkpoint/src/checkpoint/git.rs", 1, Asks),
     (
+        "goat2-host-cli/src/cli/domains/doctor_machine.rs",
+        1,
+        COMMAND_LINE,
+    ),
+    (
         "goat2-host-cli/src/cli/domains/sign_in_page.rs",
         1,
         COMMAND_LINE,
@@ -103,9 +113,10 @@ const STARTS: &[(&str, usize, Why)] = &[
     ("goat2-host-cua/src/cua/driver/stdio_start.rs", 3, DRIVER),
     ("goat2-host-cua/src/cua/helper/installer_ops.rs", 2, DRIVER),
     ("goat2-host-cua/src/cua/helper/probe.rs", 1, DRIVER),
+    ("goat2-host-cua/src/cua/permissions/linux_gnome.rs", 1, Asks),
     (
         "goat2-host-cua/src/cua/permissions/linux_preflight.rs",
-        3,
+        2,
         Asks,
     ),
     (
@@ -140,7 +151,7 @@ const STARTS: &[(&str, usize, Why)] = &[
     (
         "goat2-host-engines/src/providers/install_recipes.rs",
         2,
-        Asks,
+        AskedBy("goat2-host-engines/src/providers/install_recipes_posix.rs"),
     ),
     (
         "goat2-host-engines/src/providers/usage_ledger/pricing_catalog.rs",
@@ -204,6 +215,11 @@ const STARTS: &[(&str, usize, Why)] = &[
         "goat2-host-screen/src/screen/engines/cli_adapter.rs",
         1,
         Asks,
+    ),
+    (
+        "goat2-host-search/src/search/documents/helper.rs",
+        1,
+        THIS_PROGRAM,
     ),
     ("goat2-host-secrets/src/one_password.rs", 1, Asks),
     (
@@ -321,7 +337,7 @@ static TEST_FILE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static TEST_MODULE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?m)^\s*#\[cfg\((all\()?test[^\n]*\n(\s*#\[[^\n]*\n)*\s*(pub(\([a-z]+\))? )?mod \w+ \{",
+        r"(?m)^\s*#\[cfg\((all\()?test[^\n]*\n(\s*#\[[^\n]*\n)*\s*(pub(\([a-z: ]+\))? )?mod \w+ \{",
     )
     .unwrap()
 });

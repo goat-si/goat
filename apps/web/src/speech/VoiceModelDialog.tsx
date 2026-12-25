@@ -5,6 +5,7 @@
 // GOAT 1 shows only "Updating voice model…" while it works (line 157); this shows the download's progress and size.
 import "../i18n/groups/voiceModels.ts";
 import { useEffect, useRef, useState, type RefObject } from "react";
+import { visibleTimeout } from "../lib/visibleInterval.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { useWebT } from "../i18n/index.ts";
 import { Button } from "../components/ui/button";
@@ -116,7 +117,7 @@ export function VoiceModelDialog({ open, onOpenChange, local, onModelsChanged }:
     if (!open || !active) return;
     const current = session.current;
     let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    let cancelPoll: () => void = () => undefined;
     const poll = () => {
       load(current)
         .then(() => {
@@ -126,13 +127,13 @@ export function VoiceModelDialog({ open, onOpenChange, local, onModelsChanged }:
           if (!stopped && session.current === current) setError(cause instanceof Error ? cause.message : t("voiceModels.loadFailed"));
         })
         .finally(() => {
-          if (!stopped && session.current === current) timer = setTimeout(poll, POLL_MS);
+          if (!stopped && session.current === current) cancelPoll = visibleTimeout(poll, POLL_MS);
         });
     };
-    timer = setTimeout(poll, POLL_MS);
+    cancelPoll = visibleTimeout(poll, POLL_MS);
     return () => {
       stopped = true;
-      if (timer !== null) clearTimeout(timer);
+      cancelPoll();
     };
   }, [open, active]);
 

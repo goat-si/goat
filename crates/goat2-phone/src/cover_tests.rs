@@ -16,6 +16,7 @@ fn el(ref_id: &str, role: &str, x: f64, y: f64, width: f64, height: f64) -> Cove
         enabled: true,
         is_secure: false,
         focused: false,
+        mirrored_text: false,
     }
 }
 
@@ -508,4 +509,144 @@ fn truncated_large_list_cover_recheck_requires_explicit_full_security_attestatio
         // Ensure mutating back doesn't leak across iterations.
         detail["truncated"] = json!(true);
     }
+}
+
+/// Three elements word for word from the iOS Build 31 report: a composer with text, and the two text
+/// views of one read-only chat bubble. The driver reports no focus and no traits.
+#[test]
+fn a_recorded_bubble_takes_no_text_and_the_recorded_composer_does() {
+    let detail = json!({ "elements": [
+        {"bounds":{"height":56,"width":350,"x":26,"y":726},"clickable":null,"elementRef":{"refId":"@e27","snapshotId":"snap_sim_0016"},"enabled":true,"isSecure":false,"label":"GOAT에게 메시지 보내기","onScreen":true,"ref":"@e27","role":"text_view","value":"배포 상태를 정리해서 알려 주세요. 이 글은 두 줄이 되도록 길게 썼습니다."},
+        {"bounds":{"height":43,"width":292,"x":30,"y":640.6666666666665},"clickable":null,"elementRef":{"refId":"@e23","snapshotId":"snap_sim_0016"},"enabled":true,"isSecure":false,"label":"","onScreen":true,"ref":"@e23","role":"text_view","value":"Replay (dev) answered this prompt with its default turn."},
+        {"bounds":{"height":42.1875,"width":290.7890625,"x":30,"y":640.6666666666665},"clickable":null,"elementRef":{"refId":"@e24","snapshotId":"snap_sim_0016"},"enabled":true,"isSecure":false,"label":"Replay (dev) answered this prompt with its default turn.","onScreen":true,"ref":"@e24","role":"text_view","value":null}
+    ] });
+    let elements = parse_cover_elements(&detail).unwrap();
+    for bubble in ["@e23", "@e24"] {
+        assert!(takes_no_text(&elements, bubble, false, false), "{bubble}");
+        // A tap that opened the keyboard is the evidence that text can go there after all.
+        assert!(!takes_no_text(&elements, bubble, false, true), "{bubble}");
+        assert_eq!(unfocused_field(&elements, bubble, None), None);
+    }
+    assert!(!takes_no_text(&elements, "@e27", false, false));
+    let field = unfocused_field(&elements, "@e27", Some("app")).unwrap();
+    let closed = KeyboardView::default();
+    // Without a word about focus, the one field with this role and name is the field.
+    assert!(matches!(
+        refind_field(&elements, closed, &field),
+        RefoundField::LookAgain { ref_id, .. } if ref_id == "@e27"
+    ));
+}
+
+#[test]
+fn a_tapped_field_is_taken_only_where_no_key_can_be() {
+    let at = |y: f64| el("@e3", "text_view", 26.0, y, 350.0, 56.0);
+    let key = |y: f64| el("@e9", "keyboard_key", 8.0, y, 30.0, 42.0);
+    // The page also lists a row far below the screen.
+    let page = el("@e0", "static_text", 0.0, 1560.0, 400.0, 40.0);
+    let field = unfocused_field(&[page.clone(), at(690.0)], "@e3", None).unwrap();
+    let look = |elements: &[CoverElement], summary: Value| {
+        let detail = json!({ "viewportHeight": 874.0, "keyboardSummary": summary });
+        refind_field(elements, KeyboardView::read(&detail, elements), &field)
+    };
+    let every_key = || json!({ "visible": true, "omittedKeyCount": 0 });
+    let some_keys = || json!({ "visible": true, "omittedKeyCount": 26 });
+    let (moved, stayed) = (at(432.0), at(690.0));
+    let ref_id = "@e3".to_owned();
+    assert_eq!(
+        look(&[page.clone(), moved.clone(), key(560.0)], every_key()),
+        RefoundField::Clear { ref_id }
+    );
+    // A list without every key does not show where the keyboard begins.
+    for elements in [
+        vec![page.clone(), moved.clone(), key(800.0)],
+        vec![page.clone(), moved.clone()],
+    ] {
+        let place = look(&elements, some_keys());
+        assert!(matches!(place, RefoundField::LookAgain { .. }), "{place:?}");
+    }
+    for elements in [
+        vec![page.clone(), stayed.clone(), key(560.0)],
+        vec![page.clone(), stayed.clone(), key(860.0)],
+        vec![page.clone(), stayed.clone()],
+    ] {
+        assert_eq!(look(&elements, some_keys()), RefoundField::UnderKeyboard);
+    }
+    // The keyboard may still be on its way, or the driver may know where it is.
+    let sliding = look(&[page.clone(), stayed.clone(), key(850.0)], every_key());
+    assert!(
+        matches!(sliding, RefoundField::LookAgain { .. }),
+        "{sliding:?}"
+    );
+    let framed = json!({ "visible": true, "omittedKeyCount": 30, "bounds": { "y": 440.0 } });
+    assert_eq!(
+        look(std::slice::from_ref(&moved), framed),
+        RefoundField::UnderKeyboard
+    );
+    // Another field has the focus, two fields fit, or none does.
+    let mut other = el("@e4", "text_field", 0.0, 0.0, 100.0, 40.0);
+    other.focused = true;
+    assert_eq!(
+        look(&[moved.clone(), other], every_key()),
+        RefoundField::Missing
+    );
+    assert_eq!(
+        look(&[moved.clone(), at(100.0)], every_key()),
+        RefoundField::Missing
+    );
+    assert_eq!(
+        look(std::slice::from_ref(&page), every_key()),
+        RefoundField::Missing
+    );
+    let mut secure = moved.clone();
+    secure.is_secure = true;
+    assert_eq!(look(&[secure], every_key()), RefoundField::Missing);
+    // A field that shares its role and name with another cannot be found again.
+    assert_eq!(unfocused_field(&[stayed, moved], "@e3", None), None);
+}
+
+/// Two editors in one place are no bubble unless one's text is the other's name.
+#[test]
+fn text_views_that_do_not_mirror_each_other_stay_editable() {
+    let pair = |label: &str, other: &str, y: f64| {
+        let view = |id: &str, label: &str, value: &str, y: f64| {
+            json!({ "refId": id, "role": "text_view", "label": label, "value": value,
+                "bounds": { "x": 30.0, "y": y, "width": 290.0, "height": 42.0 } })
+        };
+        json!({ "elements": [view("@e1", "", other, 100.0), view("@e2", label, "", y)] })
+    };
+    for detail in [
+        pair("Message", "Hello", 100.0),
+        pair("Hello", "Hello", 140.0),
+        pair("", "", 100.0),
+    ] {
+        let elements = parse_cover_elements(&detail).unwrap();
+        assert!(!takes_no_text(&elements, "@e1", false, false), "{detail}");
+        assert!(!takes_no_text(&elements, "@e2", false, false), "{detail}");
+    }
+}
+
+/// A secure or editable field over the target leaves the decision to the driver and its checks.
+#[test]
+fn only_clear_cases_are_refused_as_not_editable() {
+    let label = el("@e1", "static_text", 10.0, 10.0, 200.0, 40.0);
+    let field = el("@e2", "text_field", 0.0, 0.0, 300.0, 60.0);
+    let mut secure = field.clone();
+    secure.is_secure = true;
+    assert!(takes_no_text(
+        std::slice::from_ref(&label),
+        "@e1",
+        false,
+        false
+    ));
+    assert!(!takes_no_text(&[label.clone(), field], "@e1", false, false));
+    assert!(!takes_no_text(
+        &[label.clone(), secure.clone()],
+        "@e1",
+        false,
+        false
+    ));
+    assert!(!takes_no_text(&[secure], "@e2", false, false));
+    assert!(!takes_no_text(&[label.clone(), label], "@e1", false, false));
+    let unknown = el("@e1", "other", 0.0, 0.0, 10.0, 10.0);
+    assert!(!takes_no_text(&[unknown], "@e1", false, false));
 }

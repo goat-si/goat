@@ -29,6 +29,7 @@ pub mod artifacts;
 pub use goat2_host_ports::mcp::cell_recover;
 pub mod circuit_breaker;
 pub use goat2_host_ports::mcp::code_mode;
+mod code_cell_images;
 pub(crate) mod code_run;
 pub mod control_extended;
 mod describe;
@@ -67,6 +68,7 @@ mod listing;
 mod outside_client;
 mod saved_output;
 mod server_handler;
+mod status_batch;
 mod tasks_protocol;
 pub(crate) use circuit_guard::circuit_key_for_call;
 #[cfg(test)]
@@ -87,7 +89,7 @@ use listen_sessions::{
 #[cfg(test)]
 use listen_sessions::{MAX_LISTEN_SESSIONS_HOST, MAX_LISTEN_SESSIONS_PER_CALLER};
 #[cfg(test)]
-use listing::{CORE_SIGNATURE_PATHS, core_signatures};
+use listing::{CORE_SIGNATURE_PATHS, PINNED_OPTIONALS, core_signatures};
 use listing::{always_load_meta, listed_tools};
 #[cfg(test)]
 use outside_client::thread_wait_guard;
@@ -448,6 +450,24 @@ impl Service {
                 .start(kind, &principal, self.host.clone(), settled, scoped)
                 .await;
         }
+        let args = match status_batch::reads(path, args) {
+            status_batch::Reads::One(args) => args,
+            status_batch::Reads::Many(reads) => {
+                let caller = &caller;
+                let answer = status_batch::run(breaker, reads, |args| {
+                    dispatch(
+                        self,
+                        caller,
+                        screen_capable,
+                        code_mode_exposed,
+                        path,
+                        args,
+                        e,
+                    )
+                });
+                return (answer.await, None);
+            }
+        };
         let result = run_guarded_call(breaker, path, &args, || {
             dispatch(
                 self,

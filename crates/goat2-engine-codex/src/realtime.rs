@@ -367,6 +367,19 @@ pub struct CodexRealtimeStartRequest {
     pub sdp_timeout: Duration,
 }
 
+/// How long the start waits for the SDP answer after the sideband failed.
+const SDP_AFTER_SIDEBAND_FAILURE: Duration = Duration::from_secs(5);
+
+/// Whether a realtime error is only about the event side channel of a WebRTC call. The media runs
+/// directly between the browser and the provider, so it can work without that channel.
+#[must_use]
+pub fn is_sideband_unavailable(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    message.contains("sideband")
+        || (message.contains("realtime websocket")
+            && (message.contains("handshake failed") || message.contains("failed to connect")))
+}
+
 /// Errors returned while establishing or driving a Codex realtime V3 session.
 #[derive(Debug, thiserror::Error)]
 pub enum CodexRealtimeError {
@@ -437,6 +450,7 @@ pub fn locked_down_ephemeral_thread_params(model: Option<String>) -> ThreadStart
         developer_instructions: None,
         ephemeral: Some(true),
         service_name: Some("goat-live-voice".into()),
+        disable_implicit_project_trust: Some(true),
     }
 }
 
@@ -621,12 +635,14 @@ impl CodexRealtimeBridge {
         let mut realtime_session_id = None;
         let mut sdp_answer = None;
         let mut start_done = false;
+        let mut sideband_error = None;
         let deadline = tokio::time::sleep(request.sdp_timeout);
         tokio::pin!(deadline);
         while !start_done || sdp_answer.is_none() {
             tokio::select! {
                 biased;
-                _ = &mut deadline => return Err(CodexRealtimeError::SdpTimeout),
+                _ = &mut deadline => return Err(sideband_error
+                    .map_or(CodexRealtimeError::SdpTimeout, CodexRealtimeError::RealtimeError)),
                 result = &mut start_call, if !start_done => {
                     result?;
                     start_done = true;
@@ -648,8 +664,23 @@ impl CodexRealtimeBridge {
                                 realtime_session_id = sid;
                             }
                             RealtimeNotification::Sdp { sdp, .. } => sdp_answer = Some(sdp),
+                            RealtimeNotification::Error { thread_id, message }
+                                if sideband_error.is_none() && is_sideband_unavailable(&message) =>
+                            {
+                                let latest = tokio::time::Instant::now() + SDP_AFTER_SIDEBAND_FAILURE;
+                                if latest < deadline.deadline() {
+                                    deadline.as_mut().reset(latest);
+                                }
+                                sideband_error = Some(message.clone());
+                                let _ = events_tx
+                                    .try_send(RealtimeNotification::Error { thread_id, message });
+                            }
                             RealtimeNotification::Error { message, .. } => {
                                 return Err(CodexRealtimeError::RealtimeError(message));
+                            }
+                            // The side channel that failed is closed next. The answer may still come.
+                            closed @ RealtimeNotification::Closed { .. } if sideband_error.is_some() => {
+                                let _ = events_tx.try_send(closed);
                             }
                             RealtimeNotification::Closed { reason, .. } => {
                                 return Err(CodexRealtimeError::ClosedBeforeSdp(
@@ -673,6 +704,9 @@ impl CodexRealtimeBridge {
         let pump_conn = conn.clone();
         let pump_thread = codex_thread_id.clone();
         let pump_task = tokio::spawn(async move {
+            // After the realtime close the stream stays open for as long as the child lives, so its end
+            // tells the consumer that the process is gone.
+            let mut closed = false;
             while let Some(frame) = inbound.recv().await {
                 match frame {
                     Inbound::Request { id, request } => {
@@ -681,8 +715,12 @@ impl CodexRealtimeBridge {
                     Inbound::Notification(Notification::Realtime(rt))
                         if rt.thread_id() == pump_thread =>
                     {
-                        let terminal = pump_conn.received_realtime()
-                            || matches!(rt, RealtimeNotification::Closed { .. });
+                        let overflowed = pump_conn.received_realtime();
+                        if closed {
+                            continue;
+                        }
+                        closed = matches!(rt, RealtimeNotification::Closed { .. });
+                        let terminal = overflowed || closed;
                         if !terminal && events_tx.capacity() <= 1 {
                             let _ = events_tx.try_send(RealtimeNotification::Error {
                                 thread_id: pump_thread.clone(),
@@ -690,7 +728,7 @@ impl CodexRealtimeBridge {
                             });
                             break;
                         }
-                        if events_tx.try_send(rt).is_err() || terminal {
+                        if events_tx.try_send(rt).is_err() || overflowed {
                             break;
                         }
                     }

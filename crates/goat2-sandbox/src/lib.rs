@@ -1,9 +1,14 @@
 //! Cross-platform OS sandbox policy compiler and fail-closed runtime enforcement.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod broker;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod confinement;
 pub mod container_mounts;
 pub mod credentials;
 pub mod egress_fence;
+pub mod egress_proxy;
 pub mod error;
 pub mod exec_approval;
 pub mod exec_guard;
@@ -20,6 +25,7 @@ pub mod permission_ceiling;
 pub mod policy;
 pub mod process_hardening;
 pub mod safety_gate;
+pub mod shell_policy;
 pub mod stream_redact;
 mod unix_paths;
 pub mod vault_fence;
@@ -44,6 +50,7 @@ pub use egress_fence::{
     MANAGED_EGRESS_NO_PROXY_KEYS, MANAGED_EGRESS_PROXY_KEYS, apply_managed_egress_env_fence,
     is_no_proxy_env_key, is_proxy_env_key, managed_egress_proxy_url, validate_managed_egress_env,
 };
+pub use egress_proxy::{EgressProxy, EgressRules};
 pub use error::SandboxError;
 pub use exec_approval::{
     AllowOnceGrant, AllowOnceRegistry, ApprovalDecision, DEFAULT_MAX_ALLOW_ONCE_ENTRIES,
@@ -140,15 +147,15 @@ pub use windows::{
 pub use launch::{LaunchStatus, scrub_loader_env};
 #[cfg(unix)]
 pub use limits::{
-    apply_rlimits, clear_process_environment, close_extra_fds, read_policy_bytes_from_fd,
-    read_policy_from_fd,
+    apply_open_files_limit, apply_rlimits, apply_rlimits_but_open_files, clear_process_environment,
+    close_extra_fds, read_policy_bytes_from_fd, read_policy_from_fd,
 };
-#[cfg(target_os = "linux")]
-pub use linux::apply_linux;
 #[cfg(target_os = "linux")]
 pub use linux::bwrap::exec_bwrap_sandbox;
 #[cfg(target_os = "linux")]
 pub use linux::vault_fence::{enter_vault_fence, hide_launcher_from_other_processes};
+#[cfg(target_os = "linux")]
+pub use linux::{apply_linux, apply_linux_in_private_network};
 #[cfg(target_os = "macos")]
 pub use macos::{apply_seatbelt, apply_seatbelt_for_homes};
 #[cfg(target_os = "macos")]

@@ -296,12 +296,20 @@ impl CuaAppEngine {
         }
         .and_then(Value::as_str)
         .map(str::to_owned);
+        let mut raise_guard = None;
         if tool == "bring_to_front" {
             // Clear any prior foreground lease for this run BEFORE dispatching so early returns
             // (`Err` / unknown outcome or `PassThroughRefusal`) never leave a stale window leased.
             inner
                 .foreground_window_leases
                 .retain(|(t, r, _)| !(t == &ctx.thread && r == &ctx.run_id));
+            raise_guard = (!inner.quiet_raise).then(|| {
+                foreground_mark::RaiseGuard::new(
+                    inner.foreground_mark.clone(),
+                    &ctx.thread,
+                    &ctx.run_id,
+                )
+            });
         }
         // An input meant to close its window or reshape its control hides its own target from
         // the driver's check; its ambiguous answer may then be proven by the host's own read.
@@ -398,7 +406,15 @@ impl CuaAppEngine {
                 ctx.run_id.clone(),
                 bound_window_id,
             ));
+            if let (Some(guard), Ok(pid)) = (raise_guard.take(), u32::try_from(bound_pid)) {
+                guard.confirm(ForegroundWindow {
+                    pid,
+                    window_id: bound_window_id,
+                });
+                self.publish_activity();
+            }
         }
+        drop(raise_guard);
         let hit_close = hit_close_button(tool, result.value.as_ref());
         let mut verified_windows_report: Option<Value> = None;
         let mut verify_window_changed = false;

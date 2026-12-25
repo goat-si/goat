@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
+use goat2_engine_api::spawn_guard::ProcessTree;
 use goat2_host_kit::fenced_start::{NEVER_RAN, never_ran};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -68,9 +69,10 @@ pub(in crate::forge) async fn run(
             .kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
-        #[cfg(windows)]
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console window per gh call.
-        goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+        // Windows: gh and all it starts share a job.
+        ProcessTree::spawn(cmd, |cmd| {
+            goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+        })
     };
     let scope = folder.map_or_else(fenced_starts::anywhere, Path::to_path_buf);
     let private: Vec<&Path> = hidden.into_iter().collect();
@@ -82,7 +84,7 @@ pub(in crate::forge) async fn run(
             None => RunError::Failed,
         })?;
     let is_fenced = started.is_fenced;
-    let mut child = started.child;
+    let (mut child, tree) = (started.child, started.tree);
     let mut guard = GroupGuard::new(child.id());
     let mut stdout = child.stdout.take().ok_or(RunError::Failed)?;
     let mut stderr = child.stderr.take().ok_or(RunError::Failed)?;
@@ -106,12 +108,13 @@ pub(in crate::forge) async fn run(
         Err(_) => Some(RunError::TimedOut),
     };
     if let Some(failure) = failure {
-        stop(&mut child, &mut guard).await;
+        stop(&mut child, &tree, &mut guard).await;
         return Err(failure);
     }
     match tokio::time::timeout_at(deadline, child.wait()).await {
         Ok(Ok(status)) => {
             guard.disarm();
+            tree.release();
             if never_ran(is_fenced, status.code()) {
                 return Err(RunError::Fenced(NEVER_RAN.to_owned()));
             }
@@ -126,18 +129,18 @@ pub(in crate::forge) async fn run(
             Err(RunError::Failed)
         }
         Err(_) => {
-            stop(&mut child, &mut guard).await;
+            stop(&mut child, &tree, &mut guard).await;
             Err(RunError::TimedOut)
         }
     }
 }
 
-/// Kill a gh child that overran or failed: its process group on Unix (descendants included), the
-/// child itself on every platform, then a bounded reap. A child that is still not reaped is left
-/// to the guard's drop (Unix group kill while the leader is unreaped) and kill_on_drop.
-async fn stop(child: &mut tokio::process::Child, guard: &mut GroupGuard) {
+/// Kill a gh child that overran or failed: its process group on Unix, its tree on Windows
+/// (descendants included), the child itself, then a bounded reap. A child that is still not reaped
+/// is left to the guard's drop (Unix group kill while the leader is unreaped) and kill_on_drop.
+async fn stop(child: &mut tokio::process::Child, tree: &ProcessTree, guard: &mut GroupGuard) {
     guard.kill();
-    let _ = child.start_kill();
+    tree.kill(child);
     if tokio::time::timeout(REAP_GRACE, child.wait()).await.is_ok() {
         guard.disarm();
     }

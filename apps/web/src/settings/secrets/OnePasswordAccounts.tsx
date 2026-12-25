@@ -3,6 +3,7 @@ import { useId, useState, type FormEvent } from "react";
 import type { OnePasswordAccount, SecretProviderTestResult, SecretProviderUse } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { INK, MUTED, text } from "../../providers/ui.tsx";
 import { accountName } from "../../secrets/OnePasswordReferenceHelp.tsx";
 import { useOnePassword, type OnePasswordResult } from "../../secrets/onePasswordStore.ts";
@@ -285,7 +286,7 @@ export function OnePasswordAccounts() {
             {panel?.kind === "uses" ? <Uses uses={panel.uses} /> : null}
             {panel?.kind === "error" ? (
               <p role="alert" style={{ ...NOTE, color: "var(--goat2-danger)" }}>
-                {panel.message}
+                <HostErrorText message={panel.message} />
               </p>
             ) : null}
             {panel?.kind === "remove" ? (

@@ -143,7 +143,10 @@ impl CredentialedGit {
                 .kill_on_drop(true);
             #[cfg(unix)]
             command.process_group(0);
-            let mut start = || spawn_locked(|| command.spawn());
+            let mut start = || {
+                spawn_locked(|| command.spawn())
+                    .map(|child| (child, goat2_engine_api::spawn_guard::ProcessTree::default()))
+            };
             match &self.fence {
                 Some(fence) => fence.run(start).unwrap_or_else(|error| {
                     refuse(error);

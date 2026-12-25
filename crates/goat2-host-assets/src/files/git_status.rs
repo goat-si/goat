@@ -13,6 +13,7 @@ use std::time::Duration;
 use goat2_contracts::{
     WorkspaceGitStatus, WorkspaceGitStatusEntry, WorkspaceGitStatusList, limits,
 };
+use goat2_engine_api::verbatim::plain_path;
 use goat2_host_kit::coalesce::BlockingCoalescer;
 
 use super::ignore_rules::{
@@ -93,16 +94,20 @@ fn read_status(root: &std::path::Path, slow: bool) -> Option<(i32, Vec<u8>, bool
     copy_exclude(&repo, dir)?;
     let mut excludes = std::ffi::OsString::from("core.excludesFile=");
     if let Some(path) = &repo.excludes_file {
-        excludes.push(path);
+        excludes.push(plain_path(path).as_os_str());
     }
+    // Git finds no object at all when these are verbatim Windows paths, as canonicalize makes them.
     let status = |untracked: &str| {
         let mut command = read_command(root);
         command
             .env("GIT_CONFIG_GLOBAL", dir.join("empty-global"))
             .env("GIT_DIR", dir)
-            .env("GIT_WORK_TREE", &repo.workdir)
-            .env("GIT_INDEX_FILE", repo.git_dir.join("index"))
-            .env("GIT_OBJECT_DIRECTORY", repo.common_dir.join("objects"))
+            .env("GIT_WORK_TREE", &*plain_path(&repo.workdir))
+            .env("GIT_INDEX_FILE", &*plain_path(&repo.git_dir.join("index")))
+            .env(
+                "GIT_OBJECT_DIRECTORY",
+                &*plain_path(&repo.common_dir.join("objects")),
+            )
             .args([
                 "-c",
                 if repo.ignore_case {

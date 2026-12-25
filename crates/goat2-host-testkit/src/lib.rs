@@ -2,6 +2,9 @@
 //! The plain form of a verbatim Windows path moved to `goat2_host_worktree::verbatim` (the host's
 //! background fetch needs it too).
 
+#[cfg(windows)]
+pub mod held_git;
+
 /// The running test binary, for tests that re-run one test of it in a child process. On Linux it
 /// is /proc/self/exe, which still executes the binary after the file was deleted mid-run (kache's
 /// auto_clean_superseded_executables, or another build in the same target/, deletes superseded test

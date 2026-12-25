@@ -1097,4 +1097,46 @@ mod stderr_tail_tests {
         tail.push(b"\nlast line\n");
         assert_eq!(tail.text(), "last line\n");
     }
+
+    /// Codex's stderr is bytes (a path or a tool's text in any encoding): what is not UTF-8 shows
+    /// as U+FFFD and the text around it stays.
+    #[test]
+    fn stderr_that_is_not_utf8_keeps_its_text() {
+        let mut tail = StderrTail::default();
+        tail.push(b"bad \xff\xfe path\nlast line");
+        assert_eq!(tail.text(), "bad \u{fffd}\u{fffd} path\nlast line");
+        // A character split across two reads is whole again; one cut off by the exit is replaced.
+        let mut tail = StderrTail::default();
+        let word = "오류".as_bytes();
+        tail.push(&word[..2]);
+        tail.push(&word[2..]);
+        tail.push(&word[..4]);
+        assert_eq!(tail.text(), "오류오\u{fffd}");
+    }
+
+    /// The cap can fall inside a character: the text still starts at a whole line.
+    #[test]
+    fn a_cap_inside_a_character_keeps_the_later_lines() {
+        for extra in 0..4 {
+            let mut tail = StderrTail::default();
+            tail.push("가".repeat(STDERR_TAIL_BYTES / 3 + 1).as_bytes());
+            tail.push(&vec![b'x'; extra]);
+            tail.push("\n마지막 줄".as_bytes());
+            assert!(tail.is_truncated());
+            assert_eq!(tail.text(), "마지막 줄");
+        }
+    }
+
+    /// The same through a real child: its last unfinished line is there after it exits.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_childs_last_broken_line_reaches_the_tail() {
+        let launch = super::Launch::new("/bin/sh")
+            .arg("-c")
+            .arg("printf 'first\\nfatal: \\377\\354\\230' >&2; exit 3");
+        let mut child = super::ChildProcess::spawn(&launch).unwrap();
+        let summary = child.shutdown().await;
+        assert_eq!(summary.status.and_then(|s| s.code()), Some(3));
+        assert_eq!(child.stderr_tail(), "first\nfatal: \u{fffd}\u{fffd}");
+    }
 }

@@ -300,3 +300,5 @@ export function tableToTsv(table: HTMLTableElement): string {
   }
   return lines.join("\n");
 }
+
+export { localizeAskAnswer } from "../i18n/askAnswerText.ts";

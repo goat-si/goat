@@ -335,11 +335,11 @@ async fn run(
     if let Some(folder) = &own_folder {
         base.cwd = Some(folder.path().to_path_buf());
     }
-    let launch_args: Vec<String> = instance
-        .extra_args
-        .iter()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
+    let launch_args: Vec<String> =
+        crate::launch_control::config_form(&instance.extra_args, &request.cwd)
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
     let exec_args = exec_launch_args(&launch_args);
     // A launch-arg mcp_servers={...} table replaces ours and can re-enable dotted names (:578).
     let sets_mcp_table = exec_args.iter().any(|a| {

@@ -67,11 +67,13 @@ pub(crate) fn merge_linux_systemd_display_env(
 
 /// Returns whether `CUA_DRIVER_RS_ENABLE_WAYLAND=1` should be injected for a Linux session
 /// (`WL-204`): pure Wayland (`WAYLAND_DISPLAY` set, `DISPLAY` unset), not already set explicitly,
-/// and not running GNOME Shell 50+ (where `winrects@cua` is unsupported for session safety).
+/// and not running GNOME Shell 50+ unless its extension `winrects@cua` is known to be absent
+/// (`winrects_present`): the driver would use an extension that must not run there.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn should_inject_wayland_opt_in(
     env: &[(String, String)],
     gnome_shell_major: Option<u32>,
+    winrects_present: Option<bool>,
 ) -> bool {
     let lookup = |name: &str| {
         env.iter()
@@ -91,7 +93,9 @@ pub(crate) fn should_inject_wayland_opt_in(
         .or_else(|| lookup("XDG_SESSION_DESKTOP"))
         .or_else(|| lookup("DESKTOP_SESSION"))
         .is_some_and(|d| d.to_ascii_lowercase().contains("gnome"));
-    if is_gnome && gnome_shell_major.is_some_and(|major| major >= 50) {
+    let needs_absence = gnome_shell_major
+        .is_some_and(|major| major >= crate::cua::permissions::GNOME_WITHOUT_WINRECTS);
+    if is_gnome && needs_absence && winrects_present != Some(false) {
         return false;
     }
     true
@@ -102,8 +106,9 @@ pub(crate) fn should_inject_wayland_opt_in(
 pub(crate) fn apply_linux_wayland_env(
     env: &mut Vec<(String, String)>,
     gnome_shell_major: Option<u32>,
+    winrects_present: Option<bool>,
 ) {
-    if should_inject_wayland_opt_in(env, gnome_shell_major) {
+    if should_inject_wayland_opt_in(env, gnome_shell_major, winrects_present) {
         env.push(("CUA_DRIVER_RS_ENABLE_WAYLAND".into(), "1".into()));
     }
 }
@@ -246,7 +251,8 @@ impl DriverLaunch {
         };
         let mut env = self.environment_with_extra(host, extra_env);
         let major = crate::cua::permissions::probe_gnome_shell_major_for_env(&env);
-        apply_linux_wayland_env(&mut env, major);
+        let winrects = crate::cua::permissions::gnome_winrects_present(&env);
+        apply_linux_wayland_env(&mut env, major, winrects);
         Ok(env)
     }
 }

@@ -2,6 +2,7 @@
 // Pure bounds math + pre-stage window snapshot/restore; zero focus-stealing APIs (os-side-effect-apis: 0).
 import { MIN_MAIN_WINDOW_SIZE, type DesktopWindowBounds } from "../settings/DesktopAppSettings.ts";
 import { fitsWithinDisplays, type DisplayBounds } from "./DesktopWindowBounds.ts";
+import { autoStagedWindows } from "./autoStagedWindows.ts";
 import { resolveInitialMainWindowBounds } from "./mainWindowPlacement.ts";
 
 export type StageModeTilingPreset = "split-left" | "split-right" | "focus-stage" | "restore";
@@ -75,6 +76,34 @@ export function computeStageModeBounds(
   return { x, y: Math.round(workArea.y), width: splitWidth, height };
 }
 
+/** Narrower displays have no room for GOAT and another app side by side. */
+export const AUTO_STAGE_MIN_WIDTH = 1280;
+
+/** GOAT at 38% on the side it already is, the agent's app on the rest; null when the display is too narrow. */
+export function computeAutoStageLayout(
+  workArea: DisplayBounds,
+  goat: DesktopWindowBounds,
+): { readonly goat: DesktopWindowBounds; readonly target: DesktopWindowBounds } | null {
+  const area = {
+    x: Math.round(workArea.x),
+    y: Math.round(workArea.y),
+    width: Math.floor(workArea.width),
+    height: Math.floor(workArea.height),
+  };
+  if (area.width < AUTO_STAGE_MIN_WIDTH) return null;
+  const width = Math.round(area.width * 0.38);
+  const rest = area.width - width;
+  const onRight = goat.x + goat.width / 2 > area.x + area.width / 2;
+  return {
+    goat: { ...area, x: onRight ? area.x + rest : area.x, width },
+    target: { ...area, x: onRight ? area.x : area.x + width, width: rest },
+  };
+}
+
+/** Windows the person tiled with a preset: the automatic stage leaves them alone. */
+const manuallyTiled = new WeakSet<object>();
+export const isManuallyTiled = (win: object): boolean => manuallyTiled.has(win);
+
 export interface StageModeTilingController {
   apply(win: TileableWindowPort | null, preset: StageModeTilingPreset): StageModeTilingState;
   getState(win: TileableWindowPort | null): StageModeTilingState;
@@ -117,6 +146,7 @@ export function createStageModeTilingController(deps: {
         const prior = saved.get(win);
         saved.delete(win);
         activePreset.delete(win);
+        manuallyTiled.delete(win);
         if (!prior) {
           return { active: false, preset: null, applied: true };
         }
@@ -134,7 +164,7 @@ export function createStageModeTilingController(deps: {
       }
       trackClose(win);
       if (!saved.has(win)) {
-        saved.set(win, { bounds: win.getBounds(), maximized: win.isMaximized() });
+        saved.set(win, { bounds: autoStagedWindows.get(win) ?? win.getBounds(), maximized: win.isMaximized() });
       }
       if (win.isMaximized()) {
         win.unmaximize();
@@ -143,6 +173,7 @@ export function createStageModeTilingController(deps: {
       const nextBounds = computeStageModeBounds(workArea, preset);
       win.setBounds(nextBounds, true);
       activePreset.set(win, preset);
+      manuallyTiled.add(win);
       return { active: true, preset, applied: true };
     },
   };

@@ -51,6 +51,7 @@ import {
   LiveVoiceTurnGuard,
   registerLiveVoiceEndpointResetHook,
   resolvePreferredLiveTransport,
+  eventSocketAuthError,
 } from "./liveVoiceCapabilities.ts";
 import {
   adoptAssistantAudioElement,
@@ -87,13 +88,14 @@ import {
   LIVE_CAPTURE_LIMIT_SECONDS, LIVE_RECONNECT_WINDOW_MS, LiveVoiceStartError, mayAutoReconnect, type LiveVoiceErrorCause,
 } from "./liveVoiceRecovery.ts";
 import {
-  addLiveMarker, dispatchLiveTimeline, endLiveTimeline, getLiveActivity, getLiveTimeline,
+  addLiveMarker, dispatchLiveTimeline, endLiveTimeline, getLiveTimeline,
   getLiveTimelineItems, liveTimelineNow, resetLiveTimeline, rolloverLiveTimeline, upsertLiveActivity,
 } from "./liveVoiceTimeline.ts";
 import {
   applyLiveV2Effect, connectLiveV2, createLiveV2ScopeSwitchWatch, isLiveV2DirectRouteMissing,
   isLiveV2PinnedPcmTransport, liveV1KindForV2, pickLiveV2Transport, type LiveV2Channel, type LiveV2Effect,
 } from "./liveVoiceV2.ts";
+import { createLiveHostJobs } from "./liveVoiceHostJobs.ts";
 import { LiveV2ProviderQueue } from "./liveVoiceV2ProviderQueue.ts";
 import { liveTargetIsRemote, liveV2MoveTarget, liveV2ProposalTarget, liveV2TargetOf } from "./liveVoiceV2Binding.ts";
 
@@ -370,23 +372,18 @@ const approvals = createLiveToolApprovals({
   dispatchMessage: dispatchConfirmedLiveVoiceMessage,
 });
 
-/** The person pressed the primary button of the approval card at this revision (client tools only; v2 jobs cannot be approved here yet). */
-export const approveLiveVoiceActivity = (id: string, revision: number): Promise<void> => approvals.approve(id, revision);
+const hostJobs = createLiveHostJobs(() => activeV2);
+
+/** The person pressed the primary button of the approval card at this revision. */
+export const approveLiveVoiceActivity = (id: string, revision: number): Promise<void> => (hostJobs.approve(id, revision) ? Promise.resolve() : approvals.approve(id, revision));
 
 /** The person declined on screen. A client tool is answered directly; a v2 job only while its card is still the current request. */
 export function declineLiveVoiceActivity(id: string, expectedRevision?: number): void {
-  if (approvals.decline(id)) return;
-  const item = getLiveActivity(id);
-  if (!activeV2 || !item || item.state !== "needs_approval" || !item.requestId || !item.actions?.includes("decline")) return;
-  if (expectedRevision !== undefined && item.revision !== expectedRevision) return;
-  activeV2.control("decide", { requestId: item.requestId, approve: false });
+  if (!approvals.decline(id)) hostJobs.decline(id, expectedRevision);
 }
 
 /** v2: asks the host to cancel a job the card offers to cancel. */
-export function cancelLiveVoiceActivity(id: string): void {
-  const item = getLiveActivity(id);
-  if (activeV2 && item?.actions?.includes("cancel")) activeV2.control("cancel_job", { jobId: id });
-}
+export const cancelLiveVoiceActivity = (id: string): void => hostJobs.cancel(id);
 
 /** Pushes a bounded mid-session workspace context update to the active BYOS WS or BYOK DataChannel. */
 export function pushLiveVoiceContextUpdate(text: string): boolean {
@@ -550,6 +547,7 @@ function teardownActiveSession(terminal: boolean): void {
   activeGeneration += 1;
   if (terminal) terminalLatched = true;
   approvals.declineAll();
+  hostJobs.reset();
   detachSessionMedia();
   heldWork.clear();
   updateLiveVoiceAudioLevels(0, 0);
@@ -628,6 +626,8 @@ async function openWebRtc(gen: number): Promise<string | undefined> {
     onRemoteStream: (stream) => {
       if (typeof Audio !== "undefined") activeAudioElement = adoptAssistantAudioElement(new Audio(), stream);
     },
+    // The host may be out of reach too. A close that is not final waits for it, and onReattach looks at the peer again.
+    onFailed: () => (gen === activeGeneration && activeSocket ? activeSocket.close(4000) : handleSocketClosed(gen)),
   });
   if (gen !== activeGeneration) {
     stopMediaStream(created?.media ?? null);
@@ -696,7 +696,7 @@ async function connectV1(gen: number, base: string, input: StartLiveVoiceInput, 
     const authQuery = await fetchLiveVoiceWsAuthQuery(base);
     if (gen !== activeGeneration) return abandonStarted();
     startedSessionId = null;
-    if (!authQuery) throw new LiveVoiceStartError("not_allowed", "Live voice could not authenticate its event socket.");
+    if (!authQuery) throw eventSocketAuthError();
     // Connected means the event socket is open: a socket that never opens is a failed attempt.
     const socket = await openLiveVoiceSocket(base, `/ws/speech/live/${started.sessionId}`, authQuery);
     if (gen !== activeGeneration) return socket.close();
@@ -747,6 +747,14 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
     },
     channel: { dispatch: dispatchLiveTimeline, getTimeline: getLiveTimeline, now: liveTimelineNow, onEffect: handleV2Effect, onScopeSettled: () => activeV2 && providerQueue.flush(activeV2) },
     onSocketClosed: () => handleSocketClosed(gen),
+    onReattach: (socket) => {
+      if (socket) activeSocket = socket;
+      // The host kept the session, but its audio path did not survive: only a new session can be heard.
+      if (socket && activePeer?.connectionState === "failed") return handleSocketClosed(gen);
+      hostJobs.reset();
+      patchLiveVoiceSnapshot({ reconnecting: socket === null });
+      if (socket && activeV2) providerQueue.flush(activeV2);
+    },
     onSwitchedOff: () => {
       if (gen !== activeGeneration) return;
       terminalLatched = true;

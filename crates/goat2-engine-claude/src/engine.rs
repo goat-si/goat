@@ -980,6 +980,8 @@ mod session;
 mod api_retry_tests;
 #[cfg(all(test, unix))]
 mod auto_memory_rewind_tests;
+#[cfg(all(test, unix))]
+mod await_initialize_tests;
 #[cfg(test)]
 mod bot_api_confinement_tests;
 #[cfg(test)]

@@ -264,7 +264,12 @@ impl GhCliPrDriver {
             #[cfg(unix)]
             cmd.process_group(0);
             // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
-            let mut spawn = || goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn());
+            // Windows: gh and the git it starts share a job.
+            let mut spawn = || {
+                goat2_engine_api::spawn_guard::ProcessTree::spawn(cmd, |cmd| {
+                    goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+                })
+            };
             match &self.pin {
                 Some(pin) => (pin.snapshot.dispatch_if_current(spawn)).map_err(|_| changed())?,
                 None => spawn(),
@@ -286,7 +291,7 @@ impl GhCliPrDriver {
         .await
         .map_err(not_started)?;
         let is_fenced = started.is_fenced;
-        let mut child = started.child;
+        let (mut child, tree) = (started.child, started.tree);
         let mut guard = GroupGuard::new(child.id());
         if let (Some(body), Some(mut stdin)) = (stdin_body, child.stdin.take()) {
             let owned = body.to_owned();
@@ -316,6 +321,7 @@ impl GhCliPrDriver {
         let status = match tokio::time::timeout(GH_CLI_TIMEOUT, child.wait()).await {
             Ok(Ok(status)) => {
                 guard.disarm();
+                tree.release();
                 status
             }
             Ok(Err(_)) => {
@@ -326,6 +332,7 @@ impl GhCliPrDriver {
             }
             Err(_) => {
                 guard.kill();
+                tree.close();
                 let _ = child.kill().await;
                 return Err(pr_create::transient());
             }

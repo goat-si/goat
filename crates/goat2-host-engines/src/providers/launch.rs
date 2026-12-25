@@ -137,6 +137,19 @@ impl Providers {
         &self,
         instance_id: &str,
     ) -> Result<(Arc<dyn EngineFactory>, ProviderTarget, String), String> {
+        let (factory, instance) = self.startable(instance_id)?;
+        // Folder work outside the providers lock.
+        Ok((factory, self.target_of(&instance)?, instance.driver))
+    }
+
+    /// Whether [Self::factory_for_start] would start this instance, by everything it checks before
+    /// it prepares the instance's home folder. For questions asked often (once per streamed event,
+    /// once per status feed and wake): preparing makes and re-protects folders on every call. A home
+    /// that cannot be prepared is found out by the start itself.
+    pub fn startable(
+        &self,
+        instance_id: &str,
+    ) -> Result<(Arc<dyn EngineFactory>, ProviderInstance), String> {
         let instance = {
             let state = self.state.lock().expect("providers");
             state
@@ -157,8 +170,7 @@ impl Providers {
         let factory = self
             .factory_of(&instance)
             .ok_or_else(|| format!("this host has no {} driver", instance.driver))?;
-        // Folder work outside the providers lock.
-        Ok((factory, self.target_of(&instance)?, instance.driver))
+        Ok((factory, instance))
     }
 
     /// The instance as a driver runs it. A non-default instance gets its private home,

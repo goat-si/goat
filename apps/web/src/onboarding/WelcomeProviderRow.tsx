@@ -156,7 +156,7 @@ export function WelcomeProviderRow(props: WelcomeProviderRowProps) {
           : step === "install"
             ? tr("providers.badge.oneClick")
             : step === "install_manual"
-              ? null // The badge next to the name already says "Not installed".
+              ? null // The text beside the name already says "Not installed".
               : tr(step === null ? "welcome.providers.unknown" : STEP_WORD[step]);
 
   /** Opens the details; possible while something else runs. */
@@ -207,13 +207,11 @@ export function WelcomeProviderRow(props: WelcomeProviderRowProps) {
           <span className="welcome-provider-title-row">
             <strong>{label}</strong>
             {badge.kind === "installed" ? (
-              <span className="welcome-provider-badge" data-detection-badge="installed">
-                <CheckIcon className="welcome-provider-badge-icon" aria-hidden="true" />
-                <span>{tr("providers.badge.installed")}</span>
-                {badge.version ? <span className="welcome-provider-version">{`v${badge.version}`}</span> : null}
+              <span className="welcome-provider-detected" data-detection-badge="installed">
+                {tr("providers.badge.installed")}{badge.version ? ` v${badge.version}` : null}
               </span>
             ) : badge.kind === "not_installed" ? (
-              <span className="welcome-provider-badge welcome-provider-badge-muted" data-detection-badge="not_installed">
+              <span className="welcome-provider-detected" data-detection-badge="not_installed">
                 {tr("providers.badge.notInstalled")}
               </span>
             ) : null}

@@ -182,6 +182,7 @@ impl CuaAppEngine {
             ));
         };
         let inner = &mut *inner_guard;
+        self.retire_moved_windows(inner);
         inner.last_driver_resolve_ms = None;
         inner.batch_step = batch_step;
         // Re-check after waiting for grants / acquiring inner lock so toggling Computer Use off

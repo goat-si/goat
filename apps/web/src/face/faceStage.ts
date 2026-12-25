@@ -8,6 +8,7 @@ import type { FaceMove, FaceRigId } from "@goat2/bot-face/engine/still";
 import { getReducedMotion, subscribeReducedMotion } from "../hooks/useAppearancePrefs.ts";
 import { readMotionRest, subscribeMotionRest } from "../motion/motionRest.ts";
 import type { LiveFace } from "./liveFace.ts";
+import { behindDialog, watchDialogs } from "./openDialog.ts";
 import { HERO_MIN_PX } from "./StillFace.tsx";
 
 /** What a seat needs to know about its face. */
@@ -22,8 +23,6 @@ export interface FaceSubject {
   /** FACE_MOTION_RANK of the place. */
   readonly rank: number;
   readonly since: number | null;
-  /** A large preview moves whenever it is seen, beside the page's one moving face. */
-  readonly preview: boolean;
 }
 
 /** Something the person or the page asks of a face. It is kept for a moment while the engine loads. */
@@ -109,6 +108,7 @@ function watch(): IntersectionObserver | null {
   if (typeof matchMedia === "function") matchMedia(OS_REDUCED).addEventListener?.("change", syncAll);
   subscribeReducedMotion(syncAll);
   subscribeMotionRest(syncAll);
+  watchDialogs(syncAll);
   arbiter.subscribe(settle);
   return observer;
 }
@@ -127,8 +127,6 @@ export class FaceSeat {
   private shakeTimer = 0;
   private touchTimer = 0;
   private touchedUntil = 0;
-  /** A preview moves beside the arbiter's one face. */
-  private wanted = false;
   private requests: { readonly run: FaceRequest; readonly until: number }[] = [];
 
   /** The ref of the face's box. */
@@ -193,8 +191,9 @@ export class FaceSeat {
     return this.face !== null;
   }
 
-  private get holds(): boolean {
-    return arbiter.owner() === this.label;
+  /** A dialog lies over this face, so it rests, also when the dialog shows none. */
+  private get covered(): boolean {
+    return this.element !== null && behindDialog(this.element);
   }
 
   /** Claims the slot or gives it back. Safe to call at any time. */
@@ -209,11 +208,14 @@ export class FaceSeat {
       arbiter.release(this.label);
       return;
     }
-    // The page's rest can last for hours, so the face goes back to its still picture. A hidden tab only pauses it.
-    if (this.face !== null && pageVisible() && !this.awake) {
+    const { covered } = this;
+    // The page's rest can last for hours, so the face goes back to its still picture. A hidden tab only pauses it. Under a
+    // dialog a touch ends also when the engine still loads, or it would hold the slot against the dialog's own face.
+    if (covered || (this.face !== null && pageVisible() && !this.awake)) {
       this.endTouch();
       this.stop(true);
     }
+    if (covered) this.requests.length = 0;
     const hero = subject.size >= HERO_MIN_PX;
     if (!hero) {
       if (this.unwire !== null) {
@@ -224,18 +226,15 @@ export class FaceSeat {
     } else if (live !== null && this.unwire === null && this.element !== null) this.unwire = live.wireTouch(this, this.element);
     // A face that has nothing left to play keeps the slot until another face wants it, so its pose does not jump.
     const quiet = subject.state === "connecting" || (subject.state === "failed" && !this.owesShake);
-    const eligible = faceMotionEligible({ state: subject.state, visible: true, active: true, reducedMotion: false }) && !quiet;
-    if (!subject.preview) {
-      if (eligible || this.face !== null) {
-        arbiter.claim(this.label, faceMotionStatePriority(subject.state, this.owesShake) * 10 + subject.rank, subject.since);
-      } else arbiter.release(this.label);
-    }
-    this.wanted = subject.preview && (eligible || this.face !== null);
+    const eligible = faceMotionEligible({ state: subject.state, visible: true, active: true, reducedMotion: false }) && !quiet && !covered;
+    if (eligible || this.face !== null) {
+      arbiter.claim(this.label, faceMotionStatePriority(subject.state, this.owesShake) * 10 + subject.rank, subject.since);
+    } else arbiter.release(this.label);
     settle();
   }
 
   private get in(): boolean {
-    return this.seen && (this.wanted || this.holds);
+    return this.seen && arbiter.owner() === this.label;
   }
 
   stopIfOut(): void {
@@ -332,9 +331,9 @@ export class FaceSeat {
   touch(run: FaceRequest): void {
     const { subject } = this;
     // A pointer that moves does not wake a page that rests, so it does not wake its faces. A press or a key does.
-    if (subject === null || !this.seen || !this.awake) return;
+    if (subject === null || !this.seen || !this.awake || this.covered) return;
     this.touchedUntil = performance.now() + TOUCH_HOLD_MS;
-    if (!subject.preview) arbiter.touch(this.label);
+    arbiter.touch(this.label);
     this.sync();
     this.request(run);
     if (this.touchTimer === 0) this.waitForTouchEnd(TOUCH_HOLD_MS);

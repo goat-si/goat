@@ -241,9 +241,8 @@ remoteMergeAndReceipts?: boolean,
  */
 softDeleteReceipts?: boolean,
 /**
- * This host routes machine-targeted settings and provider frames (`subscribe_settings`,
- * `subscribe_providers`, `update_settings`, `set_provider_instance`,
- * `delete_provider_instance`, `refresh_providers`) to the named Pen peer. Omitted when
+ * Routes `subscribe_settings`, `subscribe_providers`, `update_settings`, `set_provider_instance`,
+ * `delete_provider_instance` and `refresh_providers` with a `machine` to that Pen peer. Omitted when
  * false (older hosts drop unknown `machine` fields and would apply writes locally).
  */
 remoteSettings?: boolean,
@@ -362,20 +361,20 @@ remoteMcpEdit?: boolean,
  */
 keybindings?: boolean,
 /**
- * This host keeps this machine's appearance settings for its local windows (`read_appearance`,
- * `update_appearance`, `appearance_updated`; Settings > Appearance saves to
- * `<dataDir>/settings/client.json`). Clients send those frames only when this is true. Sent to local
- * UI connections only; omitted when false, as a host before this field sends.
+ * This host keeps this machine's appearance settings (`read_appearance`, `update_appearance`,
+ * `appearance_updated`). Sent to local UI connections only; omitted when false.
  */
 appearanceSync?: boolean,
 /**
- * This host knows appearance layout slots, theme history and the agent theme review
- * (`layout`, `themeHistory`, `themeReview` on the appearance value, `themeAction` on
- * `update_appearance`). On a phone connection it also means the phone may read the
- * appearance (`orchestration:read`), receive `appearance_updated`, and answer a review
- * (`settings:write`, `themeAction` only). Omitted when false, as an older host sends.
+ * This host knows layout slots, theme history and the agent theme review. On a phone connection the
+ * phone may also read the appearance (`orchestration:read`), receive `appearance_updated` and answer a
+ * review (`settings:write`, `themeAction` only). Omitted when false.
  */
 appearanceReview?: boolean,
+/**
+ * This host takes `update_appearance.layout` and serves `/api/appearance/themes/*`. Omitted when false.
+ */
+themeStudio?: boolean,
 /**
  * This host accepts `measure_storage`. Omitted on older hosts.
  */
@@ -399,27 +398,29 @@ remoteSecretAnswers?: boolean,
  */
 decisionFreeText?: boolean,
 /**
- * This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,
- * `subscribe_cards.options`). Omitted when false.
+ * The push budget ([crate::PUSH_CAPABILITY]: `set_push`, `subscribe_cards.options`). Omitted when false.
  */
 push?: boolean,
 /**
- * This host pages quiet launched threads per launcher (capability
- * [crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`,
- * `projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.
+ * [crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`. Omitted when false.
  */
 launchPages?: boolean,
 /**
- * This host rolls up and pages quiet launched threads per launcher across local and linked remote
- * machines (capability [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
- * `projectPage.initial.crossMachineLaunchChildren`). Omitted when false.
+ * [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]: `crossMachineLaunchChildren`. Omitted when false.
  */
 crossMachineLaunchPages?: boolean,
 /**
- * This host serves cursor-paged all-threads / per-machine listing across the fleet
- * (capability [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`). Omitted when false.
+ * [crate::DESCENDANT_PAGES_CAPABILITY]: `projectPage.initial.foldDescendants`. Omitted when false.
+ */
+descendantPages?: boolean,
+/**
+ * [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`. Omitted when false.
  */
 fleetThreadPages?: boolean,
+/**
+ * [crate::ARCHIVED_PAGES_CAPABILITY]: `projectPage.archived`. Omitted when false.
+ */
+archivedPages?: boolean,
 /**
  * This host serves images, files and pages of a thread on another machine
  * (`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and
@@ -789,6 +790,12 @@ externalMcpInjectionEnabled?: boolean,
  * (all) the file's own, and the host refuses every settings change. Absent from older hosts.
  */
 settingsReadIssue?: HostSettingsReadIssue, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "card_page", subId: string, pages: Array<ProjectCardPage>,
+/**
+ * Merge `pages` into the ones held, each by its scope, and keep the others. A page with
+ * nothing remaining ends its scope. Sent at any time after a `foldDescendants`
+ * subscription's first answer ([crate::DESCENDANT_PAGES_CAPABILITY]). Omitted when false.
+ */
+update?: boolean,
 /**
  * When present, replace metadata only for this remote machine.
  */

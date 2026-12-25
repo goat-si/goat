@@ -11,6 +11,7 @@ import { createContext, type ReactNode, useContext } from "react";
 import type { PluggableList } from "unified";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { useWebT } from "~/forge/webI18n";
+import "~/i18n/groups/prDetail";
 
 import { useAssetUrlRefresh, useAssetUrlState } from "~/assets/assetUrls";
 import { cn } from "~/lib/utils";
@@ -44,6 +45,7 @@ function PullRequestHostVideo({
   fetchUrl: string;
   repository: string | undefined;
 }) {
+  const t = useWebT();
   const resource: AssetResource = {
     _tag: SOURCE_CONTROL_MEDIA_ASSET,
     cwd,
@@ -58,7 +60,7 @@ function PullRequestHostVideo({
     <MediaVideoPlayer
       src={src === null ? null : src + markdownImageSourceFragment(url)}
       originalUrl={url}
-      label="Pull request video"
+      label={t("prDetail.video")}
       className="w-full"
       videoClassName="rounded-lg border border-border/60"
       onRetry={refreshAssetUrl}
@@ -81,6 +83,7 @@ function PullRequestBodySegmentView({
   lineBreaks: boolean;
   onTaskListChange: ((input: { markerOffset: number; checked: boolean }) => void) | undefined;
 }) {
+  const t = useWebT();
   const context = useContext(PullRequestMarkdownContext);
   const mountedPanelId = useContext(PanelThreadContext);
   const repository = context?.repository ?? undefined;
@@ -161,7 +164,7 @@ function PullRequestBodySegmentView({
         key={`${segment.id}:${segment.url}`}
         src={segment.url}
         originalUrl={segment.url}
-        label="Pull request video"
+        label={t("prDetail.video")}
         className="w-full"
         videoClassName="rounded-lg border border-border/60"
       />
@@ -177,7 +180,7 @@ function PullRequestBodySegmentView({
     >
       <PaperclipIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1 truncate">
-        Open attachment on {hostMedia?.definition.label ?? new URL(segment.url).hostname}
+        {t("prDetail.openAttachment", { host: hostMedia?.definition.label ?? new URL(segment.url).hostname })}
       </span>
       <ExternalLinkIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
     </a>

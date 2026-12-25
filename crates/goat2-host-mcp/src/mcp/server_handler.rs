@@ -277,7 +277,12 @@ impl ServerHandler for CircuitGuardedService {
             }
             _ => None,
         };
-        let switches = describe::Switches::resolve(self.inner.host.as_ref(), caller.as_ref()).await;
+        let switches = describe::Switches::resolve_for_listing(
+            self.inner.host.as_ref(),
+            caller.as_ref(),
+            listing,
+        )
+        .await;
         let mut tools = listed_tools(registry(), listing, |e| {
             describe::listed_in_full(e, caller.as_ref(), &switches)
         });

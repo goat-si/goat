@@ -337,6 +337,8 @@ public struct BotRosterItem: Identifiable, Sendable, Equatable, Hashable {
     public internal(set) var faceFacts: BotFaceFacts?
     /// Whether its computer calls it the main bot. Nil when a saved roster does not say.
     public var isMain: Bool?
+    /// When its session or an open chat last had a message or a run. Bots are listed by it, newest first.
+    public var lastActivityAt: Date?
 
     public init(
         id: String,

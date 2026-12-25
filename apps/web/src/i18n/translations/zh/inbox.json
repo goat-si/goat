@@ -74,5 +74,6 @@
   "inbox.untitledThread": "未命名线程",
   "inbox.unwatchedNotice": "该线程的完整请求详情尚未加载到收件箱。请打开线程直接查看并回复。",
   "inbox.updateRemote": "请更新 {machine} 上的 GOAT 2，以查看和回答请求。",
-  "inbox.waitingHeader": "等待处理 ({count})"
+  "inbox.waitingHeader": "等待处理 ({count})",
+  "inbox.waitingLabel": "等待处理"
 }

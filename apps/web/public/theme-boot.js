@@ -13,6 +13,8 @@
     root.setAttribute("data-theme", resolved);
     root.setAttribute("data-theme-mode", mode);
     root.style.colorScheme = resolved;
+    // The person's own Reduce motion setting (hooks/useAppearancePrefs.ts) stills the boot line before the app loads.
+    if (window.localStorage.getItem("goat2:reduced-motion") === "true") root.setAttribute("data-reduced-motion", "true");
   } catch {}
   // Appearance safe mode (appearanceSafeMode.ts): decided here, before any app style or custom theme loads.
   try {

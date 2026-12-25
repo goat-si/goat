@@ -23,7 +23,6 @@
   "settings.about.licenses.sourceTitle": "Código-fonte do projeto",
   "settings.about.licenses.title": "Avisos de terceiros",
   "settings.about.licenses.unavailableTitle": "Os avisos de código aberto estão indisponíveis",
-  "settings.about.manualDownload": "Baixar a v{version} do GitHub",
   "settings.about.noBuildStamp": "Os detalhes da versão não estão disponíveis fora do aplicativo desktop.",
   "settings.about.openSourceDescription": "Avisos sobre dependências, recursos e ferramentas opcionais que o GOAT usa.",
   "settings.about.openSourceTitle": "Licenças de código aberto",

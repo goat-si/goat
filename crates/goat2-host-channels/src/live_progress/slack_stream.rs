@@ -156,6 +156,7 @@ impl Watching {
 /// new.
 async fn flush(live: &SlackLive, thread: &ThreadId, item: &mut LiveText) {
     item.due = None;
+    item.settle();
     if item.broken || item.skip || item.sent >= item.text.len() {
         return;
     }
@@ -360,6 +361,7 @@ async fn finish(live: &SlackLive, thread: &ThreadId, mut item: LiveText) {
     let Some(ts) = item.ts.clone() else {
         return;
     };
+    item.ended = true;
     flush(live, thread, &mut item).await;
     if let Some(target) = live.agent.target(thread.as_str()) {
         let stop = json!({"channelId": item.channel_id, "ts": ts});

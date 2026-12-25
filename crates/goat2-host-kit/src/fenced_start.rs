@@ -193,6 +193,17 @@ pub async fn spawn_behind_fence(
     spawn_found(found, command, false).await
 }
 
+/// The answer of a `command` for [spawn_behind_fence]. Dropping the future ends everything it started.
+pub async fn output_behind_fence(
+    command: &mut tokio::process::Command,
+) -> io::Result<std::process::Output> {
+    if installed().is_none() {
+        return goat2_engine_api::spawn_guard::tokio_output_in_tree(command).await;
+    }
+    let child = spawn_behind_fence(command).await?;
+    child.wait_with_output().await
+}
+
 /// Start `command`, which is set up already, as [find_tool] found its program. Behind the fence it has pipes for its output, and an
 /// input only with `keep_stdin`. The environment must not have been cleared, see [fenced_like].
 pub async fn spawn_found(

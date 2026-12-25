@@ -8,6 +8,7 @@ pub mod commands;
 pub mod envelope;
 mod mailbox_args;
 mod mcp_args;
+mod mcp_call_args;
 mod mcp_model_target;
 mod remote_mcp_args;
 mod reply_inbox;
@@ -30,6 +31,9 @@ pub use envelope::{
 };
 pub use mailbox_args::*;
 pub use mcp_args::*;
+pub use mcp_call_args::{
+    THREAD_STATUS_BATCH_MAX, ThreadStatusCall, ThreadStatusCallArgs, ThreadStatusItem,
+};
 pub use mcp_model_target::{
     LAUNCH_MODEL_EXAMPLE, LaunchModelSelection, SET_MODEL_EXAMPLE, TASK_TARGET_EXAMPLE,
     TaskCreateTarget, ThreadModelSelectionPatch, model_shape_hint, with_model_shape_hint,
@@ -103,6 +107,9 @@ pub struct ProviderListArgs {
     /// This machine and every machine bound to it. Not together with host.
     #[serde(default)]
     pub all_hosts: Option<bool>,
+    /// Ids, models and effort options only, grouped over the machines that have them.
+    #[serde(default)]
+    pub compact: Option<bool>,
 }
 
 /// Provider diagnosis arguments (v1 providerDiagnosis.ts:105-132), with optional Pen 2 `host`.
@@ -417,7 +424,11 @@ pub struct AttentionPage {
 /// `appearance.theme_read` arguments.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AppearanceThemeReadArgs {}
+pub struct AppearanceThemeReadArgs {
+    /// Reads only the environment theme's CSS, from this byte on (`cssPage.nextOffset`).
+    #[serde(default)]
+    pub css_offset: Option<u32>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

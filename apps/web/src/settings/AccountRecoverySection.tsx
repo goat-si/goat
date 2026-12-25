@@ -60,7 +60,7 @@ export function AccountRecoverySection({ fleet, fleetLive, onReplace }: AccountR
             </button>
           ) : null}
           <button type="button" data-account-replace-computer="" onClick={onReplace} style={SECONDARY_BUTTON}>
-            {webT("settings.account.recovery.replaceAction")}
+            {webT("common.accountRecoveryReplaceAction")}
           </button>
         </div>
       </section>}

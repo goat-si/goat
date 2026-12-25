@@ -122,21 +122,22 @@ describe("BotActivityBuckets", () => {
     act(() => setWebLocaleForTest("en"));
   });
 
-  it("shows four labelled counts, Slack with its logo, and marks a waiting Needs you", () => {
+  it("shows labelled counts, Slack with its logo, marks a waiting Needs you and leaves zero out", () => {
     const root = createRoot(host);
     act(() => root.render(createElement(BotActivityBuckets, { counts: { needsYou: 1, running: 0, slack: 2, done: 3 }, selected: null, onSelect: vi.fn() })));
     const items = [...host.querySelectorAll<HTMLElement>("[data-bot-activity-bucket]")];
-    expect(items.map((i) => i.textContent)).toEqual(["Needs you1", "Running0", "Slack2", "Done3"]);
+    expect(items.map((i) => i.textContent)).toEqual(["Needs you1", "Slack2", "Done3"]);
     expect(items[0]?.dataset.attention).toBe("true");
-    expect(items[1]?.dataset.empty).toBe("true");
-    expect(items[2]?.querySelector("[data-slack-logo]")).not.toBeNull();
+    expect(items[1]?.querySelector("[data-slack-logo]")).not.toBeNull();
     expect(host.querySelector("[data-bot-activity-buckets]")?.getAttribute("aria-label")).toBe("Activity summary");
     act(() => setWebLocaleForTest("ko"));
     expect(host.querySelector("[data-bot-activity-bucket='needs_you']")?.textContent).toBe("확인 필요1");
+    act(() => root.render(createElement(BotActivityBuckets, { counts: { needsYou: 0, running: 0, slack: 0, done: 0 }, selected: null, onSelect: vi.fn() })));
+    expect(host.childElementCount).toBe(0);
     act(() => root.unmount());
   });
 
-  it("makes each count a toggle button: press to filter, press again for the full list, nothing to press at zero (#7221)", () => {
+  it("makes each count a toggle button: press to filter, press again for the full list (#7221)", () => {
     const root = createRoot(host);
     const onSelect = vi.fn();
     const show = (selected: "needs_you" | null) =>
@@ -152,8 +153,7 @@ describe("BotActivityBuckets", () => {
     expect(bucket("done").getAttribute("aria-pressed")).toBe("false");
     act(() => bucket("needs_you").click());
     expect(onSelect).toHaveBeenLastCalledWith(null);
-    expect(bucket("running").disabled).toBe(true);
-    act(() => bucket("running").click());
+    expect(bucket("running")).toBeNull();
     expect(onSelect).toHaveBeenCalledTimes(2);
     act(() => root.unmount());
   });

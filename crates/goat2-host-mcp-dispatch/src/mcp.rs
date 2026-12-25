@@ -16,6 +16,7 @@ pub mod part5_ops;
 pub(crate) mod project_secrets;
 pub(crate) mod provider_lifecycle;
 pub(crate) mod ssh_connect;
+pub(crate) mod thread_cleanup;
 pub(crate) mod thread_groups;
 
 pub mod remote_dispatch;

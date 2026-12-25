@@ -1,6 +1,7 @@
 //! Bounded one-shot HTTP transcription endpoint (`/api/speech/transcribe`) with backend fallback.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::Json;
@@ -9,7 +10,7 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, Version};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::speech::{
     SPEECH_HTTP_TRANSCRIBE_MAX_AUDIO_BYTES, SPEECH_HTTP_TRANSCRIBE_MAX_BODY_BYTES,
@@ -17,6 +18,9 @@ use crate::speech::{
     SpeechSessionConfig,
 };
 
+use super::compressed_audio::{
+    self, CompressedAudioError, CompressedKind, MAX_COMPRESSED_AUDIO_BYTES, OUTPUT_RATE_HZ,
+};
 use super::http::{
     ReadBodyError, extract_pcm16_audio, read_bounded_body, reject_oversized_body, validate_locale,
 };
@@ -109,7 +113,7 @@ async fn transcribe_http_inner(
         );
     }
 
-    let Some(_transcribe_permit) = service.try_acquire_http_transcribe_permit() else {
+    let Some(mut _transcribe_permit) = service.try_acquire_http_transcribe_permit() else {
         return json_error(
             StatusCode::TOO_MANY_REQUESTS,
             "speech_busy",
@@ -172,14 +176,32 @@ async fn transcribe_http_inner(
         .trim()
         .to_ascii_lowercase();
 
-    let (raw_audio, sample_rate_opt, locale_raw, trim_silence) = match content_type.as_str() {
-        "audio/wav" | "audio/x-wav" | "audio/pcm" | "application/octet-stream" => (
+    let (raw_audio, sample_rate_opt, locale_raw, trim_silence) = match (
+        CompressedKind::from_content_type(&content_type),
+        content_type.as_str(),
+    ) {
+        (None, "audio/wav" | "audio/x-wav" | "audio/pcm" | "application/octet-stream") => (
             raw_body,
             query.sample_rate_hz,
             query.locale,
             query.trim_silence.unwrap_or(false),
         ),
-        "application/json" | "" => {
+        (Some(kind), _) => {
+            match decode_compressed(service, _transcribe_permit, raw_body, kind).await {
+                Ok((permit, pcm)) => {
+                    _transcribe_permit = permit;
+                    (
+                        pcm,
+                        // The container names its own rate, so a rate in the query says nothing here.
+                        Some(OUTPUT_RATE_HZ),
+                        query.locale,
+                        query.trim_silence.unwrap_or(false),
+                    )
+                }
+                Err(response) => return response,
+            }
+        }
+        (None, "application/json" | "") => {
             let parsed = match serde_json::from_slice::<HttpTranscribeJsonRequest>(&raw_body) {
                 Ok(req) => req,
                 Err(_) => {
@@ -209,7 +231,7 @@ async fn transcribe_http_inner(
                 parsed.trim_silence.or(query.trim_silence).unwrap_or(false),
             )
         }
-        other => {
+        (None, other) => {
             return json_error(
                 StatusCode::BAD_REQUEST,
                 "unsupported_content_type",
@@ -366,6 +388,59 @@ async fn transcribe_http_inner(
                 msg,
             )
         }
+    }
+}
+
+/// Decodes on a blocking thread. The permit goes along, so a request that is gone still counts until its
+/// thread has stopped, which the dropped guard asks for at once.
+async fn decode_compressed(
+    service: &SpeechService,
+    permit: OwnedSemaphorePermit,
+    raw: axum::body::Bytes,
+    kind: CompressedKind,
+) -> Result<(OwnedSemaphorePermit, axum::body::Bytes), Response> {
+    struct CancelOnDrop(Arc<AtomicBool>);
+    impl Drop for CancelOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let guard = CancelOnDrop(Arc::default());
+    let cancel = guard.0.clone();
+    let mut shutdown = service.subscribe_shutdown();
+    let work = tokio::task::spawn_blocking(move || {
+        let decoded = compressed_audio::decode(raw.into(), kind, &cancel);
+        (permit, decoded)
+    });
+    let shutting_down = || {
+        json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "speech_unavailable",
+            "Speech service is shutting down.",
+        )
+    };
+    let finished = tokio::select! {
+        biased;
+        () = wait_true(&mut shutdown) => return Err(shutting_down()),
+        finished = work => finished,
+    };
+    let invalid = |message: &str| json_error(StatusCode::BAD_REQUEST, "invalid_audio", message);
+    match finished {
+        Ok((permit, Ok(pcm))) => Ok((permit, pcm.into())),
+        Ok((_, Err(CompressedAudioError::Invalid(message)))) => Err(invalid(message)),
+        Ok((_, Err(CompressedAudioError::TooLong))) => Err(json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "audio_too_long",
+            "The recording is longer than 5 minutes.",
+        )),
+        Ok((_, Err(CompressedAudioError::TooLarge))) => Err(json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            format!("compressed audio exceeds maximum {MAX_COMPRESSED_AUDIO_BYTES} bytes"),
+        )),
+        Ok((_, Err(CompressedAudioError::Cancelled))) => Err(shutting_down()),
+        // A decoder that panicked on damaged input took nothing else down.
+        Err(_) => Err(invalid("the audio could not be decoded")),
     }
 }
 

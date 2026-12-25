@@ -4,6 +4,11 @@
 use serde_json::Value;
 
 use super::PlatformPreflightDiagnostics;
+#[cfg(target_os = "linux")]
+use super::linux_gnome::probe_gnome_shell_major_for_env;
+use super::linux_gnome::{
+    GNOME_WITHOUT_WINRECTS, gnome_winrects_extension_installed, gnome_winrects_present,
+};
 use super::status::LinuxPermissionStatus;
 
 /// Pure input snapshot for Linux computer-use preflight evaluation (`WL-206` / `WL-209`).
@@ -23,13 +28,16 @@ pub struct LinuxPreflightSnapshot {
     pub xdg_current_desktop: Option<String>,
     /// `Some(true)` when `$XDG_DATA_HOME/gnome-shell/extensions/winrects@cua/metadata.json` exists.
     pub gnome_winrects_installed: Option<bool>,
+    /// Whether `winrects@cua` is in any extension folder of this user or the system, whatever its state.
+    /// None when that could not be checked. GNOME Shell 50 and newer must not run it.
+    pub gnome_winrects_present: Option<bool>,
     /// Path to `wayland-helper/install.sh` (sibling of driver when known).
     pub wayland_install_script: Option<std::path::PathBuf>,
     /// `Some(false)` when `org.a11y.Status.IsEnabled` / `toolkit_accessibility` is disabled.
     pub a11y_enabled: Option<bool>,
     /// `Some(false)` when `DBUS_SESSION_BUS_ADDRESS` is absent in a live session (`WL-206`).
     pub dbus_session_bus_present: Option<bool>,
-    /// Parsed GNOME Shell major version on pure Wayland GNOME (`>= 50` blocks, `WL-206`).
+    /// Parsed GNOME Shell major version on pure Wayland GNOME (`WL-206`).
     pub gnome_shell_major: Option<u32>,
     /// `Some(false)` when `/dev/uinput` is not writable on X11/XWayland (foreground-only advisory).
     pub uinput_writable: Option<bool>,
@@ -96,26 +104,6 @@ pub fn validate_xdg_runtime_dir(path: Option<&std::path::Path>) -> Option<String
         }
     }
     None
-}
-
-/// Checks whether GNOME Shell's `winrects@cua/metadata.json` is installed as a regular file.
-pub fn gnome_winrects_extension_installed(
-    xdg_data_home: Option<&std::path::Path>,
-    home_dir: Option<&std::path::Path>,
-) -> bool {
-    let base = xdg_data_home
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(std::path::Path::to_path_buf)
-        .or_else(|| home_dir.map(|h| h.join(".local").join("share")));
-    let Some(base) = base else {
-        return false;
-    };
-    let metadata = base
-        .join("gnome-shell")
-        .join("extensions")
-        .join("winrects@cua")
-        .join("metadata.json");
-    std::fs::symlink_metadata(&metadata).is_ok_and(|m| m.file_type().is_file())
 }
 
 /// Parses `busctl --user get-property ... org.a11y.Status IsEnabled` (`b true`/`b false`) or
@@ -199,74 +187,6 @@ fn probe_linux_a11y_enabled(bus: &str) -> Option<bool> {
         "IsEnabled",
     ]);
     run_short(gdbus, bus).and_then(|out| parse_a11y_is_enabled_output(&out))
-}
-
-/// Parses `GNOME Shell <major>.<minor>` from `gnome-shell --version` output (`WL-206`).
-pub fn parse_gnome_shell_major(output: &str) -> Option<u32> {
-    let idx = output.find("GNOME Shell ")?;
-    let rest = &output[idx + "GNOME Shell ".len()..];
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.is_empty() {
-        return None;
-    }
-    digits.parse::<u32>().ok()
-}
-
-/// Probes `gnome-shell --version` with a short bounded timeout ONLY when `env` indicates a pure
-/// Wayland GNOME session (`!DISPLAY && WAYLAND_DISPLAY && XDG_CURRENT_DESKTOP ~ GNOME`), matching
-/// GOAT 1 `linuxSession.ts:137-142` (`WL-204` / `WL-206`).
-#[cfg(target_os = "linux")]
-pub(crate) fn probe_gnome_shell_major_for_env(env: &[(String, String)]) -> Option<u32> {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-
-    let get = |name: &str| {
-        env.iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.trim())
-            .filter(|v| !v.is_empty())
-    };
-    let pure_wayland_gnome = get("DISPLAY").is_none()
-        && get("WAYLAND_DISPLAY").is_some()
-        && get("XDG_CURRENT_DESKTOP")
-            .or_else(|| get("XDG_SESSION_DESKTOP"))
-            .or_else(|| get("DESKTOP_SESSION"))
-            .is_some_and(|d| d.to_ascii_lowercase().contains("gnome"));
-    if !pure_wayland_gnome {
-        return None;
-    }
-    let mut cmd =
-        Command::new(goat2_engine_api::vault_fence::program::unchangeable("gnome-shell").ok()?);
-    goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
-    cmd.arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).ok()?;
-    let deadline = Instant::now() + Duration::from_millis(500);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    return None;
-                }
-                let mut buf = Vec::new();
-                if let Some(stdout) = child.stdout.take() {
-                    let _ = stdout.take(1024).read_to_end(&mut buf);
-                }
-                return parse_gnome_shell_major(&String::from_utf8_lossy(&buf));
-            }
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(15));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -407,22 +327,34 @@ pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPr
         .xdg_current_desktop
         .as_deref()
         .is_some_and(|d| d.to_ascii_lowercase().contains("gnome"));
-    let gnome_50_plus_wayland =
-        is_pure_wayland && is_gnome && snapshot.gnome_shell_major.is_some_and(|v| v >= 50);
+    let gnome_50_plus = snapshot
+        .gnome_shell_major
+        .filter(|major| is_pure_wayland && is_gnome && *major >= GNOME_WITHOUT_WINRECTS);
+    let blocked_by_winrects =
+        gnome_50_plus.is_some() && snapshot.gnome_winrects_present != Some(false);
 
-    if gnome_50_plus_wayland {
-        let major = snapshot.gnome_shell_major.unwrap_or(50);
+    if let Some(major) = gnome_50_plus.filter(|_| blocked_by_winrects) {
+        let (issue, step) = if snapshot.gnome_winrects_present == Some(true) {
+            (
+                "the installed GNOME extension winrects@cua supports only GNOME Shell 45 to 49 and must not run in it",
+                "Remove the extension (gnome-extensions uninstall winrects@cua, or its folder under /usr/share/gnome-shell/extensions), log out and in again, then check again.",
+            )
+        } else {
+            (
+                "GOAT could not check whether the GNOME extension winrects@cua, which must not run in it, is installed",
+                "Make sure HOME is set and the folders named in XDG_DATA_HOME and XDG_DATA_DIRS can be read, remove winrects@cua if it is there, then check again.",
+            )
+        };
         out.blocking_issues.push(format!(
-            "GNOME Shell {major} on Wayland is unsupported for session safety (winrects@cua only supports GNOME Shell 45-49)."
+            "Computer use is off on GNOME Shell {major} on Wayland: {issue}."
         ));
         out.blocking_code
             .get_or_insert("wayland_session_unsupported");
-        if out.next_step.is_none() {
-            out.next_step = Some(
-                "Switch to an X11 session (or GNOME Shell 45-49 on Wayland) to use desktop computer use, then check again."
-                    .to_owned(),
-            );
-        }
+        out.next_step.get_or_insert_with(|| step.to_owned());
+    } else if let Some(major) = gnome_50_plus {
+        out.advisory_notes.push(format!(
+            "GNOME Shell {major} on Wayland gives no window geometry, so computer use is limited: apps with one accessibility window can be read and controlled through accessibility. Window screenshots, apps with several windows and pointer input at a position may be refused. A session on X11 or GNOME Shell 45 to 49 has no such limit."
+        ));
     } else if is_wayland && is_gnome && snapshot.gnome_winrects_installed == Some(false) {
         let install_sh = snapshot
             .wayland_install_script
@@ -434,7 +366,7 @@ pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPr
         ));
     }
 
-    if is_pure_wayland && !gnome_50_plus_wayland && snapshot.wayland_enabled == Some(false) {
+    if is_pure_wayland && !blocked_by_winrects && snapshot.wayland_enabled == Some(false) {
         out.blocking_issues.push(
             "Native Wayland backend is disabled in cua-driver (CUA_DRIVER_RS_ENABLE_WAYLAND=1 is required for pure Wayland sessions)."
                 .to_owned(),
@@ -556,12 +488,18 @@ fn linux_session_checks(
             .xdg_current_desktop
             .as_deref()
             .is_some_and(|d| d.to_ascii_lowercase().contains("gnome"))
-        && snapshot.gnome_shell_major.is_some_and(|v| v >= 50);
+        && snapshot
+            .gnome_shell_major
+            .is_some_and(|v| v >= GNOME_WITHOUT_WINRECTS);
+    let blocked = diag.blocking_code == Some("wayland_session_unsupported");
     let missing_display = diag.blocking_code == Some("display_unavailable");
-    let capture = if missing_display || gnome_50_plus {
+    let capture = if missing_display || blocked {
         St::Unavailable
     } else if display_server == Ds::Wayland && snapshot.wayland_enabled == Some(false) {
         St::ActionNeeded
+    } else if gnome_50_plus {
+        // The shell proves no window's picture without its geometry.
+        St::Limited
     } else if display_server == Ds::X11 {
         if snapshot.is_xvfb == Some(true) {
             St::Limited
@@ -572,10 +510,12 @@ fn linux_session_checks(
         // Wayland and XWayland sessions capture through the desktop portal, which asks once.
         St::Waiting
     };
-    let input = if missing_display || gnome_50_plus {
+    let input = if missing_display || blocked {
         St::Unavailable
     } else if display_server == Ds::Wayland && snapshot.wayland_enabled == Some(false) {
         St::ActionNeeded
+    } else if gnome_50_plus {
+        St::Limited
     } else if snapshot.uinput_writable == Some(true) {
         St::Ready
     } else if display_server == Ds::Wayland {
@@ -771,7 +711,7 @@ pub fn linux_preflight_next_step(code: &str) -> &'static str {
             "XDG_RUNTIME_DIR is missing or is not a private 0700 directory owned by this user; nothing was sent. Start GOAT 2 from the desktop login session, then make a new request."
         }
         "wayland_session_unsupported" => {
-            "GNOME Shell 50 or newer on Wayland is not supported for computer use; nothing was sent. Log in to an X11 session (or GNOME Shell 45-49 on Wayland), then make a new request."
+            "On GNOME Shell 50 or newer computer use works only without the GNOME extension winrects@cua; nothing was sent. Remove it (gnome-extensions uninstall winrects@cua), log out and in again, then make a new request."
         }
         "wayland_backend_disabled" => {
             "The computer use driver's Wayland backend is off for this Wayland session; nothing was sent. Repair computer use in Settings > Computer use, then make a new request."
@@ -881,6 +821,7 @@ pub(crate) fn probe_linux_preflight_from_env(
         xdg_runtime_dir_issue,
         xdg_current_desktop,
         gnome_winrects_installed,
+        gnome_winrects_present: gnome_winrects_present(env),
         wayland_install_script,
         a11y_enabled,
         dbus_session_bus_present: Some(dbus_present),

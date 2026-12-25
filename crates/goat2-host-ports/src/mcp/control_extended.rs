@@ -471,7 +471,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 71] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 72] = [
     SettingSchemaSpec {
         key: "driverDefaultAccounts",
         value_type: "object",
@@ -857,6 +857,15 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 71] = [
         key: "automaticServerUpdates",
         value_type: "boolean",
         description: "Whether this machine's GOAT 2 server (and the desktop app's installs) update on their own while idle (an OpenCodex Child follows its Home).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Automatic update policy is person-only via CLI or settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "automaticUpdateWindow",
+        value_type: "object|null",
+        description: "The daily local time at which automatic updates stop running threads instead of waiting for them; null always waits.",
         writable_by: "person_only",
         readable_by_agent: false,
         allowed_values: None,

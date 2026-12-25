@@ -68,6 +68,7 @@ impl Actor {
                         announced: std::cell::Cell::new(false),
                         positions: HashMap::new(),
                         outputs: HashMap::new(),
+                        mcp_progress: Default::default(),
                         completed: HashSet::new(),
                         accepted_steers: HashMap::new(),
                         consumed_client_ids: HashSet::new(),
@@ -190,6 +191,7 @@ impl Actor {
 
     pub(super) async fn on_timer(&mut self) {
         let now = Instant::now();
+        self.send_due_mcp_progress(now);
         if matches!(&self.dispatch, Some(Dispatch { phase: DispatchPhase::CompactWaiting { deadline, .. }, .. }) if now >= *deadline)
         {
             self.finish_dispatch(TurnStartResult::Unknown {

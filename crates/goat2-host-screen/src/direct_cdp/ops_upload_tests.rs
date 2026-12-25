@@ -156,3 +156,46 @@ async fn uploads_attach_verified_files_and_refuse_everything_else() {
     assert!(hits.iter().all(|(path, _)| path == "/"), "{hits:?}");
     port.shutdown().await;
 }
+
+const DIRECTORY_PAGE: &str = r#"<html><head><link rel="icon" href="data:,"></head><body>
+<input type="file" id="dir" webkitdirectory onchange="report(this)"><input type="file" id="plain" onchange="report(this)">
+<button id="pick" onclick="document.getElementById('dir').click()">pick</button><div id="closed"></div><p id="out">-</p>
+<script>
+function report(input) {
+  document.getElementById("out").textContent = Array.from(input.files).map(f => f.webkitRelativePath + ":" + f.size).sort().join(",");
+}
+</script></body></html>"#;
+
+#[tokio::test]
+async fn one_directory_goes_to_a_webkitdirectory_input_only() {
+    let Some(port) = port_or_skip() else { return };
+    let base = tempfile::tempdir().unwrap();
+    let album = base.path().join("album");
+    std::fs::create_dir_all(album.join("deep")).unwrap();
+    std::fs::write(album.join("a.txt"), "a").unwrap();
+    std::fs::write(album.join("deep/b.txt"), "bb").unwrap();
+    let roots = vec![base.path().to_path_buf()];
+    let server = Server::start(html(DIRECTORY_PAGE)).await;
+    for selector in ["#dir", "#pick"] {
+        let tab = open(&port, &server.url("/")).await;
+        ok_parts(upload(&port, &tab, selector, &[&album], &roots).await);
+        assert!(
+            read_until(&port, &tab, "album/a.txt:1,album/deep/b.txt:2").await,
+            "{selector}"
+        );
+    }
+    let tab = open(&port, &server.url("/")).await;
+    let file = album.join("a.txt");
+    for (selector, files) in [
+        ("#plain", vec![album.as_path()]),
+        ("#dir", vec![file.as_path()]),
+        ("#dir", vec![album.as_path(), album.as_path()]),
+    ] {
+        let refused = upload(&port, &tab, selector, &files, &roots).await;
+        assert_eq!(refusal(refused), "params_not_allowed", "{selector}");
+    }
+    std::fs::write(album.join("deep/.env"), "x").unwrap();
+    let refused = upload(&port, &tab, "#dir", &[&album], &roots).await;
+    assert_eq!(refusal(refused), "params_not_allowed");
+    port.shutdown().await;
+}

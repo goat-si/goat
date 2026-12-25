@@ -80,6 +80,8 @@ pub(super) struct TerminalWatch {
     running: BTreeSet<String>,
     /// The generation of the list out, if one is.
     in_flight: Option<u64>,
+    /// Threads forgotten since that list went out: its answers for them count for nothing.
+    forgotten: BTreeSet<String>,
     generation: u64,
     /// Asked since the driver was last busy.
     checked: bool,
@@ -110,6 +112,9 @@ impl TerminalWatch {
     pub(super) fn forget_thread(&mut self, thread: &str) {
         self.threads.remove(thread);
         self.running.remove(thread);
+        if self.in_flight.is_some() {
+            self.forgotten.insert(thread.to_string());
+        }
         if self.running.is_empty() {
             self.recheck_at = None;
         }
@@ -141,6 +146,7 @@ impl TerminalWatch {
         }
         self.generation += 1;
         self.in_flight = Some(self.generation);
+        self.forgotten.clear();
         self.checked = true;
         self.recheck_at = None;
         let mut threads = vec![own.to_string()];
@@ -160,6 +166,9 @@ impl TerminalWatch {
         }
         self.in_flight = None;
         for (thread, answer) in answers {
+            if self.forgotten.contains(thread) {
+                continue;
+            }
             match answer {
                 Terminals::Running => {
                     self.running.insert(thread.clone());
@@ -353,6 +362,38 @@ mod tests {
             now + RECHECK,
         );
         assert!(!watch.holds());
+    }
+
+    /// A child archived while a list is out: its late "running" answer put it back among the
+    /// running threads, and as no later list asks about it the driver stayed busy and asked again
+    /// every [RECHECK] forever.
+    #[test]
+    fn a_thread_forgotten_while_the_list_is_out_is_not_held_by_its_late_answer() {
+        let now = Instant::now();
+        let mut watch = TerminalWatch::new(RECHECK, true);
+        watch.note_thread("child");
+        let (generation, threads) = watch.due(true, "own", now).expect("asked");
+        assert_eq!(threads, vec!["own".to_string(), "child".into()]);
+        watch.forget_thread("child");
+        watch.answered(
+            generation,
+            &[
+                ("own".into(), Terminals::None),
+                ("child".into(), Terminals::Running),
+            ],
+            now,
+        );
+        assert!(!watch.holds(), "the forgotten child no longer counts");
+        let mut asked = 0;
+        for step in 1..=20 {
+            asked += usize::from(watch.due(true, "own", now + RECHECK * step).is_some());
+        }
+        assert_eq!(asked, 0, "an idle driver asks nothing");
+        // Seen again (unarchived), it counts again.
+        watch.note_thread("child");
+        let (generation, _) = watch.due(true, "own", now).expect("asked again");
+        watch.answered(generation, &[("child".into(), Terminals::Running)], now);
+        assert!(watch.holds());
     }
 
     #[test]

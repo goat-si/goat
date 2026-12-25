@@ -44,6 +44,7 @@ use goat2_contracts::{
 use crate::worktree::git::{Git, GitCommandError, GitOptions, NON_INTERACTIVE_ENV, QUICK_TIMEOUT};
 
 mod branches;
+pub(super) mod git_config;
 pub mod pr_create;
 pub(crate) use branches::ensure_repo_root;
 use branches::read_current_branch;
@@ -853,15 +854,18 @@ async fn record_pushed_upstream(
         return Ok(false);
     }
     for (key, value) in [(&remote_key, remote), (&merge_key, desired_merge.as_str())] {
-        git.run(
+        git_config::write(
+            git,
             "git_actions.record_upstream",
             cwd,
             &["config", "--", key, value],
-            GitOptions {
+            || GitOptions {
                 env: non_interactive_env(),
                 timeout: Some(QUICK_TIMEOUT),
                 ..Default::default()
             },
+            // The branch was pushed there, whatever the key held.
+            || async { true },
         )
         .await
         .map_err(map_git_error)?;

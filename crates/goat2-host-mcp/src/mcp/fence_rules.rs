@@ -60,8 +60,8 @@ fn rule(path: &str) -> Option<Rule> {
         ("thread", "start" | "launch") | ("task", "create") | ("thread_group", "spawn") => Allow,
         (
             "thread",
-            "delete" | "force_stop" | "interrupt" | "organize" | "report_result" | "stop"
-            | "unwatch",
+            "delete" | "delete_finished" | "force_stop" | "interrupt" | "organize"
+            | "report_result" | "stop" | "unwatch",
         ) => Allow,
         ("thread_group", "create" | "delete" | "update") => Allow,
         ("mailbox", "close" | "register") => Allow,

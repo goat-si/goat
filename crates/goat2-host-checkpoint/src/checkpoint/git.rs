@@ -15,6 +15,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use goat2_engine_api::spawn_guard::ProcessTree;
 use goat2_host_kit::fenced_start::{
     NEVER_RAN, fenced_command, find_for_work, log_refusal, never_ran,
 };
@@ -326,13 +327,14 @@ impl Git {
             .await
             .map_err(refused)?;
         let is_fenced = found.fence.is_some();
-        let mut child = match found.fence {
-            Some(request) => fenced_command(request, &found.path, self.stdin.is_some(), configure)
-                .spawn()
-                .map_err(refused)?
-                .confirm()
-                .await
-                .map_err(refused)?,
+        // Windows: git and all it starts share a job, which ends with this call unless git exits
+        // by itself (git on PATH there is a wrapper around the real one).
+        let (mut child, tree) = match found.fence {
+            Some(request) => {
+                let fenced = fenced_command(request, &found.path, self.stdin.is_some(), configure);
+                let child = fenced.spawn().map_err(refused)?.confirm().await;
+                (child.map_err(refused)?, ProcessTree::default())
+            }
             None => {
                 let mut cmd = std::process::Command::new(&found.path);
                 goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut cmd);
@@ -351,12 +353,7 @@ impl Git {
                     // Own process group so timeout/truncation/cancellation reaps helper descendants too.
                     cmd.process_group(0);
                 }
-                #[cfg(windows)]
-                {
-                    // CREATE_NO_WINDOW: no console window per git call.
-                    cmd.creation_flags(0x0800_0000);
-                }
-                cmd.spawn().map_err(GitError::Spawn)?
+                ProcessTree::spawn(&mut cmd, |cmd| cmd.spawn()).map_err(GitError::Spawn)?
             }
         };
         let mut group = goat2_engine_api::GroupGuard::new(child.id());
@@ -426,12 +423,14 @@ impl Git {
             Ok(result) => result?,
             Err(_) => {
                 group.kill_now();
+                tree.close();
                 let _ = child.kill().await;
                 return Err(GitError::Timeout { command });
             }
         };
         if truncated {
             group.kill_now();
+            tree.close();
             let _ = child.kill().await;
             if self.overflow == Overflow::Error {
                 return Err(GitError::OutputTooLarge {
@@ -444,10 +443,12 @@ impl Git {
             Ok(status) => {
                 let status = status?;
                 group.disarm();
+                tree.release();
                 status
             }
             Err(_) => {
                 group.kill_now();
+                tree.close();
                 let _ = child.kill().await;
                 return Err(GitError::Timeout { command });
             }
@@ -520,6 +521,28 @@ impl Git {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dropping a call ends the git the wrapper on PATH started, and everything below it.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dropped_call_leaves_no_git_running() {
+        let held = goat2_host_testkit::held_git::HeldGit::waiting();
+        let call = tokio::spawn(Git::new(held.dir(), held.args()).run());
+        let pid = held.started();
+        call.abort();
+        let _ = call.await;
+        assert!(held.ends(pid), "git's process outlived the dropped call");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_git_leaves_running_goes_on_after_a_normal_exit() {
+        let held = goat2_host_testkit::held_git::HeldGit::leaving(false);
+        let out = Git::new(held.dir(), held.args()).run().await.unwrap();
+        assert_eq!(out.code, 0);
+        let pid = held.started();
+        assert!(!held.ends(pid), "a normal exit ended what git left running");
+    }
 
     #[test]
     fn server_git_config_contains_hook_and_fsmonitor_hardening() {

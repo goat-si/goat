@@ -258,6 +258,64 @@ async fn p3d_watch_picks_up_a_rotated_file_and_stops() {
     );
 }
 
+/// A check that hangs (a stalled disk, a suspended process) is followed by one check, never by one for every
+/// interval it missed: ten minutes used to be followed by 300 reads of the key file back to back.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_stalled_key_check_is_not_followed_by_a_burst_of_reads() {
+    use std::io::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let keys = format!(
+        "a={}
+",
+        b64(key(1))
+    );
+    let path = write(dir.path(), "keys", &keys);
+    let (initial, digest) = read_entitlement_keys(&[], Some(&path)).unwrap();
+    let ks = EntitlementKeyStore::new(&[], Some(path.clone()), initial, digest, None);
+    // Reading a FIFO blocks until someone writes to it.
+    let fifo = dir.path().join("fifo");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    std::fs::rename(&fifo, &path).unwrap();
+    let regular = write(dir.path(), "regular", &keys);
+    ks.watch(
+        Duration::from_secs(2),
+        futures_util::FutureExt::shared(std::future::pending::<()>()),
+    );
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    let began = Instant::now();
+    while ks.stat_calls() == 0 {
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "no check started"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_secs(600)).await;
+    // The writer pairs with the blocked reader; every later check reads the regular file.
+    let mut unblock = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    std::fs::rename(&regular, &path).unwrap();
+    unblock.write_all(keys.as_bytes()).unwrap();
+    drop(unblock);
+    // Real time for the checks that are due now; simulated time stands still.
+    let mut quiet = 0;
+    let mut calls = ks.stat_calls();
+    while quiet < 50 {
+        std::thread::sleep(Duration::from_millis(1));
+        tokio::task::yield_now().await;
+        let now = ks.stat_calls();
+        quiet = if now == calls { quiet + 1 } else { 0 };
+        calls = now;
+    }
+    assert!(calls <= 2, "{calls} reads of the key file after one stall");
+}
+
 /// A rotation between the first parse and the store's start is not lost: the store keeps the digest of the bytes its
 /// keys came from, so the next check sees the new file.
 #[test]

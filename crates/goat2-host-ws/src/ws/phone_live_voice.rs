@@ -9,7 +9,7 @@
 //! the grant at POST so revocation also covers negotiation and the wait for attachment.
 
 use crate::speech::live_action::{
-    LiveActionPort, LivePermission, LivePrincipal, LiveRead, LiveResult, LiveScope,
+    LiveActionPort, LiveDecision, LivePermission, LivePrincipal, LiveRead, LiveResult, LiveScope,
     LiveSubscription,
 };
 use axum::extract::Query;
@@ -153,9 +153,9 @@ impl LiveActionPort for PhoneLivePort {
         scope: &LiveScope,
         event: &LiveV2Id,
         request: &LiveV2Id,
-        approve: bool,
+        decision: LiveDecision,
     ) -> LiveResult<LiveV2Work> {
-        self.run(self.port.decide(scope, event, request, approve))
+        self.run(self.port.decide(scope, event, request, decision))
             .await
     }
     async fn cancel(

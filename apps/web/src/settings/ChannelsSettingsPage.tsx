@@ -42,9 +42,9 @@ interface PlatformRowSpec {
 }
 
 const PLATFORMS: readonly PlatformRowSpec[] = [
-  { id: "slack", nameKey: "settings.channels.platform.slack", descriptionKey: "settings.channels.slackDescription" },
-  { id: "discord", nameKey: "settings.channels.platform.discord", descriptionKey: "settings.channels.discordDescription" },
-  { id: "telegram", nameKey: "settings.channels.platform.telegram", descriptionKey: "settings.channels.telegramDescription" },
+  { id: "slack", nameKey: "common.channelsPlatformSlack", descriptionKey: "settings.channels.slackDescription" },
+  { id: "discord", nameKey: "common.channelsPlatformDiscord", descriptionKey: "settings.channels.discordDescription" },
+  { id: "telegram", nameKey: "common.channelsPlatformTelegram", descriptionKey: "settings.channels.telegramDescription" },
 ];
 
 const NO_SUBSCRIBE = () => () => {};
@@ -575,7 +575,7 @@ function ChannelRowCard({
             style={{
               alignItems: "center",
               backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F3F3F3))",
-              borderRadius: 10,
+              borderRadius: "var(--radius-control)",
               display: "flex",
               flexShrink: 0,
               height: 36,

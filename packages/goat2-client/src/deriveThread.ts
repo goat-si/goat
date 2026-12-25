@@ -100,7 +100,7 @@ function toolStep(item: TurnItem): WorkStep | null {
 }
 
 /** What a fenced thread's notice says (lane C C5-3: the host stopped writing it after a failed log write). */
-export const FENCED_TEXT = "This thread stopped writing. Restart GOAT to continue.";
+export const FENCED_TEXT = "This thread could not save its log. GOAT is trying again.";
 
 /** A fenced card as every surface should read it (lane C C5-3): stopped (failed) with nothing waiting on the person,
  * whatever its possibly stale fields say; fenced stays on it. Other cards are returned as they are. */

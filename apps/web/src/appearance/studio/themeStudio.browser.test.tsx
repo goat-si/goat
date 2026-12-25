@@ -2,8 +2,10 @@
 // means Undo, and an agent's own question comes first.
 import "../../app.css";
 import "../../index.css";
+import "../../lift-entry.css";
 import type { EnvironmentThemeRecord } from "@goat2/contracts-rs";
 import { act } from "react";
+import { page } from "vitest/browser";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import "../../i18n/groups/themeStudio.ts";
@@ -13,9 +15,11 @@ import { FakeHost } from "../../host/fakeHost.ts";
 import { memoryStorage } from "../../host/outbox.ts";
 import { __resetAppearancePrefsForTests, connectAppearanceHost, initializeAppearance } from "../../hooks/useAppearancePrefs.ts";
 import { __resetThemeStoreForTests } from "../../hooks/useTheme.ts";
+import { loadWebLocale, setWebLocaleForTest, type WebLocale } from "../../i18n/index.ts";
 import { getAppearancePaletteState, setThemePreview, shownCustomTheme } from "../../appearanceHostSync.ts";
 import { __resetThemePaletteForTests } from "../../appearanceThemeImport.ts";
 import { applyThemeCss } from "../../themeCss.ts";
+import { contrastRatio } from "../../lib/cssColorParse.ts";
 import { APPEARANCE_GUARD_TAG } from "../AppearanceGuard.tsx";
 import { applyThemeBackground } from "../themeBackground.ts";
 import { saveStudioTheme, startingTheme } from "./studioModel.ts";
@@ -281,4 +285,120 @@ it("leaves Stop, Approve and the studio as they are under CSS made to hide every
   expect([...host.querySelectorAll("button")].map((node) => getComputedStyle(node).boxShadow)).toEqual(["none", "none", "none", "none"]);
   expect(after.slice(0, 3)).toEqual(before.slice(0, 3));
   expect(after[3]).not.toBe(before[3]);
+});
+
+it("shows its six tabs whole in the shared segmented control, in every language", async () => {
+  cleanup.push(() => setWebLocaleForTest(null));
+  const host = openStudio();
+  const tabs = () => [...host.querySelectorAll<HTMLElement>('[role="tab"]')];
+  const names = new Set<string>();
+  for (const locale of ["en", "ko", "ja", "zh", "es", "fr", "de", "pt-BR", "ru"] satisfies WebLocale[]) {
+    await loadWebLocale(locale);
+    act(() => setWebLocaleForTest(locale));
+    names.add(tabs().map((tab) => tab.textContent).join());
+    const track = host.querySelector<HTMLElement>('[role="tablist"]')!;
+    expect(track.classList).toContain("goat2-segmented");
+    const { left, right } = track.getBoundingClientRect();
+    for (const tab of tabs()) {
+      expect(tab.classList).toContain("goat2-segment");
+      expect(tab.scrollWidth, `${locale} ${tab.textContent}`).toBeLessThanOrEqual(tab.clientWidth);
+      const box = tab.getBoundingClientRect();
+      expect(box.left >= left && box.right <= right, `${locale} ${tab.textContent}`).toBe(true);
+    }
+  }
+  expect(names.size).toBeGreaterThan(6);
+});
+
+it("moves between the tabs with the arrow keys", () => {
+  const host = openStudio();
+  const press = (key: string) => act(() => void document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+  const chosen = () => host.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')!;
+  chosen().focus();
+  for (const [key, name] of [["ArrowLeft", "rows"], ["ArrowRight", "colors"], ["ArrowRight", "marks"]] as const) {
+    press(key);
+    expect(chosen().dataset["studioTab"]).toBe(name);
+    expect(document.activeElement).toBe(chosen());
+    expect(host.querySelectorAll('[role="tab"][tabindex="0"]')).toHaveLength(1);
+  }
+});
+
+it("keeps the part to choose and the edge of a swatch visible on the dark panel", () => {
+  document.documentElement.classList.add("dark");
+  cleanup.push(() => document.documentElement.classList.remove("dark"));
+  const host = openStudio();
+  // The app's boundary, which the look of the select needs.
+  host.setAttribute("data-v1", "");
+  const paint = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+  /** What a color looks like over everything behind an element. */
+  const over = (element: Element, color?: string) => {
+    const layers = color ? [color] : [];
+    for (let at: Element | null = element; at; at = at.parentElement) layers.unshift(getComputedStyle(at).backgroundColor);
+    for (const layer of layers) {
+      paint.fillStyle = layer;
+      paint.fillRect(0, 0, 1, 1);
+    }
+    const [r = 0, g = 0, b = 0] = paint.getImageData(0, 0, 1, 1).data;
+    return { r: r / 255, g: g / 255, b: b / 255 };
+  };
+  const swatch = canvasField(host);
+  expect(contrastRatio(over(swatch, getComputedStyle(swatch).borderTopColor), over(swatch))).toBeGreaterThanOrEqual(3);
+  act(() => host.querySelector<HTMLButtonElement>('[data-studio-tab="css"]')!.click());
+  const part = host.querySelector('[data-slot="select-value"]')!;
+  expect(contrastRatio(over(part, getComputedStyle(part).color), over(part))).toBeGreaterThanOrEqual(4.5);
+});
+
+it("asks beside the studio, with a name, and tells the time left every five seconds", async () => {
+  await page.viewport(1024, 768);
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+  const host = openStudio();
+  let bar!: ShadowRoot;
+  act(() => {
+    cleanup.push(startTrial({ name: "Paper", onKeep: () => {}, onUndo: () => {} }, (shadow) => { bar = shadow; }));
+  });
+  const dialog = bar.querySelector<HTMLElement>('[role="alertdialog"]')!;
+  const studio = host.querySelector("[data-theme-studio-panel]")!.getBoundingClientRect();
+  const box = dialog.getBoundingClientRect();
+  expect(box.left).toBeGreaterThanOrEqual(0);
+  expect(box.right).toBeLessThanOrEqual(studio.left);
+  expect(bar.getElementById(dialog.getAttribute("aria-labelledby") ?? "")?.className).toBe("title");
+  const detail = bar.getElementById(dialog.getAttribute("aria-describedby") ?? "")!;
+  const told = [detail.getAttribute("aria-live")];
+  for (let second = 14; second >= 9; second -= 1) {
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(detail.textContent).toContain(`${second} seconds`);
+    told.push(detail.getAttribute("aria-live"));
+  }
+  expect(told).toEqual(["polite", "off", "off", "off", "off", "polite", "off"]);
+});
+
+it("takes the focus back from the question when it goes away, and only then", async () => {
+  await connect(true);
+  const host = openStudio();
+  const panel = host.querySelector<HTMLElement>("[data-theme-studio-panel]")!;
+  // The studio's own question, with its closed root open to the test.
+  const attach = Element.prototype.attachShadow;
+  const shadows: ShadowRoot[] = [];
+  const spy = vi.spyOn(Element.prototype, "attachShadow").mockImplementation(function (this: Element, init) {
+    const shadow = attach.call(this, init);
+    shadows.push(shadow);
+    return shadow;
+  });
+  cleanup.push(() => spy.mockRestore());
+  const ask = (color: string) => {
+    write(canvasField(host), color);
+    act(() => saveButton(host).click());
+    return shadows.at(-1)!.querySelector<HTMLButtonElement>('[data-guard-action="undo"]')!;
+  };
+  const undo = ask("#fff4e0");
+  undo.focus();
+  expect(document.activeElement).toBe(document.querySelector("[data-theme-trial]"));
+  act(() => undo.click());
+  expect(document.activeElement).toBe(panel);
+
+  ask("#ffe4c0");
+  const name = host.querySelector<HTMLInputElement>('input[maxlength="80"]')!;
+  name.focus();
+  write(name, "Paper");
+  expect(document.querySelector("[data-theme-trial]")).toBeNull();
+  expect(document.activeElement).toBe(name);
 });

@@ -47,10 +47,10 @@ impl Home {
 
 fn hold(path: &Path, kind: RootKind) -> Roots {
     let policy = BoundaryPolicy {
+        temp_roots: &[],
         home: None,
         data_dirs: &[],
         managed_worktrees: &[],
-        is_raw_tmp: &|_| false,
     };
     let path = path.to_path_buf();
     Roots::hold(&[RootCandidate { path, kind }], &policy)

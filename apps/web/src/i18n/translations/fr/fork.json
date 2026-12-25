@@ -1,13 +1,13 @@
 {
-  "fork.checkList": "Vérifiez la liste des fils de discussion pour le fork. Ce fork reste bloqué alors que son issue est inconnue.",
-  "fork.created": "Fourche créée",
-  "fork.failed": "Impossible de bifurquer le fil",
-  "fork.forking": "Fil fourchu…",
-  "fork.newWorktree": "Fil de fourche dans le nouvel arbre de travail",
-  "fork.noResult": "L'hôte n'a pas rendu une fourchette.",
-  "fork.open": "Fourche ouverte",
-  "fork.outcomeUnknown": "Résultat du fork inconnu",
-  "fork.sameWorktree": "Fil de fourche dans le même arbre de travail",
-  "fork.stillForking": "Toujours en train de bifurquer…",
-  "fork.thread": "Filetage de fourche"
+  "fork.checkList": "Cherchez la copie dans la liste des fils. Elle reste bloquée tant que son résultat est inconnu.",
+  "fork.created": "Fil dupliqué",
+  "fork.failed": "Impossible de dupliquer le fil",
+  "fork.forking": "Duplication du fil…",
+  "fork.newWorktree": "Dupliquer le fil dans un nouveau worktree",
+  "fork.noResult": "L’hôte n’a renvoyé aucune copie.",
+  "fork.open": "Ouvrir la copie",
+  "fork.outcomeUnknown": "Résultat de la duplication inconnu",
+  "fork.sameWorktree": "Dupliquer le fil dans le même worktree",
+  "fork.stillForking": "Duplication toujours en cours…",
+  "fork.thread": "Dupliquer le fil"
 }

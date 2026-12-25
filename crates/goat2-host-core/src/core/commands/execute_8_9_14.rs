@@ -145,7 +145,7 @@ pub(super) async fn execute_8(
             let confirmed_no_write = reply
                 .as_ref()
                 .is_ok_and(|out| out.branch_switched.is_none())
-                || reply.as_ref().err().is_some_and(|r| r.passing);
+                || reply.as_ref().err().is_some_and(|r| r.nothing_written());
             super::send::finish_upload_binding(
                 host,
                 &thread_id,
@@ -319,6 +319,7 @@ pub(super) async fn execute_9(
             pen_impl,
             automatic_runtime_updates,
             automatic_server_updates,
+            automatic_update_window,
             computer_use_enabled,
             cua_strict_input_guards,
             final_confirm,
@@ -523,6 +524,7 @@ pub(super) async fn execute_9(
                         pen_impl,
                         automatic_runtime_updates,
                         automatic_server_updates,
+                        automatic_update_window,
                         computer_use_enabled,
                         enable_computer_screen_capture,
                         cua_strict_input_guards,

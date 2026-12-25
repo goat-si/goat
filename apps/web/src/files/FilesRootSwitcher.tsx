@@ -253,7 +253,7 @@ function FilesRootSwitcherBody({
         <span className="font-medium text-foreground">{t("files.rootSwitcher.title")}</span>
         {remoteMachine ? (
           <span
-            className="max-w-[140px] truncate rounded bg-muted/60 px-1.5 py-0.5 text-xs text-muted-foreground"
+            className="max-w-[140px] truncate rounded-sm bg-muted/60 px-1.5 py-0.5 text-xs text-muted-foreground"
             data-files-root-machine={remoteMachine.nodeId}
           >
             {remoteMachine.name || remoteMachine.nodeId}
@@ -419,7 +419,7 @@ function FilesRootSwitcherBody({
             {suggestions.map((entry) => (
               <div
                 key={entry.fullPath}
-                className="flex items-center gap-1 rounded px-1.5 py-1 hover:bg-accent/60"
+                className="flex items-center gap-1 rounded-sm px-1.5 py-1 hover:bg-accent/60"
               >
                 <button
                   type="button"

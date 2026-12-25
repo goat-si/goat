@@ -2,6 +2,7 @@
 use super::*;
 use crate::bridge_client::BridgeError;
 use crate::discord::{DiscordApiClient, DiscordOutboundFile, SecretToken};
+use goat2_host_kit::inline_marks::strip_inline_marks;
 
 pub(super) enum Transport<'a> {
     Direct(&'a dyn DiscordToolApi, SecretToken),
@@ -162,7 +163,7 @@ impl Session<'_> {
     }
 
     pub async fn send(&self, channel: &str, text: &str, reply: Option<&str>) -> ToolResult<Value> {
-        let chunks = crate::discord::chunk_discord_message(text, 2000);
+        let chunks = crate::discord::chunk_discord_message(&strip_inline_marks(text), 2000);
         let mut ids = Vec::new();
         for chunk in &chunks {
             let part = match self.current() {
@@ -205,6 +206,7 @@ impl Session<'_> {
             return Err(no_upload());
         };
         let client = client.ok_or_else(unavailable)?;
+        let caption = caption.map(strip_inline_marks);
         let upload = crate::channel_tools::read_upload(path, fenced)
             .await
             .map_err(DiscordToolError::invalid)?;
@@ -216,7 +218,7 @@ impl Session<'_> {
         };
         let id = receipt(
             client
-                .send_message_with_file(token, channel, caption, None, &file)
+                .send_message_with_file(token, channel, caption.as_deref(), None, &file)
                 .await,
         )?;
         Ok(json!({"posted":true,"channelId":channel,"messageId":id}))

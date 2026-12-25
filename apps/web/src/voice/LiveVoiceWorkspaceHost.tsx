@@ -53,6 +53,7 @@ export function LiveVoiceWorkspaceHost({
   const lastPushedKeyRef = useRef<string>("");
   const lastObservedThreadRef = useRef<string | null>(null);
   const runningCardsRef = useRef<Set<string>>(new Set());
+  const walkedCardsRef = useRef<object | null>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const schedulePush = (reason: "thread_switched" | "turn_updated") => {
@@ -124,22 +125,26 @@ export function LiveVoiceWorkspaceHost({
       const cur = propsRef.current;
       const threadId = live.activeThreadId;
       const cards = cur.client.getSnapshot().state.cards;
-      const prevRunning = runningCardsRef.current;
-      const nextRunning = new Set<string>();
-      for (const card of Object.values(cards)) {
-        if (card.status === "running") {
-          nextRunning.add(card.id);
-        } else if (prevRunning.has(card.id) && card.id !== threadId) {
-          // A sibling thread finished: one card in the transcript, spoken when the line is quiet.
-          noteLiveVoiceThreadFinished({
-            id: card.id,
-            title: redactVoiceContextText(card.title || card.id).slice(0, 64),
-            status: card.status,
-            seq: card.appliedSeq,
-          });
+      // Streamed text wakes this too: only a new card map can hold a run that started or ended.
+      if (cards !== walkedCardsRef.current) {
+        walkedCardsRef.current = cards;
+        const prevRunning = runningCardsRef.current;
+        const nextRunning = new Set<string>();
+        for (const card of Object.values(cards)) {
+          if (card.status === "running") {
+            nextRunning.add(card.id);
+          } else if (prevRunning.has(card.id) && card.id !== threadId) {
+            // A sibling thread finished: one card in the transcript, spoken when the line is quiet.
+            noteLiveVoiceThreadFinished({
+              id: card.id,
+              title: redactVoiceContextText(card.title || card.id).slice(0, 64),
+              status: card.status,
+              seq: card.appliedSeq,
+            });
+          }
         }
+        runningCardsRef.current = nextRunning;
       }
-      runningCardsRef.current = nextRunning;
       if (!threadId) return;
       const seq = cards[threadId]?.appliedSeq ?? 0;
       const key = `${live.sessionId ?? ""}:${threadId}:${seq}`;

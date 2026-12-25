@@ -49,6 +49,10 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public let previewText: String
     /// When the thread last changed (`FfiThreadSummary.updated_at_ms`); the row formats it. Nil when unknown.
     public let updatedAt: Date?
+    /// When the thread last had a message or a run, as its card says. Nil before the first one or when the card is too old to say.
+    public var lastActivityAt: Date?
+    /// When the thread was created. Nil when its card does not say.
+    public var createdAt: Date?
     /// RN `threadLastPromptAt`: `max(createdAt, latestUserAuthoredMessageAt ?? latestUserMessageAt)` used
     /// by `sortByRankThenPrompt` so streaming `updatedAt` churn never reorders Priority rows. Nil when unknown.
     public let lastPromptAt: Date?
@@ -93,6 +97,10 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public let organizedParent: ThreadOrganizedParentOverride
     /// Host-projected child counts from `ThreadCard.children` (`running`, `total`, `needsYou`, `failed`, `done`).
     public let childCounts: ThreadChildCounts
+    /// The external job this thread works for.
+    public let externalJob: ExternalJobRef?
+    /// Where the card of this row ended (`appliedSeq`), so a read ends there too. Zero when the card named none.
+    public let cardSequence: UInt64
 
     public var runState: ThreadRunState { status.runState }
 
@@ -328,9 +336,10 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         isArchived: Bool? = nil,
         projectTitle: String?? = nil,
         projectWorkspaceRoot: String?? = nil,
-        providerID: String?? = nil
+        providerID: String?? = nil,
+        childCounts: ThreadChildCounts? = nil
     ) -> ThreadSummary {
-        ThreadSummary(
+        var copy = ThreadSummary(
             id: id,
             title: title,
             projectName: projectName ?? self.projectName,
@@ -361,8 +370,12 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
             parentThreadID: parentThreadID,
             launchOrigin: launchOrigin,
             organizedParent: organizedParent,
-            childCounts: childCounts
+            childCounts: childCounts ?? self.childCounts,
+            externalJob: externalJob,
+            cardSequence: cardSequence
         )
+        (copy.lastActivityAt, copy.createdAt) = (lastActivityAt, createdAt)
+        return copy
     }
 
     public init(
@@ -396,7 +409,9 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         parentThreadID: String? = nil,
         launchOrigin: ThreadLaunchOrigin? = nil,
         organizedParent: ThreadOrganizedParentOverride = .unspecified,
-        childCounts: ThreadChildCounts = .zero
+        childCounts: ThreadChildCounts = .zero,
+        externalJob: ExternalJobRef? = nil,
+        cardSequence: UInt64 = 0
     ) {
         self.id = id
         self.title = title
@@ -428,5 +443,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         self.launchOrigin = launchOrigin
         self.organizedParent = organizedParent
         self.childCounts = childCounts
+        self.externalJob = externalJob
+        self.cardSequence = cardSequence
     }
 }

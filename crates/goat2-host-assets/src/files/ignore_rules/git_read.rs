@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use goat2_engine_api::spawn_guard::ProcessTree;
 use goat2_host_kit::fenced_start;
 
 /// Bytes a git child may print before it is stopped (v1 VcsProcess `maxOutputBytes` 16 MiB).
@@ -118,7 +119,6 @@ pub(in crate::files) fn run_read_within(
         return Err(ReadFailure::TimedOut);
     }
     let failed = || ReadFailure::Failed;
-    use std::io::{Read, Write};
     use std::process::Stdio;
     // What a repository configures can run with git, so with a Vault fence git always starts behind it. Its time begins after
     // that.
@@ -142,10 +142,11 @@ pub(in crate::files) fn run_read_within(
     crate::files::git_probe::starting(command);
     // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard); the stdin
     // writer and the reads run outside it.
-    let mut child = match found.fence {
-        None => {
-            goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()).map_err(|_| failed())?
-        }
+    let (child, tree) = match found.fence {
+        None => ProcessTree::spawn_std(command, |command| {
+            goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+        })
+        .map_err(|_| failed())?,
         Some(request) => {
             let fenced = fenced_start::fenced_like(request, &found.path, stdin.is_some(), command);
             let mut child = fenced
@@ -156,62 +157,12 @@ pub(in crate::files) fn run_read_within(
             if let Some(mut errors) = child.stderr.take() {
                 std::thread::spawn(move || std::io::copy(&mut errors, &mut std::io::sink()));
             }
-            child
+            (child, ProcessTree::default())
         }
     };
-    let writer = match (stdin, child.stdin.take()) {
-        (Some(input), Some(mut pipe)) => Some(std::thread::spawn(move || {
-            let _ = pipe.write_all(&input);
-        })),
-        _ => None,
-    };
-    let mut stdout = child.stdout.take().ok_or_else(failed)?;
-    let reader = std::thread::spawn(move || {
-        let mut out = Vec::new();
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            match stdout.read(&mut buf) {
-                Ok(0) | Err(_) => break Some(out),
-                Ok(n) if out.len() + n > GIT_OUTPUT_MAX => break None,
-                Ok(n) => out.extend_from_slice(&buf[..n]),
-            }
-        }
-    });
-    let started = Instant::now();
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() < limit && !reader.is_finished() => {
-                std::thread::sleep(Duration::from_millis(2))
-            }
-            Ok(None) if reader.is_finished() => {
-                // Output closed (or over the cap): give the process a moment to exit, then stop it.
-                std::thread::sleep(Duration::from_millis(2));
-                if started.elapsed() >= limit {
-                    timed_out = true;
-                    let _ = child.kill();
-                    break None;
-                }
-            }
-            other => {
-                timed_out = other.is_ok();
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-        }
-    };
-    if let Some(writer) = writer {
-        let _ = writer.join();
-    }
-    let out = reader.join().ok().flatten();
-    if timed_out {
-        return Err(ReadFailure::TimedOut);
-    }
-    let code = status.and_then(|status| status.code());
-    if fenced_start::never_ran(is_fenced, code) {
+    let (code, out) = crate::files::git_read::finish_read(child, &tree, stdin, limit)?;
+    if fenced_start::never_ran(is_fenced, Some(code)) {
         return Err(failed());
     }
-    code.zip(out).ok_or_else(failed)
+    Ok((code, out))
 }

@@ -200,13 +200,16 @@ async fn remotes(cwd: &Path) -> Result<String, ForgeError> {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+        // Windows: git on PATH is a wrapper, so the real git below it ends with this call through its job.
+        goat2_engine_api::spawn_guard::ProcessTree::spawn(cmd, |cmd| {
+            goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+        })
     };
-    let mut child = fenced_starts::start(Path::new("git"), cwd, &[], false, configure, plain)
+    let started = fenced_starts::start(Path::new("git"), cwd, &[], false, configure, plain)
         .await
         .map_err(|_| ForgeError::Unavailable)?
-        .ignore_errors()
-        .child;
+        .ignore_errors();
+    let (mut child, _tree) = (started.child, started.tree);
     let stdout = child.stdout.take().ok_or(ForgeError::Unavailable)?;
     let read = async {
         let mut bytes = Vec::new();

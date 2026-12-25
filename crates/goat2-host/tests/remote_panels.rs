@@ -2262,6 +2262,7 @@ async fn workspaceless_bot_thread_allows_only_referenced_media_assets_over_peer_
             },
             engine_locator: None,
             blob: None,
+            full_item: None,
         }))
     };
 

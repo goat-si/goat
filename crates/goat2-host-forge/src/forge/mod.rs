@@ -96,6 +96,7 @@ pub struct PullRequestListRef {
     pub involvement: goat2_contracts::PullRequestInvolvement,
     pub limit: u8,
     pub cursor: Option<goat2_contracts::PullRequestListCursor>,
+    pub refresh: bool, // nothing kept from an earlier read may answer alone
 }
 
 /// A bounded cross-repository search (docs/design/forge-cross-repo-search.md).

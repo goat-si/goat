@@ -122,7 +122,8 @@ enum LiveGoatCoreClientProjections {
 
     static func projectThreadSummary(
         from card: NativeShellCardRecord,
-        machineNameLookup: (String) -> String
+        machineNameLookup: (String) -> String,
+        environmentID: (_ nodeID: String) -> String = { $0 }
     ) -> ThreadSummary {
         let scopedID = HostScopedThreadID.format(environmentID: card.environmentID, threadID: card.threadID)
         let status = resolveShellCardStatus(card)
@@ -155,7 +156,14 @@ enum LiveGoatCoreClientProjections {
             launchedByEnvironmentID: card.launchedByEnvironmentID,
             lineageParentThreadID: card.lineageParentThreadID,
             lineageRelationship: card.lineageRelationship,
-            sideChatOfThreadID: card.sideChatOfThreadID
+            sideChatOfThreadID: card.sideChatOfThreadID,
+            parentThreadID: card.fold?.parentThreadID,
+            launchOrigin: card.fold?.launchOrigin.map {
+                ThreadLaunchOrigin(kind: $0.kind, threadID: $0.threadID, environmentID: $0.environmentID.map(environmentID), via: $0.via, workKind: $0.workKind)
+            },
+            organizedParent: card.fold?.organizedParent ?? .unspecified,
+            childCounts: card.fold?.childCounts ?? .zero,
+            externalJob: card.externalJobID.map { ExternalJobRef(environmentID: card.environmentID, jobID: $0) }
         )
     }
 
@@ -397,6 +405,7 @@ enum LiveGoatCoreClientProjections {
                 }
             )
             item.isMain = profile.isMain
+            item.lastActivityAt = activity?.lastActivityAt
             item.chatThreadIDs = profile.openRawThreadIDs
             item.closedChatThreadIDs = profile.closedRawThreadIDs
             return item

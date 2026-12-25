@@ -159,6 +159,7 @@ import type { SubagentActivity } from "./SubagentActivity.ts";
 import type { TailnetPeerList } from "./TailnetPeerList.ts";
 import type { TeamRoutinesListResult } from "./TeamRoutinesListResult.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
+import type { ThreadCleanupResult } from "./ThreadCleanupResult.ts";
 import type { ThreadDeleteReceipt } from "./ThreadDeleteReceipt.ts";
 import type { ThreadForceStopResult } from "./ThreadForceStopResult.ts";
 import type { ThreadGroup } from "./ThreadGroup.ts";
@@ -824,6 +825,10 @@ providerAccounts?: ProviderAccounts,
  * fence is on. A sentence for the person. Absent when everything counts.
  */
 providerNotice?: string,
+/**
+ * Result of `delete_finished_threads`.
+ */
+threadCleanup?: ThreadCleanupResult,
 /**
  * Result of `offload_thread`.
  */

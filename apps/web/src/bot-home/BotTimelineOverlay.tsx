@@ -20,7 +20,10 @@ import {
   TableGlyph,
 } from "./BotSvgChips.tsx";
 import { useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
-import { useWebLocale } from "../i18n/index.ts";
+import type { TimestampFormat } from "@goat2/contracts/settings";
+import { useClientSettings } from "../hooks/useSettings";
+import { useWebLocale, type WebLocale } from "../i18n/index.ts";
+import { uiDateTimeFormat } from "../uiDateTime.ts";
 import { useFoldLongBotAnswers } from "../ui-state/botAnswerFold.ts";
 import type { BotChatPolish } from "./BotChatPolish.tsx";
 import { prefersReducedMotion } from "~/lib/reducedMotion.ts";
@@ -461,18 +464,18 @@ function SlotContent({
   return <MessageActions answer={answer} copy={copy} onReply={() => polish.startReply(answer)} />;
 }
 
-function formatBubbleTime(at: string, locale: string): string | null {
+function formatBubbleTime(at: string, locale: WebLocale, timestampFormat: TimestampFormat): string | null {
   if (!at) return null;
   const date = new Date(at);
   if (Number.isNaN(date.getTime())) return null;
-  return new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(date);
+  return uiDateTimeFormat({ hour: "numeric", minute: "2-digit" }, locale, timestampFormat).format(date);
 }
 
 /** "Read · 3:12 AM" / "읽음 · 오전 3:12", as the mobile Bot chat shows it; just "Read" when the send time is unknown. */
 function ReadReceipt({ sentAt, copy }: { readonly sentAt: string | null; readonly copy: BotHomeCopy }) {
   const locale = useWebLocale();
-  const date = sentAt === null ? null : new Date(sentAt);
-  const time = date === null || Number.isNaN(date.getTime()) ? null : new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(date);
+  const timestampFormat = useClientSettings((s) => s.timestampFormat);
+  const time = sentAt === null ? null : formatBubbleTime(sentAt, locale, timestampFormat);
   return <span className="bot-read-receipt">{time === null ? copy.readReceipt : fill(copy.readReceiptAt, { time })}</span>;
 }
 
@@ -497,7 +500,8 @@ function MessageActions({ answer, copy, onReply }: {
 }) {
   const feedback = useCopyFeedback();
   const locale = useWebLocale();
-  const timeText = formatBubbleTime(answer.at, locale);
+  const timestampFormat = useClientSettings((s) => s.timestampFormat);
+  const timeText = formatBubbleTime(answer.at, locale, timestampFormat);
   const copyTooltip = copyLabel(copy, feedback.state, copy.copy);
   const copyAria = copyLabel(copy, feedback.state, copy.copyMessageLabel);
   return (

@@ -1,4 +1,5 @@
-//! Headless login-shell environment, ported from GOAT 1. Called only before threads start.
+//! The host's own environment at start: the login shell's for a headless host (ported from GOAT 1), and the
+//! folders provider CLIs are usually in for every host. Called only before threads start.
 #[cfg(unix)]
 mod posix {
     use std::collections::{HashMap, HashSet};
@@ -15,7 +16,32 @@ mod posix {
 
     use crate::fenced_start::remove_code_variables;
 
-    const NAMES: [&str; 4] = ["PATH", "__MISE_DIFF", "FNM_MULTISHELL_PATH", "JAVA_HOME"];
+    const NAMES: [&str; 12] = [
+        "PATH",
+        "__MISE_DIFF",
+        "FNM_MULTISHELL_PATH",
+        "JAVA_HOME",
+        "NVM_DIR",
+        "FNM_DIR",
+        "VOLTA_HOME",
+        "PNPM_HOME",
+        "BUN_INSTALL",
+        "N_PREFIX",
+        "MISE_DATA_DIR",
+        "NODE_EXTRA_CA_CERTS",
+    ];
+    /// Taken from the shell when this process has none: where the version managers keep node and the CLIs
+    /// (goat2_engine_api::cli_dirs reads them), and the CA file npm needs behind a company proxy.
+    const FILLED: [&str; 8] = [
+        "NVM_DIR",
+        "FNM_DIR",
+        "VOLTA_HOME",
+        "PNPM_HOME",
+        "BUN_INSTALL",
+        "N_PREFIX",
+        "MISE_DATA_DIR",
+        "NODE_EXTRA_CA_CERTS",
+    ];
 
     const ACCOUNT_TIMEOUT: Duration = Duration::from_secs(2);
     // v1: up to three 5s candidates, one 20s retry and a 2s launchctl fallback.
@@ -787,6 +813,16 @@ mod posix {
             // SAFETY: startup has not started any threads.
             unsafe { std::env::set_var("JAVA_HOME", value) };
         }
+        let missing = |name: &&str| std::env::var_os(name).is_none_or(|v| v.is_empty());
+        let mut filled = Vec::new();
+        for name in FILLED.into_iter().filter(missing) {
+            if let Some(value) = found.get(name) {
+                // SAFETY: startup has not started any threads.
+                unsafe { std::env::set_var(name, value) };
+                filled.push(name.to_owned());
+            }
+        }
+        goat2_engine_api::cli_dirs::note_added_names(filled);
     }
 
     #[cfg(test)]
@@ -796,12 +832,55 @@ mod posix {
 }
 
 #[cfg(unix)]
-pub use posix::{hydrate, restore_home};
+pub use posix::restore_home;
 #[cfg(not(unix))]
 pub fn restore_home() {}
-#[cfg(not(unix))]
+
+/// Takes what an AppImage's launcher added out of this process's own environment, so no child gets it whichever
+/// way it is started (goat2_engine_api::process::app_image_env_edits). Call only before starting threads.
+pub fn leave_app_image() {
+    for (name, value) in goat2_engine_api::process::app_image_env_edits(|n| std::env::var_os(n)) {
+        // The launcher writes "<mount>/usr/lib:$LD_LIBRARY_PATH". Records made from this environment (registry
+        // sign-ins, goat2-engine-acp auth_state.rs) have the ":" GOAT 1's rule leaves of an unset one.
+        let listed = ["LD_LIBRARY_PATH", "XDG_DATA_DIRS", "GSETTINGS_SCHEMA_DIR"].contains(&name);
+        let old = std::env::var(name).unwrap_or_default();
+        if value.is_none() && listed && old.ends_with(':') {
+            goat2_engine_api::cli_dirs::note_dropped(name, ":");
+        }
+        // SAFETY: the caller has not started any threads.
+        match value {
+            Some(value) => unsafe { std::env::set_var(name, value) },
+            None => unsafe { std::env::remove_var(name) },
+        }
+    }
+}
+
+/// Gives this process the PATH a person's terminal has. The desktop app has asked the login shell already
+/// (`GOAT2_SHELL_ENV=desktop`); every host then adds the folders CLIs, node and npm are usually in, which a login
+/// shell that failed or took too long would have named. `GOAT2_SHELL_PROBE=0` keeps the environment as it is. Call
+/// only before starting threads.
 pub fn hydrate() {
-    eprintln!(
-        "goat2-host: headless shell PATH discovery is not implemented on Windows; keeping inherited environment"
-    );
+    if std::env::var("GOAT2_SHELL_PROBE").as_deref() == Ok("0") {
+        return;
+    }
+    #[cfg(unix)]
+    if std::env::var("GOAT2_SHELL_ENV").as_deref() != Ok("desktop") {
+        posix::hydrate();
+    }
+    #[cfg(windows)]
+    goat2_engine_api::windows_path::refresh();
+    add_cli_dirs();
+}
+
+fn add_cli_dirs() {
+    use goat2_engine_api::cli_dirs;
+    let home = goat2_engine_api::home::home_dir();
+    let before = std::env::var_os("PATH");
+    let mut dirs = cli_dirs::on_this_machine(home.as_deref());
+    if let Some(path) = cli_dirs::appended(before.as_deref(), &dirs) {
+        // SAFETY: startup has not started any threads.
+        unsafe { std::env::set_var("PATH", path) };
+        dirs.retain(|dir| !cli_dirs::is_on_path(dir, before.as_deref()));
+        cli_dirs::note_added_folders(dirs);
+    }
 }

@@ -258,10 +258,11 @@ fn unix_identity(meta: &fs::Metadata) -> (u64, u64) {
 }
 
 #[cfg(not(unix))]
-fn fold_non_unix_path(path: &Path) -> String {
+pub(super) fn fold_non_unix_path(path: &Path) -> String {
     let s = path.to_string_lossy().replace('/', "\\");
-    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
-    s.trim_end_matches('\\').to_lowercase()
+    crate::assets::agent_files::strip_verbatim(&s)
+        .trim_end_matches('\\')
+        .to_lowercase()
 }
 
 fn classify_under_internal(rel: &Path, scope: Option<&ThreadInternalScope>) -> InternalPlace {
@@ -858,6 +859,12 @@ fn open_read(path: &Path) -> io::Result<File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NONBLOCK);
     }
+    // Else a folder reads as access denied; callers check that what they opened is a file.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS,
+    );
     options.open(path)
 }
 

@@ -1,6 +1,6 @@
 // Adapted from v1 apps/web/src/components/device/DeviceSetup.tsx @ 916b5ccc1b2:
 // Stage 1 focuses setup on Local Mac iOS Simulators (omits Android/SSH/EAS platform rows).
-import { useWebT } from "~/device/webI18n";
+import { useWebT, webT } from "~/i18n/index.ts";
 import { msg, useMessages } from "gt-react";
 import { DeviceHostUpdates } from "./DeviceHostUpdates";
 import type { DevicePlatform, DeviceServiceState, EnvironmentId } from "@goat2/contracts";
@@ -18,6 +18,7 @@ import { deviceEnvironment, deviceHostProbeAtom, NO_DEVICE_PROBE_ATOM } from "~/
 import { useAtomCommand } from "~/state/use-atom-command";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { cn } from "~/lib/utils";
+import "../../i18n/groups/surfaceView.ts";
 
 const platformName = (platform: DevicePlatform) => (platform === "ios" ? "iOS" : "Android");
 
@@ -89,7 +90,11 @@ export function DeviceHostDiagnostics(props: {
   );
 }
 
-export function platformSetupStatus(state: DeviceServiceState, platform: DevicePlatform) {
+export function platformSetupStatus(
+  state: DeviceServiceState,
+  platform: DevicePlatform,
+  t: ReturnType<typeof useWebT> = webT,
+) {
   const hasDevices = state.devices.some((device) => device.platform === platform);
   const availabilities = state.hosts.flatMap((host) =>
     host.platforms
@@ -102,7 +107,7 @@ export function platformSetupStatus(state: DeviceServiceState, platform: DeviceP
   if (supportingHosts.length === 0) {
     return {
       ready: false,
-      message: availabilities[0]?.reason ?? `${platformName(platform)} support was not detected.`,
+      message: availabilities[0]?.reason ?? t("surfaceView.platformNotDetected", { platform: platformName(platform) }),
     };
   }
   const readyHosts = supportingHosts.filter(
@@ -118,23 +123,23 @@ export function platformSetupStatus(state: DeviceServiceState, platform: DeviceP
     ) {
       return {
         ready: false,
-        message: `No ${platformName(platform)} devices were listed because device discovery reported a problem.`,
+        message: t("surfaceView.discoveryProblem", { platform: platformName(platform) }),
       };
     }
     return {
       ready: false,
       message:
         platform === "ios"
-          ? "Xcode is installed, but no iOS Simulator is available. Install a runtime in Xcode Settings → Components."
-          : "No Android emulators or connected devices were found.",
+          ? t("surfaceView.noIosSimulator")
+          : t("surfaceView.noAndroidDevices"),
     };
   }
   return {
     ready: true,
     message:
       platform === "ios"
-        ? "Xcode and iOS Simulator are available on this Mac."
-        : "Android support is available.",
+        ? t("surfaceView.xcodeReady")
+        : t("surfaceView.androidReady"),
   };
 }
 
@@ -312,8 +317,8 @@ function DevicePlatformSetup(props: {
   const t = useWebT();
   return (
     <div className="space-y-3">
-      <PlatformStatus platform="iOS" status={platformSetupStatus(props.state, "ios")} />
-      <PlatformStatus platform="Android" status={platformSetupStatus(props.state, "android")} />
+      <PlatformStatus platform="iOS" status={platformSetupStatus(props.state, "ios", t)} />
+      <PlatformStatus platform="Android" status={platformSetupStatus(props.state, "android", t)} />
 
       <Button size="compact" variant="outline" disabled={props.disabled} onClick={props.onCheck}>
         {props.checking ? <Spinner size="xs" /> : null}
