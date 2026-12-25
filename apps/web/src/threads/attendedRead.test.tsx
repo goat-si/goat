@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({ client: null as unknown, manual: false }));
 vi.mock("../host/HostProvider.tsx", () => ({ useClient: () => state.client }));
 vi.mock("./useReadBaselines.ts", () => ({ isThreadManuallyUnread: () => state.manual }));
 import { useAttendedRead } from "./attendedRead.ts";
+import "./attendedReadWatch.ts";
 
 const sent: CommandBody[] = [];
 let seq = 5;
@@ -17,7 +18,11 @@ let machine: { nodeId: string; name: string } | undefined;
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root | null = null;
-const render = (node: React.ReactNode) => { root = createRoot(document.createElement("div")); act(() => root?.render(node)); };
+const render = async (node: React.ReactNode) => {
+  root = createRoot(document.createElement("div"));
+  await act(async () => { root?.render(node); });
+  await vi.waitFor(() => expect(listeners).not.toHaveLength(0));
+};
 const leave = () => { act(() => root?.unmount()); root = null; };
 function Open({ id }: { id: string }) { useAttendedRead(id); return null; }
 /** jsdom's own events are never trusted, so the window's listener is called with one that is. */
@@ -29,8 +34,8 @@ beforeEach(() => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   listeners = [];
   const add = window.addEventListener.bind(window);
-  vi.spyOn(window, "addEventListener").mockImplementation((type: string, heard: never, options?: never) => {
-    if (type === "pointerdown") listeners.push(heard); else add(type, heard, options);
+  vi.spyOn(window, "addEventListener").mockImplementation((type: string, heard: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
+    if (type === "pointerdown") listeners.push(heard as (event: Event) => void); else add(type, heard, options);
   });
   sent.length = 0; seq = 5; answer = { ok: true }; attends = true; machine = undefined; state.manual = false;
   state.client = {
@@ -43,7 +48,7 @@ beforeEach(() => {
 afterEach(() => { leave(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 it("reads the conversation on the first real input, also at a position the window already marked", async () => {
-  render(<Open id="t1" />);
+  await render(<Open id="t1" />);
   expect(sent).toEqual([]);
   input(false);
   expect(sent).toEqual([]);
@@ -55,7 +60,7 @@ it("reads the conversation on the first real input, also at a position the windo
 });
 
 it("sends at most one every three seconds and the newest position last", async () => {
-  render(<Open id="t1" />);
+  await render(<Open id="t1" />);
   input();
   for (seq of [6, 7, 8]) input();
   expect(sent).toHaveLength(1);
@@ -65,7 +70,7 @@ it("sends at most one every three seconds and the newest position last", async (
 
 it("sends again after a failure, and a waiting one when the conversation is left", async () => {
   answer = { ok: false };
-  render(<Open id="t1" />);
+  await render(<Open id="t1" />);
   input();
   await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
   answer = { ok: true };
@@ -77,15 +82,15 @@ it("sends again after a failure, and a waiting one when the conversation is left
   expect((sent.at(-1) as { seq: number }).seq).toBe(9);
 });
 
-it("names the machine of a thread that lives elsewhere", () => {
+it("names the machine of a thread that lives elsewhere", async () => {
   machine = { nodeId: "n2", name: "Air" };
-  render(<Open id="t1" />);
+  await render(<Open id="t1" />);
   input();
   expect(sent).toEqual([{ type: "mark_read", threadId: "t1", seq: 5, machine }]);
 });
 
-it("does nothing without focus, for a thread marked unread by hand, or for a host that cannot tell reads apart", () => {
-  render(<Open id="t1" />);
+it("does nothing without focus, for a thread marked unread by hand, or for a host that cannot tell reads apart", async () => {
+  await render(<Open id="t1" />);
   vi.mocked(document.hasFocus).mockReturnValue(false);
   input();
   vi.mocked(document.hasFocus).mockReturnValue(true);

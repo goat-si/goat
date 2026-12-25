@@ -38,7 +38,7 @@ import { Switch } from "./components/ui/switch";
 import { ensureNotificationModeSynced } from "./notifications";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { SystemNotificationsRow } from "./SystemNotificationsRow.tsx";
-import { agentAlertScopeOf, isAgentAlertScope, phoneWaitsUntilAway, withAgentAlertScope, withPhoneWaiting, type AgentAlertScope } from "@goat2/client";
+import { agentAlertScopeOf, isAgentAlertScope, withAgentAlertScope, type AgentAlertScope } from "@goat2/client";
 import type { HostNotificationSettings, QuietHoursSettings, TurnCompleteNotificationMode } from "@goat2/contracts-rs";
 import type * as Api from "./surfaces.types.ts";
 
@@ -504,6 +504,14 @@ const TURN_COMPLETE_LABEL_KEYS: Readonly<Record<TurnCompleteNotificationMode, We
   long_only: "settings.notifications.turnComplete.longOnly",
   always: "settings.notifications.turnComplete.always",
 };
+
+/** Whether phone alerts wait while the person uses this computer. A host before phoneDelivery follows the older member. */
+const phoneWaitsUntilAway = (s: HostNotificationSettings): boolean =>
+  s.phoneDelivery === undefined ? s.phoneOnlyWhenAway !== false : s.phoneDelivery === "when_away";
+
+/** Both members, so hosts and apps of either age read the same choice. */
+const withPhoneWaiting = (s: HostNotificationSettings, wait: boolean): HostNotificationSettings =>
+  ({ ...s, phoneDelivery: wait ? "when_away" : "always", phoneOnlyWhenAway: wait });
 
 const HELD_ESCALATION_PRESETS = [0, 15, 30, 60] as const;
 
