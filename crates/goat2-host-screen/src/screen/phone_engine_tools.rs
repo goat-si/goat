@@ -9,7 +9,7 @@ use std::time::Duration;
 use goat2_phone::{
     AssertVerdict, CurtainSnapshot, DEFAULT_RECORD_MS, MAX_LOG_LINES, MAX_PHONE_FILE_BYTES,
     MAX_RECORD_MS, PhoneDeviceTools, PhoneSetting, PhoneToolCall, PhoneToolError, PhoneToolRequest,
-    ScreenAssertion, ToolFence,
+    ScreenAssertion, ScreenCheck, ToolFence,
 };
 
 use super::*;
@@ -56,6 +56,14 @@ struct LeaseFence {
     owner: String,
     epoch: u64,
     curtain: CurtainSnapshot,
+    target: CommandTarget,
+}
+
+/// An assertion that says nothing about the screen but whether it may be read: no screen shows
+/// this text.
+fn any_screen() -> Result<ScreenAssertion, PhoneError> {
+    let absent = json!({ "gone": uuid::Uuid::new_v4().to_string() });
+    ScreenAssertion::parse(&absent).map_err(invalid_arg)
 }
 
 #[async_trait]
@@ -75,6 +83,29 @@ impl ToolFence for LeaseFence {
                     && lock.owner.as_deref() == Some(self.owner.as_str())
                     && lock.control_epoch == self.epoch
             })
+    }
+
+    async fn screen(&self) -> ScreenCheck {
+        let Ok(assertion) = any_screen() else {
+            return ScreenCheck::Unreadable;
+        };
+        match self
+            .adapter
+            .assert_screen(self.target.clone(), &assertion)
+            .await
+        {
+            AssertVerdict::Refused(code) => match code.as_str() {
+                "secure_element_blocked" => ScreenCheck::Refused("secure_element_blocked"),
+                "secure_screen_detected" | "secure_screen_active" => {
+                    ScreenCheck::Refused("secure_screen_detected")
+                }
+                "device_locked" => ScreenCheck::Refused("device_locked"),
+                "hard_denied_app" => ScreenCheck::Refused("hard_denied_app"),
+                "privacy_curtain_active" => ScreenCheck::Refused("privacy_curtain_active"),
+                _ => ScreenCheck::Unreadable,
+            },
+            _ => ScreenCheck::Clear,
+        }
     }
 }
 
@@ -161,6 +192,8 @@ impl Goat2PhoneEngine {
     ) -> Result<LeaseFence, PhoneError> {
         let device_id = &binding.device_id;
         let curtain = self.check_reading(device_id)?;
+        // One started just before the cell ends could not say what became of it.
+        self.require_input_budget(ctx, device_id)?;
         self.require_mutation(&ctx.thread, device_id).await?;
         self.require_collab(device_id)?;
         if self.adapter.is_tainted(device_id).await.unwrap_or(true) {
@@ -174,6 +207,7 @@ impl Goat2PhoneEngine {
                 .control_epoch
                 .ok_or_else(|| refusal("control_locked"))?,
             curtain,
+            target: Self::command_target(binding),
         };
         if !fence.holds().await {
             return Err(refusal("control_locked"));
@@ -187,9 +221,7 @@ impl Goat2PhoneEngine {
         ctx: &PhoneCallCtx,
         binding: &PhoneBinding,
     ) -> Result<(), PhoneError> {
-        // No screen shows this text, so the answer is only about whether the screen may be read.
-        let absent = json!({ "gone": uuid::Uuid::new_v4().to_string() });
-        let assertion = ScreenAssertion::parse(&absent).map_err(invalid_arg)?;
+        let assertion = any_screen()?;
         let judged = self
             .adapter
             .assert_screen(Self::command_target(binding), &assertion);
@@ -219,6 +251,14 @@ impl Goat2PhoneEngine {
             .unwrap_or_else(|p| p.into_inner())
             .clone()
             .ok_or_else(|| refusal("phone_tool_unsupported"))?;
+        // What the caller learns when a change got no answer in time. It may have reached the phone.
+        let unknown = match &request {
+            PhoneToolRequest::RecordStart { .. } => "recording_state_unknown",
+            PhoneToolRequest::WriteSetting(..) => "setting_state_unknown",
+            PhoneToolRequest::FilePush { .. } => "file_outcome_unknown",
+            PhoneToolRequest::FileRemove { .. } => "file_remove_unknown",
+            _ => "deadline_exceeded",
+        };
         let changes = fence.is_some();
         let call = PhoneToolCall {
             device_id: binding.device_id.clone(),
@@ -232,7 +272,7 @@ impl Goat2PhoneEngine {
         match tokio::time::timeout_at(Self::reply_by(ctx), tools.run(call, request)).await {
             Ok(result) => result.map_err(tool_error),
             // A setting or a file may have reached the phone. It is no input to the screen.
-            Err(_) if changes => Err(refusal("deadline_exceeded").with_effect(Effect::Started)),
+            Err(_) if changes => Err(refusal(unknown).with_effect(Effect::Started)),
             Err(_) => Err(refusal("deadline_exceeded")),
         }
     }
@@ -505,6 +545,10 @@ struct NoLease;
 impl ToolFence for NoLease {
     async fn holds(&self) -> bool {
         false
+    }
+
+    async fn screen(&self) -> ScreenCheck {
+        ScreenCheck::Unreadable
     }
 }
 

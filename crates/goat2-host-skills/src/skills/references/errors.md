@@ -124,6 +124,8 @@ If an element-resolution failure happens after the input already started, the br
   - `file_not_found`, `file_rejected`, `file_too_large`, `file_save_failed`, `phone_files_unavailable`, `companion_app_outdated`: list again, resend once, or ask the person to open or update GOAT Bridge.
   - `file_path_refused`: only regular files of the workspace go to a phone, never credentials.
   - `file_outcome_unknown`: the file may be in `Download/GOAT`; ask before sending it again.
+  - `file_remove_unknown`: list the files again to see whether it is gone. `recording_state_unknown`: call `phone.record({ action: "stop" })` before a new one. After these and `setting_state_unknown` the cell has ended.
+  - `screenshotUnavailable` in a GOAT Bridge observation is no refusal, the elements are there: `screen_covered` (the person made the display black, and Android 13 gives no picture then), `screenshot_unsupported` (Android 10), `screenshot_failed` (observe again).
   - `launch_rejected`: the app could not be launched; check that the bundle or package ID is installed.
 - **Secrets and people**:
   - `wait_auth_required`: a policy guard wants a person to do this step; ask them, then observe.

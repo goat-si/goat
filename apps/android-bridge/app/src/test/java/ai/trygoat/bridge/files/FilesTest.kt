@@ -34,8 +34,32 @@ class FilesTest {
     private val inbox by lazy { ShareInbox(folder) { nowMs } }
     private val saved = LinkedHashMap<String, ByteArray>()
     private val staging by lazy { temp.root.resolve("incoming") }
+    private var duringSave: () -> Unit = {}
+    private val timers = ArrayList<Pair<Long, () -> Unit>>()
     private val incoming by lazy {
-        IncomingFile(staging, { name, content -> name.also { saved[it] = content.readBytes() } }) { nowMs }
+        IncomingFile(
+            staging,
+            { name, content ->
+                duringSave()
+                name.also { saved[it] = content.readBytes() }
+            },
+            later = { delayMs, work -> timers.add(nowMs + delayMs to work) },
+        ) { nowMs }
+    }
+
+    /** Moves the clock and runs what was due. */
+    private fun pass(ms: Long) {
+        nowMs += ms
+        val due = timers.filter { it.first <= nowMs }
+        timers.removeAll(due)
+        due.forEach { it.second() }
+    }
+
+    /** Whether [work] ends although another thread is in the middle of something. */
+    private fun endsMeanwhile(work: () -> Unit) {
+        val thread = Thread(work).apply { start() }
+        thread.join(5_000)
+        assertFalse("waits for the lock", thread.isAlive)
     }
 
     private fun hash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).hex()
@@ -109,6 +133,45 @@ class FilesTest {
         assertTrue(inbox.list().isEmpty())
         assertEquals(ShareRefusal.OTHER_COMPUTER, refusal { inbox.add("late", byteArrayOf(1).inputStream(), confirmed) })
         assertTrue(inbox.list().isEmpty())
+    }
+
+    @Test
+    fun aRevokeDoesNotWaitForASlowShareAndTheShareIsRefused() {
+        val confirmed = inbox.pairing
+        val slow = object : InputStream() {
+            private var read = false
+            override fun read(): Int {
+                if (read) return -1
+                read = true
+                endsMeanwhile { inbox.wipe() }
+                return 1
+            }
+        }
+        assertEquals(ShareRefusal.OTHER_COMPUTER, refusal { inbox.add("slow", slow, confirmed) })
+        assertTrue(inbox.list().isEmpty())
+        assertTrue(folder.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun aPauseDoesNotWaitForTheDownloads() {
+        val bytes = byteArrayOf(1, 2)
+        duringSave = { endsMeanwhile { incoming.drop() } }
+        incoming.begin(id, "n", 2, hash(bytes))
+        assertEquals("n", incoming.append(id, 0, bytes) {}.savedAs)
+        assertArrayEquals(bytes, saved["n"])
+        assertTrue(staging.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun anAbandonedTransferIsDeletedByItself() {
+        incoming.begin(id, "n", 3, hash(byteArrayOf(1, 2, 3)))
+        incoming.append(id, 0, byteArrayOf(1)) {}
+        pass(IncomingFile.TIMEOUT_MS / 2)
+        incoming.append(id, 1, byteArrayOf(2)) {}
+        pass(IncomingFile.TIMEOUT_MS / 2 + 1)
+        assertTrue("still in use", File(staging, "incoming").exists())
+        pass(IncomingFile.TIMEOUT_MS / 2 + 1)
+        assertFalse(File(staging, "incoming").exists())
     }
 
     private val id = "0".repeat(31) + "1"

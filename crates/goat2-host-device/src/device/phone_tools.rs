@@ -41,16 +41,20 @@ pub struct HostPhoneTools {
     files: PathBuf,
 }
 
+/// A read that got no answer changed nothing, whether or not it was sent.
+const READ_LOST: &str = "phone_files_unavailable";
+
 fn refused(code: &'static str) -> PhoneToolError {
     PhoneToolError::refused(code)
 }
 
-/// A file that may have been saved is no input to the screen, so it does not end the session as an
-/// unknown touch would. The code says that nobody knows.
-fn file_error(err: &BridgeError) -> PhoneToolError {
+/// A change of a file nobody can confirm ends the cell like every change that may have landed. It is
+/// no input to the screen, so it is `Done` and leaves the session of the phone usable. `unknown` is
+/// the code that says so.
+fn file_error(err: &BridgeError, unknown: &'static str) -> PhoneToolError {
     if err.maybe_sent {
         return PhoneToolError {
-            code: "file_outcome_unknown",
+            code: unknown,
             effect: ActionEffect::Done,
         };
     }
@@ -117,7 +121,10 @@ impl HostPhoneTools {
         let lease = epoch.ok_or(refused("control_locked"));
         match request {
             PhoneToolRequest::FileList => {
-                let files = session.files().await.map_err(|e| file_error(&e))?;
+                let files = session
+                    .files()
+                    .await
+                    .map_err(|e| file_error(&e, READ_LOST))?;
                 let rows: Vec<Value> = files
                     .iter()
                     .map(|f| {
@@ -127,7 +134,10 @@ impl HostPhoneTools {
                 Ok(json!({ "files": rows }))
             }
             PhoneToolRequest::FilePull { id } => {
-                let (file, bytes) = session.read_file(&id).await.map_err(|e| file_error(&e))?;
+                let (file, bytes) = session
+                    .read_file(&id)
+                    .await
+                    .map_err(|e| file_error(&e, READ_LOST))?;
                 let path = save_private(&self.files, &file.id, &file.name, &bytes)
                     .map_err(|_| refused("file_save_failed"))?;
                 Ok(json!({ "path": path, "name": file.name, "size": file.size }))
@@ -136,7 +146,7 @@ impl HostPhoneTools {
                 session
                     .remove_file(&id, lease?)
                     .await
-                    .map_err(|e| file_error(&e))?;
+                    .map_err(|e| file_error(&e, "file_remove_unknown"))?;
                 Ok(json!({ "removed": id }))
             }
             PhoneToolRequest::FilePush { path, name } => {
@@ -144,7 +154,7 @@ impl HostPhoneTools {
                 let saved = session
                     .put_file(&name, &bytes, lease?)
                     .await
-                    .map_err(|e| file_error(&e))?;
+                    .map_err(|e| file_error(&e, "file_outcome_unknown"))?;
                 Ok(json!({ "savedAs": saved, "size": bytes.len() }))
             }
             _ => Err(PhoneToolError::UNSUPPORTED),
@@ -158,6 +168,7 @@ fn save_private(root: &Path, id: &str, name: &str, bytes: &[u8]) -> std::io::Res
     if folder.exists() {
         std::fs::remove_dir_all(&folder)?;
     }
+    prune_files(root);
     run::create_private_dir(&folder)?;
     let leaf: String = name
         .chars()
@@ -170,6 +181,30 @@ fn save_private(root: &Path, id: &str, name: &str, bytes: &[u8]) -> std::io::Res
     let path = folder.join(leaf);
     run::write_private(&path, bytes)?;
     Ok(path)
+}
+
+/// Files of phones are copies, so old ones make room.
+fn prune_files(root: &Path) {
+    let Ok(folders) = std::fs::read_dir(root) else {
+        return;
+    };
+    let held = folders.flatten().filter_map(|folder| {
+        let at = folder.metadata().ok()?.modified().ok()?;
+        let inside = std::fs::read_dir(folder.path()).ok()?.flatten();
+        let size = inside.filter_map(|f| f.metadata().ok()).map(|m| m.len());
+        Some((at, size.sum(), folder.path()))
+    });
+    run::keep_newest(held.collect());
+}
+
+/// Runs a change to its end, also when the call that asked for it is dropped: a setting cut off
+/// halfway would never be read back or restored.
+async fn to_its_end(
+    change: impl Future<Output = Result<Value, PhoneToolError>> + Send + 'static,
+) -> Result<Value, PhoneToolError> {
+    tokio::spawn(change)
+        .await
+        .unwrap_or(Err(PhoneToolError::unknown("setting_state_unknown")))
 }
 
 #[async_trait::async_trait]
@@ -223,7 +258,11 @@ impl PhoneDeviceTools for HostPhoneTools {
                 settings::read_android(runner, &serial, setting).await
             }
             (Target::Android(serial), PhoneToolRequest::WriteSetting(setting, on)) => {
-                settings::write_android(runner, &serial, setting, on).await
+                let runner = self.runner.clone();
+                to_its_end(
+                    async move { settings::write_android(&*runner, &serial, setting, on).await },
+                )
+                .await
             }
             (
                 Target::Simulator(udid),
@@ -232,7 +271,10 @@ impl PhoneDeviceTools for HostPhoneTools {
             (
                 Target::Simulator(udid),
                 PhoneToolRequest::WriteSetting(PhoneSetting::ScreenReader, on),
-            ) => settings::write_simulator(&service, &udid, on).await,
+            ) => {
+                to_its_end(async move { settings::write_simulator(&service, &udid, on).await })
+                    .await
+            }
             _ => Err(PhoneToolError::UNSUPPORTED),
         }
     }

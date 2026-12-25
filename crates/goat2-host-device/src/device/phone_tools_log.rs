@@ -32,25 +32,30 @@ fn parse_uid(listing: &str, bundle_id: &str) -> Option<u32> {
     })
 }
 
-/// A line of `logcat -v epoch -v uid`: seconds, then the user ID of the process that wrote it.
+/// The user ID in a log line. Android writes names of up to five letters in place of the number:
+/// `shell`, `radio`, and `u0_a7` for one of the first apps.
+fn parse_writer(word: &str) -> Option<u32> {
+    if let Ok(uid) = word.parse() {
+        return Some(uid);
+    }
+    let (user, app) = word.strip_prefix('u')?.split_once("_a")?;
+    let (user, app): (u32, u32) = (user.parse().ok()?, app.parse().ok()?);
+    user.checked_mul(USER_BLOCK)?
+        .checked_add(FIRST_APP_UID + app)
+}
+
+/// A line of `logcat -v epoch -v uid`: seconds, then the process owner that wrote it.
 fn parse_line(line: &str) -> Option<(f64, u32)> {
     let mut words = line.split_whitespace();
     let at = words.next()?.parse().ok()?;
-    Some((at, words.next()?.parse().ok()?))
+    Some((at, parse_writer(words.next()?)?))
 }
 
-/// The lines of one app. A line without a head goes on with the one before it.
+/// The lines of one app. Android repeats the head on every line of a longer message, so a line
+/// whose writer cannot be read is never taken for one of the app.
 fn lines_of(log: &str, uid: u32, from: f64) -> Vec<&str> {
-    let mut mine = false;
     log.lines()
-        .filter(|line| {
-            if let Some((at, writer)) = parse_line(line) {
-                mine = writer == uid && at >= from;
-            } else if line.starts_with("--------- beginning of") {
-                mine = false;
-            }
-            mine
-        })
+        .filter(|line| parse_line(line).is_some_and(|(at, writer)| writer == uid && at >= from))
         .collect()
 }
 
@@ -65,7 +70,10 @@ pub(super) async fn android(
     let listing = shell(
         runner,
         serial,
-        &["cmd", "package", "list", "packages", "-U", bundle_id],
+        // Of all users, one line would name several IDs.
+        &[
+            "cmd", "package", "list", "packages", "-U", "--user", "current", bundle_id,
+        ],
     )
     .await
     .ok_or(refused("log_unavailable"))?;

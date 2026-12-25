@@ -53,10 +53,23 @@ pub enum PhoneToolRequest {
     },
 }
 
+/// What a look at the screen says about keeping a picture of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenCheck {
+    Clear,
+    /// The phone gave no answer this time, for one while its screen changes.
+    Unreadable,
+    /// The screen must not be kept, by this code.
+    Refused(&'static str),
+}
+
 /// Whether the person and the lease still allow what runs beyond the call that started it.
 #[async_trait]
 pub trait ToolFence: Send + Sync {
     async fn holds(&self) -> bool;
+
+    /// Judges the screen the way a screenshot is judged: password fields, lock and protected apps.
+    async fn screen(&self) -> ScreenCheck;
 }
 
 pub struct PhoneToolCall {

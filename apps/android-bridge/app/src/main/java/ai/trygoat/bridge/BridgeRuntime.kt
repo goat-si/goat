@@ -42,6 +42,7 @@ import ai.trygoat.bridge.service.DeviceBridgeForegroundService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -67,7 +68,16 @@ class BridgeRuntime(
 
     /** Not in a backup, and not in the cache, which Android may empty while the person waits for the computer. */
     val inbox = ShareInbox(context.noBackupFilesDir.resolve("share-inbox"))
-    private val incoming = IncomingFile(context.noBackupFilesDir.resolve("incoming"), MediaStoreDownloads(context)).also { it.drop() }
+    private val incoming = IncomingFile(
+        context.noBackupFilesDir.resolve("incoming"),
+        MediaStoreDownloads(context),
+        later = { delayMs, work ->
+            scope.launch {
+                delay(delayMs)
+                work()
+            }
+        },
+    )
 
     @Volatile
     private var device: DevicePort? = null

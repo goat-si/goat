@@ -2,7 +2,7 @@ use std::process::{Output, Stdio};
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use goat2_phone::ToolFence;
+use goat2_phone::{ScreenCheck, ToolFence};
 use tokio::process::Child;
 
 use super::record::{Recordings, Source, fronted_since_for_test};
@@ -75,12 +75,17 @@ impl ToolRunner for Fake {
     }
 }
 
-struct Lease(AtomicBool);
+/// Whether the lease holds, and what the screen shows.
+struct Lease(AtomicBool, StdMutex<ScreenCheck>);
 
 #[async_trait::async_trait]
 impl ToolFence for Lease {
     async fn holds(&self) -> bool {
         self.0.load(Ordering::SeqCst)
+    }
+
+    async fn screen(&self) -> ScreenCheck {
+        *self.1.lock().unwrap()
     }
 }
 
@@ -105,6 +110,8 @@ struct Studio {
     recordings: Recordings,
     folder: tempfile::TempDir,
     lease: Arc<Lease>,
+    /// The lease ends with the first command that has these words.
+    lost_at: Arc<StdMutex<&'static str>>,
     shown: Arc<StdMutex<Vec<&'static str>>>,
     fake: Arc<Fake>,
 }
@@ -114,7 +121,16 @@ impl Studio {
         let folder = tempfile::tempdir().unwrap();
         let shown = Arc::new(StdMutex::new(vec![NOTES]));
         let on_screen = shown.clone();
+        let lease = Arc::new(Lease(
+            AtomicBool::new(true),
+            StdMutex::new(ScreenCheck::Clear),
+        ));
+        let lost_at = Arc::new(StdMutex::new("nowhere"));
+        let (ending, at) = (lease.clone(), lost_at.clone());
         let fake = Fake::new(move |line| {
+            if line.contains(*at.lock().unwrap()) {
+                ending.0.store(false, Ordering::SeqCst);
+            }
             Some(if line.contains("dumpsys window") {
                 windows(&on_screen.lock().unwrap())
             } else if line.contains("date +%s") {
@@ -128,7 +144,8 @@ impl Studio {
         Self {
             recordings: Recordings::new(folder.path().join("films")),
             folder,
-            lease: Arc::new(Lease(AtomicBool::new(true))),
+            lease,
+            lost_at,
             shown,
             fake,
         }
@@ -206,6 +223,53 @@ async fn a_protected_app_on_the_screen_ends_and_deletes_the_recording() {
     assert_eq!(studio.files(), 0);
     assert_eq!(studio.start().await.unwrap_err().code, "hard_denied_app");
     assert_eq!(studio.fake.ran("screenrecord"), 1, "never started");
+}
+
+#[tokio::test]
+async fn a_password_field_that_opens_later_deletes_the_recording() {
+    let password = ScreenCheck::Refused("secure_element_blocked");
+    let studio = Studio::new(events(&[]));
+    studio.start().await.unwrap();
+    *studio.lease.1.lock().unwrap() = password;
+    for _ in 0..500 {
+        if studio.fake.ran("kill -2") == 1 {
+            break;
+        }
+        // discipline-allow: test-fixed-sleep bounded poll of a condition, never a sleep then read
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // It is gone again before anybody stops.
+    *studio.lease.1.lock().unwrap() = ScreenCheck::Clear;
+    assert_eq!(
+        studio.stop().await.unwrap_err().code,
+        "secure_element_blocked"
+    );
+    assert_eq!(studio.files(), 0);
+    // Opened after the last look: the end of a recording looks once more.
+    studio.start().await.unwrap();
+    *studio.lease.1.lock().unwrap() = password;
+    assert_eq!(
+        studio.stop().await.unwrap_err().code,
+        "secure_element_blocked"
+    );
+    assert_eq!(studio.files(), 0);
+}
+
+#[tokio::test]
+async fn a_screen_nobody_can_read_starts_no_recording() {
+    let studio = Studio::new(events(&[]));
+    *studio.lease.1.lock().unwrap() = ScreenCheck::Unreadable;
+    assert!(studio.start().await.is_err());
+    assert_eq!(studio.fake.ran("screenrecord"), 0);
+}
+
+#[tokio::test]
+async fn a_lease_lost_while_the_file_is_on_its_way_deletes_it() {
+    let studio = Studio::new(events(&[]));
+    *studio.lost_at.lock().unwrap() = " pull ";
+    studio.start().await.unwrap();
+    assert_eq!(studio.stop().await.unwrap_err().code, "control_locked");
+    assert_eq!(studio.files(), 0);
 }
 
 #[tokio::test]
@@ -292,6 +356,66 @@ async fn the_next_start_removes_what_an_ended_host_left() {
     studio.stop().await.unwrap();
 }
 
+#[tokio::test]
+async fn a_finished_recording_nobody_takes_does_not_stop_the_limits() {
+    let studio = Studio::new(events(&[]));
+    let source = || Source::Android {
+        serial: "other".into(),
+        denies: Arc::new(|_| false),
+    };
+    let other = PhoneToolCall {
+        device_id: "other".into(),
+        ..studio.call()
+    };
+    let begun = studio
+        .recordings
+        .start(studio.fake.clone(), source(), other, 1);
+    begun.await.unwrap();
+    // It ends by its own limit, and nobody calls stop.
+    for _ in 0..500 {
+        if studio.files() == 1 && studio.fake.ran("rm -f /data/local/tmp/goat-rec-") == 2 {
+            break;
+        }
+        // discipline-allow: test-fixed-sleep bounded poll of a condition, never a sleep then read
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let films = studio.folder.path().join("films");
+    for n in 0..12 {
+        std::fs::write(films.join(format!("{n}.mp4")), b"x").unwrap();
+    }
+    studio.start().await.unwrap();
+    assert_eq!(studio.files(), 9);
+    studio.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_change_runs_to_its_end_after_its_call_was_dropped() {
+    let (go, wait) = tokio::sync::oneshot::channel::<()>();
+    let (done, ended) = tokio::sync::oneshot::channel::<()>();
+    let mut call = Box::pin(to_its_end(async move {
+        let _ = wait.await;
+        let _ = done.send(());
+        Ok(Value::Null)
+    }));
+    assert!(futures_util::poll!(call.as_mut()).is_pending());
+    drop(call);
+    go.send(()).unwrap();
+    ended.await.unwrap();
+}
+
+#[test]
+fn old_files_of_phones_make_room() {
+    let root = tempfile::tempdir().unwrap();
+    for n in 0..14 {
+        save_private(root.path(), &format!("{n:032}"), "a.txt", b"x").unwrap();
+    }
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 10);
+    assert!(
+        root.path().join(format!("{:032}", 13)).exists(),
+        "the new one"
+    );
+}
+
 #[test]
 fn the_app_history_has_to_reach_back_to_the_start() {
     let log = events(&[(BANK, 999.0), (NOTES, 1000.5)]);
@@ -320,9 +444,11 @@ async fn a_log_holds_only_lines_of_the_app_also_after_its_crash() {
          1000.0 10123 5 5 I App: too old\n\
          1990.0 10123 5 5 I App: one\n\
          1991.0 10999 5 5 I Beta: another app with the same process number\n\
-         a second line of the other app\n\
          1992.0 10123 6 6 E AndroidRuntime: crash\n\
-         \tat com.example.Main\n\
+         1992.0 10123 6 6 E AndroidRuntime: \tat com.example.Main\n\
+         1992.5 radio 7 7 D Modem: a name in place of the number\n\
+         1992.6 u0_a7 7 7 D Early: one of the first apps\n\
+         no head at all\n\
          --------- beginning of crash\n\
          stray\n",
     );
@@ -342,6 +468,17 @@ async fn a_log_holds_only_lines_of_the_app_also_after_its_crash() {
         .unwrap();
     assert_eq!(last["lines"].as_array().unwrap().len(), 1);
     assert_eq!(last["truncated"], true);
+}
+
+#[tokio::test]
+async fn one_of_the_first_apps_is_known_by_its_short_name() {
+    let phone = phone_with_log(
+        10007,
+        "1999.0 u0_a7 1 1 I App: mine\n1999.0 u1_a7 1 1 I App: no\n",
+    );
+    let log = log::android(&*phone, "s", NOTES, 10, None).await.unwrap();
+    assert_eq!(log["lines"].as_array().unwrap().len(), 1);
+    assert_eq!(phone.ran("list packages -U --user current"), 1);
 }
 
 #[tokio::test]

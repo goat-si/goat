@@ -14,6 +14,8 @@ struct Tools {
     answer: Answer,
     fence: StdMutex<Option<Arc<dyn ToolFence>>>,
     during: StdMutex<Option<Box<dyn Fn() + Send>>>,
+    /// The phone takes the request and never answers.
+    silent: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait]
@@ -35,6 +37,9 @@ impl PhoneDeviceTools for Tools {
         }
         let answer = (self.answer)(&request);
         self.seen.lock().unwrap().push(request);
+        if self.silent.load(std::sync::atomic::Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         answer
     }
 }
@@ -67,6 +72,7 @@ impl Rig {
             answer: Box::new(answer),
             fence: StdMutex::default(),
             during: StdMutex::default(),
+            silent: Default::default(),
         });
         let port: Arc<dyn PhoneEngine> = engine.clone();
         port.attach_device_tools(tools.clone());
@@ -85,6 +91,16 @@ impl Rig {
 
     /// Runs `code` with a bound `phone`. A refusal comes back as `{ code }`.
     async fn cell(&self, id: &str, code: &str) -> Value {
+        self.cell_within(id, code, 30_000).await
+    }
+
+    async fn cell_within(&self, id: &str, code: &str, wall_ms: u64) -> Value {
+        let frame = self.frame_within(id, code, wall_ms).await;
+        assert_eq!(frame["status"], "completed", "{frame}");
+        frame["value"].clone()
+    }
+
+    async fn frame_within(&self, id: &str, code: &str, wall_ms: u64) -> Value {
         let code = format!(
             "const phone = await screen.phone(); try {{ {code} }} catch (e) {{ return {{ code: e.code, nothingSent: e.nothingSent }}; }}"
         );
@@ -95,20 +111,18 @@ impl Rig {
             code: &code,
             reset: false,
             limits: json!({}),
-            wall_ms: 30_000,
+            wall_ms,
             mode: crate::screen::goat_port::CellMode::Screen,
             code_ctx: None,
             binding_hints: crate::screen::ScreenBindingHints::empty(),
             upload_roots: &self.roots,
             brain_deadline: None,
         };
-        let result = self
-            .supervisor
+        self.supervisor
             .run(self.supervisor.admit("t-tools").unwrap(), request)
             .await
-            .unwrap();
-        assert_eq!(result.frame["status"], "completed", "{}", result.frame);
-        result.frame["value"].clone()
+            .unwrap()
+            .frame
     }
 
     fn seen(&self) -> Vec<PhoneToolRequest> {
@@ -286,6 +300,65 @@ async fn a_recording_ends_with_the_lease_and_never_starts_on_a_locked_phone() {
         .await;
     assert!(locked["code"].is_string(), "{locked}");
     assert_eq!(rig.seen().len(), before);
+}
+
+#[tokio::test]
+async fn a_password_field_is_told_to_a_running_recording() {
+    let rig = Rig::new(|_| Ok(json!({ "recording": true }))).await;
+    let start = "await phone.claimControl(); await phone.observe(); return await phone.record({ action: 'start' });";
+    rig.cell("c1", start).await;
+    let fence = rig.tools.fence.lock().unwrap().clone().unwrap();
+    assert_eq!(fence.screen().await, ScreenCheck::Clear);
+    rig.driver.set_locked(true);
+    assert!(matches!(fence.screen().await, ScreenCheck::Refused(_)));
+}
+
+#[tokio::test]
+async fn a_change_without_an_answer_never_says_that_nothing_was_sent() {
+    let rig = Rig::new(|_| Ok(Value::Null)).await;
+    rig.tools
+        .silent
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let claim = "await phone.claimControl(); return await ";
+    let calls = [
+        ("phone.dnd({ enabled: true });", "setting_state_unknown"),
+        (
+            "phone.files({ action: 'remove', id: '0123456789abcdef0123456789abcdef' });",
+            "file_remove_unknown",
+        ),
+    ];
+    for (index, (call, code)) in calls.into_iter().enumerate() {
+        let id = format!("c{index}");
+        // It may have landed, so the cell ends here, and the phone stays usable for the next one.
+        let frame = rig
+            .frame_within(&id, &format!("{claim}{call}"), 3_000)
+            .await;
+        assert_eq!(frame["status"], "aborted", "{frame}");
+        assert_eq!(frame["error"]["code"], code, "{frame}");
+        assert_eq!(frame["error"]["nothingSent"], false, "{frame}");
+        assert!(!rig.adapter.is_tainted(&rig.device_id).await.unwrap());
+    }
+    // Too little time to learn what became of it, so it is not even asked.
+    let before = rig.seen().len();
+    let late = format!("{claim}phone.dnd({{ enabled: true }});");
+    let reply = rig.cell_within("late", &late, 1_500).await;
+    assert_eq!(
+        reply,
+        json!({ "code": "deadline_exceeded", "nothingSent": true })
+    );
+    assert_eq!(rig.seen().len(), before);
+    for code in [
+        "setting_state_unknown",
+        "file_remove_unknown",
+        "file_outcome_unknown",
+        "recording_state_unknown",
+    ] {
+        assert!(
+            !refusal(code).message().contains("nothing was sent"),
+            "{code}"
+        );
+        assert_eq!(refusal(code).code(), code);
+    }
 }
 
 #[tokio::test]

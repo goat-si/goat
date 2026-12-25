@@ -3,7 +3,7 @@
 //! that nobody ends.
 //!
 //! The task looks at the phone all the time and throws the recording away when the lease ends, the
-//! phone locks or a protected app shows. Looking leaves gaps, so on Android the app switches of the
+//! phone locks, or a password field or a protected app shows. Looking leaves gaps, so on Android the app switches of the
 //! whole time are read before the file is given out. A simulator keeps no such list.
 
 use std::collections::HashMap;
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
-use goat2_phone::{PhoneToolCall, PhoneToolError, ToolFence};
+use goat2_phone::{PhoneToolCall, PhoneToolError, ScreenCheck, ToolFence};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, BufReader};
 use tokio::process::Child;
@@ -19,19 +19,19 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
 use super::super::actions_android::{keyguard_shown, shown_apps};
-use super::run::{StartLine, ToolRunner, create_private_dir, shell};
+use super::run::{StartLine, ToolRunner, create_private_dir, keep_newest, shell};
 use super::{Denies, refused};
 
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// Android names no app for a moment while apps change.
 const MAX_BLIND_LOOKS: u32 = 3;
+/// The screen itself is unreadable for longer, while it moves or another call reads it.
+const MAX_UNREADABLE_LOOKS: u32 = 10;
 const START_DEADLINE: Duration = Duration::from_secs(10);
 const END_DEADLINE: Duration = Duration::from_secs(8);
 const PULL_DEADLINE: Duration = Duration::from_secs(90);
 /// The recorder ends by itself this long after the time the caller asked for, should this host be gone.
 const BACKSTOP_SECS: u64 = 5;
-const KEEP_FILES: usize = 10;
-const KEEP_BYTES: u64 = 500 * 1024 * 1024;
 const REMOTE_PREFIX: &str = "/data/local/tmp/goat-rec-";
 /// Entries of the event log that name the app that came to the front.
 const FRONT_TAGS: [&str; 5] = [
@@ -100,7 +100,7 @@ impl Recordings {
                 Some(_) => forget(open.remove(&call.device_id)),
                 None => {}
             }
-            if open.is_empty() {
+            if open.values().all(Recording::is_finished) {
                 prune(&self.folder);
             }
             let id = uuid::Uuid::new_v4().simple().to_string();
@@ -202,15 +202,7 @@ fn prune(folder: &Path) {
             _ => {}
         }
     }
-    kept.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
-    let mut bytes = 0;
-    for (index, (_, len, path)) in kept.into_iter().enumerate() {
-        bytes += len;
-        // One place stays free for the recording that starts now.
-        if index + 1 >= KEEP_FILES || bytes > KEEP_BYTES {
-            let _ = std::fs::remove_file(path);
-        }
-    }
+    keep_newest(kept);
 }
 
 struct Job {
@@ -263,7 +255,7 @@ impl Job {
         // Before the first picture there is no excuse for not knowing what is on the screen.
         match self.look().await {
             Look::Clear => {}
-            Look::Blind => return Err(refused("foreground_app_unknown")),
+            Look::Blind | Look::Unreadable => return Err(refused("foreground_app_unknown")),
             Look::Refused(code) => return Err(refused(code)),
         }
         let limit = (self.max.as_secs() + BACKSTOP_SECS).to_string();
@@ -321,8 +313,8 @@ impl Job {
         let begun = Instant::now();
         let limit = tokio::time::sleep(self.max);
         tokio::pin!(limit);
-        let mut blind = 0;
-        let ended = loop {
+        let (mut blind, mut unreadable) = (0, 0);
+        let mut ended = loop {
             tokio::select! {
                 // Also when the one who could stop it is gone.
                 _ = &mut stop => break Ok("stopped"),
@@ -331,13 +323,21 @@ impl Job {
                 () = tokio::time::sleep(LOOK_EVERY) => {}
             }
             match self.look().await {
-                Look::Clear => blind = 0,
+                Look::Clear => (blind, unreadable) = (0, 0),
+                Look::Unreadable if unreadable + 1 < MAX_UNREADABLE_LOOKS => unreadable += 1,
+                Look::Unreadable => break Err("recording_unverified"),
                 Look::Blind if blind + 1 < MAX_BLIND_LOOKS => blind += 1,
                 Look::Blind => break Err("foreground_app_unknown"),
                 Look::Refused(code) => break Err(code),
             }
         };
         let length = begun.elapsed();
+        // What opened since the last look is on the recording too.
+        if ended.is_ok()
+            && let Look::Refused(code) = self.look().await
+        {
+            ended = Err(code);
+        }
         let finished = self.interrupt(&mut running).await;
         let ended = ended.map_err(refused)?;
         if !finished {
@@ -374,8 +374,13 @@ impl Job {
         if !self.fence.holds().await {
             return Look::Refused("control_locked");
         }
+        let screen = match self.fence.screen().await {
+            ScreenCheck::Clear => Look::Clear,
+            ScreenCheck::Unreadable => Look::Unreadable,
+            ScreenCheck::Refused(code) => return Look::Refused(code),
+        };
         let Source::Android { serial, denies } = &self.source else {
-            return Look::Clear;
+            return screen;
         };
         let (all, visible) = tokio::join!(
             shell(&*self.runner, serial, &["dumpsys", "window"]),
@@ -390,7 +395,7 @@ impl Job {
         match shown_apps(&all, &visible) {
             None => Look::Blind,
             Some(apps) if apps.iter().any(|app| denies(app)) => Look::Refused("hard_denied_app"),
-            Some(_) => Look::Clear,
+            Some(_) => screen,
         }
     }
 
@@ -449,7 +454,10 @@ impl Job {
 
 enum Look {
     Clear,
+    /// The phone did not name its apps.
     Blind,
+    /// The phone did not show its screen, so a password field may be on it.
+    Unreadable,
     Refused(&'static str),
 }
 

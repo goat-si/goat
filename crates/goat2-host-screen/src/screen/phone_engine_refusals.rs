@@ -78,6 +78,11 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "The recording was deleted, because the phone could not say which apps were on the screen meanwhile.",
             "Record a shorter time.",
         ),
+        "recording_state_unknown" => (
+            "recording_state_unknown",
+            "The phone did not say in time whether the recording runs.",
+            "Call phone.record({ action: \"stop\" }) before starting another one.",
+        ),
         "setting_unavailable" => (
             "setting_unavailable",
             "The phone did not say how this setting stands; nothing was changed.",
@@ -127,6 +132,11 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "file_outcome_unknown",
             "The phone did not confirm that it saved the file. It may be there.",
             "Ask the person to look in Download/GOAT before sending it again.",
+        ),
+        "file_remove_unknown" => (
+            "file_remove_unknown",
+            "The phone did not confirm that it deleted the file.",
+            "List the files again to see whether it is still there.",
         ),
         "phone_files_unavailable" => (
             "phone_files_unavailable",

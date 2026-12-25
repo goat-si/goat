@@ -25,28 +25,37 @@ class ShareInbox(private val folder: File, private val now: () -> Long = System:
     var pairing = 0
         private set
 
-    @Synchronized
+    /** Reads [source] without the lock: it belongs to another app and can take long, and a revoke must not wait for it. */
     fun add(rawName: String?, source: InputStream, confirmedFor: Int = pairing): SharedFile {
-        if (confirmedFor != pairing) throw ShareRefused(ShareRefusal.OTHER_COMPUTER)
-        val held = list()
-        if (held.size >= MAX_FILES) throw ShareRefused(ShareRefusal.FULL)
-        val room = MAX_TOTAL_BYTES - held.sumOf { it.size }
-        folder.mkdirs()
+        val room = synchronized(this) { roomFor(0, confirmedFor).also { folder.mkdirs() } }
         val id = UUID.randomUUID().toString().replace("-", "")
         val data = File(folder, id)
         var kept = false
         try {
             val (size, hash) = copy(source, data, room)
-            val file = SharedFile(id, SharedFileName.clean(rawName), size, hash, now())
-            // The description is written last. Data without one is a share that did not finish.
-            describe(id).writeText(
-                JSONObject().put("name", file.name).put("size", size).put("sha256", hash).put("sharedAtMs", file.sharedAtMs).toString(),
-            )
-            kept = true
-            return file
+            return synchronized(this) {
+                // Asked again: meanwhile the phone may have another computer, or other files.
+                roomFor(size, confirmedFor)
+                val file = SharedFile(id, SharedFileName.clean(rawName), size, hash, now())
+                // The description is written last. Data without one is a share that did not finish.
+                describe(id).writeText(
+                    JSONObject().put("name", file.name).put("size", size).put("sha256", hash).put("sharedAtMs", file.sharedAtMs).toString(),
+                )
+                kept = true
+                file
+            }
         } finally {
             if (!kept) data.delete()
         }
+    }
+
+    /** The bytes left beside [size] more. Throws when a file of this size has no place, or belongs to an earlier pairing. */
+    private fun roomFor(size: Long, confirmedFor: Int): Long {
+        if (confirmedFor != pairing) throw ShareRefused(ShareRefusal.OTHER_COMPUTER)
+        val held = list()
+        val room = MAX_TOTAL_BYTES - held.sumOf { it.size } - size
+        if (held.size >= MAX_FILES || room < 0) throw ShareRefused(ShareRefusal.FULL)
+        return room
     }
 
     private fun copy(source: InputStream, target: File, room: Long): Pair<Long, String> {

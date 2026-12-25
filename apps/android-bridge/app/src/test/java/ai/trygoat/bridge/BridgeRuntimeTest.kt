@@ -10,6 +10,7 @@ import ai.trygoat.bridge.control.Origin
 import ai.trygoat.bridge.control.PausedBy
 import ai.trygoat.bridge.diag.AccessibilityDisconnect
 import ai.trygoat.bridge.net.BridgeTransport
+import ai.trygoat.bridge.net.LinkEnd
 import ai.trygoat.bridge.net.LinkState
 import ai.trygoat.bridge.notify.NotificationBridgeService
 import ai.trygoat.bridge.pairing.PairingLink
@@ -75,6 +76,29 @@ class BridgeRuntimeTest {
         assertFalse(runtime.isReadyToConnect)
         assertEquals(LinkState.OFF, runtime.link.state.value)
         assertTrue(closed > 0)
+    }
+
+    /** Each of these ends a transfer. Without that, the next computer or the next session could finish it. */
+    @Test
+    fun aTransferEndsWithEverythingThatEndsTheWorkOfTheComputer() {
+        val staged = context.noBackupFilesDir.resolve("incoming/incoming")
+        val begin = """{"id":"p1","op":"file_put","params":{"transferId":"00000000000000000000000000000000","offset":0,"name":"n","size":3,""" +
+            """"sha256":"0000000000000000000000000000000000000000000000000000000000000000","dataBase64":"AQ=="}}"""
+        val endings = mapOf<String, () -> Unit>(
+            "pause" to { runtime.control.pause(Origin.PERSON) },
+            "revoke" to { runtime.control.revoke(Origin.PERSON) },
+            "another computer" to { runtime.pair(target) },
+            "a lost connection" to { listener!!.onEnd(LinkEnd.LOST) },
+        )
+        for ((name, end) in endings) {
+            connect()
+            runtime.control.resume(Origin.PERSON)
+            listener!!.onText(begin)
+            for (attempt in 1..500) if (!staged.exists()) Thread.sleep(10)
+            assertTrue(name + ": " + sent.lastOrNull(), staged.exists())
+            end()
+            assertFalse(name, staged.exists())
+        }
     }
 
     @Test

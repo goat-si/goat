@@ -218,6 +218,14 @@ pub async fn serve_remote_phone_call(
         cursor_batch_hook: None,
         upload_roots: Default::default(),
     };
+    // A log and a setting that is only read are data of the phone, although they need control.
+    let returns_data = match method {
+        RemotePhoneMethod::Syslog => true,
+        RemotePhoneMethod::Dnd | RemotePhoneMethod::Voiceover => {
+            request.args.get("enabled").is_none_or(Value::is_null)
+        }
+        _ => !method.is_input(),
+    };
     let args = Value::Object(request.args);
     let result = engine.call(ctx, cell_method(method), args).await;
     let mut reply = match result {
@@ -237,7 +245,7 @@ pub async fn serve_remote_phone_call(
     strip_foreign_leases(&mut reply.value, &own_lease_owner);
     if let Some(ticket) = ticket.as_ref()
         && let Err(denied) = ticket.check()
-        && !method.is_input()
+        && returns_data
     {
         return live_refusal(denied.reason(), RemotePhoneEffect::NotSent);
     }

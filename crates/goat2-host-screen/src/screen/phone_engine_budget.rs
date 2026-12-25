@@ -18,7 +18,8 @@ pub(super) const PHYSICAL_INPUT_BUDGET: Duration = Duration::from_secs(10);
 /// Cell time an input needs on a simulator, an emulator or an unidentified phone.
 pub(super) const VIRTUAL_INPUT_BUDGET: Duration = Duration::from_secs(2);
 
-/// Methods that send input to the phone.
+/// Methods that send input to the phone. A change through the host's tools (`phone_engine_tools`)
+/// asks for the same budget itself, because those methods also read.
 pub(super) fn sends_input(method: PhoneMethod) -> bool {
     matches!(
         method,

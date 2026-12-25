@@ -95,7 +95,7 @@ async fn run_cell(
 
 #[test]
 fn phone_method_wire_names_round_trip() {
-    assert_eq!(PhoneMethod::ALL.len(), 27);
+    assert_eq!(PhoneMethod::ALL.len(), 32);
     for method in PhoneMethod::ALL {
         assert_eq!(PhoneMethod::from_wire(method.wire_name()), Some(method));
         let json = serde_json::to_value(method).unwrap();
@@ -110,6 +110,37 @@ fn phone_method_wire_names_round_trip() {
     assert!(PhoneMethod::PhoneOpenUrl.is_effecting());
     assert!(PhoneMethod::PhoneClipboard.is_effecting());
     assert!(PhoneMethod::PhoneEmergencyStop.is_effecting());
+}
+
+/// The lists the compiler does not complete by itself. A new method has to be placed here too.
+#[test]
+fn every_phone_method_is_placed_in_the_lists_about_it() {
+    use PhoneMethod::*;
+    let reads = [
+        PhoneBind,
+        PhoneDescribe,
+        PhoneObserve,
+        PhoneWaitFor,
+        PhoneWaitGone,
+        PhoneWaitStable,
+        PhoneListApps,
+        PhoneAssert,
+        PhoneSyslog,
+    ];
+    for method in PhoneMethod::ALL {
+        let name = method.wire_name();
+        assert_eq!(method.is_effecting(), !reads.contains(&method), "{name}");
+        assert!(
+            goat2_contracts::turn_item::screen_call_verb(name).is_some(),
+            "{name} has no words for the work log"
+        );
+        if crate::screen::phone_cursor::is_privacy_or_control_excluded(method) {
+            assert!(
+                crate::screen::phone_cursor::phone_call_action(method).is_none(),
+                "{name}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
