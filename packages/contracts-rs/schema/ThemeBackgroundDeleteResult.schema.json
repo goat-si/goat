@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Answer of `DELETE /api/appearance/themes/{themeId}/background`.",
+  "properties": {
+    "removed": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "removed"
+  ],
+  "title": "ThemeBackgroundDeleteResult",
+  "type": "object"
+}

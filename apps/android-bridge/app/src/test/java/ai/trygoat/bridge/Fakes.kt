@@ -14,6 +14,9 @@ import ai.trygoat.bridge.access.WindowKind
 import ai.trygoat.bridge.control.BridgeControlState
 import ai.trygoat.bridge.control.ControlStore
 import ai.trygoat.bridge.control.PausedBy
+import ai.trygoat.bridge.control.TouchFence
+import ai.trygoat.bridge.diag.AccessibilityDisconnect
+import ai.trygoat.bridge.diag.NotificationDisconnect
 import ai.trygoat.bridge.notify.KeyedHash
 import ai.trygoat.bridge.notify.NotificationItem
 import ai.trygoat.bridge.notify.NotificationPort
@@ -96,6 +99,10 @@ class FakeDevice(var windows: List<UiWindow>) : DevicePort {
     var onCapture: () -> Unit = {}
     var onBeforeCommit: () -> Unit = {}
     var typed: String? = null
+    var handler: String? = "com.example.notes"
+
+    /** Runs while a finger is down. */
+    var onTouch: () -> Unit = {}
 
     override fun isLocked() = locked
     override suspend fun readScreen(checkSecure: Boolean) = ScreenRead(SCREEN, windows, "com.example.notes.Main")
@@ -106,15 +113,19 @@ class FakeDevice(var windows: List<UiWindow>) : DevicePort {
         return image
     }
 
-    override suspend fun tap(x: Int, y: Int): Boolean {
+    override suspend fun tap(x: Int, y: Int, fence: TouchFence): Boolean {
         log += "tap $x $y"
-        return true
+        onTouch()
+        return !fence.isLost
     }
 
-    override suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): Boolean {
+    override suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, fence: TouchFence): Boolean {
         log += "swipe"
-        return true
+        onTouch()
+        return !fence.isLost
     }
+
+    override fun handlerOf(url: String) = handler
 
     override fun focusedInput() = focused
 
@@ -219,6 +230,8 @@ class Rig(windows: List<UiWindow> = listOf(window("com.example.notes"))) {
     val matcher = ProtectedTextMatcher(hashes)
     val guard = SensitivePackageGuard("ai.trygoat.bridge") { allowed }
     var hasDevice = true
+    var hasListener = true
+    var notificationsAllowed = true
     var penConnected = true
     val dispatcher = BridgeRpcDispatcher(
         control = control,
@@ -228,8 +241,14 @@ class Rig(windows: List<UiWindow> = listOf(window("com.example.notes"))) {
         idempotency = OperationIdempotencyStore(preferences("operations")) { nowMs },
         device = { device.takeIf { hasDevice } },
         presence = { presence },
-        notifications = { notifications },
-        health = { HealthInfo("d", "Model", "14", 34, "0.1.0", hasDevice, true, true, device.locked, penConnected) },
+        notifications = { notifications.takeIf { hasListener } },
+        health = {
+            HealthInfo(
+                "d", "Model", "14", 34, "0.1.0", hasDevice, hasListener, true, device.locked, penConnected,
+                AccessibilityDisconnect.of(hasDevice, enabled = true, last = AccessibilityDisconnect.UNBOUND),
+                NotificationDisconnect.of(hasListener, notificationsAllowed),
+            )
+        },
     )
 
     suspend fun call(op: String, vararg params: Pair<String, Any>, operationId: String? = null): JSONObject {

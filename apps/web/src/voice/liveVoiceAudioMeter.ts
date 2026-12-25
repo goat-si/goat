@@ -279,10 +279,10 @@ export function setAssistantSpeakerMuted(audioEl: HTMLAudioElement | null, muted
 
 /** Speaks a finalized assistant reply via host BYOK TTS when on Modular transport and unmuted. */
 export function speakModularAssistantReply(
-  snap: { readonly transport: string | null; readonly speakerMuted: boolean },
+  snap: { readonly transport: string | null; readonly speakerMuted: boolean; readonly sessionId?: string | null; readonly turnId?: number },
   text: string,
 ): void {
-  if (snap.transport === "composable_pipeline" && !snap.speakerMuted) void speakModularLiveTts(text);
+  if (snap.transport === "composable_pipeline" && !snap.speakerMuted) void speakModularLiveTts(text, snap.sessionId ? { call: { sessionId: snap.sessionId, turnId: snap.turnId } } : {});
 }
 
 function readChannel(channel: MeterChannel, sampleRateHz: number, dtMs: number, attackMs: number, releaseMs: number, gate: (rms: number) => number): void {

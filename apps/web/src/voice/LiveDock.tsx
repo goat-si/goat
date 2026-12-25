@@ -2,6 +2,7 @@
 // labelled controls. Mic, Stop speaking and Type sit at the start side; End is the one filled control, in ink,
 // with a phone-down glyph and the word, because ending a call loses nothing and needs no danger hue.
 import { useState, useSyncExternalStore, type ReactElement } from "react";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { useWebT } from "../i18n/index.ts";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip.tsx";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
@@ -23,20 +24,20 @@ import { liveActivityTitle } from "./LiveActivityCard.tsx";
 // Shared 1 Hz clock: an interval runs only while a dock is mounted (the pill shows no time and runs no clock).
 let clockNowMs = Date.now();
 const clockListeners = new Set<() => void>();
-let clockTimer: ReturnType<typeof setInterval> | null = null;
+let stopClock: (() => void) | null = null;
 
 function subscribeClock(listener: () => void): () => void {
   clockNowMs = Date.now();
   clockListeners.add(listener);
-  clockTimer ??= setInterval(() => {
+  stopClock ??= visibleInterval(() => {
     clockNowMs = Date.now();
     for (const fn of clockListeners) fn();
   }, 1_000);
   return () => {
     clockListeners.delete(listener);
-    if (clockListeners.size === 0 && clockTimer !== null) {
-      clearInterval(clockTimer);
-      clockTimer = null;
+    if (clockListeners.size === 0) {
+      stopClock?.();
+      stopClock = null;
     }
   };
 }

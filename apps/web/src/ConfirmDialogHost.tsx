@@ -62,9 +62,11 @@ export function ConfirmDialogHost() {
   );
 
   const t = useWebT();
-  const copy = resolveConfirmDialogCopy(state.status === "idle" ? "" : state.message);
-  const confirmVariant = state.status === "idle" ? "default" : state.variant;
-  const focusConfirm = state.status !== "idle" && state.initialFocus === "confirm";
+  const asked = state.status === "idle" ? undefined : state;
+  const copy = resolveConfirmDialogCopy(asked?.message ?? "");
+  const confirmVariant = asked?.variant ?? "default";
+  const focusConfirm = asked?.initialFocus === "confirm";
+  const labels = asked?.labels;
   const onCancel = () => respondToConfirmDialog(false);
   const onConfirm = () => respondToConfirmDialog(true);
 
@@ -82,18 +84,18 @@ export function ConfirmDialogHost() {
         <AlertDialogHeader>
           <AlertDialogTitle>{copy.title}</AlertDialogTitle>
           {copy.description ? (
-            <AlertDialogDescription className="whitespace-pre-line">
+            <AlertDialogDescription className="whitespace-pre-line [&:lang(ko)]:break-keep">
               {copy.description}
             </AlertDialogDescription>
           ) : null}
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogClose render={<Button variant="outline" />}>{t("confirmDialog.cancel")}</AlertDialogClose>
+          <AlertDialogClose render={<Button variant="outline" />}>{labels?.cancel ?? t("confirmDialog.cancel")}</AlertDialogClose>
           {focusConfirm && confirmVariant === "default" ? (
-            <AlertDialogAction onClick={onConfirm}>{t("confirmDialog.confirm")}</AlertDialogAction>
+            <AlertDialogAction onClick={onConfirm}>{labels?.confirm ?? t("confirmDialog.confirm")}</AlertDialogAction>
           ) : (
             <Button variant={confirmVariant} onClick={onConfirm}>
-              {t("confirmDialog.confirm")}
+              {labels?.confirm ?? t("confirmDialog.confirm")}
             </Button>
           )}
         </AlertDialogFooter>

@@ -79,8 +79,9 @@ for (const scheme of ["light", "dark"] as const) {
     const all = await rows.count();
 
     await expect(bucket(page, "needs_you")).toHaveText("Needs you3");
-    await expect(bucket(page, "slack")).toBeDisabled();
-    for (const id of ["needs_you", "running", "slack", "done"]) expect(await contrast(bucket(page, id))).toBeGreaterThanOrEqual(4.5);
+    // Nothing came from Slack, so there is no count for it.
+    await expect(bucket(page, "slack")).toHaveCount(0);
+    for (const id of ["needs_you", "running", "done"]) expect(await contrast(bucket(page, id))).toBeGreaterThanOrEqual(4.5);
     expect((await bucket(page, "needs_you").boundingBox())!.height).toBeGreaterThanOrEqual(24);
 
     await bucket(page, "needs_you").click();

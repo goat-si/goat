@@ -145,6 +145,9 @@ impl NativeSession {
                 reason,
                 message: self.sink.scrub(&message),
             },
+            EngineError::SchemaEnforcement { message } => EngineError::SchemaEnforcement {
+                message: self.sink.scrub(&message),
+            },
             other => other,
         }
     }

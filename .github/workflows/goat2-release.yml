@@ -117,6 +117,33 @@ jobs:
       desktop_other_legs: ${{ steps.legs.outputs.desktop_other_legs }}
       host_xbuild_legs: ${{ steps.legs.outputs.host_xbuild_legs }}
     steps:
+      # The workflow's own commit, for the preflight script. The commit to build may be an older one.
+      - name: Checkout the release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/release
+          persist-credentials: false
+
+      # Every wrong input at once, in seconds. The next step checks them again with CI, promotion and soak.
+      - name: Release input preflight
+        shell: bash
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_SHA: ${{ github.sha }}
+          INPUT_SHA: ${{ inputs.sha }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_STAGE: ${{ inputs.stage }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_NIGHTLY_TAG: ${{ inputs.nightly_tag }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          INPUT_HOTFIX_OVERRIDE: ${{ inputs.hotfix_override }}
+          GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT2_RELEASES_PUBLISH: ${{ vars.GOAT2_RELEASES_PUBLISH }}
+        run: bash scripts/release/release-input-preflight.sh
+
       - name: Validate release trigger and metadata
         id: resolve
         shell: bash
@@ -480,6 +507,20 @@ jobs:
             exit 1
           fi
 
+      # Only a stable feed uses it. Assembling reads it after every build is done, so a typing mistake stops the run here instead.
+      - name: Check the desktop rollout length
+        if: steps.resolve.outputs.channel == 'stable'
+        shell: bash
+        env:
+          GOAT2_DESKTOP_ROLLOUT_HOURS: ${{ vars.GOAT2_DESKTOP_ROLLOUT_HOURS }}
+        run: |
+          set -euo pipefail
+          hours="${GOAT2_DESKTOP_ROLLOUT_HOURS:-0}"
+          if ! [[ "$hours" =~ ^(0|[1-9][0-9]{0,2})$ ]] || [ "$hours" -gt 720 ]; then
+            echo "::error::vars.GOAT2_DESKTOP_ROLLOUT_HOURS must be a whole number of hours from 0 to 720"
+            exit 1
+          fi
+
       # The build legs of this run. With SignPath on, goat2-windows-release.yml builds and signs the Windows legs in a run
       # of its own (job windows_signpath): SignPath signs only for a run whose every job ran on a GitHub-hosted runner,
       # and this one has self-hosted jobs. desktop_other and host_xbuild read these lists as matrix.include.
@@ -518,9 +559,70 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Windows legs built by: $route"
 
+  # THIRD-PARTY-NOTICES.txt, made once so that every archive, app and the release page carry the same file. An older commit
+  # (dispatch of an older SHA) has no generator and its packagers do not ask for the file.
+  third_party_notices:
+    name: Third-party notices
+    needs: [prepare]
+    if: needs.prepare.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      generated: ${{ steps.generate.outputs.generated }}
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+
+      - name: Setup Rust 1.95
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
+        with:
+          toolchain: "1.95"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: pen/go.mod
+          cache: false
+
+      - name: Generate the notices
+        id: generate
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: |
+          set -euo pipefail
+          if [ ! -f scripts/release/third-party-notices.ts ]; then
+            echo "::notice::This commit has no notices generator: its packages carry no THIRD-PARTY-NOTICES.txt"
+            exit 0
+          fi
+          pnpm install --frozen-lockfile
+          node scripts/release/third-party-notices.ts
+          echo "generated=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the notices
+        if: steps.generate.outputs.generated == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: third-party-notices
+          path: build/THIRD-PARTY-NOTICES.txt
+          retention-days: 3
+          if-no-files-found: error
+
   desktop_mac:
     name: Desktop macOS arm64
-    needs: [prepare]
+    needs: [prepare, third_party_notices]
     if: needs.prepare.result == 'success'
     runs-on: [self-hosted, macOS, ARM64, goat, mac-studio]
     environment: goat2-release-mac
@@ -554,6 +656,13 @@ jobs:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
           clean: true
+
+      - name: Download the third-party notices
+        if: needs.third_party_notices.outputs.generated == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: third-party-notices
+          path: build
 
       - name: Provision release updater public key
         shell: bash
@@ -640,11 +749,25 @@ jobs:
         run: |
           set -euo pipefail
           : "${GOAT2_MAC_SIGN_IDENTITY:?mac-runner-preflight.sh must export GOAT2_MAC_SIGN_IDENTITY}"
+          if [ -f build/THIRD-PARTY-NOTICES.txt ]; then
+            export GOAT2_THIRD_PARTY_NOTICES_FILE="$GITHUB_WORKSPACE/build/THIRD-PARTY-NOTICES.txt"
+          fi
           GOAT2_BUILD_VERSION="$TAG" GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/build-dev-app.sh \
             --channel "$CHANNEL" \
             --version "$VERSION" \
             --no-install \
             --sign-identity "$GOAT2_MAC_SIGN_IDENTITY"
+
+      # A ceiling per target (scripts/release/host-size-budget.json, docs/RELEASE.md "Host binary size"). Nightly fails over
+      # it. Stable only reports: it rebuilds a commit a nightly passed, with another LTO mode. An older commit has no script.
+      - name: Check the host binary sizes
+        if: hashFiles('scripts/release/host-size.ts') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(check --target macos-arm64 --bin-dir "target/release")
+          [ "$CHANNEL" = nightly ] || args+=(--report-only)
+          node scripts/release/host-size.ts "${args[@]}"
 
       # goat2-host-<commit>.dSYM.zip holds the symbols of the goat2-host this run ships. It is checked against the copy in
       # the app (same UUID) and kept as a workflow artifact, never as a release asset. To symbolicate a sample, run
@@ -1092,7 +1215,7 @@ jobs:
   # Lifted from v1 .github/workflows/goat-nightly.yml:683-913 and goat-ci.yml:117.
   desktop_other:
     name: Desktop ${{ matrix.platform }} ${{ matrix.arch }}
-    needs: [prepare]
+    needs: [prepare, third_party_notices]
     if: needs.prepare.result == 'success'
     # Exact v1 goat-ci.yml:117 lidge fallback rule (linux/x64 opts into lidge only when LIDGE_RUNNERS == 'on').
     runs-on: ${{ matrix.platform == 'linux' && matrix.arch == 'x64' && vars.LIDGE_RUNNERS == 'on' && fromJSON('["self-hosted","linux","x64","lidge"]') || matrix.runner_default }}
@@ -1192,6 +1315,13 @@ jobs:
             echo "::error::Production release requires vars.GOAT2_RELEASE_PUBLIC_KEY or apps/desktop/resources/release-public-key.pem before building $MATRIX_KEY"
             exit 1
           fi
+
+      - name: Download the third-party notices
+        if: needs.third_party_notices.outputs.generated == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: third-party-notices
+          path: build
 
       - name: Setup Rust 1.95
         if: env.HOST_PREBUILT != 'true'
@@ -1453,6 +1583,17 @@ jobs:
             echo "::error::no cross-built goat2-sandbox-exec for $MATRIX_KEY"; exit 1
           fi
 
+      # A ceiling per target (scripts/release/host-size-budget.json, docs/RELEASE.md "Host binary size"). Nightly fails over
+      # it. Stable only reports: it rebuilds a commit a nightly passed, with another LTO mode. An older commit has no script.
+      - name: Check the host binary sizes
+        if: hashFiles('scripts/release/host-size.ts') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(check --target "$MATRIX_KEY" --bin-dir "target/${RUST_TARGET}/release")
+          [ "$CHANNEL" = nightly ] || args+=(--report-only)
+          node scripts/release/host-size.ts "${args[@]}"
+
       # The staged speech engine must load through this target's own goat2-host, built here or unpacked above.
       - name: Probe the staged speech engine
         if: matrix.platform != 'windows' || matrix.arch != 'arm64'
@@ -1534,6 +1675,17 @@ jobs:
             }
             trap cleanup_win_install EXIT
 
+            # The user PATH as the registry holds it: setup adds one entry, the uninstall takes it away, the rest stays.
+            user_path() {
+              # shellcheck disable=SC2016
+              pwsh -NoProfile -NonInteractive -Command '
+                $raw = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+                [Console]::Out.Write([Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment").GetValue("Path", "", $raw))
+              '
+            }
+            path_before="$(user_path)"
+            path_before="${path_before%;}"
+
             # shellcheck disable=SC2016
             GOAT2_SETUP_EXE="$win_setup_exe" GOAT2_INSTALL_DIR="$win_install_dir" \
               pwsh -NoProfile -NonInteractive -Command '
@@ -1548,6 +1700,12 @@ jobs:
             "$install_dir/resources/bin/goat2.exe" --help >/dev/null
             "$install_dir/resources/bin/goat2.exe" --version
             "$install_dir/resources/bin/hc.exe" --version
+            "$install_dir/resources/cli/goat2" --version
+            cmd //c "$win_install_dir\\resources\\cli\\goat2.cmd" --version
+            if [ "$(user_path)" != "${path_before:+$path_before;}$win_install_dir\\resources\\cli" ]; then
+              echo "::error::setup did not add exactly its goat2 folder to the end of the user PATH"
+              exit 1
+            fi
             # Both Pen 2 nodes of the installed app run and carry this release's version (Phase 4a-2).
             for pen in goat2-pen goat2-pen-rust; do
               pen_ver="$("$install_dir/resources/bin/$pen.exe" version | tr -d '\r')"
@@ -1587,6 +1745,11 @@ jobs:
               '
             if [ -e "$install_dir/resources/bin/goat2-host.exe" ]; then
               echo "::error::NSIS silent uninstall left installed files behind in $install_dir"
+              exit 1
+            fi
+            path_after="$(user_path)"
+            if [ "${path_after%;}" != "$path_before" ]; then
+              echo "::error::NSIS silent uninstall did not give back the user PATH"
               exit 1
             fi
             rm -rf "$install_dir"
@@ -2013,10 +2176,10 @@ jobs:
 
   assemble:
     name: Assemble and verify bundle
-    needs: [prepare, desktop_mac, desktop_other, verify_linux_old_distro, windows_signpath]
+    needs: [prepare, third_party_notices, desktop_mac, desktop_other, verify_linux_old_distro, windows_signpath]
     # windows_signpath is skipped while SignPath is off (prepare's windows_route release-run); !cancelled() keeps that skip
     # from skipping assemble, and the condition still requires every other job to have succeeded.
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.desktop_mac.result == 'success' && needs.desktop_other.result == 'success' && needs.verify_linux_old_distro.result == 'success' && (needs.windows_signpath.result == 'success' || (needs.windows_signpath.result == 'skipped' && needs.prepare.outputs.windows_route == 'release-run')) }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.third_party_notices.result == 'success' && needs.desktop_mac.result == 'success' && needs.desktop_other.result == 'success' && needs.verify_linux_old_distro.result == 'success' && (needs.windows_signpath.result == 'success' || (needs.windows_signpath.result == 'skipped' && needs.prepare.outputs.windows_route == 'release-run')) }}
     environment: goat2-release-assemble
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -2102,11 +2265,21 @@ jobs:
           name: win-arm64-reports
           path: reports
 
+      - name: Download the third-party notices
+        if: needs.third_party_notices.outputs.generated == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: third-party-notices
+          path: build
+
       - name: Copy installers and legal notices
         shell: bash
         run: |
           set -euo pipefail
           cp scripts/install-goat2-server.sh scripts/install-goat2-server.ps1 LICENSE NOTICE release/
+          if [ -f build/THIRD-PARTY-NOTICES.txt ]; then
+            cp build/THIRD-PARTY-NOTICES.txt release/
+          fi
 
       # Verified files of the newest earlier releases of this channel, to build delta patches from
       # (scripts/release/release-deltas.ts). This step has no signing key. The repository variable DELTA_PRIOR_RELEASES sets
@@ -2145,6 +2318,9 @@ jobs:
           GOAT2_RELEASE_ED25519_PRIVATE_KEY: ${{ secrets.GOAT2_RELEASE_ED25519_PRIVATE_KEY }}
           GOAT2_RELEASE_MLDSA65_PRIVATE_KEY: ${{ secrets.GOAT2_RELEASE_MLDSA65_PRIVATE_KEY }}
           GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
+          # Stable only: hours until every desktop has been offered this version (scripts/release/desktop-feed.ts); unset or 0
+          # offers it to all at once.
+          GOAT2_DESKTOP_ROLLOUT_HOURS: ${{ needs.prepare.outputs.channel == 'stable' && needs.prepare.outputs.stage != 'rc' && vars.GOAT2_DESKTOP_ROLLOUT_HOURS || '' }}
         run: |
           set -euo pipefail
           assemble_args=(

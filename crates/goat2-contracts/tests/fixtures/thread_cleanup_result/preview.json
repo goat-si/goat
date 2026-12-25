@@ -1,0 +1,22 @@
+{
+  "threadId": "thr_parent",
+  "items": [
+    {
+      "threadId": "thr_child",
+      "parentThreadId": "thr_parent",
+      "title": "Fix login",
+      "seq": 12,
+      "state": "unsaved",
+      "reason": "unsaved",
+      "folder": {
+        "path": "/work/worktrees/fix-login",
+        "branch": "fix/login",
+        "changedFiles": 3,
+        "ignoredFiles": 1,
+        "unpushedCommits": 2
+      }
+    }
+  ],
+  "nextCursor": "thr_child",
+  "recoverable": true
+}

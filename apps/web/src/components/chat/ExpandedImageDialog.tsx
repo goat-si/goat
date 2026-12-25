@@ -31,7 +31,7 @@ import { OpenMediaLink } from "../media/OpenMediaLink.tsx";
 import { downloadMedia, readMediaPng } from "../media/mediaContent.ts";
 import { isContextMenuOpen } from "../../contextMenuFallback.ts";
 import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls.ts";
-import { v1PortalRoot } from "../../popup/base-ui/portalRoot.ts";
+import { v1PortalRoot } from "../../lib/base-ui/portalRoot.ts";
 import { sanitizeMediaUrl } from "../../timeline/assetUrl.ts";
 import { installTimelineThreadScope } from "../../timeline/hostItems.ts";
 import { useTimelineThreadId, useTimelineWorkspaceRoot } from "../../timeline/threadContext.ts";
@@ -473,7 +473,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
         emptyAreaPressRef.current = false;
       }}
     >
-      <div className="flex max-h-[94vh] max-w-[96vw] sm:max-w-[92vw] flex-col overflow-hidden rounded-[14px] border border-[var(--goat2-overlay-border-dialog)] bg-[var(--goat2-overlay-dialog-surface)] text-foreground shadow-[var(--goat2-overlay-shadow-dialog)]">
+      <div className="flex max-h-[94vh] max-w-[96vw] sm:max-w-[92vw] flex-col overflow-hidden rounded-(--radius-menu) border border-[var(--goat2-overlay-border-dialog)] bg-[var(--goat2-overlay-dialog-surface)] text-foreground shadow-[var(--goat2-overlay-shadow-dialog)]">
         <div className="flex items-center justify-between gap-2 border-b border-[var(--goat2-overlay-divider)] px-3 py-2 sm:px-4 sm:py-2.5">
           <div className="flex min-w-0 items-center gap-2">
             <h2 className="truncate text-sm font-medium text-foreground">

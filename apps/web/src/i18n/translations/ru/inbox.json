@@ -74,5 +74,6 @@
   "inbox.untitledThread": "Тред без названия",
   "inbox.unwatchedNotice": "Полные детали запроса этого треда ещё не загружены во входящие. Откройте тред, чтобы просмотреть и ответить.",
   "inbox.updateRemote": "Обновите GOAT 2 на {machine}, чтобы просматривать запросы и отвечать на них.",
-  "inbox.waitingHeader": "Ожидают ({count})"
+  "inbox.waitingHeader": "Ожидают ({count})",
+  "inbox.waitingLabel": "Ожидают"
 }

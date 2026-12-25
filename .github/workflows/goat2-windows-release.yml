@@ -145,6 +145,67 @@ jobs:
           node scripts/release/windows-handoff.ts check-parent --run-json "$RUNNER_TEMP/parent-run.json" \
             --jobs-json "$RUNNER_TEMP/parent-jobs.json" --request-json "$RUNNER_TEMP/request/windows-signing-request.json"
 
+  # THIRD-PARTY-NOTICES.txt, made once so that every archive, app and the release page carry the same file. An older commit
+  # (dispatch of an older SHA) has no generator and its packagers do not ask for the file.
+  third_party_notices:
+    name: Third-party notices
+    needs: [prepare]
+    if: needs.prepare.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      generated: ${{ steps.generate.outputs.generated }}
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+
+      - name: Setup Rust 1.95
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
+        with:
+          toolchain: "1.95"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: pen/go.mod
+          cache: false
+
+      - name: Generate the notices
+        id: generate
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: |
+          set -euo pipefail
+          if [ ! -f scripts/release/third-party-notices.ts ]; then
+            echo "::notice::This commit has no notices generator: its packages carry no THIRD-PARTY-NOTICES.txt"
+            exit 0
+          fi
+          pnpm install --frozen-lockfile
+          node scripts/release/third-party-notices.ts
+          echo "generated=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the notices
+        if: steps.generate.outputs.generated == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: third-party-notices
+          path: build/THIRD-PARTY-NOTICES.txt
+          retention-days: 3
+          if-no-files-found: error
+
   # Cross-builds the Windows host binaries on GitHub-hosted ubuntu-24.04 (pinned cargo-xwin, static CRT) with the steps
   # of goat2-release.yml host_xbuild. With vars.GOAT2_WINDOWS_HOSTED_XBUILD 'off' the job is skipped and the Windows legs
   # build the same Rust targets natively. Each target is two parallel jobs, part host (goat2-host.exe) and part aux
@@ -470,7 +531,7 @@ jobs:
   # count, write the handoff manifest, upload, and fail an enforced leg that is not fully signed.
   desktop_windows:
     name: Desktop windows ${{ matrix.arch }}
-    needs: [prepare]
+    needs: [prepare, third_party_notices]
     if: needs.prepare.result == 'success'
     runs-on: ${{ matrix.runner }}
     # Allow 120 minutes for the parallel cross-build, 3 x 15 for SignPath and 45 for setup, packaging
@@ -557,6 +618,13 @@ jobs:
             echo "::error::Production release requires vars.GOAT2_RELEASE_PUBLIC_KEY or apps/desktop/resources/release-public-key.pem before building $MATRIX_KEY"
             exit 1
           fi
+
+      - name: Download the third-party notices
+        if: needs.third_party_notices.outputs.generated == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: third-party-notices
+          path: build
 
       - name: Setup Rust 1.95
         if: env.HOST_PREBUILT != 'true'
@@ -800,6 +868,17 @@ jobs:
           if [ "$PLATFORM" = "linux" ] && [ ! -f "$bin_dir/goat2-sandbox-exec" ]; then
             echo "::error::no cross-built goat2-sandbox-exec for $MATRIX_KEY"; exit 1
           fi
+
+      # A ceiling per target (scripts/release/host-size-budget.json, docs/RELEASE.md "Host binary size"). Nightly fails over
+      # it. Stable only reports: it rebuilds a commit a nightly passed, with another LTO mode. An older commit has no script.
+      - name: Check the host binary sizes
+        if: hashFiles('scripts/release/host-size.ts') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(check --target "$MATRIX_KEY" --bin-dir "target/${RUST_TARGET}/release")
+          [ "$CHANNEL" = nightly ] || args+=(--report-only)
+          node scripts/release/host-size.ts "${args[@]}"
 
       # The staged speech engine must load through this target's own goat2-host, built here or unpacked above.
       - name: Probe the staged speech engine
@@ -1093,6 +1172,17 @@ jobs:
             }
             trap cleanup_win_install EXIT
 
+            # The user PATH as the registry holds it: setup adds one entry, the uninstall takes it away, the rest stays.
+            user_path() {
+              # shellcheck disable=SC2016
+              pwsh -NoProfile -NonInteractive -Command '
+                $raw = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+                [Console]::Out.Write([Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment").GetValue("Path", "", $raw))
+              '
+            }
+            path_before="$(user_path)"
+            path_before="${path_before%;}"
+
             # shellcheck disable=SC2016
             GOAT2_SETUP_EXE="$win_setup_exe" GOAT2_INSTALL_DIR="$win_install_dir" \
               pwsh -NoProfile -NonInteractive -Command '
@@ -1107,6 +1197,12 @@ jobs:
             "$install_dir/resources/bin/goat2.exe" --help >/dev/null
             "$install_dir/resources/bin/goat2.exe" --version
             "$install_dir/resources/bin/hc.exe" --version
+            "$install_dir/resources/cli/goat2" --version
+            cmd //c "$win_install_dir\\resources\\cli\\goat2.cmd" --version
+            if [ "$(user_path)" != "${path_before:+$path_before;}$win_install_dir\\resources\\cli" ]; then
+              echo "::error::setup did not add exactly its goat2 folder to the end of the user PATH"
+              exit 1
+            fi
             # Both Pen 2 nodes of the installed app run and carry this release's version (Phase 4a-2).
             for pen in goat2-pen goat2-pen-rust; do
               pen_ver="$("$install_dir/resources/bin/$pen.exe" version | tr -d '\r')"
@@ -1146,6 +1242,11 @@ jobs:
               '
             if [ -e "$install_dir/resources/bin/goat2-host.exe" ]; then
               echo "::error::NSIS silent uninstall left installed files behind in $install_dir"
+              exit 1
+            fi
+            path_after="$(user_path)"
+            if [ "${path_after%;}" != "$path_before" ]; then
+              echo "::error::NSIS silent uninstall did not give back the user PATH"
               exit 1
             fi
             rm -rf "$install_dir"

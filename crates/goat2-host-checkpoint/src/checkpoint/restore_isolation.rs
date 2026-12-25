@@ -344,7 +344,7 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&wt, &link).unwrap();
         #[cfg(windows)]
-        std::os::windows::fs::symlink_dir(&wt, &link).unwrap();
+        crate::checkpoint::restore_plan_tests::junction(&wt, &link);
         let refused = check_isolation(&subject(Some(&wt), &wt), &[other("t2", &[&link.join("x")])])
             .await
             .unwrap_err();

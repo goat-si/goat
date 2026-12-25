@@ -1,4 +1,4 @@
-import { useWebT } from "../i18n/index.ts";
+import { useWebT, webT } from "../i18n/index.ts";
 import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../host/threadCwd.ts";
 import { DeferredPreviewSessionStack } from "../preview-sessions/deferredPreviewSessionStack.ts";
 import { AgentScreenCardsToggle } from "../preview-sessions/AgentScreenCardsToggle.tsx";
@@ -49,20 +49,25 @@ import { useResolvedKeybindings } from "../keybindingsStore";
 import { GOAT2_SCRATCH_PROJECT_ID, listedProjects, useNewThreadDraft } from "../newThreadDraft";
 import type { GitStatusSnapshot } from "../forge/V1GitActionsControl";
 import { V1ThreadPrChip } from "../forge/V1ThreadPrChip";
-import { GOAT2_SCRIPTS_UNAVAILABLE } from "../NewThreadCanvas";
 import { openThreadPullRequest, rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { ThreadProjectScriptsControl } from "../terminal/ThreadProjectScriptsControl";
-import { ComputerUseAppsSection } from "./ComputerUseAppsSection";
+import type { ComputerUseAppsSection } from "./ComputerUseAppsSection";
 import { RemoteRunContextRow } from "./RemoteRunContextRow";
 import type { RemoteWorktreeRemove } from "./RemoteWorktreeRemove";
 import { threadOffersWorktreeHandoff, useWorktreeHandoffFeedback, WorktreeHandoff } from "../threads/WorktreeHandoff";
 import { useNavigate } from "../npm-shims/tanstack-react-router";
 
 const noop = () => {};
-const refused = async (): Promise<ProjectScriptActionResult> => AsyncResult.failure(Cause.fail(new Error(GOAT2_SCRIPTS_UNAVAILABLE)));
+const refused = async (): Promise<ProjectScriptActionResult> => AsyncResult.failure(Cause.fail(new Error(webT("rightPanel.actionsUnavailable"))));
 
 const DeferredThreadAutomationsPanel = deferredSurface<ThreadAutomationsPanelProps>(
   () => import("../components/chat/ThreadAutomationsPanel").then((m) => m.ThreadAutomationsPanel),
+  { failed: () => null },
+);
+
+/** It shows nothing before the host has said that it lists apps, so nothing stands in for it while it loads. */
+const DeferredComputerUseAppsSection = deferredSurface<ComponentProps<typeof ComputerUseAppsSection>>(
+  () => import("./ComputerUseAppsSection").then((m) => m.ComputerUseAppsSection),
   { failed: () => null },
 );
 
@@ -283,7 +288,7 @@ function Details({ card, threadId, agents, density, stamp }: {
     </ThreadDetailsSection>}
     <StartedThreadTelemetry card={card} density={density} />
     {/* Computer-use grants and history live on the machine that runs the thread; this host has none for a remote one. */}
-    {card.machine ? null : <><ComputerUseAppsSection threadId={threadId} />
+    {card.machine ? null : <><DeferredComputerUseAppsSection threadId={threadId} />
     <ComputerUseHistorySection environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} hideWithoutPermission /></>}
     {/* PRD part3/sidebar.md: Workspace -> Version Control -> usage -> input history -> Agents -> Automations. */}
     {density === "full" ? agents : null}

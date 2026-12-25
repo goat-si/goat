@@ -27,10 +27,10 @@ Canonical UI specification: root [`DESIGN.md`](../../DESIGN.md) §4.3. Applies t
 - A child thread launched by another thread (`thread.start` / task children) folds directly under its launcher row and is never listed twice.
 - Under the parent sits one compact **`12px` pinned** single-line truncated launch fold (`min-w-0 truncate`, `tabular-nums`, `shrink-0` status dots): chevron + `N threads · M running` + up to 8 state dots. Even at `168px` minimum width, this fold **never** wraps to 2 lines.
 - **Status Dot Color Contract (`FE-COLOR-RESTRAINT-01`):**
-  - Needs you / unread: blue (`--signal-needs`: `#0169CC` Light / `#3B9EFF` Dark).
+  - Needs you: amber (`--signal-needs`). Unread: blue (`--signal-unread`). Both values are in `DESIGN.md` §2.2.
   - Running / finished / failed: **neutral ink and grey** (running = muted grey ring/spinner; finished and failed = neutral ink/grey glyphs, never green or red).
   - Needs sign-in / needs repair (provider chip dot only): red (`--signal-danger`: `#D83A3A` Light / `#F05252` Dark).
-  - A parent whose child needs you lifts the blue dot onto the parent row so a collapsed group is never silent.
+  - A parent whose child needs you lifts the amber dot onto the parent row so a collapsed group is never silent.
 - **Collapsed by default.** Expanded children indent one level (`pl-3`), showing up to 5 rows + `+N more` (`LAUNCH_GROUP_CHILD_LIMIT = 5`). Any child on the active thread path stays visible.
 - Priority lifts from children: a child needing input lifts the parent to Priority rank 0; a running child lifts the parent to rank 1. A finished parent and its finished children move together into the `Threads N ^` shelf.
 
@@ -38,7 +38,7 @@ Canonical UI specification: root [`DESIGN.md`](../../DESIGN.md) §4.3. Applies t
 
 Every thread row across `Pinned`, `Priority`, nested children, and the `Threads N ^` shelf uses the exact same **strict 2-line truncated card row**:
 
-- **Line 1 (`13px`, `18px` line height, `min-w-0 truncate`):** Leading `@goat2/provider-icons` SVG, single-line truncated title (`500`, or `600` when active/unread), right-aligned status slot / age / hover actions, and blue needs-you dot when applicable.
+- **Line 1 (`13px`, `18px` line height, `min-w-0 truncate`):** Leading `@goat2/provider-icons` SVG, single-line truncated title (`600`, or `400` muted while running), right-aligned status slot / age / hover actions, and the amber needs-you dot or the blue unread dot when applicable.
 - **Line 2 (`12px`, `16px` line height, `min-w-0 truncate`):** Project folder name, origin/archive hint, right-aligned PR badge, and remote device indicator.
 - Never wrap titles onto a second line and never add a third preview line. Resting rows are flat and borderless (`border: 1px solid transparent`); only the active selected row takes `L2-Keycap` styling (`KEYCAP-DEPTH-01`) and promotes faint metadata to `--fg-muted`.
 

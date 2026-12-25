@@ -205,7 +205,7 @@ Every place that draws a face:
 |---|---|
 | Web bot home header, empty chat, sidebar, rail, rows | By size, through the arbiter |
 | Web and desktop welcome flow, native first connection screen | Hero, see 3.6 |
-| Web, iOS and Android new-bot and edit previews, iOS settings preview | The large preview always moves while visible, as today. Shape-choice tiles stay still |
+| Web, iOS and Android new-bot and edit previews, iOS settings preview | The large preview moves while visible. On web it goes before every other face in the one slot, and faces behind a dialog rest (2026-12-24). Shape-choice tiles stay still |
 | iOS `GoatBotEmptyChatView` hero, Android `GoatBotHomeSheet` | Hero |
 | iOS and Android bot list rows, chat header | By size, through the arbiter |
 | iOS `InboxFocusView`, `WorkspaceShellView`, `WorkspaceRetainedSlots` | Still, new rest art |

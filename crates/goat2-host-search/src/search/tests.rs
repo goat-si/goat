@@ -374,7 +374,7 @@ pub(super) fn created(title: &str, project: Option<&str>) -> ThreadCreated {
     }
 }
 
-fn input(id: &str, text: &str) -> LogEvent {
+pub(super) fn input(id: &str, text: &str) -> LogEvent {
     LogEvent::InputAccepted(InputAccepted {
         context_records: Vec::new(),
         created_by: None,
@@ -394,7 +394,7 @@ fn input(id: &str, text: &str) -> LogEvent {
     })
 }
 
-fn run_started(run: &str, inputs: &[&str]) -> LogEvent {
+pub(super) fn run_started(run: &str, inputs: &[&str]) -> LogEvent {
     LogEvent::RunStarted(RunStarted {
         run_id: RunId::from(run),
         input_ids: inputs.iter().map(|i| InputId::from(*i)).collect(),
@@ -416,10 +416,11 @@ fn answer(thread: &ThreadId, run: &str, text: &str) -> LogEvent {
         item,
         engine_locator: None,
         blob: None,
+        full_item: None,
     }))
 }
 
-fn run_finished(run: &str) -> LogEvent {
+pub(super) fn run_finished(run: &str) -> LogEvent {
     LogEvent::RunFinished(RunFinished {
         run_id: RunId::from(run),
         outcome: RunOutcome::Completed,
@@ -2841,6 +2842,7 @@ fn kept_tool_output_is_not_indexed_or_read() {
                     path: "blobs/missing-tool-output.txt".into(),
                     size_bytes: 10,
                 }),
+                full_item: None,
             })),
         );
         let ops = super::ops_of(&store, &thread, &line, &HashMap::new()).unwrap();

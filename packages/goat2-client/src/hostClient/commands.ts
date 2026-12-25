@@ -39,7 +39,7 @@ export abstract class HostClientCommands extends HostClientSnapshot {
     if (!view || view.subId !== frame.subId || (view.replayRule ?? 0) === (frame.replayRule ?? 0)) return false;
     this.send({ type: "unsubscribe", subId: frame.subId });
     this.discardStreamDrafts(view.threadId);
-    const fresh = replayRuleRetryView(view, `thread-${++this.subCounter}`, Boolean(this.snapshot.state.cards[view.threadId]?.forkedFrom));
+    const fresh = replayRuleRetryView(view, this.nextSubId("thread"), Boolean(this.snapshot.state.cards[view.threadId]?.forkedFrom));
     const state = dropToolOutput(this.snapshot.state, view.threadId);
     const next = this.subscribeThreadView(fresh);
     this.setState({ ...state, threads: { ...state.threads, [view.threadId]: next } });
@@ -134,7 +134,7 @@ export abstract class HostClientCommands extends HostClientSnapshot {
     if (next !== view) this.setState({ ...state, threads: { ...state.threads, [key]: next } });
   }
   resend(clientRequestId: string) {
-    // A fenced thread takes nothing until GOAT restarts: the message keeps its state (and its Delete), never "Sent"
+    // A fenced thread takes nothing until its log is written again: the message keeps its state (and its Delete), never "Sent"
     // (fenced review round 2).
     const entry = this.outbox.list().find((e) => e.clientRequestId === clientRequestId);
     const threadId = entry ? this.resolveTarget(entry.target) : null;

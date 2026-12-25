@@ -73,7 +73,11 @@ export const DOC_VIEWER_BOOTSTRAP_SCRIPT = [
  */
 export const DOC_VIEWER_BOOTSTRAP_SHA256 = "4zwS4jkdwLlZsSAyKbw+duo9+vGjgdzieCjf3xNINXc=";
 
-/** The shared zero-exfiltration policy: nothing but the bootstrap runs, nothing leaves, nothing frames it but the app. */
+/**
+ * The shared zero-exfiltration policy: nothing but the bootstrap runs, nothing leaves, nothing frames it but the app.
+ * webrtc 'block' is a second layer for engines that know the directive. Chromium does not (it logs it as unrecognized):
+ * there the bootstrap, which removes the RTC constructors, is what keeps a document off WebRTC.
+ */
 export const DOC_VIEWER_CSP = [
   "default-src 'none'",
   `script-src 'sha256-${DOC_VIEWER_BOOTSTRAP_SHA256}'`,
@@ -87,6 +91,7 @@ export const DOC_VIEWER_CSP = [
   "frame-src 'none'",
   "object-src 'none'",
   "form-action 'none'",
+  "webrtc 'block'",
   "base-uri 'none'",
   "frame-ancestors 'self'",
 ].join("; ");

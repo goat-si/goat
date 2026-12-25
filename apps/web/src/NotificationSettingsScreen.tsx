@@ -1,4 +1,5 @@
 // Settings › Notifications screen: 4-way alert style, per-kind sound presets, thread alerts, and bot alerts.
+import "./i18n/groups/settings.ts";
 import { useState, useSyncExternalStore } from "react";
 import {
   clientModeToDeliveryMode,
@@ -37,6 +38,7 @@ import { Switch } from "./components/ui/switch";
 import { ensureNotificationModeSynced } from "./notifications";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { SystemNotificationsRow } from "./SystemNotificationsRow.tsx";
+import { agentAlertScopeOf, isAgentAlertScope, withAgentAlertScope, type AgentAlertScope } from "@goat2/client";
 import type { HostNotificationSettings, QuietHoursSettings, TurnCompleteNotificationMode } from "@goat2/contracts-rs";
 import type * as Api from "./surfaces.types.ts";
 
@@ -46,7 +48,7 @@ type BotAlerts = Props["botAlerts"];
 
 const MODE_LABEL_KEYS: Readonly<Record<NotificationDeliveryMode, WebTranslationKey>> = {
   off: "settings.notifications.mode.off",
-  notification: "settings.notifications.mode.notification",
+  notification: "common.notificationsModeNotification",
   sound: "settings.notifications.mode.sound",
   both: "settings.notifications.mode.both",
 };
@@ -542,9 +544,9 @@ function HostDeliverySection({
   const t = useWebT();
   const quietHours = value.quietHours ?? DEFAULT_QUIET_HOURS;
   const agentChoices = [
-    { value: "all_agents", label: t("settings.notifications.agentsAll") },
-    { value: "owned_agents_only", label: t("settings.notifications.agentsOwned") },
-  ];
+    { value: "all", label: t("settings.notifications.agentsAll") },
+    { value: "owned_only", label: t("settings.notifications.agentsOwned") },
+  ] satisfies ReadonlyArray<{ readonly value: AgentAlertScope; readonly label: string }>;
   const turnCompleteChoices = TURN_COMPLETE_MODES.map((mode) => ({
     value: mode,
     label: t(TURN_COMPLETE_LABEL_KEYS[mode]),
@@ -570,9 +572,9 @@ function HostDeliverySection({
         title={t("settings.notifications.agentsTitle")}
         description={t("settings.notifications.agentsDescription")}
         control={
-          <Select value={value.agentScope ?? "all_agents"} items={agentChoices} disabled={saving}
+          <Select value={agentAlertScopeOf(value)} items={agentChoices} disabled={saving}
             onValueChange={(next) => {
-              if (next === "all_agents" || next === "owned_agents_only") onChange({ ...value, agentScope: next });
+              if (isAgentAlertScope(next)) onChange(withAgentAlertScope(value, next));
             }}>
             <SelectTrigger size="sm" className="w-full sm:w-56" aria-label={t("settings.notifications.agentsTitle")}><SelectValue /></SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>

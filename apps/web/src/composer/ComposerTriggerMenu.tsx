@@ -7,6 +7,7 @@ import { localizeHostError } from "../i18n/hostErrors";
 import { memo, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { useWindowListener } from "../hooks/useGlobalListener.ts";
+import { useStableCallback } from "../lib/useLatest.ts";
 import {
   BrowserUseIcon,
   ComputerUseIcon,
@@ -44,7 +45,7 @@ import {
   SKILL_SOURCE_LABELS,
   type SkillSourceKind,
 } from "./composerCatalogTypes.ts";
-import { v1PortalRoot } from "../popup/base-ui/portalRoot.ts";
+import { v1PortalRoot } from "../lib/base-ui/portalRoot.ts";
 import { useWebT } from "../i18n/index.ts";
 import { buildNativeAppIconRef, NativeAppLogo } from "../assets/NativeAppLogo.tsx";
 import type { ComposerTriggerKind } from "./composerTriggerEngine.ts";
@@ -264,7 +265,7 @@ function SkillSourceBadge(props: {
     );
   }
   const Icon = SKILL_SOURCE_ICON_BY_KIND[props.kind];
-  const sourceKeys = { builtin: "composer.sourceBuiltIn", app: "fleetUpdates.dialog.badgeApp", repo: "composer.sourceRepo", project: "settings.projects.projectLabel", personal: "composer.sourcePersonal", system: "composer.sourceSystem", other: "settings.secrets.scopes.provider" } as const;
+  const sourceKeys = { builtin: "composer.sourceBuiltIn", app: "fleetUpdates.dialog.badgeApp", repo: "composer.sourceRepo", project: "settings.projects.projectLabel", personal: "composer.sourcePersonal", system: "composer.sourceSystem", other: "common.secretsScopesProvider" } as const;
   const sourceLabel = props.kind === "goat" ? "GOAT" : t(sourceKeys[props.kind]);
   return (
     <Badge
@@ -321,6 +322,215 @@ function computeAnchorRect(anchor: HTMLElement | null): AnchorRect | null {
   };
 }
 
+interface TriggerMenuRowProps {
+  readonly item: ComposerTriggerItem;
+  readonly flatIndex: number;
+  readonly optionId: string;
+  readonly isHighlighted: boolean;
+  readonly setSize: number;
+  readonly triggerKind: ComposerTriggerKind | null;
+  readonly onHighlightIndex: (index: number) => void;
+  readonly onSelect: (item: ComposerTriggerItem) => void;
+}
+
+// One row, memoized: moving the highlight renders the two rows it leaves and enters.
+const TriggerMenuRow = memo(function TriggerMenuRow(props: TriggerMenuRowProps) {
+  const { item, flatIndex, optionId, isHighlighted, setSize, triggerKind, onHighlightIndex, onSelect } = props;
+  const t = useWebT();
+  if (item.kind === "skill-harness-group") {
+    const ChevronIcon = item.expanded ? ChevronDownIcon : ChevronRightIcon;
+    return (
+      <button
+        id={optionId}
+        type="button"
+        role="option"
+        aria-selected={isHighlighted}
+        aria-setsize={setSize}
+        aria-posinset={flatIndex + 1}
+        aria-expanded={item.expanded}
+        data-composer-item-id={item.id}
+        data-composer-item-kind={item.kind}
+        data-skill-harness-group={item.harness}
+        data-trigger-option-index={flatIndex}
+        data-highlighted={isHighlighted ? "true" : undefined}
+        className={cn(
+          "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs outline-none opacity-85",
+          isHighlighted
+            ? "bg-accent text-accent-foreground opacity-100"
+            : "text-foreground hover:bg-accent/60 hover:opacity-100",
+        )}
+        onPointerDown={(event) => {
+          event.preventDefault();
+        }}
+        onMouseDown={(event) => {
+          event.preventDefault();
+        }}
+        onMouseMove={() => {
+          if (!isHighlighted) {
+            onHighlightIndex(flatIndex);
+          }
+        }}
+        onClick={() => onSelect(item)}
+      >
+        <ItemIcon item={item} />
+        <span className="truncate font-medium">{item.label}</span>
+        <span className="shrink-0 text-xs text-muted-foreground">({item.count})</span>
+        <ChevronIcon
+          className="ms-auto size-3.5 shrink-0 text-muted-foreground"
+          aria-hidden="true"
+        />
+      </button>
+    );
+  }
+  const isSlashSkill = triggerKind === "slash-command" && item.kind === "skill";
+  const isNestedWindow = item.kind === "window" && item.nested;
+  const isOtherZoneSkill = item.kind === "skill" && item.zone === "other";
+  const shadowedHint =
+    item.kind === "skill" && item.shadowed && item.shadowed.length > 0
+      ? t("composer.alsoIn", { sources: item.shadowed.map((s) => skillSourceLabel(s, t)).join(", ") })
+      : "";
+  const categoryKeys = {
+    "@skill:": ["composer.groupSkills", "composer.categorySkillsDescription"],
+    "@app:": ["composer.groupApps", "composer.categoryAppsDescription"],
+    "@file:": ["botSidebar.libraryFiles", "composer.categoryFilesDescription"],
+    "@thread:": ["nav.threads", "composer.categoryThreadsDescription"],
+    "@tab:": ["composer.categoryTabs", "composer.categoryTabsDescription"],
+  } as const;
+  const itemLabel = item.kind === "category" ? t(categoryKeys[item.prefix][0]) : item.label;
+  const secondaryText =
+    item.kind === "category" ? t(categoryKeys[item.prefix][1]) :
+    item.kind === "capability" ? t(
+      item.capability === "browser"
+        ? "composer.browserDescription"
+        : item.capability === "phone"
+          ? "composer.phoneDescription"
+          : "composer.computerDescription",
+    ) :
+    item.kind === "skill" && shadowedHint
+      ? item.description
+        ? `${item.description} · ${shadowedHint}`
+        : shadowedHint
+      : item.description;
+  const showDescription = Boolean(secondaryText && secondaryText !== itemLabel);
+  return (
+    <button
+      id={optionId}
+      type="button"
+      role="option"
+      aria-selected={isHighlighted}
+      aria-setsize={setSize}
+      aria-posinset={flatIndex + 1}
+      data-composer-item-id={item.id}
+      data-composer-item-kind={item.kind}
+      data-skill-zone={item.kind === "skill" ? item.zone : undefined}
+      data-trigger-option-index={flatIndex}
+      data-highlighted={isHighlighted ? "true" : undefined}
+      data-window-nested={isNestedWindow ? "true" : undefined}
+      data-composer-cua-notice={item.kind === "cua-notice" ? "true" : undefined}
+      className={cn(
+        "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs outline-none",
+        isNestedWindow && "ps-6",
+        isOtherZoneSkill && "opacity-80",
+        isHighlighted
+          ? "bg-accent text-accent-foreground"
+          : "text-foreground hover:bg-accent/60",
+      )}
+      onPointerDown={(event) => {
+        // Keep focus inside the TipTap editor so insertion works smoothly.
+        event.preventDefault();
+      }}
+      onMouseDown={(event) => {
+        // Retain editor focus on click in WebKit/Safari as well.
+        event.preventDefault();
+      }}
+      onMouseMove={() => {
+        if (!isHighlighted) {
+          onHighlightIndex(flatIndex);
+        }
+      }}
+      onClick={() => onSelect(item)}
+    >
+      <ItemIcon item={item} />
+      <span
+        className={cn(
+          "min-w-0 truncate font-medium",
+          item.kind === "skill" && showDescription
+            ? "max-w-[45%] shrink-0"
+            : "flex-1",
+        )}
+      >
+        {isSlashSkill ? (
+          <>
+            <span className="text-muted-foreground">/skill:</span>
+            {item.name}
+          </>
+        ) : (
+          item.kind === "capability"
+            ? t(
+                item.capability === "browser"
+                  ? "settings.skillsMcp.builtin.browser.label"
+                  : item.capability === "phone"
+                    ? "composer.phone"
+                    : "composer.computer",
+              )
+            : item.kind === "cua-notice" ? t("composer.computerUnavailable") : itemLabel
+        )}
+      </span>
+      {showDescription ? (
+        <span
+          className={cn(
+            "min-w-0 truncate text-xs text-muted-foreground",
+            item.kind === "skill" ? "flex-1" : "max-w-[55%]",
+          )}
+        >
+          {secondaryText}
+        </span>
+      ) : null}
+      {item.kind === "skill" ? (
+        <SkillSourceBadge
+          kind={item.sourceKind}
+          catalogSource={item.catalogSource}
+          showSkillSuffix={triggerKind === "skill"}
+        />
+      ) : null}
+      {item.kind === "bot" && item.main ? (
+        <span className="ms-auto shrink-0 text-xs text-muted-foreground" data-bot-role="main">
+          {t("botSidebar.roleMain")}
+        </span>
+      ) : null}
+      {item.kind === "app" && item.alwaysAllowed ? (
+        <Badge
+          className="ms-auto shrink-0"
+          size="sm"
+          variant="secondary"
+          data-app-always-allowed="true"
+        >
+          {t("composer.alwaysAllowed")}
+        </Badge>
+      ) : null}
+      {item.kind === "category" ? (
+        <span className="ms-auto shrink-0 font-mono text-xs text-muted-foreground">
+          {item.prefix}
+        </span>
+      ) : null}
+      {item.kind === "cua-notice" ? (
+        <Badge
+          className="ms-auto shrink-0"
+          size="sm"
+          variant="secondary"
+          data-cua-settings-link="true"
+        >
+          <SettingsIcon aria-hidden="true" className="text-current" />
+          {t("nav.settings")}
+        </Badge>
+      ) : null}
+    </button>
+  );
+});
+
+/** Rows drawn when the menu opens (it shows about eight), and the rows added each time the list is scrolled near their end. */
+const MENU_ROWS_STEP = 30;
+
 export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
   props: ComposerTriggerMenuProps,
 ) {
@@ -357,6 +567,17 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
   const sentinelRef = useRef<HTMLSpanElement | null>(null);
   const popupRef = useRef<HTMLDivElement | null>(null);
   const [anchorRect, setAnchorRect] = useState<AnchorRect | null>(null);
+  // A bare "$" can list hundreds of skills. The rows past the drawn ones follow when the list is scrolled or the highlight
+  // jumps to them; the count is worked out in the render, so the highlighted row is there for the effects below.
+  const [rowLimit, setRowLimit] = useState(MENU_ROWS_STEP);
+  const neededRows = !open
+    ? MENU_ROWS_STEP
+    : highlightedIndex >= rowLimit && highlightedIndex < items.length
+      ? highlightedIndex + MENU_ROWS_STEP
+      : rowLimit;
+  if (neededRows !== rowLimit) setRowLimit(neededRows);
+  const highlightRow = useStableCallback(onHighlightIndex);
+  const selectRow = useStableCallback(onSelect);
 
   // Measure [data-chat-composer-form="true"] anchor whenever menu opens or viewport changes.
   useLayoutEffect(() => {
@@ -367,8 +588,15 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
       sentinelRef.current?.parentElement ??
       null;
 
-    const update = () => {
-      setAnchorRect(computeAnchorRect(resolveAnchor()));
+    const update = (event?: Event) => {
+      // The list scrolling inside the menu moves nothing the menu is anchored to.
+      if (event?.target instanceof Node && popupRef.current?.contains(event.target)) return;
+      const next = computeAnchorRect(resolveAnchor());
+      setAnchorRect((previous) =>
+        previous && next && previous.left === next.left && previous.width === next.width && previous.bottom === next.bottom
+          ? previous
+          : next,
+      );
     };
     update();
     window.addEventListener("resize", update);
@@ -446,7 +674,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
   }
 
   // Below the last hook, so React Compiler caches it on items (.map in the JSX would otherwise stretch it across a hook).
-  const groups = groupTriggerItems(items);
+  const groups = groupTriggerItems(items.slice(0, neededRows));
 
   const portalStyle: CSSProperties = anchorRect
     ? {
@@ -466,7 +694,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
         zIndex: 60,
       };
 
-  const searchingLabel = triggerKind === "pull-request" ? t("composer.pr.searching") : t("settings.memory.search.searching");
+  const searchingLabel = triggerKind === "pull-request" ? t("composer.pr.searching") : t("common.memorySearchSearching");
   const showListbox = items.length > 0 || !errorText;
 
   const menuBody = (
@@ -475,7 +703,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
       style={portalStyle}
       data-composer-trigger-menu="true"
       data-composer-trigger-kind={triggerKind ?? ""}
-      className="pointer-events-auto overflow-hidden rounded-[12px] border border-border bg-popover text-popover-foreground"
+      className="pointer-events-auto overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground"
     >
       {showListbox ? (
         <div
@@ -483,6 +711,12 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
           role="listbox"
           aria-label={menuAriaLabel(triggerKind, t, issueSearchAvailable)}
           className="max-h-64 overflow-y-auto p-1"
+          onScroll={(event) => {
+            const list = event.currentTarget;
+            if (neededRows < items.length && list.scrollHeight - list.scrollTop - list.clientHeight < list.clientHeight) {
+              setRowLimit(neededRows + MENU_ROWS_STEP);
+            }
+          }}
         >
           {items.length === 0 ? (
             isLoading ? (
@@ -529,197 +763,19 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                 >
                   {groupLabel}
                 </div>
-                {group.entries.map(({ item, flatIndex }) => {
-                  const isHighlighted = flatIndex === highlightedIndex;
-                  const optionId = `${menuId}-opt-${flatIndex}`;
-                  if (item.kind === "skill-harness-group") {
-                    const ChevronIcon = item.expanded ? ChevronDownIcon : ChevronRightIcon;
-                    return (
-                      <button
-                        key={item.id}
-                        id={optionId}
-                        type="button"
-                        role="option"
-                        aria-selected={isHighlighted}
-                        aria-expanded={item.expanded}
-                        data-composer-item-id={item.id}
-                        data-composer-item-kind={item.kind}
-                        data-skill-harness-group={item.harness}
-                        data-trigger-option-index={flatIndex}
-                        data-highlighted={isHighlighted ? "true" : undefined}
-                        className={cn(
-                          "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs outline-none opacity-85",
-                          isHighlighted
-                            ? "bg-accent text-accent-foreground opacity-100"
-                            : "text-foreground hover:bg-accent/60 hover:opacity-100",
-                        )}
-                        onPointerDown={(event) => {
-                          event.preventDefault();
-                        }}
-                        onMouseDown={(event) => {
-                          event.preventDefault();
-                        }}
-                        onMouseMove={() => {
-                          if (highlightedIndex !== flatIndex) {
-                            onHighlightIndex(flatIndex);
-                          }
-                        }}
-                        onClick={() => onSelect(item)}
-                      >
-                        <ItemIcon item={item} />
-                        <span className="truncate font-medium">{item.label}</span>
-                        <span className="shrink-0 text-xs text-muted-foreground">({item.count})</span>
-                        <ChevronIcon
-                          className="ms-auto size-3.5 shrink-0 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                      </button>
-                    );
-                  }
-                  const isSlashSkill = triggerKind === "slash-command" && item.kind === "skill";
-                  const isNestedWindow = item.kind === "window" && item.nested;
-                  const isOtherZoneSkill = item.kind === "skill" && item.zone === "other";
-                  const shadowedHint =
-                    item.kind === "skill" && item.shadowed && item.shadowed.length > 0
-                      ? t("composer.alsoIn", { sources: item.shadowed.map((s) => skillSourceLabel(s, t)).join(", ") })
-                      : "";
-                  const categoryKeys = {
-                    "@skill:": ["composer.groupSkills", "composer.categorySkillsDescription"],
-                    "@app:": ["composer.groupApps", "composer.categoryAppsDescription"],
-                    "@file:": ["botSidebar.libraryFiles", "composer.categoryFilesDescription"],
-                    "@thread:": ["nav.threads", "composer.categoryThreadsDescription"],
-                    "@tab:": ["composer.categoryTabs", "composer.categoryTabsDescription"],
-                  } as const;
-                  const itemLabel = item.kind === "category" ? t(categoryKeys[item.prefix][0]) : item.label;
-                  const secondaryText =
-                    item.kind === "category" ? t(categoryKeys[item.prefix][1]) :
-                    item.kind === "capability" ? t(
-                      item.capability === "browser"
-                        ? "composer.browserDescription"
-                        : item.capability === "phone"
-                          ? "composer.phoneDescription"
-                          : "composer.computerDescription",
-                    ) :
-                    item.kind === "skill" && shadowedHint
-                      ? item.description
-                        ? `${item.description} · ${shadowedHint}`
-                        : shadowedHint
-                      : item.description;
-                  const showDescription = Boolean(secondaryText && secondaryText !== itemLabel);
-                  return (
-                    <button
-                      key={item.id}
-                      id={optionId}
-                      type="button"
-                      role="option"
-                      aria-selected={isHighlighted}
-                      data-composer-item-id={item.id}
-                      data-composer-item-kind={item.kind}
-                      data-skill-zone={item.kind === "skill" ? item.zone : undefined}
-                      data-trigger-option-index={flatIndex}
-                      data-highlighted={isHighlighted ? "true" : undefined}
-                      data-window-nested={isNestedWindow ? "true" : undefined}
-                      data-composer-cua-notice={item.kind === "cua-notice" ? "true" : undefined}
-                      className={cn(
-                        "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs outline-none",
-                        isNestedWindow && "ps-6",
-                        isOtherZoneSkill && "opacity-80",
-                        isHighlighted
-                          ? "bg-accent text-accent-foreground"
-                          : "text-foreground hover:bg-accent/60",
-                      )}
-                      onPointerDown={(event) => {
-                        // Keep focus inside the TipTap editor so insertion works smoothly.
-                        event.preventDefault();
-                      }}
-                      onMouseDown={(event) => {
-                        // Retain editor focus on click in WebKit/Safari as well.
-                        event.preventDefault();
-                      }}
-                      onMouseMove={() => {
-                        if (highlightedIndex !== flatIndex) {
-                          onHighlightIndex(flatIndex);
-                        }
-                      }}
-                      onClick={() => onSelect(item)}
-                    >
-                      <ItemIcon item={item} />
-                      <span
-                        className={cn(
-                          "min-w-0 truncate font-medium",
-                          item.kind === "skill" && showDescription
-                            ? "max-w-[45%] shrink-0"
-                            : "flex-1",
-                        )}
-                      >
-                        {isSlashSkill ? (
-                          <>
-                            <span className="text-muted-foreground">/skill:</span>
-                            {item.name}
-                          </>
-                        ) : (
-                          item.kind === "capability"
-                            ? t(
-                                item.capability === "browser"
-                                  ? "settings.skillsMcp.builtin.browser.label"
-                                  : item.capability === "phone"
-                                    ? "composer.phone"
-                                    : "composer.computer",
-                              )
-                            : item.kind === "cua-notice" ? t("composer.computerUnavailable") : itemLabel
-                        )}
-                      </span>
-                      {showDescription ? (
-                        <span
-                          className={cn(
-                            "min-w-0 truncate text-xs text-muted-foreground",
-                            item.kind === "skill" ? "flex-1" : "max-w-[55%]",
-                          )}
-                        >
-                          {secondaryText}
-                        </span>
-                      ) : null}
-                      {item.kind === "skill" ? (
-                        <SkillSourceBadge
-                          kind={item.sourceKind}
-                          catalogSource={item.catalogSource}
-                          showSkillSuffix={triggerKind === "skill"}
-                        />
-                      ) : null}
-                      {item.kind === "bot" && item.main ? (
-                        <span className="ms-auto shrink-0 text-xs text-muted-foreground" data-bot-role="main">
-                          {t("botSidebar.roleMain")}
-                        </span>
-                      ) : null}
-                      {item.kind === "app" && item.alwaysAllowed ? (
-                        <Badge
-                          className="ms-auto shrink-0"
-                          size="sm"
-                          variant="secondary"
-                          data-app-always-allowed="true"
-                        >
-                          {t("composer.alwaysAllowed")}
-                        </Badge>
-                      ) : null}
-                      {item.kind === "category" ? (
-                        <span className="ms-auto shrink-0 font-mono text-xs text-muted-foreground">
-                          {item.prefix}
-                        </span>
-                      ) : null}
-                      {item.kind === "cua-notice" ? (
-                        <Badge
-                          className="ms-auto shrink-0"
-                          size="sm"
-                          variant="secondary"
-                          data-cua-settings-link="true"
-                        >
-                          <SettingsIcon aria-hidden="true" className="text-current" />
-                          {t("nav.settings")}
-                        </Badge>
-                      ) : null}
-                    </button>
-                  );
-                })}
+                {group.entries.map(({ item, flatIndex }) => (
+                  <TriggerMenuRow
+                    key={item.id}
+                    item={item}
+                    flatIndex={flatIndex}
+                    optionId={`${menuId}-opt-${flatIndex}`}
+                    isHighlighted={flatIndex === highlightedIndex}
+                    setSize={items.length}
+                    triggerKind={triggerKind}
+                    onHighlightIndex={highlightRow}
+                    onSelect={selectRow}
+                  />
+                ))}
               </div>
               );
             })}
@@ -755,7 +811,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
               data-highlighted={isRetryHighlighted ? "true" : undefined}
               aria-disabled={isLoading ? "true" : undefined}
               className={cn(
-                "inline-flex min-h-6 shrink-0 cursor-pointer items-center rounded-[7px] bg-foreground/[0.06] px-2.5 text-xs font-medium text-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-1 focus-visible:outline-ring aria-disabled:cursor-default aria-disabled:opacity-60",
+                "inline-flex min-h-6 shrink-0 cursor-pointer items-center rounded-[calc(var(--radius-mark)+1px)] bg-foreground/[0.06] px-2.5 text-xs font-medium text-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-1 focus-visible:outline-ring aria-disabled:cursor-default aria-disabled:opacity-60",
                 isRetryHighlighted && "bg-accent text-accent-foreground ring-1 ring-ring",
               )}
               onPointerDown={(event) => {

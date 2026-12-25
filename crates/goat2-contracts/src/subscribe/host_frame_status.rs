@@ -184,6 +184,11 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_mark_read: bool,
+                /// This host takes mark_read_many, for its own threads and for another machine's. A client sends
+                /// single mark_read to a host without this field. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                mark_read_many: bool,
                 /// This host forwards the thread commands that name another machine (change_thread, queue edits,
                 /// retry_thread, stop_agents, rename/title, settle/snooze/pin, get_turn_item, revert_checkpoint)
                 /// to that machine. A host before this field ignores `machine` on the open frames and would act
@@ -273,9 +278,8 @@ macro_rules! host_frame_status {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 soft_delete_receipts: Option<bool>,
-                /// This host routes machine-targeted settings and provider frames (`subscribe_settings`,
-                /// `subscribe_providers`, `update_settings`, `set_provider_instance`,
-                /// `delete_provider_instance`, `refresh_providers`) to the named Pen peer. Omitted when
+                /// Routes `subscribe_settings`, `subscribe_providers`, `update_settings`, `set_provider_instance`,
+                /// `delete_provider_instance` and `refresh_providers` with a `machine` to that Pen peer. Omitted when
                 /// false (older hosts drop unknown `machine` fields and would apply writes locally).
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
@@ -394,21 +398,21 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 keybindings: bool,
-                /// This host keeps this machine's appearance settings for its local windows (`read_appearance`,
-                /// `update_appearance`, `appearance_updated`; Settings > Appearance saves to
-                /// `<dataDir>/settings/client.json`). Clients send those frames only when this is true. Sent to local
-                /// UI connections only; omitted when false, as a host before this field sends.
+                /// This host keeps this machine's appearance settings (`read_appearance`, `update_appearance`,
+                /// `appearance_updated`). Sent to local UI connections only; omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 appearance_sync: bool,
-                /// This host knows appearance layout slots, theme history and the agent theme review
-                /// (`layout`, `themeHistory`, `themeReview` on the appearance value, `themeAction` on
-                /// `update_appearance`). On a phone connection it also means the phone may read the
-                /// appearance (`orchestration:read`), receive `appearance_updated`, and answer a review
-                /// (`settings:write`, `themeAction` only). Omitted when false, as an older host sends.
+                /// This host knows layout slots, theme history and the agent theme review. On a phone connection the
+                /// phone may also read the appearance (`orchestration:read`), receive `appearance_updated` and answer a
+                /// review (`settings:write`, `themeAction` only). Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 appearance_review: bool,
+                /// This host takes `update_appearance.layout` and serves `/api/appearance/themes/*`. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                theme_studio: bool,
                 /// This host accepts `measure_storage`. Omitted on older hosts.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
@@ -431,28 +435,30 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 decision_free_text: bool,
-                /// This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,
-                /// `subscribe_cards.options`). Omitted when false.
+                /// The push budget ([crate::PUSH_CAPABILITY]: `set_push`, `subscribe_cards.options`). Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 push: bool,
-                /// This host pages quiet launched threads per launcher (capability
-                /// [crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`,
-                /// `projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.
+                /// [crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`. Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 launch_pages: bool,
-                /// This host rolls up and pages quiet launched threads per launcher across local and linked remote
-                /// machines (capability [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
-                /// `projectPage.initial.crossMachineLaunchChildren`). Omitted when false.
+                /// [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]: `crossMachineLaunchChildren`. Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 cross_machine_launch_pages: bool,
-                /// This host serves cursor-paged all-threads / per-machine listing across the fleet
-                /// (capability [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`). Omitted when false.
+                /// [crate::DESCENDANT_PAGES_CAPABILITY]: `projectPage.initial.foldDescendants`. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                descendant_pages: bool,
+                /// [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`. Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 fleet_thread_pages: bool,
+                /// [crate::ARCHIVED_PAGES_CAPABILITY]: `projectPage.archived`. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                archived_pages: bool,
                 /// This host serves images, files and pages of a thread on another machine
                 /// (`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and
                 /// this host streams its bytes over the direct peer link. Clients send `machine` on them only
@@ -508,12 +514,28 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_artifacts: bool,
+                /// This host serves the artifact library: `artifact_query`, `artifact_facets`,
+                /// `artifact_previews`, `artifact_set_archived`, `artifact_set_purpose` and
+                /// `artifact_mark_opened`. Omitted when false, which is also what a host before it sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                artifact_library: bool,
+                /// This host forwards those frames to the machine they name. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_artifact_library: bool,
                 /// This host keeps thread groups and serves `subscribe_thread_groups`, `orchestration_change` and the
                 /// `thread_group.*` and `thread.force_stop` agent tools (capability
                 /// [crate::THREAD_GROUPS_CAPABILITY]). Omitted when false, which is also what a host before it sends.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 thread_groups: bool,
+                /// This host keeps external jobs and serves `subscribe_external_jobs` and the `external_job_*` frames
+                /// (capability [crate::EXTERNAL_JOBS_CAPABILITY]). Omitted when false, which is also what a host
+                /// before it sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                external_jobs: bool,
                 /// This host serves `codex_hooks` (`list` and `update`) for Codex hook approval and management.
                 /// Omitted when false, which is also what a host before this field sends.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -953,46 +975,6 @@ macro_rules! host_frame_status {
             /// sessions themselves).
             TemporaryWebSessionAlert {
                 alert: crate::TemporaryWebSessionAlert,
-            },
-            /// An alert the host let through for the phone (capability `phone_alerts/1`): the same decision as
-            /// its push doorbell (output gate, bot alerts, finished-turn mode, quiet hours, desktop hold and
-            /// presence), sent the moment it is admitted, so a `notification_dismissed` for it always comes
-            /// after. Host-wide and unsolicited, sent only to paired phone connections that sent
-            /// `set_client_presence` and may read orchestration; older clients drop the unknown frame type.
-            /// `viaPush` is true when the host also sends it to its push relay under the same `eventId`, so a
-            /// phone registered there can leave it to the push.
-            /// `preview` is the first line of the reply, answer or ask as plain text (at most 160 characters),
-            /// absent when there is none or the host predates it. It travels only on this end-to-end encrypted
-            /// socket: the push relay's doorbells never carry message text.
-            PhoneAlert {
-                event_id: String,
-                kind: crate::PhoneAlertKind,
-                thread_id: crate::ThreadId,
-                #[serde(default, skip_serializing_if = "Option::is_none")]
-                #[ts(optional)]
-                bot_id: Option<String>,
-                #[serde(default, skip_serializing_if = "Option::is_none")]
-                #[ts(optional)]
-                request_id: Option<crate::RequestId>,
-                #[serde(default, skip_serializing_if = "Option::is_none")]
-                #[ts(optional)]
-                preview: Option<String>,
-                via_push: bool,
-            },
-            /// The answer to a paired phone's push_seal_key, on its own end-to-end encrypted socket only. confirmed
-            /// is true once the host seals with this key; pushSealKey (32 bytes, base64url) is there only while the
-            /// phone still has to confirm it. After a disable keyEpoch is 0 and kid is empty.
-            PushSealKey {
-                req_id: String,
-                environment_id: String,
-                account_id: String,
-                device_id: String,
-                key_epoch: u32,
-                kid: String,
-                #[serde(default, skip_serializing_if = "Option::is_none")]
-                #[ts(optional)]
-                push_seal_key: Option<crate::PushSealKeyMaterial>,
-                confirmed: bool,
             },
         }
     };

@@ -18,6 +18,8 @@ import type { PaletteViewNavigationBag } from "./usePaletteViewNavigation";
 import type { PaletteProjectSubmitBag } from "./paletteProjectSubmit";
 import type { PaletteDisplayedGroupsBag } from "./paletteGroups";
 import type { PaletteInputStateBag } from "./usePaletteInputState";
+import "../../i18n/groups/palette.ts";
+import { webT } from "../../i18n/index.ts";
 
 /** Input keyboard handling and item execution. */
 type PaletteKeyboardInput = Pick<
@@ -173,8 +175,8 @@ export function createPaletteKeyboard(ctx: PaletteKeyboardInput) {
       else
         toastManager.add({
           id: "thread-find-unavailable",
-          title: "Thread search is unavailable on this server.",
-          description: "Update the server to enable it.",
+          title: webT("palette.findUnavailable"),
+          description: webT("palette.findUpdateServer"),
         });
       return;
     }
@@ -304,8 +306,8 @@ export function createPaletteKeyboard(ctx: PaletteKeyboardInput) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Unable to run command",
-          description: error instanceof Error ? error.message : "An unexpected error occurred.",
+          title: webT("palette.runFailed"),
+          description: error instanceof Error ? error.message : webT("palette.unexpectedError"),
         }),
       );
     });

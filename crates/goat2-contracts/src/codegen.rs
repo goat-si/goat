@@ -28,7 +28,14 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 460] = [
+pub const ROOTS: [&str; 477] = [
+    "ThreadCleanupTarget",
+    "ThreadCleanupState",
+    "ThreadCleanupReason",
+    "ThreadCleanupFolder",
+    "ThreadCleanupItem",
+    "ThreadCleanupResult",
+    "AutomaticUpdateWindow",
     "CloudAgentRequest",
     "CloudAgentResult",
     "IssueWriteInput",
@@ -100,6 +107,11 @@ pub const ROOTS: [&str; 460] = [
     "ThreadReplyOutcome",
     "ThreadRepliesSnapshot",
     "ThreadRepliesInbox",
+    "ExternalJob",
+    "ExternalJobListPage",
+    "ExternalJobDetail",
+    "ExternalJobActionResult",
+    "OriginClient",
     "ThreadGroup",
     "ThreadGroupCreateInput",
     "ThreadGroupListInput",
@@ -333,6 +345,11 @@ pub const ROOTS: [&str; 460] = [
     "AppearanceThemeReadResult",
     "AppearanceThemeSetInput",
     "AppearanceThemeSetResult",
+    "ThemeBackgroundUploadResult",
+    "ThemeBackgroundDeleteResult",
+    "ThemeImportResult",
+    "OpenVsxSearchResult",
+    "OpenVsxImportResult",
     "MachineColorSetInput",
     "MachineColorSetResult",
     "ReplyAddress",
@@ -577,6 +594,7 @@ pub fn render_limits() -> String {
         BOT_INSTRUCTIONS_MAX_BYTES,
         BOT_APPROVED_FALLBACKS_MAX,
         REQUEST_CONTEXT_MAX_CHARS,
+        MARK_READ_MANY_MAX,
         LOG_FORMAT_VERSION,
         CARD_FILE_FORMAT_VERSION,
         CARD_FILE_PENDING_HANDOFF_VERSION,

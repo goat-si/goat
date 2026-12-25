@@ -442,7 +442,7 @@ async fn read_output(program: &Path, args: &[&OsStr], path: &OsStr) -> Option<St
     cmd.args(args).env("PATH", path).kill_on_drop(true);
     let output = tokio::time::timeout(
         READ_TIMEOUT,
-        goat2_engine_api::spawn_guard::tokio_output(&mut cmd),
+        goat2_engine_api::spawn_guard::tokio_output_in_tree(&mut cmd),
     )
     .await
     .ok()?

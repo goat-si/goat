@@ -99,7 +99,7 @@ pub(super) struct DaemonMetadata {
     #[serde(default)]
     #[allow(dead_code)]
     pub(super) pid: u32,
-    /// Optional answers the daemon offers (window_reads.rs). The pinned driver sends none.
+    /// Optional answers the daemon offers (window_reads.rs). Released drivers leave the field out.
     #[serde(default)]
     pub(super) capabilities: Vec<String>,
 }

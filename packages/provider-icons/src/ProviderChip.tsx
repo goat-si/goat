@@ -42,6 +42,8 @@ export function ProviderChip(props: {
           <style>{SPIN_KEYFRAMES}</style>
           <svg
             aria-label="Working"
+            // The page's rest (apps/web motion.css) pauses the ring like every other running indicator.
+            data-goat-ambient-motion=""
             width={size + 8}
             height={size + 8}
             viewBox="0 0 28 28"

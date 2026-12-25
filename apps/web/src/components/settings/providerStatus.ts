@@ -3,6 +3,8 @@ import type {
   ServerProviderVersionAdvisory,
   ServerProviderCompatibilityAdvisory,
 } from "@goat2/contracts";
+import "../../i18n/groups/providerSetup.ts";
+import { webT, type useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 
 export const PROVIDER_STATUS_STYLES = {
   disabled: {
@@ -118,15 +120,16 @@ export function getProviderVersionLabel(version: string | null | undefined) {
 }
 
 const COMPATIBILITY_TITLES = {
-  graceful: "Limited support",
-  unsupported: "Unsupported version",
-  broken: "Known broken version",
-} as const;
+  graceful: "providerSetup.limitedSupport",
+  unsupported: "providerSetup.unsupportedVersion",
+  broken: "providerSetup.brokenVersion",
+} as const satisfies Record<string, WebTranslationKey>;
 
 export function getProviderVersionAdvisoryPresentation(
   advisory: ServerProviderVersionAdvisory | undefined,
   compatibility?: ServerProviderCompatibilityAdvisory | undefined,
   showCompatibility = true,
+  t: ReturnType<typeof useWebT> = webT,
 ): {
   readonly title: string;
   readonly detail: string;
@@ -149,10 +152,10 @@ export function getProviderVersionAdvisoryPresentation(
     // Latest package versions cannot be updated into recommendations requiring another package.
     const isAlreadyLatest = advisory?.status === "current";
     return {
-      title: COMPATIBILITY_TITLES[compatibility.status],
+      title: t(COMPATIBILITY_TITLES[compatibility.status]),
       detail:
         compatibility.message ??
-        (recommendation ? `Use ${recommendation} for full support.` : "Update for full support."),
+        (recommendation ? t("providerSetup.useForSupport", { version: recommendation }) : t("providerSetup.updateForSupport")),
       updateCommand:
         targetVersion || latestIsIncompatible || isAlreadyLatest
           ? null
@@ -170,7 +173,7 @@ export function getProviderVersionAdvisoryPresentation(
     return null;
   }
 
-  const label = "Update available";
+  const label = t("providerSetup.updateAvailable");
   const version = advisory.latestVersion;
   const versionLabel = getProviderVersionLabel(version);
 
@@ -179,8 +182,8 @@ export function getProviderVersionAdvisoryPresentation(
     detail:
       advisory.message ??
       (versionLabel
-        ? `${label}: install ${versionLabel}.`
-        : `${label}: install the latest provider version.`),
+        ? t("providerSetup.updateInstall", { version: versionLabel })
+        : t("providerSetup.updateInstallLatest")),
     updateCommand: advisory.updateCommand,
     emphasis: "normal" as const,
     targetVersion: null,

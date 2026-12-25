@@ -4,6 +4,7 @@ pub mod app_basis;
 pub mod app_port;
 pub mod audit_error;
 pub mod binding_hints;
+pub mod bounded_image;
 pub mod browser_policy;
 pub mod cell_images;
 pub mod child;

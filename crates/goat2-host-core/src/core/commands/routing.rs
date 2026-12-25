@@ -95,6 +95,12 @@ pub(super) fn box_handle_merge_back_inner<'a>(
         frame,
         Command::ArtifactList { .. }
             | Command::ArtifactGet { .. }
+            | Command::ArtifactQuery { .. }
+            | Command::ArtifactFacets { .. }
+            | Command::ArtifactPreviews { .. }
+            | Command::ArtifactSetArchived { .. }
+            | Command::ArtifactSetPurpose { .. }
+            | Command::ArtifactMarkOpened { .. }
             | Command::ArtifactReadText { .. }
             | Command::ArtifactCreate { .. }
             | Command::ArtifactPromote { .. }
@@ -170,17 +176,21 @@ pub(super) fn box_handle_merge_back_inner<'a>(
         return Box::pin(forward_thread_command(host, frame, restrict_workspace));
     }
     // The thread's machine moves it and keeps the move's own record: never a cached reply, and
-    // never under the command lock (it waits on another machine).
-    if matches!(frame, Command::OffloadThread { .. }) {
+    // never under the command lock (it waits on another machine). A finished-thread delete checks each
+    // thread itself, and a repeated request answers the same without a cached reply.
+    if matches!(
+        frame,
+        Command::OffloadThread { .. } | Command::DeleteFinishedThreads { .. }
+    ) {
         if caller_run.is_none() && is_remote_control(host, &frame) {
             return Box::pin(forward_thread_command(host, frame, restrict_workspace));
         }
         return Box::pin(async move {
             match host.mcp_tools() {
-                Ok(tools) if caller_run.is_none() => tools.offload_thread(frame).await,
+                Ok(tools) if caller_run.is_none() => tools.person_thread_command(frame).await,
                 _ => Err(command_error(
                     Reason::NotAllowed,
-                    "only a person moves a thread",
+                    "only a person can do this",
                 )),
             }
         });
@@ -779,7 +789,7 @@ pub(super) async fn remote_control_command(
         ..
     } = &frame
     {
-        goat2_host_ports::mcp::remote_dispatch::reject_send_input_repo_source(s)
+        goat2_host_ports::mcp::remote_dispatch::reject_forwarded_send_input_strategy(s)
             .map_err(|msg| command_error(Reason::InvalidRequest, msg))?;
     }
     if let Command::RewindBranch {

@@ -75,13 +75,16 @@ export function accountsTestHost(initial: ServerProviderEntry[] = demoProviderEn
   });
   /** patch_provider_accounts as it was sent; "patchRefusal" answers it with that error instead. */
   const patches: Array<{ readonly driver: string; readonly edit: ProviderAccountEdit; readonly machine?: unknown }> = [];
+  /** The account of each thread that runs or stopped at a limit. */
+  const working: { current: readonly string[] } = { current: [] };
+  const cards: { current: Readonly<Record<string, object>> } = { current: {} };
   const patchRefusal: { current: { readonly reason: string; readonly message: string } | null } = { current: null };
   const command = vi.fn(async (body: { readonly type: string; readonly driver: string; readonly edit: ProviderAccountEdit; readonly machine?: unknown }) => {
     if (body.type !== "patch_provider_accounts") throw new Error("not served: " + body.type);
     patches.push({ driver: body.driver, edit: body.edit, ...(body.machine ? { machine: body.machine } : {}) });
     await gates.get(body.type);
     if (patchRefusal.current) return { ok: false, error: { code: "failed_precondition", retryable: false, ...patchRefusal.current } };
-    const answer = fakePatchProviderAccounts(settings, fake, body.driver, body.edit);
+    const answer = fakePatchProviderAccounts(settings, fake, body.driver, body.edit, working.current);
     if (!answer.ok) return { ok: false, error: { code: "failed_precondition", retryable: false, reason: answer.reason, message: answer.message } };
     settings = answer.settings;
     for (const l of settingsListeners) l(settings);
@@ -100,7 +103,7 @@ export function accountsTestHost(initial: ServerProviderEntry[] = demoProviderEn
     command,
     watchMachineSettings: (_machine: unknown, l: (feed: object) => void) => watchSettings((s) => l({ status: "live", settings: s })),
     setDocumentHidden: () => {},
-    getSnapshot: () => ({ connection: "open" }),
+    getSnapshot: () => ({ connection: "open", state: { cards: cards.current } }),
     subscribe: (l: () => void) => { statusListeners.add(l); return () => { statusListeners.delete(l); }; },
     watchSettings,
     updateSettings,
@@ -114,7 +117,7 @@ export function accountsTestHost(initial: ServerProviderEntry[] = demoProviderEn
     </HostProvider>
   );
   return {
-    fake, calls, refuse, command, arrive, patches, patchRefusal, gate: (method: string, until: Promise<void>) => { gates.set(method, until); }, reset: (method: string) => { gates.delete(method); lost.delete(method); refuse.delete(method); dropped.delete(method); },
+    fake, calls, refuse, command, working, cards, arrive, patches, patchRefusal, gate: (method: string, until: Promise<void>) => { gates.set(method, until); }, reset: (method: string) => { gates.delete(method); lost.delete(method); refuse.delete(method); dropped.delete(method); },
     loseRequest: (method: string, until: Promise<void>) => { dropped.set(method, until); }, loseAnswer: (method: string) => { lost.add(method); }, updateSettings, container,
     sent: (method: string) => calls.filter((c) => c.method === method).map((c) => c.payload),
     render: (node: ReactNode) => { root ??= createRoot(container); const r = root; act(() => r.render(wrap(node))); },

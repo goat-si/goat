@@ -28,6 +28,7 @@ export type {
   DesktopPreviewTabState,
 } from "./preview/previewContracts.ts";
 export type { UpdateActionResult } from "./updates/DesktopUpdates.ts";
+export type { ReadySnooze } from "./updates/readySnooze.ts";
 export type { DesktopUpdateChannel } from "./updates/updateChannels.ts";
 export type {
   ConfirmUpdateWorkspaceResult,

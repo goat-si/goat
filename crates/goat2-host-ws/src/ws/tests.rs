@@ -1668,7 +1668,7 @@ async fn dropped_owner_under_queue_pressure_fences_then_resumes_thread() {
     let fence: Value = serde_json::from_str(&fence.into_text()).unwrap();
     assert_eq!(fence["code"], "owner_stream_lagged");
     // The real socket writer accounts for draining; release the artificial pressure.
-    pressure.queued.store(0, Ordering::SeqCst);
+    pressure.unreserve(pressure.queued.load(Ordering::SeqCst));
     let mut replay = false;
     loop {
         let item = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
@@ -2983,6 +2983,7 @@ async fn thread_caught_up_carries_native_agents_from_before_the_checkpoint() {
         ),
         (json!("first-run"), json!(1))
     );
+    assert!(none_yet.get("lastSettledTurnId").is_none(), "{none_yet}");
     host.store
         .append(
             &id,
@@ -3050,6 +3051,8 @@ async fn thread_caught_up_carries_native_agents_from_before_the_checkpoint() {
         "replayed from the checkpoint: {seqs:?}"
     );
     assert_eq!(caught_up(&done), expected);
+    // r2 is still running: the turn that settled last is the filler before it.
+    assert_eq!(done["lastSettledTurnId"], "f9", "{done}");
     // Resume from that cursor: nothing to replay, same history.
     let cursor = done["cursor"].clone();
     let mut again = connect(&url).await;
@@ -3065,6 +3068,7 @@ async fn thread_caught_up_carries_native_agents_from_before_the_checkpoint() {
         }
     };
     assert_eq!(caught_up(&resumed), expected);
+    assert_eq!(resumed["lastSettledTurnId"], "f9", "{resumed}");
 }
 
 #[tokio::test]
@@ -3406,6 +3410,7 @@ fn live_run_end(store: &LaneAStore, run: &str, cut: Option<&str>) -> Vec<LogLine
                 item,
                 engine_locator: None,
                 blob: None,
+                full_item: None,
             },
         )));
     }
@@ -6209,6 +6214,12 @@ async fn inbox_without_a_feed_is_refused_with_its_sub_id() {
     assert_eq!(err["type"], "error", "{err}");
     assert_eq!(err["code"], "not_available", "{err}");
     assert_eq!(err["subId"], "in", "{err}");
+    assert_eq!(err["message"], "this host has no inbox feed", "{err}");
+    write(&mut ws, json!({"type":"subscribe_phones","subId":"ph"})).await;
+    let err = read(&mut ws).await;
+    assert_eq!(err["code"], "not_available", "{err}");
+    assert_eq!(err["subId"], "ph", "{err}");
+    assert_eq!(err["message"], "this host does not serve phones", "{err}");
 }
 
 /// P4-B: the host starts its inbox feed in restart recovery, after its listener answers. A
@@ -9478,6 +9489,12 @@ fn artifact_update(n: u32) -> goat2_host_ports::api::ArtifactUpdate {
             starred: false,
             version_count: None,
             pinned_count: 0,
+            purpose: None,
+            purpose_source: None,
+            source_kind: None,
+            source_id: None,
+            archived_at_ms: None,
+            last_opened_at_ms: None,
             created_at_ms: u64::from(n),
             updated_at_ms: u64::from(n),
         },
@@ -9520,7 +9537,7 @@ async fn artifacts_feed_bounds_a_stalled_client_and_asks_it_to_resync() {
     );
     // The client reads its queue down: the feed asks it to resync and ends.
     let mut seen = frames(&mut rx);
-    tx.queued.store(0, Ordering::SeqCst);
+    tx.unreserve(tx.queued.load(Ordering::SeqCst));
     tokio::time::timeout(Duration::from_secs(10), feed)
         .await
         .expect("the feed ends after asking for a resync")
@@ -9930,6 +9947,7 @@ async fn notification_dismissed_reaches_only_presence_registered_connections() {
 /// subscribe_thread.foldSettledTurns over the WebSocket replay (Perf-R3).
 mod browser_tab_list;
 mod fold_settled;
+mod last_settled;
 mod live_view_close_tab;
 mod live_view_remote;
 mod page_budget;
@@ -10299,6 +10317,7 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
                         },
                         engine_locator: None,
                         blob: None,
+                        full_item: None,
                     })),
                     LogEvent::RunFinished(RunFinished {
                         run_id: RunId::new(run),
@@ -10643,6 +10662,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
                     run_id: RunId::new("rA"),
                     engine_locator: None,
                     blob: None,
+                    full_item: None,
                     item: TurnItem {
                         id: ItemId::new("mA"),
                         thread_id: id.clone(),
@@ -10727,6 +10747,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
             run_id: RunId::new("rB"),
             engine_locator: None,
             blob: None,
+            full_item: None,
             item: TurnItem {
                 id: ItemId::new(format!("mB_{i}")),
                 thread_id: id.clone(),
@@ -10825,6 +10846,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
             run_id: RunId::new("rB"),
             engine_locator: None,
             blob: None,
+            full_item: None,
             item: TurnItem {
                 id: ItemId::new(format!("mB_{i}")),
                 thread_id: id.clone(),
@@ -10924,4 +10946,61 @@ async fn compact_fleet_tracks_home_without_membership_changes() {
         assert_eq!(delta.get("homeNodeId"), Some(&expected));
         assert!(delta.get("updated").is_none() && delta.get("removed").is_none());
     }
+}
+
+/// Subscriptions waiting for a client that stopped reading each looked at the queue every 10 ms.
+#[tokio::test(start_paused = true)]
+async fn subscriptions_waiting_for_room_sleep_until_the_client_reads() {
+    use futures_util::FutureExt as _;
+    use std::task::{Context, Wake, Waker};
+    #[derive(Default)]
+    struct Wakes(AtomicUsize);
+    impl Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let (raw_tx, rx) = mpsc::unbounded_channel::<Outgoing>();
+    let tx = Tx::new(raw_tx, 1_000);
+    tx.queued.store(900, Ordering::SeqCst);
+    let subs: Vec<Tx> = (0..30).map(|_| tx.for_subscription()).collect();
+    subs.iter().for_each(Tx::mark_behind);
+    let wakes = Arc::new(Wakes::default());
+    let waker = Waker::from(wakes.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut waits: Vec<_> = subs.iter().map(|sub| sub.wait_drained().boxed()).collect();
+    for _ in 0..1_000 {
+        for wait in &mut waits {
+            assert!(wait.poll_unpin(&mut cx).is_pending());
+        }
+        if wakes.0.load(Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        wakes.0.load(Ordering::SeqCst),
+        0,
+        "ten idle seconds wake nobody"
+    );
+    // Still over half: not yet.
+    tx.release(300);
+    assert!(
+        waits
+            .iter_mut()
+            .all(|wait| wait.poll_unpin(&mut cx).is_pending())
+    );
+    tx.release(200);
+    assert!(
+        waits
+            .iter_mut()
+            .all(|wait| wait.poll_unpin(&mut cx).is_ready())
+    );
+    assert!(subs.iter().all(|sub| !sub.behind()), "each sends again");
+    // A closed connection ends the wait too.
+    tx.queued.store(900, Ordering::SeqCst);
+    let mut wait = subs[0].wait_drained().boxed();
+    assert!(wait.poll_unpin(&mut cx).is_pending());
+    drop(rx);
+    assert!(wait.poll_unpin(&mut cx).is_ready());
 }

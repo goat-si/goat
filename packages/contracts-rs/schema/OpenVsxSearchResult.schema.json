@@ -1,0 +1,72 @@
+{
+  "$defs": {
+    "OpenVsxThemeExtension": {
+      "description": "One theme extension Open VSX offers.",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "downloadCount": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "license": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "namespace",
+        "name",
+        "version",
+        "displayName",
+        "description",
+        "downloadCount",
+        "license"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Answer of `GET /api/appearance/themes/open-vsx/search`. `totalSize` counts what Open VSX found, before\nextensions without a supported license are left out.",
+  "properties": {
+    "extensions": {
+      "items": {
+        "$ref": "#/$defs/OpenVsxThemeExtension"
+      },
+      "type": "array"
+    },
+    "offset": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "totalSize": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "extensions",
+    "offset",
+    "totalSize"
+  ],
+  "title": "OpenVsxSearchResult",
+  "type": "object"
+}

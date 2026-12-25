@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Project as WireProject } from "@goat2/contracts-rs";
+import type { ProjectCardRequest, Project as WireProject } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { blankCard } from "../host/fakeHost.ts";
@@ -13,13 +13,15 @@ import { setWebLocaleForTest } from "../i18n/index.ts";
 import { __resetClientSettingsForTests, getClientSettings, updateClientSettings } from "../hooks/useSettings.ts";
 import { setGoat2Navigator } from "../npm-shims/tanstack-react-router";
 import { V1I18n } from "../i18n.tsx";
-import { clearThreadSidebarScope, clearThreadSidebarSearch, ThreadSidebarHeader } from "./ThreadSidebarHeader.tsx";
+import { clearThreadSidebarScope, clearThreadSidebarSearch, setThreadSidebarScopeKeys, ThreadSidebarHeader } from "./ThreadSidebarHeader.tsx";
+import { environmentProjectsOf, sidebarProjectGroupsOf } from "./sidebarProjects.ts";
 import { ThreadSidebarList } from "./ThreadSidebarList.tsx";
 import {
   DeferredSidebarArchivedView,
   DeferredSidebarFlatView,
   DeferredSidebarStatusView,
 } from "./deferredGroupedViews.ts";
+import { SidebarOrganizePanel } from "./deferredOrganizePanel.ts";
 import {
   __resetSidebarOrganizeStateForTests,
   SIDEBAR_GROUP_MODE_STORAGE_KEY,
@@ -33,6 +35,7 @@ beforeAll(async () => {
     DeferredSidebarArchivedView.preload(),
     DeferredSidebarStatusView.preload(),
     DeferredSidebarFlatView.preload(),
+    SidebarOrganizePanel.preload(),
   ]);
 });
 
@@ -120,14 +123,41 @@ afterEach(() => {
 class StubTransport implements Transport {
   state: ConnectionState = "closed";
   readonly sent: ClientFrame[] = [];
+  /** A host that pages archived threads (archived_pages/1): what it has, and whether its next read fails. */
+  archive: { cards: ThreadCard[]; fail: boolean } | null = null;
   private readonly frameCbs = new Set<(f: HostFrame) => void>();
   private readonly stateCbs = new Set<(s: ConnectionState) => void>();
 
   send(frame: ClientFrame): void {
     this.sent.push(frame);
+    if (this.archive && frame.type === "subscribe_cards" && frame.projectPage?.kind === "archived") {
+      const { subId, projectPage: request } = frame;
+      queueMicrotask(() => this.answerArchived(subId, request));
+      return;
+    }
     if ("reqId" in frame && frame.reqId) {
       this.emit({ type: "command_result", reqId: frame.reqId, ok: true });
     }
+  }
+
+  /** Pages as crates/goat2-host-ws project_pages_archived.rs does: filtered on the host, newest first, with a cursor. */
+  private answerArchived(subId: string, request: Extract<ProjectCardRequest, { kind: "archived" }>): void {
+    const archive = this.archive;
+    if (!archive || archive.fail) {
+      this.emit({ type: "error", subId, code: "bad_frame", message: "busy" });
+      return;
+    }
+    const scopes = request.scopes?.map((scope) => (scope.nodeId ?? "") + ":" + scope.projectId);
+    const rows = archive.cards
+      .filter((card) => card.title.toLowerCase().includes((request.query ?? "").toLowerCase()))
+      .filter((card) => !scopes || scopes.includes((card.machine?.nodeId ?? "") + ":" + card.projectId))
+      .toSorted((a, b) => (b.archivedAt ?? "").localeCompare(a.archivedAt ?? ""));
+    const start = Number(request.before ?? 0);
+    const end = Math.min(rows.length, start + (request.limit ?? 50));
+    for (const card of rows.slice(start, end)) this.emit({ type: "card_changed", subId, card });
+    this.emit({ type: "card_page", subId, pages: [{
+      projectId: null, archived: true, totalCount: rows.length, remaining: rows.length - end, before: end < rows.length ? String(end) : null,
+    }] });
   }
 
   onFrame(cb: (f: HostFrame) => void): () => void {
@@ -163,16 +193,28 @@ async function mountSidebar(input: {
   readonly cards: ReadonlyArray<ThreadCard>;
   readonly projects?: ReadonlyArray<WireProject>;
   readonly onOpenThread?: (id: string) => void;
+  /** Archived threads of a host that leaves them to pages. */
+  readonly archive?: ReadonlyArray<ThreadCard>;
 }) {
   const transport = new StubTransport();
+  if (input.archive) transport.archive = { cards: [...input.archive], fail: false };
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
   transport.open();
-  const cardsSub = transport.sent.find((f) => f.type === "subscribe_cards");
+  if (input.archive) {
+    const status = transport.sent.find((f) => f.type === "subscribe_host_status");
+    if (status?.type !== "subscribe_host_status") throw new Error("Expected subscribe_host_status");
+    transport.emit({ type: "host_status", subId: status.subId, archivedPages: true } as unknown as HostFrame);
+  }
+  const cardsSub = transport.sent.findLast((f) => f.type === "subscribe_cards");
   if (!cardsSub || cardsSub.type !== "subscribe_cards") {
     throw new Error("Expected subscribe_cards frame before seeding cards");
   }
   for (const card of input.cards) {
     transport.emit({ type: "card_changed", subId: cardsSub.subId, card });
+  }
+  if (input.archive) {
+    const count = input.archive.length;
+    transport.emit({ type: "card_page", subId: cardsSub.subId, pages: [{ projectId: null, before: null, totalCount: count, remaining: count, archived: true }] });
   }
   transport.emit({
     type: "cards_caught_up",
@@ -593,4 +635,181 @@ describe("SidebarOrganizePopover + grouped views + pinned isolation", () => {
     });
     expect(toSortedSpy).not.toHaveBeenCalled();
   }, 15_000);
+});
+
+describe("Archived Only on a host that pages archived threads", () => {
+  const ARCHIVE = Array.from({ length: 120 }, (_, i) =>
+    makeCard("arch-" + String(i).padStart(3, "0"), {
+      title: i % 40 === 0 ? "Release notes " + i : "Archived " + i,
+      projectId: i < 5 ? "proj-beta" : "proj-alpha",
+      archivedAt: new Date(Date.parse("2026-11-30T10:00:00.000Z") + i * 1000).toISOString(),
+      cardSeq: 10 + i,
+    }));
+  const flush = async () => { await act(async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); }); };
+  const reads = (transport: StubTransport) => transport.sent.flatMap((f) =>
+    f.type === "subscribe_cards" && f.projectPage?.kind === "archived" ? [f.projectPage] : []);
+  const rows = (host: HTMLElement) => [...host.querySelectorAll("[data-archived-row]")].map((row) => row.getAttribute("data-archived-row"));
+  const count = (host: HTMLElement) => host.querySelector('[data-sidebar-view="archived"] .tabular-nums')?.textContent;
+  const more = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('[data-sidebar-row="archived:more"]');
+  const openArchived = async (host: HTMLElement) => {
+    await openOrganizePopover(host);
+    await act(async () => { document.body.querySelector<HTMLButtonElement>("[data-organize-archived-toggle]")?.click(); });
+    await flush();
+  };
+  /** The live card feed after the person's command, as the host sends it, until the list shows it. */
+  const live = async (host: HTMLElement, transport: StubTransport, subId: string, card: ThreadCard, expected: string[]) => {
+    act(() => transport.emit({ type: "card_changed", subId, card }));
+    await vi.waitFor(async () => {
+      await flush();
+      expect(rows(host)).toEqual(expected);
+    });
+  };
+
+  it("downloads no archived thread until the view opens, then pages with Show more", async () => {
+    const { host, client, transport } = await mountSidebar({ cards: [makeCard("live-1")], archive: ARCHIVE });
+    expect(Object.keys(client.getSnapshot().state.cards)).toEqual(["live-1"]);
+    expect(reads(transport)).toEqual([]);
+
+    await openArchived(host);
+    expect(reads(transport)).toEqual([{ kind: "archived", limit: 50, sort: "archived_at" }]);
+    expect(rows(host)).toHaveLength(50);
+    expect(rows(host)[0]).toBe("arch-119");
+    expect(count(host)).toBe("120");
+    await act(async () => more(host)?.click());
+    await flush();
+    expect(rows(host)).toHaveLength(100);
+    expect(more(host)?.textContent).toContain("20");
+    await act(async () => more(host)?.click());
+    await flush();
+    expect(rows(host)).toHaveLength(120);
+    expect(more(host)).toBeNull();
+    expect(new Set(rows(host)).size).toBe(120);
+    expect(reads(transport)).toHaveLength(3);
+  });
+
+  it("keeps Show more when every thread it read was unarchived", async () => {
+    const { host, transport, cardsSubId } = await mountSidebar({ cards: [makeCard("live-1")], archive: ARCHIVE });
+    await openArchived(host);
+    act(() => {
+      for (const [i, card] of ARCHIVE.slice(70).entries()) {
+        transport.emit({ type: "card_changed", subId: cardsSubId, card: { ...card, archivedAt: null, cardSeq: 900_000 + i } });
+      }
+    });
+    await vi.waitFor(async () => {
+      await flush();
+      expect(rows(host)).toEqual([]);
+    });
+    expect(host.querySelector("[data-archived-empty]")).toBeNull();
+    expect(more(host)?.disabled).toBe(false);
+  });
+
+  it("offers a retry when a page fails, and keeps the rows it has", async () => {
+    const { host, transport } = await mountSidebar({ cards: [makeCard("live-1")], archive: ARCHIVE });
+    if (transport.archive) transport.archive.fail = true;
+    await openArchived(host);
+    expect(host.querySelector("[data-archived-empty]")).toBeNull();
+    expect(more(host)?.textContent).toContain("Retry");
+    if (transport.archive) transport.archive.fail = false;
+    await act(async () => more(host)?.click());
+    await flush();
+    expect(rows(host)).toHaveLength(50);
+    if (transport.archive) transport.archive.fail = true;
+    await act(async () => more(host)?.click());
+    await flush();
+    expect(rows(host)).toHaveLength(50);
+    expect(more(host)?.textContent).toContain("Retry");
+  });
+
+  it("moves a thread out when it is unarchived and in when it is archived", async () => {
+    const { host, client, transport, cardsSubId } = await mountSidebar({ cards: [makeCard("live-1")], archive: ARCHIVE.slice(0, 3) });
+    await openArchived(host);
+    expect(rows(host)).toEqual(["arch-002", "arch-001", "arch-000"]);
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-archived-unarchive="arch-001"]')?.click(); });
+    expect(transport.sent).toContainEqual(expect.objectContaining({ type: "archive_thread", threadId: "arch-001", archived: false }));
+    await live(host, transport, cardsSubId, { ...ARCHIVE[1]!, archivedAt: null, cardSeq: 900_000 }, ["arch-002", "arch-000"]);
+    expect(count(host)).toBe("2");
+    expect(client.getSnapshot().state.cards["arch-001"]?.archivedAt).toBeNull();
+    await live(host, transport, cardsSubId, makeCard("live-1", { archivedAt: "2026-12-02T00:00:00.000Z", cardSeq: 900_001 }), ["live-1", "arch-002", "arch-000"]);
+    expect(count(host)).toBe("3");
+  });
+
+  it("reads the list again after a reconnect without keeping threads the host no longer has", async () => {
+    const { host, transport } = await mountSidebar({ cards: [makeCard("live-1")], archive: ARCHIVE.slice(0, 3) });
+    await openArchived(host);
+    await act(async () => { transport.close(); });
+    expect(rows(host)).toHaveLength(3);
+    transport.archive = { cards: ARCHIVE.slice(0, 2), fail: false };
+    await act(async () => { transport.open(); });
+    const again = transport.sent.findLast((f) => f.type === "subscribe_cards");
+    if (again?.type !== "subscribe_cards") throw new Error("Expected a new cards subscription");
+    expect(again).toMatchObject({ after: null, projectPage: { kind: "initial", archivedPages: true } });
+    await act(async () => {
+      transport.emit({ type: "card_changed", subId: again.subId, card: makeCard("live-1") });
+      transport.emit({ type: "card_page", subId: again.subId, pages: [{ projectId: null, before: null, totalCount: 2, remaining: 2, archived: true }] });
+      transport.emit({ type: "cards_caught_up", subId: again.subId, cursor: { epoch: "e1", cardSeq: 9 } });
+    });
+    await flush();
+    expect(rows(host)).toEqual(["arch-001", "arch-000"]);
+  });
+
+  it("searches archived titles on the host, and Enter opens the first match", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const onOpenThread = vi.fn();
+      const { host, transport } = await mountSidebar({ cards: [makeCard("live-1", { title: "Release live" })], archive: ARCHIVE, onOpenThread });
+      await openArchived(host);
+      const input = host.querySelector<HTMLInputElement>("input");
+      if (!input) throw new Error("Expected the sidebar search field");
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "release");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => { vi.advanceTimersByTime(1000); });
+      await flush();
+      expect(reads(transport).at(-1)).toEqual({ kind: "archived", limit: 50, query: "release", sort: "archived_at" });
+      expect(rows(host)).toEqual(["arch-080", "arch-040", "arch-000"]);
+      expect(host.querySelector('[data-sidebar-view="archived"]')).not.toBeNull();
+      await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+      expect(onOpenThread).toHaveBeenCalledWith("arch-080");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives the search field back to the live list when the view closes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const onOpenThread = vi.fn();
+      const { host } = await mountSidebar({ cards: [makeCard("live-1", { title: "Release live" })], archive: ARCHIVE, onOpenThread });
+      await openArchived(host);
+      const input = host.querySelector<HTMLInputElement>("input");
+      if (!input) throw new Error("Expected the sidebar search field");
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "release");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => { vi.advanceTimersByTime(1000); });
+      await flush();
+      expect(rows(host)).toHaveLength(3);
+      await act(async () => { host.querySelector<HTMLButtonElement>("[data-archived-exit]")?.click(); });
+      await flush();
+      await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+      expect(onOpenThread).toHaveBeenCalledWith("live-1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks only for the projects in scope", async () => {
+    const projects = [makeProject("proj-alpha", "Alpha Repo", "/work/alpha"), makeProject("proj-beta", "Beta Repo", "/work/beta")];
+    const { host, transport } = await mountSidebar({ cards: [makeCard("live-1")], archive: ARCHIVE, projects });
+    await openArchived(host);
+    const group = sidebarProjectGroupsOf(environmentProjectsOf(projects)).find((g) => g.displayName === "Beta Repo");
+    if (!group) throw new Error("Expected the Beta project");
+    await act(async () => { setThreadSidebarScopeKeys([group.projectKey]); });
+    await flush();
+    expect(reads(transport).at(-1)).toMatchObject({ scopes: [{ projectId: "proj-beta" }] });
+    expect(rows(host)).toHaveLength(5);
+    expect(count(host)).toBe("5");
+  });
 });

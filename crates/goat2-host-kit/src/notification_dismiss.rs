@@ -14,7 +14,7 @@ use goat2_contracts::{
 use tokio::sync::broadcast;
 
 /// Dismissals kept for a slow connection before it lags (a lagging connection skips the oldest).
-pub const DISMISS_CHANNEL_CAPACITY: usize = 256;
+pub const DISMISS_CHANNEL_CAPACITY: usize = 2 * goat2_contracts::limits::MARK_READ_MANY_MAX;
 
 /// One dismissal, as sent to every presence-registered connection.
 #[derive(Debug, Clone, PartialEq, Eq)]

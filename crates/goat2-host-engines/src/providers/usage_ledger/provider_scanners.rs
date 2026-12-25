@@ -14,6 +14,7 @@ use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use serde_json::{Map, Value};
 
 use super::cursor::FileParserState;
+use super::refused::{LoggedError, is_refused};
 use super::scanner::{extract_cost_usd, non_empty_str, parse_timestamp, read_optional_u64_field};
 use super::types::{TokenCounts, UsageEvent, UsageProvider};
 
@@ -152,6 +153,8 @@ fn parse_gemini_record(
         timestamp,
         tokens,
         reported_cost_usd,
+        accepted: true,
+        credential_header_id: None,
     })
 }
 
@@ -423,6 +426,8 @@ pub fn parse_antigravity_line(
         timestamp,
         tokens,
         reported_cost_usd,
+        accepted: true,
+        credential_header_id: None,
     })
 }
 
@@ -538,6 +543,8 @@ pub fn parse_cursor_line(
         timestamp,
         tokens,
         reported_cost_usd,
+        accepted: true,
+        credential_header_id: None,
     })
 }
 
@@ -684,6 +691,8 @@ pub(crate) fn scan_cursor_sqlite_db_with_cancel(
                         timestamp,
                         tokens,
                         reported_cost_usd,
+                        accepted: true,
+                        credential_header_id: None,
                     });
                 }
             }
@@ -875,6 +884,8 @@ fn parse_grok_turn_completed_events(
             timestamp,
             tokens,
             reported_cost_usd,
+            accepted: true,
+            credential_header_id: None,
         }]);
     }
 
@@ -922,6 +933,8 @@ fn parse_grok_turn_completed_events(
             timestamp,
             tokens,
             reported_cost_usd,
+            accepted: true,
+            credential_header_id: None,
         });
     }
     Some(out)
@@ -1132,6 +1145,8 @@ pub fn parse_grok_line(
         timestamp,
         tokens,
         reported_cost_usd,
+        accepted: true,
+        credential_header_id: None,
     })
 }
 
@@ -1394,7 +1409,14 @@ pub fn parse_opencode_message_value(
     let reported_cost_usd = msg.get("cost").and_then(Value::as_f64).filter(|c| {
         c.is_finite() && (*c > 0.0 || (!tokens.is_zero() && is_free_gateway_model && *c == 0.0))
     });
-    if tokens.is_zero() && reported_cost_usd.is_none() {
+    let error = msg
+        .get("error")
+        .filter(|error| error.is_object())
+        .map(|error| LoggedError {
+            status: error.pointer("/data/statusCode").and_then(Value::as_u64),
+        });
+    let refused = is_refused(error, &tokens, reported_cost_usd);
+    if tokens.is_zero() && reported_cost_usd.is_none() && !refused {
         return None;
     }
 
@@ -1420,6 +1442,8 @@ pub fn parse_opencode_message_value(
         timestamp,
         tokens,
         reported_cost_usd,
+        accepted: !refused,
+        credential_header_id: None,
     })
 }
 
@@ -1571,6 +1595,8 @@ pub fn parse_pi_line(
         timestamp: Some(timestamp),
         tokens,
         reported_cost_usd,
+        accepted: true,
+        credential_header_id: None,
     })
 }
 
@@ -1676,5 +1702,7 @@ pub fn parse_muse_line(
         timestamp,
         tokens,
         reported_cost_usd: None,
+        accepted: true,
+        credential_header_id: None,
     })
 }

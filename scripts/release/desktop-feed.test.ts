@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { describe, it } from "node:test";
 import { createCanonicalManifestPayload, verifyDetachedSignatureBytes } from "../../apps/desktop/src/updates/updateIntegrity.ts";
-import { canonicalDesktopFeedPayload, desktopFeedExpiresAt, desktopFeedSerial, signDesktopFeed, validateDesktopFeedMinOs } from "./desktop-feed.ts";
+import { canonicalDesktopFeedPayload, desktopFeedExpiresAt, desktopFeedRollout, desktopFeedSerial, signDesktopFeed, validateDesktopFeedMinOs } from "./desktop-feed.ts";
 import type { UpdateFeedManifest } from "./release-types.ts";
 
 describe("desktop feed signature (issue #4762)", () => {
@@ -48,5 +48,30 @@ describe("desktop feed signature (issue #4762)", () => {
     assert.doesNotThrow(() => signDesktopFeed(feed, privatePem, [publicPem, stranger]));
     assert.throws(() => signDesktopFeed(feed, privatePem, [stranger]), /does not verify/u);
     assert.throws(() => signDesktopFeed(feed, privatePem, []), /does not verify/u);
+  });
+
+  it("signs a rollout window and refuses one the client would refuse", () => {
+    const builtAt = "2026-12-25T00:00:00.000Z";
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const privatePem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const publicPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+    const feed = {
+      version: "0.3.0", releaseDate: builtAt, releaseName: "GOAT 2 0.3.0", releaseNotes: "notes", platforms: {},
+      channel: "latest" as const, serial: desktopFeedSerial(builtAt), expiresAt: desktopFeedExpiresAt(builtAt),
+    };
+    assert.deepEqual(desktopFeedRollout(builtAt, "48"), { rollout: { from: builtAt, until: "2026-12-27T00:00:00.000Z" } });
+    for (const none of [undefined, "", "  ", "0"]) assert.deepEqual(desktopFeedRollout(builtAt, none), {});
+    for (const bad of ["-1", "1.5", "a day", "721", "048", "1e2"]) assert.throws(() => desktopFeedRollout(builtAt, bad), /GOAT2_DESKTOP_ROLLOUT_HOURS/u, bad);
+    const signed = signDesktopFeed({ ...feed, ...desktopFeedRollout(builtAt, "48") }, privatePem, [publicPem]);
+    const signature = Buffer.from(String(signed.manifestSignature), "base64");
+    const written = JSON.parse(JSON.stringify(signed)) as Record<string, unknown>;
+    assert.equal(verifyDetachedSignatureBytes(createCanonicalManifestPayload(written), signature, [publicPem], "ed25519"), true);
+    const { rollout: _dropped, ...withoutWindow } = written;
+    assert.equal(verifyDetachedSignatureBytes(createCanonicalManifestPayload(withoutWindow), signature, [publicPem], "ed25519"), false);
+    for (const rollout of [
+      { from: "2026-12-27T00:00:00.000Z", until: builtAt }, { from: builtAt, until: "later" }, { from: "2026-12-25", until: "2026-12-26" },
+      { from: builtAt, until: "2027-02-25T00:00:00.000Z" }, { from: "2027-12-20T00:00:00.000Z", until: "2027-12-26T00:00:00.000Z" },
+    ]) assert.throws(() => signDesktopFeed({ ...feed, rollout }, privatePem, [publicPem]), /rollout/iu, JSON.stringify(rollout));
+    assert.throws(() => signDesktopFeed({ ...feed, rollout: null as never }, privatePem, [publicPem]), /rollout/iu);
   });
 });

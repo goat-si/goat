@@ -320,6 +320,10 @@
       "types": "./src/shared/keybindingShortcut.ts",
       "import": "./src/shared/keybindingShortcut.ts"
     },
+    "./read-marks": {
+      "types": "./src/readMarks.ts",
+      "import": "./src/readMarks.ts"
+    },
     "./thread-list-section": {
       "types": "./src/shared/threadListSection.ts",
       "import": "./src/shared/threadListSection.ts"

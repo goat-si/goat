@@ -29,12 +29,17 @@ async fn fork_and_merge_authorize_before_dispatch_on_every_call() {
             "invalid_params"
         );
     }
+    // No longer offered in the schema, but an older caller still gets the typed refusal.
+    let unsupported = json!({
+        "code": "unavailable", "reason": "not_available", "retryable": false,
+        "message": "checkpoint source points are not supported; pass a run or latest_stable",
+    });
     assert_eq!(
         invoke_fork(
             json!({"sourcePoint":{"type":"checkpoint","checkpointId":"c"},"clientRequestId":"k"})
         )
-        .await["error"]["reason"],
-        "not_available"
+        .await["error"],
+        unsupported
     );
     assert_eq!(host.routes.lock().unwrap().len(), before);
     assert_eq!(invoke_fork(args.clone()).await["status"], "ok");
@@ -64,7 +69,7 @@ async fn fork_and_merge_authorize_before_dispatch_on_every_call() {
         assert_eq!(host.routes.lock().unwrap().len(), before);
         let mut checkpoint = args.clone();
         checkpoint["sourcePoint"] = json!({"type":"checkpoint","checkpointId":"c"});
-        assert_eq!(invoke(checkpoint).await["error"]["reason"], "not_available");
+        assert_eq!(invoke(checkpoint).await["error"], unsupported);
         assert_eq!(host.routes.lock().unwrap().len(), before);
         let mut implicit = args.clone();
         implicit.as_object_mut().unwrap().remove("sourceThreadId");

@@ -34,6 +34,7 @@ use crate::swipe::{
     parse_cached_observation, segment_intersects_box, swipe_error_code,
 };
 pub use config::Goat2PhoneConfig;
+pub(crate) use gestures::extract_viewport_dims;
 
 type SnapshotGenMap = BTreeMap<String, Vec<(SnapshotId, u64)>>;
 
@@ -762,9 +763,12 @@ mod actions_secret;
 mod actions_surface;
 mod apps;
 mod assert_screen;
-mod cold_start;
 mod companion;
 mod config;
+mod fill_target;
+pub use fill_target::FillPlan;
+
+mod agent_swipe;
 mod foreground;
 mod gestures;
 mod home_escape;
@@ -778,6 +782,7 @@ mod owed_resume;
 pub(crate) use owed_resume::SharedPauses;
 mod resume;
 mod state;
+mod surface_reread;
 mod transition_pause;
 
 /// Wait steps a batch must run through [`Goat2PhoneAdapter::act_with_options`] rather than in one

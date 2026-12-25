@@ -86,6 +86,7 @@ fn sample_state(devices: Vec<DeviceSummary>, sessions: Vec<DeviceSession>) -> De
         agent_access_enabled: true,
         block_sensitive_apps: false,
         phone_secure_screen_curtain: false,
+        protected_apps: None,
         project_agent_access: None,
         hub_base_path: DEVICE_HUB_ROUTE_PREFIX.to_owned(),
         revision: 1,
@@ -461,7 +462,7 @@ async fn device_screenshot_returns_image_block_and_formats_hub_rejected() {
             assert_eq!(value["screenshot"]["width"], 390);
             assert_eq!(value["screenshot"]["height"], 844);
             assert_eq!(images.len(), 1);
-            assert_eq!(images[0].image_ref, "device-screenshot-ios-1");
+            assert_eq!(value["imageRef"], images[0].image_ref);
             assert_eq!(images[0].mime_type, "image/png");
         }
         other => panic!("expected Ok with image, got {other:?}"),

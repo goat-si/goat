@@ -1,5 +1,6 @@
 // Pure Node binary-format, NSIS installer, desktop entry, and bundled-key inspection helpers
 // for GOAT 2 release packaging and verification (zero external dependencies).
+import { windowsCliLaunchers } from "./windows-cli-launcher.ts";
 import { createHash } from "node:crypto";
 import { lstat, open, readdir, readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -333,7 +334,7 @@ export async function inspectLinuxDesktopTree(params: {
       if (bin === rt.GOAT2_PEN_RUST_BINARY && executable) penRustOk = true;
     }
   }
-  for (const rel of ["resources/herdr-core/LICENSE", "resources/herdr-core/THIRD-PARTY-NOTICES", ...rt.serverHelpersForTarget("linux", arch).flatMap((h) => [`resources/${h}/package.json`, `resources/${h}/dist/main.js`, `resources/${h}/node_modules/`]), ...rt.speechEngineEntries("linux", arch).map((e) => `resources/bin/${e}`)]) {
+  for (const rel of [`resources/${rt.THIRD_PARTY_NOTICES_FILE}`, "resources/herdr-core/LICENSE", "resources/herdr-core/THIRD-PARTY-NOTICES", ...rt.serverHelpersForTarget("linux", arch).flatMap((h) => [`resources/${h}/package.json`, `resources/${h}/dist/main.js`, `resources/${h}/node_modules/`]), ...rt.speechEngineEntries("linux", arch).map((e) => `resources/bin/${e}`)]) {
     const wantDir = rel.endsWith("/");
     const info = await lstat(join(appRoot, rel)).catch(() => null);
     if (info === null || info.isSymbolicLink() || (wantDir ? !info.isDirectory() : !info.isFile())) {
@@ -456,8 +457,10 @@ export async function inspectWindowsStagedAppDir(params: {
     }
   }
   for (const rel of [
+    // What setup puts on the user PATH.
+    ...windowsCliLaunchers().map((launcher) => launcher.rel.replaceAll("\\", "/")),
     "resources/bin/conpty/conpty.dll", "resources/bin/conpty/x64/OpenConsole.exe",
-    "resources/herdr-core/LICENSE", "resources/herdr-core/THIRD-PARTY-NOTICES/",
+    `resources/${rt.THIRD_PARTY_NOTICES_FILE}`, "resources/herdr-core/LICENSE", "resources/herdr-core/THIRD-PARTY-NOTICES/",
     ...rt.serverHelpersForTarget("windows", params.arch).flatMap((h) => [`resources/${h}/package.json`, `resources/${h}/dist/main.js`, `resources/${h}/node_modules/`]),
     ...rt.speechEngineEntries("windows", params.arch).map((e) => `resources/bin/${e}`),
   ]) {

@@ -11,6 +11,8 @@ import type {
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { refreshLiveVoiceCapabilities } from "./liveVoiceCapabilities.ts";
+import "../i18n/groups/composerView.ts";
+import { webT } from "../i18n/index.ts";
 
 export type LiveVoiceByokStoreState =
   | { readonly phase: "idle" }
@@ -116,17 +118,17 @@ export async function saveLiveVoiceProviderKey(
   fetchImpl: typeof fetch = fetch,
 ): Promise<LiveVoiceByokConfigSnapshot> {
   const base = hostHttpBase();
-  if (!base) throw new Error("Host is offline");
+  if (!base) throw new Error(webT("composerView.voiceHostOffline"));
   const response = await fetchImpl(`${base}/api/speech/live/providers/${encodeURIComponent(provider)}/key`, {
     method: "PUT",
     headers: authHeaders(true),
     body: JSON.stringify({ apiKey }),
   });
   if (!response.ok) {
-    throw new Error(await readErrorMessage(response, `Failed to save API key (${response.status})`));
+    throw new Error(await readErrorMessage(response, webT("composerView.voiceKeySaveFailed", { status: response.status })));
   }
   const json: unknown = await response.json();
-  if (!isConfigSnapshot(json)) throw new Error("Invalid provider status response");
+  if (!isConfigSnapshot(json)) throw new Error(webT("composerView.voiceBadStatus"));
   snapshot = { phase: "loaded", config: json };
   notify();
   void refreshLiveVoiceCapabilities(fetchImpl);
@@ -138,16 +140,16 @@ export async function removeLiveVoiceProviderKey(
   fetchImpl: typeof fetch = fetch,
 ): Promise<LiveVoiceByokConfigSnapshot> {
   const base = hostHttpBase();
-  if (!base) throw new Error("Host is offline");
+  if (!base) throw new Error(webT("composerView.voiceHostOffline"));
   const response = await fetchImpl(`${base}/api/speech/live/providers/${encodeURIComponent(provider)}/key`, {
     method: "DELETE",
     headers: authHeaders(false),
   });
   if (!response.ok) {
-    throw new Error(await readErrorMessage(response, `Failed to remove API key (${response.status})`));
+    throw new Error(await readErrorMessage(response, webT("composerView.voiceKeyRemoveFailed", { status: response.status })));
   }
   const json: unknown = await response.json();
-  if (!isConfigSnapshot(json)) throw new Error("Invalid provider status response");
+  if (!isConfigSnapshot(json)) throw new Error(webT("composerView.voiceBadStatus"));
   snapshot = { phase: "loaded", config: json };
   notify();
   void refreshLiveVoiceCapabilities(fetchImpl);
@@ -159,17 +161,17 @@ export async function updateLiveVoiceHostSettings(
   fetchImpl: typeof fetch = fetch,
 ): Promise<LiveVoiceByokConfigSnapshot> {
   const base = hostHttpBase();
-  if (!base) throw new Error("Host is offline");
+  if (!base) throw new Error(webT("composerView.voiceHostOffline"));
   const response = await fetchImpl(`${base}/api/speech/live/settings`, {
     method: "PUT",
     headers: authHeaders(true),
     body: JSON.stringify(settings),
   });
   if (!response.ok) {
-    throw new Error(await readErrorMessage(response, `Failed to update Live Voice settings (${response.status})`));
+    throw new Error(await readErrorMessage(response, webT("composerView.voiceSettingsFailed", { status: response.status })));
   }
   const json: unknown = await response.json();
-  if (!isConfigSnapshot(json)) throw new Error("Invalid provider status response");
+  if (!isConfigSnapshot(json)) throw new Error(webT("composerView.voiceBadStatus"));
   snapshot = { phase: "loaded", config: json };
   notify();
   void refreshLiveVoiceCapabilities(fetchImpl);

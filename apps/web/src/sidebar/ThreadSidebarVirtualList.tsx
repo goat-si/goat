@@ -135,11 +135,14 @@ export function ShowMoreRow({
   parent,
   count,
   onClick,
+  status = "ready",
 }: {
   id: string;
   parent?: string;
   count: number;
   onClick: () => void;
+  /** A page that is read from the host can be on its way, or have failed (a click then asks again). */
+  status?: "ready" | "loading" | "failed";
 }) {
   const webT = useWebT();
   return (
@@ -148,11 +151,14 @@ export function ShowMoreRow({
         type="button"
         data-sidebar-row={id}
         data-sidebar-parent={parent}
+        aria-busy={status === "loading" || undefined}
+        disabled={status === "loading"}
         onClick={onClick}
-        className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground/55 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground/55 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default"
       >
         <ChevronDownIcon aria-hidden className="size-4 shrink-0" />
-        {webT("sidebar.list.showMore", { count })}
+        {status === "loading" ? webT("sidebar.projects.loading") : status === "failed" ? webT("sidebar.projects.retry")
+          : webT("sidebar.list.showMore", { count })}
       </button>
     </li>
   );
@@ -182,6 +188,7 @@ export type SidebarVirtualItem =
       readonly parentKey: string;
       readonly depth: number;
       readonly hidden: number;
+      readonly page?: number | undefined;
     }
   | {
       readonly kind: "thread";
@@ -216,6 +223,9 @@ export interface BuildSidebarVirtualItemsInput {
     readonly childrenByParentKey: ReadonlyMap<string, readonly EnvironmentThreadShell[]>;
     readonly shownChildren: (key: string) => readonly EnvironmentThreadShell[];
     readonly remaining?: (key: string) => number;
+    /** An external job can be open before any of its threads is here. */
+    readonly isExpanded?: (key: string) => boolean;
+    readonly pageOf?: (key: string) => number | undefined;
     readonly sectionOf: (child: EnvironmentThreadShell) => SidebarSection;
   };
 }
@@ -240,16 +250,18 @@ export function buildSidebarVirtualItems(input: BuildSidebarVirtualItemsInput): 
     const threadId = input.openKey?.(thread) ?? thread.id;
     const children = launch?.childrenByParentKey.get(key);
     const shown = launch && children ? launch.shownChildren(key) : undefined;
+    // An open group can have no loaded thread yet: its page control still loads the first ones.
+    const open = Boolean(shown?.length) || (!children?.length && launch?.isExpanded?.(key) === true);
     items.push({
       kind: "thread", key, threadId, thread, section, unread: input.isUnread(key),
-      depth, parentKey, parentVariant, expanded: Boolean(shown?.length),
+      depth, parentKey, parentVariant, expanded: open,
     });
     orderedThreadIds.push(threadId);
-    if (!launch || !children || !shown?.length) return;
+    if (!launch || !open) return;
     const variant = resolveSidebarRowVariant(section, parentVariant, launch.layout);
-    for (const child of shown) pushThread(child, launch.sectionOf(child), depth + 1, key, variant);
-    const hidden = children.length - shown.length + (launch.remaining?.(key) ?? 0);
-    if (hidden > 0) items.push({ kind: "launch-more", key: "launch-more:" + key, parentKey: key, depth: depth + 1, hidden });
+    for (const child of shown ?? []) pushThread(child, launch.sectionOf(child), depth + 1, key, variant);
+    const hidden = (children?.length ?? 0) - (shown?.length ?? 0) + (launch.remaining?.(key) ?? 0);
+    if (hidden > 0) items.push({ kind: "launch-more", key: "launch-more:" + key, parentKey: key, depth: depth + 1, hidden, page: launch.pageOf?.(key) });
   };
 
   if (input.pinnedRows.length > 0) {
@@ -573,7 +585,7 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
           if (item.kind === "launch-more") {
             return (
               <ul role="presentation" className="m-0 list-none p-0 pb-px" style={indent}>
-                <LaunchGroupMore parentKey={item.parentKey} hidden={item.hidden} onShowAll={props.onShowMore} />
+                <LaunchGroupMore parentKey={item.parentKey} hidden={item.hidden} page={item.page} onShowAll={props.onShowMore} />
               </ul>
             );
           }

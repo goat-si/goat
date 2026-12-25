@@ -1,7 +1,9 @@
 {
   "liveVoiceOrb.approveElsewhere": "这里暂时无法显示确切的请求内容。请打开线程查看。",
+  "liveVoiceOrb.approveQueue": "在当前工作完成后发送",
   "liveVoiceOrb.approveSend": "发送",
   "liveVoiceOrb.approveSendTitle": "发送到 {thread}？",
+  "liveVoiceOrb.approveSteer": "立即加入当前工作",
   "liveVoiceOrb.callAgain": "再次通话",
   "liveVoiceOrb.cancelJob": "取消",
   "liveVoiceOrb.cardAccepted": "已接收",

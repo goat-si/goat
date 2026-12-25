@@ -144,7 +144,7 @@ let previewManager!: ReturnType<Subsystems["createPreviewManager"]>;
 let screenRelay!: ReturnType<Subsystems["createScreenRelay"]>;
 let shellEnvironment!: InstanceType<Subsystems["DesktopShellEnvironment"]>;
 let externalLauncher!: ReturnType<Subsystems["createExternalLauncher"]>;
-let cuaSafetyBridge!: ReturnType<Subsystems["createCuaSafetyBridge"]>;
+let cuaSafetyBridge!: ReturnType<Subsystems["withAutoStage"]>;
 let passkeyBridgeServer!: InstanceType<Subsystems["PasskeyBridgeServer"]>;
 let desktopUpdaterBackend!: ReturnType<Subsystems["createDesktopUpdaterBackend"]>;
 let macSnapShotIpc!: ReturnType<Subsystems["installMacSnapShotIpc"]>;
@@ -332,7 +332,7 @@ const afterFirstPaint = createAfterFirstPaint({
 afterFirstPaint.run("compile-cache prune", () => compileCache.prune(log));
 /**
  * Once per run, when the host is ready: point ~/.local/bin/{goat2,goat2-host,goat2-pen} at this app's bundled
- * binaries (packaged macOS only; Dev never takes links from Nightly or Release, regular files and a running service
+ * binaries (packaged macOS; on Linux only goat2; Dev never takes links from Nightly or Release, regular files and a running service
  * host are left alone) and log what it changed or could not change (cliShim.ts syncCliShimsAtStartup). It reads the
  * regular-file shims' versions as background children, then syncs with small file operations; it still waits for the
  * first window's paint (afterFirstPaint): a host that is already running is ready within milliseconds, while the page
@@ -903,7 +903,7 @@ const boot = () => {
     // The first window is loading: menu, tray and system-wake hooks build while its renderer starts (SB-01).
     const applicationMenuActions = desktopMenuActions({
       DISPLAY_NAME, IS_DEV_CHANNEL, desktopUpdaterBackend, lazy, startHost, restartHost,
-      zoomMain, runMainContentsCommand, activateTrayWindow, mainWindow, applicationUrl,
+      zoomMain, runMainContentsCommand, activateTrayWindow, mainWindow, applicationUrl, keepOnTop: mainIpc.keepOnTop,
       ...helpMenuActions({ shell, clipboard, dialog, log, dataDir: DATA_DIR, logsDir, crashDir: crashDumps.dir, window: mainWindow,
         run: () => ({ displayName: DISPLAY_NAME, versionLabel, channel: CHANNEL.channel, commit: build.commit, host: supervisor.state }) }),
     });

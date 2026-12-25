@@ -73,6 +73,8 @@ goat2-host-mcp-catalog = { workspace = true, features = ["test-support"] }
 # KeyStore::fail_with_db for the keyed-call tests.
 goat2-host-ports = { workspace = true, features = ["test-support"] }
 goat2-host-screen = { workspace = true, features = ["test-support"] }
+# A real AssetService for the image readiness test (mcp/media_gen.rs).
+goat2-host-store.workspace = true
 jsonschema.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

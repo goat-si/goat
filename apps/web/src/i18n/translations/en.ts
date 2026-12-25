@@ -2,6 +2,7 @@
 // One module per language, so the runtime (../index.ts) loads each language as one chunk.
 import ns_agents from "./en/agents.json";
 import ns_app from "./en/app.json";
+import ns_appError from "./en/appError.json";
 import ns_artifacts from "./en/artifacts.json";
 import ns_authGate from "./en/authGate.json";
 import ns_automations from "./en/automations.json";
@@ -25,8 +26,11 @@ import ns_childApprovals from "./en/childApprovals.json";
 import ns_cloudAgents from "./en/cloudAgents.json";
 import ns_codeCell from "./en/codeCell.json";
 import ns_codexHooks from "./en/codexHooks.json";
+import ns_common from "./en/common.json";
 import ns_composer from "./en/composer.json";
 import ns_composerTasks from "./en/composerTasks.json";
+import ns_composerView from "./en/composerView.json";
+import ns_computerSteps from "./en/computerSteps.json";
 import ns_computerUse from "./en/computerUse.json";
 import ns_confirm from "./en/confirm.json";
 import ns_confirmDialog from "./en/confirmDialog.json";
@@ -41,14 +45,18 @@ import ns_deviceAuth from "./en/deviceAuth.json";
 import ns_deviceUi from "./en/deviceUi.json";
 import ns_diskWarning from "./en/diskWarning.json";
 import ns_dock from "./en/dock.json";
+import ns_drawerView from "./en/drawerView.json";
 import ns_editFromHere from "./en/editFromHere.json";
+import ns_externalJobs from "./en/externalJobs.json";
 import ns_featureSlots from "./en/featureSlots.json";
+import ns_fileView from "./en/fileView.json";
 import ns_files from "./en/files.json";
 import ns_fleet from "./en/fleet.json";
 import ns_fleetUpdates from "./en/fleetUpdates.json";
 import ns_forge from "./en/forge.json";
 import ns_fork from "./en/fork.json";
 import ns_genui from "./en/genui.json";
+import ns_goatSteps from "./en/goatSteps.json";
 import ns_handoff from "./en/handoff.json";
 import ns_help from "./en/help.json";
 import ns_hostError from "./en/hostError.json";
@@ -59,6 +67,7 @@ import ns_liveVoiceOrb from "./en/liveVoiceOrb.json";
 import ns_marks from "./en/marks.json";
 import ns_mcpApp from "./en/mcpApp.json";
 import ns_mediaGen from "./en/mediaGen.json";
+import ns_mediaView from "./en/mediaView.json";
 import ns_modelChip from "./en/modelChip.json";
 import ns_mux from "./en/mux.json";
 import ns_nav from "./en/nav.json";
@@ -69,13 +78,16 @@ import ns_onboarding from "./en/onboarding.json";
 import ns_onboardingDiag from "./en/onboardingDiag.json";
 import ns_orchestration from "./en/orchestration.json";
 import ns_outbox from "./en/outbox.json";
+import ns_palette from "./en/palette.json";
 import ns_passkeys from "./en/passkeys.json";
 import ns_popout from "./en/popout.json";
+import ns_prDetail from "./en/prDetail.json";
 import ns_prLink from "./en/prLink.json";
 import ns_prWatch from "./en/prWatch.json";
 import ns_preview from "./en/preview.json";
 import ns_previewSessions from "./en/previewSessions.json";
 import ns_proofTimeline from "./en/proofTimeline.json";
+import ns_providerSetup from "./en/providerSetup.json";
 import ns_providers from "./en/providers.json";
 import ns_providers_account from "./en/providers.account.json";
 import ns_providers_addAccount from "./en/providers.addAccount.json";
@@ -148,30 +160,38 @@ import ns_split from "./en/split.json";
 import ns_stage from "./en/stage.json";
 import ns_stageMode from "./en/stageMode.json";
 import ns_status from "./en/status.json";
+import ns_surfaceView from "./en/surfaceView.json";
 import ns_terminal from "./en/terminal.json";
 import ns_terminalPaste from "./en/terminalPaste.json";
 import ns_terminals from "./en/terminals.json";
 import ns_themeGuard from "./en/themeGuard.json";
 import ns_themeStudio from "./en/themeStudio.json";
 import ns_thread from "./en/thread.json";
+import ns_threadCleanup from "./en/threadCleanup.json";
 import ns_threadDelete from "./en/threadDelete.json";
+import ns_threadMenu from "./en/threadMenu.json";
 import ns_threadPr from "./en/threadPr.json";
+import ns_threadView from "./en/threadView.json";
 import ns_threads from "./en/threads.json";
 import ns_time from "./en/time.json";
 import ns_timeline from "./en/timeline.json";
 import ns_toast from "./en/toast.json";
 import ns_turnMemory from "./en/turnMemory.json";
 import ns_usage from "./en/usage.json";
+import ns_usageView from "./en/usageView.json";
 import ns_ux from "./en/ux.json";
 import ns_voice from "./en/voice.json";
 import ns_voiceModels from "./en/voiceModels.json";
 import ns_welcome from "./en/welcome.json";
+import ns_workLabels from "./en/workLabels.json";
+import ns_workerSteps from "./en/workerSteps.json";
 import ns_workspace from "./en/workspace.json";
 import ns_worktree from "./en/worktree.json";
 
 const catalog = {
   ...ns_agents,
   ...ns_app,
+  ...ns_appError,
   ...ns_artifacts,
   ...ns_authGate,
   ...ns_automations,
@@ -195,8 +215,11 @@ const catalog = {
   ...ns_cloudAgents,
   ...ns_codeCell,
   ...ns_codexHooks,
+  ...ns_common,
   ...ns_composer,
   ...ns_composerTasks,
+  ...ns_composerView,
+  ...ns_computerSteps,
   ...ns_computerUse,
   ...ns_confirm,
   ...ns_confirmDialog,
@@ -211,14 +234,18 @@ const catalog = {
   ...ns_deviceUi,
   ...ns_diskWarning,
   ...ns_dock,
+  ...ns_drawerView,
   ...ns_editFromHere,
+  ...ns_externalJobs,
   ...ns_featureSlots,
+  ...ns_fileView,
   ...ns_files,
   ...ns_fleet,
   ...ns_fleetUpdates,
   ...ns_forge,
   ...ns_fork,
   ...ns_genui,
+  ...ns_goatSteps,
   ...ns_handoff,
   ...ns_help,
   ...ns_hostError,
@@ -229,6 +256,7 @@ const catalog = {
   ...ns_marks,
   ...ns_mcpApp,
   ...ns_mediaGen,
+  ...ns_mediaView,
   ...ns_modelChip,
   ...ns_mux,
   ...ns_nav,
@@ -239,13 +267,16 @@ const catalog = {
   ...ns_onboardingDiag,
   ...ns_orchestration,
   ...ns_outbox,
+  ...ns_palette,
   ...ns_passkeys,
   ...ns_popout,
+  ...ns_prDetail,
   ...ns_prLink,
   ...ns_prWatch,
   ...ns_preview,
   ...ns_previewSessions,
   ...ns_proofTimeline,
+  ...ns_providerSetup,
   ...ns_providers,
   ...ns_providers_account,
   ...ns_providers_addAccount,
@@ -318,24 +349,31 @@ const catalog = {
   ...ns_stage,
   ...ns_stageMode,
   ...ns_status,
+  ...ns_surfaceView,
   ...ns_terminal,
   ...ns_terminalPaste,
   ...ns_terminals,
   ...ns_themeGuard,
   ...ns_themeStudio,
   ...ns_thread,
+  ...ns_threadCleanup,
   ...ns_threadDelete,
+  ...ns_threadMenu,
   ...ns_threadPr,
+  ...ns_threadView,
   ...ns_threads,
   ...ns_time,
   ...ns_timeline,
   ...ns_toast,
   ...ns_turnMemory,
   ...ns_usage,
+  ...ns_usageView,
   ...ns_ux,
   ...ns_voice,
   ...ns_voiceModels,
   ...ns_welcome,
+  ...ns_workLabels,
+  ...ns_workerSteps,
   ...ns_workspace,
   ...ns_worktree,
 };

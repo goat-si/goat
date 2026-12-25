@@ -15,9 +15,13 @@ pub mod adb_addr;
 pub mod app_catalog;
 mod assertion;
 mod batch;
+#[cfg(all(test, unix))]
+mod build31_tests;
 pub mod chunked_typing;
 mod companion;
 mod cover;
+#[cfg(test)]
+mod curtain_epoch_tests;
 mod engine;
 #[cfg(all(test, unix))]
 mod false_pause_tests;
@@ -55,6 +59,7 @@ mod sidecar_tests;
 #[cfg(all(test, unix))]
 mod surface_cause_tests;
 mod swipe;
+mod swipe_start;
 #[cfg(all(test, unix))]
 mod test_sidecar;
 #[cfg(test)]
@@ -70,29 +75,30 @@ mod wait_stable_tests;
 mod wait_tests;
 
 pub use adapter::{
-    DeviceDiscoveryReport, Goat2PhoneAdapter, Goat2PhoneConfig, Goat2PhoneRuntime, PauseSource,
-    PlatformDiscoveryError, SwipeRequest, TAINT_CLEAR_REFUSED_CODE, command_payload_fingerprint,
-    idempotency_key, select_preferred_device_id,
+    DeviceDiscoveryReport, FillPlan, Goat2PhoneAdapter, Goat2PhoneConfig, Goat2PhoneRuntime,
+    PauseSource, PlatformDiscoveryError, SwipeRequest, TAINT_CLEAR_REFUSED_CODE,
+    command_payload_fingerprint, idempotency_key, select_preferred_device_id,
 };
 pub use adb_addr::{resolve_adb_server_addr, resolve_adb_server_addr_from};
 pub use assertion::{AssertVerdict, ScreenAssertion};
 pub use companion::{COMPANION_ID_PREFIX, CompanionDriverRegistrar, is_companion_id};
-pub use cover::CoverRecheck;
+pub use cover::{CoverRecheck, FieldIdentity, RefoundField};
 pub use engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 pub use guards::{
     ALLOW_FLAG_SECURE_ARG, ALLOW_SENSITIVE_APPS_ARG, ControlLockDenied, ControlLockLease,
-    ControlLockState, ControlLockTable, CurtainSnapshot, DEFAULT_ALLOWED_URL_SCHEMES,
+    ControlLockState, ControlLockTable, CurtainEpoch, CurtainSnapshot, DEFAULT_ALLOWED_URL_SCHEMES,
     DEFAULT_SENSITIVE_PHONE_BUNDLE_PREFIXES, DEFAULT_SENSITIVE_PHONE_BUNDLES, DenylistPolicyGuard,
     EmergencyStopDeviceError, EmergencyStopReport, HARD_BLOCKED_URL_SCHEMES,
     IMMUTABLE_PROTECTED_PHONE_BUNDLES, InMemorySecretProvider, InMemoryVault,
     LegacyProtectedAppsV1, MAX_BUNDLE_ID_LEN, MAX_CUSTOM_PROTECTED_APP_ENTRIES, MAX_OPEN_URL_BYTES,
     NeutralPolicyGuard, PROTECTED_APPS_SCHEMA_VERSION, PhoneGuardToggles, PixelGuard,
     PixelGuardConfig, PrivacyCurtainGate, PrivacyCurtainHold, ProtectedAppsConfig,
-    ProtectedAppsMigrationResult, ResumeToken, SecretScopePolicy, SensitiveSurfaceLeak, TaintState,
-    TaintTracker, UrlOpenPolicy, UrlValidationError, ValidatedOpenUrl, WaitAuthChallenge,
-    WaitAuthController, WaitAuthIssue, WaitAuthRejection, WaitAuthResumed,
+    ProtectedAppsMigrationResult, ResumeToken, SecretScopePolicy, SensitiveSurfaceLeak,
+    SurfaceCause, TaintState, TaintTracker, UrlOpenPolicy, UrlValidationError, ValidatedOpenUrl,
+    WaitAuthChallenge, WaitAuthController, WaitAuthIssue, WaitAuthRejection, WaitAuthResumed,
     detect_sensitive_surface_leak, is_hard_blocked_scheme, is_immutable_protected,
-    migrate_protected_apps_once, normalize_bundle_id, relax_flag_secure, validate_open_url,
+    migrate_protected_apps_once, normalize_bundle_id, relax_flag_secure, surface_cause,
+    surface_field, validate_open_url,
 };
 pub use input_budget::{InputBudget, scope_input_budget};
 pub use ios_diagnostics::{

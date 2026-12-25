@@ -76,6 +76,7 @@ async function createFakeAppAndRepo(baseDir: string): Promise<{ appPath: string;
   await mkdir(join(resDir, "herdr-core"), { recursive: true });
   await writeFile(join(resDir, "herdr-core", "LICENSE"), "Apache-2.0\n");
   await writeFile(join(resDir, "herdr-core", "THIRD-PARTY-NOTICES"), "notices\n");
+  await writeFile(join(resDir, "THIRD-PARTY-NOTICES.txt"), "notices\n");
   const { publicKey } = generateKeyPairSync("ed25519");
   await writeFile(join(resDir, "release-public-key.pem"), publicKey.export({ type: "spki", format: "pem" }).toString());
   for (const helper of GOAT2_SERVER_HELPERS) {

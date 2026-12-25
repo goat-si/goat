@@ -2,7 +2,9 @@
 //! list and typed arguments the router validates with and the host handlers decode. Lane AT's
 //! `artifact.pull` / `artifact.push` are not here.
 
-use goat2_contracts::ArtifactKind;
+use goat2_contracts::{
+    ArtifactKind, ArtifactPurpose, ArtifactSearchIn, ArtifactSort, ArtifactView,
+};
 use serde::{Deserialize, Serialize};
 
 pub const ARTIFACT_PATHS: &[&str] = &[
@@ -35,6 +37,9 @@ pub struct ArtifactCreateArgs {
     /// What the artifact may do when it runs (P1-C: `{storage: true}` for `window.goat.storage`).
     #[serde(default)]
     pub capabilities: Option<goat2_contracts::ArtifactCapabilities>,
+    /// What it is for; without it the host's rules decide.
+    #[serde(default)]
+    pub purpose: Option<ArtifactPurpose>,
     pub client_request_id: String,
 }
 
@@ -73,7 +78,8 @@ pub struct ArtifactReadArgs {
     pub max_bytes: Option<u32>,
 }
 
-/// `artifact.list`.
+/// `artifact.list`. With any of `query`, `in`, `purpose`, `view` and `sort` it answers a library
+/// page (`artifact_query`), otherwise the newest artifacts as it always did.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ArtifactListArgs {
@@ -87,6 +93,26 @@ pub struct ArtifactListArgs {
     pub limit: Option<u32>,
     #[serde(default)]
     pub cursor: Option<String>,
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default, rename = "in")]
+    pub search_in: Option<ArtifactSearchIn>,
+    #[serde(default)]
+    pub purpose: Option<ArtifactPurpose>,
+    #[serde(default)]
+    pub view: Option<ArtifactView>,
+    #[serde(default)]
+    pub sort: Option<ArtifactSort>,
+}
+
+impl ArtifactListArgs {
+    pub fn uses_library(&self) -> bool {
+        self.query.is_some()
+            || self.search_in.is_some()
+            || self.purpose.is_some()
+            || self.view.is_some()
+            || self.sort.is_some()
+    }
 }
 
 /// `artifact.delete`.
@@ -166,7 +192,15 @@ pub fn validate(path: &str, args: &serde_json::Value) -> Option<Result<(), Strin
             }
             Ok(())
         }),
-        "artifact.list" => decode::<ArtifactListArgs>(args).map(|_| ()),
+        "artifact.list" => decode::<ArtifactListArgs>(args).and_then(|a| {
+            let max = goat2_contracts::ARTIFACT_LIBRARY_MAX_LIMIT;
+            if a.uses_library() && a.limit.is_some_and(|n| n > max) {
+                return Err(format!(
+                    "limit is at most {max} with query, in, purpose, view or sort"
+                ));
+            }
+            Ok(())
+        }),
         "artifact.delete" => decode::<ArtifactDeleteArgs>(args).and_then(|a| {
             if !key_ok(&a.client_request_id) {
                 return Err(KEY.into());
@@ -188,4 +222,64 @@ pub fn validate(path: &str, args: &serde_json::Value) -> Option<Result<(), Strin
         _ => return None,
     };
     Some(checked)
+}
+
+/// The Markdown link an agent writes to mention an artifact (`packages/shared/src/artifactLinks.ts`
+/// `formatArtifactLink`, same vectors). `host`: the mesh node id of the machine that keeps it.
+pub fn artifact_link(title: &str, artifact_id: &str, host: Option<&str>) -> String {
+    let label = link_label(title);
+    let label = if label.is_empty() {
+        artifact_id
+    } else {
+        &label
+    };
+    let query = host.map(|h| format!("?host={h}")).unwrap_or_default();
+    format!("[{label}](goat-artifact://v1/{artifact_id}{query})")
+}
+
+/// A title as plain words: nothing in it can end the label, start code, markup or another link, or
+/// turn the text's direction.
+fn link_label(title: &str) -> String {
+    let markup = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '[' | ']' | '\\' | '`' | '<' | '>' | '*' | '_' | '~' | '$' | '&' | '@' | '|' | '^'
+                    | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}' | '\u{feff}'
+            )
+    };
+    let mut plain: String = title
+        .chars()
+        .map(|c| if markup(c) { ' ' } else { c })
+        .collect::<String>()
+        .replace("://", " ");
+    // ASCII case only, so byte offsets stay the text's own.
+    while let Some(at) = plain.to_ascii_lowercase().find("www.") {
+        plain.replace_range(at + 3..at + 4, " ");
+    }
+    plain
+        .split(' ')
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod link_tests {
+    #[test]
+    fn a_title_stays_inside_its_label() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../packages/shared/src/artifactLinks.vectors.json"
+        ))
+        .unwrap();
+        for case in vectors["labels"].as_array().unwrap() {
+            let title = case["title"].as_str().unwrap();
+            assert_eq!(super::link_label(title), case["label"].as_str().unwrap());
+        }
+        assert_eq!(
+            super::artifact_link("[]", "art_1", Some("peer-b")),
+            "[art_1](goat-artifact://v1/art_1?host=peer-b)"
+        );
+    }
 }

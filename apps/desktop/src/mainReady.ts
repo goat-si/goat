@@ -9,7 +9,7 @@ import {
 } from "./notifications/desktopPlatformIdentity.ts";
 import { MENU_ACTION_CHANNEL } from "./preview/mainChannels.ts";
 import { resetAppearanceFromMenu } from "./window/appearanceSafeMode.ts";
-import type { MainWindowContentsCommand, MainWindowZoomDirection } from "./window/DesktopApplicationMenu.ts";
+import type { DesktopApplicationMenuActions, MainWindowContentsCommand, MainWindowZoomDirection } from "./window/DesktopApplicationMenu.ts";
 
 export function configurePreReadyDesktopIdentity(runtimeAppName: string, identity: DesktopChannelIdentity): void {
   app.setName(runtimeAppName);
@@ -179,6 +179,7 @@ export function desktopMenuActions(input: {
   readonly showLogs: () => void;
   readonly showCrashReports: () => void;
   readonly copyDiagnostics: () => void;
+  readonly keepOnTop: NonNullable<DesktopApplicationMenuActions["keepOnTop"]>;
 }) {
   const { DISPLAY_NAME, IS_DEV_CHANNEL, desktopUpdaterBackend, lazy, startHost, restartHost, zoomMain, runMainContentsCommand, activateTrayWindow, mainWindow } = input;
   const applicationMenuActions = {
@@ -220,6 +221,7 @@ export function desktopMenuActions(input: {
     showLogs: input.showLogs,
     showCrashReports: input.showCrashReports,
     copyDiagnostics: input.copyDiagnostics,
+    keepOnTop: input.keepOnTop,
   };
   return applicationMenuActions;
 }

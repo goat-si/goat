@@ -82,6 +82,18 @@ struct OverlayFollowTests {
       body(controller, scheduler, state)
     }
 
+    // --rest-ms: the parked cursor hides after the given time instead of 2 s, once.
+    do {
+      let scheduler = FakeScheduler()
+      var hides = 0
+      let controller = OverlayFollowController(
+        restDelay: 4.5, scheduler: scheduler, frame: { _ in CGRect(x: 0, y: 0, width: 10, height: 10) }, onFrame: { _ in },
+        onSteady: {}, onBorder: { _ in }, onIdle: { hides += 1 })
+      controller.show(windowId: 1, phase: .resting)
+      check("a given rest delay replaces the 2 s one", scheduler.hasJob(1, every: 4.5, repeats: false))
+      scheduler.fire(1)
+      check("the parked cursor hides once and leaves no scheduled work", hides == 1 && scheduler.activeCount == 0)
+    }
     harness { controller, scheduler, state in
       state.bounds[1] = rect(10, 20)
       controller.show(windowId: 1, phase: .active)

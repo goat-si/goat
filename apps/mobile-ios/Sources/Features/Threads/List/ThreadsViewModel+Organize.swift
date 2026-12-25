@@ -52,7 +52,7 @@ extension ThreadsViewModel {
                          refresh: @escaping @MainActor () async -> Void) async {
         guard inFlightActionThreadIDs.insert(thread.id).inserted else { return }
         defer { inFlightActionThreadIDs.remove(thread.id) }
-        let moved = await run(ThreadOrganizeCopy.moveFailed(GoatL10n.activeLocale), refresh) {
+        await run(ThreadOrganizeCopy.moveFailed(GoatL10n.activeLocale), refresh) {
             guard let parents = client as? any GoatThreadQueueBackfillClientProtocol else {
                 throw GoatCoreError.coreBindingNotAttached(operation: "setThreadParent")
             }
@@ -63,8 +63,6 @@ extension ThreadsViewModel {
                 ))
             }
         }
-        // Unfold the parent, or the thread would seem to have vanished.
-        if moved, let parent { revealLaunchGroups([parent.id]) }
     }
 
     func startThreadOnBranch(_ row: ThreadListRowModel, destinations: ThreadsTabDestinations) async {

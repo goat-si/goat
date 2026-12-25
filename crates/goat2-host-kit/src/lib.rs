@@ -26,9 +26,12 @@ pub mod durable_fs;
 pub mod exec_concurrency;
 pub mod fleet_routing;
 pub mod genui_sanitize;
+// Proof receipts, repeated-call and markup guards, terminal usage failures, the restart note.
+pub mod harness;
 pub mod heap;
 pub mod http_guard;
 pub mod idle_reclaim;
+pub mod inline_marks;
 pub mod keep_awake;
 pub mod keychain_write;
 #[cfg(test)]

@@ -1,6 +1,6 @@
 // HostSettings defaults and built-in skill toggle helpers shared by web and phone (P3-1).
 // Pure TypeScript over the generated contract types: no Node, DOM or newer-than-Hermes APIs.
-import type { ClientFrame, HostSettings, ModelSelection } from "@goat2/contracts-rs";
+import type { ClientFrame, HostSettings, ModelSelection, RunningSessionSwitchPolicy } from "@goat2/contracts-rs";
 import { DEFAULT_PROACTIVE_BOT_SETTINGS } from "./proactive.ts";
 
 /** crates/goat2-contracts/src/settings.rs default_text_generation_model_selection (v1 model.ts:134,137). */
@@ -26,6 +26,7 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "allowedModelProviders",
   "enableComputerScreenCapture",
   "keepAwakeDisplay",
+  "artifactStorageLimitGiB",
   "hubStandbyReplication",
   "hubStandbyMachines",
   // Account settings: left out while at their defaults (automaticAccountSwitching and
@@ -40,6 +41,8 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "claudeOAuthUsageChecks",
   // Left out of the settings feed while empty (#6330; a host that keeps stars says so in phone_hello).
   "modelFavorites",
+  // Left out while automatic updates always wait for running threads (#7237).
+  "automaticUpdateWindow",
   // Labs: left out while rust, the host's default since Pen Rust Phase 4b; absent reads as rust.
   "penImpl",
 ] as const;
@@ -153,6 +156,14 @@ export function effectiveAutomaticAccountSwitching(
   settings: Pick<HostSettings, "automaticAccountSwitching">,
 ): boolean {
   return settings.automaticAccountSwitching ?? true;
+}
+
+/** What running and limit-stopped threads do when their provider's default account changes: absent means they move. The host
+ * reads it the same way (HostSettings::effective_running_session_switch_policy). */
+export function effectiveRunningSessionSwitchPolicy(
+  settings: Pick<HostSettings, "runningSessionSwitchPolicy">,
+): RunningSessionSwitchPolicy {
+  return settings.runningSessionSwitchPolicy ?? "restart";
 }
 
 /** Whether the host has this built-in skill switched off. Names are open strings on the wire. */

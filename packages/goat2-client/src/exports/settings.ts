@@ -1,3 +1,4 @@
+export { AGENT_ALERT_SCOPES, agentAlertScopeOf, isAgentAlertScope, ownedAlertLineage, withAgentAlertScope, type AgentAlertScope } from "../agentAlertScope.ts";
 export { DEFAULT_HOST_NOTIFICATION_SETTINGS, REDACTED_NOTIFICATION_PREVIEW, isMutedByQuietHours, isQuietWindowActive, parseQuietHoursTime } from "../quietHours.ts";
 export {
   BUILT_IN_SKILLS,
@@ -135,6 +136,7 @@ export {
   DEFAULT_TEXT_GENERATION_MODEL_SELECTION,
   HOST_SETTINGS_ABSENT_BY_DEFAULT,
   effectiveAutomaticAccountSwitching,
+  effectiveRunningSessionSwitchPolicy,
   effectiveComputerUseEnabled,
   isBuiltInSkillDisabled,
   nextDisabledBuiltInSkills,

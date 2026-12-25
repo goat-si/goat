@@ -14,7 +14,7 @@ import { useNewThreadDraft } from "../newThreadDraft";
 // - # Pull requests: pluggable source slot with honest empty state until P3-G WS frames land
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
-import { useWebLocale, webT } from "../i18n/index.ts";
+import { useWebLocale, webT, type WebLocale } from "../i18n/index.ts";
 import { formatUnavailableSummary } from "../palette/SearchStatusFooter.tsx";
 import type {
   GlobalSkillEntry,
@@ -95,6 +95,8 @@ import {
   type ComposerPullRequestTriggerItem,
   type PullRequestSearchScope,
 } from "./useComposerPullRequestSource.ts";
+import { createRowKeeper } from "./keepEqualRows.ts";
+import { createMenuCardsSource, type MenuCardsSource } from "./menuCards.ts";
 import { basenameForChipPath } from "./composerChipNodes.tsx";
 import {
   buildUnifiedAtMentionItems,
@@ -157,6 +159,10 @@ const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = {};
 const NOOP_SUBSCRIBE = () => () => {};
 const GET_EMPTY_CARDS = () => EMPTY_CARDS;
 
+function hostCardsSource(client: NonNullable<ReturnType<typeof useOptionalHostClient>>): MenuCardsSource {
+  return createMenuCardsSource(client.subscribe, () => client.getSnapshot()?.state?.cards ?? EMPTY_CARDS);
+}
+
 /** Subscribes to HostClient cards ONLY while an `@` mention trigger is open and no override is supplied.
  * When idle (trigger closed), stays unsubscribed so 60fps streaming deltas and card updates never wake the composer. */
 function useOptionalHostCards(
@@ -170,10 +176,9 @@ function useOptionalHostCards(
     client !== null &&
     typeof client.subscribe === "function" &&
     typeof client.getSnapshot === "function";
-  const subscribe = shouldSubscribe ? client.subscribe : NOOP_SUBSCRIBE;
-  const getSnapshot = () =>
-    shouldSubscribe ? (client.getSnapshot()?.state?.cards ?? EMPTY_CARDS) : EMPTY_CARDS;
-  const live = useSyncExternalStore(subscribe, getSnapshot, GET_EMPTY_CARDS);
+  const [sourceFor] = useState(() => cacheLast(hostCardsSource));
+  const source = shouldSubscribe ? sourceFor(client) : null;
+  const live = useSyncExternalStore(source?.subscribe ?? NOOP_SUBSCRIBE, source?.getSnapshot ?? GET_EMPTY_CARDS, GET_EMPTY_CARDS);
   return override ?? live;
 }
 
@@ -244,30 +249,31 @@ function defaultEmptyMessage(
   query: string,
   hasPullRequestSource: boolean,
   showSkillsInSlashMenu: boolean,
+  locale: WebLocale,
 ): string {
   switch (kind) {
     case "pull-request":
       return hasPullRequestSource
         ? query.trim()
-          ? webT("composer.pr.noMatches", { query: query.trim() })
-          : webT("composer.pr.noneFound")
-        : webT("composer.pr.unconnected");
+          ? webT("composer.pr.noMatches", { query: query.trim() }, locale)
+          : webT("composer.pr.noneFound", undefined, locale)
+        : webT("composer.pr.unconnected", undefined, locale);
     case "slash-command":
       return query.trim()
         ? showSkillsInSlashMenu
-          ? webT("composer.noCommandSkillMatch", { query: query.trim() })
-          : webT("composer.noCommandMatch", { query: query.trim() })
+          ? webT("composer.noCommandSkillMatch", { query: query.trim() }, locale)
+          : webT("composer.noCommandMatch", { query: query.trim() }, locale)
         : showSkillsInSlashMenu
-          ? webT("composer.noCommandsSkills")
-          : webT("composer.noCommands");
+          ? webT("composer.noCommandsSkills", undefined, locale)
+          : webT("composer.noCommands", undefined, locale);
     case "skill":
-      return query.trim() ? webT("composer.noSkillsMatch", { query: query.trim() }) : webT("composer.noSkills");
+      return query.trim() ? webT("composer.noSkillsMatch", { query: query.trim() }, locale) : webT("composer.noSkills", undefined, locale);
     case "path":
       return query.trim()
-        ? webT("composer.noMentionsMatch", { query: query.trim() })
-        : webT("composer.searchMentions");
+        ? webT("composer.noMentionsMatch", { query: query.trim() }, locale)
+        : webT("composer.searchMentions", undefined, locale);
     default:
-      return webT("composer.noSuggestions");
+      return webT("composer.noSuggestions", undefined, locale);
   }
 }
 
@@ -481,11 +487,13 @@ export function useComposerTriggerSources(
   const effectiveComputerUseTargets =
     computerUseTargetsOverride !== undefined ? computerUseTargetsOverride : needsComputerUseTargets ? computerUseFeed.targets : null;
 
+  // Outside the builder below, so it stays the same function until a pick is recorded.
+  const usageLookup = (id: string) => mentionUsageSnapshot[id] ?? getMentionUsage(id);
+
   // React Compiler caches the items on every value read below; the builders take the locale, so a language switch
   // rebuilds them.
-  const items: ReadonlyArray<ComposerTriggerItem> = (() => {
+  const builtItems: ReadonlyArray<ComposerTriggerItem> = (() => {
     if (!trigger || (trigger.kind === "path" && draftMachine)) return [];
-    const usageLookup = (id: string) => mentionUsageSnapshot[id] ?? getMentionUsage(id);
     switch (trigger.kind) {
       case "path":
         return buildUnifiedAtMentionItems({
@@ -555,6 +563,8 @@ export function useComposerTriggerSources(
         ), ...issues.items];
     }
   })();
+  const [keepRows] = useState(() => createRowKeeper<ComposerTriggerItem>());
+  const items = keepRows(builtItems);
 
   const cuaLoading =
     computerUseTargetsOverride !== undefined
@@ -584,14 +594,15 @@ export function useComposerTriggerSources(
           locale,
         })
       : draftMachine && isPathTrigger
-        ? remoteSurfaceMessage(webT("composer.fileSearch"), draftMachine)
+        ? remoteSurfaceMessage(webT("composer.fileSearch", undefined, locale), draftMachine)
         : remoteSkillsMachine !== null && trigger?.kind === "skill" && items.length === 0
-          ? remoteSurfaceMessage(webT("composer.groupSkills"), remoteSkillsMachine)
+          ? remoteSurfaceMessage(webT("composer.groupSkills", undefined, locale), remoteSkillsMachine)
         : defaultEmptyMessage(
             trigger?.kind ?? null,
             trigger?.query ?? "",
             effectivePullRequests !== null && (pullRequests !== undefined || activePrPort !== null),
             showSkillsInSlashMenu,
+            locale,
           );
   const prSearchFailed =
     prQuery !== null &&

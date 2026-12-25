@@ -57,6 +57,7 @@ mod organize;
 mod peer_search;
 mod projects;
 mod provider_list;
+mod provider_list_compact;
 mod providers_worktrees;
 mod repo_map;
 mod schedules;
@@ -940,11 +941,16 @@ impl McpHost for McpSurface {
         self.mcp_report_result(caller, args).await
     }
 
-    async fn offload_thread(
+    async fn person_thread_command(
         &self,
         frame: goat2_contracts::ClientFrame,
     ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
-        crate::mcp::offload::offload_thread(self, frame).await
+        match frame {
+            goat2_contracts::ClientFrame::DeleteFinishedThreads { .. } => {
+                crate::mcp::thread_cleanup::command(self, frame).await
+            }
+            frame => crate::mcp::offload::offload_thread(self, frame).await,
+        }
     }
 
     fn resume_thread_moves(&self) {
@@ -1723,7 +1729,12 @@ impl McpHost for McpSurface {
         _caller: &Caller,
         args: crate::api::HostStatusArgs,
     ) -> SurfaceResult {
-        crate::mcp::host_status::execute(self, args).await
+        let compact = args.compact == Some(true);
+        let mut answer = crate::mcp::host_status::execute(self, args).await;
+        if compact {
+            goat2_host_ports::mcp::host_status_compact::compact_answer(&mut answer);
+        }
+        answer
     }
 
     async fn mcp_host_diagnostics(
@@ -1750,9 +1761,9 @@ impl McpHost for McpSurface {
             Err(SurfaceResult::Error { error }) => return Err(error),
             Err(_) => {}
         }
-        self.own_child(caller, &args.thread_id)
-            .map(|_| ())
-            .map_err(refusal)
+        let card = self.own_child(caller, &args.thread_id).map_err(refusal)?;
+        crate::core::scope_ceiling::refuse_wider_thread(self, caller, &card)?;
+        Ok(())
     }
 
     async fn queued_run_start(&self, caller: &Caller, args: QueuedRunStartArgs) -> SurfaceResult {
@@ -1775,6 +1786,9 @@ impl McpHost for McpSurface {
             Ok(c) => c,
             Err(e) => return *e,
         };
+        if let Err(refused) = crate::core::scope_ceiling::refuse_wider_thread(self, caller, &card) {
+            return refused.into();
+        }
         if card.archived_at.is_some() {
             let why = "the thread is archived; only the person can start its queue";
             return SurfaceResult::err(ErrorCode::PermissionDenied, "not_allowed", why, false);
@@ -2013,7 +2027,10 @@ impl McpHost for McpSurface {
         client_name: Option<&str>,
         has_native_code_mode: bool,
     ) {
-        if grant.client.is_some() {
+        if let Some(client) = &grant.client {
+            if let Some(name) = client_name {
+                crate::mcp::external_jobs::note_client_name(self, client, name);
+            }
             return;
         }
         self.mcp_state().code_mode_probes().record_mcp_initialize(
@@ -2306,6 +2323,9 @@ impl McpHost for McpSurface {
         if crate::mcp::project_secrets::handles(path) {
             return crate::mcp::project_secrets::handle_host(self, caller, path, args).await;
         }
+        if crate::mcp::external_jobs::handles(path) {
+            return crate::mcp::external_jobs::handle_host(self, caller, path, args).await;
+        }
         if crate::mcp::thread_groups::handles(path) {
             return crate::mcp::thread_groups::handle_host(self, caller, path, args).await;
         }
@@ -2349,9 +2369,9 @@ impl McpHost for McpSurface {
     async fn appearance_theme_read(
         &self,
         _caller: &Caller,
-        _args: crate::api::AppearanceThemeReadArgs,
+        args: crate::api::AppearanceThemeReadArgs,
     ) -> SurfaceResult {
-        crate::appearance::mcp::theme_read(self).await
+        crate::appearance::mcp::theme_read(self, args.css_offset).await
     }
 
     async fn appearance_theme_set(

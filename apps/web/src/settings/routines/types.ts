@@ -11,6 +11,7 @@ import type {
   WebhookTestEventResult,
   WebhookVerificationScheme,
 } from "./webhookPresets.ts";
+import { uiDateTimeFormat } from "../../uiDateTime.ts";
 
 export const MIN_ROUTINE_INTERVAL_MS = 60_000;
 
@@ -288,12 +289,12 @@ export function formatRoutineTimestamp(iso: string | null | undefined, locale: W
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return iso;
   try {
-    return new Intl.DateTimeFormat(locale, {
+    return uiDateTimeFormat({
       month: "short",
       day: "numeric",
       hour: "2-digit",
       minute: "2-digit",
-    }).format(parsed);
+    }, locale).format(parsed);
   } catch {
     return iso;
   }

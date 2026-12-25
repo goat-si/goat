@@ -25,15 +25,26 @@ use super::handoff::redact_handoff_text;
 use super::instructions_framing::{MessageSender, with_message_sender_note};
 
 /// The readiness behind `HostStatus.gitTextGeneration` and `EngineGitTextGenerator::available`.
+/// Every status feed asks on every wake, so it prepares no provider's home folder.
 pub fn providers_ready(providers: &Providers, settings: &SettingsStore) -> bool {
     providers.with_current(|list| list.is_some())
-        && text_generation_route(providers, settings).is_some()
+        && route_among(providers, settings, |id| providers.startable(id).is_ok()).is_some()
 }
 
 /// The background model this host runs now for git/PR text generation.
 pub fn text_generation_route(
     providers: &Providers,
     settings: &SettingsStore,
+) -> Option<ModelSelection> {
+    route_among(providers, settings, |id| {
+        providers.factory_for_start(id).is_ok()
+    })
+}
+
+fn route_among(
+    providers: &Providers,
+    settings: &SettingsStore,
+    starts: impl Fn(&str) -> bool,
 ) -> Option<ModelSelection> {
     let saved = settings.get().text_generation_model_selection;
     // Asking whether an instance can start prepares its home folder, so only those the route depends
@@ -60,9 +71,7 @@ pub fn text_generation_route(
         }
         let next = if ask_all { unknown.len() } else { 1 };
         for id in unknown.into_iter().take(next) {
-            asked
-                .entry(id)
-                .or_insert_with_key(|id| providers.factory_for_start(id).is_ok());
+            asked.entry(id).or_insert_with_key(|id| starts(id));
         }
     }
 }

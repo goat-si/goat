@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::api::{Caller, ErrorCode, SurfaceResult};
 use crate::core::Host;
+use crate::device::operations::png_dimensions;
 use crate::device::{
     AgentDeviceTargetInfo, DeviceCloseInput, DeviceError, DeviceHostStatus, DeviceHostSummary,
     DeviceOpenInput, DevicePlatform, DeviceScreenshot, DeviceServiceState, DeviceSession,
@@ -332,7 +333,10 @@ impl DeviceBackend for HostDeviceBackend<'_> {
         host_id: Option<&str>,
         device_id: &str,
     ) -> Result<DeviceScreenshot, DeviceError> {
-        self.host.devices().screenshot(host_id, device_id).await
+        self.host
+            .devices()
+            .screenshot_for_agent(host_id, device_id)
+            .await
     }
     fn local_host_base_url(&self) -> Option<String> {
         self.host.devices().local_host_base_url()
@@ -407,20 +411,6 @@ pub(crate) fn screenshot_failure_text(err: &DeviceError) -> String {
     } else {
         err.message.clone()
     }
-}
-
-/// Extract `(width, height)` from a PNG IHDR header (GOAT 1 `handlers.ts:339-349`).
-pub(crate) fn png_dimensions(png: &[u8]) -> (u32, u32) {
-    if png.len() < 24
-        || png[0..8] != [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
-        || &png[12..16] != b"IHDR"
-    {
-        return (0, 0);
-    }
-    (
-        u32::from_be_bytes([png[16], png[17], png[18], png[19]]),
-        u32::from_be_bytes([png[20], png[21], png[22], png[23]]),
-    )
 }
 
 fn resolve_host_id(
@@ -950,21 +940,23 @@ async fn handle_screenshot<B: DeviceBackend + ?Sized>(
                 err.retryable,
             ))
         })?;
-    let (pw, ph) = png_dimensions(&shot.bytes);
+    let (pw, ph) = png_dimensions(&shot.bytes).unwrap_or_default();
     let device_json = state
         .devices
         .iter()
         .find(|d| d.host_id == target.host_id && d.id == target.device_id)
         .and_then(|d| serde_json::to_value(d).ok())
         .unwrap_or_else(|| json!({ "id": target.device_id, "hostId": target.host_id }));
+    let image_ref = crate::util::new_id("device-screenshot");
     Ok(SurfaceResult::Ok {
         value: json!({
             "device": device_json,
+            "imageRef": image_ref,
             "screenshot": { "mimeType": shot.mime_type, "width": shot.width.unwrap_or(pw), "height": shot.height.unwrap_or(ph) }
         }),
         meta: None,
         images: vec![AppImage {
-            image_ref: format!("device-screenshot-{}", target.device_id),
+            image_ref,
             mime_type: shot.mime_type,
             bytes: shot.bytes,
         }],

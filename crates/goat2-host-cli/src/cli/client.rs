@@ -856,6 +856,7 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         ),
         CliCommand::Doctor(cmd) => super::domains::history_cmd::execute_doctor(data_dir, cmd).await,
         CliCommand::Storage(cmd) => super::domains::storage_cmd::execute(data_dir, cmd).await,
+        CliCommand::Dispatch(cmd) => super::domains::dispatch_cmd::execute(data_dir, cmd).await,
         CliCommand::Import(cmd) => super::domains::history_cmd::execute_import(data_dir, cmd).await,
         CliCommand::Auth(_) => CliOutcome::error(
             "unsupported_dispatch",
@@ -868,6 +869,10 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         CliCommand::ThreadWait(_) => CliOutcome::error(
             "unsupported_dispatch",
             "wait commands must be executed via cli::domains::wait_cmd::execute_output",
+        ),
+        CliCommand::ThreadDeleteFinished(_) => CliOutcome::error(
+            "unsupported_dispatch",
+            "delete-finished must be executed via cli::domains::thread_cleanup_cmd::execute_output",
         ),
         CliCommand::Board(_) => CliOutcome::error(
             "unsupported_dispatch",

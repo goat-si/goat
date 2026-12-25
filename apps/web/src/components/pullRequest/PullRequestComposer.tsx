@@ -7,6 +7,8 @@ import { PullRequestMarkdownTextarea } from "./PullRequestMarkdownTextarea";
 import { PullRequestReviewContext } from "./PullRequestReviewContext";
 import { PullRequestReviewForm } from "./PullRequestReviewForm";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { useWebT } from "../../i18n/index";
+import "../../i18n/groups/prDetail";
 
 // React Compiler cannot compile a component holding try/finally, so the post runs in this module function.
 async function postComposerComment(
@@ -28,6 +30,7 @@ export function PullRequestComposer({ canComment, followUp, disabled, uncertain,
   body: string; setBody: (body: string) => void;
   onSubmit: (body: string, action: "comment" | "close" | "reopen") => Promise<boolean>;
 }) {
+  const t = useWebT();
   const [open, setOpen] = useState(false);
   const [requestedMode, setRequestedMode] = useState<"comment" | "review">("comment");
   const review = useContext(PullRequestReviewContext);
@@ -45,12 +48,12 @@ export function PullRequestComposer({ canComment, followUp, disabled, uncertain,
     await postComposerComment(text, action, { busy, onSubmit, setOpen, setSubmitting, setArmed });
   };
   return <Popover open={open} onOpenChange={(next) => { if (next) setRequestedMode(pendingComments ? "review" : "comment"); setOpen(next); }}>
-    <PopoverTrigger render={<Button size="icon" variant="glass" />} aria-label={pendingComments ? `Review pull request, ${pendingComments} ${pendingComments === 1 ? "comment" : "comments"} pending` : canComment ? "Comment on pull request" : "Review pull request"}><MessageSquareIcon className="size-4" />{pendingComments ? <span aria-hidden className="absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-info px-1 text-3xs font-semibold tabular-nums text-white">{pendingComments}</span> : null}</PopoverTrigger>
-    <PopoverPopup keepMounted side="top" align="end" sideOffset={8} width="lg" initialFocus={commentRef} aria-label="Pull request composer">
-      <div className="mb-3 flex items-center justify-between gap-2">{canComment && canReview ? <ToggleGroup aria-label="Composer mode" variant="segmented" value={[mode]} onValueChange={(next) => { if (next[0] === "comment" || next[0] === "review") setRequestedMode(next[0]); }}><Toggle value="comment">Comment</Toggle><Toggle value="review">{pendingComments ? `Review (${pendingComments})` : "Review"}</Toggle></ToggleGroup> : <PopoverTitle>{mode === "review" ? "Review pull request" : "Comment on pull request"}</PopoverTitle>}<PopoverClose render={<Button size="icon-xs" variant="ghost" />} aria-label="Close composer"><XIcon className="size-3.5" /></PopoverClose></div>
+    <PopoverTrigger render={<Button size="icon" variant="glass" />} aria-label={pendingComments ? t(pendingComments === 1 ? "prDetail.reviewCommentsPendingOne" : "prDetail.reviewCommentsPendingOther", { count: pendingComments }) : t(canComment ? "prDetail.commentOnPr" : "prDetail.reviewPr")}><MessageSquareIcon className="size-4" />{pendingComments ? <span aria-hidden className="absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-info px-1 text-3xs font-semibold tabular-nums text-white">{pendingComments}</span> : null}</PopoverTrigger>
+    <PopoverPopup keepMounted side="top" align="end" sideOffset={8} width="lg" initialFocus={commentRef} aria-label={t("prDetail.composer")}>
+      <div className="mb-3 flex items-center justify-between gap-2">{canComment && canReview ? <ToggleGroup aria-label={t("prDetail.composerMode")} variant="segmented" value={[mode]} onValueChange={(next) => { if (next[0] === "comment" || next[0] === "review") setRequestedMode(next[0]); }}><Toggle value="comment">{t("prDetail.comment")}</Toggle><Toggle value="review">{pendingComments ? t("prDetail.reviewCount", { count: pendingComments }) : t("prDetail.review")}</Toggle></ToggleGroup> : <PopoverTitle>{t(mode === "review" ? "prDetail.reviewPr" : "prDetail.commentOnPr")}</PopoverTitle>}<PopoverClose render={<Button size="icon-xs" variant="ghost" />} aria-label={t("prDetail.closeComposer")}><XIcon className="size-3.5" /></PopoverClose></div>
       {canReview ? <div hidden={mode !== "review"}><PullRequestReviewForm onSubmitted={() => setOpen(false)} /></div> : null}
-      {canComment ? <div hidden={mode !== "comment"} className="space-y-2"><PullRequestMarkdownTextarea ref={commentRef} completionScope={null} disabled={submitting || disabled} value={body} rows={3} placeholder="Leave a comment" aria-label="Comment on this pull request" onValueChange={setBody} onKeyDown={(event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && !event.repeat && !event.nativeEvent.isComposing) { event.preventDefault(); void submit("comment"); } }} />
-        <div className="flex flex-wrap justify-end gap-2">{followUp ? <Button size="xs" variant={followUp === "close" ? "destructive-outline" : "outline"} disabled={!body.trim() || submitting || disabled || uncertain || !canComment} onClick={() => { if (followUp === "close" && !armed) { setArmed(true); return; } void submit(followUp); }}>{followUp === "close" ? armed ? "Confirm close?" : "Close with comment" : "Reopen with comment"}</Button> : null}<Button size="xs" variant="outline" disabled={!body.trim() || submitting || disabled || uncertain || !canComment} onClick={() => void submit("comment")}><SendIcon className="size-3.5" />{submitting ? "Posting..." : "Comment"}</Button></div>
+      {canComment ? <div hidden={mode !== "comment"} className="space-y-2"><PullRequestMarkdownTextarea ref={commentRef} completionScope={null} disabled={submitting || disabled} value={body} rows={3} placeholder={t("prDetail.leaveComment")} aria-label={t("prDetail.commentOnThisPr")} onValueChange={setBody} onKeyDown={(event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && !event.repeat && !event.nativeEvent.isComposing) { event.preventDefault(); void submit("comment"); } }} />
+        <div className="flex flex-wrap justify-end gap-2">{followUp ? <Button size="xs" variant={followUp === "close" ? "destructive-outline" : "outline"} disabled={!body.trim() || submitting || disabled || uncertain || !canComment} onClick={() => { if (followUp === "close" && !armed) { setArmed(true); return; } void submit(followUp); }}>{t(followUp === "close" ? armed ? "pullRequestPanel.confirmClose" : "prDetail.closeWithComment" : "prDetail.reopenWithComment")}</Button> : null}<Button size="xs" variant="outline" disabled={!body.trim() || submitting || disabled || uncertain || !canComment} onClick={() => void submit("comment")}><SendIcon className="size-3.5" />{t(submitting ? "prDetail.posting" : "prDetail.postComment")}</Button></div>
       </div> : null}
     </PopoverPopup>
   </Popover>;

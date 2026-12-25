@@ -778,6 +778,37 @@ impl Providers {
         result
     }
 
+    /// Lets no provider install or removal start again and answers true, unless one runs now or `others`
+    /// (the updater's own installs) refuses: then nothing changes (#7237).
+    pub fn close_installs(&self, others: impl FnOnce() -> bool) -> bool {
+        let Ok(mut closed) = self.installs_closed.try_lock() else {
+            return false;
+        };
+        let installing = (self.state.lock().unwrap_or_else(|p| p.into_inner()))
+            .installs
+            .values()
+            .any(|s| install_running(&s.phase));
+        let removing = !(self.removing.lock().unwrap_or_else(|p| p.into_inner())).is_empty();
+        if installing || removing || !others() {
+            return false;
+        }
+        *closed = true;
+        true
+    }
+
+    /// Held while an install or a removal starts. Refused once the host is stopping for its own update.
+    pub(super) async fn admit_install(
+        &self,
+    ) -> Result<tokio::sync::MutexGuard<'_, bool>, ProviderRefusal> {
+        let closed = self.installs_closed.lock().await;
+        if *closed {
+            return Err(ProviderRefusal::NotAvailable(
+                "GOAT is stopping for its own update. Try again when it is back.".into(),
+            ));
+        }
+        Ok(closed)
+    }
+
     /// `provider_install_start` (per driver): a running install of the driver is returned.
     pub async fn install_start(
         &self,
@@ -805,29 +836,47 @@ impl Providers {
         if let Some(running) = running {
             return Ok(running);
         }
+        // Taken only when an installer starts: the check before it may last a while.
+        let _open;
         let (tx, rx) = mpsc::unbounded_channel();
         let state = match self.install_recipe(&instance, factory.as_ref()) {
             Some(recipe) => {
                 // A repair goes into the npm install the check found, when it is provably one.
-                let known = (self.state.lock().expect("providers").probes)
-                    .get(instance_id)
-                    .filter(|p| install_known(p) == Some(true))
-                    .cloned();
+                let last = self.last_probe(instance_id);
+                let missing = last.as_ref().and_then(install_known) == Some(false);
+                let seems_here = missing && install_recipes::is_on_host_path(recipe);
+                if (self.is_installed_after_all(host, instance_id, seems_here)).await {
+                    let state = Self::already_installed(recipe);
+                    self.record_install(host, &instance.driver, state.clone())?;
+                    return Ok(state);
+                }
+                // The check just made may have found a copy that does not start.
+                let last = self.last_probe(instance_id);
+                let known = last.filter(|p| install_known(p) == Some(true));
                 let found = known.as_ref().and_then(|p| p.binary_path.clone());
                 // A self-updating CLI's installer would end at once over an installed copy and
                 // change nothing: say so instead of reporting a reinstall that never happened.
                 if let Some(why) = install_recipes::reinstall_refusal(recipe, known.is_some()) {
                     return Err(ProviderRefusal::Invalid(why));
                 }
-                install_recipes::start_for_host(
-                    &self.recipe_installs,
-                    recipe,
-                    install_recipes::repair_prefix(recipe, found.as_deref()),
-                    tx,
-                )
-                .map_err(ProviderRefusal::Internal)?
+                let prefix = install_recipes::repair_prefix(recipe, found.as_deref());
+                let other = (found.as_deref().zip(install_recipes::npm_package(recipe)))
+                    .filter(|_| prefix.is_none())
+                    .and_then(|(at, npm)| install_recipes::manager_command(Path::new(at), npm));
+                if let Some(command) = other {
+                    return Err(ProviderRefusal::Invalid(format!(
+                        "{} was not installed with npm here, so GOAT does not change it. Run this in a terminal: {command}",
+                        recipe.display_name
+                    )));
+                }
+                _open = self.admit_install().await?;
+                install_recipes::start_for_host(&self.recipe_installs, recipe, prefix, tx)
+                    .map_err(ProviderRefusal::Internal)?
             }
-            None => bounded(factory.install_start(None, tx)).await?,
+            None => {
+                _open = self.admit_install().await?;
+                bounded(factory.install_start(None, tx)).await?
+            }
         };
         self.record_install(host, &instance.driver, state.clone())?;
         let watching = host.clone_host();

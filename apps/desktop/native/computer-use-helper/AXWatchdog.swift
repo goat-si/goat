@@ -105,12 +105,13 @@ enum AXIPC {
   private static let messagingShare = 0.9
 
   private static func run<T>(
-    _ element: AXUIElement, _ op: String, _ nothing: T, _ work: @escaping () -> (AXError, T)
+    _ element: AXUIElement, _ op: String, _ nothing: T, timeoutMs: Int = AXWatchdog.defaultTimeoutMs,
+    _ work: @escaping () -> (AXError, T)
   ) -> (AXError, T) {
     var pid: pid_t = 0
     _ = AXUIElementGetPid(element, &pid)
-    let result = AXWatchdog.shared.call(pid: pid, op: op) { () -> (AXError, T) in
-      limitMessaging(element)
+    let result = AXWatchdog.shared.call(pid: pid, op: op, timeoutMs: timeoutMs) { () -> (AXError, T) in
+      limitMessaging(element, timeoutMs: timeoutMs)
       return work()
     }
     switch result {
@@ -119,19 +120,42 @@ enum AXIPC {
     }
   }
 
-  static func limitMessaging(_ element: AXUIElement) {
+  static func limitMessaging(_ element: AXUIElement, timeoutMs: Int = AXWatchdog.defaultTimeoutMs) {
     _ = AXUIElementSetMessagingTimeout(
-      element, Float(Double(AXWatchdog.defaultTimeoutMs) * messagingShare / 1_000))
+      element, Float(Double(AXWatchdog.clampedTimeout(timeoutMs)) * messagingShare / 1_000))
   }
 
-  static func copy(_ element: AXUIElement, _ name: String, _ value: inout CFTypeRef?) -> AXError {
-    let (error, read) = run(element, name, CFTypeRef?.none) {
+  static func copy(
+    _ element: AXUIElement, _ name: String, _ value: inout CFTypeRef?,
+    timeoutMs: Int = AXWatchdog.defaultTimeoutMs
+  ) -> AXError {
+    let (error, read) = run(element, name, CFTypeRef?.none, timeoutMs: timeoutMs) {
       var out: CFTypeRef?
       let error = AXUIElementCopyAttributeValue(element, name as CFString, &out)
       return (error, out)
     }
     value = read
     return error
+  }
+
+  static func isSettable(
+    _ element: AXUIElement, _ name: String, timeoutMs: Int = AXWatchdog.defaultTimeoutMs
+  ) -> Bool {
+    let (error, settable) = run(element, name, false, timeoutMs: timeoutMs) {
+      var out: DarwinBoolean = false
+      let error = AXUIElementIsAttributeSettable(element, name as CFString, &out)
+      return (error, out.boolValue)
+    }
+    return error == .success && settable
+  }
+
+  static func set(
+    _ element: AXUIElement, _ name: String, _ value: CFTypeRef,
+    timeoutMs: Int = AXWatchdog.defaultTimeoutMs
+  ) -> AXError {
+    run(element, name, (), timeoutMs: timeoutMs) {
+      (AXUIElementSetAttributeValue(element, name as CFString, value), ())
+    }.0
   }
 
   static func copyParameterized(

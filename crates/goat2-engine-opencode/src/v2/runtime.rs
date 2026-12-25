@@ -337,18 +337,16 @@ pub(super) async fn connect_with(
 /// runtime.ts:70-83: the owned server's environment.
 fn owned_launch(options: &Options, deadline: Instant) -> OwnedLaunch {
     let mut env_set = Vec::new();
-    if options.skill_dirs.iter().any(|dir| !dir.trim().is_empty()) {
-        let base = options
-            .launch
-            .as_ref()
-            .and_then(|launch| launch.spec.env.get("OPENCODE_CONFIG_CONTENT"))
-            .cloned()
-            .or_else(|| std::env::var("OPENCODE_CONFIG_CONTENT").ok())
-            .unwrap_or_else(|| "{}".into());
-        env_set.push((
-            "OPENCODE_CONFIG_CONTENT".to_owned(),
-            config_content::resolve(&base, &options.skill_dirs),
-        ));
+    let base = options
+        .launch
+        .as_ref()
+        .and_then(|launch| launch.spec.env.get("OPENCODE_CONFIG_CONTENT"))
+        .cloned()
+        .or_else(|| std::env::var("OPENCODE_CONFIG_CONTENT").ok())
+        .unwrap_or_else(|| "{}".into());
+    let content = config_content::resolve(&base, &options.skill_dirs);
+    if content != base || options.skill_dirs.iter().any(|dir| !dir.trim().is_empty()) {
+        env_set.push(("OPENCODE_CONFIG_CONTENT".to_owned(), content));
     }
     OwnedLaunch {
         cwd: options.cwd.clone(),

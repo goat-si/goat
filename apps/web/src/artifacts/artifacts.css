@@ -44,8 +44,6 @@ html.dark .artifact-viewer { --artifact-paper: var(--fg-primary); }
 .artifact-viewer-title-row .artifact-pin:hover,
 .artifact-viewer-title-row .artifact-icon-action:hover { background: var(--surface-row-hover); }
 .artifact-viewer-title-row .artifact-version-picker select { border-color: transparent; }
-.artifact-viewer-controls:empty { display: none; }
-
 .artifact-viewer-title-row input {
   background: var(--surface-code-well);
   border: 0.0625rem solid var(--border-subtle);
@@ -84,13 +82,6 @@ html.dark .artifact-viewer { --artifact-paper: var(--fg-primary); }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.artifact-viewer-controls {
-  align-items: center;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
 }
 
 .artifact-segmented { flex: none; }
@@ -165,11 +156,6 @@ html.dark .artifact-viewer { --artifact-paper: var(--fg-primary); }
 :is(.artifact-segment, .artifact-restore, .artifact-primary, .artifact-pin, .artifact-version-picker select):focus-visible {
   outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 2px;
-}
-
-:is(.artifact-action, .artifact-filter-star, .artifact-filter-trigger, .artifact-recent button, .artifact-bulk-bar button, .artifact-list-heading button):focus-visible {
-  outline: 2px solid var(--goat2-focus-ring);
-  outline-offset: -2px;
 }
 
 /* Header actions that fold into More on a narrow viewer, and the More items that stand in for them. */
@@ -370,61 +356,6 @@ html.dark .artifact-viewer { --artifact-paper: var(--fg-primary); }
   width: 1px;
 }
 
-/* Artifacts destination: the sidebar list (flat rows, CSS-only hover, keycap for the open row) and the well. */
-.artifact-list {
-  display: flex;
-  flex: 1 1 0%;
-  flex-direction: column;
-  min-height: 0;
-}
-
-.artifact-list-search {
-  align-items: center;
-  display: flex;
-  padding: 0 0.5rem 0.5rem;
-  position: relative;
-}
-
-.artifact-search-icon { color: var(--fg-muted); flex: none; }
-.artifact-list-search input { flex: 1 1 0; min-width: 0; }
-.artifact-filter-star, .artifact-filter-trigger {
-  align-items: center;
-  background: transparent;
-  border: 0;
-  border-radius: var(--radius-mark);
-  color: var(--fg-muted);
-  cursor: pointer;
-  display: inline-flex;
-  flex: none;
-  justify-content: center;
-  padding: 0.375rem;
-  position: relative;
-  transition: background-color 90ms ease-out, color 90ms ease-out;
-}
-.artifact-filter-star:hover, .artifact-filter-trigger:hover { background: var(--surface-row-hover); color: var(--fg-primary); transition-duration: 0ms; }
-.artifact-filter-trigger [data-artifact-filter-badge] {
-  background: var(--fg-primary);
-  border-radius: 50%;
-  height: 0.375rem;
-  position: absolute;
-  right: 0.125rem;
-  top: 0.125rem;
-  width: 0.375rem;
-}
-.artifact-filter-popover {
-  background: var(--surface-popover);
-  border: var(--hairline-width, 1px) solid var(--border-subtle);
-  border-radius: var(--radius-menu);
-  box-shadow: 0 0.25rem 1rem var(--bevel-contact-shadow);
-  padding: 0.5rem;
-  position: absolute;
-  left: 0.5rem;
-  right: 0.5rem;
-  top: 100%;
-  width: auto;
-  z-index: 30;
-}
-
 [data-artifact-body="preview"][data-artifact-kind="markdown"] [data-artifact-text] {
   box-sizing: border-box;
   margin-inline: auto;
@@ -453,111 +384,12 @@ html.dark .artifact-viewer { --artifact-paper: var(--fg-primary); }
 [data-artifact-body="code"] > .artifact-viewer-scroll { padding: 1rem 1.5rem; }
 [data-artifact-body="preview"][data-artifact-kind="code"] > .artifact-viewer-scroll { padding: 1rem 1.5rem; }
 
-.artifact-list-filters {
-  display: grid;
-  gap: 0.375rem;
-  min-width: 0;
-  padding: 0 0.5rem 0.5rem;
-}
-
-.artifact-kind-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.125rem;
-  min-width: 0;
-}
-
-.artifact-list-filters .artifact-kind-filters button {
-  padding: 0.25rem 0.2rem;
-}
-
-.artifact-filter-row {
-  display: flex;
-  flex-direction: column;
-  gap: 0.375rem;
-  min-width: 0;
-}
-
-.artifact-filter-row select {
-  flex: 1 1 0;
-  padding-inline: 0.125rem;
-  width: 100%;
-}
-
-.artifact-filter-row select:first-child:not(:last-child) {
-  flex-grow: 1.2;
-}
-
-.artifact-filter-star[aria-pressed="true"] {
-  background: var(--surface-row-hover);
-  border-color: var(--fg-secondary);
-}
-
-.artifact-kind-filters button[aria-pressed="true"] {
-  background: var(--surface-row-hover);
-  border-color: var(--fg-secondary);
-}
-
-.artifact-filter-popover .artifact-kind-filters button {
-  background: transparent;
-  border-color: transparent;
-  font-size: 12px;
-  padding-inline: 0.125rem;
-}
-.artifact-filter-popover .artifact-kind-filters button:hover,
-.artifact-filter-popover .artifact-kind-filters button[aria-pressed="true"] { background: var(--surface-row-hover); }
-
-/* The shared popover positions the surface at its trigger, outside the scrolling sidebar. */
-[data-slot="popover-popup"].artifact-filter-popover {
-  background: var(--surface-popover) !important;
-  border: var(--hairline-width, 1px) solid var(--border-subtle);
-  border-radius: var(--radius-menu);
-  box-shadow: var(--goat2-overlay-shadow);
-  inset: auto;
-  padding: 0;
-  /* Aligned to the filter button at the sidebar's right edge: narrow enough to stay over the sidebar, off the rail. */
-  width: 13rem;
-}
-.artifact-filter-popover .artifact-list-filters { gap: 0.125rem; padding: 0.625rem; }
-.artifact-filter-label { color: var(--fg-muted); font-size: 12px; font-weight: 600; padding: 0.25rem 0.5rem; }
-.artifact-filter-popover .artifact-kind-filters { display: grid; gap: 0; grid-template-columns: 1fr 1fr; }
-.artifact-filter-popover .artifact-kind-filters button {
-  align-items: center; border: 0; border-radius: var(--radius-control); color: var(--fg-primary); display: flex;
-  font-size: 12px; justify-content: space-between; min-width: 0; padding: 0.375rem 0.5rem; text-align: left;
-}
-.artifact-filter-popover .artifact-filter-row { align-items: center; border-radius: var(--radius-control); display: flex; flex-direction: row; gap: 0.5rem; padding: 0.25rem 0.5rem; }
-.artifact-filter-popover .artifact-filter-row { transition: background-color 90ms ease-out; }
-.artifact-filter-popover .artifact-filter-row:hover { background: var(--surface-row-hover); transition-duration: 0ms; }
-.artifact-filter-popover .artifact-filter-row > span { color: var(--fg-muted); flex: none; font-size: 12px; font-weight: 600; }
-.artifact-filter-popover .artifact-filter-row select { background-color: transparent; background-position: right center; background-repeat: no-repeat; border: 0; box-shadow: none; color: var(--fg-primary); font-size: 12px; min-width: 0; padding: 0.25rem 1rem 0.25rem 0.25rem; text-align: right; }
-.artifact-filter-popover .artifact-filter-reset { background: transparent; border: 0; color: var(--fg-secondary); font-size: 12px; justify-self: start; padding: 0.375rem 0.5rem; }
-.artifact-bulk-bar { align-items: center; display: flex; flex-wrap: wrap; gap: 0.25rem; padding: 0.5rem; }
-.artifact-bulk-bar button { background: transparent; border: 0; border-radius: var(--radius-mark); color: var(--fg-secondary); font: inherit; padding: 0.25rem; transition: background-color 90ms ease-out; }
-.artifact-bulk-bar button:hover { background: var(--surface-row-hover); transition-duration: 0ms; }
-
-.artifact-list-skeleton {
-  display: grid;
-  gap: 0.5rem;
-  margin-top: 0.75rem;
-}
-
-.artifact-list-skeleton span {
-  background: var(--surface-row-hover);
-  border-radius: var(--radius-mark);
-  height: 1.5rem;
-}
-
 .artifact-list-select-row {
   align-items: center;
   display: flex;
   min-width: 0;
   position: relative;
   width: 100%;
-}
-
-.artifact-list-select-row .artifact-list-row {
-  flex: 1 1 auto;
-  min-width: 0;
 }
 
 /* Select mode's checkboxes are controls, so they take the ink, not the browser's accent hue. */
@@ -653,34 +485,6 @@ html.dark .artifact-viewer { --artifact-paper: var(--fg-primary); }
   flex: none;
 }
 
-.artifact-list-row-title-line {
-  align-items: center;
-  display: flex;
-  gap: 0.25rem;
-  min-width: 0;
-}
-
-.artifact-list-filters select,
-.artifact-list-filters button {
-  background: var(--surface-code-well);
-  border: 0.0625rem solid var(--border-subtle);
-  border-radius: var(--radius-mark);
-  color: var(--fg-primary);
-  font: inherit;
-  min-width: 0;
-  padding: 0.375rem;
-}
-
-.artifact-list-filters label {
-  color: var(--fg-secondary);
-  line-height: 1.5;
-}
-
-.artifact-list-filters button:hover,
-.artifact-list-filters select:hover {
-  background: var(--surface-row-hover);
-}
-
 .artifact-action,
 .artifact-delete-confirm button {
   background: transparent;
@@ -744,10 +548,6 @@ html.dark .artifact-viewer { --artifact-paper: var(--fg-primary); }
   color: var(--fg-primary);
   line-height: 1.5;
   padding: 0.75rem;
-}
-
-.artifact-delete-confirm .artifact-delete-confirm-action {
-  color: var(--signal-danger-text, var(--goat2-danger));
 }
 
 /* Inline edit: one toolbar, the latest text when asked for, then the draft in the code font filling the body. */
@@ -825,210 +625,6 @@ html.dark .artifact-viewer { --artifact-paper: var(--fg-primary); }
 
 .artifact-edit textarea:focus-visible { border-color: var(--border-strong); }
 
-.artifact-list-search input {
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-control);
-  box-sizing: border-box;
-  color: var(--fg-primary);
-  font: inherit;
-  font-size: 13px;
-  height: 32px;
-  padding: 0 8px;
-  width: 100%;
-}
-
-.artifact-list-search input:hover,
-.artifact-list-search input:focus-visible {
-  background: var(--surface-row-hover);
-}
-
-.artifact-list-search input:focus-visible {
-  outline: 2px solid var(--goat2-focus-ring);
-  outline-offset: -2px;
-}
-
-.artifact-list-heading {
-  align-items: center;
-  color: var(--fg-muted);
-  display: flex;
-  font-size: 12px;
-  font-weight: 500;
-  gap: 0.375rem;
-  line-height: 16px;
-  padding: 4px 8px;
-}
-
-.artifact-list-heading button {
-  background: transparent;
-  border: 0;
-  border-radius: var(--radius-mark);
-  color: var(--fg-secondary);
-  font: inherit;
-  margin-left: auto;
-  padding: 0.25rem 0.375rem;
-  transition: background-color 90ms ease-out;
-}
-
-.artifact-list-heading button:hover {
-  background: var(--surface-row-hover);
-  transition-duration: 0ms;
-}
-
-.artifact-list-count {
-  font-variant-numeric: tabular-nums;
-}
-
-.artifact-list-scroll {
-  flex: 1 1 0%;
-  min-height: 0;
-  overflow-y: auto;
-  padding-bottom: 12px;
-}
-
-.artifact-list-machine-label {
-  color: var(--fg-secondary);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 16px;
-  padding: 10px 8px 2px;
-}
-
-.artifact-list-project-label {
-  color: var(--fg-muted);
-  font-size: 12px;
-  line-height: 16px;
-  overflow: hidden;
-  padding: 8px 8px 2px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.artifact-list-row {
-  align-items: flex-start;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-row);
-  box-sizing: border-box;
-  color: var(--fg-primary);
-  cursor: pointer;
-  display: flex;
-  font: inherit;
-  gap: 8px;
-  padding: 6px 8px;
-  text-align: left;
-  transition: background-color 90ms ease-out;
-  width: 100%;
-}
-
-.artifact-list-row:hover {
-  background: var(--surface-row-hover);
-  transition-duration: 0ms;
-}
-
-.artifact-list-row[aria-current="true"] { background: var(--surface-row-selected); }
-
-.artifact-list-row:focus-visible {
-  outline: 2px solid var(--goat2-focus-ring);
-  /* Inside the scrolling list an outside ring is clipped to its corners. */
-  outline-offset: -2px;
-}
-
-.artifact-list-row-icon {
-  color: var(--fg-muted);
-  display: inline-flex;
-  padding-top: 2px;
-}
-
-.artifact-list-row-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.artifact-list-row-title {
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 18px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.artifact-list-row-meta {
-  color: var(--fg-faint);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  line-height: 16px;
-  /* ROW-TRUNCATE-01: one meta line in a narrow sidebar, never "3 hours / ago". */
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.artifact-list-row[aria-current="true"] .artifact-list-row-meta {
-  color: var(--fg-muted);
-}
-
-.artifact-list-state {
-  color: var(--fg-muted);
-  font-size: 12px;
-  line-height: 16px;
-  padding: 6px 8px;
-}
-
-.artifact-well {
-  display: flex;
-  flex: 1 1 0%;
-  flex-direction: column;
-  min-height: 0;
-  min-width: 0;
-}
-
-.artifact-well-empty {
-  align-items: center;
-  color: var(--fg-muted);
-  display: flex;
-  flex: 1 1 0%;
-  flex-direction: column;
-  gap: 6px;
-  justify-content: center;
-  padding: 24px;
-  text-align: center;
-}
-
-.artifact-recent {
-  align-self: center;
-  display: grid;
-  gap: 0.125rem;
-  margin: auto;
-  max-width: 30rem;
-  width: 100%;
-}
-.artifact-recent h2 { color: var(--fg-muted); font-size: max(12px, 0.75rem); font-weight: 500; line-height: 1rem; margin: 0 0 0.375rem; padding: 0 0.5rem; }
-.artifact-recent button {
-  align-items: flex-start;
-  background: transparent;
-  border: 0;
-  border-radius: var(--radius-control);
-  color: var(--fg-primary);
-  cursor: pointer;
-  display: flex;
-  font: inherit;
-  gap: 0.5rem;
-  padding: 0.4375rem 0.5rem;
-  text-align: left;
-  transition: background-color 90ms ease-out;
-}
-.artifact-recent button:hover { background: var(--surface-row-hover); transition-duration: 0ms; }
-.artifact-recent-row .artifact-list-row-text { flex: 1 1 auto; }
-.artifact-recent-machine {
-  color: var(--fg-faint);
-  flex: none;
-  font-size: max(12px, 0.75rem);
-  line-height: 1.125rem;
-}
-
 .artifact-rail-item {
   align-items: center;
   border-radius: var(--radius-control);
@@ -1068,11 +664,6 @@ html.dark .artifact-viewer { --artifact-paper: var(--fg-primary); }
 [data-artifacts-page-panel] [data-right-panel="artifact"],
 [data-artifacts-page-panel] .artifact-viewer {
   background: var(--surface-well);
-}
-
-.artifact-list-footer {
-  flex-shrink: 0;
-  padding: 0 8px;
 }
 
 /* Viewer polish (owner 2026-12-12): a calm header (kind badge, version stepper), one slim toolbar row for the view's own
@@ -1345,7 +936,7 @@ html.dark .artifact-viewer { --artifact-paper: var(--fg-primary); }
   background: var(--surface-code-well);
 }
 .artifact-viewport[data-viewport="mobile"] .artifact-frame-stack {
-  border-radius: 18px;
+  border-radius: calc(var(--radius-card) + 2px);
   box-shadow: 0 1px 2px var(--bevel-contact-shadow), 0 10px 28px var(--bevel-contact-shadow);
   flex: 1 1 0%;
   margin: 1.25rem auto;
@@ -1408,3 +999,7 @@ html.dark .artifact-viewer { --artifact-paper: var(--fg-primary); }
   scrollbar-width: thin;
 }
 
+/* The purpose picker in an artifact's menu: one line in the menu's own rhythm. */
+.artifact-menu-purpose { align-items: center; color: var(--fg-primary); display: flex; font-size: 13px; gap: 0.5rem; justify-content: space-between; padding: 0.25rem 0.5rem; }
+.artifact-menu-purpose select { background: transparent; border: 1px solid var(--border-subtle); border-radius: var(--radius-mark); color: var(--fg-secondary); font: inherit; max-width: 9rem; padding: 0.125rem 0.25rem; }
+.artifact-menu-purpose select:focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: -1px; }

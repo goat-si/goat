@@ -5,6 +5,7 @@ import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.features.bots.face.ThreadFaceFacts
 import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.features.threads.launched.ExternalJobRef
 
 /**
  * Core workspace presentation models projected across the [GoatCoreClient] seam.
@@ -136,8 +137,17 @@ data class ThreadSummary(
     val isSettled: Boolean = false,
     val snoozedUntilEpochMs: Long? = null,
     val providerId: String? = null,
+    /** The external job this thread works for, on the computer that sent the card. */
+    val externalJob: ExternalJobRef? = null,
     /** What a bot's face reads from the card. Null for a card from this phone's cache. */
     val face: ThreadFaceFacts? = null,
+    /**
+     * When the thread last had a message or a run, as its card says. Only cards set it: [updatedEpochMs] also moves with a
+     * rename in a replayed log. Null before the first message and when the card has no readable time.
+     */
+    val lastActivityAtMs: Long? = null,
+    /** When a bot's chat was created. Null for other threads and when the card does not say. */
+    val createdAtMs: Long? = null,
 )
 
 data class ThreadPageCursor(

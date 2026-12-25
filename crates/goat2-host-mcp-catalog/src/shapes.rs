@@ -613,10 +613,16 @@ mod tests {
     #[test]
     fn misfit_names_the_argument_and_the_shape_it_needs() {
         let schema = &entry("thread.launch").unwrap()["inputSchema"];
-        let map_options = json!({"title": "t", "modelSelection": {"instanceId": "codex", "model": "m", "options": {"reasoningEffort": "xhigh"}}});
-        let (arg, want) = misfit(schema, &map_options).unwrap();
+        let options = |options: Value| json!({"title": "t", "modelSelection": {"instanceId": "codex", "model": "m", "options": options}});
+        for fits in [
+            json!({"reasoningEffort": "xhigh"}),
+            json!([{"id": "reasoningEffort", "value": "xhigh"}]),
+        ] {
+            assert_eq!(misfit(schema, &options(fits)), None);
+        }
+        let (arg, want) = misfit(schema, &options(json!("high"))).unwrap();
         assert_eq!(arg, "modelSelection.options");
-        assert_eq!(want, "[{id, value}]");
+        assert_eq!(want, "[{id, value}] | {id: string|boolean}");
         let unknown = json!({"title": "t", "SECRET_KEY_CANARY": 1});
         let (arg, want) = misfit(schema, &unknown).unwrap();
         assert_eq!(arg, "args");

@@ -98,6 +98,12 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::QueryUsage { .. } => "QueryUsage",
         crate::api::Command::SubscribeThreadGroups { .. } => "SubscribeThreadGroups",
         crate::api::Command::OrchestrationChange { .. } => "OrchestrationChange",
+        crate::api::Command::SubscribeExternalJobs { .. } => "SubscribeExternalJobs",
+        crate::api::Command::ExternalJobList { .. } => "ExternalJobList",
+        crate::api::Command::ExternalJobDetail { .. } => "ExternalJobDetail",
+        crate::api::Command::ExternalJobMarkRead { .. } => "ExternalJobMarkRead",
+        crate::api::Command::ExternalJobStopRunning { .. } => "ExternalJobStopRunning",
+        crate::api::Command::ExternalJobArchive { .. } => "ExternalJobArchive",
         crate::api::Command::CodexHooks { .. } => "CodexHooks",
         crate::api::Command::SubscribeBoard { .. } => "SubscribeBoard",
         crate::api::Command::UnsubscribeBoard { .. } => "UnsubscribeBoard",
@@ -149,10 +155,17 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ResolveBotProposal { .. } => "ResolveBotProposal",
         crate::api::Command::WriteBotNotes { .. } => "WriteBotNotes",
         crate::api::Command::MarkRead { .. } => "MarkRead",
+        crate::api::Command::MarkReadMany { .. } => "MarkReadMany",
         crate::api::Command::GetTurnItem { .. } => "GetTurnItem",
         crate::api::Command::CreateAssetUrl { .. } => "CreateAssetUrl",
         crate::api::Command::ArtifactList { .. } => "ArtifactList",
         crate::api::Command::ArtifactGet { .. } => "ArtifactGet",
+        crate::api::Command::ArtifactQuery { .. } => "ArtifactQuery",
+        crate::api::Command::ArtifactFacets { .. } => "ArtifactFacets",
+        crate::api::Command::ArtifactPreviews { .. } => "ArtifactPreviews",
+        crate::api::Command::ArtifactSetArchived { .. } => "ArtifactSetArchived",
+        crate::api::Command::ArtifactSetPurpose { .. } => "ArtifactSetPurpose",
+        crate::api::Command::ArtifactMarkOpened { .. } => "ArtifactMarkOpened",
         crate::api::Command::ArtifactReadText { .. } => "ArtifactReadText",
         crate::api::Command::ArtifactCreate { .. } => "ArtifactCreate",
         crate::api::Command::ArtifactPromote { .. } => "ArtifactPromote",
@@ -344,6 +357,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ChangeThreadWorkspace { .. } => "ChangeThreadWorkspace",
         crate::api::Command::HandoffWorktree { .. } => "HandoffWorktree",
         crate::api::Command::OffloadThread { .. } => "OffloadThread",
+        crate::api::Command::DeleteFinishedThreads { .. } => "DeleteFinishedThreads",
         crate::api::Command::EditQueued { .. } => "EditQueued",
         crate::api::Command::CancelQueued { .. } => "CancelQueued",
         crate::api::Command::ReorderQueued { .. } => "ReorderQueued",
@@ -440,6 +454,8 @@ pub fn runs_off_the_command_lock(frame: &Command) -> bool {
         Command::FleetUpdateCheck { .. }
         // The thread actor serializes pause/resume. A native interrupt may wait on the engine.
         | Command::PersistenceControl { .. }
+        // Marks only move forward and the attention lock orders them; a cold unread scan reads logs.
+        | Command::MarkReadMany { .. }
         | Command::IdentityRead { .. }
         | Command::IdentitySet { .. }
         // Commits through the Pool record's leader (a quorum round trip): never under the command lock.

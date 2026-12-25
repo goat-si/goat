@@ -40,7 +40,6 @@ import { localCardGroupOf, remoteCardGroupOf, sortSettledSidebarThreads } from "
 import { setThreadSidebarScopeKeys } from "./ThreadSidebarHeader.tsx";
 import { copySidebarText } from "./threadMenu.ts";
 import { SidebarProjectArtifacts } from "./SidebarProjectArtifacts.tsx";
-import type { ArtifactsFeed } from "../host/artifacts.ts";
 import type { ThreadGroup } from "@goat2/contracts-rs";
 import { projectSections } from "../features/orchestration/index.ts";
 import { threadKey } from "../host/threadIdentity.ts";
@@ -50,7 +49,7 @@ import type { ShortcutActions } from "./TopSectionList.tsx";
 import { DeferredTopSectionList, DeferredThreadGroupSections } from "../orchestration/lazy.ts";
 import type { SectionCommandPort } from "../orchestration/sectionMenu.ts";
 import {
-  bucketArtifacts,
+  bucketArtifactTargets,
   bucketCollapsed,
   cardGroupingResolutionOf,
   cardPhysicalPathsOf,
@@ -153,8 +152,7 @@ export interface ThreadSidebarProjectsViewProps {
   readonly onAddProject?: (() => void) | undefined;
   readonly onSetScopeKeys?: ((keys: ReadonlyArray<string>) => void) | undefined;
   readonly onError?: ((message: string) => void) | undefined;
-  /** GOAT Artifacts P1-D: the artifacts feed (null: the host has none) and the thread whose panel opens one. */
-  readonly artifactFeed?: ArtifactsFeed | null | undefined;
+  /** The thread whose panel opens an artifact. */
   readonly activeThreadId?: string | null | undefined;
   /** P15-6 (#5498): the host's thread groups, shown as named, collapsible sections inside a project; null: none kept. */
   readonly threadGroups?: ReadonlyArray<ThreadGroup> | null | undefined;
@@ -187,7 +185,6 @@ export function ThreadSidebarProjectsView({
   onAddProject,
   onSetScopeKeys,
   onError,
-  artifactFeed = null,
   activeThreadId = null,
   threadGroups = null,
   orchestration = null,
@@ -694,7 +691,7 @@ export function ThreadSidebarProjectsView({
       role="presentation"
       data-goat2-thread-list=""
       data-sidebar-view="projects"
-      className="relative flex flex-1 flex-col gap-px"
+      className="relative flex min-w-0 flex-1 flex-col gap-px px-1"
     >
       {unreadStyleCss ? <style data-goat2-unread-rows="">{unreadStyleCss}</style> : null}
       {effectivePinnedRows.length > 0 ? (
@@ -894,11 +891,11 @@ export function ThreadSidebarProjectsView({
                 {webT("sidebar.projects.noThreads")}
               </p>
             ) : null}
-            {expanded && artifactFeed !== null ? (
+            {expanded ? (
               <ul role="presentation" className="flex flex-col gap-px pl-2">
                 <SidebarProjectArtifacts
                   groupKey={bucket.key}
-                  entries={bucketArtifacts(artifactFeed, bucket, cardByKey, keyOf)}
+                  targets={bucketArtifactTargets(bucket, cardByKey, keyOf)}
                   activeThreadId={activeThreadId}
                 />
               </ul>

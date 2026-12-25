@@ -24,7 +24,11 @@ export abstract class HostClientFrames extends HostClientConnection {
     if (this.snapshot.accessRefused) return;
     if (this.pageReads.receive(frame)) return;
     if (frame.type === "card_page") {
-      if (frame.subId === this.snapshot.state.cardsSubId) this.pageAnswers.push(frame);
+      if (frame.subId !== this.snapshot.state.cardsSubId) return;
+      if (frame.update) {
+        this.mergePages(frame);
+        this.loadWatchedDescendants();
+      } else this.pageAnswers.push(frame);
       return;
     }
     if (frame.type === "browser_tab_owner" || frame.type === "browser_tab_owners_caught_up") {
@@ -37,13 +41,14 @@ export abstract class HostClientFrames extends HostClientConnection {
     }
     if (this.hostStatusFeed.onFrame(frame)) {
       if (frame.type === "host_status") this.applyCardsCapabilities();
+      else this.sendWaitingCards();
       return;
     }
     if (frame.type === "cards_changed") {
       for (const card of frame.cards) this.onFrame({ type: "card_changed", subId: frame.subId, card });
       return;
     }
-    if (this.refuseLaunchPages(frame)) return;
+    if (this.refuseCardPages(frame)) return;
     if (frame.type === "error" && frame.reqId === undefined && frame.subId === undefined && this.onAnonymousRejection(frame.code, frame.message)) return;
     // Another machine's cleanup feed (its own subIds) first: the local branches below take every cleanup frame.
     if (this.remoteStorage.handleFrame(frame)) return;
@@ -93,8 +98,9 @@ export abstract class HostClientFrames extends HostClientConnection {
       const full = this.fullSync !== null && this.fullSync.subId === frame.subId ? this.fullSync.cards : null;
       const step = cardFrameStep(frame, this.cardDraft?.cards ?? this.snapshot.state.cards, full);
       if (!step) return;
-      this.projectPages.changed(frame.type === "card_removed" ? frame.threadId : frame.card.id,
-        frame.type === "card_removed" ? frame.machine?.nodeId : frame.card.machine?.nodeId);
+      const [cardId, cardNode] = frame.type === "card_removed" ? [frame.threadId, frame.machine?.nodeId] : [frame.card.id, frame.card.machine?.nodeId];
+      this.projectPages.changed(cardId, cardNode);
+      this.pageReads.dropCard(cardId, cardNode);
       this.transientPageCards.delete(step.key);
       if (step.forgetUnfenced) this.replayKnownUnfenced.delete(step.key);
       this.writeCard(step.key, step.card);
@@ -436,6 +442,7 @@ export abstract class HostClientFrames extends HostClientConnection {
     if (this.memoryFeed.onFrame(frame)) return;
     if (this.fleetUsageFeed.onFrame(frame)) return;
     if (this.attentionFeed.onFrame(frame)) return;
+    if (this.joinedFeeds.some((feed) => feed.onFrame(frame))) return;
     if (frame.type === "error" && frame.subId !== undefined && this.pullRequestSubs.has(frame.subId)) {
       takeRefusedWatch(this.pullRequestSubs, frame.subId)?.onError?.(watchRefusal(frame));
       return;
@@ -525,7 +532,8 @@ export abstract class HostClientFrames extends HostClientConnection {
     }
     if (frame.type === "cards_reset" && frame.subId === this.snapshot.state.cardsSubId) {
       this.cardsDropped = true;
-      this.pageReads.cancel(true);
+      if (this.foldsDescendants) this.pageReads.dropMachine(frame.machine?.nodeId);
+      else this.pageReads.cancel(true);
       this.projectPages.reset(frame.machine?.nodeId);
       if (!frame.machine) this.pageAnswers.length = 0;
       this.platform.recordCardsReset((this.snapshot.state.cardsResets ?? 0) + 1, frame.machine?.nodeId ?? null);
@@ -539,9 +547,13 @@ export abstract class HostClientFrames extends HostClientConnection {
         this.transientPageCards.clear();
         if (!this.pageAnswers.length) this.projectPages.reset();
       }
-      for (const reply of this.pageAnswers.splice(0)) this.projectPages.replace(reply.pages, reply.nodeId);
+      for (const reply of this.pageAnswers.splice(0)) {
+        if (reply.update) this.projectPages.merge(reply.pages);
+        else this.projectPages.replace(reply.pages, reply.nodeId);
+      }
       if (this.projectPages.supported) {
         this.projectPages.setFleetListSupport(this.hostFlags.fleetThreadPages);
+        this.projectPages.archived.setSupport(this.subscribedArchivedPages);
       }
     }
     if (this.applyFullSync(frame)) return;
@@ -579,6 +591,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       this.cacheSavedFor = frame.subId;
       this.flushOutbox();
       this.subscribeViewsWaitingForTheirMachine();
+      this.loadWatchedDescendants();
     }
   }
 

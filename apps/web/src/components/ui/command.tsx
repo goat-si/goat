@@ -1,4 +1,4 @@
-import { SearchIcon } from "~/components/solar";
+import { SearchIcon } from "~/lib/solar";
 import type * as React from "react";
 import { cn } from "~/lib/utils";
 import {

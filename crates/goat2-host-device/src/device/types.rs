@@ -269,6 +269,8 @@ pub struct DeviceServiceState {
     #[serde(default)]
     pub phone_secure_screen_curtain: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected_apps: Option<goat2_contracts::PhoneProtectedApps>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_agent_access: Option<BTreeMap<String, bool>>,
     pub hub_base_path: String,
     pub revision: u64,
@@ -717,6 +719,8 @@ pub struct DeviceConfigureInput {
     pub block_sensitive_apps: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone_secure_screen_curtain: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected_apps: Option<goat2_contracts::PhoneProtectedApps>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_agent_access: Option<BTreeMap<String, Option<bool>>>,
 }

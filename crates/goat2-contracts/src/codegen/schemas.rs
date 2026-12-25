@@ -91,6 +91,13 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ProjectUpdateInput>(&mut files, "ProjectUpdateInput");
     schema_file::<HostFrame>(&mut files, "HostFrame");
     schema_file::<MeshCache>(&mut files, "MeshCache");
+    schema_file::<AutomaticUpdateWindow>(&mut files, "AutomaticUpdateWindow");
+    schema_file::<ThreadCleanupTarget>(&mut files, "ThreadCleanupTarget");
+    schema_file::<ThreadCleanupState>(&mut files, "ThreadCleanupState");
+    schema_file::<ThreadCleanupReason>(&mut files, "ThreadCleanupReason");
+    schema_file::<ThreadCleanupFolder>(&mut files, "ThreadCleanupFolder");
+    schema_file::<ThreadCleanupItem>(&mut files, "ThreadCleanupItem");
+    schema_file::<ThreadCleanupResult>(&mut files, "ThreadCleanupResult");
     schema_file::<StorageCleanupSettings>(&mut files, "StorageCleanupSettings");
     schema_file::<StorageCleanupReport>(&mut files, "StorageCleanupReport");
     schema_file::<StorageCleanupRun>(&mut files, "StorageCleanupRun");
@@ -128,6 +135,11 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ThreadReplyOutcome>(&mut files, "ThreadReplyOutcome");
     schema_file::<ThreadRepliesSnapshot>(&mut files, "ThreadRepliesSnapshot");
     schema_file::<ThreadRepliesInbox>(&mut files, "ThreadRepliesInbox");
+    schema_file::<ExternalJob>(&mut files, "ExternalJob");
+    schema_file::<ExternalJobListPage>(&mut files, "ExternalJobListPage");
+    schema_file::<ExternalJobDetail>(&mut files, "ExternalJobDetail");
+    schema_file::<ExternalJobActionResult>(&mut files, "ExternalJobActionResult");
+    schema_file::<OriginClient>(&mut files, "OriginClient");
     schema_file::<ThreadGroup>(&mut files, "ThreadGroup");
     schema_file::<ThreadGroupCreateInput>(&mut files, "ThreadGroupCreateInput");
     schema_file::<ThreadGroupListInput>(&mut files, "ThreadGroupListInput");
@@ -367,6 +379,11 @@ pub fn render_json_schemas() -> Files {
     schema_file::<AppearanceThemeReadResult>(&mut files, "AppearanceThemeReadResult");
     schema_file::<AppearanceThemeSetInput>(&mut files, "AppearanceThemeSetInput");
     schema_file::<AppearanceThemeSetResult>(&mut files, "AppearanceThemeSetResult");
+    schema_file::<ThemeBackgroundUploadResult>(&mut files, "ThemeBackgroundUploadResult");
+    schema_file::<ThemeBackgroundDeleteResult>(&mut files, "ThemeBackgroundDeleteResult");
+    schema_file::<ThemeImportResult>(&mut files, "ThemeImportResult");
+    schema_file::<OpenVsxSearchResult>(&mut files, "OpenVsxSearchResult");
+    schema_file::<OpenVsxImportResult>(&mut files, "OpenVsxImportResult");
     schema_file::<MachineColorSetInput>(&mut files, "MachineColorSetInput");
     schema_file::<MachineColorSetResult>(&mut files, "MachineColorSetResult");
     schema_file::<ReplyAddress>(&mut files, "ReplyAddress");

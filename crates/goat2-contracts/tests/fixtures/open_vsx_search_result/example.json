@@ -1,0 +1,15 @@
+{
+  "extensions": [
+    {
+      "namespace": "acme",
+      "name": "dusk",
+      "version": "1.2.0",
+      "displayName": "Dusk",
+      "description": "A quiet theme",
+      "downloadCount": 1200,
+      "license": "MIT"
+    }
+  ],
+  "offset": 0,
+  "totalSize": 1
+}

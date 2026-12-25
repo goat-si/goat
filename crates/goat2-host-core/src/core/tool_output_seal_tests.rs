@@ -30,10 +30,10 @@ fn read_marks_for_resuming_subscribers_are_never_dropped() {
     let host = test_host(dir.path());
     let head = host.store().card_head();
     for n in 0..1100 {
-        host.note_read_refreshed(&ThreadId::new(format!("t{n}")));
+        host.note_read_refreshed(&[ThreadId::new(format!("t{n}"))]);
     }
     // Marking a thread again keeps one entry for it.
-    host.note_read_refreshed(&ThreadId::from("t0"));
+    host.note_read_refreshed(&[ThreadId::from("t0")]);
     let since = host.read_refreshed_since(head);
     assert_eq!(since.len(), 1100);
     assert!(since.contains(&ThreadId::from("t0")));
@@ -44,12 +44,7 @@ fn read_marks_for_resuming_subscribers_are_never_dropped() {
 fn completed(thread: &ThreadId, id: &str, body: TurnItemBody) -> LogEvent {
     let mut item = crate::engine::fake::assistant_item(thread, &ItemId::new(id), "turn", "x");
     item.body = body;
-    LogEvent::ItemCompleted(Box::new(ItemCompleted {
-        run_id: "r".into(),
-        item,
-        engine_locator: None,
-        blob: None,
-    }))
+    LogEvent::ItemCompleted(Box::new(ItemCompleted::new("r".into(), item, None)))
 }
 
 /// Lane E fix-forward (P2-B cc-02 review P2): the host moves a tool's output out of the item
@@ -237,12 +232,11 @@ fn a_value_registered_between_the_passes_never_leaves_a_piece() {
         output_indicates_failure: None,
         exit_code: None,
     };
-    let mut events = vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {
-        run_id: "r".into(),
+    let mut events = vec![LogEvent::ItemCompleted(Box::new(ItemCompleted::new(
+        "r".into(),
         item,
-        engine_locator: None,
-        blob: None,
-    }))];
+        None,
+    )))];
     let sealed = host.seal_tool_outputs(&mut events);
     let _live = host.register_approval_value(SECRET).unwrap();
     let _publication = host.inner.secrets.approval_values().publication();
@@ -297,12 +291,11 @@ fn file_change_patch_late_registered_value_never_leaks() {
         patch_omitted: None,
         changes: None,
     };
-    let mut events = vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {
-        run_id: "r".into(),
+    let mut events = vec![LogEvent::ItemCompleted(Box::new(ItemCompleted::new(
+        "r".into(),
         item,
-        engine_locator: None,
-        blob: None,
-    }))];
+        None,
+    )))];
     let sealed = host.seal_tool_outputs(&mut events);
     let _live_split = host.register_approval_value(split_secret).unwrap();
     let _live_multi = host.register_approval_value(multiline_secret).unwrap();

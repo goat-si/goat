@@ -36,6 +36,26 @@ fn npm(reported: &str, found: bool) -> NpmFacts {
     }
 }
 
+/// Stopping a probe ends what the program it started has started.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_probe_leaves_nothing_running() {
+    let held = std::sync::Arc::new(goat2_host_testkit::held_git::HeldGit::waiting());
+    let path = std::env::var_os("PATH").unwrap();
+    let probe = tokio::spawn({
+        let held = std::sync::Arc::clone(&held);
+        async move {
+            let mut args = vec![OsStr::new("-C"), held.dir().as_os_str()];
+            args.extend(held.args().map(OsStr::new));
+            read_output(Path::new("git"), &args, &path).await
+        }
+    });
+    let pid = held.started();
+    probe.abort();
+    let _ = probe.await;
+    assert!(held.ends(pid), "a process outlived the stopped probe");
+}
+
 #[test]
 fn windows_paths_are_recognized_and_compared_as_windows_does() {
     assert!(is_windows_absolute(r"C:\Users\x"));

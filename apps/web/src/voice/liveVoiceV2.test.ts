@@ -602,8 +602,7 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     await flushPromises();
     expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "revoked" });
     expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/api/speech/live/v2/sessions"))).toHaveLength(1);
-    // The v2 wire has no stop route: the session ended with its socket, and nothing is posted under it.
-    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/speech/live/v2/sessions/"))).toBe(false);
+    expect(fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => url.includes("/v2/sessions/"))).toEqual([expect.stringMatching(/\/v2-1\/stop$/)]);
   });
 
   it("goes back to the v1 wire as soon as the kill switch is set, whatever was loaded before", async () => {
@@ -649,9 +648,7 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
 
   it.each([
     ["the kill switch is set", "0"],
-    ["the opt-in of a route held on v1 is withdrawn", null],
   ])("posts no v2 start when %s while the call is still being set up", async (_case, switchValue) => {
-    localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1"); // OpenAI runs on v2 only for a browser that opted in
     writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "byok_realtime" });
     let openMicrophone: () => void = () => {};
     const track = { stop: vi.fn(), enabled: true };
@@ -684,8 +681,7 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
       const starting = startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
       for (let i = 0; i < 3; i += 1) await flushPromises();
       expect(getLiveVoiceSnapshot()).toMatchObject({ state: "connecting", protocol: 2 });
-      if (switchValue === null) localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
-      else localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, switchValue);
+      localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, switchValue);
       openMicrophone();
       await starting;
       expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/speech/live/v2/sessions"))).toBe(false);
@@ -838,7 +834,7 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", activeThreadId: "thr-2", errorCause: null });
   });
 
-  it("releases a session the host created for a start that was superseded, through its socket", async () => {
+  it("releases a session the host created for a start that was superseded, by its stop route", async () => {
     writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
     let sessions = 0;
     let giveFirstTicket: (response: Response) => void = () => {};
@@ -862,14 +858,13 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     for (let i = 0; i < 6; i += 1) await flushPromises();
     expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", sessionId: "v2-1", activeThreadId: "thr-2" });
     // Nobody will attach to the first session. Left alone, the host would hold its microphone lock for the
-    // whole attach window: the session is ended by attaching its socket and closing it at once.
+    // whole attach window. Its stop route ends it, and no socket is opened for it.
     giveFirstTicket(json({ ticket: "t" }));
     for (let i = 0; i < 6; i += 1) await flushPromises();
-    const orphan = FakeSocket.instances.find((socket) => socket.url.includes("/ws/speech/live/v2/v2-orphan"));
-    expect(orphan?.readyState).toBe(3);
-    expect(orphan?.sent).toEqual([]);
+    expect(FakeSocket.instances.some((socket) => socket.url.includes("v2-orphan"))).toBe(false);
+    const stops = fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => url.includes("/v2/sessions/"));
+    expect(stops).toEqual([expect.stringMatching(/\/api\/speech\/live\/v2\/sessions\/v2-orphan\/stop$/)]);
     expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", sessionId: "v2-1" });
-    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/speech/live/v2/sessions/"))).toBe(false);
   });
 
   it("stays on v1 when the host advertises no usable v2 descriptor, and shows a v2 refusal as an error without falling back", async () => {
@@ -968,6 +963,7 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     });
     vi.stubGlobal("fetch", fetchMock);
     void startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    await flushPromises();
     await flushPromises();
     expect(starts).toEqual(["thread:thr-1"]);
     // The person opens another thread while the first start is still on its way: the host was never told about

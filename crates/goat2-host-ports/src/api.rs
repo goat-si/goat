@@ -418,6 +418,12 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ClientAppearanceSettings>> {
         None
     }
+    /// The store behind `watch_appearance`, for the theme routes; None = this host serves none.
+    fn appearance_store(
+        &self,
+    ) -> Option<std::sync::Arc<goat2_host_assets::appearance::AppearanceStore>> {
+        None
+    }
     /// Save the person's Settings > Appearance change (`update_appearance`: theme mode, active
     /// palette, imported themes): the settings now saved, or why nothing was written. A saved change
     /// reaches every `watch_appearance` receiver. Hosts that serve `watch_appearance` serve this.
@@ -1296,6 +1302,14 @@ pub trait OrchestrationUi: Send + Sync + 'static {
         client_request_id: &str,
         request: goat2_contracts::OrchestrationRequest,
     ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError>;
+    /// This host's external jobs, the store the `job.*` tools, `thread.launch` and the frames share.
+    fn external_job_store(
+        &self,
+    ) -> Result<Arc<crate::external_jobs::ExternalJobStore>, crate::external_jobs::JobError> {
+        Err(crate::external_jobs::JobError::unavailable(
+            "this host keeps no external jobs",
+        ))
+    }
 }
 
 /// What the person's thread group frames answer on a router without [OrchestrationUi].
@@ -1978,14 +1992,15 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
-    /// A person's `offload_thread` for a thread of this machine: answers with `threadOffload`.
-    async fn offload_thread(
+    /// A person's `offload_thread` or `delete_finished_threads` for a thread of this machine: answers
+    /// with `threadOffload` or `threadCleanup`.
+    async fn person_thread_command(
         &self,
         _frame: goat2_contracts::ClientFrame,
     ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
         Err(command_error(
             Reason::NotAvailable,
-            "this host cannot move threads",
+            "this host cannot do that",
         ))
     }
     /// Host start: continues or ends the thread moves the last process left open.

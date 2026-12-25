@@ -90,6 +90,7 @@ impl Inner {
     pub(super) fn emit_compaction(&self, turn: &mut Turn) {
         let id = format!("{}:compaction", turn.id);
         turn.last_usage = None;
+        turn.void_step_ends();
         for pending in turn.usage_pending.values() {
             turn.usage_part_ids.extend(pending.keys().cloned());
         }
@@ -293,6 +294,7 @@ impl Inner {
         for part in turn.parts.values() {
             self.finish_part(turn, &s.detached_children, part);
         }
+        let outcome = self.settle_step_end(turn, outcome);
         if let Some(todos) = &turn.todos {
             let id = format!("{}:todo", turn.id);
             let steps: Vec<Value> = todos

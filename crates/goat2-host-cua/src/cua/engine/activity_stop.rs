@@ -58,6 +58,7 @@ pub(super) struct ActivityHandle {
     pub(super) activity_tx: tokio::sync::watch::Sender<CuaActivityState>,
     pub(super) expiry_task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
     pub(super) live_frames_signal: Arc<crate::cua::live_frames::LiveStateSignal>,
+    pub(super) foreground: foreground_mark::ForegroundSlot,
 }
 
 impl ActivityHandle {
@@ -167,6 +168,8 @@ impl ActivityHandle {
             && !emergency_stopped
             && !session_locked
             && (in_flight || has_session || has_lease);
+        self.foreground
+            .publish(active, |thread| self.is_thread_active(thread));
         let state = CuaActivityState {
             active,
             emergency_stopped,
@@ -226,6 +229,33 @@ impl ActivityHandle {
         self.live_frames_signal.bump();
     }
 
+    pub(super) fn session_expiry(&self, thread: &ThreadId) -> Option<tokio::time::Instant> {
+        self.session_expiries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread)
+            .copied()
+    }
+
+    /// Puts back what [Self::session_expiry] read, so a read in between does not count as activity.
+    pub(super) fn put_session_expiry(
+        &self,
+        thread: &ThreadId,
+        expiry: Option<tokio::time::Instant>,
+    ) {
+        {
+            let mut sessions = self
+                .session_expiries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match expiry {
+                Some(expiry) => sessions.insert(thread.clone(), expiry),
+                None => sessions.remove(thread),
+            };
+        }
+        self.publish();
+    }
+
     pub(super) fn touch_session(&self, thread: &ThreadId) {
         let exp = tokio::time::Instant::now() + Self::idle_window();
         self.session_expiries
@@ -255,6 +285,7 @@ impl ActivityHandle {
     }
 
     pub(super) fn clear_thread(&self, thread: &ThreadId) {
+        self.foreground.clear_thread(thread);
         self.session_expiries
             .lock()
             .unwrap_or_else(|e| e.into_inner())

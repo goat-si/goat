@@ -1,12 +1,13 @@
 package si.goat.mobile.features.threads
 
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.ThreadMessageSearchMatch
 import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.features.threads.launched.LaunchedThreadsClient
 import si.goat.mobile.features.threads.list.LaunchPageSourceSnapshot
-import si.goat.mobile.features.threads.list.THREAD_LIST_V2_LAUNCH_PAGE
 
 /**
  * Thread row status matching RN `ThreadListStatus`
@@ -117,6 +118,8 @@ data class ThreadListItemMetadata(
     val isRemoteDelegatedChild: Boolean = false,
     val directParentThreadId: String? = null,
     val lineageRelationship: String? = null,
+    /** Where the card that is shown ends. Zero when it did not say. A read covers news up to here. */
+    val cardSequence: Long = 0L,
     val isWorkerKind: Boolean = false,
     val forkedFromThreadId: String? = null,
 )
@@ -186,19 +189,19 @@ interface ThreadsListClient {
 
     val pendingThreadDrafts: StateFlow<List<PendingThreadDraft>>
 
+    /** Groups of launched threads and external jobs. Null until a client that has them is ready. */
+    val launchedThreads: StateFlow<LaunchedThreadsClient?> get() = NoLaunchedThreads
+
     /** Live `launch_pages/1` & `launch_pages/2` snapshots from `card_page` frames, if available. */
     fun currentLaunchPageSources(): List<LaunchPageSourceSnapshot> = emptyList()
-
-    /** Lazily loads the next page of folded launch children (`projectPage.kind == "children"`). */
-    suspend fun loadLaunchChildrenPage(
-        parentKey: String,
-        limit: Int = THREAD_LIST_V2_LAUNCH_PAGE,
-    ): CoreActionResult = CoreActionResult.Accepted
 
     /** RN `useRustShellThreadListQuery` + `projectCardPagerFor(id).next` (`usePagedThreadList.ts:227-238`). */
     suspend fun loadThreadsIndexPage(request: ThreadsIndexPageRequest): CoreValueResult<ThreadsIndexPageResult>
 
-    /** RN `threadEnvironment.visit` (`thread-list-v2-priority-header.tsx:40,66-69`). */
+    /**
+     * RN `threadEnvironment.visit` (`thread-list-v2-priority-header.tsx:40,66-69`). When only some threads fail, the
+     * answer is [CoreActionResult.Rejected] with their ids.
+     */
     suspend fun markThreadsRead(threadIds: List<String>, visitedAtEpochMs: Long): CoreActionResult
 
     /** RN `threadEnvironment.visit` for Woke acknowledgement (`thread-list-v2-items.tsx:1106-1115`). */
@@ -207,3 +210,5 @@ interface ThreadsListClient {
     /** RN `summarizeRustShellMachines` / `shell_summary` (`useFleetMachines.ts:316-341`, `rustShellQueries.ts:229-234`). */
     suspend fun loadShellSummaryCounts(): CoreValueResult<Map<String, ThreadsShellMachineCounts>>
 }
+
+private val NoLaunchedThreads: StateFlow<LaunchedThreadsClient?> = MutableStateFlow(null)

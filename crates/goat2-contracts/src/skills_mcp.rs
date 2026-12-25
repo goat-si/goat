@@ -15,13 +15,15 @@
 //!   their `Debug` output is redacted and deserialization errors are fixed strings that never echo
 //!   offending input.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use regex::Regex;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
+
+use crate::connector::{BotConnectorBindings, ConnectorAccessLevel};
 
 /// Redacted sentinel matching GOAT v1 `SECRET_REDACTED` (`"••••••"` — six U+2022 bullets).
 /// Resubmitting this sentinel on edit preserves the existing stored secret in `FileSecretStore`.
@@ -362,6 +364,115 @@ impl<'de> Deserialize<'de> for McpServerConfig {
                 },
             },
         )
+    }
+}
+
+/// How GOAT authenticates to one external HTTP MCP server. The two exclude each other: a server never gets a token next
+/// to, or in place of, the header a person configured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpHttpAuthMode {
+    /// The server has its own `Authorization` header. A stored sign-in is kept but not used.
+    StaticHeader,
+    /// GOAT may sign in and send the access token.
+    OAuth,
+}
+
+impl McpServerConfig {
+    /// The auth mode of an HTTP server; None for a stdio server.
+    pub fn http_auth_mode(&self) -> Option<McpHttpAuthMode> {
+        let Self::Http { headers, .. } = self else {
+            return None;
+        };
+        let own_header = headers
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("authorization"));
+        Some(if own_header {
+            McpHttpAuthMode::StaticHeader
+        } else {
+            McpHttpAuthMode::OAuth
+        })
+    }
+}
+
+/// The tools of one external MCP server that a session may call. It has no default, so every reader decides what a missing
+/// limit means, and an empty list always means no tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionScope {
+    /// No limit is set.
+    All,
+    /// Exactly these names. Empty: no tool at all.
+    Only(BTreeSet<String>),
+}
+
+impl SessionScope {
+    /// The scope that allows nothing.
+    pub fn none() -> Self {
+        Self::Only(BTreeSet::new())
+    }
+
+    /// A missing list sets no limit; `[]` allows nothing. A name with a wildcard matches nothing, as in the
+    /// connector policy.
+    pub fn from_allowlist(names: Option<&[String]>) -> Self {
+        match names {
+            None => Self::All,
+            Some(names) => Self::Only(
+                names
+                    .iter()
+                    .filter(|name| !name.trim().is_empty() && !name.contains(['*', '?']))
+                    .cloned()
+                    .collect(),
+            ),
+        }
+    }
+
+    /// The scope of a session under its bot's `bindings` on `server`, for the account it uses (None: the default one).
+    /// Read-only access needs `tools_verified`: without a checked tool list nothing says which tools only read, so it
+    /// allows none.
+    pub fn on_server(
+        bindings: Option<&BotConnectorBindings>,
+        server: &str,
+        account_id: Option<&str>,
+        tools_verified: bool,
+    ) -> Self {
+        let Some(bindings) = bindings else {
+            return Self::All;
+        };
+        let grant = bindings.connectors.get(server);
+        let access = grant.map_or(bindings.default_access, |g| g.access);
+        if !Self::opens_server(Some(bindings), server, account_id)
+            || (access == ConnectorAccessLevel::ReadOnly && !tools_verified)
+        {
+            return Self::none();
+        }
+        Self::from_allowlist(grant.and_then(|g| g.allowed_tools.as_deref()))
+    }
+
+    /// Whether `bindings` let a session send `server` anything at all with this account, tool call or not.
+    pub fn opens_server(
+        bindings: Option<&BotConnectorBindings>,
+        server: &str,
+        account_id: Option<&str>,
+    ) -> bool {
+        let Some(bindings) = bindings else {
+            return true;
+        };
+        let grant = bindings.connectors.get(server);
+        grant.map_or(bindings.default_access, |g| g.access) != ConnectorAccessLevel::Off
+            && grant
+                .and_then(|g| g.allowed_accounts.as_ref())
+                .is_none_or(|allowed| allowed.iter().any(|a| a == account_id.unwrap_or("default")))
+    }
+
+    /// Whether `tool`, exactly as named in the call, may be called.
+    pub fn allows(&self, tool: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(names) => names.contains(tool),
+        }
+    }
+
+    pub fn is_all(&self) -> bool {
+        matches!(self, Self::All)
     }
 }
 
@@ -710,6 +821,90 @@ mod tests {
                 .to_string();
             assert!(!err.contains(marker), "serde error echoed secret: {err}");
         }
+    }
+
+    #[test]
+    fn an_empty_tool_list_allows_nothing_and_a_missing_one_everything() {
+        use crate::connector::BotConnectorGrant;
+        assert!(SessionScope::from_allowlist(None).allows("any"));
+        let empty = SessionScope::from_allowlist(Some(&[]));
+        assert_eq!(empty, SessionScope::none());
+        assert!(!empty.allows("any") && !empty.allows("") && !empty.is_all());
+        let wild = SessionScope::from_allowlist(Some(&["*".into(), "read_?".into(), "a".into()]));
+        assert!(wild.allows("a"));
+        assert!(!wild.allows("*") && !wild.allows("read_x") && !wild.allows(" a"));
+
+        let grant = |access, tools: Option<&[&str]>, accounts: Option<&[&str]>| {
+            let owned = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
+            BotConnectorBindings {
+                default_access: ConnectorAccessLevel::Off,
+                policy_version: 1,
+                connectors: BTreeMap::from([(
+                    "s".to_owned(),
+                    BotConnectorGrant {
+                        access,
+                        allowed_accounts: accounts.map(owned),
+                        allowed_tools: tools.map(owned),
+                        approval_override: None,
+                    },
+                )]),
+            }
+        };
+        use ConnectorAccessLevel::{Off, ReadOnly, ReadWrite};
+        let on = |b: &BotConnectorBindings, account, verified| {
+            SessionScope::on_server(Some(b), "s", account, verified)
+        };
+        assert!(SessionScope::on_server(None, "s", None, false).is_all());
+        assert!(on(&grant(ReadWrite, None, None), None, false).is_all());
+        assert_eq!(
+            on(&grant(ReadWrite, Some(&[]), None), None, true),
+            SessionScope::none()
+        );
+        assert_eq!(
+            on(&grant(Off, None, None), None, true),
+            SessionScope::none()
+        );
+        assert_eq!(
+            on(&grant(ReadOnly, None, None), None, false),
+            SessionScope::none()
+        );
+        assert!(on(&grant(ReadOnly, None, None), None, true).is_all());
+        let work = grant(ReadWrite, None, Some(&["work"]));
+        assert!(on(&work, Some("work"), false).is_all());
+        assert_eq!(on(&work, None, false), SessionScope::none());
+        // A server the bindings do not name follows their default.
+        assert_eq!(
+            SessionScope::on_server(Some(&work), "other", None, true),
+            SessionScope::none()
+        );
+    }
+
+    #[test]
+    fn an_authorization_header_of_any_case_excludes_a_sign_in() {
+        let http = |headers: &[&str]| McpServerConfig::Http {
+            enabled: true,
+            url: "https://mcp.example.com".into(),
+            headers: headers
+                .iter()
+                .map(|h| ((*h).to_owned(), McpSecretSlot::default()))
+                .collect(),
+        };
+        assert_eq!(http(&[]).http_auth_mode(), Some(McpHttpAuthMode::OAuth));
+        assert_eq!(
+            http(&["X-Team"]).http_auth_mode(),
+            Some(McpHttpAuthMode::OAuth)
+        );
+        assert_eq!(
+            http(&["X-Team", "AUTHORIZATION"]).http_auth_mode(),
+            Some(McpHttpAuthMode::StaticHeader)
+        );
+        let stdio = McpServerConfig::Stdio {
+            enabled: true,
+            command: "x".into(),
+            args: vec![],
+            env: BTreeMap::new(),
+        };
+        assert_eq!(stdio.http_auth_mode(), None);
     }
 
     #[test]

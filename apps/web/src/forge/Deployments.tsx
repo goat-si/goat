@@ -84,7 +84,7 @@ export function Deployments({ load, review, disabled = false, uncertain, message
         </AlertDialogHeader>
         <label className="block px-6 pb-4 text-xs">
           {t("pullRequestPanel.deploymentsComment")}
-          <textarea aria-label={t("pullRequestPanel.deploymentsComment")} maxLength={1024} value={comment} onChange={(event) => setComment(event.target.value)} className="w-full rounded border border-border bg-background p-2" />
+          <textarea aria-label={t("pullRequestPanel.deploymentsComment")} maxLength={1024} value={comment} onChange={(event) => setComment(event.target.value)} className="w-full rounded-sm border border-border bg-background p-2" />
         </label>
         {uncertain ? <p role="alert" className="px-6 pb-4 text-xs text-warning-foreground">{uncertain}</p> : submitted && message ? <p role="alert" className="px-6 pb-4 text-xs text-destructive">{message}</p> : null}
         <AlertDialogFooter>

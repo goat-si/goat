@@ -5,6 +5,7 @@
 //! - Single-use consumption + short TTL expiry (default 15 s).
 //! - Never populates `bound.screenshots`, `bound.latest_screenshot`, or `bound.last_screenshot_hash`,
 //!   so `cached_zoom` can never crop or reuse an ephemeral frame.
+//! - A finished run's last picture moves to a separate shelf (60 s, 16 MiB, taken once) for the app.
 //! - Immediately purged on turn end, emergency stop, disable, screen lock, privacy refusal,
 //!   target unbind, or shutdown.
 
@@ -19,6 +20,10 @@ use crate::screen::app_port::AppImage;
 pub const DEFAULT_EPHEMERAL_TTL: Duration = Duration::from_secs(15);
 /// Maximum ephemeral frames retained concurrently across all threads.
 const MAX_EPHEMERAL_FRAMES: usize = 16;
+/// How long the last picture of a finished run waits for the app to fetch it.
+pub const FINAL_FRAME_TTL: Duration = Duration::from_secs(60);
+/// Bytes all waiting last pictures may take together.
+pub const FINAL_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct EphemeralWindowFrame {
@@ -40,6 +45,8 @@ struct StoredEphemeral {
 pub struct EphemeralScreenshotStore {
     ttl: Duration,
     frames: HashMap<(ThreadId, u64), StoredEphemeral>,
+    /// The last picture of each thread's finished run, one per thread, taken once.
+    finals: HashMap<ThreadId, StoredEphemeral>,
 }
 
 impl Default for EphemeralScreenshotStore {
@@ -53,6 +60,7 @@ impl EphemeralScreenshotStore {
         Self {
             ttl,
             frames: HashMap::new(),
+            finals: HashMap::new(),
         }
     }
 
@@ -95,6 +103,58 @@ impl EphemeralScreenshotStore {
             .map(|s| s.frame)
     }
 
+    /// Moves the picture just stored for this window to the finished-run shelf. The oldest pictures go
+    /// when the shelf is over its byte limit; one that is larger alone is not kept.
+    pub fn shelve_final(&mut self, thread_id: &ThreadId, window_id: u64, now: Instant) -> bool {
+        self.evict_expired(now);
+        self.finals.remove(thread_id);
+        let Some(frame) = self.take(thread_id, window_id, now) else {
+            return false;
+        };
+        if frame.image.bytes.len() > FINAL_FRAME_BYTES {
+            return false;
+        }
+        self.finals.insert(
+            thread_id.clone(),
+            StoredEphemeral {
+                frame,
+                expires_at: now + FINAL_FRAME_TTL,
+            },
+        );
+        while self.final_bytes() > FINAL_FRAME_BYTES {
+            let oldest = self
+                .finals
+                .iter()
+                .filter(|(thread, _)| *thread != thread_id)
+                .min_by_key(|(_, stored)| stored.expires_at)
+                .map(|(thread, _)| thread.clone());
+            let Some(oldest) = oldest else { break };
+            self.finals.remove(&oldest);
+        }
+        true
+    }
+
+    fn final_bytes(&self) -> usize {
+        self.finals
+            .values()
+            .map(|stored| stored.frame.image.bytes.len())
+            .sum()
+    }
+
+    /// Single-use, like [Self::take].
+    pub fn take_final(
+        &mut self,
+        thread_id: &ThreadId,
+        now: Instant,
+    ) -> Option<EphemeralWindowFrame> {
+        self.evict_expired(now);
+        self.finals.remove(thread_id).map(|stored| stored.frame)
+    }
+
+    pub fn forget_final(&mut self, thread_id: &ThreadId) {
+        self.finals.remove(thread_id);
+    }
+
     pub fn purge_window(&mut self, thread_id: &ThreadId, window_id: u64) {
         self.frames.remove(&(thread_id.clone(), window_id));
     }
@@ -105,6 +165,7 @@ impl EphemeralScreenshotStore {
 
     pub fn purge_all(&mut self) {
         self.frames.clear();
+        self.finals.clear();
     }
 
     pub fn len(&self) -> usize {
@@ -117,6 +178,7 @@ impl EphemeralScreenshotStore {
 
     fn evict_expired(&mut self, now: Instant) {
         self.frames.retain(|_, v| v.expires_at > now);
+        self.finals.retain(|_, v| v.expires_at > now);
     }
 }
 
@@ -143,6 +205,27 @@ mod tests {
                 bytes: vec![0xFF, 0xD8, 0xFF, 0xD9],
             },
         }
+    }
+
+    #[test]
+    fn finished_run_pictures_share_16_mib_and_the_oldest_goes_first() {
+        let t0 = Instant::now();
+        let mut store = EphemeralScreenshotStore::default();
+        let mut shelve = |thread: &str, mib: usize, after: u64| {
+            let now = t0 + Duration::from_secs(after);
+            let mut frame = sample_frame(thread, 7);
+            frame.image.bytes = vec![0; mib * 1024 * 1024];
+            store.put(frame, now);
+            store.shelve_final(&ThreadId(thread.into()), 7, now)
+        };
+        assert!(shelve("a", 6, 0) && shelve("b", 6, 1) && shelve("c", 6, 2));
+        assert!(!shelve("d", 17, 3), "larger than the whole shelf");
+        let now = t0 + Duration::from_secs(4);
+        assert!(store.take_final(&ThreadId("a".into()), now).is_none());
+        assert!(store.take_final(&ThreadId("b".into()), now).is_some());
+        assert!(store.take_final(&ThreadId("b".into()), now).is_none());
+        let late = t0 + Duration::from_secs(2) + FINAL_FRAME_TTL;
+        assert!(store.take_final(&ThreadId("c".into()), late).is_none());
     }
 
     #[test]

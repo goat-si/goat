@@ -61,7 +61,7 @@ export function SnapShotAttachmentDetails(props: {
           style={{
             backgroundColor: "var(--surface-bevel-inner)",
             border: "1px solid var(--border-bevel-inner)",
-            borderRadius: 6,
+            borderRadius: "var(--radius-mark)",
             color: "var(--fg-primary)",
             cursor: "pointer",
             fontSize: 12,

@@ -45,6 +45,9 @@ pub(crate) struct LiveWsAuthQuery {
     ticket: Option<String>,
     #[serde(default, rename = "sampleRateHz")]
     sample_rate_hz: Option<u32>,
+    /// What this Live v2 page understands beyond the first version, as a comma-separated list.
+    #[serde(default)]
+    pub(super) caps: Option<String>,
 }
 
 pub(super) fn v2_authorized(
@@ -782,137 +785,6 @@ pub(super) async fn local_v2(
         backend.cancel_session(&slot).await;
     }
     result
-}
-
-use super::v2::{MEDIA_QUEUE, Timeline, lock};
-use goat2_contracts::{
-    LIVE_V2_SERVER_MAX_BYTES, LiveV2Id as Id, LiveV2Payload, LiveV2ServerFrame as Frame,
-};
-use tokio::time::timeout;
-type Audio = (Id, Vec<u8>);
-pub(super) struct Wire {
-    input: futures_util::stream::SplitStream<WebSocket>,
-    pub(super) audio: mpsc::Sender<Audio>,
-    pub(super) resync: mpsc::Sender<()>,
-    writer: tokio::task::JoinHandle<()>,
-}
-impl Wire {
-    pub(super) fn attach(socket: WebSocket, rec: Timeline) -> Self {
-        let (sink, input) = socket.split();
-        let (audio, pcm) = mpsc::channel(MEDIA_QUEUE);
-        let (resync, requests) = mpsc::channel(1);
-        let (events, first) = lock(&rec).subscribe();
-        let writer = tokio::spawn(write_socket(sink, rec, events, first, pcm, requests));
-        Self {
-            input,
-            audio,
-            resync,
-            writer,
-        }
-    }
-    pub(super) async fn finish(mut self) {
-        if timeout(Duration::from_secs(1), &mut self.writer)
-            .await
-            .is_err()
-        {
-            self.writer.abort();
-        }
-    }
-}
-impl Drop for Wire {
-    fn drop(&mut self) {
-        self.writer.abort();
-    }
-}
-
-async fn write_socket(
-    mut sink: futures_util::stream::SplitSink<WebSocket, Message>,
-    rec: Timeline,
-    mut events: broadcast::Receiver<Frame>,
-    first: Frame,
-    mut pcm: mpsc::Receiver<Audio>,
-    mut resync: mpsc::Receiver<()>,
-) {
-    let mut initial = Some(first);
-    let mut through = None;
-    let mut announced = None;
-    loop {
-        let frame = if let Some(first) = initial.take() {
-            Some(first)
-        } else {
-            tokio::select! {
-                biased;
-                Some(()) = resync.recv() => Some(lock(&rec).snapshot()),
-                event = events.recv() => match event {
-                    Ok(frame) if through.is_some_and(|seq| frame.seq <= seq) => continue,
-                    Ok(frame) => Some(frame),
-                    Err(broadcast::error::RecvError::Lagged(_)) => Some(lock(&rec).snapshot()),
-                    Err(broadcast::error::RecvError::Closed) => break,
-                },
-                Some((generation, data)) = pcm.recv() => {
-                    if announced.as_ref() != Some(&generation)
-                        || lock(&rec).current_generation() != Some(generation) {
-                        continue;
-                    }
-                    if !send(&mut sink, Message::Binary(data.into())).await {
-                        break;
-                    }
-                    None
-                }
-            }
-        };
-        let Some(mut frame) = frame else { continue };
-        {
-            let recorder = lock(&rec);
-            if recorder.stale_frame(frame.scope_revision) {
-                frame = recorder.snapshot();
-            }
-        }
-        match &frame.payload {
-            LiveV2Payload::Snapshot(s) => {
-                through = Some(s.through_seq);
-                announced = s
-                    .generations
-                    .last()
-                    .filter(|g| !g.cut)
-                    .map(|g| g.output_generation.clone());
-            }
-            LiveV2Payload::Phase(p) => announced = p.output_generation.clone(),
-            _ => {}
-        }
-        let Ok(json) = serde_json::to_string(&frame) else {
-            break;
-        };
-        if json.len() > LIVE_V2_SERVER_MAX_BYTES
-            || !send(&mut sink, Message::Text(json.into())).await
-        {
-            break;
-        }
-        if matches!(frame.payload, LiveV2Payload::Closed(_)) {
-            break;
-        }
-    }
-    let _ = timeout(Duration::from_secs(1), sink.close()).await;
-}
-
-async fn send(
-    sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
-    msg: Message,
-) -> bool {
-    matches!(
-        timeout(LIVE_WS_SEND_TIMEOUT, sink.send(msg)).await,
-        Ok(Ok(()))
-    )
-}
-
-pub(super) async fn client(wire: &mut Option<Wire>) -> Option<Message> {
-    let Some(w) = wire else {
-        return std::future::pending().await;
-    };
-    tokio::select! {
-        msg = w.input.next() => msg.and_then(Result::ok),
-        _ = w.audio.closed() => None,
-    }
 }
 
 #[cfg(test)]

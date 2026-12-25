@@ -176,6 +176,14 @@ async fn stop(State(app): State<App>, headers: HeaderMap) -> Response {
     if !authorized(&app, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    // Nobody watches: an installer cut off now would leave a runtime half installed (#7237).
+    let closed = || app.host.fleet_updater().close_installs();
+    if headers.contains_key("x-goat-unattended")
+        && !app.host.providers_service().close_installs(closed)
+    {
+        let refused = axum::Json(json!({ "refused": "installing" }));
+        return (StatusCode::CONFLICT, refused).into_response();
+    }
     app.lifecycle.request_stop();
     axum::Json(json!({ "stopping": true })).into_response()
 }

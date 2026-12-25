@@ -575,7 +575,7 @@ async fn policy_prints_the_present_values_and_changes_only_the_named_ones() {
     let here = here().await;
     let before = here.json(&["provider", "policy"]).await;
     let shown = json!({
-        "autoSwitch": true, "excludeApiKeys": true, "codexCredits": false, "passiveOnly": true, "sessionSwitch": null,
+        "autoSwitch": true, "excludeApiKeys": true, "codexCredits": false, "passiveOnly": true, "sessionSwitch": "restart",
     });
     assert_eq!(before["policy"], shown);
     let changed = here

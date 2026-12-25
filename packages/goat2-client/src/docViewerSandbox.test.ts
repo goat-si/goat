@@ -27,7 +27,7 @@ describe("document viewer sandbox policy", () => {
       "default-src 'none'; script-src 'sha256-" +
         hash +
         "'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; " +
-        "worker-src 'none'; child-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; " +
+        "worker-src 'none'; child-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; webrtc 'block'; base-uri 'none'; " +
         "frame-ancestors 'self'",
     );
     expect(DOC_VIEWER_HEADER_CSP).toBe(DOC_VIEWER_CSP + "; sandbox allow-scripts");

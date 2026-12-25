@@ -1,0 +1,121 @@
+{
+  "comment": "Live v2 work frames read by the contract (crates/goat2-contracts), the Rust client core and the web decoder. Change all three together.",
+  "withApproval": {
+    "v": 2,
+    "sessionId": "s1",
+    "epoch": "e1",
+    "seq": 1,
+    "scopeRevision": 1,
+    "payload": {
+      "kind": "work",
+      "jobId": "job-1",
+      "revision": 2,
+      "state": "needs_confirmation",
+      "targetRef": "thread:thr-1",
+      "title": "thread.send:queue",
+      "activity": "thread_send",
+      "summary": "Post the test summary",
+      "links": [
+        {
+          "kind": "thread",
+          "targetRef": "thread:thr-1",
+          "label": "Release checklist"
+        }
+      ],
+      "requestId": "req-1",
+      "approval": {
+        "action": "thread.send:queue",
+        "text": "Post the test summary\n배포 전에 확인",
+        "digest": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+      },
+      "actions": [
+        "approve",
+        "decline"
+      ]
+    }
+  },
+  "snapshotWithApproval": {
+    "v": 2,
+    "sessionId": "s1",
+    "epoch": "e1",
+    "seq": 2,
+    "scopeRevision": 1,
+    "payload": {
+      "kind": "snapshot",
+      "throughSeq": 2,
+      "activeSegments": [],
+      "recentFinals": [],
+      "generations": [],
+      "jobs": [
+        {
+          "jobId": "job-1",
+          "revision": 2,
+          "state": "needs_confirmation",
+          "targetRef": "thread:thr-1",
+          "title": "thread.send:queue",
+          "activity": "thread_send",
+          "summary": "Post the test summary",
+          "links": [
+            {
+              "kind": "thread",
+              "targetRef": "thread:thr-1",
+              "label": "Release checklist"
+            }
+          ],
+          "requestId": "req-1",
+          "approval": {
+            "action": "thread.send:queue",
+            "text": "Post the test summary\n배포 전에 확인",
+            "digest": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+          },
+          "actions": [
+            "approve",
+            "decline"
+          ]
+        }
+      ],
+      "notices": []
+    }
+  },
+  "withoutApproval": {
+    "v": 2,
+    "sessionId": "s1",
+    "epoch": "e1",
+    "seq": 1,
+    "scopeRevision": 1,
+    "payload": {
+      "kind": "work",
+      "jobId": "job-1",
+      "revision": 2,
+      "state": "needs_confirmation",
+      "targetRef": "thread:thr-1",
+      "title": "thread.send:queue",
+      "activity": "thread_send",
+      "summary": "Post the test summary",
+      "links": [
+        {
+          "kind": "thread",
+          "targetRef": "thread:thr-1",
+          "label": "Release checklist"
+        }
+      ],
+      "requestId": "req-1",
+      "actions": [
+        "approve",
+        "decline"
+      ]
+    }
+  },
+  "decide": {
+    "kind": "decide",
+    "sessionId": "s1",
+    "epoch": "e1",
+    "scopeRevision": 1,
+    "clientEventId": "c1",
+    "args": {
+      "requestId": "req-1",
+      "approve": true,
+      "approvalDigest": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+    }
+  }
+}

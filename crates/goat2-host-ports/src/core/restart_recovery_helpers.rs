@@ -66,6 +66,67 @@ pub fn message_answer(
     Some(text)
 }
 
+/// What a parent is told about a child whose result it never recorded.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LostChildResult {
+    pub run_id: Option<goat2_contracts::RunId>,
+    pub status: goat2_contracts::ChildResultStatus,
+    pub summary: String,
+}
+
+/// The child's own report when it made one, else how its last run ended. settled_now: a restart
+/// just settled the run it had.
+pub fn lost_child_result(
+    child: &goat2_contracts::ThreadCard,
+    fold: &goat2_contracts::Fold,
+    registration: Option<&goat2_contracts::ChildRegistration>,
+    settled_now: bool,
+) -> LostChildResult {
+    use goat2_contracts::{ChildResultStatus as Status, RunOutcome, ThreadReportOutcome as Report};
+    let never_started = match registration.and_then(|r| r.accepted_inputs_before) {
+        Some(before) => fold.counters.inputs == before,
+        None => fold.counters.inputs == 0 && fold.counters.runs == 0,
+    };
+    let (status, summary) = if let Some(report) = &fold.report {
+        let text = &report.summary;
+        match &report.outcome {
+            Report::Succeeded => (Status::Completed, text.clone()),
+            Report::Failed => (Status::Failed, text.clone()),
+            Report::Blocked => (Status::Failed, format!("blocked: {text}")),
+            Report::Cancelled => (Status::Interrupted, format!("cancelled: {text}")),
+            Report::Unknown(_) => (Status::KnownUnknown, text.clone()),
+        }
+    } else if never_started {
+        (
+            Status::NotStarted,
+            "Child did not start: no input was accepted.".to_owned(),
+        )
+    } else {
+        let status = match fold.last_run_outcome {
+            _ if settled_now => Status::InterruptedByRestart,
+            Some(RunOutcome::Completed) => Status::Completed,
+            Some(RunOutcome::Failed) => Status::Failed,
+            Some(RunOutcome::Interrupted) => Status::Interrupted,
+            _ => Status::KnownUnknown,
+        };
+        let last_text = &child.latest_answer_excerpt;
+        let summary = if settled_now {
+            goat2_host_kit::harness::restart_note::cut_off_summary(last_text)
+        } else {
+            last_text.clone()
+        };
+        (status, summary)
+    };
+    LostChildResult {
+        run_id: fold.report.as_ref().map(|report| report.run_id.clone()),
+        status,
+        summary: goat2_contracts::text::clamp_bytes(
+            &summary,
+            goat2_contracts::limits::CHILD_SUMMARY_MAX_BYTES,
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

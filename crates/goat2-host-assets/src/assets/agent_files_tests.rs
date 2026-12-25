@@ -1,17 +1,12 @@
 use super::*;
 use std::fs;
 
-fn policy_none() -> impl Fn(&Path) -> bool {
-    |_p: &Path| false
-}
-
 fn hold(paths: &[(&Path, RootKind)]) -> Roots {
-    let raw = policy_none();
     let policy = BoundaryPolicy {
         home: None,
         data_dirs: &[],
         managed_worktrees: &[],
-        is_raw_tmp: &raw,
+        temp_roots: &[],
     };
     let candidates: Vec<_> = paths
         .iter()
@@ -41,11 +36,10 @@ fn workspace_save_rejects_escape_links_git_and_unapproved_overwrite() {
         ".git/config",
         ".GIT/config",
     ] {
-        assert!(
-            roots.save_workspace_text(path, "x", false).is_err(),
-            "{path}"
-        );
+        let refused = roots.save_workspace_text(path, "x", false).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput, "{path}");
     }
+    // Windows refuses every save (workspace_save_is_refused_where_no_anchored_write_exists).
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(temp.path(), workspace.join("link")).unwrap();
@@ -54,26 +48,26 @@ fn workspace_save_rejects_escape_links_git_and_unapproved_overwrite() {
                 .save_workspace_text("link/escape", "x", false)
                 .is_err()
         );
+        assert!(
+            !roots
+                .save_workspace_text("nested/file", "one", false)
+                .unwrap()
+        );
+        assert!(
+            roots
+                .save_workspace_text("nested/file", "two", false)
+                .is_err()
+        );
+        assert!(
+            roots
+                .save_workspace_text("nested/file", "two", true)
+                .unwrap()
+        );
+        assert_eq!(
+            fs::read_to_string(workspace.join("nested/file")).unwrap(),
+            "two"
+        );
     }
-    assert!(
-        !roots
-            .save_workspace_text("nested/file", "one", false)
-            .unwrap()
-    );
-    assert!(
-        roots
-            .save_workspace_text("nested/file", "two", false)
-            .is_err()
-    );
-    assert!(
-        roots
-            .save_workspace_text("nested/file", "two", true)
-            .unwrap()
-    );
-    assert_eq!(
-        fs::read_to_string(workspace.join("nested/file")).unwrap(),
-        "two"
-    );
 }
 
 #[test]
@@ -93,16 +87,20 @@ fn workspace_save_refuses_names_another_system_reads_as_git_or_a_stream() {
         "plan.md ",
         "plan.md:stream",
     ] {
-        assert!(
-            roots.save_workspace_text(path, "x", false).is_err(),
-            "{path}"
-        );
+        let refused = roots.save_workspace_text(path, "x", false).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput, "{path}");
         assert!(!workspace.join(path).exists(), "{path}");
     }
-    // Ordinary names with dots, spaces and tildes inside them still save.
+    // Ordinary names with dots, spaces and tildes inside them are no bad names: they save, or on Windows are refused
+    // only because nothing saves there.
     for path in ["v1.2/notes.md", "my notes/plan v2.md", "~drafts/a~1b.md"] {
-        assert!(
-            !roots.save_workspace_text(path, "x", false).unwrap(),
+        let saved = roots.save_workspace_text(path, "x", false);
+        #[cfg(unix)]
+        assert!(!saved.unwrap(), "{path}");
+        #[cfg(not(unix))]
+        assert_eq!(
+            saved.unwrap_err().kind(),
+            std::io::ErrorKind::Unsupported,
             "{path}"
         );
     }
@@ -182,13 +180,13 @@ fn workspace_roots_that_are_too_broad_or_secret_are_dropped() {
     let home_real = fs::canonicalize(&home).unwrap();
     let data_real = fs::canonicalize(&data).unwrap();
     let wt_real = data_real.join("worktrees");
-    let tmp_marker = fs::canonicalize(&ws).unwrap();
-    let is_tmp = move |p: &Path| p == tmp_marker.as_path();
+    // As the host passes it: canonical, which on Windows is the verbatim form.
+    let temp_roots = [fs::canonicalize(&ws).unwrap()];
     let policy = BoundaryPolicy {
         home: Some(&home_real),
         data_dirs: std::slice::from_ref(&data_real),
         managed_worktrees: std::slice::from_ref(&wt_real),
-        is_raw_tmp: &is_tmp,
+        temp_roots: &temp_roots,
     };
     let held = |p: &Path| {
         !Roots::hold(
@@ -206,6 +204,9 @@ fn workspace_roots_that_are_too_broad_or_secret_are_dropped() {
     assert!(!held(&ssh), "credential store");
     assert!(!held(&data.join("threads")), "GOAT data dir");
     assert!(!held(&ws), "raw temp (marked by the test)");
+    let below_temp = ws.join("checkout");
+    fs::create_dir(&below_temp).unwrap();
+    assert!(held(&below_temp), "a folder inside a raw temp");
     assert!(held(&worktree), "managed worktree inside the data dir");
 }
 
@@ -474,12 +475,11 @@ fn a_root_swapped_for_a_link_before_holding_is_judged_by_where_it_leads() {
     fs::remove_file(&ws).unwrap();
     symlink(&home, &ws).unwrap();
     let real_home = fs::canonicalize(&home).unwrap();
-    let raw = policy_none();
     let policy = BoundaryPolicy {
         home: Some(&real_home),
         data_dirs: &[],
         managed_worktrees: &[],
-        is_raw_tmp: &raw,
+        temp_roots: &[],
     };
     let roots = Roots::hold(
         &[RootCandidate {

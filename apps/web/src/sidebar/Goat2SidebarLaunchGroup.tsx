@@ -41,7 +41,8 @@ const DOT_LEGEND: ReadonlyArray<{ readonly state: LaunchDotState; readonly label
 ];
 
 const dotCounts = new WeakMap<readonly LaunchDotState[], Record<LaunchDotState, number>>();
-function launchDotCounts(states: readonly LaunchDotState[], t: Translate) {
+/** held: threads the host holds back. It never holds running, waiting or unread failed ones, so they are done. */
+function launchDotCounts(states: readonly LaunchDotState[], t: Translate, held = 0) {
   let counts = dotCounts.get(states);
   if (!counts) {
     counts = { attention: 0, working: 0, failed: 0, finished: 0 };
@@ -49,14 +50,14 @@ function launchDotCounts(states: readonly LaunchDotState[], t: Translate) {
     dotCounts.set(states, counts);
   }
   return DOT_LEGEND.flatMap(({ state, label, color }) => {
-    const count = counts[state];
+    const count = counts[state] + (state === "finished" ? held : 0);
     return count > 0 ? [{ state, count, label: t(label(count), { count }), color: t(color) }] : [];
   });
 }
 
 /** "Dots: 1 running (blue) · 2 failed, not read yet (red) · 3 done (green)" over every child of the group. */
-export function launchDotLegend(states: readonly LaunchDotState[], t: Translate = webT): string {
-  const parts = launchDotCounts(states, t).map(({ label, color }) => t("sidebar.launch.legendPart", { label, color }));
+export function launchDotLegend(states: readonly LaunchDotState[], t: Translate = webT, held = 0): string {
+  const parts = launchDotCounts(states, t, held).map(({ label, color }) => t("sidebar.launch.legendPart", { label, color }));
   return parts.length === 0 ? "" : t("sidebar.launch.legend", { parts: parts.join(" · ") });
 }
 
@@ -87,7 +88,14 @@ export function resolveLaunchDotState<T extends LaunchFoldThread>(
   return isFailed && card?.unread === true ? "failed" : "finished";
 }
 
-type LaunchSummary = ReturnType<typeof summarizeLaunchGroup> & { readonly dotStates: readonly LaunchDotState[] };
+type LaunchSummary = ReturnType<typeof summarizeLaunchGroup> & {
+  readonly dotStates: readonly LaunchDotState[];
+  /** An external job counts threads that are not loaded: how many of its children are here, and its page size. */
+  readonly loaded?: number;
+  readonly page?: number;
+  /** Threads counted in `count` that the host holds back: they have no entry in `dotStates`. */
+  readonly held?: number;
+};
 
 export const MAX_LAUNCH_INDENT = 4;
 
@@ -113,8 +121,9 @@ export function useLaunchControls<T extends LaunchFoldThread>(
   remaining: (key: string) => number = () => 0,
 ) {
   const current = useLatestRef(groups);
-  const [{ closed, toggle, more }] = useState(() => ({
+  const [{ closed, merged, toggle, more }] = useState(() => ({
     closed: new WeakMap<LaunchSummary, ReactNode>(),
+    merged: new Map<string, { readonly original: LaunchSummary; readonly summary: LaunchSummary }>(),
     toggle: (key: string) => current.current.toggle(key),
     more: (key: string) => current.current.showAll(key),
   }));
@@ -122,17 +131,24 @@ export function useLaunchControls<T extends LaunchFoldThread>(
     const original = summaries.get(parentKey);
     if (!original) return undefined;
     const extra = remaining(parentKey);
-    const summary = extra ? { ...original, count: original.count + extra } : original;
+    // An external job's count has every thread in it already.
+    let summary: LaunchSummary = original;
+    if (extra && original.loaded === undefined) {
+      const last = merged.get(parentKey);
+      summary = last?.original === original && last.summary.held === extra ? last.summary : { ...original, count: original.count + extra, held: extra };
+      if (summary !== last?.summary) merged.set(parentKey, { original, summary });
+    } else merged.delete(parentKey);
     const expanded = groups.isExpanded(parentKey);
     if (!expanded && closed.has(summary)) return closed.get(summary);
     // Only plain and grouped views nest children. LegendList places the
     // same paging control after the last visible descendant as a flat item.
     const shown = expanded && renderChild ? groups.shownChildren(parentKey) : null;
+    const hidden = shown ? (summary.loaded === undefined ? summary.count : summary.loaded + extra) - shown.length : 0;
     const element = (
       <Goat2SidebarLaunchGroup depth={depth} parentKey={parentKey} summary={summary} expanded={expanded} onToggle={toggle}>
         {shown && renderChild ? <>
           {shown.map(renderChild)}
-          {summary.count > shown.length ? <LaunchGroupMore parentKey={parentKey} hidden={summary.count - shown.length} onShowAll={more} /> : null}
+          {hidden > 0 ? <LaunchGroupMore parentKey={parentKey} hidden={hidden} page={summary.page} onShowAll={more} /> : null}
         </> : null}
       </Goat2SidebarLaunchGroup>
     );
@@ -142,9 +158,10 @@ export function useLaunchControls<T extends LaunchFoldThread>(
   return { control, more };
 }
 
-export function LaunchGroupMore({ parentKey, hidden, onShowAll }: {
+export function LaunchGroupMore({ parentKey, hidden, page = LAUNCH_GROUP_PAGE_COUNT, onShowAll }: {
   readonly parentKey: string;
   readonly hidden: number;
+  readonly page?: number | undefined;
   readonly onShowAll: (parentKey: string) => void;
 }) {
   const t = useWebT();
@@ -157,7 +174,7 @@ export function LaunchGroupMore({ parentKey, hidden, onShowAll }: {
         onClick={() => onShowAll(parentKey)}
         className={cn(LINE_CLASS, "px-3")}
       >
-        {t("sidebar.launch.more", { count: Math.min(hidden, LAUNCH_GROUP_PAGE_COUNT) })}
+        {t("sidebar.launch.more", { count: Math.min(hidden, page) })}
       </button>
     </li>
   );
@@ -168,8 +185,9 @@ export const Goat2SidebarLaunchGroup = memo(function Goat2SidebarLaunchGroup(pro
   const { summary } = props;
   const text = launchGroupSummary(summary, t);
   const allDotStates = summary.dotStates;
-  const dotStates = allDotStates.slice(0, MAX_DOTS);
-  const legend = launchDotLegend(allDotStates, t);
+  const held = summary.held ?? 0;
+  const dotStates = [...allDotStates.slice(0, MAX_DOTS), ...Array.from({ length: Math.min(held, Math.max(0, MAX_DOTS - allDotStates.length)) }, () => "finished" as const)];
+  const legend = launchDotLegend(allDotStates, t, held);
   return (
     <div data-launch-group={props.parentKey} onPointerDown={(event) => event.stopPropagation()}>
       <button
@@ -209,7 +227,7 @@ export const Goat2SidebarLaunchGroup = memo(function Goat2SidebarLaunchGroup(pro
           </TooltipTrigger>
           <TooltipPopup side="right">
             <span className="flex flex-col gap-0.5" data-launch-dot-legend-popup="">
-              {launchDotCounts(allDotStates, t).map(({ state, label }) => (
+              {launchDotCounts(allDotStates, t, held).map(({ state, label }) => (
                 <span key={state} className="flex items-center gap-1.5">
                   <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", DOT_CLASS[state])} />
                   <span className="tabular-nums">

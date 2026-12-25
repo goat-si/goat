@@ -127,6 +127,8 @@ export interface DocViewerContentsLike {
 export interface DocViewerIsolationDeps {
   readonly fromPartition: (partition: string) => DocViewerSessionLike;
   readonly fromId: (id: number) => DocViewerContentsLike | undefined;
+  /** Runs once for each viewer guest, before its page gets input. */
+  readonly onGuest?: (guest: DocViewerContentsLike) => void;
   readonly log: (line: string) => void;
   readonly newId?: () => string;
   /** Schedules the unclaimed-document release (tests run it by hand). */
@@ -251,6 +253,7 @@ export function createDocViewerIsolation(deps: DocViewerIsolationDeps): DocViewe
 
   const guard = (guest: DocViewerContentsLike) => {
     guest.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+    deps.onGuest?.(guest);
     // The guest binds to its document by the URL its main frame starts loading (or already shows).
     guest.on("did-start-navigation", ((details: { readonly url: string; readonly isMainFrame?: boolean }) => {
       if (details.isMainFrame !== false) bind(guest, details.url);

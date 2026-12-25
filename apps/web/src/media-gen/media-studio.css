@@ -16,12 +16,27 @@
   --media-lightbox-border: rgb(255 255 255 / 12%);
   --media-lightbox-hover: rgb(255 255 255 / 9%);
   --media-lightbox-panel: rgb(255 255 255 / 4%);
+  /* Video still card: a graphite stage in both themes, so a video reads as a video before it loads. */
+  --media-still-bg: rgb(30 31 35);
+  --media-still-hi: rgb(255 255 255 / 8%);
+  --media-still-fg: rgb(255 255 255 / 92%);
+  /* Checkerboard behind images recorded with a transparent background (tile and lightbox). */
+  --media-checker-a: rgb(0 0 0 / 4%);
+  --media-checker-b: rgb(0 0 0 / 10%);
+  --media-checker-size: 16px;
+  /* The lightbox stage is dark in both themes, so its checkerboard is light on dark. */
+  --media-lightbox-checker-a: rgb(255 255 255 / 7%);
+  --media-lightbox-checker-b: rgb(255 255 255 / 15%);
 }
 
 html.dark {
   --media-tile-bg: rgb(255 255 255 / 4%);
   --media-shimmer: rgb(255 255 255 / 6%);
   --media-lightbox-bg: rgb(4 4 5);
+  --media-still-bg: rgb(34 36 41);
+  --media-still-hi: rgb(255 255 255 / 7%);
+  --media-checker-a: rgb(255 255 255 / 5%);
+  --media-checker-b: rgb(255 255 255 / 12%);
 }
 
 /* ---------- Page ---------- */
@@ -339,6 +354,7 @@ html.dark {
 .ms-chip-label {
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .ms-tile-badge {
@@ -361,6 +377,158 @@ html.dark {
 
 .ms-tile-badge[data-corner="top"] { top: 8px; }
 .ms-tile-badge[data-corner="bottom"] { bottom: 8px; }
+
+/* ---------- Gallery loading (lane G): video still cards and tile states ---------- */
+
+/* A grid tile never loads a video file; the still card holds its shape, with the play mark centred. */
+.ms-tile-still {
+  align-items: center;
+  background: radial-gradient(120% 90% at 50% 36%, var(--media-still-hi), transparent 72%), var(--media-still-bg);
+  color: var(--media-still-fg);
+  display: flex;
+  flex-direction: column;
+  inset: 0;
+  justify-content: center;
+  position: absolute;
+}
+
+.ms-still-play {
+  align-items: center;
+  background: var(--media-chip-bg);
+  border: 1px solid var(--media-chip-border);
+  border-radius: 999px;
+  color: var(--media-chip-fg);
+  display: inline-flex;
+  height: 44px;
+  justify-content: center;
+  padding-left: 2px;
+  transition: transform 90ms ease-out;
+  width: 44px;
+}
+
+.ms-tile:hover .ms-still-play {
+  transform: scale(1.06);
+  transition-duration: 0ms;
+}
+
+/* A short video tile gets a smaller play mark, so it never meets the duration badge. */
+.ms-tile[data-media-kind="video"] {
+  container-type: inline-size;
+}
+
+@container (max-width: 180px) {
+  .ms-tile-still .ms-still-play {
+    height: 32px;
+    width: 32px;
+  }
+}
+
+.ms-tile-badge-size {
+  border-left: 1px solid var(--media-chip-border);
+  margin-left: 2px;
+  padding-left: 6px;
+}
+
+/* Failed or offline preview: the tile keeps its box and says why, with Retry when retrying can help. */
+.ms-tile-state {
+  align-items: center;
+  color: var(--fg-muted);
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+  gap: 8px;
+  inset: 0;
+  justify-content: center;
+  padding: 12px;
+  position: absolute;
+  text-align: center;
+  z-index: 1;
+}
+
+.ms-tile-state-text {
+  align-items: center;
+  display: inline-flex;
+  gap: 6px;
+}
+
+/* Transparent images sit on a checkerboard, so a dark cut-out edge never disappears into the tile. */
+.ms-tile[data-transparent],
+.ms-lb-frame[data-transparent] {
+  background: repeating-conic-gradient(var(--media-checker-b) 0 25%, var(--media-checker-a) 0 50%) 0 0 / var(--media-checker-size) var(--media-checker-size);
+}
+
+.ms-lb-frame[data-transparent] {
+  --media-checker-a: var(--media-lightbox-checker-a);
+  --media-checker-b: var(--media-lightbox-checker-b);
+}
+
+/* Room above the floating prompt dock: tiles scrolled into view (focus back from the lightbox, a new result) stop
+   above it. MediaGallery measures the dock and sets the clearance. */
+.ms-tile,
+.ms-tile-pending {
+  scroll-margin-bottom: var(--ms-dock-clearance, 0px);
+  scroll-margin-top: 12px;
+}
+
+.ms-running-count {
+  color: var(--fg-faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  margin: 0 2px 8px;
+}
+
+.ms-pending-options {
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--fg-faint);
+  display: -webkit-box;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.ms-failed-details {
+  color: var(--fg-faint);
+  font-size: 12px;
+}
+
+.ms-failed-details > summary {
+  cursor: pointer;
+  width: fit-content;
+}
+
+.ms-failed-details > summary:focus-visible {
+  border-radius: var(--radius-mark);
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: 2px;
+}
+
+.ms-failed-details > span {
+  display: block;
+  margin-top: 4px;
+  max-height: 64px;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+}
+
+/* Touch has no hover: a tap opens the lightbox, which carries every action, so a sticky hover must not flash the veil. */
+@media (hover: none) {
+  .ms-tile:hover .ms-tile-media,
+  .ms-tile:hover .ms-still-play {
+    transform: none;
+  }
+
+  .ms-tile:hover .ms-tile-veil {
+    opacity: 0;
+  }
+
+  .ms-tile:focus-within .ms-tile-veil,
+  .ms-tile[data-new] .ms-tile-veil {
+    opacity: 1;
+  }
+}
 
 /* In-flight generation: a skeleton in the requested shape (known structure), elapsed time, a real Cancel. */
 .ms-tile-pending {
@@ -464,50 +632,14 @@ html.dark {
   max-width: 560px;
 }
 
-.ms-pill {
-  align-items: center;
-  background: transparent;
-  border: 1px solid var(--border-subtle);
-  border-radius: 999px;
-  color: var(--fg-secondary);
-  cursor: pointer;
-  display: inline-flex;
-  font-size: 12px;
-  gap: 6px;
-  height: 28px;
-  padding: 0 11px;
-  transition: background-color 90ms ease-out, border-color 90ms ease-out, color 90ms ease-out, transform 90ms ease-out;
-  white-space: nowrap;
-}
-
-.ms-pill:hover {
-  background: var(--surface-row-hover);
-  color: var(--fg-primary);
-  transition-duration: 0ms;
-}
-
-.ms-pill:active:not(:disabled) {
-  transform: scale(0.975);
-  transition-duration: 30ms;
-}
-
-.ms-pill[aria-pressed="true"],
-.ms-pill[aria-checked="true"] {
-  background: var(--surface-row-selected);
-  border-color: var(--border-strong);
-  color: var(--fg-primary);
-}
-
-.ms-pill:disabled {
-  cursor: default;
-  opacity: 0.45;
-}
-
-.ms-pill:focus-visible,
 .ms-icon-btn:focus-visible,
 .ms-generate:focus-visible,
 .ms-row:focus-visible,
-.ms-ratio:focus-visible,
+.ms-chip:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: 1px;
+}
+
 /* ---------- Prompt bar ---------- */
 
 .ms-dock {
@@ -522,6 +654,7 @@ html.dark {
 
 .ms-capsule {
   background: var(--surface-well);
+  container-type: inline-size;
   border: 1px solid var(--border-bevel-inner, var(--border-bevel-outer));
   border-radius: var(--radius-card);
   box-shadow:
@@ -576,17 +709,234 @@ html.dark .ms-capsule {
   min-width: 0;
 }
 
+/* One fixed row of option slots: on a narrow bar it scrolls sideways and never wraps under Generate. */
 .ms-capsule-chips {
   align-items: center;
   display: flex;
   flex: 1 1 0%;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px;
   min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ms-capsule-chips::-webkit-scrollbar {
+  display: none;
+}
+
+/* More chips past an edge: that edge fades, so the row reads as scrollable. */
+.ms-capsule-chips[data-overflow-end="true"] {
+  mask-image: linear-gradient(to right, currentcolor calc(100% - 24px), transparent);
+}
+
+.ms-capsule-chips[data-overflow-start="true"] {
+  mask-image: linear-gradient(to right, transparent, currentcolor 24px);
+}
+
+.ms-capsule-chips[data-overflow-start="true"][data-overflow-end="true"] {
+  mask-image: linear-gradient(to right, transparent, currentcolor 24px, currentcolor calc(100% - 24px), transparent);
+}
+
+.ms-chip-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.ms-chip-name {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@container (max-width: 520px) {
+  .ms-kbd {
+    display: none;
+  }
+
+  .ms-chip-name {
+    max-width: 104px;
+  }
+}
+
+/* A narrow bar gives Generate its own row under the chips, so it never covers one. */
+@container (max-width: 420px) {
+  .ms-capsule-foot {
+    flex-wrap: wrap;
+  }
+
+  .ms-capsule-chips {
+    flex: 1 1 0%;
+  }
+
+  .ms-generate {
+    flex: 1 1 100%;
+    justify-content: center;
+  }
+}
+
+/*
+ * Touch: on a phone-width bar or with a coarse pointer, every chip, Generate and the sheet's Close answer a 44px
+ * target (N2). A chip keeps its drawn size and gets a taller invisible hit area; the scrolling row lends it room
+ * with padding it takes back with a negative margin, so the bar keeps its height.
+ */
+@container (max-width: 420px) {
+  .ms-capsule-chips {
+    margin-block: -10px;
+    padding-block: 10px;
+  }
+
+  .ms-chip {
+    position: relative;
+  }
+
+  .ms-chip::after {
+    bottom: calc(50% - 22px);
+    content: "";
+    left: -2px;
+    position: absolute;
+    right: -2px;
+    top: calc(50% - 22px);
+  }
+
+  .ms-capsule-foot {
+    row-gap: 12px;
+  }
+
+  .ms-capsule-foot .ms-generate {
+    height: 44px;
+  }
+}
+
+@media (pointer: coarse) {
+  .ms-capsule-chips {
+    margin-block: -10px;
+    padding-block: 10px;
+  }
+
+  .ms-chip {
+    position: relative;
+  }
+
+  .ms-chip::after {
+    bottom: calc(50% - 22px);
+    content: "";
+    left: -2px;
+    position: absolute;
+    right: -2px;
+    top: calc(50% - 22px);
+  }
+
+  .ms-capsule-foot {
+    row-gap: 12px;
+  }
+
+  .ms-capsule-foot .ms-generate {
+    height: 44px;
+  }
+}
+
+/* The model-switch notice floats just above the bar, so the bar keeps its height when it appears (N1). */
+.ms-hint[data-media-switch-notice] {
+  background: var(--goat2-overlay-surface, var(--surface-popover));
+  border: 1px solid var(--goat2-overlay-border, var(--border-subtle));
+  border-radius: var(--radius-control);
+  bottom: calc(100% + 6px);
+  box-shadow: var(--goat2-overlay-shadow);
+  left: 0;
+  max-width: 100%;
+  padding: 4px 8px;
+  position: absolute;
+  z-index: 2;
+}
+
+/* Options sheet (no sidebar in the frame): opaque, over the stage, the sidebar's content in one scroll. */
+.ms-sheet-scrim {
+  background: var(--goat2-backdrop, var(--surface-shell));
+  inset: 0;
+  opacity: 0.65;
+  position: absolute;
+  z-index: 44;
+}
+
+.ms-sheet {
+  animation: ms-menu-enter 160ms var(--goat-motion-ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1)) backwards;
+  background: var(--goat2-overlay-surface, var(--surface-popover));
+  border: 1px solid var(--goat2-overlay-border, var(--border-subtle));
+  border-radius: var(--radius-card) var(--radius-card) 0 0;
+  bottom: 0;
+  box-shadow: var(--goat2-overlay-shadow);
+  display: flex;
+  flex-direction: column;
+  left: 0;
+  max-height: min(80%, 640px);
+  min-height: 0;
+  position: absolute;
+  right: 0;
+  z-index: 45;
+}
+
+.ms-sheet-head {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+  padding: 10px 10px 0 12px;
+}
+
+.ms-side-title {
+  color: var(--fg-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ms-sheet-close {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-control);
+  color: var(--fg-muted);
+  cursor: pointer;
+  display: inline-flex;
+  height: 28px;
+  justify-content: center;
+  position: relative;
+  width: 28px;
+}
+
+/* Drawn at 28px, answers a 44px touch target (N2). */
+.ms-sheet-close::after {
+  content: "";
+  inset: -8px;
+  position: absolute;
+}
+
+.ms-sheet-close:hover {
+  background: var(--surface-row-hover);
+  color: var(--fg-primary);
+}
+
+.ms-sheet-close:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: 1px;
+}
+
+.ms-sheet .ms-side {
+  flex: 1 1 auto;
+  padding-top: 4px;
+}
+
+/* The sheet's scroll comes to rest on a section start, so no section label is left cut at its top edge (N4). */
+.ms-sheet .ms-side {
+  scroll-padding-top: 4px;
+  scroll-snap-type: y proximity;
+}
+
+.ms-sheet .ms-side-section {
+  scroll-snap-align: start;
 }
 
 .ms-chip {
   align-items: center;
+  flex-shrink: 0;
   background: transparent;
   border: 0;
   border-radius: var(--radius-mark);
@@ -627,27 +977,41 @@ html.dark .ms-capsule {
 }
 
 /* An option the model offers no choices for keeps its chip, dimmed and inert (still focusable for its hint). */
-.ms-chip[aria-disabled="true"],
-.ms-pill[aria-disabled="true"] {
+/* Fainter ink, still readable (at least 3:1 on the bar and the sidebar, N10): it says what the model does. */
+.ms-chip[aria-disabled="true"] {
+  color: var(--fg-faint);
   cursor: default;
-  opacity: 0.45;
+  opacity: 0.75;
 }
 
-.ms-chip[aria-disabled="true"]:hover,
-.ms-pill[aria-disabled="true"]:hover {
+.ms-chip[aria-disabled="true"]:hover {
   background: transparent;
-  color: var(--fg-muted);
+  color: var(--fg-faint);
 }
 
-.ms-chip[aria-disabled="true"]:active,
-.ms-pill[aria-disabled="true"]:active {
+.ms-chip[aria-disabled="true"]:active {
   transform: none;
 }
 
-.ms-option-note {
-  align-self: center;
+/* What the model decides for itself, as text in the place its choices would take. It takes the focus for its hint. */
+.ms-option-fact {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-control);
   color: var(--fg-faint);
+  cursor: default;
+  display: inline-flex;
+  font: inherit;
   font-size: 12px;
+  line-height: 16px;
+  min-height: 28px;
+  padding: 0 8px;
+}
+
+.ms-option-fact:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: 1px;
 }
 
 .ms-generate {
@@ -668,17 +1032,18 @@ html.dark .ms-capsule {
   transition: opacity 90ms ease-out, transform 90ms var(--goat-motion-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
-.ms-generate:hover:not(:disabled) {
+.ms-generate:hover:not(:disabled, [aria-disabled="true"]) {
   opacity: 0.92;
   transition-duration: 0ms;
 }
 
-.ms-generate:active:not(:disabled) {
+.ms-generate:active:not(:disabled, [aria-disabled="true"]) {
   transform: scale(0.985);
   transition-duration: 30ms;
 }
 
-.ms-generate:disabled {
+.ms-generate:disabled,
+.ms-generate[aria-disabled="true"] {
   cursor: default;
   opacity: 0.35;
 }
@@ -772,7 +1137,8 @@ html.dark .ms-capsule {
   color: var(--fg-primary);
 }
 
-/* Option menus (prompt bar chips): the overlay surface. */
+/* Option menus (prompt bar chips, the sidebar model picker): the overlay surface, the menu corner (14px) around 4px
+   padding so rows with the control corner (10px) sit concentric inside it. */
 .ms-menu {
   animation: ms-menu-enter 140ms var(--goat-motion-ease-expo-out, cubic-bezier(0.16, 1, 0.3, 1)) backwards;
   background: var(--goat2-overlay-surface, var(--surface-popover));
@@ -780,14 +1146,115 @@ html.dark .ms-capsule {
   border-radius: var(--goat2-overlay-radius-popup, var(--radius-menu));
   bottom: calc(100% + 8px);
   box-shadow: var(--goat2-overlay-shadow);
+  box-sizing: border-box;
+  left: 0;
   max-height: 320px;
-  min-width: 220px;
+  max-width: 100%;
+  min-width: min(220px, 100%);
   overflow-y: auto;
-  padding: 6px;
+  padding: 4px;
   pointer-events: auto;
   position: absolute;
   transform-origin: bottom left;
   z-index: 40;
+}
+
+/* A chosen row, shape or chip on these raised surfaces uses the raised selected fill (DESIGN.md 2.3): in dark the floor's
+   selected fill is close to the surface's own colour. */
+.ms-menu,
+.ms-sheet {
+  --surface-row-selected: var(--raised-row-selected);
+}
+
+/* The Size popover keeps one silhouette for every model (PHIL-04): fixed width, two shape rows, one resolution row and
+   a two-line result slot, whatever the model offers. */
+.ms-menu[data-media-menu="size"] {
+  padding: 8px;
+  width: min(304px, 100%);
+}
+
+.ms-menu[data-media-menu="size"] .ms-size-result {
+  min-height: 36px;
+}
+
+.ms-size {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ms-size-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ms-size-label {
+  color: var(--fg-faint);
+  font-size: 12px;
+  line-height: 16px;
+  padding: 0 2px;
+}
+
+.ms-side .ms-size-label,
+.ms-side .ms-size-result {
+  padding: 0 8px;
+}
+
+.ms-size-result {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 2px;
+}
+
+.ms-size-value {
+  color: var(--fg-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ms-size-value[data-media-size-known] {
+  color: var(--fg-primary);
+  font-weight: 500;
+}
+
+.ms-size-note {
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+/* Sidebar model picker: the chosen model in one row; the grouped list opens below it. */
+.ms-picker {
+  position: relative;
+}
+
+.ms-picker-trigger {
+  border-color: var(--border-subtle);
+}
+
+.ms-picker-trigger[aria-expanded="true"] .ms-chip-chevron {
+  transform: rotate(180deg);
+}
+
+.ms-picker-menu {
+  bottom: auto;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  transform-origin: top left;
+}
+
+.ms-more[aria-expanded="true"] .ms-chip-chevron {
+  transform: rotate(180deg);
+}
+
+.ms-more-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
 }
 
 /* ---------- Studio rail (the page's sidebar) ---------- */
@@ -798,15 +1265,19 @@ html.dark .ms-capsule {
   flex-direction: column;
   gap: 16px;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 10px 10px 16px;
 }
 
-.ms-side-title {
-  color: var(--fg-primary);
-  font-size: 13px;
-  font-weight: 600;
-  padding: 4px 8px 0;
+.ms-sr-only {
+  clip-path: inset(50%);
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
 }
 
 .ms-side-section {
@@ -875,51 +1346,39 @@ html.dark .ms-capsule {
   font-variant-numeric: tabular-nums;
 }
 
-.ms-ratios {
+/* Shape, resolution, quality, count, length and format: the shared segmented control (app.css .goat2-segmented). Shapes
+   sit in a grid inside the track, because a model can offer ten of them, and the longer sets wrap. */
+/* The mode picker's segments keep their labels whole: the shared segment may shrink under its label (min-width: 0), and
+   then the group never overflows and fitModeSegments (MediaStudioOptions.tsx) cannot see that a label does not fit. */
+.goat2-segmented[data-media-mode-picker] > .goat2-segment {
+  min-width: auto;
+}
+
+/* A label too long for three equal segments (German): all three drop their icon together. */
+.goat2-segmented[data-media-mode-picker][data-compact="true"] > .goat2-segment > svg {
+  display: none;
+}
+
+/* Room for two rows of shapes is always kept, so what stands under them stays put when the model changes (N5). The group
+   keeps it and not the track, which would show an empty second row. */
+[data-media-size-part="shape"] {
+  min-height: 116px;
+}
+
+.goat2-segmented.ms-ratios {
+  grid-auto-rows: 44px;
   display: grid;
-  gap: 4px;
-  grid-template-columns: repeat(auto-fill, minmax(48px, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
-.ms-ratio {
-  align-items: center;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-control);
-  color: var(--fg-muted);
-  cursor: pointer;
-  display: flex;
+.goat2-segment.ms-ratio {
   flex-direction: column;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
   gap: 3px;
-  justify-content: center;
   padding: 6px 2px 5px;
-  transition: background-color 90ms ease-out, border-color 90ms ease-out, color 90ms ease-out, transform 90ms ease-out;
 }
 
-.ms-ratio:hover {
-  background: var(--surface-row-hover);
-  color: var(--fg-primary);
-  transition-duration: 0ms;
-}
-
-.ms-ratio:active {
-  transform: scale(0.96);
-  transition-duration: 30ms;
-}
-
-.ms-ratio[aria-checked="true"] {
-  background: var(--surface-row-selected);
-  border-color: var(--border-strong);
-  color: var(--fg-primary);
-}
-
-.ms-chips {
-  display: flex;
+.goat2-segmented.ms-choice {
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 0 2px;
 }
 
 .ms-side-refs {
@@ -972,6 +1431,8 @@ html.dark .ms-capsule {
   overflow: hidden;
   padding: 56px 72px 32px;
   position: relative;
+  /* The stage box sizes itself against this container (.ms-lb-frame). */
+  container-type: size;
 }
 
 .ms-lightbox[data-state="closing"] .ms-lb-stage {
@@ -985,32 +1446,133 @@ html.dark .ms-capsule {
   padding: 56px 24px 24px;
 }
 
-.ms-lb-media {
+/* The stage box (lane G): the item's recorded shape, as large as the stage allows and never past its real pixels, so the
+   preview and the original occupy the same box and the swap moves nothing. */
+.ms-lb-frame {
   animation: ms-backdrop-enter 150ms var(--goat-motion-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) backwards;
+  aspect-ratio: var(--ms-lb-ratio, 1);
   border-radius: var(--radius-mark);
-  cursor: zoom-in;
-  display: block;
-  max-height: 100%;
-  max-width: 100%;
-  object-fit: contain;
+  flex: none;
+  overflow: hidden;
+  position: relative;
+  width: min(100cqw, calc(100cqh * var(--ms-lb-ratio, 1)), var(--ms-lb-w, 100cqw));
 }
 
-.ms-lb-media[data-lb-dir="next"] {
+.ms-lb-frame[data-lb-dir="next"] {
   animation-name: ms-lb-media-next;
 }
 
-.ms-lb-media[data-lb-dir="prev"] {
+.ms-lb-frame[data-lb-dir="prev"] {
   animation-name: ms-lb-media-prev;
 }
 
-.ms-lb-stage[data-zoomed] .ms-lb-media {
-  cursor: zoom-out;
-  max-height: none;
-  max-width: none;
+.ms-lb-layer {
+  display: block;
+  height: 100%;
+  inset: 0;
+  object-fit: contain;
+  position: absolute;
+  width: 100%;
 }
 
-video.ms-lb-media {
-  cursor: default;
+.ms-lb-layer[data-layer="original"] {
+  opacity: 0;
+  transition: opacity 160ms var(--goat-motion-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.ms-lb-layer[data-layer="original"][data-shown] {
+  cursor: zoom-in;
+  opacity: 1;
+}
+
+.ms-lb-stage[data-zoomed] .ms-lb-frame {
+  max-width: none;
+  width: var(--ms-lb-w, 100cqw);
+}
+
+.ms-lb-stage[data-zoomed] .ms-lb-layer[data-shown] {
+  cursor: zoom-out;
+}
+
+.ms-lb-still {
+  gap: 12px;
+}
+
+.ms-lb-status {
+  align-items: center;
+  background: var(--media-chip-bg);
+  border: 1px solid var(--media-chip-border);
+  border-radius: var(--radius-control);
+  bottom: 12px;
+  color: var(--media-chip-fg);
+  display: inline-flex;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  gap: 6px;
+  left: 50%;
+  max-width: calc(100% - 24px);
+  min-height: 28px;
+  padding: 4px 10px;
+  position: absolute;
+  transform: translateX(-50%);
+  z-index: 1;
+}
+
+.ms-lb-still .ms-lb-status,
+.ms-panel-still .ms-lb-status {
+  bottom: auto;
+  left: auto;
+  position: relative;
+  transform: none;
+}
+
+.ms-lb-status-action {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-left: 1px solid var(--media-chip-border);
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  font-weight: 500;
+  gap: 4px;
+  margin-left: 2px;
+  padding: 0 0 0 8px;
+}
+
+.ms-lb-status-action:focus-visible {
+  border-radius: var(--radius-mark);
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: 2px;
+}
+
+.ms-lb-too-large {
+  color: var(--media-still-fg);
+  max-width: 38ch;
+  padding: 24px;
+  text-align: center;
+}
+
+.ms-lb-too-large-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0 0 6px;
+}
+
+.ms-lb-too-large-body {
+  color: var(--media-lightbox-muted);
+  font-size: 13px;
+  line-height: 1.5;
+  margin: 0;
+}
+
+/* Narrow screens: the artwork keeps most of the height; the details scroll in a capped sheet below it. */
+@media (max-width: 900px) {
+  .ms-lb-stage { padding: 56px 12px 16px; }
+  .ms-lb-side { border-left: 0; border-top: 1px solid var(--media-lightbox-border); max-height: 42vh; }
+  /* The previous/next buttons sit over the stage edges; keep the too-large explanation clear of them. */
+  .ms-lb-too-large { padding: 20px 52px; }
 }
 
 .ms-lb-top {
@@ -1130,7 +1692,8 @@ html.wco .ms-lb-side {
   gap: 6px;
 }
 
-.ms-ins-primary [data-media-action="download"] {
+.ms-ins-primary [data-media-action="download"],
+.ms-ins-primary [data-media-action="copy-location"] {
   flex: 1 1 auto;
 }
 
@@ -1212,6 +1775,34 @@ html.wco .ms-lb-side {
   padding: 0;
 }
 
+/* Copy prompt sits with the prompt it copies (ledger row 10): a quiet text action, like More. */
+.ms-ins-copy {
+  align-items: center;
+  align-self: flex-start;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-mark);
+  color: var(--ms-ins-muted, var(--fg-muted));
+  cursor: pointer;
+  display: inline-flex;
+  font-size: 12px;
+  gap: 6px;
+  margin-left: -4px;
+  padding: 2px 4px;
+  transition: background-color 90ms ease-out;
+}
+
+.ms-ins-copy:hover {
+  background: var(--ms-ins-hover, var(--surface-row-hover));
+  color: var(--ms-ins-fg, var(--fg-primary));
+  transition-duration: 0ms;
+}
+
+.ms-ins-copy:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: 1px;
+}
+
 .ms-ins-meta {
   display: grid;
   font-size: 12px;
@@ -1265,6 +1856,33 @@ html.wco .ms-lb-side {
   max-height: 100%;
   max-width: 100%;
   object-fit: contain;
+}
+
+/* Chat panel: a video stays a still card (a real button) until Play; a preview that has not loaded keeps its box. */
+.ms-panel-still {
+  align-items: center;
+  background: var(--surface-code-well);
+  border: 0;
+  border-radius: var(--radius-mark);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  overflow: hidden;
+  padding: 0;
+  position: relative;
+  width: 100%;
+}
+
+.ms-panel-still.ms-tile-still {
+  background: radial-gradient(120% 90% at 50% 36%, var(--media-still-hi), transparent 72%), var(--media-still-bg);
+  cursor: pointer;
+  inset: auto;
+  position: relative;
+}
+
+.ms-panel-still.ms-tile-still:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: 2px;
 }
 
 .ms-panel-state {
@@ -1385,6 +2003,27 @@ html.wco .ms-lb-side {
   color: var(--fg-muted);
   display: flex;
   justify-content: center;
+}
+
+/* ---------- Touch targets (lane G): tile, lightbox and inspector buttons ---------- */
+
+/* At phone width or with a coarse pointer every tile, lightbox and inspector button is at least 44 px each way. */
+@media (max-width: 600px), (pointer: coarse) {
+  .ms-tile .ms-chip-btn,
+  .ms-tile-pending .ms-chip-btn,
+  .ms-lightbox .goat2-segment,
+  .ms-lb-status-action,
+  .ms-inspector .ms-icon-btn,
+  .ms-ins-copy,
+  .ms-ins-more {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  .ms-lb-round {
+    height: 44px;
+    width: 44px;
+  }
 }
 
 /* ---------- Route grouping & right-side Providers panel (DESIGN.md neutral tokens) ---------- */
@@ -1632,7 +2271,6 @@ html.wco .ms-lb-side {
   .ms-reveal-fill > [data-goat-media-layer],
   .ms-reveal-inline > [data-goat-media-layer],
   .ms-chip-btn,
-  .ms-pill,
   .ms-capsule,
   .ms-chip,
   .ms-chip-chevron,
@@ -1641,14 +2279,17 @@ html.wco .ms-lb-side {
   .ms-ref-remove,
   .ms-ref-add,
   .ms-menu,
+  .ms-sheet,
   .ms-row,
-  .ms-ratio,
   .ms-lightbox,
   .ms-lb-stage,
-  .ms-lb-media,
+  .ms-lb-frame,
+  .ms-lb-layer,
+  .ms-still-play,
   .ms-lb-round,
   .ms-lb-side,
   .ms-icon-btn,
+  .ms-ins-copy,
   .ms-mask,
   .ms-mask-stage,
   .ms-providers-pane,
@@ -1660,6 +2301,7 @@ html.wco .ms-lb-side {
   }
 
   .ms-tile:hover .ms-tile-media,
+  .ms-tile:hover .ms-still-play,
   .ms-tile:active {
     transform: none;
   }
@@ -1673,7 +2315,6 @@ html[data-reduced-motion="true"] .ms-tile-veil,
 html[data-reduced-motion="true"] .ms-reveal-fill > [data-goat-media-layer],
 html[data-reduced-motion="true"] .ms-reveal-inline > [data-goat-media-layer],
 html[data-reduced-motion="true"] .ms-chip-btn,
-html[data-reduced-motion="true"] .ms-pill,
 html[data-reduced-motion="true"] .ms-capsule,
 html[data-reduced-motion="true"] .ms-chip,
 html[data-reduced-motion="true"] .ms-chip-chevron,
@@ -1682,14 +2323,17 @@ html[data-reduced-motion="true"] .ms-ref,
 html[data-reduced-motion="true"] .ms-ref-remove,
 html[data-reduced-motion="true"] .ms-ref-add,
 html[data-reduced-motion="true"] .ms-menu,
+html[data-reduced-motion="true"] .ms-sheet,
 html[data-reduced-motion="true"] .ms-row,
-html[data-reduced-motion="true"] .ms-ratio,
 html[data-reduced-motion="true"] .ms-lightbox,
 html[data-reduced-motion="true"] .ms-lb-stage,
-html[data-reduced-motion="true"] .ms-lb-media,
+html[data-reduced-motion="true"] .ms-lb-frame,
+html[data-reduced-motion="true"] .ms-lb-layer,
+html[data-reduced-motion="true"] .ms-still-play,
 html[data-reduced-motion="true"] .ms-lb-round,
 html[data-reduced-motion="true"] .ms-lb-side,
 html[data-reduced-motion="true"] .ms-icon-btn,
+html[data-reduced-motion="true"] .ms-ins-copy,
 html[data-reduced-motion="true"] .ms-mask,
 html[data-reduced-motion="true"] .ms-mask-stage,
 html[data-reduced-motion="true"] .ms-providers-pane,
@@ -1701,6 +2345,7 @@ html[data-reduced-motion="true"] .ms-switch-thumb {
 }
 
 html[data-reduced-motion="true"] .ms-tile:hover .ms-tile-media,
+html[data-reduced-motion="true"] .ms-tile:hover .ms-still-play,
 html[data-reduced-motion="true"] .ms-tile:active {
   transform: none !important;
 }

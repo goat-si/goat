@@ -46,6 +46,7 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
     if (this.state !== "open") return;
     // The test log never keeps secrets: auth responses and environment values are recorded redacted.
     this.received.push(redactFrame(frame));
+    if (this.externalJobs?.take(frame)) return;
     if (frame.type === "subscribe_board" || frame.type === "unsubscribe_board" || frame.type === "board_action") {
       const node = frame.machine?.nodeId;
       const boards = this.boards.get(node) ?? new FakeBoards(this.opts.now);
@@ -134,7 +135,9 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
           });
         }
         let max = 0;
-        for (const t of Object.values(this.world.threads)) { max = Math.max(max, t.card.cardSeq); this.emit({ type: "card_changed", subId: frame.subId, card: t.card }); }
+        for (const t of Object.values(this.world.threads)) { if (this.externalJobs?.hides(t.card, frame.projectPage)) continue; max = Math.max(max, t.card.cardSeq); this.emit({ type: "card_changed", subId: frame.subId, card: t.card }); }
+        // A host with external jobs answers card pages, so the client may ask for cards by id.
+        if (this.externalJobs) this.emit({ type: "card_page", subId: frame.subId, pages: this.externalJobs.heldPages(frame.projectPage) });
         this.emit({ type: "cards_caught_up", subId: frame.subId, cursor: { epoch: this.world.epoch, cardSeq: max } });
         return;
       }
@@ -678,8 +681,9 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
     // arguments (another command reusing it conflicts) but every call is answered afresh. stop_agents
     // likewise (ClientFrame StopAgents): a retry runs again and reports the current state.
     // get_thread_workspace_status is a read reserved the same way (C5-37 review P1), and search_threads (P5-S),
-    // locate_thread and workspace search (P3-F). offload_thread answers with the move's phase each time.
-    if (frame.type === "handoff_take_over" || frame.type === "offload_thread" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "computer_use_permissions" || frame.type === "list_computer_use_apps" || frame.type === "list_desktop_apps" || frame.type === "native_app_icon_url" || frame.type === "surface_icon_url" || frame.type === "list_worktrees" || frame.type === "search_threads"
+    // locate_thread and workspace search (P3-F). offload_thread answers with the move's phase each time,
+    // delete_finished_threads with what became of each thread.
+    if (frame.type === "handoff_take_over" || frame.type === "offload_thread" || frame.type === "delete_finished_threads" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "computer_use_permissions" || frame.type === "list_computer_use_apps" || frame.type === "list_desktop_apps" || frame.type === "native_app_icon_url" || frame.type === "surface_icon_url" || frame.type === "list_worktrees" || frame.type === "search_threads"
       || frame.type === "locate_thread" || frame.type === "workspace_search_entries" || frame.type === "workspace_search_contents") {
       const result = this.run(frame);
       if (!seen) this.results.set(clientRequestId, { args: key, result, rerun: true });

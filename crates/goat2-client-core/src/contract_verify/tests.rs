@@ -75,6 +75,20 @@ fn p0_26_validates_phone_client_frames_against_real_policy_and_envelope_rules() 
             "{m} with machine must fail"
         );
     }
+    // Bulk delete is refused on phones with and without a machine, for the preview and the delete.
+    for params in [
+        json!({"threadId":"thr_parent"}),
+        json!({"threadId":"thr_parent","machine":{"nodeId":REAL_UUID_ENV,"name":"Hub"}}),
+        json!({"threadId":"thr_parent","threads":[{"threadId":"thr_child","seq":12}]}),
+    ] {
+        assert_eq!(
+            validate_phone_client_frame("delete_finished_threads", &params.to_string())
+                .error_code
+                .as_deref(),
+            Some("local_ui_only"),
+            "delete_finished_threads must be refused: {params}"
+        );
+    }
     assert_eq!(
         validate_phone_client_frame("update_settings", r#"{"goatBotHome":"a"}"#)
             .error_code

@@ -20,6 +20,7 @@ pub(super) struct AttachTask {
     pub(super) address: String,
     pub(super) thread_id: String,
     pub(super) cwd: String,
+    pub(super) mirror: bool,
     pub(super) cols: u16,
     pub(super) rows: u16,
     pub(super) owner: Owner,
@@ -103,6 +104,7 @@ pub(super) async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, Terminal
         suspend_wake: Arc::default(),
         thread_id: t.thread_id,
         cwd: t.cwd,
+        mirror: t.mirror,
         channel,
         resize_notifications: reply["resize_notifications"] == true,
         size_control: features.size_control && reply["size_control"] == true,
@@ -118,6 +120,7 @@ pub(super) async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, Terminal
             size_seq: 0,
             last_seq: 0,
             output_seq: 0,
+            handled: 0,
             leads: None,
             queued: Default::default(),
             next_queued: 0,
@@ -187,6 +190,7 @@ async fn pump(
                         .state
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    state.handled += 1;
                     // Checked under the lock `revoke` takes, so no output follows its `Exited`.
                     if state.exited.is_some() {
                         continue;
@@ -238,12 +242,20 @@ async fn pump(
                     credit = 0;
                 }
             }
-            StreamEvent::Facts(_) => {} // Metadata is not PTY output.
+            StreamEvent::Facts(_) => {
+                // Metadata is not PTY output.
+                attached
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .handled += 1;
+            }
             StreamEvent::Resize { cols, rows } | StreamEvent::SizeControl { cols, rows, .. } => {
                 let mut state = attached
                     .state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.handled += 1;
                 let leads = match event {
                     StreamEvent::SizeControl { leads, .. } => Some(leads),
                     _ => state.leads,

@@ -502,7 +502,7 @@ pub(super) fn scan_value_functions(
             if !fn_stack.is_empty() {
                 return Err(CssSanitizerRejection::new(
                     CssSanitizerErrorCode::DisallowedResourceUrl,
-                    "String arguments inside CSS functions are only allowed in local url('/api/assets/...') calls.",
+                    "String arguments inside CSS functions are only allowed in url('data:...') calls.",
                     None,
                 ));
             }
@@ -536,7 +536,8 @@ pub(super) fn scan_value_functions(
 
                     // Strict `url(...)` handling.
                     if ident == "url" {
-                        if inner.contains('(') || inner.contains(')') {
+                        let quoted = inner.trim_start().starts_with(['"', '\'']);
+                        if !quoted && (inner.contains('(') || inner.contains(')')) {
                             return Err(CssSanitizerRejection::new(
                                 CssSanitizerErrorCode::DisallowedResourceUrl,
                                 "Nested parentheses are not allowed inside url().",
@@ -639,55 +640,15 @@ pub(super) fn validate_resource_url(raw_arg: &str) -> Result<(), CssSanitizerRej
             None,
         ));
     }
-    let decoded = decode_css_escapes(unquoted);
-    let url = decoded.trim();
-    let lower = url.to_ascii_lowercase();
-
-    for forbidden in [
-        "http:",
-        "https:",
-        "//",
-        "data:",
-        "javascript:",
-        "vbscript:",
-        "file:",
-        "blob:",
-        "ftp:",
-        "about:",
-    ] {
-        if lower.starts_with(forbidden) || lower.contains(forbidden) {
-            return Err(CssSanitizerRejection::new(
-                CssSanitizerErrorCode::DisallowedResourceUrl,
-                "Only local /api/assets/ resource URLs are allowed in theme CSS.",
-                Some(url.to_owned()),
-            ));
-        }
-    }
-
-    if !url.starts_with("/api/assets/") || url.len() <= "/api/assets/".len() {
+    // Escapes are refused rather than decoded; the tokenizer in goat2-host-assets (css_guard) says the same.
+    let scheme = unquoted.get(..5).unwrap_or_default();
+    let is_id = unquoted.len() > 1 && unquoted.starts_with('#');
+    if unquoted.contains('\\') || !(is_id || scheme.eq_ignore_ascii_case("data:")) {
         return Err(CssSanitizerRejection::new(
             CssSanitizerErrorCode::DisallowedResourceUrl,
-            "Only local /api/assets/ resource URLs are allowed in theme CSS.",
-            Some(url.to_owned()),
+            "Theme CSS cannot load files: url() takes only a data: value or a #id.",
+            Some(unquoted.chars().take(80).collect()),
         ));
     }
-
-    let suffix = &url["/api/assets/".len()..];
-    if suffix.contains("..")
-        || suffix.contains('\\')
-        || suffix.contains("//")
-        || suffix.contains(':')
-        || suffix.bytes().any(|b| b <= 0x20 || b == 0x7f)
-        || lower.contains("%2e%2e")
-        || lower.contains("%2f")
-        || lower.contains("%5c")
-    {
-        return Err(CssSanitizerRejection::new(
-            CssSanitizerErrorCode::DisallowedResourceUrl,
-            "Disallowed path in local asset URL.",
-            Some(url.to_owned()),
-        ));
-    }
-
     Ok(())
 }

@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
+#[cfg(unix)]
+use super::super::test_process::wait_ended;
 use super::*;
 use crate::speech::helper::HelperSpeechBackend;
 use crate::speech::{ActiveAccelerator, SpeechBackend, SpeechService, SpeechSessionConfig};
@@ -70,18 +72,6 @@ for line in sys.stdin:
         ),
     )
     .expect("write python worker script");
-}
-
-#[cfg(unix)]
-fn process_is_gone(pid: i32) -> bool {
-    // SAFETY: signal 0 probes process existence without delivering a signal.
-    let missing = unsafe { libc::kill(pid, 0) != 0 };
-    missing
-        || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-            stat.rsplit(')')
-                .next()
-                .is_some_and(|rest| rest.trim_start().starts_with('Z'))
-        })
 }
 
 #[test]
@@ -283,14 +273,7 @@ async fn warm_pool_default_ttl_is_10_minutes_and_reaper_evicts_expired_worker_cl
 
     #[cfg(unix)]
     {
-        for _ in 0..200 {
-            if process_is_gone(pid) {
-                break;
-            }
-            // discipline-allow: test-fixed-sleep polling OS child exit after TTL reaper stdin EOF
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert!(process_is_gone(pid), "evicted worker {pid} left an orphan");
+        wait_ended(&[pid], "its eviction").await;
     }
     #[cfg(not(unix))]
     let _ = pid;
@@ -405,18 +388,7 @@ for line in sys.stdin:
     let descendant = parts.next().unwrap();
 
     backend.warm_pool().evict_idle().await;
-    for _ in 0..200 {
-        if process_is_gone(leader) && process_is_gone(descendant) {
-            break;
-        }
-        // discipline-allow: test-fixed-sleep polling OS child + descendant exit after graceful eviction
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(process_is_gone(leader), "leader {leader} survived eviction");
-    assert!(
-        process_is_gone(descendant),
-        "descendant {descendant} survived clean leader EOF exit"
-    );
+    wait_ended(&[leader, descendant], "a clean eviction").await;
 }
 
 #[tokio::test]
@@ -525,17 +497,7 @@ for line in sys.stdin:
         backend.transcribe_oneshot(&config, &[1, 0]).await.unwrap(),
         "ok"
     );
-    for _ in 0..200 {
-        if process_is_gone(descendant) {
-            break;
-        }
-        // discipline-allow: test-fixed-sleep polling descendant exit after crashed-leader group kill
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(
-        process_is_gone(descendant),
-        "descendant {descendant} survived crashed idle leader cleanup"
-    );
+    wait_ended(&[descendant], "the crashed idle leader").await;
     backend.warm_pool().shutdown().await;
 }
 
@@ -618,21 +580,7 @@ for line in sys.stdin:
     // process group while the leader is pinned unreaped, ending the descendant too.
     assert!(!worker.apply_unix_peek(UnixPeekState::Error));
     drop(worker);
-    for _ in 0..200 {
-        if process_is_gone(leader) && process_is_gone(descendant) {
-            break;
-        }
-        // discipline-allow: test-fixed-sleep polling leader + descendant exit after waitid-error group kill
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(
-        process_is_gone(leader),
-        "leader {leader} survived peek error"
-    );
-    assert!(
-        process_is_gone(descendant),
-        "descendant {descendant} survived peek error"
-    );
+    wait_ended(&[leader, descendant], "a waitid error").await;
 }
 
 #[tokio::test]
@@ -731,17 +679,7 @@ async fn warm_pool_shutdown_and_drop_leave_zero_orphan_processes() {
         !goat2_engine_api::owned_groups::pgids().contains(&pid1),
         "idle warm worker pgid released on host shutdown"
     );
-    for _ in 0..200 {
-        if process_is_gone(pid1) {
-            break;
-        }
-        // discipline-allow: test-fixed-sleep polling OS child exit after graceful stdin EOF shutdown
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(
-        process_is_gone(pid1),
-        "worker {pid1} outlived host shutdown"
-    );
+    wait_ended(&[pid1], "the host shutdown").await;
 
     // Case 2: synchronous `Drop` of backend kills idle warm worker immediately with zero orphans.
     let tmp2 = tempfile::tempdir().unwrap();
@@ -771,14 +709,7 @@ async fn warm_pool_shutdown_and_drop_leave_zero_orphan_processes() {
         !goat2_engine_api::owned_groups::pgids().contains(&pid2),
         "idle warm worker pgid released on synchronous drop"
     );
-    for _ in 0..200 {
-        if process_is_gone(pid2) {
-            break;
-        }
-        // discipline-allow: test-fixed-sleep polling OS child exit after synchronous Drop killpg
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(process_is_gone(pid2), "worker {pid2} outlived Drop");
+    wait_ended(&[pid2], "the drop of its pool").await;
 }
 
 #[tokio::test]

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { useWebT } from "../i18n/index.ts";
-import { v1PortalRoot } from "../popup/base-ui/portalRoot.ts";
+import { v1PortalRoot } from "../lib/base-ui/portalRoot.ts";
 import type { FleetHostControlMode } from "./fleetHelpers";
 import { fleetText as textStyle } from "./fleetType.ts";
 const INK = "var(--goat2-ink, #0D0D0D)";
@@ -158,7 +158,7 @@ export function FleetHostMenu(props: FleetHostMenuProps) {
   const itemStyle = (enabled: boolean): CSSProperties => ({
     all: "unset",
     alignItems: "flex-start",
-    borderRadius: 6,
+    borderRadius: "var(--radius-mark)",
     boxSizing: "border-box",
     cursor: enabled ? "pointer" : "default",
     display: "flex",
@@ -184,7 +184,7 @@ export function FleetHostMenu(props: FleetHostMenuProps) {
       onClick={(event) => event.stopPropagation()}
       style={{
         backgroundColor: "var(--goat2-popover, #FFFFFF)",
-        borderRadius: 10,
+        borderRadius: "var(--radius-control)",
         boxShadow:
           "var(--goat2-shadow-popover, #0000001A 0px 12px 32px), var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
         boxSizing: "border-box",
@@ -347,7 +347,7 @@ export function FleetHostMenu(props: FleetHostMenuProps) {
         style={{
           alignItems: "center",
           border: "none",
-          borderRadius: 6,
+          borderRadius: "var(--radius-mark)",
           boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
           boxSizing: "border-box",
           color: MUTED,

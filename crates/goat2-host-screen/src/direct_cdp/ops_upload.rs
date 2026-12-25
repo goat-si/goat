@@ -1,5 +1,5 @@
 //! upload (the "upload" case of the retired Node helper's tabActions.ts with uploadSecurity.ts): attach
-//! local files to a file input.
+//! local files, or one directory, to a file input.
 //!
 //! The host already verified and staged every path ([crate::screen::upload_guard]) and passes the
 //! staging roots as the upload roots; that staging ends with the call. The paths are verified again
@@ -126,6 +126,7 @@ async fn upload_via_file_chooser(
     target: &super::ops_input::Target,
     staged: Vec<StagedUpload>,
     file_count: usize,
+    directory: bool,
 ) -> Value {
     let paths: Vec<String> = staged
         .iter()
@@ -185,6 +186,11 @@ async fn upload_via_file_chooser(
             return Err(lost_channel());
         }
         if file_count > 1 && ev.mode != "selectMultiple" {
+            return Err(lost_channel());
+        }
+        // The event does not say whether the input takes a directory.
+        let opened = super::pierce::describe_closed_shadow_node(handle, ev.backend_node_id).await;
+        if !opened.is_ok_and(|input| input.webkitdirectory == directory) {
             return Err(lost_channel());
         }
         let delivered = handle
@@ -253,6 +259,11 @@ pub(crate) async fn run(
     let Some(staged) = stage(files, upload_roots.to_vec()).await else {
         return refused("params_not_allowed");
     };
+    // One directory goes to a webkitdirectory input alone.
+    let directory = staged.iter().any(|upload| upload.is_directory);
+    if directory && file_count != 1 {
+        return refused("params_not_allowed");
+    }
     let node = match super::ops_input::resolve_node(handle, &target).await {
         Ok(node) => node,
         Err(refusal) => return refusal,
@@ -289,7 +300,7 @@ pub(crate) async fn run(
             return refused("field_mismatch");
         }
         if meta.tag_name == "INPUT" && meta.input_type == "file" {
-            if file_count > 1 && !meta.multiple {
+            if meta.webkitdirectory != directory || (file_count > 1 && !meta.multiple) {
                 return refused("params_not_allowed");
             }
             let paths: Vec<String> = staged
@@ -309,7 +320,7 @@ pub(crate) async fn run(
             keep_staged(handle, staged);
             return dispatched_ok(&handle.request_id, None);
         }
-        return upload_via_file_chooser(handle, &target, staged, file_count).await;
+        return upload_via_file_chooser(handle, &target, staged, file_count, directory).await;
     }
     let Ok(context) = handle.world().await else {
         return refused("field_mismatch");
@@ -320,7 +331,7 @@ pub(crate) async fn run(
             json!({
                 "functionDeclaration": FILE_INPUT_BY_ID_FN,
                 "executionContextId": context,
-                "arguments": [{"value": {"backendNodeId": node, "fileCount": file_count}}],
+                "arguments": [{"value": {"backendNodeId": node, "fileCount": file_count, "directory": directory}}],
                 "returnByValue": false,
             }),
         )
@@ -340,7 +351,8 @@ pub(crate) async fn run(
                 return refused("unsupported_oopif_upload");
             }
             Some("not_file_input") => {
-                return upload_via_file_chooser(handle, &target, staged, file_count).await;
+                return upload_via_file_chooser(handle, &target, staged, file_count, directory)
+                    .await;
             }
             Some("params_not_allowed") => return refused("params_not_allowed"),
             _ => return refused("field_mismatch"),

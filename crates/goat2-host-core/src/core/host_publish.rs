@@ -501,7 +501,7 @@ impl Host {
             }
         });
         if superseded_by_read {
-            self.note_read_refreshed(id);
+            self.note_read_refreshed(std::slice::from_ref(id));
             self.publish_refreshed(id);
         } else if committed_wake && let Err(err) = crate::bot::attention::flush(self) {
             tracing::warn!(target: "goat2_host_core::core", thread = %id, %err, "ui-state.json not flushed after timer wake");

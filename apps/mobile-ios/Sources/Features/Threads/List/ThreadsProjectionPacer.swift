@@ -98,10 +98,6 @@ extension ThreadsBackgroundProjectionKey {
             && other.priorityHolds.allSatisfy { priorityHolds[$0.key] == $0.value }
             && hidesGoatBotThreads == other.hidesGoatBotThreads
             && pageLimit == other.pageLimit
-            && expandedLaunchGroups == other.expandedLaunchGroups
-            && launchGroupLimits == other.launchGroupLimits
-            && routeCollapsed == other.routeCollapsed
-            && other.failedLaunchGroupParentIDs.isSubset(of: failedLaunchGroupParentIDs)
             && clockTick == other.clockTick
     }
 }

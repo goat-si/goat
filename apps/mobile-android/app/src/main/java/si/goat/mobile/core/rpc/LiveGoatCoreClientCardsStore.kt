@@ -114,6 +114,7 @@ internal class LiveGoatCoreClientCardsStore(
     fun markListPageSubId(subId: String) { if (subId.isNotBlank()) listPageSubIds.add(subId) }
     fun cardsCursorFor(environmentId: String): String? = cardsCursorByEnv[environmentId]
     fun hasAuthoritativeCards(): Boolean = synchronized(cardsLock) { authoritativeCardEnvs.isNotEmpty() }
+    fun heldCardIds(environmentId: String): List<String> = synchronized(cardsLock) { cardsByEnv[environmentId]?.keys?.toList().orEmpty() }
     fun remoteCardHub(nodeId: String): Pair<String, String>? = remoteCardHubByNodeId[nodeId]
     fun remoteCardWireNodeId(canonicalNodeId: String): String? = remoteCardWireNodeIdByCanonicalId[canonicalNodeId]
     fun cardPagesFor(environmentId: String? = null, projectKey: String? = null): List<ProjectCardPageRecord> =
@@ -259,8 +260,7 @@ internal class LiveGoatCoreClientCardsStore(
     }
 
     fun restorePersistedBaseline(environmentId: String, baselineJson: String?): String? {
-        if (environmentId.isBlank() || baselineJson.isNullOrBlank()) return null
-        cardsCursorByEnv[environmentId]?.let { return it }
+        if (environmentId.isBlank() || baselineJson.isNullOrBlank()) return null else cardsCursorByEnv[environmentId]?.let { return it }
         val root = runCatching { JSONObject(baselineJson) }.getOrNull() ?: return null
         val cursorObj = root.optJSONObject("cursor") ?: return null
         val cardsArr = root.optJSONArray("cards") ?: return null
@@ -275,12 +275,14 @@ internal class LiveGoatCoreClientCardsStore(
         return cursorStr
     }
 
-    fun markThreadVisitedLocally(scopedId: String, visitedAtEpochMs: Long) {
+    fun markThreadsVisitedLocally(scopedIds: List<String>, visitedAtEpochMs: Long) {
         synchronized(cardsLock) {
-            metadataByEnv.values.forEach { map ->
-                map[scopedId]?.let { map[scopedId] = it.copy(hasUnseenCompletion = false, wokeAtEpochMs = null, lastVisitedAtEpochMs = visitedAtEpochMs, canMarkUnread = true) }
+            for (scopedId in scopedIds) {
+                metadataByEnv.values.forEach { map ->
+                    map[scopedId]?.let { map[scopedId] = it.copy(hasUnseenCompletion = false, wokeAtEpochMs = null, lastVisitedAtEpochMs = visitedAtEpochMs, canMarkUnread = true) }
+                }
+                cardsByEnv.values.forEach { map -> map[scopedId]?.let { map[scopedId] = it.copy(unreadCount = 0) } }
             }
-            cardsByEnv.values.forEach { map -> map[scopedId]?.let { map[scopedId] = it.copy(unreadCount = 0) } }
             cardsDirty = true; metadataDirty = true
             catchupGuard.recordAllEnvironmentsMutated(cardsByEnv.keys)
         }

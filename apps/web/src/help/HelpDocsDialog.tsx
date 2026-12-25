@@ -287,7 +287,7 @@ export function HelpDocsDialog({ open, topic, onOpenSettings }: HelpDocsDialogPr
               flex: 1,
               minWidth: 0,
               border: "none",
-              borderRadius: 6,
+              borderRadius: "var(--radius-mark)",
               background: "transparent",
               color: "var(--fg-primary)",
               fontSize: 13,
@@ -360,7 +360,7 @@ export function HelpDocsDialog({ open, topic, onOpenSettings }: HelpDocsDialogPr
                       width: "100%",
                       textAlign: "left",
                       padding: "8px 10px",
-                      borderRadius: 8,
+                      borderRadius: "calc(var(--radius-control) - 2px)",
                       border: active
                         ? "1px solid var(--border-bevel-inner)"
                         : "1px solid transparent",
@@ -424,7 +424,7 @@ export function HelpDocsDialog({ open, topic, onOpenSettings }: HelpDocsDialogPr
             <div
               style={{
                 padding: "10px 12px",
-                borderRadius: 10,
+                borderRadius: "var(--radius-control)",
                 backgroundColor: "var(--surface-code-well)",
                 border: "1px solid var(--border-subtle)",
                 fontSize: 12.5,
@@ -457,7 +457,7 @@ export function HelpDocsDialog({ open, topic, onOpenSettings }: HelpDocsDialogPr
                     style={{
                       margin: 0,
                       padding: 12,
-                      borderRadius: 10,
+                      borderRadius: "var(--radius-control)",
                       backgroundColor: "var(--surface-code-well)",
                       border: "1px solid var(--border-subtle)",
                       fontFamily: "var(--font-mono)",

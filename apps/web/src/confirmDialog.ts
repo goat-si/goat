@@ -2,27 +2,12 @@
 // Drives the app-root themed ConfirmDialogHost; returns undefined when no host is mounted so callers can fall back.
 import type { ConfirmDialogOptions, ConfirmDialogVariant } from "@goat2/contracts";
 
-export type ConfirmDialogState =
-  | { readonly status: "idle" }
-  | {
-      readonly status: "confirming";
-      readonly message: string;
-      readonly variant: ConfirmDialogVariant;
-      readonly initialFocus: ConfirmDialogOptions["initialFocus"];
-    }
-  | {
-      readonly status: "closing";
-      readonly message: string;
-      readonly variant: ConfirmDialogVariant;
-      readonly initialFocus: ConfirmDialogOptions["initialFocus"];
-    };
+/** What the dialog asks and how. */
+type ConfirmPrompt = Pick<ConfirmDialogOptions, "initialFocus" | "labels"> & { readonly message: string; readonly variant: ConfirmDialogVariant };
 
-type PendingConfirmation = {
-  readonly message: string;
-  readonly variant: ConfirmDialogVariant;
-  readonly initialFocus: ConfirmDialogOptions["initialFocus"];
-  readonly resolve: (confirmed: boolean) => void;
-};
+export type ConfirmDialogState = { readonly status: "idle" } | ({ readonly status: "confirming" | "closing" } & ConfirmPrompt);
+
+type PendingConfirmation = { readonly prompt: ConfirmPrompt; readonly resolve: (confirmed: boolean) => void };
 
 const idleState: ConfirmDialogState = { status: "idle" };
 let state: ConfirmDialogState = idleState;
@@ -35,6 +20,11 @@ function publish(next: ConfirmDialogState): void {
   for (const listener of listeners) {
     listener();
   }
+}
+
+function show(next: PendingConfirmation): void {
+  activeConfirmation = next;
+  publish({ status: "confirming", ...next.prompt });
 }
 
 function resolvePendingConfirmations(confirmed: boolean): void {
@@ -70,28 +60,14 @@ export function requestConfirmDialog(
 ): Promise<boolean> | undefined {
   if (listeners.size === 0) return undefined;
 
-  const confirmation = new Promise<boolean>((resolve) => {
-    const pending = {
-      message,
-      variant: options?.variant ?? "default",
-      initialFocus: options?.initialFocus,
-      resolve,
-    } satisfies PendingConfirmation;
+  return new Promise<boolean>((resolve) => {
+    const pending: PendingConfirmation = { prompt: { variant: "default", ...options, message }, resolve };
     if (activeConfirmation || state.status === "closing") {
       queuedConfirmations.push(pending);
       return;
     }
-
-    activeConfirmation = pending;
-    publish({
-      status: "confirming",
-      message,
-      variant: pending.variant,
-      initialFocus: pending.initialFocus,
-    });
+    show(pending);
   });
-
-  return confirmation;
 }
 
 /** Asks through the mounted themed ConfirmDialogHost, falling back to window.confirm when none is mounted. */
@@ -114,30 +90,15 @@ export function respondToConfirmDialog(confirmed: boolean): void {
   const confirmation = activeConfirmation;
   activeConfirmation = null;
   confirmation.resolve(confirmed);
-  publish({
-    status: "closing",
-    message: state.message,
-    variant: state.variant,
-    initialFocus: state.initialFocus,
-  });
+  publish({ ...state, status: "closing" });
 }
 
 export function completeConfirmDialogClose(): void {
   if (state.status !== "closing") return;
 
   const next = queuedConfirmations.shift();
-  if (!next) {
-    publish(idleState);
-    return;
-  }
-
-  activeConfirmation = next;
-  publish({
-    status: "confirming",
-    message: next.message,
-    variant: next.variant,
-    initialFocus: next.initialFocus,
-  });
+  if (next) show(next);
+  else publish(idleState);
 }
 
 export function resetConfirmDialogForTests(): void {

@@ -5,7 +5,21 @@ use std::path::{Component, Path};
 
 use crate::error::SandboxError;
 
+/// A host name, an IP address, or "*." and a name of at least two labels, which stands for every name
+/// below that one.
 pub(crate) fn validate_allowlist_host(host: &str) -> Result<(), SandboxError> {
+    if let Some(parent) = host.strip_prefix("*.") {
+        if !parent.contains('.') || parent.parse::<IpAddr>().is_ok() {
+            return Err(SandboxError::InvalidNetworkPolicy(format!(
+                "invalid allowlist host {host:?}: a wildcard needs a name of at least two labels"
+            )));
+        }
+        return validate_plain_host(parent);
+    }
+    validate_plain_host(host)
+}
+
+fn validate_plain_host(host: &str) -> Result<(), SandboxError> {
     if host.is_empty() || host.len() > 253 {
         return Err(SandboxError::InvalidNetworkPolicy(format!(
             "invalid allowlist host {host:?}: length must be 1..=253"

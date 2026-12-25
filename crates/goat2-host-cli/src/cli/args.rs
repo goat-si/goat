@@ -48,8 +48,8 @@ use service::*;
 use slot::*;
 pub use storage::StorageCommand;
 use storage::*;
-pub use thread::ThreadWaitArgs;
 use thread::*;
+pub use thread::{ThreadDeleteFinishedArgs, ThreadWaitArgs};
 pub use uninstall::UninstallArgs;
 use uninstall::*;
 /// Top-level usage text printed for `-h` / `--help`.
@@ -87,7 +87,7 @@ Commands:
   provider add <driver> --alias <name> [--login] [--host <host>]
   provider login <id|driver:alias> [--handoff browser|aside] [--host <host>]
   provider logout <id|driver:alias> [--host <host>]
-  provider use <driver> <id|alias> [--host <host>]
+  provider use <driver> <id|alias> [--move-threads] [--host <host>]
   provider pause <id|driver:alias> --on|--off [--host <host>]
   provider rename <id|driver:alias> <new-name> [--host <host>]
   provider order <driver> <id1,id2,...> [--host <host>]
@@ -149,6 +149,9 @@ Commands:
   cloud wake <session_id> --allow-wake [--request-id <id>]
   cloud keep-awake <session_id> [--off] [--request-id <id>]
   cloud raise-budget <session_id> --max-cost-cents <n> --allow-wake [--request-id <id>]
+  doctor    (checks GOAT, its databases, the provider CLIs and this machine, and says how to fix what is wrong; exit 1 when something failed)
+  doctor prompt-audit [--cwd <path>]    (what an agent session reads before its first message: GOAT's prompt, instruction files, skills)
+  doctor hook-footprint [--cwd <path>]    (the hooks your agent CLIs run, and what they add to a start; runs none of them)
   doctor --reindex-threads    (GOAT 2 must not be running on the data folder)
   doctor --storage [--dry-run] [--days <n>]
   storage audit [--days <n>] [--cache-dir <path>]
@@ -159,8 +162,10 @@ Commands:
   repl --file <path> [--thread <id> | --session <id>] [--timeout <ms>] [--reset]
   repl - [--thread <id> | --session <id>] [--timeout <ms>] [--reset]
   repl guide
+  dispatch <message> [--title <text>] [--cwd <dir>] [--host <machine>] [--agent <name>] [--session <id>] [--key <id>]    (starts a thread as the client whose token is in GOAT_CLIENT_TOKEN)
   wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
   thread wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
+  thread delete-finished <thread_id> [--include-unsaved] [--yes]    (lists the finished threads below it, deletes them with --yes)
   board status <board_id> [--machine <node_id_or_name>]
   board watch <board_id> [--machine <node_id_or_name>] [--after-seq <n>] [--timeout <secs>]
   board wake <board_id> [--member <id_or_alias>] [--urgent] [--machine <node_id_or_name>]
@@ -324,11 +329,27 @@ pub enum ChannelCommand {
 /// Subcommands for `goat2 doctor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DoctorCommand {
+    /// Look at everything and change nothing.
+    Check,
+    /// `goat2 doctor prompt-audit` and `goat2 doctor hook-footprint`, for sessions in `cwd` (None: this folder).
+    Audit {
+        audit: DoctorAudit,
+        cwd: Option<PathBuf>,
+    },
     /// Rebuild `cards.sqlite` from the thread folders (#5518).
     ReindexThreads,
     /// Move threads idle for `days` days (default 7) into cold storage: through the running host
     /// (`compact_storage`) or, when none runs on the data folder, on the store directly.
     Storage { dry_run: bool, days: Option<u32> },
+}
+
+/// What an agent session costs before its first message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DoctorAudit {
+    /// The prompt: GOAT's own, instruction files and skills.
+    Prompt,
+    /// The hooks of the agent CLIs.
+    Hooks,
 }
 
 /// Subcommands for `goat2 import` (alias `goat2 migrate`).
@@ -508,6 +529,9 @@ pub enum CliCommand {
     Auth(AuthCommand),
     Repl(ReplCommand),
     ThreadWait(ThreadWaitArgs),
+    /// `goat2 dispatch`: a thread started by a client outside GOAT.
+    Dispatch(crate::cli::domains::dispatch_cmd::DispatchCli),
+    ThreadDeleteFinished(ThreadDeleteFinishedArgs),
     Board(BoardCommand),
     Doctor(DoctorCommand),
     Storage(StorageCommand),
@@ -723,6 +747,9 @@ fn parse_command(
         "schedule" | "schedules" => parse_schedule(tail, json),
         "ssh" => parse_ssh(tail, json),
         "channel" | "channels" => parse_channel(tail, json),
+        "dispatch" => Ok(CliCommand::Dispatch(
+            crate::cli::domains::dispatch_cmd::parse(tail, json)?,
+        )),
         "wait" => parse_wait(tail, json),
         "thread" | "threads" => parse_thread(tail, json),
         "board" | "boards" => parse_board(tail, json),

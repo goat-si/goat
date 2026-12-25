@@ -37,6 +37,9 @@ mod redaction_tests;
 mod requests;
 mod route;
 #[cfg(test)]
+#[path = "schema_failure_tests.rs"]
+mod schema_failure_tests;
+#[cfg(test)]
 #[path = "session_more_tests.rs"]
 mod session_more_tests;
 #[cfg(test)]

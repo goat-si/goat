@@ -111,6 +111,13 @@ pub enum BridgeCommand {
     },
     OpenApp {
         package_name: String,
+        /// A web address to open in exactly that app.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+    },
+    /// Names the app that opens a web address. Nothing opens.
+    ResolveUrl {
+        url: String,
     },
     NotificationsList {},
     NotificationReply {
@@ -239,6 +246,7 @@ const REFUSED_CODES: &[&str] = &[
     "busy",
     "accessibility_unavailable",
     "notification_access_unavailable",
+    "notification_listener_unbound",
     "stale_snapshot",
     "element_not_found",
     "password_field_protected",
@@ -288,6 +296,45 @@ pub struct HealthResult {
     pub revoked: bool,
     #[serde(default)]
     pub locked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accessibility_disconnect_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_disconnect_reason: Option<String>,
+}
+
+/// Why the phone can not show its screen or its notifications, as it says it.
+const ACCESSIBILITY_REASONS: &[&str] = &[
+    "turned_off",
+    "service_unbound",
+    "service_destroyed",
+    "not_connected_yet",
+];
+const NOTIFICATION_REASONS: &[&str] = &["notification_access_off", "notification_listener_unbound"];
+
+/// The services the phone misses: screen control, then notifications. None while one is there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MissingServices {
+    pub accessibility: Option<&'static str>,
+    pub notifications: Option<&'static str>,
+}
+
+impl HealthResult {
+    /// A reason outside the protocol reads as `other`, so no text of the phone is passed on.
+    pub fn missing_services(&self) -> MissingServices {
+        let known = |reason: &Option<String>, all: &[&'static str]| {
+            let reason = reason.as_deref()?;
+            Some(
+                all.iter()
+                    .find(|r| **r == reason)
+                    .copied()
+                    .unwrap_or("other"),
+            )
+        };
+        MissingServices {
+            accessibility: known(&self.accessibility_disconnect_reason, ACCESSIBILITY_REASONS),
+            notifications: known(&self.notification_disconnect_reason, NOTIFICATION_REASONS),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -453,6 +500,12 @@ pub struct ScreenshotResult {
     pub height: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_base64: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveUrlResult {
+    pub package_name: String,
 }
 
 /// A notification of the phone. `Debug` leaves its text out.

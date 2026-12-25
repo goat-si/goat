@@ -19,6 +19,7 @@ import { OfflineTransport, WebSocketTransport, type Transport } from "./transpor
 import { bootstrapHostedAuthIfNeeded } from "../hosted/hostedAuth.ts";
 import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
 import { createHostedSessionController, type HostedSessionController } from "../hosted/hostedSessionClient.ts";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { keyMachine } from "./threadIdentity.ts";
 import { threadPopoutOutboxKey } from "../desktop/threadPopoutOutbox.ts";
 import { parseThreadPopoutLocation } from "../popout/threadPopoutLocation.ts";
@@ -91,6 +92,7 @@ function createLocalSession(injected: Goat2HostConfig | undefined, url: string |
       cache: popout || !storage ? null : localStorageCache(`goat2.cards.v2.${scope}`, undefined, storage),
       storageScope: scope ?? `volatile:${newId()}`,
       demo: null,
+      cardsWaitForStatus: true,
     });
     if (storage) ownerStores.set(client, storage);
     const uiScope = scope ? hostUiScope(desktop, endpoint.wsUrl, endpoint.token) : null;
@@ -379,11 +381,8 @@ function threadSubscriberFor(client: HostClient, threadId: string | null): (cb: 
   return entry.subscribe;
 }
 
-function cardsSubscriberFor(client: HostClient): (cb: () => void) => () => void {
-  return typeof client.subscribeCards === "function" ? client.subscribeCards : client.subscribe;
-}
-
-function useCardsSelector<T>(select: (s: HostSnapshot) => T, equal: (a: T, b: T) => boolean = shallowEqual): T {
+/** useHostSelector for a slice of the cards, bots or connection: streamed text never runs it (lib/cardsSubscribe.ts). */
+export function useCardsSelector<T>(select: (s: HostSnapshot) => T, equal: (a: T, b: T) => boolean = shallowEqual): T {
   const { client } = useHostContext();
   const last = useRef<{ value: T } | null>(null);
   const read = () => {
@@ -393,7 +392,7 @@ function useCardsSelector<T>(select: (s: HostSnapshot) => T, equal: (a: T, b: T)
     last.current = { value };
     return value;
   };
-  return useSyncExternalStore(cardsSubscriberFor(client), read);
+  return useSyncExternalStore(cardsSubscribeOf(client), read);
 }
 
 const subscribeWithoutHost = () => () => {};
@@ -408,6 +407,26 @@ export function useOptionalHostSelector<T>(
   fallback: T,
   equal: (a: T, b: T) => boolean = shallowEqual,
 ): T {
+  return useOptionalSelector(client, client === null ? subscribeWithoutHost : client.subscribe, select, fallback, equal);
+}
+
+/** useCardsSelector for components that also render without a HostProvider. */
+export function useOptionalCardsSelector<T>(
+  client: HostClient | null,
+  select: (s: HostSnapshot) => T,
+  fallback: T,
+  equal: (a: T, b: T) => boolean = shallowEqual,
+): T {
+  return useOptionalSelector(client, client === null ? subscribeWithoutHost : cardsSubscribeOf(client), select, fallback, equal);
+}
+
+function useOptionalSelector<T>(
+  client: HostClient | null,
+  subscribe: (cb: () => void) => () => void,
+  select: (s: HostSnapshot) => T,
+  fallback: T,
+  equal: (a: T, b: T) => boolean,
+): T {
   const last = useRef<{ value: T } | null>(null);
   const read = () => {
     if (client === null) return fallback;
@@ -417,7 +436,7 @@ export function useOptionalHostSelector<T>(
     last.current = { value };
     return value;
   };
-  return useSyncExternalStore(client === null ? subscribeWithoutHost : client.subscribe, read, () => fallback);
+  return useSyncExternalStore(subscribe, read, () => fallback);
 }
 
 /** The same host context with another client for one subtree (a page scoped to another machine), without the

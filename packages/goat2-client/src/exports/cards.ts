@@ -5,8 +5,36 @@ export {
   type AttentionWatcher,
 } from "../attentionFeed.ts";
 export {
+  EMPTY_ARTIFACT_RECORD,
+  type ArtifactGetRequest,
+  type ArtifactRecordView,
+} from "../artifactRecordHolds.ts";
+export { EMPTY_ARTIFACT_FACETS, type ArtifactFacetsView } from "../artifactFacets.ts";
+export {
+  ARTIFACT_LIBRARY_PROJECT_FACETS,
+  ARTIFACT_LIBRARY_VIEWS,
+  browseArtifacts,
+  libraryFilterKey,
+  libraryOrder,
+  librarySource,
+  libraryTime,
+  type ArtifactLibraryFilter,
+  type ArtifactLibrarySearchIn,
+  type ArtifactLibrarySort,
+  type ArtifactLibraryView,
+} from "../artifactLibrary.ts";
+export {
+  EMPTY_ARTIFACT_WINDOW,
+  threadArtifactSource,
+  type ArtifactPage,
+  type ArtifactPageSource,
+  type ArtifactWindowView,
+} from "../artifactWindow.ts";
+export {
   ArtifactsFeedController,
   EMPTY_ARTIFACTS_FEED,
+  isOutdated as isArtifactLibraryOutdated,
+  servesArtifactLibrary,
   artifactsScopeKey,
   type ArtifactListRequest,
   type ArtifactsFeed,
@@ -90,6 +118,16 @@ export {
   type InboxPartial,
   type InboxSnapshotStep,
 } from "../inboxSnapshot.ts";
+export {
+  ARCHIVED_PAGE_STEP,
+  ArchivedThreadPages,
+  ArchivedThreadsWindow,
+  GOAT2_ARCHIVED_PAGES_CAPABILITY,
+  archivedCardKey,
+  unseenArchived,
+  type ArchivedThreadsQuery,
+  type ArchivedThreadsState,
+} from "../archivedPages.ts";
 export {
   GOAT2_CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY,
   GOAT2_FLEET_THREAD_PAGES_CAPABILITY,

@@ -88,7 +88,7 @@ fn phone_hello_lists_push_only_when_the_host_serves_it() {
         let base = phone_mesh_hello_for(&services).capabilities;
         assert_eq!(
             caps.len(),
-            base.len() + usize::from(push) + 3,
+            base.len() + usize::from(push) + 5,
             "nothing else changes"
         );
     }
@@ -415,6 +415,9 @@ fn artifact_reads_on_this_host_need_orchestration_read_and_everything_else_is_lo
         json!({"type":"artifact_get","artifactId":id}),
         json!({"type":"artifact_read_text","artifactId":id}),
         json!({"type":"artifact_render_open","artifactId":id,"shell":shell}),
+        json!({"type":"artifact_query","view":"all"}),
+        json!({"type":"artifact_facets"}),
+        json!({"type":"artifact_previews","versionIds":["artv_00000000000000000000000000000000"]}),
     ];
     let frame = |mut sample: serde_json::Value| {
         sample["reqId"] = json!("r");
@@ -503,6 +506,9 @@ fn artifact_reads_on_this_host_need_orchestration_read_and_everything_else_is_lo
         json!({"type":"artifact_restore","artifactId":id,"version":1,"expectedVersion":1}),
         json!({"type":"artifact_update","artifactId":id,"expectedVersion":1,"text":"new"}),
         json!({"type":"artifact_set_starred","artifactId":id,"starred":true}),
+        json!({"type":"artifact_set_archived","artifactId":id,"archived":true}),
+        json!({"type":"artifact_set_purpose","artifactId":id,"purpose":null}),
+        json!({"type":"artifact_mark_opened","artifactId":id}),
     ] {
         let local = frame(sample.clone());
         assert_eq!(
@@ -1963,6 +1969,10 @@ fn phone_hello_advertises_launch_pages() {
         assert!(
             caps.iter()
                 .any(|c| c == goat2_contracts::LAUNCH_PAGES_CAPABILITY)
+        );
+        assert!(
+            caps.iter()
+                .any(|c| c == goat2_contracts::DESCENDANT_PAGES_CAPABILITY)
         );
     }
 }

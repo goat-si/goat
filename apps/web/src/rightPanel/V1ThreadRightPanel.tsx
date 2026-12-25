@@ -15,7 +15,7 @@ import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { formatFilePathForClipboard } from "./clipboardPath";
 import { ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import { resolvePathLinkTarget } from "../pathLinkTarget";
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import type { PreviewSessionSnapshot } from "@goat2/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
@@ -41,9 +41,8 @@ import { Button } from "../components/ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
-import { V1DialogPortalContainer, v1SheetPortalRoot } from "../popup/base-ui/portalRoot";
+import { V1DialogPortalContainer, v1SheetPortalRoot } from "../lib/base-ui/portalRoot";
 import {
-  SURFACE_DISABLED_REASONS,
   type RightPanelLauncherSurface,
 } from "../components/rightPanelSurfaceAvailability";
 import { requestWorkspaceFocus, workspaceAreaProps } from "../lib/workspaceFocus";
@@ -65,14 +64,12 @@ import { randomUUID } from "../lib/utils";
 import { isElectron } from "../electronEnv";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { cardShell } from "../sidebar/cardShell";
-import { sideChatParentStatus } from "../components/sideChat/sideChat.logic";
+import { PARENT_STATUS_KEYS, sideChatParentStatus } from "../components/sideChat/sideChat.logic";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { useSideChatUnread } from "./sideChatUnread";
 import { retainViewedRightPanelThread } from "./viewedRightPanelThreads";
-import {
-  listArchivedSideChatThreads,
-  sideChatAutoSummary,
-} from "../sideChat/sideChatTabs";
+import { listArchivedSideChatThreads } from "../sideChat/sideChatTabs";
+import { useSideChatSummaries } from "./sideChatSummaries.ts";
 import { readPermanentSideChatLabels, restoreSideChat } from "../sideChat/sideChatPort";
 import {
   goat2PreviewSnapshot,
@@ -118,32 +115,36 @@ const NO_PENDING: ReadonlySet<string> = new Set();
 type UnavailableKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "agents" | "device" | "artifact" | "media">;
 
 function UnavailableSurface({ surface }: { surface: Extract<RightPanelSurface, { kind: UnavailableKind }> }) {
+  const t = useWebT();
   // P3-T / P3-F / P3-D: terminal, files, and diff tabs are live; one kept from a thread that lacks a workspace folder or
   // thread id shows v1's disabled reason. A Pull Requests tab kept on a host without forge says so, as the Pulls screen does.
   if (surface.kind === "terminal") {
-    return <p data-unavailable-surface="terminal" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{SURFACE_DISABLED_REASONS.terminal}</p>;
+    return <p data-unavailable-surface="terminal" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{t("rightPanel.terminalProjectOnly")}</p>;
   }
   if (surface.kind === "files" || surface.kind === "file") {
-    return <p data-unavailable-surface="files" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{SURFACE_DISABLED_REASONS.files}</p>;
+    return <p data-unavailable-surface="files" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{t("rightPanel.filesProjectOnly")}</p>;
   }
   if (surface.kind === "board") {
     // A Board tab kept for a thread whose host no longer serves boards, or stopped forwarding them.
-    return <p data-unavailable-surface="board" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{webT("boardTab.notServedHere")}</p>;
+    return <p data-unavailable-surface="board" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{t("boardTab.notServedHere")}</p>;
   }
   if (surface.kind === "diff") {
-    return <p data-unavailable-surface="diff" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{SURFACE_DISABLED_REASONS.diff}</p>;
+    return <p data-unavailable-surface="diff" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{t("rightPanel.diffRepoOnly")}</p>;
   }
   if (surface.kind !== "pull-request" && surface.kind !== "pull-requests") {
     // A new right-panel kind must say its own reason here instead of inheriting the forge sentence.
     const unhandled: never = surface;
     return unhandled;
   }
-  return <p data-unavailable-surface="pull-requests" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{webT("pulls.unavailableDescription")}</p>;
+  return <p data-unavailable-surface="pull-requests" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{t("pulls.unavailableDescription")}</p>;
 }
 
 export interface V1ThreadRightPanelProps {
   readonly back?: { readonly label: string; readonly onClick: () => void };
   readonly threadId: string | null;
+  /** An open external job (no thread) keeps its tabs under its own key, and names the thread each pull request came from. */
+  readonly panelKey?: string | undefined;
+  readonly pullRequestSource?: ((at: { readonly host?: string | undefined; readonly repository: string; readonly number: number }) => { readonly threadId: string; readonly cwd: string | null } | null) | undefined;
   /** The thread's workspace folder; v1 offers terminal and files only with an active project. */
   readonly cwd: string | null;
   /** The row the panel shares with the chat column (v1 workspaceLayoutElement): caps the panel's width. */
@@ -188,63 +189,20 @@ export interface V1ThreadRightPanelProps {
 // The side chat tooltip's parent part (v1 sideChatParentStatus over the parent's shell, the same call V1SideChatSurface
 // makes for its empty-state status, so both always agree).
 const IDLE_PARENT = { runtime: null, latestRun: null, hasPendingApprovals: false, hasPendingUserInput: false, goal: null } as const;
-function sideChatParentLabel(parent: V1ThreadRightPanelProps["sideChatParent"], localNodeId: string | null): string | null {
+function sideChatParentLabel(parent: V1ThreadRightPanelProps["sideChatParent"], localNodeId: string | null, t: ReturnType<typeof useWebT>): string | null {
   if (!parent) return null;
   const status = sideChatParentStatus(cardShell(parent.card, parent.cards, localNodeId) ?? IDLE_PARENT);
-  return parent.card.title + " · " + status.label;
+  const key = PARENT_STATUS_KEYS[status.label];
+  return parent.card.title + " · " + (key === undefined ? status.label : t(key));
 }
 
 const sideChatThreadId = (surface: RightPanelSurface): string | null =>
   surface.kind === "side-chat" && "threadId" in surface ? surface.threadId : null;
 
 const NO_CARDS: Readonly<Record<string, ThreadCard>> = {};
-const NOOP_SUBSCRIBE = () => () => {};
-const EMPTY_SUMMARIES: Readonly<Record<string, string>> = {};
-
-function shallowEqualSummaries(
-  a: Readonly<Record<string, string>>,
-  b: Readonly<Record<string, string>>,
-): boolean {
-  if (a === b) return true;
-  const keysA = Object.keys(a);
-  const keysB = Object.keys(b);
-  if (keysA.length !== keysB.length) return false;
-  for (const key of keysA) {
-    if (a[key] !== b[key]) return false;
-  }
-  return true;
-}
-
-/** Subscribes only to this parent's side-chat 40-char summaries with shallow equality so streaming ticks never re-render the right panel. */
-function useOptionalSideChatSummaries(
-  client: ReturnType<typeof useOptionalHostClient>,
-  parentCardId: string | null,
-  parentCards: Readonly<Record<string, ThreadCard>>,
-): Readonly<Record<string, string>> {
-  const lastRef = useRef<Readonly<Record<string, string>>>(EMPTY_SUMMARIES);
-  const read = () => {
-    if (parentCardId === null) return EMPTY_SUMMARIES;
-    const threads = client?.getSnapshot().state.threads;
-    const next: Record<string, string> = {};
-    let hasAny = false;
-    for (const card of Object.values(parentCards)) {
-      if (card.sideChatOf !== parentCardId) continue;
-      const summary = sideChatAutoSummary(card, threads?.[card.id]?.lines);
-      if (summary !== null) {
-        next[card.id] = summary;
-        hasAny = true;
-      }
-    }
-    const candidate = hasAny ? next : EMPTY_SUMMARIES;
-    if (shallowEqualSummaries(lastRef.current, candidate)) return lastRef.current;
-    lastRef.current = candidate;
-    return candidate;
-  };
-  return useSyncExternalStore(client ? client.subscribe : NOOP_SUBSCRIBE, read);
-}
 
 export function V1ThreadRightPanel(props: V1ThreadRightPanelProps) {
-  const panel = useThreadRightPanel(props.threadId, props.fullPane === true);
+  const panel = useThreadRightPanel(props.panelKey ?? props.threadId, props.fullPane === true);
   const panelKey = scopedThreadKey(panel.ref);
   // ratchet-allow react-effect-hooks -- tracks the currently viewed thread so Goat2BrowserHost auto-reveals agent tabs only for the active thread
   useEffect(() => retainViewedRightPanelThread(panelKey), [panelKey]);
@@ -336,6 +294,7 @@ function PresentRightPanel(
   };
   const handleAddTerminalContext = useTerminalContextInserter(props.threadId);
   const activeSurface = state.surfaces.find((surface) => surface.id === state.activeSurfaceId) ?? null;
+  const pullRequestSource = activeSurface?.kind === "pull-request" ? props.pullRequestSource?.(activeSurface) : undefined;
   // v1 ChatView feeds the tab frame its preview sessions and desktop overlays; GOAT 2's come from the local registry.
   const browser = useGoat2ThreadBrowser(ref);
   const previewSessions: Record<string, PreviewSessionSnapshot> = {};
@@ -364,7 +323,7 @@ function PresentRightPanel(
   );
   const parentCards = props.sideChatParent?.cards ?? NO_CARDS;
   const parentCardId = props.sideChatParent?.card.id ?? null;
-  const sideChatSummariesByThreadId = useOptionalSideChatSummaries(client, parentCardId, parentCards);
+  const sideChatSummariesByThreadId = useSideChatSummaries(client, parentCardId, parentCards);
   const archivedSideChatCards =
     parentCardId !== null ? listArchivedSideChatThreads(parentCards, parentCardId) : [];
   const sideChatPermanentLabels =
@@ -668,8 +627,8 @@ function PresentRightPanel(
     <V1PullRequestDetailSurface
       key={`${scopedThreadKey(ref)}:${activeSurface.id}:${props.cwd ?? ""}`}
       surfaceId={activeSurface.id}
-      threadId={props.threadId}
-      cwd={props.cwd}
+      threadId={pullRequestSource?.threadId ?? props.threadId}
+      cwd={pullRequestSource?.cwd ?? props.cwd}
       reference={{
         host: activeSurface.host ?? "github.com",
         repository: activeSurface.repository,
@@ -848,7 +807,7 @@ function PresentRightPanel(
       onAddSideChat={props.onNewSideChat}
       addSideChatShortcut={props.newSideChatShortcut}
       onOpenSideChatThread={props.onOpenSideChatThread}
-      sideChatParentTitle={sideChatParentLabel(props.sideChatParent, localNodeId)}
+      sideChatParentTitle={sideChatParentLabel(props.sideChatParent, localNodeId, webT)}
       sideChatSummariesByThreadId={sideChatSummariesByThreadId}
       browserAvailable
       terminalAvailable={hasWorkspace && terminals !== null}
@@ -880,7 +839,7 @@ function PresentRightPanel(
   if (props.fullPane && open && state.surfaces.length === 1 && activeSurface?.kind === "artifact") {
     return (
       <div
-        {...workspaceAreaProps("panel", 4, "Workspace panel")}
+        {...workspaceAreaProps("panel", 4, webT("rightPanel.workspacePanel"))}
         data-workspace-focus-key={`panel:${ref.environmentId}:${activeSurface.id}`}
         className="flex min-h-0 min-w-0 flex-1 flex-col outline-none"
       >

@@ -15,7 +15,7 @@ const copy: StageCopy = {
   appLockOnHint: "on", appLockOffHint: "off", resume: "Resume", stop: "Stop", stopHint: "Stop · Esc",
   inControl: "Paused, you’re in control", yielding: "Pausing the agent…", bootedByYou: "Booted by you — GOAT will not shut down",
   yourDevice: "Your device — GOAT will not shut it down", physical: "Physical device", simulator: "Simulator", empty: "No live surface right now",
-  plan: "Plan", actions: "Actions", noActions: "No actions yet", typing: "Typing",
+  plan: "Plan", planStatus: { pending: "Pending", running: "In progress", completed: "Completed" }, actions: "Actions", noActions: "No actions yet", typing: "Typing",
   status: { working: "Working", waiting: "Waiting for you", paused: "Paused", stopped: "Stopped" },
   action: (row) => row.verb,
 };

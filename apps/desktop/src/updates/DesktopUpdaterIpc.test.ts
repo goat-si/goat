@@ -43,6 +43,21 @@ class FakeWork implements RunningWorkPort {
   }
 }
 
+it("validates snooze requests and broadcasts them to all live windows", async () => {
+  const ipcMain = new FakeIpcMain();
+  const updates = new DesktopUpdates({ currentVersion: "1", channel: "latest", updater: new FakeUpdateFeed(), storage: new FakeUpdateStorage(), runningWork: new FakeWork(), askInstall: async () => "now", autoDownload: false });
+  const trusted = { sender: {}, senderFrame: {} };
+  const events: unknown[][] = [[], []];
+  const controller = installDesktopUpdaterIpc({ ipcMain, updates, isTrustedInvoke: (event) => event === trusted, getBroadcastTargets: () => events.map((list) => ({ isDestroyed: () => false, send: (channel, payload) => { if (channel === "goat2:update-ready-snooze-state") list.push(payload); } })) });
+  await assert.rejects(ipcMain.invoke("goat2:update-ready-snooze", { sender: null, senderFrame: null }, "1"));
+  assert.equal(await ipcMain.invoke("goat2:update-ready-snooze", trusted, ""), null);
+  assert.equal(await ipcMain.invoke("goat2:update-ready-snooze", trusted, "x".repeat(129)), null);
+  await ipcMain.invoke("goat2:update-ready-snooze", trusted, "2");
+  assert.equal(events[0]!.length, 1);
+  assert.equal(events[1]!.length, 1);
+  controller.dispose();
+});
+
 describe("DesktopUpdaterIpc", () => {
   it("routes trusted IPC calls, validates channels, broadcasts state to live targets, and disposes cleanly", async () => {
     const ipcMain = new FakeIpcMain();

@@ -234,7 +234,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     const r = clientRequestId === undefined && card?.machine && REMOTE_FORWARDED_WRITES.has(body.type)
       ? await commandKeepingUncertainKey(client, body)
       : await client.command(body, clientRequestId);
-    if (!r.ok) setError(r.error?.message ?? "The host did not take this.");
+    if (!r.ok) setError(r.error?.message ?? webT("app.hostRefused"));
     return r;
   });
   const editCas = useQueueCasControl({
@@ -571,7 +571,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       }
       else if (mounted.current) { replaceNextPlace(); onStarted(r.value.threadId); }
     } else if (!r.ok) {
-      if (mounted.current) setError(r.error?.message ?? "The host did not take this.");
+      if (mounted.current) setError(r.error?.message ?? webT("app.hostRefused"));
       composer.restoreAfterFailedSend(snapshot);
     }
   };
@@ -789,7 +789,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     running, activeRunId, stopping: stopRequested, goalPending: goalControlPending,
     hasQueue: queued.length > 0 || thread.steering.length > 0, run, stop: requestStopFromComposer,
   });
-  const { pickModel, modelLocked, accountSwitch, renderRateLimit } = useThreadModelPick({ change: card ? (remoteLocked ? null : handleThreadModelChange) : openingThread ? null : setNewSelection, locked: persistence.choice?.enabled === true && (running || Boolean(card?.activeRunId)), selection: displayedSelection, entries: providerEntries, machine: usageMachine, running });
+  const { pickModel, modelLocked, accountSwitch, renderRateLimit } = useThreadModelPick({ change: card ? (remoteLocked ? null : handleThreadModelChange) : openingThread ? null : setNewSelection, locked: persistence.choice?.enabled === true && (running || Boolean(card?.activeRunId)), selection: displayedSelection, entries: providerEntries, threadId: card?.id ?? null, machine: usageMachine, running });
   // Build the shortcut scope inside the ref callback. Reading draftKey in the inline bind call
   // prevents React Compiler from caching the drop handler and live action across streamed deltas.
   const bindPersistencePane = (pane: HTMLDivElement | null) => persistenceActions.bind(
@@ -843,7 +843,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           the lines the view kept; an unreachable machine's view resumes on its own (@goat2/client remoteThreadRecovery). */}
       {card && view?.subscriptionError ? (
         <div data-thread-subscription-error="" style={{ boxSizing: "border-box", flexShrink: 0, width: "100%", paddingTop: 16, paddingInlineStart: "calc(var(--chat-lane-inset-start, 0px) + clamp(16px, 4.5cqi, 48px))", paddingInlineEnd: "calc(var(--chat-lane-inset-end, 0px) + clamp(16px, 4.5cqi, 48px))" }}>
-          <div role="alert" style={{ boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, maxWidth: 672, margin: "0 auto", padding: "10px 14px", borderRadius: 10, border: "1px solid var(--goat2-danger-border)", backgroundColor: "var(--goat2-surface-subtle)", color: "var(--goat2-ink)", fontSize: 13, lineHeight: "18px" }}>
+          <div role="alert" style={{ boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, maxWidth: "var(--chat-lane-max-width)", margin: "0 auto", padding: "10px 14px", borderRadius: "var(--radius-card)", border: "1px solid var(--goat2-danger-border)", backgroundColor: "var(--goat2-surface-subtle)", color: "var(--goat2-ink)", fontSize: 13, lineHeight: "18px" }}>
             <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{view.subscriptionError}</span>
             <button type="button" className="goat2-btn goat2-btn--sm" style={{ flexShrink: 0 }} onClick={() => { if (viewId !== null) client.retryThreadView(viewId); }}>
               {webT("status.action.retry", undefined, locale)}
@@ -893,7 +893,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         // An open thread whose card has not arrived yet: a status above its composer until the cards catch up, never
         // the new-thread hero; once caught up a thread id with no card is a new thread (ThreadMode).
         <div data-thread-opening="" role="status" style={{ alignItems: "center", color: "var(--goat2-faint)", display: "flex", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, justifyContent: "center", minHeight: 0 }}>
-          {webT(snap.connection === "closed" ? "thread.opening.notConnected" : "thread.opening.updating", undefined, locale)}
+          <span {...(snap.connection === "closed" ? {} : { "data-goat-skeleton-delay": "" })}>{webT(snap.connection === "closed" ? "thread.opening.notConnected" : "thread.opening.updating", undefined, locale)}</span>
         </div>
       ) : (
         // A new thread: v1's draft hero above the composer, the pair centred in the pane (v1 draft view; pb-4 under it).
@@ -902,16 +902,16 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         </div>
       )}
       <div ref={attachComposerArea} data-chat-composer-area="" data-chat-composer-drop-target="" style={{ display: "flex", flexDirection: "column", flexShrink: 0, paddingInlineStart: card || openingThread ? "var(--chat-lane-inset-start, 0px)" : 0, paddingInlineEnd: card || openingThread ? "var(--chat-lane-inset-end, 0px)" : 0 }}>
-        <StatusBanners items={statusBanners} renderRateLimit={renderRateLimit} maxWidth={672} paddingInline="clamp(16px, 4.5cqi, 48px)" onReconnect={reconnectNow} onOpenStorage={openStorageSettings} workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={threadKey(card.id, card.machine)} threadId={threadKey(card.id, card.machine)} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
-        {handoffFeedback && handoffFeedback.threadId === viewId && <div style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%" }}>
+        <StatusBanners items={statusBanners} renderRateLimit={renderRateLimit} onReconnect={reconnectNow} onOpenStorage={openStorageSettings} workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={threadKey(card.id, card.machine)} threadId={threadKey(card.id, card.machine)} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
+        {handoffFeedback && handoffFeedback.threadId === viewId && <div data-composer-lane="" style={{ marginBottom: 6 }}>
           <WorktreeHandoffResult result={handoffFeedback.result} onDismiss={dismissHandoffFeedback} />
         </div>}
         {card && <PressureHoldBanner threadId={card.id} machine={card.machine} />}
-        {notice && <div role="alert" data-side-chat-notice="" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
+        {notice && <div role="alert" data-side-chat-notice="" data-composer-lane="" style={{ marginBottom: 6, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {notice.text} · <button type="button" aria-label={webT("thread.dismiss", undefined, locale)} onClick={notice.dismiss} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.dismiss", undefined, locale)}</button>
         </div>}
-        {dock.error && <div role="alert" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{localizeHostError(dock.error, locale)}</div>}
-        {(error || editing) && <div data-volatile-composer-edit={editing !== null ? "" : undefined} role={error ? "alert" : undefined} style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
+        {dock.error && <div role="alert" data-composer-lane="" style={{ marginBottom: 6, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{localizeHostError(dock.error, locale)}</div>}
+        {(error || editing) && <div data-volatile-composer-edit={editing !== null ? "" : undefined} role={error ? "alert" : undefined} data-composer-lane="" style={{ marginBottom: 6, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {error ? localizeHostError(error, locale) : <>{webT("thread.editingQueued", undefined, locale)} · <button type="button" aria-label={webT("thread.cancelEditing", undefined, locale)} onClick={() => { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.cancel", undefined, locale)}</button></>}
         </div>}
         <V1ThreadComposer

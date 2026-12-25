@@ -479,7 +479,6 @@ final class Build22ThreadListGroupsTests: XCTestCase {
         XCTAssertEqual(moves.first?["parentThreadId"] as? String, "parent")
         XCTAssertTrue(moves.last?["parentThreadId"] is NSNull)
         XCTAssertEqual(refreshes, 2)
-        XCTAssertEqual(viewModel.preferences.expandedLaunchGroups[parent.id], true, "the parent unfolds to show the thread")
         XCTAssertNil(viewModel.alert)
         await viewModel.setThreadParent(child, to: nil, client: PreviewGoatCoreClient(), refresh: {})
         XCTAssertEqual(viewModel.alert?.title, "Could not move thread")

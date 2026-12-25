@@ -24,11 +24,11 @@ describe('work summary phrases', () => {
     // Source names keep their case: only the sentence joiner lowers a phrase's first letter.
     expect(workSummaryList(['GitHub', 'Slack'])).toBe('GitHub y Slack');
   });
-  it('uses Korean phrases and conjunction order', async () => {
+  it('uses Korean phrases with commas between them', async () => {
     await loadWebLocale('ko'); setWebLocaleForTest('ko');
     expect(workSummaryPhrase('other', 1)).toBe('도구 1개 사용');
     expect(workSummaryPhrase('other', 2)).toBe('도구 2개 사용');
-    expect(workSummaryList([workSummaryPhrase('other', 1), workSummaryPhrase('edit', 1), workSummaryPhrase('command', 2)])).toBe('도구 1개 사용, 파일 1개 변경 및 명령 2개 실행');
+    expect(workSummaryList([workSummaryPhrase('other', 1), workSummaryPhrase('edit', 1), workSummaryPhrase('command', 2)])).toBe('도구 1개 사용, 파일 1개 변경, 명령 2개 실행');
   });
   it('selects Russian one, few and many', async () => {
     await loadWebLocale('ru'); setWebLocaleForTest('ru');

@@ -15,6 +15,7 @@ import {
   nativeImage,
   net,
   powerMonitor,
+  screen,
   session,
   shell,
   systemPreferences,
@@ -23,6 +24,7 @@ import {
 import type { DesktopPowerGuard } from "./app/DesktopPowerGuard.ts";
 import { desktopText } from "./i18n/desktopText.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
+import { guardBackgroundPointer, isBackgroundWindow } from "./preview/backgroundPointerGuard.ts";
 import {
   PREVIEW_AGENT_TAB_READY_CHANNEL,
   PREVIEW_PERMISSION_REQUEST_CHANNEL,
@@ -74,11 +76,16 @@ export interface DesktopSubsystemInstallDeps {
   readonly popupPreload: string;
 }
 
+/** Whether the window that holds this guest (or this popup's own window) is behind another one. */
+const guestWindowInBackground = (contents: Electron.WebContents): boolean =>
+  isBackgroundWindow(BrowserWindow.fromWebContents(contents.hostWebContents ?? contents));
+
 export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsystemInstallDeps) {
   const {
     connectRelayWebSocket,
     createAgentTabHost,
     createCuaSafetyBridge,
+    withAutoStage,
     createExternalLauncher,
     createHostRunningWorkAdapter,
     createPreviewManager,
@@ -157,6 +164,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     {
       fromId: (id) => webContents.fromId(id),
       platform: process.platform,
+      windowInBackground: guestWindowInBackground,
       now: () => Date.now(),
       setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
       clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
@@ -266,7 +274,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
     openPath: (filePath) => shell.openPath(filePath),
   });
-  const cuaSafetyBridge = createCuaSafetyBridge({
+  const cuaSafetyBridge = withAutoStage(createCuaSafetyBridge({
     powerMonitor,
     globalShortcut,
     powerGuard,
@@ -275,6 +283,12 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     env: process.env,
     onActivityChange: () => syncTrayComputerUseFromSafety?.(),
     onEscapeCapabilityChange: () => syncTrayComputerUseFromSafety?.(),
+    log,
+  }), {
+    platform: process.platform,
+    settingsFile: join(app.getPath("userData"), "auto-stage.json"),
+    mainWindow,
+    workAreaFor: (bounds) => screen.getDisplayMatching(bounds).workArea,
     log,
   });
   const passkeyExecutor = new MacPasskeyExecutor({
@@ -324,6 +338,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     runningWork: runningWorkAdapterRef,
     // An automatic update quits only after this computer has been idle a while (updatePresence.ts).
     presence: { awaySeconds: () => powerMonitor.getSystemIdleTime() },
+    updateWindowDate: () => m.openWindowDate(m.readUpdateWindow(deps.dataDir), new Date()),
     ipcMain,
     isTrustedInvoke: trustedInvoke,
     getBroadcastTargets: appUpdateTargets,
@@ -370,6 +385,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
         log,
       }),
     quitApp: () => app.quit(),
+    quitLimit: m.createUpdateQuitLimit({ exitApp: () => app.exit(0), log }),
     // Windows & Unix: wait for the host this app started (or owns inside the app bundle).
     hostProcessId: () => (supervisor.state.mode === "owned" ? supervisor.state.pid : null),
     hostHandoff: {
@@ -381,7 +397,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
         return compatibleHostForStagedApp({ stagedPath, platform: process.platform, dataDir, expectedPid, targetVersion });
       },
       release: (identity: { pid: number; instance: string }) => supervisor.releaseForUpdate(identity),
-      stop: (version: string, force: boolean) => supervisor.stopForUpdate(version, force),
+      stop: (version: string, force: boolean, unattended: boolean) => supervisor.stopForUpdate(version, force, unattended),
       resume: () => supervisor.resumeAfterUpdateStop(),
     },
     hostCore: {
@@ -677,6 +693,10 @@ export function buildLateDesktopSubsystems(
   const docViewerIsolation = createDocViewerIsolation({
     fromPartition: (partition) => session.fromPartition(partition) as unknown as DocViewerSessionLike,
     fromId: (id) => (webContents.fromId(id) ?? undefined) as DocViewerContentsLike | undefined,
+    onGuest: (guest) => {
+      const contents = guest as unknown as Electron.WebContents;
+      guardBackgroundPointer(contents, { platform: process.platform, inBackground: () => guestWindowInBackground(contents) });
+    },
     log,
   });
   installDocViewerIpc({

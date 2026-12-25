@@ -93,6 +93,11 @@ pub(super) fn create_payload(req: &CreateArtifact, title: &str) -> String {
     {
         list.push(serde_json::json!(["capabilities", req.capabilities]));
     }
+    if let Some(purpose) = &req.labels.purpose
+        && let Some(list) = fields.as_array_mut()
+    {
+        list.push(serde_json::json!(["purpose", purpose.as_str()]));
+    }
     payload_hash(&fields)
 }
 
@@ -250,11 +255,11 @@ pub(super) fn decode_text(
 
 pub(super) fn usage_of(
     conn: &Connection,
-    limits: &ArtifactLimits,
+    soft_bytes: u64,
 ) -> Result<ArtifactUsage, ArtifactStoreError> {
     let (artifacts, committed, reserved): (i64, i64, i64) = conn
         .query_row(
-            "SELECT (SELECT COUNT(*) FROM artifacts), (SELECT COALESCE(SUM(stored_bytes), 0) FROM blobs), (SELECT COALESCE(SUM(stored_bytes), 0) FROM pending_blob_writes)",
+            "SELECT artifacts, committed_bytes, reserved_bytes FROM store_totals",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
@@ -266,7 +271,7 @@ pub(super) fn usage_of(
         committed_bytes: committed,
         reserved_bytes: reserved,
         stored_bytes: stored,
-        soft_limit_exceeded: stored > limits.soft_stored_bytes,
+        soft_limit_exceeded: stored > soft_bytes,
     })
 }
 
@@ -280,7 +285,7 @@ pub(super) fn check_target(
     match target {
         Target::Create { .. } => {
             let count: i64 = tx
-                .query_row("SELECT COUNT(*) FROM artifacts", [], |r| r.get(0))
+                .query_row("SELECT artifacts FROM store_totals", [], |r| r.get(0))
                 .map_err(sql)?;
             if to_u64(count) >= limits.max_artifacts {
                 return Err(err(
@@ -425,6 +430,11 @@ pub(super) fn prune_rolling(
     Ok(doomed.len() as u64)
 }
 
+/// A stored open enum value; a value of a newer build stays as it is.
+fn open_value<T: serde::de::DeserializeOwned>(value: String) -> Option<T> {
+    serde_json::from_value(serde_json::Value::String(value)).ok()
+}
+
 pub(super) fn row_to_artifact(r: &rusqlite::Row<'_>) -> rusqlite::Result<(ArtifactRecord, String)> {
     let kind: String = r.get(2)?;
     let status: String = r.get(3)?;
@@ -448,6 +458,12 @@ pub(super) fn row_to_artifact(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Artifa
             starred: r.get(12)?,
             version_count: Some(r.get(13)?),
             pinned_count: r.get(14)?,
+            purpose: open_value(r.get(15)?),
+            purpose_source: open_value(r.get(16)?),
+            source_kind: r.get::<_, Option<String>>(17)?.and_then(open_value),
+            source_id: r.get(18)?,
+            archived_at_ms: r.get::<_, Option<i64>>(19)?.map(to_u64),
+            last_opened_at_ms: r.get::<_, Option<i64>>(20)?.map(to_u64),
             created_at_ms: to_u64(r.get(9)?),
             updated_at_ms: to_u64(r.get(10)?),
         },
@@ -455,7 +471,9 @@ pub(super) fn row_to_artifact(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Artifa
     ))
 }
 
-pub(super) const ARTIFACT_COLUMNS: &str = "artifact_id, title, kind, status, project_id, thread_id, latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms, origin, starred, (SELECT COUNT(*) FROM artifact_versions v WHERE v.artifact_id = artifacts.artifact_id), (SELECT COUNT(*) FROM artifact_versions v WHERE v.artifact_id = artifacts.artifact_id AND v.pinned = 1)";
+pub(super) const ARTIFACT_COLUMNS: &str = "artifact_id, title, kind, status, project_id, thread_id, latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms, origin, starred, (SELECT COUNT(*) FROM artifact_versions v WHERE v.artifact_id = artifacts.artifact_id), (SELECT COUNT(*) FROM artifact_versions v WHERE v.artifact_id = artifacts.artifact_id AND v.pinned = 1), purpose, purpose_source, source_kind, source_id, archived_at_ms, last_opened_at_ms";
+/// Columns in [ARTIFACT_COLUMNS].
+pub(super) const ARTIFACT_COLUMN_COUNT: usize = 21;
 
 pub(super) fn with_capabilities(
     (mut record, caps): (ArtifactRecord, String),

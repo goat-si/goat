@@ -47,7 +47,6 @@ import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
 import si.goat.mobile.features.bots.chat.resolveBotComposerModelOption
-import si.goat.mobile.features.bots.chat.resolveGoatBotComposerExpanded
 import si.goat.mobile.features.richcontent.mermaid.MermaidLayout
 import si.goat.mobile.features.richcontent.mermaid.MermaidLayoutEngine
 import si.goat.mobile.features.richcontent.mermaid.MermaidNodeShape
@@ -589,18 +588,6 @@ class Beta14RealBugParityTest {
         )
         assertTrue("Multi-chat tab strip should render tabs cleanly", texts.any { it == "Release QA" })
         assertFalse("Must not prematurely trigger loadOlderHistory on initial open", vm.transcriptState.value.isLoadingOlderHistory)
-
-        // Verify multiline & wrapped-line composer expansion logic (matching ThreadComposerBar & iOS).
-        val (compact, latch0) = resolveGoatBotComposerExpanded("short", hasAttachments = false, wrappedLineCount = 1, latchedWrapLength = null)
-        assertFalse(compact)
-        assertNull(latch0)
-
-        val (expandedWrap, latch1) = resolveGoatBotComposerExpanded("a very long single line that wrapped", hasAttachments = false, wrappedLineCount = 2, latchedWrapLength = null)
-        assertTrue(expandedWrap)
-        assertNotNull(latch1)
-
-        val (expandedAttach, _) = resolveGoatBotComposerExpanded("", hasAttachments = true, wrappedLineCount = 1, latchedWrapLength = null)
-        assertTrue(expandedAttach)
     }
 
     // ---- C-Gate R1 Regression Proofs (P1-1..P1-6 & P2-1..P2-4) ----

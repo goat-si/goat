@@ -7,12 +7,12 @@ use std::sync::atomic::Ordering;
 
 use goat2_client_cache::shell_cards::MAX_SHELL_CARD_LIMIT;
 use goat2_client_cache::{
-    MAX_SHELL_CARDS_PAGE, MAX_SHELL_CARDS_PER_WRITE, PRIORITY_FLAG_NEEDS_YOU, PRIORITY_FLAG_PINNED,
-    PRIORITY_FLAG_RUNNING, PRIORITY_FLAG_UNREAD,
+    CacheWrite, MAX_SHELL_CARDS_PAGE, MAX_SHELL_CARDS_PER_WRITE, PRIORITY_FLAG_NEEDS_YOU,
+    PRIORITY_FLAG_PINNED, PRIORITY_FLAG_RUNNING, PRIORITY_FLAG_UNREAD,
 };
 use goat2_client_core::pipeline::types::ParsedShellCard;
 
-use crate::cache::{CacheReadClass, CacheWriteClass, ConversationCache};
+use crate::cache::{CARD_CURSOR_PREFIX, CacheReadClass, CacheWriteClass, ConversationCache};
 use crate::cache_shell_ffi::{
     FfiShellCard, FfiShellCardBucketCount, FfiShellCardCountFilter, FfiShellCardCounts,
     FfiShellCardPageQuery,
@@ -28,6 +28,8 @@ use super::cursor_kv::system_now_i64;
 use super::parser_cards::{extract_card_lineage, extract_card_v3_meta};
 use super::shell_sync::MAX_SYNC_ENVIRONMENT_CARDS;
 
+/// Cards a launch starts with before a host answers.
+const MAX_OFFLINE_CARDS: u32 = 200;
 /// Conservative per-transaction byte ceiling for v3 shell card batches (safely below
 /// `goat2_client_cache::MAX_PAYLOAD_BYTES_PER_WRITE = 8 MiB`).
 const V3_CHUNK_MAX_PAYLOAD_BYTES: usize = 4 * 1024 * 1024;
@@ -447,8 +449,23 @@ impl MegazordInner {
             self.migrate_v2_shell_cards_if_needed();
         }
         if conv_exists || conversations_db_path.exists() {
+            self.trim_offline_cards();
             let _ = self.hydrate_card_indexes_internal();
         }
+    }
+
+    /// Cuts the saved cards to [MAX_OFFLINE_CARDS]. Only at launch, before an app reads a cursor: while the app runs, the
+    /// cards and the cursor move on together, and the lists read these rows.
+    fn trim_offline_cards(&self) {
+        // A cut that fails leaves the longer list and its cursors as they were, which is still a correct list.
+        let _ = self.conversation_cache.commit(
+            self.conversation_cache.generation(),
+            CacheWriteClass::Essential,
+            CacheWrite::TrimShellCards {
+                keep: MAX_OFFLINE_CARDS,
+                clear_kv_prefix: CARD_CURSOR_PREFIX.to_owned(),
+            },
+        );
     }
 
     pub(super) fn ensure_v2_migration_sealed(&self, conv_gen: u64) {

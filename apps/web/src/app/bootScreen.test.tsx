@@ -117,6 +117,18 @@ describe("index.html boot shell", () => {
     expect(new TextEncoder().encode(style).length).toBeLessThan(3_000);
     expect(style).toContain("prefers-reduced-motion");
   });
+
+  it("holds its line still for the person's own Reduce motion setting, set before the first paint", () => {
+    expect(style).toMatch(/\[data-reduced-motion\] \.goat-boot-line::after\{animation:none/);
+    localStorage.setItem("goat2:reduced-motion", "true");
+    try {
+      new Function(THEME_BOOT)();
+      expect(document.documentElement.getAttribute("data-reduced-motion")).toBe("true");
+    } finally {
+      localStorage.removeItem("goat2:reduced-motion");
+      document.documentElement.removeAttribute("data-reduced-motion");
+    }
+  });
 });
 
 describe("React boot states", () => {

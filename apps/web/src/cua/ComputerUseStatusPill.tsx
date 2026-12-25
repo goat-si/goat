@@ -109,7 +109,7 @@ const ATTACHED_ACTION_BUTTON_STYLE: CSSProperties = {
   ...ACTION_BUTTON_STYLE,
   height: 22,
   padding: "0 8px",
-  borderRadius: 6,
+  borderRadius: "var(--radius-mark)",
 };
 
 const ESC_HINT_STYLE: CSSProperties = {

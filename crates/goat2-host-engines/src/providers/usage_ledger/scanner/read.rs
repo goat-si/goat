@@ -125,6 +125,7 @@ pub(super) fn scan_file(
         cursor.head_hash = None;
         cursor.parser = FileParserState::default();
         cursor.events.clear();
+        cursor.refused.clear();
         stats.files_reset_rotated += 1;
     }
 
@@ -434,6 +435,7 @@ where
         Err(_) => {
             stats.malformed_lines_skipped += 1;
             cursor.events.clear();
+            cursor.refused.clear();
         }
     }
 
@@ -657,6 +659,7 @@ fn replace_cursor_events_deduped(cursor: &mut FileCursor, incoming: Vec<UsageEve
     }
 
     cursor.events = fresh.events;
+    cursor.refused = fresh.refused;
     new_keyed.saturating_add(new_unkeyed.saturating_sub(prev_unkeyed))
 }
 

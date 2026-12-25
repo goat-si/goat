@@ -1,4 +1,4 @@
-import { useWebLocale } from "~/timeline/webI18n";
+import { useWebLocale, useWebT } from "~/timeline/webI18n";
 import { TurnFoldLabel } from "./TurnFoldLabel";
 import { useDisclosureReveal } from "./useDisclosureReveal";
 import { keyExtractor, getItemType, timelineListStateFor } from "./timelineListItems";
@@ -101,7 +101,8 @@ import { TooltipScrollDismissArea } from "../ui/tooltip";
 import { CloudRunTimelineRow, WorktreeSetupTimelineRow } from "./TimelineEnvironmentRows";
 import type { CloudRunCard as CloudRunCardModel } from "@goat2/client/runtime/state/cloudTask";
 import { useOpenPrLink } from "~/forge/openPullRequestLink";
-import { useMediaQuery } from "~/hooks/useMediaQuery";
+import { usePrefersReducedMotion } from "~/hooks/usePrefersReducedMotion.ts";
+import { prefersReducedMotion } from "~/lib/reducedMotion.ts";
 import { cn } from "~/lib/utils";
 import { type TimestampFormat } from "@goat2/contracts/settings";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
@@ -146,6 +147,7 @@ import {
 import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
 import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
+import "../../i18n/groups/threadView.ts";
 // A floating preview over the lower half of a narrow chat covers the timeline's last rows,
 // so the end must scroll them above it as it does for the composer.
 function resolveTimelineEndInset(composerInset: number, canvas: ReturnType<typeof useChatCanvas>) {
@@ -395,6 +397,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   openRequestIds = EMPTY_OPEN_REQUEST_IDS,
   answeredRequestIds = EMPTY_OPEN_REQUEST_IDS,
 }: MessagesTimelineProps) {
+  const t = useWebT();
   const webLocale = useWebLocale();
   const canvas = useChatCanvas();
   const contentInsetEndAdjustment = resolveTimelineEndInset(composerInsetEnd, canvas);
@@ -450,7 +453,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // opened, initialScrollAtEnd turns off, which drops that target on the next data change; from then on
   // maintainVisibleContentPosition and the end pin keep the place, as they do for later pages.
   const [loadedListIdentity, setLoadedListIdentity] = useState<string | null>(null);
-  const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const reducedMotion = usePrefersReducedMotion();
   const [settlingListIdentity, setSettlingListIdentity] = useState<string | null>(listIdentityKey);
   const [playingAudioRows, setPlayingAudioRows] = useState<ReadonlyMap<HTMLAudioElement, string>>(
     () => new Map(),
@@ -530,7 +533,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     listRef,
     identity: listIdentityKey,
     composerInset: contentInsetEndAdjustment,
-    reducedMotion: prefersReducedMotion,
+    reducedMotion,
   });
   const preserveDisclosurePosition = (
     anchorKey: string,
@@ -1309,10 +1312,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
       <div className="messages-timeline-row-frame">
         <div className="chat-content-lane pt-1 sm:pt-2">
           <TimelineSystemDivider
-            label="Subagent of"
+            label={t("threadView.subagentOf")}
             detail={parentThreadLink.title}
             icon={BotIcon}
-            actionLabel="Open parent thread"
+            actionLabel={t("timeline.openParentThread")}
             onAction={() => onOpenThread(parentThreadLink.threadId)}
           />
         </div>
@@ -1566,7 +1569,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           className="flex h-full items-center justify-center ps-(--chat-lane-inset-start) pe-(--chat-lane-inset-end)"
           style={{ paddingBottom: emptyPlaceholderInset }}
         >
-          <p className="text-sm text-muted-foreground">Send a message to start the conversation.</p>
+          <p className="text-sm text-muted-foreground">{t("threadView.emptyThread")}</p>
         </div>
       </>
     );
@@ -1653,7 +1656,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
                 navigateTimeline();
                 void listRef.current?.scrollToIndex({
                   index: item.rowIndex,
-                  animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+                  animated: !prefersReducedMotion(),
                   viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
                 });
               }}
@@ -1796,7 +1799,7 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
           data-scroll-anchor-ignore
           onClick={toggle}
           aria-busy={loading}
-          className="flex cursor-pointer select-none items-center gap-1 rounded-md px-1 text-work-log text-secondary-label/85 tabular-nums transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+          className="flex cursor-pointer select-none items-center gap-1 rounded-md px-1 text-work-log text-secondary-label tabular-nums transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
         >
           <span>
             <TurnFoldLabel status={row.status} duration={row.duration} />
@@ -1816,6 +1819,7 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
   );
 }
 function AttemptFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "attempt-fold" }> }) {
+  const t = useWebT();
   const ctx = use(TimelineRowCtx);
   const { loading, error, toggle } = useDeferredWorkLoading(row, () =>
     ctx.onToggleAttemptFold(row.attemptId),
@@ -1837,10 +1841,10 @@ function AttemptFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "at
           <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
         )}
         <span className="text-xs font-medium text-foreground/80">
-          {row.label}
+          {t("threadView.supersededAttempt")}
           {error ? ` · ${error}` : ""}
         </span>
-        <span className="text-2xs text-muted-foreground">Cut off by a steer</span>
+        <span className="text-2xs text-muted-foreground">{t("threadView.cutOffBySteer")}</span>
       </button>
       {loading ? <WorkHistorySkeleton /> : null}
     </div>

@@ -38,8 +38,8 @@ pub use remote::{
 };
 pub use wait_auths::{ActivePhoneWaitAuth, PhoneWaitAuthBoard, WaitAuthSlot};
 
-/// Receives `(blockSensitiveApps, phoneSecureScreenCurtain)`, the person's Phone Use guard choices.
-pub type PhoneGuardSink = Arc<dyn Fn(bool, bool) + Send + Sync>;
+/// Receives the person's Phone Use guard choices.
+pub type PhoneGuardSink = Arc<dyn Fn(&goat2_contracts::DeviceSettings) + Send + Sync>;
 
 /// Bytes the screen cell adds around a phone reply value before it checks the cell's
 /// `return_bytes` limit: a successful reply goes out as `{"result":{"v":<value>}}`
@@ -712,6 +712,10 @@ mod tap_cover_tests;
 #[cfg(all(test, unix))]
 #[path = "phone_ios_field_tests.rs"]
 mod ios_field_tests;
+
+#[cfg(all(test, unix))]
+#[path = "phone_build31_tests.rs"]
+mod build31_tests;
 
 #[cfg(test)]
 #[path = "phone_frontier_tests.rs"]

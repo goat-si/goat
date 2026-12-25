@@ -61,7 +61,9 @@ pub(super) fn refuse(msg: Msg, gone: &dyn Fn() -> Refusal) {
             drop(reply.send(Err(gone())))
         }
         Msg::StopStalled { reply, .. } => drop(reply.send(Err(gone()))),
-        Msg::SwitchProvider { reply, .. } => drop(reply.send(Err(gone()))),
+        Msg::SwitchProvider { reply, .. } | Msg::MoveAccount(_, reply) => {
+            drop(reply.send(Err(gone())))
+        }
         Msg::ReconcileBotProvider { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Stop {
             reply: Some(reply), ..
@@ -85,7 +87,7 @@ pub(super) fn refuse(msg: Msg, gone: &dyn Fn() -> Refusal) {
         Msg::ChangeThread(_, reply) => drop(reply.send(Err(gone()))),
         Msg::Detach(_, reply) => drop(reply.send(Err(gone()))),
         Msg::ArmSettleAfter { reply, .. } => drop(reply.send(Err(gone()))),
-        Msg::Delete(reply) | Msg::DeleteIdle(reply) | Msg::StopForPurge { reply, .. } => {
+        Msg::Delete(reply) | Msg::DeleteIdle(_, reply) | Msg::StopForPurge { reply, .. } => {
             drop(reply.send(Err(gone())))
         }
         Msg::StopForProviderLogout(reply) | Msg::StopForProviderAuthChange { reply, .. } => {
@@ -98,12 +100,14 @@ pub(super) fn refuse(msg: Msg, gone: &dyn Fn() -> Refusal) {
     }
 }
 
-/// The refusal a fenced thread answers every write with (shown to the person as a command error).
+/// What a fenced thread says (shown to the person as a command error).
+pub(super) const FENCED: &str =
+    "this thread could not save its log; GOAT keeps trying, so send it again in a moment";
+
+/// The refusal a fenced thread answers every write with, before it did anything: the same command
+/// runs once the thread is back.
 pub(super) fn fenced_refusal() -> Refusal {
-    Refusal::new(
-        Reason::RestartRequired,
-        "this thread could not save its log; restart GOAT to continue",
-    )
+    Refusal::passing(Reason::RestartRequired, FENCED)
 }
 
 /// The refusal for a write the store refused before touching the log

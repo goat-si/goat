@@ -86,6 +86,7 @@ impl CuaAppEngine {
             return None;
         };
         let inner = &mut *inner_guard;
+        self.retire_moved_windows(inner);
 
         // Post-lock re-checks matching call_inner: fall back to sequential call whenever any safety
         // gate, revocation, or restart condition needs full sequential handling.

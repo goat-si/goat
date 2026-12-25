@@ -34,6 +34,7 @@ import { inspectElfArch, inspectPeMachine } from "./verify-binary-format.ts";
 import {
   buildWindowsNsisScript, buildWindowsUninstallCloseScript, collectWindowsUninstallInventory, windowsInstalledPrograms, WINDOWS_UNINSTALL_CLOSE_SCRIPT,
 } from "./windows-nsis-script.ts";
+import { WINDOWS_CLI_DIR, windowsCliLaunchers } from "./windows-cli-launcher.ts";
 
 export interface PackagePlatformReleaseOptions {
   readonly platform: CrossPlatform;
@@ -122,6 +123,13 @@ async function assertPlatformBinaryArch(
   if (res.machine !== arch) {
     throw new Error(`PE architecture mismatch for ${label}: expected ${arch}, got ${res.machine}`);
   }
+}
+
+/** scripts/release/third-party-notices.ts writes the file before packaging. */
+async function copyThirdPartyNotices(repoRoot: string, destDir: string): Promise<void> {
+  const source = join(repoRoot, "build", rt.THIRD_PARTY_NOTICES_FILE);
+  await assertRegularFile(source, rt.THIRD_PARTY_NOTICES_FILE + " (run node scripts/release/third-party-notices.ts)");
+  await copyFile(source, join(destDir, rt.THIRD_PARTY_NOTICES_FILE));
 }
 
 async function pathExists(targetPath: string): Promise<boolean> {
@@ -482,6 +490,7 @@ async function buildPlatformHostArchive(
       await assertRegularFile(srcLegal, legalFile);
       await copyFile(srcLegal, join(stageDir, legalFile));
     }
+    await copyThirdPartyNotices(options.repoRoot, stageDir);
 
     const runtimeManifest: RuntimeManifest = {
       schemaVersion: 1,
@@ -602,6 +611,7 @@ export async function packagePlatformRelease(
     const resourcesDir = join(appDir, "resources");
     await mkdir(resourcesDir, { recursive: true });
     await rm(join(resourcesDir, "default_app.asar"), { force: true });
+    await copyThirdPartyNotices(repoRoot, resourcesDir);
 
     // Stage app.asar contents matching apps/desktop layout.
     const asarStage = join(workDir, "app-stage");
@@ -799,6 +809,8 @@ export async function packagePlatformRelease(
       const identityIssues = await windowsExeIdentityIssues(join(appDir, winExe), exeIdentity);
       if (identityIssues.length > 0) throw new Error(`${desktopFileName}: ${identityIssues.join("; ")}`);
       await prepareCompileCache(winExe);
+      await mkdir(join(appDir, ...WINDOWS_CLI_DIR.split("\\")), { recursive: true });
+      for (const launcher of windowsCliLaunchers()) await writeFile(join(appDir, ...launcher.rel.split("\\")), launcher.text, "utf8");
       await writeFile(
         join(appDir, ...WINDOWS_UNINSTALL_CLOSE_SCRIPT.split("\\")),
         buildWindowsUninstallCloseScript(winExe, windowsInstalledPrograms(await collectWindowsUninstallInventory(appDir))),

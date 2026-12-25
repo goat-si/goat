@@ -72,11 +72,12 @@ pub(crate) fn error_item_with_reset_at(
     failure_class: &str,
     reset_at: Option<&str>,
 ) -> Value {
+    let (code, retryable) = super::step_end::code_of_class(failure_class);
     let mut failure = Map::from_iter([
         (String::from("class"), json!(failure_class)),
         (String::from("message"), json!(message)),
-        (String::from("code"), Value::Null),
-        (String::from("retryable"), Value::Null),
+        (String::from("code"), code),
+        (String::from("retryable"), retryable),
     ]);
     if let Some(reset_at) = reset_at {
         failure.insert(String::from("resetAt"), json!(reset_at));

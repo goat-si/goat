@@ -96,6 +96,9 @@ pub fn physical_ios_recovery_hint(code: &str) -> Option<&'static str> {
         "lock_state_unknown" => {
             "The iOS device's lock state could not be confirmed: retry in a moment; ask the person to unlock only when device_locked is reported."
         }
+        "foreground_unknown" => {
+            "The person protects some apps from agents, and this host can not check the screen for them: do not retry; ask the person to take the action, or to change the protected apps in the device settings of this host."
+        }
         "device_busy" => "Another capture of this iOS device is in progress: retry shortly.",
         "privacy_curtain_active" => {
             "The privacy curtain is holding the iOS device's screen back (a secret fill or a pause in progress, or no confirmed observation yet): call observe, then retry; if observe fails, its error names the cause; if the person paused the device, wait until they resume it."

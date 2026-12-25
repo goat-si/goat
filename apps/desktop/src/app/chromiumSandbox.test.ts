@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, link, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -131,7 +131,11 @@ describe("chrome-sandbox helper file", () => {
     assert.equal(await readChromeSandboxHelper(helper), "missing");
     await writeFile(helper, "");
     await chmod(helper, 0o755);
-    assert.equal(await readChromeSandboxHelper(helper), "not_set_up");
+    const realFsWithSuidMount: HelperFs = {
+      stat, lstat, realpath,
+      mountinfo: async () => "22 1 254:0 / / rw,relatime - ext4 /dev/vda rw",
+    };
+    assert.equal(await readChromeSandboxHelper(helper, realFsWithSuidMount), "not_set_up");
     const withFacts = (uid: number, mode: number, mountOptions = "rw,relatime"): HelperFs => {
       const stat = async () => ({ uid, mode, nlink: 1, isFile: () => true });
       return { stat, lstat: stat, realpath: async (path) => path, mountinfo: async () => "22 1 254:0 / / " + mountOptions + " - ext4 /dev/vda rw" };

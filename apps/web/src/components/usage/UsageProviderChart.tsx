@@ -13,6 +13,8 @@ import {
 import { cn } from "~/lib/utils";
 import { PROVIDER_ORDER, PROVIDER_PRESENTATION } from "./usageProviders";
 import { observeResize } from "~/lib/observeResize";
+import "../../i18n/groups/usageView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 const VIEW_WIDTH = 960;
 const VIEW_HEIGHT = 260;
@@ -236,6 +238,7 @@ function UsageChartTooltip({
   readonly loadingProviders: ReadonlySet<UsageProviderKind>;
   readonly format: (value: number) => string;
 }) {
+  const t = useWebT();
   const partial = providers.some((provider) => loadingProviders.has(provider));
   return (
     <div
@@ -271,7 +274,7 @@ function UsageChartTooltip({
         );
       })}
       <div className="mt-1 flex items-center justify-between gap-3 border-t border-border pt-1">
-        <span className="text-muted-foreground">Total</span>
+        <span className="text-muted-foreground">{t("usage.tokens.totalColumn")}</span>
         <span className={cn("tabular-nums", partial ? "text-muted-foreground" : "text-foreground")}>
           {format(column?.total ?? 0)}
         </span>
@@ -414,6 +417,7 @@ export function UsageProviderChart({
   timeZone,
   hour12,
 }: UsageProviderChartProps) {
+  const t = useWebT();
   const periods = resolution === "hour" ? hours : days;
   const totals: readonly (DailyTotals | HourlyTotals)[] = resolution === "hour" ? hourly : daily;
   const byPeriod = new Map(
@@ -525,17 +529,25 @@ export function UsageProviderChart({
       <div className="sr-only">
         <table>
           <caption>
-            {`${resolution === "hour" ? "Hourly" : "Daily"} ${metric === "tokens" ? "processed tokens" : "cost"} by provider`}
+            {t(
+              resolution === "hour"
+                ? metric === "tokens"
+                  ? "usageView.chartHourlyTokens"
+                  : "usageView.chartHourlyCost"
+                : metric === "tokens"
+                  ? "usageView.chartDailyTokens"
+                  : "usageView.chartDailyCost",
+            )}
           </caption>
           <thead>
             <tr>
-              <th scope="col">{resolution === "hour" ? "Hour" : "Day"}</th>
+              <th scope="col">{resolution === "hour" ? t("usage.chart.hourColumn") : t("usage.tokens.dayColumn")}</th>
               {providers.map((provider) => (
                 <th key={provider} scope="col">
                   {PROVIDER_PRESENTATION[provider].label}
                 </th>
               ))}
-              {providers.length > 1 ? <th scope="col">Total</th> : null}
+              {providers.length > 1 ? <th scope="col">{t("usage.tokens.totalColumn")}</th> : null}
             </tr>
           </thead>
           <tbody>

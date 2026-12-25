@@ -12,6 +12,7 @@ import {
   onHostedHttpReady,
 } from "../hosted/hostedHttp.ts";
 import { withMachineQuery } from "../media-gen/api.ts";
+import { webT } from "../i18n/index.ts";
 
 export interface BotAvatarUploadResult {
   readonly avatarPath: string;
@@ -132,7 +133,7 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
             ? obj.message
             : typeof obj?.error === "string"
               ? obj.error
-              : `Request failed (${res.status})`,
+              : webT("botHome.avatar.requestFailed", { status: res.status }),
       status: res.status,
     };
     throw err;
@@ -148,7 +149,7 @@ export async function uploadBotAvatarImage(
 ): Promise<BotAvatarUploadResult> {
   const endpoint = resolveEndpoint();
   if (!endpoint) {
-    throw { code: "no_host", message: "No connected host is available.", status: 0 } satisfies BotAvatarApiError;
+    throw { code: "no_host", message: webT("botHome.avatar.noHost"), status: 0 } satisfies BotAvatarApiError;
   }
   const headers: Record<string, string> = {
     Accept: "application/json",
@@ -175,7 +176,7 @@ export async function adoptMediaItemAsBotAvatar(
 ): Promise<BotAvatarUploadResult> {
   const endpoint = resolveEndpoint();
   if (!endpoint) {
-    throw { code: "no_host", message: "No connected host is available.", status: 0 } satisfies BotAvatarApiError;
+    throw { code: "no_host", message: webT("botHome.avatar.noHost"), status: 0 } satisfies BotAvatarApiError;
   }
   const headers: Record<string, string> = {
     Accept: "application/json",

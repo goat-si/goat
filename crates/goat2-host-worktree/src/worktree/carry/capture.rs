@@ -703,17 +703,17 @@ async fn verify_source_tree(
 }
 
 #[cfg(test)]
-mod test_hooks {
+pub(crate) mod test_hooks {
     use std::{
         collections::HashMap,
         path::PathBuf,
         sync::{Arc, LazyLock, Mutex},
     };
-    pub(super) struct Pause {
+    pub(crate) struct Pause {
         pub ready: tokio::sync::Notify,
         pub release: tokio::sync::Notify,
     }
-    pub(super) static AFTER_ADD: LazyLock<Mutex<HashMap<PathBuf, Arc<Pause>>>> =
+    pub(crate) static AFTER_ADD: LazyLock<Mutex<HashMap<PathBuf, Arc<Pause>>>> =
         LazyLock::new(Default::default);
 }
 

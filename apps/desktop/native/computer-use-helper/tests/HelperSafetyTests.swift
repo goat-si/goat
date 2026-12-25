@@ -268,10 +268,15 @@ struct HelperSafetyTests {
       "com.apple.usernotificationcenter",
       "com.apple.wallet",
       "com.bitwarden.desktop",
+      "com.dashlane.dashlane",
       "com.dashlane.dashlanephonefinal",
+      "com.hicknhacksoftware.macpass",
       "com.keepersecurity.passwordmanager",
       "com.lastpass.lastpass",
+      "com.lastpass.lastpassmacdesktop",
       "com.nordsec.nordpass",
+      "com.sibersystems.roboform",
+      "com.sibersystems.roboformmac",
       "com.trycua.driver",
       "com.yubico.authenticator",
       "com.yubico.yubioath",
@@ -279,6 +284,7 @@ struct HelperSafetyTests {
       "me.proton.pass.catalyst",
       "me.proton.pass.electron",
       "microsoft.sechealthui",
+      "org.keepassx.keepassxc",
       "org.keepassxc.keepassxc",
       "si.goat.desktop",
       "si.goat.desktop.computer-use",
@@ -294,7 +300,7 @@ struct HelperSafetyTests {
       "si.goat.goat2.nightly.computer-use",
     ]
     check(
-      "defaultExcludedBundleIds matches 3-way manifest/private_mode/helper SSOT (49 entries)",
+      "defaultExcludedBundleIds matches 3-way manifest/private_mode/helper SSOT (55 entries)",
       DisplayMaskPolicy.defaultExcludedBundleIds == expectedSyncedExcluded)
     for vault in [
       "com.keepersecurity.passwordmanager",
@@ -304,6 +310,14 @@ struct HelperSafetyTests {
       "com.1password.1password8",
       "com.bitwarden.desktop.helper",
       "org.keepassxc.keepassxc.proxy",
+      "com.dashlane.Dashlane",
+      "com.lastpass.LastPass",
+      "com.lastpass.lastpassmacdesktop.safariext",
+      "com.nordsec.nordpass.safari.extension",
+      "com.SiberSystems.RoboForm",
+      "com.hicknhacksoftware.MacPass",
+      "me.proton.pass.electron.xpcservice",
+      "org.keepassx.keepassxc",
     ] {
       check("vault app \(vault) is blocked by id or vendor prefix", HelperSafety.isBlockedApp(bundleId: vault))
     }

@@ -1,5 +1,6 @@
 // FakeHost layer 1: every field (in the original declaration order, so initialisation order is unchanged), the
 // constructor, and the emit / log / run helpers the command layers share.
+import type { FakeCleanupScene } from "./threadCleanup.ts";
 import {
 effectiveThreadCwd
 } from "../threadCwd.ts";
@@ -28,12 +29,16 @@ import { fakeHostCounters,encodedBytes,inheritedContext,line,item,defaultFakeHos
 
 
 export abstract class FakeHostState {
+  /** Demo preset "external-jobs" (host_status.externalJobs); null: a host without them. */
+  externalJobs: import("../fakeExternalJobs.ts").FakeExternalJobs | null = null;
   protected reviewedDeployments = new Set<number>();
   protected demoIssueCreationTimes = new Map<number, string>();
   // Cursor tokens are opaque in the fake; a stable token is assigned to each complete lineage.
   protected lineageTokens = new Map<string, string>();
   protected deleteReceipts = new Map<string, { receipt: ThreadDeleteReceipt; snapshot: FakeThread }>();
   protected deleteReceiptCounter = 0;
+  /** What delete_finished_threads finds in the threads' folders, and which deletes fail. */
+  readonly cleanupScene: FakeCleanupScene = { folders: {}, failures: {} };
   protected readonly forgeScopes = new Map<string, string>();
   protected restoredWorktrees = new Set<string>();
   protected worktreeInventory: WorktreeInventory | null = null;
@@ -368,6 +373,27 @@ export abstract class FakeHostState {
     if (!("value" in outcome)) return { type: "command_result", ok: false, error: outcome.error };
     machineOptions[machine.nodeId] = { ...options, projects };
     return this.ok(outcome.value);
+  }
+
+  /** delete_thread's recovery receipt and removal. */
+  protected softDelete(t: FakeThread, now: string): ThreadDeleteReceipt {
+    const deletedMs = Date.parse(now);
+    const receiptId = `del-fake-${++this.deleteReceiptCounter}`;
+    const receipt: ThreadDeleteReceipt = {
+      receiptId,
+      threadId: t.card.id,
+      ...(t.card.title ? { title: t.card.title } : {}),
+      ...(t.card.projectId ? { projectId: t.card.projectId } : {}),
+      ...(t.card.workspace?.branch ? { branch: t.card.workspace.branch } : {}),
+      deletedAt: now,
+      expiresAt: new Date((Number.isFinite(deletedMs) ? deletedMs : Date.now()) + 7 * 24 * 60 * 60 * 1000).toISOString(),
+    };
+    this.deleteReceipts.set(receiptId, {
+      receipt,
+      snapshot: { card: { ...t.card }, lines: [...t.lines], ...(t.assets ? { assets: { ...t.assets } } : {}) },
+    });
+    this.removeThread(t.card.id);
+    return receipt;
   }
 
   /** delete_thread's removal: pending starts and timers of the thread go with it, card subscribers get card_removed. */

@@ -22,9 +22,12 @@ import {
 } from "../host/computerUsePermissionRequest.ts";
 import type { PermissionPromptOutcome } from "@goat2/client";
 import { useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
+import { HostErrorText } from "../i18n/HostErrorText.tsx";
 import { Chevron, FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
 import { syncHostAgentCursorSettings } from "../surfaces.ts";
 import { ComputerUseAllowedAppsCard } from "./ComputerUseAllowedAppsCard.tsx";
+import { finalScreenshots } from "../preview-sessions/finalScreenshotStore.ts";
+import { AutoStageCard } from "../cua/AutoStageCard.tsx";
 import { ComputerUseCursorSettingsCard } from "./ComputerUseCursorSettingsCard.tsx";
 import { ComputerUseInputGuardsCard } from "./ComputerUseInputGuardsCard.tsx";
 import {
@@ -73,7 +76,7 @@ const CARD_STYLE: CSSProperties = {
 const SECONDARY_BUTTON: CSSProperties = {
   backgroundColor: "var(--surface-well)",
   border: "1px solid var(--border-bevel-inner)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   cursor: "pointer",
   padding: "5px 11px",
   ...text(12, INK, 500),
@@ -313,6 +316,7 @@ export function ComputerUseSettingsMain({
         }
         if (result.ok) {
           setLiveSettings((prev) => (prev ? { ...prev, computerUseEnabled: next } : prev));
+          if (!next && !isRemoteScopeRef.current) finalScreenshots.clear();
           setPendingEnabled(null);
           // Turning it on with a grant or the driver still missing opens the setup checklist;
           // when everything is ready the switch simply turns on.
@@ -622,7 +626,7 @@ export function ComputerUseSettingsMain({
           ) : null}
           {toggleError ? (
             <p role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), margin: 0 }}>
-              {toggleError}
+              <HostErrorText message={toggleError} />
             </p>
           ) : null}
         </section>
@@ -639,6 +643,9 @@ export function ComputerUseSettingsMain({
             onSettingsUpdated={setHostSettings}
           />
         </div>
+
+        {/* GOAT beside the app an agent holds in front: this Mac's own windows, so never for another machine. */}
+        {isLocalMacDesktop ? <AutoStageCard cardStyle={CARD_STYLE} /> : null}
 
         {/* Strict input guards (cuaStrictInputGuards, host default off, opt-in) */}
         <div id="computer-use-input-guards" tabIndex={-1}>
@@ -662,7 +669,10 @@ export function ComputerUseSettingsMain({
             unavailableReason={unavailableReason}
             scopeGeneration={scopeGeneration}
             savePatch={savePatch}
-            onPatchSaved={(patch) => setLiveSettings((prev) => (prev ? { ...prev, ...patch } : prev))}
+            onPatchSaved={(patch) => {
+              setLiveSettings((prev) => (prev ? { ...prev, ...patch } : prev));
+              if (patch.enableComputerScreenCapture === false && !isRemoteScope) finalScreenshots.clear();
+            }}
             cardStyle={CARD_STYLE}
           />
         </div>
@@ -815,7 +825,7 @@ export function ComputerUseSettingsMain({
                     data-cua-helper-details-toggle=""
                     aria-expanded={detailsOpen}
                     onClick={() => setHelperDetailsOverride(!detailsOpen)}
-                    style={{ all: "unset", boxSizing: "border-box", display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer", padding: "2px 6px", borderRadius: 6, ...text(12, MUTED, 500) }}
+                    style={{ all: "unset", boxSizing: "border-box", display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer", padding: "2px 6px", borderRadius: "var(--radius-mark)", ...text(12, MUTED, 500) }}
                   >
                     <Chevron open={detailsOpen} />
                     <span>{detailsOpen ? t("codexHooks.modal.hideDetails") : t("settings.machines.details")}</span>
@@ -824,7 +834,7 @@ export function ComputerUseSettingsMain({
                 {detailsOpen ? (
                   <div
                     data-cua-helper-details=""
-                    style={{ display: "grid", gridTemplateColumns: "minmax(115px, auto) 1fr", rowGap: 6, columnGap: 14, padding: "10px 12px", borderRadius: 8, backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F5F6F8))", border: `1px solid ${LINE}` }}
+                    style={{ display: "grid", gridTemplateColumns: "minmax(115px, auto) 1fr", rowGap: 6, columnGap: 14, padding: "10px 12px", borderRadius: "max(1px, calc(var(--radius-control) - 2px))", backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F5F6F8))", border: `1px solid ${LINE}` }}
                   >
                     {isMac ? (
                       <>
@@ -870,7 +880,7 @@ export function ComputerUseSettingsMain({
               style={{
                 backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                 border: "1px solid var(--goat2-border-strong, #DADADA)",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 padding: "9px 12px",
                 display: "flex",
                 flexDirection: "column",
@@ -909,7 +919,7 @@ export function ComputerUseSettingsMain({
           ) : null}
           {revealError ? (
             <p role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), margin: 0 }}>
-              {revealError}
+              <HostErrorText message={revealError} />
             </p>
           ) : null}
         </section>

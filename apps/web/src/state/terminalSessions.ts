@@ -23,6 +23,8 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { formatEnvironmentQueryError } from "./query";
 import { terminalEnvironment } from "./terminal";
 import { environmentSession, sessionHasScope, useEnvironmentScope } from "./session";
+import "../i18n/groups/drawerView.ts";
+import { webT } from "../i18n/index.ts";
 
 const EMPTY_KNOWN_TERMINAL_SESSIONS = Object.freeze<ReadonlyArray<KnownTerminalSession>>([]);
 
@@ -140,7 +142,7 @@ const attachedTerminalSessionFamily = Atom.family((key: string) => {
   if (Option.isNone(decoded)) {
     return Atom.make<TerminalSessionState>({
       ...EMPTY_TERMINAL_SESSION_STATE,
-      error: "Invalid terminal launch input",
+      error: webT("drawerView.terminalBadInput"),
       status: "error",
     }).pipe(Atom.withLabel(`web-terminal-session:${key}`));
   }

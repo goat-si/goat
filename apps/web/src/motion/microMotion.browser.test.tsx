@@ -8,7 +8,12 @@ import "../app.css";
 import "../index.css";
 import "../lift-entry.css";
 import { BotTranscriptSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
+import { WorkHistorySkeleton } from "../components/chat/WorkHistorySkeleton.tsx";
+import { DiffPanelLoadingState } from "../components/DiffPanelShell.tsx";
+import { PullRequestPeopleGhost } from "../components/pullRequest/PullRequestGhosts.tsx";
+import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
 import { setWebLocaleForTest } from "../i18n/index.ts";
+import { TimelineReplaySkeleton } from "../threads/settledLines.tsx";
 import { ThreadHoverPreviewCard } from "../preview/ThreadHoverPreviewCard.tsx";
 import { FallbackToastProviders } from "../V1AppRootOverlay.tsx";
 import { toastManager } from "../components/ui/toast.tsx";
@@ -94,6 +99,20 @@ it("runs nothing on a hidden placeholder and nothing at all under the in-app red
   expect(document.querySelector<HTMLElement>("[data-thread-hover-preview-card]")!.getAnimations()).toEqual([]);
   expect(document.querySelectorAll("[data-goat-skeleton-delay]")[1]!.getAnimations()).toEqual([]);
   expect((view.firstElementChild as HTMLElement).getAnimations()).toEqual([]);
+});
+
+it("keeps every loading placeholder still, and out of sight for its first moment", () => {
+  act(() => setWebLocaleForTest("en"));
+  const placeholders = { thread: TimelineReplaySkeleton, work: WorkHistorySkeleton, people: PullRequestPeopleGhost, page: RouteSuspenseFallback, diff: () => createElement(DiffPanelLoadingState, { label: "Loading" }) };
+  for (const [name, placeholder] of Object.entries(placeholders)) {
+    const view = mount(createElement(placeholder));
+    // One fade for the whole placeholder: the thread's six bars used to pulse one by one.
+    const animations = view.getAnimations({ subtree: true });
+    expect(animations.map((a) => (a as CSSAnimation).animationName), name).toEqual(["goat-view-enter"]);
+    expect(timing(animations[0]!).delay, name).toBeGreaterThanOrEqual(100);
+  }
+  document.documentElement.setAttribute("data-reduced-motion", "true");
+  for (const [name, placeholder] of Object.entries(placeholders)) expect(mount(createElement(placeholder)).getAnimations({ subtree: true }), name).toEqual([]);
 });
 
 it("moves a toast with transform and opacity only, within 180 ms, and not at all under reduced motion", async () => {

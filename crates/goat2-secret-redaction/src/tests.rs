@@ -456,3 +456,79 @@ fn a_public_webhook_token_is_redacted_in_an_address() {
         "tokens start with whpub_ and 43 characters"
     );
 }
+
+/// A seeded xorshift: the same digests on every run.
+fn random_hex(state: &mut u64, len: usize) -> String {
+    let mut out = String::with_capacity(len + 16);
+    while out.len() < len {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        out.push_str(&format!(
+            "{:016x}",
+            state.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        ));
+    }
+    out.truncate(len);
+    out
+}
+
+/// Support bundles list the SHA-256 of each file: about one digest in 600 held a digit run that
+/// passes the card check, and the bundle was then refused as leaking.
+#[test]
+fn random_digests_are_never_taken_for_card_numbers() {
+    let mut state = 0x9e37_79b9_7f4a_7c15;
+    let mut card_like = 0;
+    for len in [40, 64, 96, 128] {
+        for _ in 0..5_000 {
+            let digest = random_hex(&mut state, len);
+            assert_eq!(redact_text(&digest), digest);
+            // One more letter and it is no digest: how often the card check alone would hit.
+            let longer = format!("{digest}a");
+            card_like += usize::from(redact_text(&longer) != longer);
+        }
+    }
+    assert!(card_like > 10, "the sample proves something: {card_like}");
+}
+
+/// A stream is redacted buffer by buffer. A piece of a longer hex run that happens to be as long as a
+/// digest is not one, so a card inside the run never gets through.
+#[test]
+fn a_card_inside_a_long_hex_stream_is_redacted_whatever_the_chunks() {
+    const CARD: &str = "4111111111111111";
+    let run = format!("{0}{CARD}{0}{CARD}{0}", "abc01234de".repeat(17));
+    assert!(!redact_text(&run).contains(CARD));
+    for hold_back in [32, 64, 256] {
+        for chunk in [1, 7, 16, 32, 40, 64, 96, 128] {
+            for lead in 0..chunk.min(40) {
+                let text = format!("{}{run}", "x".repeat(lead));
+                let mut stream = StreamingRedactor::new(hold_back);
+                let mut out = String::new();
+                for piece in text.as_bytes().chunks(chunk) {
+                    out.push_str(&stream.push(std::str::from_utf8(piece).unwrap()));
+                }
+                out.push_str(&stream.finish());
+                assert!(
+                    !out.contains(CARD),
+                    "chunks of {chunk}, hold back {hold_back}: {out}"
+                );
+            }
+        }
+    }
+}
+
+/// What follows a replaced secret may be the rest of something longer.
+#[test]
+fn hex_right_after_a_replaced_secret_is_never_a_digest() {
+    let hex = format!("ab4111111111111111{}", "c".repeat(46));
+    assert_eq!(hex.len(), 64);
+    assert_eq!(redact_text(&hex), hex, "alone it is exactly a digest");
+    let after = redact_text(&format!("AKIA1234567890123456{hex}"));
+    assert!(!after.contains("4111111111111111"), "{after}");
+    assert!(!redact_text(&format!("[REDACTED]{hex}")).contains("4111111111111111"));
+    // Callers that write another marker get the same answer.
+    for marker in ["***", "\u{fdd1}"] {
+        let after = crate::redact_text_with_replacement(&format!("{marker}{hex}"), marker);
+        assert!(!after.contains("4111111111111111"), "{after}");
+    }
+}

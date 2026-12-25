@@ -40,6 +40,18 @@ fn write(root: &Path, path: &str, bytes: &[u8]) {
     std::fs::write(path, bytes).unwrap();
 }
 
+/// Makes link a junction to the folder target. Windows needs no privilege for one, as it does for a symlink.
+#[cfg(windows)]
+pub(super) fn junction(target: &Path, link: &Path) {
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .args([link, target])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(made.success(), "no junction was made");
+}
+
 #[cfg(unix)]
 fn set_exec(root: &Path, path: &str, exec: bool) {
     use std::os::unix::fs::PermissionsExt;
@@ -551,7 +563,7 @@ async fn a_link_on_the_way_to_a_checkpoint_file_refuses() {
     #[cfg(unix)]
     std::os::unix::fs::symlink(&outside, w.wt.join("cfg")).unwrap();
     #[cfg(windows)]
-    std::os::windows::fs::symlink_dir(&outside, w.wt.join("cfg")).unwrap();
+    junction(&outside, &w.wt.join("cfg"));
     let r = refused(
         w.svc
             .checkpoint_restore_plan(&w.thread, w.cwd(), "turn:0")

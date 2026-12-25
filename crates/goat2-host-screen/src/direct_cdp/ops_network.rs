@@ -522,6 +522,7 @@ fn sockets(entries: &[WsEntry]) -> Vec<Value> {
 
 /// Page, timing, endpoints, failures, totals, DOM counts, storage key names and emulation in one read.
 async fn analyze(handle: &TabHandle, record: &Record, mask: &ReplyMask) -> Value {
+    super::ops_logs::enable_console(handle).await;
     let Some((raw_url, tab_title, console_errors, emulation, dialog)) = handle.with_tab(|t| {
         (
             t.url.clone(),

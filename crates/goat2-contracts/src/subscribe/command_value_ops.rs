@@ -752,6 +752,33 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::PreCompactForkResult")]
             pub pre_compact_fork: Option<Box<crate::PreCompactForkResult>>,
+            /// Result of `external_job_list`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ExternalJobListPage")]
+            pub external_job_list: Option<Box<crate::ExternalJobListPage>>,
+            /// Result of `external_job_detail`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ExternalJobDetail")]
+            pub external_job_detail: Option<Box<crate::ExternalJobDetail>>,
+            /// Result of `external_job_mark_read`, `external_job_stop_running` and `external_job_archive`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ExternalJobActionResult")]
+            pub external_job_action: Option<Box<crate::ExternalJobActionResult>>,
             /// Result of `codex_hooks` (`list` or `update`).
             #[serde(
                 default,
@@ -788,6 +815,15 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::ProviderAccounts")]
             pub provider_accounts: Option<Box<crate::ProviderAccounts>>,
+            /// Result of `delete_finished_threads`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ThreadCleanupResult")]
+            pub thread_cleanup: Option<Box<crate::ThreadCleanupResult>>,
             /// Result of `offload_thread`.
             #[serde(
                 default,
@@ -806,6 +842,15 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::CloudAgentResult")]
             pub cloud_agent: Option<Box<crate::CloudAgentResult>>,
+            /// Result of mark_read_many.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::MarkReadManyResult")]
+            pub mark_read_many: Option<Box<crate::MarkReadManyResult>>,
         }
     };
 }

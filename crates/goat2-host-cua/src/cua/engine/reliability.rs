@@ -236,11 +236,23 @@ impl CuaAppEngine {
         ctx: &AppCallCtx,
         args: &Value,
     ) -> Result<AppReply, AppError> {
+        let mut inner = self.inner.lock().await;
+        self.capture_ephemeral_locked(&mut inner, ctx, args, final_frame::Admission::Ask)
+            .await
+    }
+
+    /// The shared body for a caller that already holds the engine (the picture at a run's end).
+    pub(super) async fn capture_ephemeral_locked(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        args: &Value,
+        admission: final_frame::Admission,
+    ) -> Result<AppReply, AppError> {
         let mut ephemeral_args = args.as_object().cloned().unwrap_or_default();
         ephemeral_args.insert("ephemeral".into(), json!(true));
         ephemeral_args.remove("cached_zoom");
-        let mut inner = self.inner.lock().await;
-        self.observe(&mut inner, ctx, &Value::Object(ephemeral_args), true)
+        self.observe_as(inner, ctx, &Value::Object(ephemeral_args), true, admission)
             .await
     }
 

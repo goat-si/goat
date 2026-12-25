@@ -6,6 +6,7 @@ import {
   HOST_SETTINGS_ABSENT_BY_DEFAULT,
   effectiveAutomaticAccountSwitching,
   effectiveComputerUseEnabled,
+  effectiveRunningSessionSwitchPolicy,
   isBuiltInSkillDisabled,
   nextDisabledBuiltInSkills,
 } from "./settings.ts";
@@ -61,6 +62,15 @@ describe("effectiveAutomaticAccountSwitching", () => {
     expect(effectiveAutomaticAccountSwitching(DEFAULT_HOST_SETTINGS)).toBe(true);
     expect(effectiveAutomaticAccountSwitching({ automaticAccountSwitching: true })).toBe(true);
     expect(effectiveAutomaticAccountSwitching({ automaticAccountSwitching: false })).toBe(false);
+  });
+});
+
+describe("effectiveRunningSessionSwitchPolicy", () => {
+  it("moves threads while nobody chose, and keeps every choice", () => {
+    expect(effectiveRunningSessionSwitchPolicy(DEFAULT_HOST_SETTINGS)).toBe("restart");
+    for (const chosen of ["ask", "restart", "keep"] as const) {
+      expect(effectiveRunningSessionSwitchPolicy({ runningSessionSwitchPolicy: chosen })).toBe(chosen);
+    }
   });
 });
 

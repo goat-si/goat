@@ -714,5 +714,6 @@ class LiveGoatCoreClient private constructor(
         const val METHOD_SNOOZE_THREAD: String = "snooze_thread"
         const val METHOD_UNSNOOZE_THREAD: String = "unsnooze_thread"
         const val METHOD_MARK_READ: String = "mark_read"
+        const val METHOD_MARK_READ_MANY: String = "mark_read_many"
     }
 }

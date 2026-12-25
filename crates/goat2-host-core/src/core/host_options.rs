@@ -14,6 +14,21 @@ pub type SandboxProbeRunner = Arc<
         + Sync,
 >;
 
+/// Answers the image routes ready on this host ([crate::core::instructions::ImageTools]) when an
+/// agent session starts, from the host's assets and data folder.
+pub type ImageToolsPort = Arc<
+    dyn Fn(
+            Arc<crate::assets::AssetService>,
+            PathBuf,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Option<crate::core::instructions::ImageTools>>
+                    + Send,
+            >,
+        > + Send
+        + Sync,
+>;
+
 /// The platform start-time probe: Windows sweeps cell profiles left by a crashed host, then runs
 /// the AppContainer first-run probe (once per helper
 /// SHA-256 and OS build, bounded by [crate::screen::win_sandbox::FIRST_RUN_PROBE_DEADLINE]);
@@ -57,6 +72,9 @@ pub struct HostOptions {
     pub worktree_runtime: Option<Arc<dyn crate::worktree::WorktreeRuntimePort>>,
     /// Cloud agents (`goat2-host-cloud`), installed by the facade. Without it `cloud_agent` answers `not_available`.
     pub cloud_runtime: Option<Arc<dyn goat2_host_ports::cloud::CloudRuntimePort>>,
+    /// Image generation readiness for session instructions, installed by the facade with a real
+    /// engine. Without it (tests) sessions start no sign-in check and get no `- Images` rule.
+    pub image_tools: Option<ImageToolsPort>,
     /// Bot proposal review (`GOAT2_BOT_PROPOSALS`, read once by [HostOptions::new]): on unless the
     /// variable is 0, false, off or no ([crate::bot::proposals::switch_on]).
     pub bot_proposals_enabled: bool,
@@ -397,6 +415,7 @@ impl HostOptions {
             control_runtime: None,
             worktree_runtime: None,
             cloud_runtime: None,
+            image_tools: None,
             bot_proposals_enabled: crate::bot::proposals::enabled(),
             data_dir,
             clone_allowed_roots: None,
