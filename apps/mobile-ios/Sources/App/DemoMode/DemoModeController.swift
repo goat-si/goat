@@ -129,6 +129,7 @@ struct DemoModeSharedStores {
         save: {
             ComposerDraftStore.live.flushAndWait()
             NewTaskDraftStore.live.flush()
+            NoteTypingStore.shared.flush()
         },
         release: { machineIDs in
             ComposerDraftStore.live.pauseWrites()

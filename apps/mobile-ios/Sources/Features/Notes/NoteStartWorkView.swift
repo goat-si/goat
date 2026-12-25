@@ -96,6 +96,8 @@ public struct NoteStartWorkView: View {
         .background(palette.sheet.color.ignoresSafeArea())
         .navigationTitle(NotesL10n.startWork(locale: effectiveLocale))
         .modifier(AIDataConsentPrompt(scope: viewModel.aiDataScope))
+        .onAppear { viewModel.isOnScreen = true }
+        .onDisappear { viewModel.isOnScreen = false }
         .task {
             await viewModel.load()
         }

@@ -114,13 +114,17 @@ extension NoteStartWorkViewModel {
     func agreesToAIData(hostID: String, projectID: String, modelID: String?) async -> Bool {
         let gate = AIDataConsentGate.shared
         guard gate.isRequired else { return true }
-        return await gate.confirm(aiDataRecipient(hostID: hostID, projectID: projectID, modelID: modelID), in: aiDataScope)
+        let recipient = await aiDataRecipient(hostID: hostID, projectID: projectID, modelID: modelID)
+        // A question on a page that has closed meanwhile would never get an answer.
+        guard isOnScreen else { return false }
+        return await gate.confirm(recipient, in: aiDataScope)
     }
 
-    /// Accounts can share a model id, and only the id is sent, so each provider that has it is named. Without a model the project's own decides.
+    /// Accounts can share a model id, and only the id is sent, so each provider that has it is named. Without a model the project's own decides,
+    /// and "default" is sent as no model.
     func aiDataRecipient(hostID: String, projectID: String, modelID: String?) async -> AIDataRecipient {
         let name = GoatMachineNameDirectory.shared.name(for: hostID) ?? hosts.first { $0.id == hostID }?.label
-        guard let modelID else {
+        guard let modelID, !["", "default"].contains(modelID) else {
             let found = await ThreadAIProvider.ofProject(projectID, computerID: hostID, client: client)
             return AIDataRecipient(computerID: hostID, computerName: name, drivers: [found?.driver])
         }

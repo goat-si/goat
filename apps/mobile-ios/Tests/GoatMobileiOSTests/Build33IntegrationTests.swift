@@ -71,13 +71,36 @@ final class Build33IntegrationTests: XCTestCase {
     func testAModelIDThatTwoProvidersShareNamesBoth() async {
         let model = await startWork()
         model.modelsByHost["mac"] = [
-            GoatNoteWorkModelOption(id: "default", label: "Default", providerLabel: "Work", providerDriver: "claudeAgent", providerInstanceID: "claude_work"),
-            GoatNoteWorkModelOption(id: "default", label: "Default", providerLabel: "Home", providerDriver: "claudeAgent", providerInstanceID: "claude"),
+            GoatNoteWorkModelOption(id: "sonnet", label: "Sonnet", providerLabel: "Work", providerDriver: "claudeAgent", providerInstanceID: "claude_work"),
+            GoatNoteWorkModelOption(id: "sonnet", label: "Sonnet", providerLabel: "Home", providerDriver: "claudeAgent", providerInstanceID: "claude"),
+            GoatNoteWorkModelOption(id: "sonnet", label: "Sonnet", providerLabel: "Codex", providerDriver: "codex", providerInstanceID: "codex"),
+        ]
+        let recipient = await model.aiDataRecipient(hostID: "mac", projectID: "proj-goat", modelID: "sonnet")
+        XCTAssertEqual(recipient.providers.map(\.name), ["Anthropic (Claude)", "OpenAI (ChatGPT)"])
+        XCTAssertEqual(recipient.computerID, "mac")
+    }
+
+    /// "default" goes out as no model, and then the computer picks. Naming one provider would be a guess.
+    func testAModelCalledDefaultNamesNoProvider() async {
+        let model = await startWork()
+        model.modelsByHost["mac"] = [
             GoatNoteWorkModelOption(id: "default", label: "Default", providerLabel: "Codex", providerDriver: "codex", providerInstanceID: "codex"),
         ]
         let recipient = await model.aiDataRecipient(hostID: "mac", projectID: "proj-goat", modelID: "default")
-        XCTAssertEqual(recipient.providers.map(\.name), ["Anthropic (Claude)", "OpenAI (ChatGPT)"])
-        XCTAssertEqual(recipient.computerID, "mac")
+        XCTAssertEqual(recipient.providers, [])
+    }
+
+    func testAPageThatClosedAsksNothing() async {
+        let model = await startWork()
+        model.isOnScreen = false
+        let thread = await model.launch()
+        XCTAssertNil(thread)
+        XCTAssertNil(gate.question(in: model.aiDataScope))
+        XCTAssertFalse(model.isLaunching)
+    }
+
+    func testAnInterruptedDemoLeavesNoNoteText() {
+        XCTAssertTrue(DemoModeStorageGuard.guardedPaths.contains("goat-note-typing"))
     }
 
     /// The ids of the sample computers can be those of real ones.

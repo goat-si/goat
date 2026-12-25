@@ -629,6 +629,7 @@ public final class NoteStartWorkViewModel {
     public var isLoading: Bool = false
     public var isLaunching: Bool = false
     public var errorMessage: String?
+    @ObservationIgnored var isOnScreen = true
 
     /// Captured idempotency key for this launch attempt so retries never create duplicate threads.
     private var capturedClientRequestID: String?

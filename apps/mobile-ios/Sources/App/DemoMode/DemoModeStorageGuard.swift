@@ -12,7 +12,7 @@ import Foundation
 struct DemoModeStorageGuard: @unchecked Sendable {
     /// What screens write below Application Support, from the stores' own default locations.
     static let guardedPaths = [
-        "composer-drafts", "new-task-drafts", "goat-bot-outbox", "goat-file-drafts", "goat-work-locally.json",
+        "composer-drafts", "new-task-drafts", "goat-bot-outbox", "goat-file-drafts", "goat-note-typing", "goat-work-locally.json",
     ]
     private static let defaultsFile = "defaults.plist"
     /// Written last, with the paths that were there. A copy without it is incomplete and must not replace anything.
