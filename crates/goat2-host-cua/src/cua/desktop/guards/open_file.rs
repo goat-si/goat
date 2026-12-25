@@ -24,9 +24,10 @@ const BLOCKED_DOCUMENT_EXTENSIONS: &[&str] = &["command", "dmg", "iso", "pkg", "
 
 /// Names people open as documents or media. A program that carries one is a disguise.
 const DOCUMENT_EXTENSIONS: &[&str] = &[
-    "avi", "bmp", "csv", "doc", "docx", "gif", "heic", "jpeg", "jpg", "m4a", "m4v", "md", "mkv",
-    "mov", "mp3", "mp4", "numbers", "odp", "ods", "odt", "pages", "pdf", "png", "ppt", "pptx",
-    "rtf", "svg", "tif", "tiff", "txt", "wav", "webm", "webp", "xls", "xlsx",
+    "avi", "bmp", "csv", "doc", "docx", "epub", "gif", "heic", "htm", "html", "jpeg", "jpg",
+    "json", "log", "m4a", "m4v", "md", "mkv", "mov", "mp3", "mp4", "numbers", "odp", "ods", "odt",
+    "pages", "pdf", "png", "ppt", "pptx", "rtf", "svg", "tif", "tiff", "txt", "wav", "webm",
+    "webp", "xls", "xlsx", "xml", "zip",
 ];
 
 /// First bytes of a script or a native program.

@@ -139,7 +139,14 @@ fn the_mode_bit_does_not_launch_a_program_named_like_a_document() {
         refuse_launch_path_in(file.to_str().unwrap(), None, &home)
             .map_err(|error| error.detail.clone().unwrap_or_default())
     };
-    for name in ["invoice.pdf", "photo.JPG", "notes.txt", "movie.mp4."] {
+    for name in [
+        "invoice.pdf",
+        "photo.JPG",
+        "notes.txt",
+        "movie.mp4.",
+        "page.html",
+        "backup.zip",
+    ] {
         for (kind, bytes) in PROGRAMS {
             assert_eq!(
                 launch(name, bytes),
