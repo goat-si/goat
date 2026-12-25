@@ -1,5 +1,6 @@
 package si.goat.mobile.features.richcontent.genui.card
 
+import si.goat.mobile.testsupport.findComposeRoots
 import android.content.res.Configuration
 import android.os.Looper
 import android.view.View
@@ -81,11 +82,6 @@ internal object GenUiCardTestFixtures {
         }
     }
 
-    private fun findComposeRoots(view: View): List<ViewRootForTest> = when (view) {
-        is ViewRootForTest -> listOf(view)
-        is ViewGroup -> (0 until view.childCount).flatMap { findComposeRoots(view.getChildAt(it)) }
-        else -> emptyList()
-    }
 
     fun fullCardJson(
         cardId: String = "release-gate",

@@ -74,12 +74,6 @@ class ThreadsListB1RenderTest {
     private val ui = ComposeWindowDriver()
     private val outputDir = File("build/outputs/a2-threads")
 
-    private fun removeWindowsExcept(keep: View?) {
-        val globalClass = Class.forName("android.view.WindowManagerGlobal")
-        val global = globalClass.getMethod("getInstance").invoke(null)
-        val remove = globalClass.getMethod("removeView", View::class.java, Boolean::class.javaPrimitiveType)
-        ui.rootViews().filter { it !== keep }.forEach { runCatching { remove.invoke(global, it, true) } }
-    }
 
     private fun clearPersistedFilters() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -90,7 +84,7 @@ class ThreadsListB1RenderTest {
 
     @After
     fun tearDown() {
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptIgnoringErrors(ui, keep = null)
         clearPersistedFilters()
         ShadowTrace.reset()
     }
@@ -393,7 +387,7 @@ class ThreadsListB1RenderTest {
         fun close() {
             scope.cancel()
             controller.pause().stop().destroy()
-            removeWindowsExcept(keep = null)
+            removeWindowsExceptIgnoringErrors(ui, keep = null)
         }
     }
 }
