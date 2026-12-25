@@ -217,10 +217,6 @@ impl BotFaceEngine {
         self.face().look_at(x, y, hold_ms);
     }
 
-    pub fn set_hover(&self, on: bool) {
-        self.face().set_hover(on);
-    }
-
     pub fn tap(&self) {
         self.face().tap();
     }
@@ -267,6 +263,13 @@ impl BotFaceEngine {
     /// The still picture of the current state.
     pub fn rest(&self) -> FfiBotFaceFrame {
         self.face().rest().into()
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl BotFaceEngine {
+    pub fn set_hover(&self, on: bool) {
+        self.face().set_hover(on);
     }
 }
 

@@ -66,7 +66,8 @@ it.each(["goat", ...Object.keys(SHAPES)] as FaceRigId[])("%s looks the same stil
   document.body.append(host);
   const root = createRoot(host);
   try {
-    for (const state of ["idle", "waiting", "sleeping"] as const) {
+    // The clover's face stands at its own height in the other three.
+    for (const state of [...(["idle", "waiting", "sleeping"] as const), ...(rig === "clover" ? (["reading", "working", "failed"] as const) : [])]) {
       flushSync(() => root.render(<BotFaceDrawing shape={rig} color="zinc" main={rig === "goat"} size={200} place="rail" state={state} />));
       const still = stillMask(host.querySelector<SVGSVGElement>("[data-face] > svg")!);
       const rest = engineMask(createFaceEngine({ rig, seed: "rest", sizePx: 200, state }).rest());

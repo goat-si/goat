@@ -1,5 +1,6 @@
 package si.goat.mobile.features.artifacts
 
+import si.goat.mobile.testsupport.MemoryKv
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
@@ -46,13 +47,6 @@ class ArtifactsControllerTest {
         ResourcesArtifactStrings(ApplicationProvider.getApplicationContext<Context>().resources)
     }
 
-    private class MemoryKv : ArtifactKeyValueStore {
-        private val map = linkedMapOf<String, String>()
-        override fun read(key: String): String? = map[key]
-        override fun write(key: String, value: String) { map[key] = value }
-        override fun remove(key: String) { map.remove(key) }
-        override fun keys(prefix: String): List<String> = map.keys.filter { it.startsWith(prefix) }
-    }
 
     private class FakeHost : GoatRichContentHost {
         var listHandler: suspend (String) -> HostCallResult<ArtifactListRead> = {

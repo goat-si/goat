@@ -1,15 +1,12 @@
-package si.goat.mobile.features.threads.agents
+package si.goat.mobile.core.ffi
 
 import java.text.Normalizer
-import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
+import si.goat.mobile.features.threads.agents.ComposerTriggerMenuLogic
 
-/**
- * Mention and slash-name scoring for [ComposerTriggerMenuLogic].
- * composerTriggerParity.ts:482-736 and packages/goat2-client/src/shared/searchRanking.ts:8-148.
- */
-internal object ComposerTriggerScoring {
+/** Stands in for composer_scoring.rs on a JVM without the Rust library. SharedRuleVectorsTest holds it to the vectors of the core. */
+internal object ComposerScoringStandIn {
     private val hangulChoseong = listOf(
         "ㄱ", "ㄲ", "ㄴ", "ㄷ", "ㄸ", "ㄹ", "ㅁ", "ㅂ", "ㅃ", "ㅅ",
         "ㅆ", "ㅇ", "ㅈ", "ㅉ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ",
@@ -18,22 +15,13 @@ internal object ComposerTriggerScoring {
     private val boundaryMarkers = listOf(" ", "-", "_", "/", ".", ":", "\\")
     private val whitespaceRun = Regex("\\s+")
 
-    internal fun normalizeQuery(query: String, trimLeading: Regex?): String {
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) return ""
-        val base = (if (trimLeading != null) trimmed.replace(trimLeading, "") else trimmed).lowercase(Locale.ROOT)
-        if (base.isEmpty()) return ""
-        return ComposerTriggerMenuLogic.foldSearchText(base).replace(whitespaceRun, " ").trim()
-    }
-
     internal fun scoreFields(
         rawQuery: String,
         primary: String,
         aliases: List<String>,
         secondary: List<Pair<String, Double>>,
-        trimLeading: Regex?,
     ): Double? {
-        val normalized = normalizeQuery(rawQuery, trimLeading)
+        val normalized = ComposerTriggerMenuLogic.foldSearchText(rawQuery).replace(whitespaceRun, " ").trim()
         if (normalized.isEmpty()) return 0.5
         fun scoreToken(token: String): Double? {
             var best = scoreSingle(primary, token)
@@ -42,6 +30,7 @@ internal object ComposerTriggerScoring {
                 if (best == null || weighted > best) best = weighted
             }
             for ((text, weight) in secondary) {
+                if (!weight.isFinite() || weight <= 0.0) continue
                 val weighted = (scoreSingle(text, token) ?: continue) * weight
                 if (best == null || weighted > best) best = weighted
             }

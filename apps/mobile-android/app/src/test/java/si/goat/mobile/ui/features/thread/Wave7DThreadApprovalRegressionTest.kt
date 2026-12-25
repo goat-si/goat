@@ -1,5 +1,7 @@
 package si.goat.mobile.ui.features.thread
 
+import si.goat.mobile.testsupport.threadDetailSource as source
+import si.goat.mobile.testsupport.functionBody
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.font.FontFamily
@@ -103,17 +105,5 @@ class Wave7DThreadApprovalRegressionTest {
         return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
     }
 
-    private fun source(name: String): String {
-        val relative = "src/main/java/si/goat/mobile/features/threads/detail/$name"
-        val file = listOf(File(relative), File("app/$relative"), File("apps/mobile-android/app/$relative"))
-            .firstOrNull { it.isFile } ?: error("missing $relative")
-        return file.readText()
-    }
 
-    private fun functionBody(text: String, signature: String): String {
-        val start = text.indexOf(signature)
-        assertTrue("missing $signature", start >= 0)
-        val next = Regex("""\n(@Composable|internal |private |@OptIn)""").find(text, start + signature.length)
-        return text.substring(start, next?.range?.first ?: text.length)
-    }
 }

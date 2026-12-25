@@ -718,6 +718,8 @@ crate::open_enum! {
         AiNotDeclared => "ai_not_declared",
         /// The provider cannot prove its text completion runs with no tools.
         ProviderNotIsolated => "provider_not_isolated",
+        /// The artifact's chat holds Google Workspace data the model's account may not receive.
+        GoogleAiTransferBlocked => "google_ai_transfer_blocked",
         /// A guest or offline viewer has no live channel to a model.
         NoLiveChannel => "no_live_channel",
         ProviderFailed => "provider_failed",

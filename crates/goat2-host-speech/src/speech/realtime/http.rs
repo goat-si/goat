@@ -59,6 +59,11 @@ pub fn map_live_error(err: LiveVoiceError) -> Response {
         LiveVoiceError::AuthForbidden(msg) => {
             json_error(StatusCode::FORBIDDEN, "consumer_oauth_forbidden", msg)
         }
+        blocked @ LiveVoiceError::TransferBlocked => json_error(
+            StatusCode::FORBIDDEN,
+            goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED,
+            blocked.to_string(),
+        ),
         LiveVoiceError::Unavailable(msg) => json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "transport_unavailable",
@@ -353,6 +358,8 @@ pub(super) struct Attachment {
 }
 pub(super) struct Entry {
     pub(super) owner: Owner,
+    /// The chat the call is on now, as `thread:<id>` or `bot:<id>`.
+    pub(super) target: std::sync::Arc<Mutex<String>>,
     pub(super) attach: mpsc::Sender<Attachment>,
     /// The media does not run through the socket, so the call can outlive one.
     pub(super) outlives_socket: bool,
@@ -377,6 +384,11 @@ pub(super) struct Registry {
     last_epoch: AtomicU64,
 }
 impl Registry {
+    pub(super) fn targets(&self) -> Vec<String> {
+        let entries = lock(&self.entries);
+        entries.values().map(|e| lock(&e.target).clone()).collect()
+    }
+
     pub(super) fn next_epoch(&self) -> Result<LiveV2Id, Code> {
         let previous = self
             .last_epoch

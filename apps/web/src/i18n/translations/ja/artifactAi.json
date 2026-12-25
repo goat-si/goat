@@ -11,5 +11,6 @@
   "artifactAi.paused": "すべてのアーティファクトで AI を一時停止しています。",
   "artifactAi.resume": "再開",
   "artifactAi.stop": "オフにする",
-  "artifactAi.unavailable": "このページは AI を使えますが、このマシンで使えるモデルがありません。"
+  "artifactAi.unavailable": "このページは AI を使えますが、このマシンで使えるモデルがありません。",
+  "artifactAi.workspaceData": "このページには Google Workspace のデータが含まれている可能性があり、このマシンの AI モデルには渡せません。"
 }

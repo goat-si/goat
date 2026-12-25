@@ -9,6 +9,27 @@ use goat2_host::mcp::circuit_breaker::{CircuitBreakerConfig, McpCircuitBreaker};
 
 const CALENDAR: &str = "mcp__google-calendar__list_events";
 
+/// Signs the test provider in and agrees that it may get calendar content, as a person would.
+async fn agree(t: &T) {
+    let mut probe = ready_probe("1");
+    probe.auth.auth_type = Some("apiKey".into());
+    probe.auth.email = Some("person@example.com".into());
+    t.fake.set_probe(Ok(probe));
+    t.host.command(refresh("agree", None)).await.unwrap();
+    let print = || {
+        let state = t.host.google_ai_transfer_state("codex", None)?;
+        state.fingerprint
+    };
+    eventually("signed in", || print().is_some()).await;
+    goat2_host::api::WsHost::set_google_ai_transfer_consent(
+        &t.host,
+        "google-calendar",
+        &print().unwrap(),
+        true,
+    )
+    .unwrap();
+}
+
 /// Everything long-term memory holds on disk.
 fn memory(dir: &std::path::Path) -> String {
     let mut text = String::new();
@@ -61,6 +82,20 @@ async fn finish(t: &T, dir: &std::path::Path, id: &ThreadId, answer: &str, said:
         memory(dir).contains(said)
     })
     .await;
+}
+
+/// Ends the running turn of a chat that holds Google Workspace data and checks that memory took nothing
+/// from it, not even what the person said: a quote or an accepted plan is the agent's text in the person's
+/// message. An ordinary chat ends after it, so the wait covers a digest that would have been written.
+async fn finish_marked(t: &T, dir: &std::path::Path, id: &ThreadId, answer: &str, said: &str) {
+    assert!(t.host.may_hold_workspace_data(id));
+    assert!(t.fake.finish_turn(id, answer));
+    eventually("idle", || !running(t, id)).await;
+    let words = format!("Always use control {}.", t.fake.calls().len());
+    let control = start_user_thread(t, &words.replace(' ', "-"), Some(&words)).await;
+    eventually("control running", || running(t, &control)).await;
+    finish(t, dir, &control, "Done.", words.trim_end_matches('.')).await;
+    assert!(!memory(dir).contains(said), "{said}");
 }
 
 async fn follow_up(t: &T, id: &ThreadId, key: &str, text: &str) {
@@ -160,6 +195,7 @@ async fn a_connector_is_known_by_the_name_engines_see() {
 #[tokio::test]
 async fn content_moved_between_threads_moves_the_mark() {
     let t = setup(manual()).await;
+    agree(&t).await;
     let list = serde_json::json!({"allProjects": true});
     assert!(!marked_by(&t, "before", "thread.list", list.clone()).await);
 
@@ -211,6 +247,7 @@ async fn content_moved_between_threads_moves_the_mark() {
 async fn an_answer_that_repeats_calendar_content_is_never_extracted() {
     let keep = tempfile::tempdir().unwrap();
     let t = open_at(keep.path(), None, FakeEngine::new(manual()), 1).await;
+    agree(&t).await;
 
     let plain = start_user_thread(&t, "plain", Some("Always use metric units.")).await;
     eventually("running", || running(&t, &plain)).await;
@@ -226,11 +263,16 @@ async fn an_answer_that_repeats_calendar_content_is_never_extracted() {
     eventually("running", || running(&t, &private)).await;
     use_tool(&t, &private, CALENDAR).await;
     let answer = "We decided to move the Falcon review: EVENT_CANARY.";
-    finish(&t, keep.path(), &private, answer, "short summaries").await;
+    finish_marked(&t, keep.path(), &private, answer, "short summaries").await;
 
     // A later run calls no tool, but its context still holds the events.
     follow_up(&t, &private, "again", "Always use bullet points.").await;
-    finish(&t, keep.path(), &private, answer, "bullet points").await;
+    finish_marked(&t, keep.path(), &private, answer, "bullet points").await;
+
+    // Reply puts the answer into the person's message.
+    let quote = "> The Falcon review policy is always QUOTE_CANARY.\n\nthanks";
+    follow_up(&t, &private, "quote", quote).await;
+    finish_marked(&t, keep.path(), &private, "Sure.", "QUOTE_CANARY").await;
     assert!(!memory(keep.path()).contains("EVENT_CANARY"));
 }
 
@@ -240,6 +282,7 @@ fn the_mark_holds_after_a_restart() {
     let path = keep.path().to_path_buf();
     let id = first_generation(path.clone(), move |t| {
         Box::pin(async move {
+            agree(&t).await;
             let id = start_user_thread(&t, "private", None).await;
             send(&t, &id, "first", "What is on today?", InputMode::Followup).await;
             eventually("running", || running(&t, &id)).await;
@@ -253,9 +296,10 @@ fn the_mark_holds_after_a_restart() {
         .unwrap()
         .block_on(async move {
             let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+            agree(&t).await;
             follow_up(&t, &id, "again", "Always use bullet points.").await;
             let answer = "We decided to move the Falcon review: EVENT_CANARY.";
-            finish(&t, &path, &id, answer, "bullet points").await;
+            finish_marked(&t, &path, &id, answer, "bullet points").await;
             assert!(!memory(&path).contains("EVENT_CANARY"));
         });
 }
@@ -302,6 +346,7 @@ async fn content_a_child_or_a_read_brought_in_counts_too() {
 async fn child_and_side_chat_first_turn_thread_send_carries_mark_to_recipient() {
     let keep = tempfile::tempdir().unwrap();
     let t = open_at(keep.path(), None, FakeEngine::new(manual()), 1).await;
+    agree(&t).await;
 
     // Parent reads private Google Workspace output.
     let parent = start_user_thread(&t, "parent", Some("Check calendar.")).await;
@@ -369,7 +414,7 @@ async fn child_and_side_chat_first_turn_thread_send_carries_mark_to_recipient() 
         "Always use short bullet points.",
     )
     .await;
-    finish(
+    finish_marked(
         &t,
         keep.path(),
         &recipient_child,
@@ -451,7 +496,7 @@ async fn child_and_side_chat_first_turn_thread_send_carries_mark_to_recipient() 
         "Always use concise tables.",
     )
     .await;
-    finish(
+    finish_marked(
         &t,
         keep.path(),
         &recipient_side,
@@ -521,6 +566,7 @@ async fn transient_unreadable_mark_file_skips_memory_without_polluting_clean_thr
 async fn child_and_side_chat_first_turn_status_and_list_reads_mark_reader() {
     let keep = tempfile::tempdir().unwrap();
     let t = open_at(keep.path(), None, FakeEngine::new(manual()), 1).await;
+    agree(&t).await;
 
     // Parent reads private Google Workspace output, then finishes so only child/side remain running.
     let parent = start_user_thread(&t, "parent-read", Some("Check calendar.")).await;
@@ -696,6 +742,7 @@ fn unreadable_mark_file_propagates_send_and_read_edges_after_recovery() {
     // Generation 1: mark `source` on disk via Google Calendar.
     let source = first_generation(path.clone(), move |t| {
         Box::pin(async move {
+            agree(&t).await;
             let id = start_user_thread(&t, "disk-source", None).await;
             send(&t, &id, "first", "Check calendar", InputMode::Followup).await;
             eventually("source running", || running(&t, &id)).await;
@@ -716,6 +763,7 @@ fn unreadable_mark_file_propagates_send_and_read_edges_after_recovery() {
         .unwrap()
         .block_on(async move {
             let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+            agree(&t).await;
 
             // Start source, mid, target, reader, and an unrelated clean thread while unreadable.
             follow_up(&t, &source, "src-2", "Forward Falcon review").await;
@@ -817,7 +865,7 @@ fn unreadable_mark_file_propagates_send_and_read_edges_after_recovery() {
 
             // Verify memory extraction after recovery: target & reader stay blocked; clean extracts.
             follow_up(&t, &target, "target-after", "Always use short bullets.").await;
-            finish(
+            finish_marked(
                 &t,
                 &path,
                 &target,

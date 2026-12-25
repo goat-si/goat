@@ -417,7 +417,10 @@ pub fn go_phone(
     // phone -> relay
     let up = conn.clone();
     let handle = rt.handle().clone();
+    // Dropped when the thread ends: everything the phone wrote is on the relay socket.
+    let (forwarding, forwarded) = mpsc::channel::<()>();
     std::thread::spawn(move || {
+        let _forwarding = forwarding;
         loop {
             let mut head = [0u8; 4];
             if stdout.read_exact(&mut head).is_err() {
@@ -446,6 +449,13 @@ pub fn go_phone(
             .recv_timeout(WAIT)
             .expect("the Go phone's result line");
         if let Some(json) = line.strip_prefix("initiator-result ") {
+            // The result comes on stderr and may overtake the phone's last frames on stdout (its key confirmation and
+            // its close): the runtime that sends them ends after them, or the node never sees the phone confirmed.
+            assert_eq!(
+                forwarded.recv_timeout(WAIT),
+                Err(mpsc::RecvTimeoutError::Disconnected),
+                "the Go phone's last frames were not forwarded in time"
+            );
             drop(child);
             rt.shutdown_background();
             return serde_json::from_str(json).unwrap();

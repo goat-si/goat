@@ -526,6 +526,7 @@ pub(super) async fn handle_bridge_frame(
                 holder_machine_id: deps.holder_id.clone(),
                 lease_seq,
                 update_id,
+                album_update_ids: Vec::new(),
                 callback_query_id: jstr(&v, "callbackQueryId"),
                 is_direct_message: parse_chat_id(&chat_id).is_ok_and(|id| id > 0),
                 chat_id,

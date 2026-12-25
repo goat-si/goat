@@ -1,5 +1,6 @@
 package si.goat.mobile.features.mediaviewer
 
+import si.goat.mobile.testsupport.findComposeRoots
 import android.graphics.Bitmap
 import android.os.Looper
 import android.view.View
@@ -258,11 +259,6 @@ class ImageLightboxStabilityTest {
             parentJob.cancel()
         }
 
-        private fun findComposeRoots(view: View): List<ViewRootForTest> = when (view) {
-            is ViewRootForTest -> listOf(view)
-            is ViewGroup -> (0 until view.childCount).flatMap { findComposeRoots(view.getChildAt(it)) }
-            else -> emptyList()
-        }
     }
 
     private fun withIsolatedComposeHost(block: (IsolatedComposeHost) -> Unit) {

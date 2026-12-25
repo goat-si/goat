@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use goat2_contracts::{
     ArtifactCapabilities, ArtifactId, ArtifactKind, ArtifactRender, ArtifactRenderCapabilities,
-    ArtifactRenderShell, ArtifactShellKind, ArtifactSnapshotErrorCode as Code,
+    ArtifactRenderShell, ArtifactShellKind, ArtifactSnapshotErrorCode as Code, ThreadId,
 };
 use goat2_host_store::artifacts::{
     ArtifactEdit, ArtifactStore, ArtifactStoreConfig, CreateArtifact, UpdateArtifact,
@@ -23,6 +23,8 @@ use crate::artifact_snapshot::{SnapshotError, refuse};
 struct FakeModel {
     answer: Mutex<Result<Value, Code>>,
     isolated: AtomicBool,
+    /// Whose data the model may not receive.
+    withheld: Mutex<Option<ThreadId>>,
     hang: AtomicBool,
     started: Notify,
     dropped: Arc<AtomicBool>,
@@ -38,7 +40,10 @@ impl Drop for SetOnDrop {
 
 #[async_trait::async_trait]
 impl ArtifactAiProvider for FakeModel {
-    fn model(&self) -> Result<String, SnapshotError> {
+    fn model(&self, holder: &ThreadId) -> Result<String, SnapshotError> {
+        if self.withheld.lock().unwrap().as_ref() == Some(holder) {
+            return Err(refuse(Code::GoogleAiTransferBlocked, "withheld"));
+        }
         if self.isolated.load(Ordering::SeqCst) {
             Ok("Test model".into())
         } else {
@@ -47,6 +52,7 @@ impl ArtifactAiProvider for FakeModel {
     }
     async fn complete(
         &self,
+        _holder: &ThreadId,
         capabilities: ArtifactCapabilities,
         prompt: String,
         schema: Option<Value>,
@@ -83,6 +89,7 @@ fn fixture() -> Fixture {
     let model = Arc::new(FakeModel {
         answer: Mutex::new(Ok(json!("answer"))),
         isolated: AtomicBool::new(true),
+        withheld: Mutex::default(),
         hang: AtomicBool::new(false),
         started: Notify::new(),
         dropped: Arc::default(),
@@ -283,6 +290,28 @@ async fn json_answers_follow_a_schema_or_are_parsed() {
 }
 
 #[tokio::test]
+async fn an_artifact_whose_chat_holds_withheld_data_is_never_sent_to_the_model() {
+    let f = fixture();
+    let id = f.create(true);
+    let render = f.open(&id, true);
+    f.call(&render, "allow", json!({})).await.unwrap();
+    // Without a chat the artifact is known by its own id.
+    *f.model.withheld.lock().unwrap() = Some(ThreadId::new(id.as_str()));
+    let status = f.call(&render, "status", json!({})).await.unwrap();
+    assert_eq!(status["unavailable"], "google_ai_transfer_blocked");
+    for op in ["complete", "json"] {
+        assert_eq!(
+            f.call(&render, op, json!({"prompt": "x"})).await,
+            Err("google_ai_transfer_blocked")
+        );
+    }
+    assert!(f.model.prompts.lock().unwrap().is_empty());
+    *f.model.withheld.lock().unwrap() = Some(ThreadId::new("thr_other"));
+    let answer = f.call(&render, "complete", json!({"prompt": "x"})).await;
+    assert_eq!(answer, Ok(json!("answer")));
+}
+
+#[tokio::test]
 async fn a_model_that_cannot_prove_isolation_is_never_asked_and_spends_nothing() {
     let f = fixture();
     let render = f.open(&f.create(true), true);
@@ -379,6 +408,9 @@ fn a_guest_document_locks_the_network_and_has_no_bridge() {
     assert!(html.starts_with("<!doctype html><script>"));
     assert!(html.contains("__goatSandboxEgressLocked") && html.contains("no_live_channel"));
     assert!(!html.contains("goat.bridge.hello"));
+    let hidden = "<div><template shadowrootmode=closed>x</template></div>";
+    let hidden = guest_document(&ArtifactKind::Html, hidden).unwrap();
+    assert!(hidden.contains("shadowrootmodx=closed") && !hidden.contains("shadowrootmode=closed"));
     let svg = guest_document(&ArtifactKind::Svg, "<svg onload=\"x()\"/>").unwrap();
     assert!(svg.contains("data:image/svg+xml;base64,") && !svg.contains("onload"));
     assert_eq!(guest_document(&ArtifactKind::Markdown, "# x"), None);

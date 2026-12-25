@@ -11,5 +11,6 @@
   "artifactAi.paused": "L'IA est en pause pour tous les artefacts.",
   "artifactAi.resume": "Reprendre",
   "artifactAi.stop": "Désactiver",
-  "artifactAi.unavailable": "Cette page peut utiliser l'IA, mais aucun modèle de cette machine n'est prêt."
+  "artifactAi.unavailable": "Cette page peut utiliser l'IA, mais aucun modèle de cette machine n'est prêt.",
+  "artifactAi.workspaceData": "Cette page peut contenir des données Google Workspace que le modèle d'IA de cette machine n'a pas le droit de recevoir."
 }

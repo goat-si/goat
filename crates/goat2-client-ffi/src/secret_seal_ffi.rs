@@ -427,7 +427,6 @@ impl MachineCheckRun {
 }
 
 /// The Pen node id of a signing key, for the comparison with a scanned code.
-#[uniffi::export]
 pub fn pen_node_id_of_sign_pub(sign_pub: Vec<u8>) -> Option<String> {
     <[u8; 32]>::try_from(sign_pub.as_slice())
         .ok()

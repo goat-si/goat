@@ -14,7 +14,7 @@ pub mod gate;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use goat2_contracts::{ArtifactCapabilities, ArtifactSnapshotErrorCode as Code};
+use goat2_contracts::{ArtifactCapabilities, ArtifactSnapshotErrorCode as Code, ThreadId};
 use goat2_engine_api::{EngineFactory, ProviderTarget, TextGenerationRequest};
 use serde_json::{Value, json};
 
@@ -85,11 +85,13 @@ pub fn is_answer_schema(schema: &Value) -> bool {
 #[async_trait::async_trait]
 pub trait ArtifactAiProvider: Send + Sync {
     /// The model a completion would run on now, for the person. Refuses when there is none that
-    /// proves it answers without tools.
-    fn model(&self) -> Result<String, SnapshotError>;
-    /// One completion: a string, or the value `schema` describes.
+    /// proves it answers without tools, or it may not receive what `holder` holds: the artifact's
+    /// chat, or the artifact's own id once it has none.
+    fn model(&self, holder: &ThreadId) -> Result<String, SnapshotError>;
+    /// One completion: a string, or the value `schema` describes. Refuses as [Self::model] does.
     async fn complete(
         &self,
+        holder: &ThreadId,
         capabilities: ArtifactCapabilities,
         prompt: String,
         schema: Option<Value>,

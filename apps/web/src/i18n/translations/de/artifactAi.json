@@ -11,5 +11,6 @@
   "artifactAi.paused": "KI ist für alle Artefakte pausiert.",
   "artifactAi.resume": "Fortsetzen",
   "artifactAi.stop": "Ausschalten",
-  "artifactAi.unavailable": "Diese Seite kann KI verwenden, aber auf diesem Rechner ist kein Modell dafür bereit."
+  "artifactAi.unavailable": "Diese Seite kann KI verwenden, aber auf diesem Rechner ist kein Modell dafür bereit.",
+  "artifactAi.workspaceData": "Diese Seite kann Google-Workspace-Daten enthalten, die das KI-Modell auf diesem Rechner nicht erhalten darf."
 }

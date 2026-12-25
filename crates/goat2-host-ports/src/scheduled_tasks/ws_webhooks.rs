@@ -101,6 +101,13 @@ pub fn execute(svc: &ScheduledTaskService, frame: Command) -> Result<CommandValu
                 ..CommandValue::default()
             })
         }
+        Command::PauseThreadAutomations { thread_id, .. } => {
+            check_id("threadId", thread_id.as_str())?;
+            Ok(CommandValue {
+                paused_scheduled_task_ids: Some(svc.pause_thread_automations(&thread_id)?),
+                ..CommandValue::default()
+            })
+        }
         Command::ReplayWebhookDelivery {
             scheduled_task_id,
             delivery_id,

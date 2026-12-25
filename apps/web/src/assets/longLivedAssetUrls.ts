@@ -4,7 +4,8 @@
 // resources answer Failure. As in v1: a URL with more than 5 minutes left is reused (rows scrolled back into view mint
 // nothing), it stays Loading until the host connection is open, and a null environment keeps the adopted URL.
 import type { AssetResource, EnvironmentId } from "@goat2/contracts";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
+import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { onClearHostedAssetBlobs } from "../hosted/hostedHttp.ts";
 import type { AssetUrlState } from "./assetUrls.ts";
@@ -41,6 +42,64 @@ function clientId(client: object): number {
   return id;
 }
 
+interface UrlOf {
+  readonly environmentId: EnvironmentId | null;
+  readonly client: HostClient | null;
+  readonly threadId: string | null;
+  readonly attachmentId: string | null;
+  readonly open: boolean;
+  readonly disconnects: number;
+}
+
+/** One attachment's URL over one connection, minted when something shows it; last stays until then. */
+function urlSource(of: UrlOf, last: AssetUrlState) {
+  let state = last;
+  return {
+    of,
+    read: () => state,
+    subscribe: (changed: () => void): (() => void) => {
+      const { environmentId, client, threadId, attachmentId, open, disconnects } = of;
+      const set = (next: AssetUrlState) => {
+        if (next === state) return;
+        state = next;
+        changed();
+      };
+      if (environmentId === null) return () => {};
+      if (client === null || threadId === null || attachmentId === null) {
+        set(FAILURE);
+        return () => {};
+      }
+      const key = JSON.stringify([clientId(client), threadId, attachmentId]);
+      const cached = cache.get(key);
+      if (cached !== undefined && cached.disconnects === disconnects && cached.expiresAt - Date.now() > MIN_LIFE_MS) {
+        set({ _tag: "Success", url: cached.url, expiresAt: cached.expiresAt });
+        return () => {};
+      }
+      if (!open) {
+        set(LOADING);
+        return () => {};
+      }
+      let cancelled = false;
+      set(LOADING);
+      void mintThreadAssetUrl(client, threadId, attachmentId).then(
+        (minted) => {
+          if (minted !== null) {
+            cache.delete(key);
+            cache.set(key, { ...minted, disconnects });
+            if (cache.size > MAX_CACHED) {
+              const oldest = cache.keys().next().value;
+              if (oldest !== undefined) cache.delete(oldest);
+            }
+          }
+          if (!cancelled) set(minted === null ? FAILURE : { _tag: "Success", url: minted.url, expiresAt: minted.expiresAt });
+        },
+        () => { if (!cancelled) set(FAILURE); },
+      );
+      return () => { cancelled = true; };
+    },
+  };
+}
+
 export function useLongLivedAssetUrl(environmentId: EnvironmentId | null, resource: AssetResource): AssetUrlState {
   const client = useOptionalHostClient();
   const threadId = useTimelineThreadId();
@@ -48,42 +107,14 @@ export function useLongLivedAssetUrl(environmentId: EnvironmentId | null, resour
   const open = useSyncExternalStore(client?.subscribe ?? noSubscribe, () => client?.getSnapshot().connection === "open");
   // Counts drops seen by the client itself, so a restart nobody rendered through still retires older URLs.
   const disconnects = useSyncExternalStore(client?.subscribe ?? noSubscribe, () => client?.getSnapshot().disconnectCount ?? 0);
-  const [state, setState] = useState<AssetUrlState>(LOADING);
   // Host URLs end with the host process (tokens live in its memory): a lost connection may be a restart.
   if (!open && cache.size > 0) cache.clear();
-  useEffect(() => {
-    if (environmentId === null) return;
-    if (client === null || threadId === null || attachmentId === null) {
-      setState(FAILURE);
-      return;
-    }
-    const key = JSON.stringify([clientId(client), threadId, attachmentId]);
-    const cached = cache.get(key);
-    if (cached !== undefined && cached.disconnects === disconnects && cached.expiresAt - Date.now() > MIN_LIFE_MS) {
-      setState({ _tag: "Success", url: cached.url, expiresAt: cached.expiresAt });
-      return;
-    }
-    if (!open) {
-      setState(LOADING);
-      return;
-    }
-    let cancelled = false;
-    setState(LOADING);
-    void mintThreadAssetUrl(client, threadId, attachmentId).then(
-      (minted) => {
-        if (minted !== null) {
-          cache.delete(key);
-          cache.set(key, { ...minted, disconnects });
-          if (cache.size > MAX_CACHED) {
-            const oldest = cache.keys().next().value;
-            if (oldest !== undefined) cache.delete(oldest);
-          }
-        }
-        if (!cancelled) setState(minted === null ? FAILURE : { _tag: "Success", url: minted.url, expiresAt: minted.expiresAt });
-      },
-      () => { if (!cancelled) setState(FAILURE); },
-    );
-    return () => { cancelled = true; };
-  }, [environmentId, client, threadId, attachmentId, open, disconnects]);
-  return state;
+  const [kept, setKept] = useState(() => urlSource({ environmentId, client, threadId, attachmentId, open, disconnects }, LOADING));
+  let source = kept;
+  const of = source.of;
+  if (of.environmentId !== environmentId || of.client !== client || of.threadId !== threadId || of.attachmentId !== attachmentId || of.open !== open || of.disconnects !== disconnects) {
+    source = urlSource({ environmentId, client, threadId, attachmentId, open, disconnects }, kept.read());
+    setKept(source);
+  }
+  return useSyncExternalStore(source.subscribe, source.read, source.read);
 }

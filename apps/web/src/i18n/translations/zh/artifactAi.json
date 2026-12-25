@@ -11,5 +11,6 @@
   "artifactAi.paused": "所有产物的 AI 已暂停。",
   "artifactAi.resume": "恢复",
   "artifactAi.stop": "关闭",
-  "artifactAi.unavailable": "此页面可以使用 AI，但此设备上没有可用的模型。"
+  "artifactAi.unavailable": "此页面可以使用 AI，但此设备上没有可用的模型。",
+  "artifactAi.workspaceData": "此页面可能包含 Google Workspace 数据，不允许发送给此设备上的 AI 模型。"
 }

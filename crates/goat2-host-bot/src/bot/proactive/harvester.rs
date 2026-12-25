@@ -248,6 +248,11 @@ fn harvest_threads(
             last_processed_seq = Some(card.card_seq);
             continue;
         }
+        // Before its title or question is read: neither an item nor project memory may name it.
+        if host.may_hold_workspace_data(&card.id) {
+            last_processed_seq = Some(card.card_seq);
+            continue;
+        }
         let proj_count = per_project_counts.entry(project_id.to_owned()).or_insert(0);
         if *proj_count >= MAX_THREADS_PER_PROJECT {
             // Stop at the first unprocessed card so the global `card_seq` watermark never
@@ -1496,7 +1501,9 @@ pub fn snapshot_recent_open_threads(
             .as_ref()
             .map(|p| p.as_str())
             .unwrap_or("workspace");
-        if settings.muted_projects.iter().any(|m| m == pid) {
+        if settings.muted_projects.iter().any(|m| m == pid)
+            || host.may_hold_workspace_data(&card.id)
+        {
             continue;
         }
         if let Some((item, _)) = classify_thread_card(&card, pid, &project_names) {

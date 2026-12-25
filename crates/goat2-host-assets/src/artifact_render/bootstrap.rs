@@ -1,31 +1,11 @@
-//! Scripts put at the start of a rendered artifact, ahead of its own code: the network lockdown every
-//! frame gets, the `window.goat` bridges a frame was granted, and the document a guest or an offline
-//! reader gets, where no bridge answers.
+//! Scripts put at the start of a rendered artifact, ahead of its own code and after the network
+//! lockdown (super::lockdown): the `window.goat` bridges a frame was granted, and the document a guest
+//! or an offline reader gets, where no bridge answers.
 
 use base64::Engine as _;
 use goat2_contracts::{ArtifactKind, ArtifactRenderCapabilities};
 
-/// Zero-exfil runtime lockdown script prepended to every rendered artifact HTML document ahead of
-/// author code. Neutralizes WebRTC, Workers, WebSocket, EventSource, sendBeacon, serviceWorker,
-/// mediaDevices, window.open, and network fetch/XHR egress while keeping inline data:/blob: and
-/// MessageChannel/postMessage storage bridges intact. Idempotent via `__goatSandboxEgressLocked`.
-pub fn egress_lockdown_bootstrap() -> &'static str {
-    concat!(
-        "<script>(function(){\"use strict\";",
-        "var d=Object.getOwnPropertyDescriptor(window,\"__goatSandboxEgressLocked\");if(d&&d.value===true&&d.configurable===false&&d.writable===false)return;",
-        "var def=Object.defineProperty,refApply=Reflect.apply;",
-        "function lock(obj,key,val){if(!obj)return;try{delete obj[key];}catch(_e){}try{def(obj,key,{value:val,writable:false,configurable:false,enumerable:false});}catch(_e){}}",
-        "lock(window,\"__goatSandboxEgressLocked\",true);",
-        "function isBlockedUrl(raw){var s=String(raw==null?\"\":raw).replace(/[\\u0000-\\u0020]+/g,\"\").toLowerCase();return s.indexOf(\"//\")===0||/^(?:https?:|wss?:)/.test(s);}",
-        "var blockedGlobals=[\"RTCPeerConnection\",\"webkitRTCPeerConnection\",\"mozRTCPeerConnection\",\"RTCDataChannel\",\"Worker\",\"SharedWorker\",\"WebSocket\",\"EventSource\"];",
-        "for(var i=0;i<blockedGlobals.length;i++){lock(window,blockedGlobals[i],undefined);}",
-        "lock(window,\"open\",function(){return null;});",
-        "if(typeof navigator!==\"undefined\"&&navigator){lock(navigator,\"serviceWorker\",undefined);lock(navigator,\"mediaDevices\",undefined);lock(navigator,\"sendBeacon\",function(){return false;});}",
-        "if(typeof window.fetch===\"function\"){var origFetch=window.fetch;lock(window,\"fetch\",function(input,init){var u=typeof input===\"string\"?input:(input&&typeof input===\"object\"&&\"url\" in input?input.url:String(input));if(isBlockedUrl(u)){return Promise.reject(new TypeError(\"Sandbox network egress blocked\"));}return refApply(origFetch,this,[input,init]);});}",
-        "if(typeof window.XMLHttpRequest===\"function\"&&window.XMLHttpRequest.prototype&&typeof window.XMLHttpRequest.prototype.open===\"function\"){var origOpen=window.XMLHttpRequest.prototype.open;lock(window.XMLHttpRequest.prototype,\"open\",function(method,url){if(isBlockedUrl(url)){throw new TypeError(\"Sandbox network egress blocked\");}return refApply(origOpen,this,arguments);});}",
-        "})();</script>"
-    )
-}
+use super::lockdown::{egress_lockdown_bootstrap, neutralize_declarative_shadow};
 
 /// The `window.goat` bootstrap put at the start of a frame whose handle grants a bridge.
 /// It runs before any of the artifact's own script: it makes one `MessageChannel`, keeps one end
@@ -76,7 +56,7 @@ const NO_BRIDGE: &str = concat!(
 pub fn guest_document(kind: &ArtifactKind, text: &str) -> Option<String> {
     match kind {
         ArtifactKind::Html => Some(with_bootstrap(
-            text,
+            &neutralize_declarative_shadow(text),
             &format!("{}{NO_BRIDGE}", egress_lockdown_bootstrap()),
         )),
         // An image element never runs a script the drawing carries.

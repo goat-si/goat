@@ -43,6 +43,8 @@ pub(crate) mod log_capture;
 mod media_tickets;
 mod mjpeg;
 mod phone_relay;
+#[cfg(feature = "native-rust-ios")]
+mod phone_tools;
 #[cfg(test)]
 mod physical_ios_wiring_tests;
 #[cfg(test)]
@@ -94,6 +96,8 @@ pub use android_bridge_protocol::{BridgeNotification, BridgeText, ReplyStatus};
 #[cfg(feature = "native-rust-ios")]
 pub use android_bridge_session::AndroidNotificationReply;
 pub use phone_relay::{AndroidAdbProbe, AndroidRead};
+#[cfg(feature = "native-rust-ios")]
+pub use phone_tools::HostPhoneTools;
 #[cfg(feature = "native-rust-ios")]
 pub use service_android_bridge::ANDROID_BRIDGE_TRANSPORT;
 #[cfg(feature = "native-rust-ios")]

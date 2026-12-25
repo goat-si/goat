@@ -16,9 +16,9 @@ const PAGE = "<!doctype html><button>Summarize</button><p id='out'></p><script>v
 const cleanup: Array<() => void> = [];
 afterEach(async () => { for (const fn of cleanup.splice(0)) await act(async () => fn()); setHostedHttpSource(null); });
 
-function host() {
+function host(unavailable: string | null = null) {
   const state = { allowed: false, paused: false, left: 100, asked: [] as string[] };
-  const status = () => ({ allowed: state.allowed, paused: state.paused, changedSinceConsent: false, callsLeftToday: state.left, callsPerDay: 100, model: "small-model", unavailable: null });
+  const status = () => ({ allowed: state.allowed, paused: state.paused, changedSinceConsent: false, callsLeftToday: state.left, callsPerDay: 100, model: unavailable ? null : "small-model", unavailable });
   const answer = (value: unknown, code = 200) => new Response(JSON.stringify(value), { status: code });
   const fetcher = (async (url: string) => {
     if (url.includes("/render/")) return new Response(PAGE.replace("<!doctype html>", "<!doctype html>" + hostBootstrap(window.location.origin, ["ai"])), { headers: { "content-type": "text/html" } });
@@ -29,6 +29,7 @@ function host() {
     if (op === "pause" || op === "resume") state.paused = op === "pause";
     if (op !== "complete") return answer({ value: status() });
     if (!state.allowed) return answer({ code: "ai_consent_required" }, 403);
+    if (unavailable) return answer({ code: unavailable }, 403);
     state.left -= 1;
     return answer({ value: "Three open questions." });
   }) as unknown as typeof fetch;
@@ -50,8 +51,8 @@ const pageSays = () => new Promise<string>((resolve) => {
   window.addEventListener("message", on);
 });
 
-async function mount() {
-  const h = host();
+async function mount(unavailable: string | null = null) {
+  const h = host(unavailable);
   const element = document.body.appendChild(document.createElement("div"));
   element.style.cssText = "display:flex;flex-direction:column;height:360px;width:720px";
   const root = createRoot(element);
@@ -85,5 +86,13 @@ it("ends the page's call when the person says Not now", async () => {
   await press("decline");
   expect(await said).toBe("ai_consent_required");
   await until("off");
+  expect(state.allowed).toBe(false);
+});
+
+it("says that the model may not receive Google Workspace data, and offers nothing to allow", async () => {
+  const { state } = await mount("google_ai_transfer_blocked");
+  await until("unavailable");
+  expect(bar()!.textContent).toContain("Google Workspace");
+  expect(bar()!.querySelector("[data-artifact-ai-action]")).toBeNull();
   expect(state.allowed).toBe(false);
 });

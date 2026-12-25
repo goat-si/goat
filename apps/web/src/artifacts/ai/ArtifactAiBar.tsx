@@ -20,7 +20,7 @@ export function ArtifactAiBar({ session }: { readonly session: ArtifactAiSession
       <div className="artifact-ai-text">
         <span>
           {state === "paused" ? t("artifactAi.paused")
-            : state === "unavailable" ? t("artifactAi.unavailable")
+            : state === "unavailable" ? t(status.unavailable === "google_ai_transfer_blocked" ? "artifactAi.workspaceData" : "artifactAi.unavailable")
             : state === "on" ? t("artifactAi.on", { model, count: status.callsLeftToday })
             : state === "asking" ? t("artifactAi.ask", { model })
             : t("artifactAi.off", { model })}

@@ -5,29 +5,7 @@ import XCTest
 /// Headless evidence renders for parity pass 4 on the thread feed (P4-LEAD-01, P4S5-01..04). Each case renders in
 /// Light and Dark and checks the frame is populated; set THREAD_FEED_EVIDENCE_DIR to also write the PNGs.
 @MainActor
-final class ThreadFeedParityRenderTests: XCTestCase {
-    private func write<V: View>(_ name: String, height: CGFloat? = nil, _ content: () -> V) throws {
-        for (palette, scheme, suffix) in [(GoatColorPalette.light, ColorScheme.light, "light"), (GoatColorPalette.dark, ColorScheme.dark, "dark")] {
-            let view = content()
-                .frame(width: 393, height: height, alignment: .topLeading)
-                .fixedSize(horizontal: false, vertical: height == nil)
-                .background(ThreadRNFeedStyle.threadCanvas(for: palette).color)
-                .environment(\.goatPalette, palette)
-                .environment(\.colorScheme, scheme)
-                .environment(\.threadFeedStaticRendering, true)
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 3
-            let image = try XCTUnwrap(renderer.cgImage, "\(name) \(suffix)")
-            XCTAssertGreaterThan(image.height, 150)
-            if let dir = ProcessInfo.processInfo.environment["THREAD_FEED_EVIDENCE_DIR"] {
-                let url = URL(fileURLWithPath: dir).appendingPathComponent("headless-\(name)-\(suffix).png")
-                let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
-                CGImageDestinationAddImage(destination, image, nil)
-                XCTAssertTrue(CGImageDestinationFinalize(destination))
-            }
-        }
-    }
-
+final class ThreadFeedParityRenderTests: XCTestCase, ThreadFeedEvidenceRendering {
     func testEmptyThreadPlaceholder() throws {
         let empty = ThreadFeedPlaceholderView.empty
         try write("empty-thread", height: 420) {

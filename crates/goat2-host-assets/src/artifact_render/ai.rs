@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use goat2_contracts::{ArtifactCapabilities, ArtifactSnapshotErrorCode as Code};
+use goat2_contracts::{ArtifactRecord, ArtifactSnapshotErrorCode as Code, ThreadId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -62,6 +62,10 @@ impl From<SnapshotError> for StorageRefusal {
             Code::ProviderNotIsolated => Self {
                 status: 403,
                 code: "provider_not_isolated",
+            },
+            Code::GoogleAiTransferBlocked => Self {
+                status: 403,
+                code: goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED,
             },
             _ => Self {
                 status: 502,
@@ -124,9 +128,7 @@ impl ArtifactRenderService {
         let gate = &bridge.gate;
         let value = match op {
             "complete" | "json" => {
-                let answer = self
-                    .run(bridge, &handle, bearer, record.capabilities, op, body)
-                    .await?;
+                let answer = self.run(bridge, &handle, bearer, &record, op, body).await?;
                 json!({ "value": answer })
             }
             "limits" => {
@@ -170,7 +172,7 @@ impl ArtifactRenderService {
         bridge: &AiBridge,
         handle: &Handle,
         bearer: Option<&str>,
-        capabilities: ArtifactCapabilities,
+        record: &ArtifactRecord,
         op: &str,
         body: AiBody,
     ) -> Result<Value, StorageRefusal> {
@@ -187,7 +189,8 @@ impl ArtifactRenderService {
         }
         // Consent comes first, so a page that was never allowed learns nothing about the machine.
         bridge.gate.may_run(&handle.artifact_id)?;
-        bridge.provider.model()?;
+        let holder = holder(record);
+        bridge.provider.model(&holder)?;
         let mut changes = bridge.gate.changes();
         let free_text_json = op == "json" && schema.is_none();
         let gate = bridge.gate.clone();
@@ -196,7 +199,7 @@ impl ArtifactRenderService {
         let admission = tokio::task::spawn_blocking(move || gate.admit(&artifact, &asked, more))
             .await
             .map_err(|_| StorageRefusal::INTERNAL)??;
-        let completion = bridge.provider.complete(capabilities, prompt, schema);
+        let completion = (bridge.provider).complete(&holder, record.capabilities, prompt, schema);
         let ended = async {
             loop {
                 tokio::select! {
@@ -265,10 +268,16 @@ async fn shown_version(
         .ok_or(StorageRefusal::STALE)
 }
 
+/// Where the host keeps what the artifact's text may hold: its chat, or its own id without one.
+fn holder(record: &ArtifactRecord) -> ThreadId {
+    let own = || ThreadId::new(record.artifact_id.as_str());
+    record.thread_id.clone().unwrap_or_else(own)
+}
+
 /// What the window's own controls show.
-fn status(bridge: &AiBridge, handle: &Handle, record: &goat2_contracts::ArtifactRecord) -> Value {
+fn status(bridge: &AiBridge, handle: &Handle, record: &ArtifactRecord) -> Value {
     let status = bridge.gate.status(&handle.artifact_id);
-    let model = bridge.provider.model();
+    let model = bridge.provider.model(&holder(record));
     json!({ "value": {
         "allowed": status.allowed_version.is_some(),
         "paused": status.paused,

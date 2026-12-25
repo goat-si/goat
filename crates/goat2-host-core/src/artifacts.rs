@@ -6,12 +6,11 @@
 //! The `artifacts/1` capability and `artifact.*` tools follow the open store.
 
 use std::collections::HashSet;
-use std::path::Path;
 
-use goat2_contracts::ThreadId;
+use goat2_contracts::{ModelSelection, ThreadId};
 use goat2_host_ports::artifact_host;
-pub(crate) use goat2_host_ports::artifact_host::render_error;
-use goat2_host_store::artifacts::{ArtifactStore, ArtifactStoreConfig};
+pub(crate) use goat2_host_ports::artifact_host::{open_store, render_error};
+use goat2_host_store::artifacts::ArtifactStore;
 
 use crate::core::Host;
 
@@ -27,36 +26,6 @@ pub fn enabled_from_env() -> bool {
             "0" | "false" | "off"
         )
     })
-}
-
-/// Opens the store when the switch is on. A store that cannot open (another process owns it, a
-/// newer schema, an I/O error) leaves the host running without it.
-pub(crate) fn open_store(
-    enabled: bool,
-    data_dir: &Path,
-    host_id: &str,
-    limit_gib: u32,
-) -> Option<ArtifactStore> {
-    if !enabled {
-        return None;
-    }
-    match ArtifactStore::open(ArtifactStoreConfig::new(data_dir, host_id)) {
-        Ok((store, report)) => {
-            if report != Default::default() {
-                tracing::info!(?report, "artifact store recovered at open");
-            }
-            store.set_byte_limit(goat2_contracts::artifact_limit_bytes(limit_gib));
-            Some(store)
-        }
-        Err(error) => {
-            tracing::warn!(
-                code = error.code.as_str(),
-                detail = error.detail,
-                "artifact store is not available"
-            );
-            None
-        }
-    }
 }
 
 /// Artifact changes a slow `subscribe_artifacts` client may fall behind by before it skips ahead
@@ -80,7 +49,12 @@ pub(crate) fn start_maintenance(host: &Host) {
     let inner = &host.inner;
     if let Some(render) = inner.files.artifact_render() {
         let data = &inner.opts.data_dir;
-        artifact_host::install_ai(render, data, &inner.providers, &inner.settings);
+        let weak = host.downgrade();
+        let may_send = move |holder: &ThreadId, model: &ModelSelection| {
+            (weak.upgrade()).is_some_and(|host| host.may_send_artifact_to(holder, model))
+        };
+        let may_send = Box::new(may_send);
+        artifact_host::install_ai(render, data, &inner.providers, &inner.settings, may_send);
     }
     let weak = std::sync::Arc::downgrade(&host.inner);
     let store = move || weak.upgrade()?.files.artifacts().clone();
@@ -101,6 +75,14 @@ pub(crate) fn start_maintenance(host: &Host) {
 }
 
 impl Host {
+    /// Whether an artifact's page may send what the artifact holds to `model`: what its chat holds, or
+    /// the mark kept for a chat that is gone or for an artifact without one. No mark means it held none.
+    pub(crate) fn may_send_artifact_to(&self, holder: &ThreadId, model: &ModelSelection) -> bool {
+        let gone = self.inner.store.card(holder).is_none();
+        (gone && self.left_workspace_data(holder).is_none())
+            || self.may_send_thread_to(holder, model)
+    }
+
     /// `artifact_render_open` (GOAT Artifacts P1-C) from one UI connection: a frame URL for one
     /// version and, when a bridge was asked for, a handle bound to that connection. A caller
     /// without a connection (an agent, a peer) gets `not_allowed`: a bridge handle belongs to a
@@ -255,7 +237,18 @@ impl Host {
         let mut detached = 0;
         for thread_id in linked {
             if self.inner.store.card(&thread_id).is_none() && !recoverable.contains(&thread_id) {
-                detached += store.detach_thread(&thread_id).unwrap_or(0);
+                // Without its chat an artifact is known by its own id only. Not saved, it stays linked.
+                let marked = self.left_workspace_data(&thread_id).is_none_or(|left| {
+                    store.artifacts_of(&thread_id).is_ok_and(|ids| {
+                        ids.iter().all(|id| {
+                            let id = ThreadId::new(id.as_str());
+                            self.leave_workspace_data(&id, Ok(left.clone())).is_ok()
+                        })
+                    })
+                });
+                if marked {
+                    detached += store.detach_thread(&thread_id).unwrap_or(0);
+                }
             }
         }
         detached

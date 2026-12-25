@@ -36,7 +36,7 @@ import { useHostCapability } from "../../host/hostCapabilityHook.ts";
 import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "../../host/remoteThreadContextCapability.ts";
 import { appendSnapShotContextToMessage } from "../../desktop/snapShot.ts";
 import { replaceNextPlace } from "../../ui-state/history.ts";
-import { subscribeModelPickerToggle } from "../../ui-state/v1ShortcutsDispatch.ts";
+import { useModelPickerRequests } from "../../ui-state/useModelPickerRequests.ts";
 import { useComposerDock } from "../../requests/useDock.tsx";
 import { answerFromChat } from "../../requests/chatApproval.ts";
 import { ModelChip, modelChangePending, startableSelection, selectionToSend, useModelChangePending } from "../../providers/ModelChip.tsx";
@@ -659,22 +659,13 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   // Send (which opens the side chat) instead of the running turn's Stop (lifted composerSideChatPresentation.ts).
   const sideChatAvailable = card !== null && !card.sideChatOf && !editing && onSideCommand !== undefined;
   const canFork = card !== null && !card.sideChatOf && !editing;
-  const [modelPickerNonce, setModelPickerNonce] = useState(0);
+  const { nonce: modelPickerNonce, request: requestModelPicker } = useModelPickerRequests(({ inSideChat }) => {
+    if (hidden) return false;
+    if (splitPane) return Boolean(document.activeElement?.closest("[data-split-thread-pane]"));
+    return Boolean(sideChatOf) === inSideChat;
+  });
   // A bot's split thread finds in itself on Cmd/Ctrl+F (ThreadMode handles a thread opened on its own).
   useThreadFindShortcut(splitPane && !hidden && card !== null ? threadKey(card.id, card.machine) : null, splitPaneOwnsFind);
-  useEffect(() => {
-    if (hidden) return;
-    return subscribeModelPickerToggle(({ inSideChat }) => {
-      if (splitPane) {
-        if (!document.activeElement?.closest("[data-split-thread-pane]")) return false;
-        setModelPickerNonce((n) => n + 1);
-        return true;
-      }
-      if (Boolean(sideChatOf) !== inSideChat) return false;
-      setModelPickerNonce((n) => n + 1);
-      return true;
-    });
-  }, [sideChatOf, hidden, splitPane]);
   const activeProvider = providerEntries?.find((p) => p.instanceId === displayedSelection?.instanceId);
   const activeProviderDriver = activeProvider?.driver ?? null;
   const hostSupportsAdditionalFolders = useHostCapability(isNewMainThread && !newTarget.machine ? client : null, "multiFolderThreads") === true;
@@ -724,7 +715,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     onInteractionModeChange: changeInteractionMode,
     suspended: editing !== null || dock.active === "question" || dock.inputDisabled,
     editorRef: inputRef,
-    onOpenModelPicker: () => setModelPickerNonce((n) => n + 1),
+    onOpenModelPicker: requestModelPicker,
     onClearSession: () => { void handleClearSession(); },
     ...(onOpenBoard ? { onOpenBoard } : {}),
     ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
@@ -966,7 +957,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
                   onDismissUsageLimit: async (requestId: string | null) => { if (!requestId) return null; const r = await run({ type: "resolve_request", threadId: card.id, requestId, outcome: "cancel", ...threadMachine }); return r.ok ? null : r.error?.message ?? webT("worktree.setupRefusal.failed"); },
                 })}
                 attachedAbove={attachedBanners}
-                {...(remoteLocked ? {} : { onRetryProviderWait: retryPreparation, onChangeModel: () => setModelPickerNonce((n) => n + 1) })}
+                {...(remoteLocked ? {} : { onRetryProviderWait: retryPreparation, onChangeModel: requestModelPicker })}
               />
             ) : attachedBanners
           } drawer={dock.drawer}
@@ -988,7 +979,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           interactionMode={interactionMode} showInteractionModeToggle={planModeEnabled}
           onToggleInteractionMode={() => { if (!openingThread) changeInteractionMode(interactionMode === "plan" ? "default" : "plan"); }}
           dropTargetKey={draftKey !== null ? `thread:${draftKey}` : sideChatOf ? `side:${sideChatOf.id}` : "thread:new"}
-          editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={threadOnRemote} workspaceCwd={providerCwd}
+          editorRef={canDropThreadContext ? inputRef : undefined} pinnedSkills={triggers.pinnedSkills} folderDropRemote={threadOnRemote} workspaceCwd={providerCwd}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
           contextStrip={!card && !openingThread && sideChatOf === undefined ? <NewThreadToolbar supportsAdditionalFolders={supportsAdditionalFolders} trailing={<NewChatOpenTerminal onStart={startForTerminal} />} /> : undefined}

@@ -9,10 +9,7 @@ use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{
-    EngineConfig, FollowUpMode, LogEvent, ModelSelection, RuntimeMode, ThreadChanged,
-    ThreadCreated, ThreadId, ThreadKind,
-};
+use goat2_contracts::{LogEvent, ThreadChanged, ThreadCreated, ThreadId};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -25,32 +22,15 @@ const THREADS: usize = 8;
 const APPENDS: usize = 50;
 
 fn created(title: &str) -> ThreadCreated {
-    ThreadCreated {
-        capability_ceiling: None,
-        kind: ThreadKind::User,
-        title: title.into(),
-        project_id: None,
-        bot_id: None,
-        parent: None,
-        launched_by: None,
-        side_chat_of: None,
-        forked_from: None,
-        engine_ref: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
-        engine: EngineConfig::new(
-            ModelSelection {
-                instance_id: "codex".into(),
-                model: "m".into(),
-                options: None,
-            },
-            RuntimeMode::FullAccess,
-            "/tmp".into(),
-        ),
-        follow_up_mode: FollowUpMode::Steer,
-        bot_work_kind: None,
-    }
+    serde_json::from_value(json!({
+        "kind": "user", "title": title, "projectId": null, "botId": null, "parent": null,
+        "engine": {
+            "providerInstanceId": "codex", "runtimeMode": "full-access", "cwd": "/tmp",
+            "modelSelection": {"instanceId": "codex", "model": "m"}
+        },
+        "followUpMode": "steer"
+    }))
+    .unwrap()
 }
 
 #[test]

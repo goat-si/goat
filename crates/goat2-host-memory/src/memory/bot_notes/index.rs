@@ -1,5 +1,6 @@
 //! Derived SQLite FTS index for bot notes: schema setup, maintenance, sync and candidate queries.
 
+use goat2_host_kit::sqlite_journal::Journal;
 use rusqlite::OptionalExtension;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -143,10 +144,10 @@ pub(super) fn open_and_init_db(db_path: &Path) -> Result<Connection, BotNotesErr
     let conn = Connection::open(db_path)?;
     conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
     // Must be configured before journal_mode=WAL or table creation on a brand-new DB.
+    let journal = Journal::prepare(&conn, "bot-notes")?;
     configure_auto_vacuum(&conn, db_path)?;
-    conn.pragma_update(None, "journal_mode", "WAL")?;
+    journal.apply(&conn, "NORMAL")?;
     conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
-    conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "secure_delete", "ON")?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS bot_note_meta (

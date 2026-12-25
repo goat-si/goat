@@ -28,7 +28,7 @@ import { upgradeLegacyContextMessage } from "@goat2/shared/composerContextLegacy
 import { extractCapabilityContextForDisplay } from "../composer/composerCapabilityContext.ts";
 import { userMessageIdForRequest } from "./outboxTimeline.tsx";
 import { createBotNotifyDeduper, createBotResultWatermarks, type BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
-import { couldBeSuppressedBotAssistantReplyPrefix, isSuppressedBotAssistantReply, sanitizeBotAssistantText } from "../bot-home/botReplySanitizer.ts";
+import { couldBeSuppressedBotAssistantReplyPrefix, isBotWorkingNote, isSuppressedBotAssistantReply, sanitizeBotAssistantText } from "../bot-home/botReplySanitizer.ts";
 import {
   createComputerUseHistoryTracker,
   cuaHistoryEntryAttachmentId,
@@ -786,10 +786,10 @@ export function projectGoat2Lines(
         }
         if (isKnownTurnItem(item) && item.type === "assistant_message" && botThread) {
           // After the run's delivered result: the model closing its turn, never a bubble (botNotifyDedup.ts).
-          if (resultWatermarks.hides(line.runId)) break;
+          if (resultWatermarks.hides(line.runId) || isBotWorkingNote(item)) break;
           // A whole-reply placeholder ("NO_REPLY", "No response.", or NO_REPLY + leaked prompt XML) says nothing for the person: no bubble.
           if (!item.streaming && isSuppressedBotAssistantReply(item.text)) break;
-          const sanitizedText = sanitizeBotAssistantText(item.text);
+          const sanitizedText = sanitizeBotAssistantText(item.text, item.streaming);
           if (!item.streaming && !notifyDeduper.acceptAssistantMessage(line.runId, sanitizedText)) break;
           const sanitizedItem = sanitizedText === item.text ? item : { ...item, text: sanitizedText };
           place(keyed(fromTurnItem(sanitizedItem), owners, line.runId, owners.claim(item.id, line.runId)));
@@ -937,17 +937,18 @@ export function withStreaming(projected: ProjectedLines, input: Pick<Goat2Thread
   const { activeRunId, activeRunStartedAt } = projected;
   // Bot threads: the live run already delivered its result, so its assistant text is turn-closing chatter.
   const hidesLiveText = activeRunId !== null && projected.postResultRunIds?.has(activeRunId) === true;
+  const isBotNote = (item: { phase?: string | null | undefined }) => projected.botThread === true && isBotWorkingNote(item);
   const hidesLivePlaceholder = (text: string) => projected.botThread === true && couldBeSuppressedBotAssistantReplyPrefix(text);
   let ordinal = projected.nextOrdinal;
   const owners = projected.itemOwners;
   const order: Encoded[] = running
     .filter(shownAsRow)
     .filter((item) => !(item.type === "assistant_message" && item.runId !== null && projected.postResultRunIds?.has(item.runId) === true))
-    .filter((item) => !(item.type === "assistant_message" && hidesLivePlaceholder(input.streaming[item.id] ?? item.text)))
+    .filter((item) => !(item.type === "assistant_message" && (isBotNote(item) || hidesLivePlaceholder(input.streaming[item.id] ?? item.text))))
     .map((item) => {
       const normalized =
         projected.botThread === true && item.type === "assistant_message"
-          ? { ...item, text: sanitizeBotAssistantText(item.text) }
+          ? { ...item, text: sanitizeBotAssistantText(item.text, true) }
           : item;
       return { ...keyed(fromTurnItem(normalized), owners, item.runId, owners.key(item.id, item.runId)), ordinal: ordinal++ };
     });
@@ -960,7 +961,7 @@ export function withStreaming(projected: ProjectedLines, input: Pick<Goat2Thread
     const head = base(threadId, key, activeRunId, at, "running", ordinal++);
     switch (kind) {
       case "assistant_text": {
-        const displayText = projected.botThread === true ? sanitizeBotAssistantText(text) : text;
+        const displayText = projected.botThread === true ? sanitizeBotAssistantText(text, true) : text;
         // Same message id as the finished item (engines finish under the streamed item's id), so the row keeps its key.
         order.push({ ...head, type: "assistant_message", messageId: key, text: displayText, streaming: true });
         break;

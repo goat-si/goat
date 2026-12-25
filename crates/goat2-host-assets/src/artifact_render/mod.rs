@@ -14,12 +14,13 @@ pub mod ai;
 #[cfg(test)]
 mod ai_tests;
 mod bootstrap;
+mod lockdown;
 pub mod remote;
 #[cfg(test)]
 mod tests;
 
 use bootstrap::with_bootstrap;
-pub use bootstrap::{bridge_bootstrap, egress_lockdown_bootstrap, guest_document};
+pub use bootstrap::{bridge_bootstrap, guest_document};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,6 +36,8 @@ use goat2_host_store::artifacts::kv::{KvError, KvErrorCode};
 use goat2_host_store::artifacts::{ArtifactStore, ArtifactStoreError, KvRefusal};
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+pub use lockdown::{egress_lockdown_bootstrap, neutralize_declarative_shadow};
 
 use crate::assets::HTML_CSP;
 
@@ -566,6 +569,7 @@ impl ArtifactRenderService {
             }
             Source::Verified { text } => text.to_string(),
         };
+        let text = neutralize_declarative_shadow(&text);
         let lockdown = egress_lockdown_bootstrap();
         let html = match &claim.bootstrap {
             Some((origin, granted)) => with_bootstrap(

@@ -47,5 +47,6 @@ uuid.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+goat2-host-kit = { workspace = true, features = ["test-support"] }
 async-trait.workspace = true
 tempfile.workspace = true

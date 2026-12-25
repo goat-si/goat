@@ -386,6 +386,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::McpAppRequest { .. }
         | ClientFrame::WatchThreadPullRequest { .. }
         | ClientFrame::RunScheduledTask { .. }
+        | ClientFrame::PauseThreadAutomations { .. }
         // Allowed: emergency computer-use stop from a paired phone (resume stays desktop-only)
         | ClientFrame::StopComputerUse { .. }
         // Paired-person live-view takeover, input and browser navigation (MobileLiveView admits
@@ -855,6 +856,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         //   (rotate_scheduled_task_webhook_token, W2-B09)
         | ClientFrame::ListWebhookDeliveries { .. }
         | ClientFrame::TestWebhookTask { .. }
+        | ClientFrame::TestGateScript { .. }
         | ClientFrame::ReplayWebhookDelivery { .. }
         | ClientFrame::RotateWebhookToken { .. }
         // - App event routine catalog (connections), test events and attempt history

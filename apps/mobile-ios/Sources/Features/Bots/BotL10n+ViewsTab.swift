@@ -295,7 +295,7 @@ extension BotL10n {
             es: "Elegir equipo",
             fr: "Choisir une machine",
             ja: "マシンを選択",
-            ko: "컴퓨터 선택",
+            ko: "기기 선택",
             ptBR: "Escolher máquina",
             ru: "Выбрать компьютер",
             zh: "选择设备"

@@ -1,7 +1,7 @@
 import { useWindowFileDragActive } from "../../hooks/useWindowFileDragActive";
 import { useLatestRef } from "../../lib/useLatest.ts";
 import { useWebT } from "../../i18n/index.ts";
-// Part 12 Visualize: 1-time opaque-origin srcdoc streaming widget frame for Web / Desktop.
+// Part 12 Visualize: 1-time opaque-origin streaming widget frame (shell loaded by URL) for Web / Desktop.
 // Streams incremental HTML fragments over a prototype-hardened MessageChannel at 120ms throttle,
 // reveals on goat/ready (>=32px), grows monotonically in 72px steps (250ms debounce) with final
 // exact snap on isFinal, enforces MAX_ACTIVE_WEB_WIDGETS=4 via widgetViewportLru, passes file drags
@@ -58,7 +58,6 @@ import { getSharedWidgetViewportLru } from "../../timeline/widgetViewportLru";
 import { deferredOverlay } from "../../deferredDialog.ts";
 import { SaveAsArtifactButton } from "./SaveAsArtifactButton";
 import { SavedArtifactChip } from "./TurnArtifactCards";
-import { buildLiveVisualArtifactHtml } from "./liveVisualArtifact";
 import {
   LiveVisualDehydratedCard,
   LiveVisualErrorBanner,
@@ -104,6 +103,12 @@ interface VisualRuntimeError {
   readonly line?: number | undefined;
 }
 
+/** "Save as artifact": the document builder loads on demand. Outside the component, where React Compiler accepts import(). */
+async function loadLiveVisualArtifactHtml(html: string, title: string, theme: ReturnType<typeof useHtmlRenderTheme>): Promise<string> {
+  const { buildLiveVisualArtifactHtml } = await import("./liveVisualArtifact");
+  return buildLiveVisualArtifactHtml(html, title, theme);
+}
+
 export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFrameProps) {
   const t = useWebT();
   const onFollowUp = useLiveVisualFollowUp(props.onFollowUp);
@@ -122,8 +127,6 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
   if (shell === null || shell.key !== shellKey) {
     setShell(createLiveVisualShellState(initialTheme, compact));
   }
-  const shellUrl = shell?.url ?? null;
-  const shellHtml = shell?.html ?? null;
   const [containerEl, setContainerEl] = useState<HTMLDivElement | null>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const portRef = useRef<MessagePort | null>(null);
@@ -522,7 +525,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
                   threadRef={props.threadRef}
                   sourceKey={props.id}
                   title={displayTitle}
-                  load={() => buildLiveVisualArtifactHtml(props.html, displayTitle, theme)}
+                  load={() => loadLiveVisualArtifactHtml(props.html, displayTitle, theme)}
                 />
               ) : null}
               <LiveVisualExpandButton onExpand={() => setExpanded(true)} />
@@ -536,7 +539,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
             <iframe
               key={`${props.id}:${compact ? "compact" : "default"}`}
               ref={frameRef}
-              {...(shellUrl !== null ? { src: shellUrl } : { srcDoc: shellHtml ?? undefined })}
+              src={shell?.url}
               title={displayTitle}
               // Opaque-origin sandbox: strictly NO allow-same-origin.
               sandbox="allow-scripts allow-forms"

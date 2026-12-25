@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use goat2_contracts::{
     ArtifactCapabilities, ArtifactId, ArtifactSnapshotErrorCode as Code, CommandError,
+    ModelSelection, ThreadId,
 };
 use goat2_host_assets::artifact_ai::gate::ArtifactAiGate;
 use goat2_host_assets::artifact_ai::{
@@ -19,7 +20,7 @@ use goat2_host_gateway::gateway::artifact_shares::{ArtifactShares, ShareAddress,
 use goat2_host_kit::settings::SettingsStore;
 use goat2_host_secrets::approval_values::ApprovalValues;
 use goat2_host_secrets::store::SecretStore;
-use goat2_host_store::artifacts::ArtifactStore;
+use goat2_host_store::artifacts::{ArtifactStore, ArtifactStoreConfig};
 use serde_json::Value;
 
 use crate::api::{ErrorCode, SurfaceResult};
@@ -30,6 +31,36 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Opens the store when the switch is on. A store that cannot open (another process owns it, a
+/// newer schema, an I/O error) leaves the host running without it.
+pub fn open_store(
+    enabled: bool,
+    data_dir: &Path,
+    host_id: &str,
+    limit_gib: u32,
+) -> Option<ArtifactStore> {
+    if !enabled {
+        return None;
+    }
+    match ArtifactStore::open(ArtifactStoreConfig::new(data_dir, host_id)) {
+        Ok((store, report)) => {
+            if report != Default::default() {
+                tracing::info!(?report, "artifact store recovered at open");
+            }
+            store.set_byte_limit(goat2_contracts::artifact_limit_bytes(limit_gib));
+            Some(store)
+        }
+        Err(error) => {
+            tracing::warn!(
+                code = error.code.as_str(),
+                detail = error.detail,
+                "artifact store is not available"
+            );
+            None
+        }
+    }
 }
 
 /// The links of this machine's artifacts, with their keys in the gateway's `secrets`; none when the
@@ -88,12 +119,17 @@ pub fn share_error(refused: ShareRefusal) -> CommandError {
     }
 }
 
+/// Whether what a chat, or an artifact without its chat, holds may go to a model
+/// (the Google Workspace AI-transfer policy).
+pub type MaySend = Box<dyn Fn(&ThreadId, &ModelSelection) -> bool + Send + Sync>;
+
 /// Turns `window.goat.ai` on for the artifacts this host renders.
 pub fn install_ai(
     render: &ArtifactRenderService,
     data_dir: &Path,
     providers: &Arc<Providers>,
     settings: &Arc<SettingsStore>,
+    may_send: MaySend,
 ) {
     let folder = data_dir.join("artifact-ai");
     let gate = ArtifactAiGate::open(&folder.join("ai.json"), Arc::new(now_ms));
@@ -101,6 +137,7 @@ pub fn install_ai(
         providers: providers.clone(),
         settings: settings.clone(),
         workdir: folder.join("workdir"),
+        may_send,
     };
     render.set_ai(Arc::new(gate), Arc::new(model));
 }
@@ -111,28 +148,43 @@ struct BackgroundModel {
     settings: Arc<SettingsStore>,
     /// Holds nothing; the driver runs in it.
     workdir: PathBuf,
+    may_send: MaySend,
 }
 
 impl BackgroundModel {
     fn refuse(code: Code, detail: &'static str) -> SnapshotError {
         SnapshotError { code, detail }
     }
+
+    fn none() -> SnapshotError {
+        Self::refuse(
+            Code::ProviderFailed,
+            "no background text model is available",
+        )
+    }
+
+    /// The background model, when it may receive what `holder` holds.
+    fn selected(&self, holder: &ThreadId) -> Result<ModelSelection, SnapshotError> {
+        let selection =
+            text_generation_route(&self.providers, &self.settings).ok_or_else(Self::none)?;
+        if !(self.may_send)(holder, &selection) {
+            return Err(Self::refuse(
+                Code::GoogleAiTransferBlocked,
+                "this artifact may hold Google Workspace data the model may not receive",
+            ));
+        }
+        Ok(selection)
+    }
 }
 
 #[async_trait::async_trait]
 impl ArtifactAiProvider for BackgroundModel {
-    fn model(&self) -> Result<String, SnapshotError> {
-        let none = || {
-            Self::refuse(
-                Code::ProviderFailed,
-                "no background text model is available",
-            )
-        };
-        let selection = text_generation_route(&self.providers, &self.settings).ok_or_else(none)?;
+    fn model(&self, holder: &ThreadId) -> Result<String, SnapshotError> {
+        let selection = self.selected(holder)?;
         let (factory, target, _) = self
             .providers
             .factory_for_start(selection.instance_id.as_str())
-            .map_err(|_| none())?;
+            .map_err(|_| Self::none())?;
         let declared = ArtifactCapabilities {
             ai: true,
             ..Default::default()
@@ -147,21 +199,16 @@ impl ArtifactAiProvider for BackgroundModel {
 
     async fn complete(
         &self,
+        holder: &ThreadId,
         capabilities: ArtifactCapabilities,
         prompt: String,
         schema: Option<Value>,
     ) -> Result<Value, SnapshotError> {
-        let none = || {
-            Self::refuse(
-                Code::ProviderFailed,
-                "no background text model is available",
-            )
-        };
-        let selection = text_generation_route(&self.providers, &self.settings).ok_or_else(none)?;
+        let selection = self.selected(holder)?;
         let (factory, target, _) = self
             .providers
             .factory_for_start(selection.instance_id.as_str())
-            .map_err(|_| none())?;
+            .map_err(|_| Self::none())?;
         std::fs::create_dir_all(&self.workdir)
             .map_err(|_| Self::refuse(Code::IoError, "the model's empty folder is missing"))?;
         let request = IsolatedCompletionRequest {

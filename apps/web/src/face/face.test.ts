@@ -19,11 +19,13 @@ describe("bot face engine (v1 goatBot)", () => {
   });
   it("places every member shape's eyes inside the 20-unit face box, left of right", () => {
     for (const shape of Object.keys(SHAPES)) {
-      const eyes = memberEyes(memberShapeId(shape));
-      expect(eyes.left, shape).toBeLessThan(eyes.right);
-      expect(eyes.left - 0.9, shape).toBeGreaterThan(2.5);
-      expect(eyes.right + 0.9, shape).toBeLessThan(21.5);
-      expect(eyes.y > 2 && eyes.y < 22, shape).toBe(true);
+      for (const state of STATES) {
+        const eyes = memberEyes(memberShapeId(shape), state);
+        expect(eyes.left, shape).toBeLessThan(eyes.right);
+        expect(eyes.left - 0.9, shape).toBeGreaterThan(2.5);
+        expect(eyes.right + 0.9, shape).toBeLessThan(21.5);
+        expect(eyes.y > 2 && eyes.y < 22, shape).toBe(true);
+      }
     }
   });
   it("reads a bot's state from its activity: running works, connecting handshakes, an open ask waits, the person's message is read", () => {

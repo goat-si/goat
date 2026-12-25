@@ -13,7 +13,7 @@ export interface BotChatTabRow {
   readonly unread: boolean;
 }
 
-type TabsOf = Pick<BotProfile, "sessionThreadId" | "name"> & { readonly chatTabs?: BotProfile["chatTabs"] };
+export type TabsOf = Pick<BotProfile, "sessionThreadId" | "name"> & { readonly chatTabs?: BotProfile["chatTabs"] };
 
 /** The open chats in tab order: the session thread first, then the open chat tabs. */
 export function openBotChats(bot: TabsOf): string[] {

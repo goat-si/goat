@@ -11,5 +11,6 @@
   "artifactAi.paused": "모든 아티팩트의 AI가 일시 중지됐어요.",
   "artifactAi.resume": "다시 시작",
   "artifactAi.stop": "끄기",
-  "artifactAi.unavailable": "이 페이지는 AI를 쓸 수 있지만, 이 기기에 준비된 모델이 없어요."
+  "artifactAi.unavailable": "이 페이지는 AI를 쓸 수 있지만, 이 기기에 준비된 모델이 없어요.",
+  "artifactAi.workspaceData": "이 페이지에 Google Workspace 데이터가 있을 수 있어서, 이 기기의 AI 모델에 보낼 수 없어요."
 }

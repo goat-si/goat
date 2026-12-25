@@ -55,3 +55,22 @@ Observed on this branch after merging goat2 `68d8a40444`:
 - A setting for the public address (environment variable only), a share status for agents, links while the machine is offline.
 - NOT RUN: a link behind a real public address, and `window.goat.ai` against a real model.
 
+
+## Second merge with goat2 (`b4432d48e7`)
+
+Two files conflicted: `artifact_render/mod.rs` (the lockdown script moved to its own module upstream, the
+bridge scripts moved to `bootstrap.rs` here) and `artifacts_mcp.rs` (two new tests at the same place).
+Both sides are kept, with one copy of the lockdown.
+
+Two upstream changes also applied to code of this branch that did not conflict:
+
+- **Google Workspace AI-transfer policy (#7355).** `window.goat.ai` sent prompts to the background model
+  without asking the policy. It now asks before each call, about the exact model it will use. The artifact
+  counts as holding what its chat holds, or the mark kept when the chat is gone. A refused call answers
+  `google_ai_transfer_blocked`, spends nothing, and the bar says why. A test goes through the installed
+  bridge of a real host with a marked chat, a clean chat, no chat, a deleted chat, and after consent.
+- **Child frames in offline sandboxes (#7353).** The guest page of a share link now also renames
+  declarative shadow roots, so the frame guard sees into them.
+
+Sharing by link is a person's own action after a review and sends nothing to a model, so the policy does not
+apply to it. `open_store` moved to `goat2-host-ports` to keep `goat2-host-core` below its line ceiling.

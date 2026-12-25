@@ -1,5 +1,7 @@
 package si.goat.mobile
 
+import si.goat.mobile.PerfFSupport.IsolatedComposeHost
+import si.goat.mobile.testsupport.mainSource
 import android.graphics.Bitmap
 import android.os.Looper
 import androidx.activity.ComponentActivity
@@ -102,16 +104,6 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
 class PerfFBotsAndImagesTest {
-
-    private fun mainSource(relativeUnderMobile: String): String {
-        val relative = "src/main/java/si/goat/mobile/$relativeUnderMobile"
-        val file = listOf(
-            File(relative),
-            File("app/$relative"),
-            File("apps/mobile-android/app/$relative"),
-        ).firstOrNull { it.isFile } ?: error("Missing source file: $relative")
-        return file.readText()
-    }
 
     private fun samplePngBytes(w: Int = 8, h: Int = 8): ByteArray {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -605,76 +597,4 @@ class PerfFBotsAndImagesTest {
         UnifiedMediaCache.clearAll()
     }
 
-    @Test
-    fun perfF_7_mediaStudioDrawPhaseShimmerAndOnStopPollPause() {
-        val tilesSrc = mainSource("features/media/studio/MediaStudioTiles.kt")
-        assertTrue(
-            "MediaStudioTiles shimmer must read animated alpha in draw phase (drawBehind / graphicsLayer)",
-            tilesSrc.contains("drawBehind"),
-        )
-        assertFalse(
-            "MediaStudioTiles must not return raw Float from rememberShimmerAlpha() and recompose on every frame",
-            tilesSrc.contains("private fun rememberShimmerAlpha(): Float"),
-        )
-
-        val screenSrc = mainSource("features/media/studio/MediaStudioScreen.kt")
-        assertTrue(
-            "MediaStudioScreen polling must pause on ON_STOP via repeatOnLifecycle(Lifecycle.State.STARTED)",
-            screenSrc.contains("repeatOnLifecycle(Lifecycle.State.STARTED)"),
-        )
-    }
-
-    @Test
-    fun perfF_8_decodeBase64StrictHoistsLookupTable() {
-        val waveSrc = mainSource("features/liveview/overlay/LiveWave11FServices.kt")
-        val fnBody = waveSrc.substringAfter("fun decodeBase64Strict(").substringBefore("private class LiveWave11FThreadServices")
-        assertFalse(
-            "decodeBase64Strict must not allocate IntArray(128) on every preview frame",
-            fnBody.contains("IntArray(128)"),
-        )
-        assertArrayEquals("hello world".toByteArray(), decodeBase64Strict("aGVsbG8gd29ybGQ="))
-        assertArrayEquals("hello world".toByteArray(), decodeBase64Strict(" aGVs\nbG8g d29ybGQ= "))
-        assertArrayEquals(byteArrayOf(0xFB.toByte(), 0xFF.toByte(), 0xBF.toByte()), decodeBase64Strict("-_-_"))
-        assertNull(decodeBase64Strict(""))
-        assertNull(decodeBase64Strict("abcde"))
-        assertNull(decodeBase64Strict("!!!!"))
-    }
-
-    private class IsolatedComposeHost(val activity: ComponentActivity) {
-        private val frameClock = BroadcastFrameClock()
-        private val parentJob = Job()
-        private val scope = CoroutineScope(parentJob + Dispatchers.Unconfined + frameClock)
-        private val recomposer = Recomposer(scope.coroutineContext)
-        private var frameTimeNanos = 0L
-
-        init {
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                recomposer.runRecomposeAndApplyChanges()
-            }
-        }
-
-        fun setContent(content: @Composable () -> Unit) {
-            val view = ComposeView(activity).apply {
-                setParentCompositionContext(recomposer)
-                setContent(content)
-            }
-            activity.setContentView(view)
-            pumpFrames()
-        }
-
-        fun pumpFrames(count: Int = 6) {
-            val looper = shadowOf(Looper.getMainLooper())
-            repeat(count) {
-                Snapshot.sendApplyNotifications()
-                frameTimeNanos += 16_000_000L
-                frameClock.sendFrame(frameTimeNanos)
-                looper.idle()
-            }
-        }
-
-        fun close() {
-            recomposer.cancel()
-            parentJob.cancel()
-        }
-    }
 }

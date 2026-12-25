@@ -1107,6 +1107,7 @@ async fn a_start_that_ends_before_its_turn_is_accepted_frees_the_critical_slot()
             req_id: "r".into(),
             client_request_id: "stop-first".into(),
             thread_id: first.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();
@@ -1387,6 +1388,7 @@ async fn a_thread_stopped_while_held_by_pressure_no_longer_reads_as_waiting() {
             req_id: "r".into(),
             client_request_id: "stop-held".into(),
             thread_id: held.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();
@@ -1488,6 +1490,7 @@ async fn a_stop_while_held_wakes_the_admission_feed_at_once() {
             req_id: "r".into(),
             client_request_id: "stop-held".into(),
             thread_id: held.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();

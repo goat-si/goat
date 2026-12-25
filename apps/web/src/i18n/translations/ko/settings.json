@@ -216,7 +216,7 @@
   "settings.connectors.vaultValueLabel": "쓰기 전용 값",
   "settings.connectors.vaultWriteOnlyPlaceholder": "비밀값 입력 (저장 후 다시 표시되지 않음)",
   "settings.fleet.backToFleet": "플릿으로 돌아가기",
-  "settings.fleet.machineDetailsTitle": "머신 세부 정보 및 컨트롤 플레인",
+  "settings.fleet.machineDetailsTitle": "기기 세부 정보 및 컨트롤 플레인",
   "settings.listDetail.backTo": "{list} 목록으로 돌아가기",
   "settings.nav.ariaLabel": "설정",
   "settings.nav.backDefault": "뒤로",

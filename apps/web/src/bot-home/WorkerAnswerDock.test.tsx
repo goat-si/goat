@@ -3,6 +3,7 @@
 // the thread uses, on this machine or on the worker's own; without an answerable request the panel says where to answer.
 import { act } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { DOCK_PANELS } from "../dock/deferredDockPanels.tsx";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { keptDocks, resetKeptRequestDocksForTests } from "../dock/keptDocks.ts";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
@@ -15,6 +16,9 @@ import { useComposerDock } from "../requests/useDock.tsx";
 import { type BotChatTestTransport, connectedClient, installTimelineDomShims, makeBotCard, mountWithHost } from "./botChatTestHarness.tsx";
 import { WorkerPanel } from "./WorkerPanel.tsx";
 import { SecretRequestCard } from "../secrets/deferredSecretRequestCard.tsx";
+
+// Loaded ahead, as the idle page does (markdownPrewarm.ts).
+beforeAll(async () => { await Promise.all(DOCK_PANELS.map((part) => part.preload())); });
 
 // Its chunk loads after the first frame in the app.
 beforeAll(() => SecretRequestCard.preload());

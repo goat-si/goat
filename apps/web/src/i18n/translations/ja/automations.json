@@ -1,5 +1,6 @@
 {
   "automations.action.enableAria": "{title} を有効にする",
+  "automations.action.pauseAll": "すべて一時停止",
   "automations.action.pauseAria": "{title} を一時停止",
   "automations.action.runNowAria": "{title} を今すぐ実行",
   "automations.cadence.everyDay": "毎日",

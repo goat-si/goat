@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.mainSource
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -80,58 +81,6 @@ class Beta17SilentWireCardsDiagTest {
         Dispatchers.resetMain()
     }
 
-    private fun mainSource(relativeUnderMobile: String): String {
-        val relative = "src/main/java/si/goat/mobile/$relativeUnderMobile"
-        val file = listOf(
-            File(relative),
-            File("app/$relative"),
-            File("apps/mobile-android/app/$relative"),
-        ).firstOrNull { it.isFile } ?: error("Missing source file: $relative")
-        return file.readText()
-    }
-
-    private fun makeRuntime(
-        hosts: List<PersistedPairedHost>,
-        bridge: FakeNativeClientBridge,
-        dispatcher: kotlinx.coroutines.CoroutineDispatcher,
-        clockMs: () -> Long,
-    ): LiveGoatCoreClientRuntime {
-        val hostsById = hosts.associateBy { it.environmentId }
-        val workspace = MutableStateFlow(
-            WorkspaceSnapshot(
-                connectionState = CoreConnectionState.Disconnected,
-                activeEnvironmentName = hosts.firstOrNull()?.label,
-                accountInitial = "G",
-                needsYouCount = 0,
-                bots = emptyList(),
-                threads = emptyList(),
-                inboxItems = emptyList(),
-                librarySections = emptyList(),
-                hosts = hosts.mapIndexed { idx, h ->
-                    HostConnectionSummary(
-                        id = h.environmentId,
-                        name = h.label,
-                        routeKind = h.routeKind,
-                        endpointSummary = "Relay",
-                        isActive = idx == 0,
-                        isOnline = false,
-                    )
-                },
-            ),
-        )
-        return LiveGoatCoreClientRuntime(
-            penChannel = PenChannel.RELEASE,
-            bridge = bridge,
-            workspaceFlow = workspace,
-            pairingFlow = MutableStateFlow(PreviewGoatCoreClient().pairingState.value),
-            threadFlows = ConcurrentHashMap(),
-            streamingDeltaFlows = ConcurrentHashMap(),
-            hostLookup = { hostsById[it] },
-            allHostsProvider = { hosts },
-            ioDispatcher = dispatcher,
-            clockMs = clockMs,
-        )
-    }
 
     // -------------------------------------------------------------------------
     // [Android P0-3] LiveThreadCardParser canonical workspace + canOpenTerminal

@@ -53,6 +53,11 @@ generation launches (`--tools ""`, `--strict-mcp-config`, `--permission-mode don
 managed MCP configuration exists on the machine, Claude omits `--strict-mcp-config` and the proof answers
 `mcp_servers: true`, so the bridge refuses it there.
 
+The host also asks the Google Workspace AI-transfer policy before each call, about the exact model it is
+about to use. An artifact counts as holding what its chat holds, or the mark kept for it when that chat is
+gone. A model that may not receive this data is refused (`google_ai_transfer_blocked`) before any call, and
+the bar over the artifact says why.
+
 ### 3.1 `window.goat.ai`
 
 An HTML artifact that declares `ai` gets `complete(prompt)`, `json(prompt, schema)` and `limits()`. The frame sends a call
