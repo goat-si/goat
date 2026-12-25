@@ -35,6 +35,7 @@ impl PeerDialer for Dialer {
     }
     async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
         let owner = self.owners.lock().unwrap().pop_front();
+        // discipline-allow: test-fixed-sleep the clock is paused, so no real time passes
         tokio::time::sleep(DIAL).await;
         let owner = owner.ok_or_else(|| RemoteDialError::Unreachable("gone".into()))?;
         let (client, server) = tokio::io::duplex(1 << 16);
@@ -70,6 +71,7 @@ async fn serve(owner: Owner, stream: tokio::io::DuplexStream) {
             return;
         }
         Owner::Deaf(wait) => {
+            // discipline-allow: test-fixed-sleep the clock is paused, so no real time passes
             tokio::time::sleep(DIAL + wait).await;
             let _ = ws.send(Message::Text(answer.to_string().into())).await;
         }
@@ -104,6 +106,7 @@ async fn open(owners: &[Owner]) -> (Value, Duration, usize) {
     // The pool is shared with the other tests of this process, and a connection that closes there lets go of its id.
     let conn = crate::ws::next_live_view_conn_id();
     warm_thread::hold(&dialer, conn, &machine(), true);
+    // discipline-allow: test-fixed-sleep the clock is paused, so no real time passes
     tokio::time::sleep(DIAL * 2).await;
     let (queue, mut frames) = mpsc::unbounded_channel();
     let frame = serde_json::from_value(
@@ -123,6 +126,7 @@ async fn open(owners: &[Owner]) -> (Value, Duration, usize) {
     let first = frames.recv().await.unwrap().into_text();
     let took = start.elapsed();
     // Longer than a silent spare would have.
+    // discipline-allow: test-fixed-sleep the clock is paused, so no real time passes
     tokio::time::sleep(DIAL * 2).await;
     forward.abort();
     warm_thread::hold(&dialer, conn, &machine(), false);
