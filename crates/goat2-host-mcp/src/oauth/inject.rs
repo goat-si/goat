@@ -168,7 +168,14 @@ impl McpOAuthBroker {
                 tracing::warn!(server = %server.name, "no host MCP endpoint for the OAuth gateway; leaving the server out");
                 return false;
             };
-            let token = self.mint_gateway_token(session.thread_id, &server.name, url, headers);
+            let short_lists = !goat2_host_gateway::mcp_servers::lazy::defers_mcp_tools(driver_kind);
+            let token = self.mint_session_token(
+                session.thread_id,
+                &server.name,
+                url,
+                headers,
+                short_lists,
+            );
             if let Some(guard) = approval_values.register(&token) {
                 guards.push(guard);
             }

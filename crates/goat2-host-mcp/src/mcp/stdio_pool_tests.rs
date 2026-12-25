@@ -17,7 +17,7 @@ fn mock_mcp_script() -> &'static str {
     r#"
 while IFS= read -r line; do
   [ -z "$line" ] && continue
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\("[^"]*"\|[0-9][0-9]*\).*/\1/p')
+  id=$(printf '%s' "$line" | sed -n -e 's/.*"id":\("[^"]*"\).*/\1/p' -e 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
   tag=$(printf '%s' "$line" | sed -n 's/.*"tag":"\([^"]*\)".*/\1/p')
   case "$method" in
@@ -34,6 +34,36 @@ while IFS= read -r line; do
   esac
 done
 "#
+}
+
+/// macOS has a BSD `sed`, where `\|` is no alternation: the scripts then read an empty id and every call timed out.
+/// `--posix` turns the GNU extensions off, so this fails on Linux too when a script needs one.
+#[cfg(target_os = "linux")]
+#[test]
+fn mock_scripts_read_ids_with_posix_sed_only() {
+    let script = mock_mcp_script();
+    let read_id = script
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("id="))
+        .expect("the script reads an id");
+    let strict = read_id.replace("| sed ", "| sed --posix ");
+    assert_ne!(strict, read_id);
+    for (line, id) in [
+        (json!({"id": "goat-7", "method": "ping"}), r#""goat-7""#),
+        (json!({"id": 42, "method": "ping"}), "42"),
+    ] {
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &format!(r#"id={strict}; printf '%s' "$id""#)])
+            .env("line", line.to_string())
+            .output()
+            .expect("run sh");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), id, "{line}");
+    }
+    assert_eq!(
+        include_str!("stdio_pool_tests.rs").matches(read_id).count(),
+        3,
+        "every fake server reads its id the same way"
+    );
 }
 
 #[cfg(unix)]
@@ -512,7 +542,7 @@ async fn child_env_is_cleared_so_unrelated_host_env_is_not_inherited() {
     let probe_script = r#"
 while IFS= read -r line; do
   [ -z "$line" ] && continue
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\("[^"]*"\|[0-9][0-9]*\).*/\1/p')
+  id=$(printf '%s' "$line" | sed -n -e 's/.*"id":\("[^"]*"\).*/\1/p' -e 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   printf '{"jsonrpc":"2.0","id":%s,"result":{"home":"%s","allowed":"%s"}}\n' "$id" "${HOME:-}" "${ALLOWED_VAR:-}"
 done
 "#;
@@ -554,7 +584,7 @@ async fn timed_out_request_removes_pending_entry_and_dead_slot_fails_registratio
     let script = r#"
 while IFS= read -r line; do
   [ -z "$line" ] && continue
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\("[^"]*"\|[0-9][0-9]*\).*/\1/p')
+  id=$(printf '%s' "$line" | sed -n -e 's/.*"id":\("[^"]*"\).*/\1/p' -e 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
   if [ "$method" = "drop_reply" ]; then
     continue

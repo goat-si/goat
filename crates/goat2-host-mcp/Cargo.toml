@@ -20,7 +20,11 @@ layer = 5
 test-support = []
 
 [dependencies]
+# Short tool lists, shared with the lazy-stdio proxy.
+goat2-acp-mcp-bridge.workspace = true
 goat2-contracts.workspace = true
+# The parser of MCP form requests.
+goat2-engine-acp.workspace = true
 goat2-engine-api.workspace = true
 goat2-host-assets.workspace = true
 # storage.usage / storage.clean: the data-dir storage guard and its host.jsonl audit line.
@@ -66,7 +70,6 @@ uuid.workspace = true
 [dev-dependencies]
 # Keeps the tests' secret vault in memory, away from the system keyring.
 goat2-host-testkit.workspace = true
-goat2-engine-acp.workspace = true
 goat2-engine-claude.workspace = true
 goat2-engine-sdk.workspace = true
 goat2-host-mcp-catalog = { workspace = true, features = ["test-support"] }

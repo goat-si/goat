@@ -31,6 +31,7 @@ mod issuer;
 mod lifecycle;
 mod private_content;
 mod records;
+mod server_requests;
 mod tiers;
 
 const REDIRECT: &str = "http://127.0.0.1:4999/api/mcp/oauth/callback";
@@ -88,6 +89,11 @@ struct Fake {
     mcp_body_override: Mutex<Option<(StatusCode, String)>>,
     /// The last request body of the MCP endpoint.
     last_mcp_body: Mutex<String>,
+    /// Answers requests with this event stream. true: the stream stays open after it.
+    mcp_events: Mutex<Option<(String, bool)>>,
+    /// Answers to the server's own requests, as the MCP endpoint got them: (session id, message).
+    mcp_answers: Mutex<Vec<(String, Value)>>,
+    mcp_answered: tokio::sync::Notify,
 }
 
 type S = Arc<Fake>;
@@ -115,6 +121,25 @@ async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
     *s.last_mcp_body.lock().unwrap() = body.clone();
     if let Some((status, challenge)) = s.mcp_challenge_override.lock().unwrap().clone() {
         return (status, [(header::WWW_AUTHENTICATE, challenge)]).into_response();
+    }
+    let message: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    if message.is_object() && message.get("method").is_none() {
+        let session = headers.get("mcp-session-id").and_then(|v| v.to_str().ok());
+        let session = session.unwrap_or("").to_owned();
+        s.mcp_answers.lock().unwrap().push((session, message));
+        s.mcp_answered.notify_one();
+        return StatusCode::ACCEPTED.into_response();
+    }
+    if let Some((text, open)) = s.mcp_events.lock().unwrap().clone() {
+        use futures_util::StreamExt as _;
+        let first = futures_util::stream::iter([Ok::<_, std::io::Error>(text)]);
+        let rest = if open {
+            futures_util::stream::pending().boxed()
+        } else {
+            futures_util::stream::empty().boxed()
+        };
+        let body = axum::body::Body::from_stream(first.chain(rest));
+        return ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response();
     }
     if let Some((status, body)) = s.mcp_body_override.lock().unwrap().clone() {
         return (status, [(header::CONTENT_TYPE, "application/json")], body).into_response();

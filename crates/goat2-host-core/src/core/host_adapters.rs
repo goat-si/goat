@@ -65,7 +65,7 @@ impl goat2_engine_api::SignInEnvironmentStore for SignInValues {
     }
 }
 
-pub(super) struct HostInteractiveUiPolicy(pub(super) Weak<Inner>);
+pub struct HostInteractiveUiPolicy(pub Weak<Inner>);
 impl InteractiveUiPolicy for HostInteractiveUiPolicy {
     fn check_thread(&self, thread_id: &ThreadId) -> UiElig {
         let Some(inner) = self.0.upgrade() else {

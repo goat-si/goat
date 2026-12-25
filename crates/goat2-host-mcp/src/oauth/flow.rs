@@ -625,6 +625,9 @@ impl McpOAuthBroker {
                 self.register_live_secret(&format!("oauth:{}:refresh", p.storage_key), rt);
             }
         }
+        if let Some(prompts) = self.thread_prompts() {
+            prompts.signed_in(&p.server, p.account_id.as_deref());
+        }
         // P1-7: Mark account authenticated, then run live `tools/list` host verification to
         // populate tool metadata and transition `NeedsAuth -> Connected` (or `NeedsReconsent`).
         // Never falsely promote a connector to `Connected` without verified `tools/list`, and

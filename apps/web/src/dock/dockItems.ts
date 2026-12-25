@@ -76,6 +76,20 @@ export function toSecretHostFacts(
   };
 }
 
+export interface McpSignInTarget {
+  readonly server: string;
+  readonly accountId?: string | undefined;
+  readonly moreAccess?: boolean | undefined;
+}
+
+/** The sign-in a handoff asks for, when it is one of an external MCP server. */
+export function mcpSignInTarget(entry: Goat2DockHandoffEntry | null): McpSignInTarget | null {
+  const target = entry?.handoff.target;
+  // A kind of a newer host has free fields, so the name of the kind alone does not type the rest.
+  if (target?.kind !== "mcp_sign_in" || !("server" in target) || typeof target.server !== "string") return null;
+  return target as McpSignInTarget;
+}
+
 export function toDockHandoff(
   threadId: string,
   entry: Goat2DockHandoffEntry,

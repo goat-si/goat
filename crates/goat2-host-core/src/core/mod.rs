@@ -23,7 +23,7 @@ pub use facade_access::WeakHost;
 mod folder_status;
 pub(crate) mod fork;
 pub(crate) mod handoff;
-mod host_adapters;
+pub mod host_adapters;
 mod host_background;
 pub mod host_bot;
 pub mod host_files;

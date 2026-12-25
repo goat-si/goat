@@ -10,6 +10,7 @@ pub mod event_spool;
 pub mod lazy_stdio;
 /// Tells GOAT when an agent holds GOAT's tools.
 pub mod ready;
+pub mod tool_catalog;
 
 use serde_json::{Value, json};
 use std::{

@@ -21,9 +21,13 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::credential::{ConfiguredHeader, UpstreamCredential};
+use super::host_call::HostCall;
+use super::message_filter::{EventReader, MessageFilter, event_data};
 use super::refresh::TokenFailure;
 use super::refusal_text::{self, server_label};
+use super::server_requests::{self, PromptReach, ServerSession, SignInNeed};
 use super::{McpOAuthBroker, random_token};
+use goat2_acp_mcp_bridge::tool_catalog::{self, DescribeCall};
 
 /// Prefix of every gateway token.
 pub const GATEWAY_TOKEN_PREFIX: &str = "g2gw_";
@@ -120,6 +124,10 @@ pub struct GatewayGrant {
     pub headers: BTreeMap<String, String>,
     /// The server's configured `Authorization` header. Only [McpOAuthBroker::upstream_credential] reads it.
     pub(super) configured: Option<Arc<ConfiguredHeader>>,
+    /// The server's requests in this session.
+    pub(super) session: Arc<ServerSession>,
+    /// Large tool lists reach the engine in their short form.
+    pub(super) short_lists: bool,
 }
 
 impl std::fmt::Debug for GatewayGrant {
@@ -188,6 +196,18 @@ impl McpOAuthBroker {
         upstream_url: &str,
         headers: &BTreeMap<String, String>,
     ) -> String {
+        self.mint_session_token(thread_id, server, upstream_url, headers, false)
+    }
+
+    /// [Self::mint_gateway_token], with short_lists for an engine that puts every listed tool into its prompt.
+    pub(super) fn mint_session_token(
+        &self,
+        thread_id: &str,
+        server: &str,
+        upstream_url: &str,
+        headers: &BTreeMap<String, String>,
+        short_lists: bool,
+    ) -> String {
         let token = format!("{GATEWAY_TOKEN_PREFIX}{}", random_token());
         let configured = headers
             .iter()
@@ -209,6 +229,8 @@ impl McpOAuthBroker {
                     upstream_url: upstream_url.to_owned(),
                     headers,
                     configured,
+                    session: Arc::default(),
+                    short_lists,
                 },
             );
         token
@@ -221,6 +243,16 @@ impl McpOAuthBroker {
             .by_key
             .get(&(thread_id.to_owned(), server.to_owned()))?;
         grants.by_hash.get(hash)?.configured.clone()
+    }
+
+    /// Whether the token of this session still opens the gateway.
+    pub(super) fn is_live(&self, grant: &GatewayGrant) -> bool {
+        let grants = self.grants.lock().unwrap_or_else(|e| e.into_inner());
+        grants
+            .by_key
+            .get(&(grant.thread_id.clone(), grant.server.clone()))
+            .and_then(|hash| grants.by_hash.get(hash))
+            .is_some_and(|live| Arc::ptr_eq(&live.session, &grant.session))
     }
 
     /// Drops every gateway token of a thread (its MCP grants were revoked).
@@ -717,7 +749,7 @@ impl McpOAuthBroker {
 pub fn gateway_router(broker: Arc<McpOAuthBroker>) -> Router {
     let _ = broker.shared.set(Arc::downgrade(&broker));
     Router::new()
-        .route("/mcp/gateway/{server}", axum::routing::any(handle_gateway))
+        .route("/mcp/gateway/{server}", axum::routing::any(serve_gateway))
         .with_state(broker)
 }
 
@@ -742,6 +774,13 @@ fn sign_in_message(server: &str) -> String {
     )
 }
 
+/// Marks an answer that asks for a sign-in, so the thread shows the card for it.
+#[derive(Clone)]
+struct AsksSignIn {
+    account_id: Option<String>,
+    missing_scope: bool,
+}
+
 /// A JSON-RPC error for the request's id (or every id in a batch) when present, else 401.
 fn sign_in_required_with_challenge(
     server: &str,
@@ -756,7 +795,13 @@ fn sign_in_required_with_challenge(
     let action = challenge
         .map(|c| c.reauth_action(server, account_id))
         .unwrap_or_else(|| super::challenge::McpOAuthReauthAction::sign_in(server, account_id));
-    gateway_auth_error_response(server, body, reason, message, Some(action), challenge)
+    let mut resp =
+        gateway_auth_error_response(server, body, reason, message, Some(action), challenge);
+    resp.extensions_mut().insert(AsksSignIn {
+        account_id: account_id.map(str::to_owned),
+        missing_scope: challenge.is_some_and(|c| c.is_insufficient_scope()),
+    });
+    resp
 }
 
 /// Largest message of a sign-in error, which leaves room for the action beside it.
@@ -896,10 +941,10 @@ fn insufficient_scope_message(server: &str, scopes: &[String]) -> String {
     }
 }
 
-fn sign_in_required(server: &str, body: &[u8]) -> Response {
+fn sign_in_required(server: &str, account_id: Option<&str>, body: &[u8]) -> Response {
     sign_in_required_with_challenge(
         server,
-        None,
+        account_id,
         body,
         "mcp_oauth_sign_in_required",
         sign_in_message(server),
@@ -932,13 +977,40 @@ fn has_misspelled_call_key(item: &Value) -> bool {
     misspelled(Some(item), &["method", "params"]) || misspelled(item.get("params"), &["name"])
 }
 
-async fn handle_gateway(
+/// [handle_gateway], and the sign-in card for an answer that asks for one.
+async fn serve_gateway(
     State(broker): State<Arc<McpOAuthBroker>>,
     Path(server): Path<String>,
     method: Method,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    let grant = bearer_grant(&broker, &headers);
+    let mut resp = handle_gateway(&broker, &server, method, headers, body).await;
+    if let (Some(grant), Some(asks)) = (grant, resp.extensions_mut().remove::<AsksSignIn>()) {
+        broker.sign_in_needed(SignInNeed {
+            thread_id: grant.thread_id,
+            server: grant.server,
+            account_id: asks.account_id,
+            missing_scope: asks.missing_scope,
+        });
+    }
+    resp
+}
+
+fn bearer_grant(broker: &McpOAuthBroker, headers: &HeaderMap) -> Option<GatewayGrant> {
+    let token = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    broker.gateway_grant(token.strip_prefix("Bearer ")?)
+}
+
+async fn handle_gateway(
+    broker: &Arc<McpOAuthBroker>,
+    server: &str,
+    method: Method,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let server = server.to_owned();
     if headers.contains_key(header::ORIGIN) {
         return refusal(
             StatusCode::FORBIDDEN,
@@ -949,12 +1021,7 @@ async fn handle_gateway(
     if !matches!(method, Method::POST | Method::GET | Method::DELETE) {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
-    let Some(grant) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .and_then(|t| broker.gateway_grant(t))
-    else {
+    let Some(grant) = bearer_grant(broker, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     if grant.server != server {
@@ -1007,7 +1074,7 @@ async fn handle_gateway(
     };
     // D5 & fail-whole JSON-RPC batch enforcement BEFORE any upstream dispatch.
     // Fail closed on malformed JSON for POST or non-empty request bodies (never skip policy!).
-    let parsed_json: Option<Value> = if body.is_empty() && method != Method::POST {
+    let mut parsed_json: Option<Value> = if body.is_empty() && method != Method::POST {
         None
     } else {
         match serde_json::from_slice::<Value>(&body) {
@@ -1022,6 +1089,66 @@ async fn handle_gateway(
             }
         }
     };
+    let session = grant.session.clone();
+    // What the engine answers to a request of the server. Only one the gateway handed on has an answer.
+    let answers = match &parsed_json {
+        Some(Value::Array(items)) => items.iter().any(server_requests::is_answer),
+        Some(message) => server_requests::is_answer(message),
+        None => false,
+    };
+    if answers
+        && !parsed_json
+            .as_ref()
+            .is_some_and(|message| server_requests::admit_answer(&session, message))
+    {
+        return refusal(
+            StatusCode::BAD_REQUEST,
+            "mcp_gateway_unexpected_answer",
+            format!("'{shown}' has no open request with this id for the agent to answer."),
+        );
+    }
+    // A goat_describe_tools call is a new tools/list request from here on, so every check and the sign-in apply to that.
+    let mut described: Option<(Value, DescribeCall)> = None;
+    if grant.short_lists && !session.describe_name_taken() {
+        match &parsed_json {
+            Some(Value::Array(items))
+                if items
+                    .iter()
+                    .any(|i| tool_catalog::describe_call(i).is_some()) =>
+            {
+                return refusal(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_json_rpc",
+                    format!("Call '{}' on its own.", tool_catalog::DESCRIBE_TOOL),
+                );
+            }
+            Some(message) => {
+                described = tool_catalog::describe_call(message)
+                    .and_then(|call| Some((message.get("id")?.clone(), call)));
+            }
+            None => {}
+        }
+    }
+    if let Some((id, _)) = &described {
+        parsed_json = Some(json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"}));
+    }
+    if let Some(message) = parsed_json
+        .as_mut()
+        .filter(|m| m.get("method").and_then(Value::as_str) == Some("initialize"))
+    {
+        let prompts = broker.thread_prompts();
+        let reach = prompts.map_or(PromptReach::Never, |p| p.reach(&grant.thread_id));
+        server_requests::offer_capabilities(
+            message,
+            reach,
+            prompts.is_some_and(|p| p.can_complete()),
+        );
+        body = Bytes::from(message.to_string());
+    } else if (answers || described.is_some())
+        && let Some(message) = &parsed_json
+    {
+        body = Bytes::from(message.to_string());
+    }
     let requested_account = headers
         .get("x-goat-connector-account")
         .and_then(|v| v.to_str().ok())
@@ -1121,7 +1248,10 @@ async fn handle_gateway(
     // right before the request is sent upstream.
     let mut dispatch_receipts: Vec<super::gateway_tiers::DispatchReceipt> = Vec::new();
 
-    if let Some(ref payload) = parsed_json {
+    // The checks below read methods and tools, which an answer has none of.
+    if let Some(ref payload) = parsed_json
+        && !answers
+    {
         let items: Vec<&Value> = match payload {
             Value::Array(arr) if !arr.is_empty() => arr.iter().collect(),
             Value::Object(_) => vec![payload],
@@ -1432,7 +1562,7 @@ async fn handle_gateway(
                     .filter(|s| !s.is_empty());
                 let resolved_draft = if let Some(did) = draft_id {
                     resolve_upstream_draft_for_url(
-                        &broker,
+                        broker,
                         &grant.upstream_url,
                         &server,
                         active_account.as_deref(),
@@ -1613,7 +1743,9 @@ async fn handle_gateway(
         .await
     {
         Ok(credential) => credential,
-        Err(TokenFailure::Refused(_)) => return sign_in_required(&server, &body),
+        Err(TokenFailure::Refused(_)) => {
+            return sign_in_required(&server, active_account.as_deref(), &body);
+        }
         Err(TokenFailure::Transient) => return refresh_unavailable(&server),
         Err(TokenFailure::AuthModeConflict) => {
             return refusal(
@@ -1640,8 +1772,18 @@ async fn handle_gateway(
             goat2_host_ports::connectors::provenance::TurnProvenanceSource::ExternalToolOutput,
         );
     }
+    let call = HostCall {
+        broker: broker.clone(),
+        grant: grant.clone(),
+        account_id: active_account.clone(),
+        needs_no_sign_in: is_non_oauth_managed,
+        registered: broker
+            .connectors_service()
+            .is_some_and(|svc| svc.registry.get(&server).is_some()),
+        headers: HostCall::session_headers(&headers),
+    };
     let up = Upstream {
-        broker: &broker,
+        broker,
         grant: &grant,
         policy,
         method: &method,
@@ -1799,7 +1941,8 @@ async fn handle_gateway(
             .connectors_service()
             .map(|svc| svc.cached_tool_meta_for_account(&server, active_account.as_deref()))
             .unwrap_or_default();
-        let replay_safe = parsed_json.as_ref().is_some_and(|payload| {
+        // An answer the server refused with 401 reached nothing, and the engine cannot send it again.
+        let replay_safe = answers || parsed_json.as_ref().is_some_and(|payload| {
             goat2_host_ports::connectors::scope::BotScopeEvaluator::is_host_verified_replay_safe_on_401(
                 &server,
                 &tool_meta,
@@ -1927,27 +2070,45 @@ async fn handle_gateway(
             .any(|i| i.get("method").and_then(Value::as_str) == Some("tools/list")),
         _ => false,
     });
-    if lists_tools && !blocked.is_empty() {
-        let event_stream = resp
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.starts_with("text/event-stream"));
-        if event_stream {
-            return stream_back_with(
-                resp,
-                Some(goat2_host_ports::connectors::scope::SseToolListFilter::new(
-                    blocked,
-                )),
-            );
-        }
-        return strip_blocked_back(resp, &blocked).await;
+    let blocked = if lists_tools { blocked } else { Vec::new() };
+    if let Some((id, describe)) = described {
+        return describe_answer(resp, &call, id, describe, &blocked).await;
     }
-    stream_back(resp)
+    // Only a request of its own is shortened, since the pages of a list are read one by one.
+    let short_list = parsed_json
+        .as_ref()
+        .filter(|m| m.is_object() && lists_tools && grant.short_lists)
+        .filter(|_| !session.describe_name_taken())
+        .map(|m| m.pointer("/params/cursor").is_none_or(Value::is_null));
+    let filter = MessageFilter::new(call, blocked, short_list);
+    if is_event_stream(&resp) {
+        stream_back(resp, Some(filter))
+    } else if is_json(&resp) {
+        json_back(resp, filter).await
+    } else {
+        stream_back(resp, None)
+    }
 }
 
-/// [stream_back] for a `tools/list` answer with Blocked tools removed (buffered, same cap).
-async fn strip_blocked_back(resp: reqwest::Response, blocked: &[String]) -> Response {
+fn content_type_is(resp: &reqwest::Response, kind: &str) -> bool {
+    resp.headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case(kind))
+}
+
+fn is_event_stream(resp: &reqwest::Response) -> bool {
+    content_type_is(resp, "text/event-stream")
+}
+
+fn is_json(resp: &reqwest::Response) -> bool {
+    content_type_is(resp, "application/json")
+}
+
+/// The status and headers of an upstream answer that go back. A redirect is never followed or passed on: its Location could
+/// point the engine elsewhere.
+fn answer_head(resp: &reqwest::Response) -> (StatusCode, HeaderMap) {
     let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let status = if status.is_redirection() {
         StatusCode::BAD_GATEWAY
@@ -1960,24 +2121,114 @@ async fn strip_blocked_back(resp: reqwest::Response, blocked: &[String]) -> Resp
             headers.insert(HeaderName::from_static(name), value.clone());
         }
     }
-    headers.remove(header::CONTENT_LENGTH);
+    (status, headers)
+}
+
+fn with_head((status, headers): (StatusCode, HeaderMap), body: Body) -> Response {
+    let mut out = Response::new(body);
+    *out.status_mut() = status;
+    *out.headers_mut() = headers;
+    out
+}
+
+/// A JSON answer, read whole (same cap as a stream) because its messages are checked before the engine gets one.
+async fn json_back(resp: reqwest::Response, filter: MessageFilter) -> Response {
+    let head = answer_head(&resp);
     let Ok(bytes) = read_bounded_bytes(resp, MAX_GATEWAY_RESPONSE_BYTES).await else {
         return refusal(
             StatusCode::BAD_GATEWAY,
             "mcp_gateway_upstream_unreachable",
-            "The MCP server's tool list could not be read.".to_owned(),
+            "The MCP server's answer could not be read.".to_owned(),
         );
     };
-    let text = String::from_utf8_lossy(&bytes);
-    let filtered =
-        goat2_host_ports::connectors::scope::strip_blocked_tools_from_body(&text, blocked);
+    let text = filter.body(String::from_utf8_lossy(&bytes).into_owned());
     let mut redactor = goat2_secret_redaction::StreamingRedactor::new(64);
-    let mut body = redactor.push(&filtered);
+    let mut body = redactor.push(&text);
     body.push_str(&redactor.finish());
-    let mut out = Response::new(Body::from(body));
-    *out.status_mut() = status;
-    *out.headers_mut() = headers;
-    out
+    with_head(head, Body::from(body))
+}
+
+/// The JSON-RPC answer with this id in an upstream response, as JSON or as an event stream.
+async fn read_answer(mut resp: reqwest::Response, id: &Value) -> Option<Value> {
+    let with_id = |text: &str| {
+        serde_json::from_str::<Value>(text)
+            .ok()
+            .filter(|m| m.get("id") == Some(id) && m.get("method").is_none())
+    };
+    if !is_event_stream(&resp) {
+        let bytes = read_bounded_bytes(resp, MAX_GATEWAY_RESPONSE_BYTES).await;
+        return with_id(&String::from_utf8_lossy(&bytes.ok()?));
+    }
+    let (mut events, mut carry, mut total) = (EventReader::default(), Vec::new(), 0);
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        total += chunk.len();
+        if total > MAX_GATEWAY_RESPONSE_BYTES {
+            return None;
+        }
+        carry.extend_from_slice(&chunk);
+        events.push(&drain_utf8_for_redaction(&mut carry));
+        while let Some(event) = events.next_event() {
+            if let Some(answer) = event_data(&event).and_then(|data| with_id(&data)) {
+                return Some(answer);
+            }
+        }
+    }
+    event_data(&events.rest()).and_then(|data| with_id(&data))
+}
+
+/// Answers a goat_describe_tools call from the server's tool list. resp is the first page.
+async fn describe_answer(
+    mut resp: reqwest::Response,
+    call: &HostCall,
+    id: Value,
+    mut describe: DescribeCall,
+    blocked: &[String],
+) -> Response {
+    let unreadable = || {
+        refusal(
+            StatusCode::BAD_GATEWAY,
+            "mcp_gateway_upstream_unreachable",
+            "The MCP server's tool list could not be read.".to_owned(),
+        )
+    };
+    let head = answer_head(&resp);
+    loop {
+        let Some(answer) = read_answer(resp, &id).await else {
+            return unreadable();
+        };
+        let text = goat2_host_ports::connectors::scope::strip_blocked_tools_from_body(
+            &answer.to_string(),
+            blocked,
+        );
+        let Ok(answer) = serde_json::from_str::<Value>(&text) else {
+            return unreadable();
+        };
+        let Some(result) = answer.get("result") else {
+            // The server's own error, as the engine would have got it.
+            return json_answer(head, &answer);
+        };
+        let Some(cursor) = describe.add_page(result) else {
+            break;
+        };
+        let next = json!({"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": {"cursor": cursor}});
+        match call.post(&next).await {
+            Some(page) if page.status().is_success() => resp = page,
+            _ => return unreadable(),
+        }
+    }
+    json_answer(
+        head,
+        &json!({"jsonrpc": "2.0", "id": id, "result": describe.finish()}),
+    )
+}
+
+fn json_answer((status, mut headers): (StatusCode, HeaderMap), message: &Value) -> Response {
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    let text = goat2_secret_redaction::redact_text(&message.to_string());
+    with_head((status, headers), Body::from(text))
 }
 
 /// Host-side live resolution of a Gmail draft referenced by `draftId` so the human approval card
@@ -2175,29 +2426,9 @@ impl Upstream<'_> {
     }
 }
 
-fn stream_back(resp: reqwest::Response) -> Response {
-    stream_back_with(resp, None)
-}
-
-/// [stream_back], passing the decoded text through `filter` (lane W2-B12: Blocked tools leave a
-/// streamed `tools/list` answer event by event) before redaction.
-fn stream_back_with(
-    resp: reqwest::Response,
-    filter: Option<goat2_host_ports::connectors::scope::SseToolListFilter>,
-) -> Response {
-    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    // A redirect is never followed or passed on: its Location could point the engine elsewhere.
-    let status = if status.is_redirection() {
-        StatusCode::BAD_GATEWAY
-    } else {
-        status
-    };
-    let mut headers = HeaderMap::new();
-    for name in FORWARD_RESPONSE_HEADERS {
-        if let Some(value) = resp.headers().get(name) {
-            headers.insert(HeaderName::from_static(name), value.clone());
-        }
-    }
+/// Streams an answer back redacted. An event stream passes through filter first, event by event.
+fn stream_back(resp: reqwest::Response, filter: Option<MessageFilter>) -> Response {
+    let head = answer_head(&resp);
     let stream = futures_util::stream::unfold(
         (
             Some(resp),
@@ -2314,8 +2545,5 @@ fn stream_back_with(
             }
         },
     );
-    let mut out = Response::new(Body::from_stream(stream));
-    *out.status_mut() = status;
-    *out.headers_mut() = headers;
-    out
+    with_head(head, Body::from_stream(stream))
 }
