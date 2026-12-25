@@ -91,19 +91,15 @@ final class GoatBotBubbleGroupTests: XCTestCase {
     }
 
     func testVoiceOverReachesTheActionsOfEveryMessage() async throws {
-        let (_, screen) = try await chat([Self.row("one", after: 0), Self.row("two", after: 9)])
+        let (model, screen) = try await chat([Self.row("one", after: 0), Self.row("two", after: 9), Self.row("three", after: 18)])
         for id in ["one", "two"] {
-            var node: UIView? = try words("Words of \(id)", in: screen)
-            var names: Set<String> = []
-            while let view = node {
-                names.formUnion((view.accessibilityCustomActions ?? []).map(\.name))
-                node = view.superview
-            }
-            for element in screen.elements where "\(element.accessibilityLabel ?? "") \(element.accessibilityValue ?? "")".contains("Words of \(id)") {
-                names.formUnion((element.accessibilityCustomActions ?? []).map(\.name))
-            }
-            XCTAssertTrue(names.isSuperset(of: ["Copy", "Select text", "Share", "Quote reply"]), "\(id): \(names)")
+            let actions = try words("Words of \(id)", in: screen).accessibilityCustomActions ?? []
+            XCTAssertEqual(actions.map(\.name), ["Copy", "Select text", "Share", "Quote reply"], id)
+            model.composerText = ""
+            XCTAssertEqual(actions.last?.actionHandler?(try XCTUnwrap(actions.last)), true)
+            XCTAssertEqual(model.composerText, "> Words of \(id)\n\n")
         }
+        XCTAssertEqual(ellipses(in: screen).count, 1, "the last one has its button")
     }
 
     func testTheEllipsisMovesToAMessageThatJoinsTheGroup() async throws {

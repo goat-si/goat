@@ -261,6 +261,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         context.coordinator.onOpenURL = onOpenURL
         context.coordinator.onPerformMenuAction = onPerformMenuAction
         context.coordinator.quote = quote
+        if context.coordinator.bubbleMenu != bubbleMenu { view.accessibilityCustomActions = bubbleMenu?.accessibilityActions }
         context.coordinator.bubbleMenu = bubbleMenu
         if view.accessibilityLabel != speaker { view.accessibilityLabel = speaker }
 

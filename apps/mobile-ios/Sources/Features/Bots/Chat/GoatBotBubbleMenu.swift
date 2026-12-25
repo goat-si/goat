@@ -48,6 +48,16 @@ struct MessageBubbleMenu: Equatable {
             ) { _ in perform(action) }
         })
     }
+
+    /// VoiceOver finds these on the words themselves. It does not see actions that SwiftUI puts around a text view.
+    @MainActor var accessibilityActions: [UIAccessibilityCustomAction] {
+        actions.map { action in
+            UIAccessibilityCustomAction(name: action.title(locale: key.locale)) { _ in
+                perform(action)
+                return true
+            }
+        }
+    }
     #endif
 }
 

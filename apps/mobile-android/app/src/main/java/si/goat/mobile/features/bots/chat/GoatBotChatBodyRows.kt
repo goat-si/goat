@@ -15,7 +15,6 @@ internal fun GoatBotEntryBody(
     entry: GoatBotEntry,
     position: GoatBotGroupPosition,
     showReceipt: Boolean,
-    hasFooter: Boolean,
     botName: String,
     canAnswer: Boolean,
     state: GoatBotFullUiState,
@@ -36,6 +35,7 @@ internal fun GoatBotEntryBody(
     isFound: Boolean = false,
     /** Reads the messages of a gap again that could not be loaded. */
     onReadGap: (() -> Unit)? = null,
+    hasFooter: Boolean = true,
 ) {
     when (entry) {
         is GoatBotEntry.User -> GoatBotUserBubble(
