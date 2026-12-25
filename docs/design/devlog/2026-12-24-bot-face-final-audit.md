@@ -32,17 +32,23 @@ again within about 80 ms, 17 to 18 times in 30 s of reading. So the rise no long
   lids have closed over them.
 - **The cat, the flower, the pebble and the ghost** were cut only when they looked down. Their mouth moves up with the look
   (`mouthLift`), as on the star and the clover. The eyes stay where they were.
-- The engine measures nothing while it runs. The still pictures are the same as before.
+- **The still picture has the rise too.** In `b8bc7e7d54` a new live face began at the old height and rose by 1.9 px at 56 px
+  before it sank with its first look. Now the rest pose of a state has that state's rise and the spring starts there. The web's
+  still SVG reads the same numbers (`SHAPE_RISE` in `still.ts`), and iOS and Android draw the Rust rest picture. Only the
+  clover's still pictures in reading, working and failed changed. All others are identical, in the engine and in the SVG.
+- The engine measures nothing while it runs.
 
 With the same seeds, the eyes of the 15 other shapes now move in every frame exactly as in the engine before `fd9c3b6fd6`. The
 clover's move the same way, higher by the fixed rise.
 
-Tests: `packages/bot-face/test/mouth.test.ts`. The mouth is whole over 30 s of five states with three seeds, which fails before
-`fd9c3b6fd6`. The face does not jump over 30 s of reading and working with four seeds, which fails on `fd9c3b6fd6`. The rise
-eases from state to state. The golden file has the clover while it rises and after it sank.
+Tests: `packages/bot-face/test/mouth.test.ts`. The mouth is whole from the first frame over 30 s of five states with three
+seeds, which fails before `fd9c3b6fd6`. The face does not jump over 30 s of reading and working with four seeds, which fails on `fd9c3b6fd6`. The rise
+eases from state to state. The first live frame is the still picture for every shape and state, and the height holds while a face
+starts or changes between a still size and a moving one, which fails on `b8bc7e7d54`.
+The golden file has the clover at its start and while it sinks after a failure.
 
 A frame of the clover takes 12 to 14 microseconds in the TypeScript engine, against 23 to 26 in `fd9c3b6fd6` and 16 to 17 before it.
-The worker chunk is 24,606 bytes gzip. NOT RUN: the packaged app and a real phone.
+The worker chunk is 24,614 bytes gzip. NOT RUN: the packaged app and a real phone.
 
 ## Second round: corners in GOAT's ears
 

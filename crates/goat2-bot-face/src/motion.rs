@@ -343,7 +343,7 @@ impl FaceMotion {
     }
 
     pub(crate) fn rest_pose(&self) -> FacePose {
-        rest_pose(self.rig, self.state)
+        rest_pose(self.rig, self.state, &self.rises)
     }
 
     pub(crate) fn read(&self) -> FacePose {
@@ -964,6 +964,7 @@ impl FaceMotion {
         springs.ty.place(pose.ty);
         springs.sq.place(pose.sq);
         springs.zoom.place(pose.zoom);
+        springs.rise.place(pose.rise);
         if self.has_ears {
             springs.ear_left.place(pose.flap_left);
             springs.ear_right.place(pose.flap_right);

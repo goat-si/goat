@@ -2,7 +2,7 @@
 import { GoatHead } from "./goat.ts";
 import { MemberHead } from "./member.ts";
 import { RAD } from "./math.ts";
-import { type FacePose, FaceMotion, newPose, restPose } from "./motion.ts";
+import { type FacePose, FaceMotion, newPose } from "./motion.ts";
 import type { Picture } from "./picture.ts";
 import { FACE_RIG, type FaceRig, type RigFace, type RigMember } from "./rig.ts";
 import type { FaceEngine, FaceEngineOptions, FaceFrame, FaceMove, FaceState } from "./types.ts";
@@ -84,7 +84,7 @@ export class Face implements FaceEngine {
 
   rest(): FaceFrame {
     this.resting ??= this.head.picture();
-    return this.draw(this.resting, restPose(this.rig, this.motion.currentState, this.still));
+    return this.draw(this.resting, this.motion.readRest(this.still));
   }
 
   private draw(out: Picture, pose: FacePose): FaceFrame {

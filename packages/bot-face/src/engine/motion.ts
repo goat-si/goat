@@ -53,7 +53,7 @@ const NEVER = Number.MAX_SAFE_INTEGER;
 const DEGREES = 0.02;
 const UNITS = 0.0005;
 
-export function restPose(rig: FaceRig, state: FaceState, out: FacePose): FacePose {
+export function restPose(rig: FaceRig, state: FaceState, out: FacePose, rises: RigMember["rise"]): FacePose {
   const pose = rig.states[state].restPose ? rig.states[state].pose : null;
   out.art = state;
   out.gazeYaw = out.headYaw = out.tx = out.round = out.mouth = 0;
@@ -64,7 +64,7 @@ export function restPose(rig: FaceRig, state: FaceState, out: FacePose): FacePos
   out.sq = pose?.sq ?? 1;
   out.zoom = out.open = 1;
   out.flapLeft = out.flapRight = pose?.flap ?? 0;
-  out.rise = 0;
+  out.rise = rises?.[state] ?? 0;
   return out;
 }
 
@@ -177,7 +177,7 @@ export class FaceMotion {
   private turnSpeed = 0;
   private nodSpeed = 0;
 
-  constructor(rig: FaceRig, hasEars: boolean, seed: string, sizePx: number, state: FaceState, rises?: RigMember["rise"]) {
+  constructor(rig: FaceRig, hasEars: boolean, seed: string, sizePx: number, state: FaceState, rises: RigMember["rise"]) {
     this.rises = rises;
     this.rig = rig;
     this.hasEars = hasEars;
@@ -379,7 +379,7 @@ export class FaceMotion {
   }
 
   read(out: FacePose): FacePose {
-    if (this.isStill) return restPose(this.rig, this.state, out);
+    if (this.isStill) return this.readRest(out);
     const yaw = this.moveYaw + this.dragYaw.at + this.restYaw.at;
     const pitch = this.movePitch + this.dragPitch.at + this.restPitch.at;
     const low = this.rig.ears.limit[0];
@@ -403,8 +403,9 @@ export class FaceMotion {
     return out;
   }
 
-  get currentState(): FaceState {
-    return this.state;
+  /** The pose of the still picture. */
+  readRest(out: FacePose): FacePose {
+    return restPose(this.rig, this.state, out, this.rises);
   }
 
   private get isStill(): boolean {
@@ -836,6 +837,7 @@ export class FaceMotion {
     this.ty.place(pose?.ty ?? 0);
     this.sq.place(pose?.sq ?? 1);
     this.zoom.place(1);
+    this.rise.place(this.rises?.[this.state] ?? 0);
     if (this.hasEars) {
       this.earLeft.place(pose?.flap ?? 0);
       this.earRight.place(pose?.flap ?? 0);

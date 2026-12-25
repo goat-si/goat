@@ -8,7 +8,7 @@ use crate::motion::FaceMotion;
 use crate::moves::FaceMove;
 use crate::picture::FaceFrame;
 use crate::pose::{FacePose, rest_pose};
-use crate::rig::{Face, MEMBERS, Rig, SHAPES, rig};
+use crate::rig::{ByState, Face, MEMBERS, Rig, SHAPES, rig};
 use crate::state::FaceState;
 
 /// The middle of the face, which squash and zoom keep in place.
@@ -20,7 +20,7 @@ const FALLBACK_SHAPE: &str = "squircle";
 /// keep it by shape and state. `shape` is as in [FaceEngine::new].
 pub fn rest_frame(shape: &str, state: FaceState) -> FaceFrame {
     let mut painter = Painter::new(shape);
-    painter.draw(&rest_pose(painter.rig, state));
+    painter.draw(&rest_pose(painter.rig, state, &painter.head.rises()));
     painter.picture
 }
 
@@ -38,10 +38,8 @@ impl FaceEngine {
     /// CSS pixels, points or dp, never in device pixels.
     pub fn new(shape: &str, seed: &str, size_px: f64, state: FaceState) -> Self {
         let painter = Painter::new(shape);
-        let (has_ears, rises) = match &painter.head {
-            Head::Goat(_) => (true, [0.0; 8]),
-            Head::Member(head) => (false, head.rises()),
-        };
+        let has_ears = matches!(painter.head, Head::Goat(_));
+        let rises = painter.head.rises();
         Self {
             motion: FaceMotion::new(painter.rig, has_ears, seed, size_px, state, rises),
             painter,
@@ -132,6 +130,16 @@ impl FaceEngine {
 enum Head {
     Goat(GoatHead),
     Member(MemberHead),
+}
+
+impl Head {
+    /// How far eyes and mouth stand higher in each state.
+    fn rises(&self) -> ByState<f64> {
+        match self {
+            Self::Goat(_) => [0.0; 8],
+            Self::Member(head) => head.rises(),
+        }
+    }
 }
 
 /// Turns a pose into outlines. It keeps its buffers from one picture to the next.
