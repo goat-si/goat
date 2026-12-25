@@ -16,9 +16,21 @@ Both engines replay the same new `face-frames.json`. The rest pictures stay with
 - `apps/web/src/face/oneMovingFace.browser.test.tsx` counts the moving faces on every frame. On the old stage New bot has the row, the face beside the name and the preview all moving.
 - An independent review found no P0 or P1. Its five smaller findings are fixed: the browser's own `dialog` and the code join overlay count as dialogs, a card in a panel that calls itself modal does not, a touch made while the engine loads ends when a dialog opens, a tie between two outline points goes to the first one in both engines, and a sheet that stays on the page after closing has a test.
 
-## Still open
+## The clover's mouth (2026-12-25)
 
-- The clover's mouth is still cut at one corner while it reads or works and looks to the side. Its face sits low, right above the notches. Moving its eyes up, as was done for the star, would cure it, but that changes its still picture on web, iOS and Android, so it is a decision for the owner.
+The rim cut a corner off the clover's mouth in most frames of reading and a third of those of working, by up to 0.7 units, and in
+some of a failure. Its face sits low, right above the notches beside the stem. The cat, the flower, the pebble and the ghost had the
+same fault for a few frames, by up to 0.35, 0.11, 0.12 and 0.09 units. The star and the other shapes had none.
+
+- The engine measures the mouth before it draws. If the edge below would cut it, the whole face moves up by as much as is missing,
+  up to three times. The mouth alone would have run into the clover's eyes.
+- Nothing moves where nothing was cut. The still pictures and the rig are the same as before.
+- What is left of a cut is at most 0.03 units, under a fifth of a pixel at 96 px.
+- When the clover looks to the side quickly, its face rises by about 0.4 units within a frame or two, on top of the look.
+- The check of the rim now skips outline points that are too far out, which pays for most of the measuring.
+
+Test: "keep the whole mouth, wherever a state looks" in `packages/bot-face/test/engine.test.ts`. It fails on the engine before for
+the clover, the cat, the flower and the pebble. The golden file has a case of its own, "a mouth above a notch".
 
 ## Second round: corners in GOAT's ears
 

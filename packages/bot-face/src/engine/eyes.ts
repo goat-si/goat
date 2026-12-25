@@ -25,6 +25,9 @@ const TRACE = 0.15;
 /** A sleeping mouth narrower than this share is shut. */
 const MOUTH_SHUT = 0.02;
 
+/** How often the mouth is measured at most, to find how far the face has to move up. */
+const RISES = 3;
+
 export class Eyes {
   private readonly rig: FaceRig;
   private readonly face: RigFace;
@@ -47,6 +50,9 @@ export class Eyes {
   private artY = 0;
   private grow = 1;
   private limit: EyeLimit | null = null;
+  /** How far the face is moved up, and how much further it would have to go for the rim to leave the mouth whole. */
+  private rise = 0;
+  private short = 0;
   /** Whether any point of the mark can be seen, and whether any is hidden. */
   private seen = false;
   private cut = false;
@@ -70,6 +76,16 @@ export class Eyes {
     // -1 to 1: how far the eyes lead to the left or right while they are round.
     const lead = clamp(this.sinYaw / this.leadSine, -1, 1) * pose.round * this.rig.follow.lead;
     layer.opacity = art.opacity;
+    // A face whose mouth the edge below would cut moves up as a whole, so its marks keep their distances. In a full turn
+    // the mouth slides behind the edge like the eyes.
+    const facing = clamp(3 * this.cosYaw * this.cosPitch - 1.5, 0, 1);
+    this.rise = 0;
+    this.short = limit === null || art.mouth === null ? 0 : facing;
+    for (let i = 0; i < RISES && this.short > 0; i++) {
+      this.short = 0;
+      if (art.mouth !== null) this.mouth(null, art.mouth, pose);
+      this.rise += this.short * facing;
+    }
     this.grow = 1 + Math.max(0, -lead);
     this.eye(layer, art.left, this.face.eyes[0], pose);
     this.grow = 1 + Math.max(0, lead);
@@ -98,7 +114,7 @@ export class Eyes {
     this.end(layer);
   }
 
-  private mouth(layer: Layer, mouth: RigMouth, pose: FacePose): void {
+  private mouth(layer: Layer | null, mouth: RigMouth, pose: FacePose): void {
     if (mouth.breath && pose.mouth < MOUTH_SHUT) return;
     const points: RigPoints = mouth.points;
     const px = mouth.pivot[0];
@@ -113,7 +129,7 @@ export class Eyes {
       this.artY = middleY + py + ((points[i + 1] ?? NaN) - py) * high;
       this.lay(layer);
     }
-    this.end(layer);
+    if (layer !== null) this.end(layer);
   }
 
   private start(points: RigPoints): void {
@@ -122,7 +138,7 @@ export class Eyes {
   }
 
   /** Puts a point of the flat art on the ball, turns it, and keeps it at the rim once it is behind. */
-  private lay(layer: Layer): void {
+  private lay(layer: Layer | null): void {
     const { centre, radii } = this.face.ball;
     let x = (this.artX - centre[0]) / radii[0];
     let y = (centre[1] - this.artY) / radii[1];
@@ -146,17 +162,19 @@ export class Eyes {
       inside = false;
     }
     let outX = this.atX + radii[0] * side;
-    let outY = this.atY - this.radiusY * height;
+    let outY = this.atY - this.radiusY * height - this.rise;
     if (this.limit !== null) {
       this.limit.x = outX;
       this.limit.y = outY;
-      inside = this.limit.hold() && inside;
+      const held = !this.limit.hold();
+      if (held && inside) this.short = Math.max(this.short, outY - this.limit.y);
+      inside &&= !held;
       outX = this.limit.x;
       outY = this.limit.y;
     }
     if (inside) this.seen = true;
     else this.cut = true;
-    if (this.seen) layer.add(outX, outY, !inside);
+    if (this.seen) layer?.add(outX, outY, !inside);
     else this.todo += 2;
   }
 

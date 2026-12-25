@@ -120,10 +120,15 @@ impl Outline {
         let mut edge = length;
         for i in from - RIM_POINTS..=from + RIM_POINTS + 1 {
             let [px, py] = self.points[i % count];
+            let along = (px * across + py * down) / length;
+            // Most of the outline is too far out to matter.
+            if along - RIM >= edge {
+                continue;
+            }
             let beside = (px * down - py * across) / length;
             let room = RIM * RIM - beside * beside;
             if room > 0.0 {
-                edge = edge.min((px * across + py * down) / length - room.sqrt());
+                edge = edge.min(along - room.sqrt());
             }
         }
         if edge >= length {
