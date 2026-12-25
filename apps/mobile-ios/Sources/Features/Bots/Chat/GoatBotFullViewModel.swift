@@ -70,6 +70,11 @@ public final class GoatBotFullViewModel {
     public var loadAvatar: BotAvatarImageLoader?
     /// Optional workspace refresh hook run in place when retrying an unresolved roster.
     public var onRetryWorkspaceRefresh: (@MainActor () async -> Void)?
+    /// Replaces a connection that does not answer. Asked before the chat is read again; returns once the new one is up or failed.
+    @ObservationIgnored public var onRequestTransportReconnect: (@MainActor () async -> Void)?
+    /// How the transport judges the connection to the bot's computer. Without it the chat goes by its own loads and streams.
+    @ObservationIgnored public var linkHealthProvider: (() -> BotLinkHealthSignal)?
+    @ObservationIgnored let link = GoatBotChatLink()
 
     // MARK: Approvals
 
@@ -254,6 +259,8 @@ public final class GoatBotFullViewModel {
     /// Settings > Composer: what a message does while a turn runs.
     @ObservationIgnored var followUpPreference: @MainActor () -> FollowUpBehavior = { SettingsPreferences.app.document.resolvedFollowUpBehavior }
     var sentAttachmentsByKey: [String: [ComposerAttachmentItem]] = [:]
+    /// The messages in line on this phone. True for one that waits until an earlier message is through.
+    var outboxLine: [String: Bool] = [:]
     var optimisticBaselineUserCountByKey: [String: Int] = [:]
     /// The newest line of the log on screen when a message was sent.
     var optimisticNewestSeqByKey: [String: UInt64] = [:]
@@ -479,6 +486,7 @@ public final class GoatBotFullViewModel {
         rememberAttachmentHome()
         generation += 1
         recovery.reset()
+        link.reset()
         loadTask?.cancel()
         streamTask?.cancel()
         loadTask = nil

@@ -67,6 +67,53 @@ struct ThreadOpenCopy {
 
     // MARK: Row and skeleton
 
+    var offline: String {
+        BotL10n.text(
+            locale, en: "Offline", de: "Offline", es: "Sin conexión", fr: "Hors ligne", ja: "オフライン", ko: "오프라인", ptBR: "Offline",
+            ru: "Не в сети", zh: "离线"
+        )
+    }
+
+    /// The phone itself has no network, so no computer is to blame.
+    var phoneOffline: String {
+        BotL10n.text(
+            locale, en: "This device is offline", de: "Dieses Gerät ist offline", es: "Este dispositivo está sin conexión",
+            fr: "Cet appareil est hors ligne", ja: "このデバイスはオフラインです", ko: "이 기기가 오프라인입니다", ptBR: "Este dispositivo está offline",
+            ru: "Это устройство не в сети", zh: "此设备已离线"
+        )
+    }
+
+    var unreachable: String {
+        BotL10n.text(
+            locale, en: "\(leading) is asleep or unreachable", de: "\(leading) schläft oder ist nicht erreichbar",
+            es: "\(leading) está en reposo o no responde", fr: "\(leading) est en veille ou injoignable",
+            ja: "\(leading)はスリープ中か、接続できません", ko: "\(leading): 잠자기 상태이거나 연결할 수 없음",
+            ptBR: "\(leading) está em repouso ou inacessível", ru: "\(leading): спящий режим или нет связи", zh: "\(leading)处于睡眠状态或无法连接"
+        )
+    }
+
+    var savedKept: String {
+        BotL10n.text(
+            locale, en: "Saved messages are kept", de: "Gespeicherte Nachrichten bleiben erhalten", es: "Los mensajes guardados se conservan",
+            fr: "Les messages enregistrés sont conservés", ja: "保存済みのメッセージは残ります", ko: "저장된 메시지는 그대로 있습니다",
+            ptBR: "As mensagens salvas são mantidas", ru: "Сохранённые сообщения остаются", zh: "已保存的消息会保留"
+        )
+    }
+
+    var tryNow: String {
+        BotL10n.text(
+            locale, en: "Try now", de: "Jetzt versuchen", es: "Probar ahora", fr: "Essayer", ja: "今すぐ試す", ko: "지금 시도",
+            ptBR: "Tentar agora", ru: "Повторить", zh: "立即重试"
+        )
+    }
+
+    var tryNowLabel: String {
+        BotL10n.text(
+            locale, en: "Try to reconnect now", de: "Jetzt erneut verbinden", es: "Intentar reconectar ahora", fr: "Essayer de se reconnecter",
+            ja: "今すぐ再接続を試す", ko: "지금 다시 연결 시도", ptBR: "Tentar reconectar agora", ru: "Переподключиться сейчас", zh: "立即尝试重新连接"
+        )
+    }
+
     var slowSkeleton: String {
         BotL10n.text(
             locale, en: "Slow connection. Still loading.", de: "Langsame Verbindung. Es wird weiter geladen.",

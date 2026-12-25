@@ -356,17 +356,20 @@ public struct ThreadMessageCardView: View, Equatable {
                         if !trimmed.isEmpty { selectedTextForSheet = InlineMarkScanner.strip(messageText) }
                     }
             }
+            .modifier(ThreadOutboxDimming(message: message))
             .sheet(isPresented: Binding(get: { selectedTextForSheet != nil }, set: { if !$0 { selectedTextForSheet = nil } })) {
                 GoatBotSelectTextSheet(text: selectedTextForSheet ?? "") { selectedTextForSheet = nil }
             }
 
             HStack(spacing: 0) {
-                ThreadMessageFooterView(
-                    alignment: .trailing,
-                    copyText: messageText,
-                    timestampLabel: ThreadMessageTimestamp.label(for: message),
-                    steer: message.steer
-                )
+                MobileOutboxQuietWindow(since: message.localTime == .sending ? message.createdAt ?? .distantPast : .distantPast) { isQuiet in
+                    ThreadMessageFooterView(
+                        alignment: .trailing,
+                        copyText: messageText,
+                        timestampLabel: message.footerLabel(isQuiet: isQuiet),
+                        steer: message.steer
+                    )
+                }
                 ThreadMessageForkButton(message: message)
                 ThreadMessageEditButton(messageID: message.id, text: message.body)
                 moreMenu(role: .user, actionText: messageText)

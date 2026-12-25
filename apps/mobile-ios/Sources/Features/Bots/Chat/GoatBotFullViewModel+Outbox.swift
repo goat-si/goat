@@ -35,6 +35,7 @@ extension GoatBotFullViewModel {
         } catch {
             guard captured == generation, !(error is CancellationError), !Task.isCancelled else { return }
             if rows.isEmpty && loadPhase != .loaded {
+                link.noteFailure(Self.linkFailure(error), isCold: true)
                 loadPhase = .failed(Self.message(for: error))
                 // Unsent messages are on this phone, so they show without the computer.
                 restoreOutboxRows()
@@ -94,6 +95,7 @@ extension GoatBotFullViewModel {
         show(GoatBotOutboxEntry(state: .waiting, record: record), attachments: sent, createdAt: createdAt)
         clearUnreadOnUserSend()
         pumpOutbox()
+        refreshOutboxLine()
         return true
     }
 
@@ -113,6 +115,7 @@ extension GoatBotFullViewModel {
     }
 
     private func applyOutcome(_ outcome: GoatBotOutbox.Outcome, key: String) {
+        refreshOutboxLine()
         guard let index = rowIndexByID[key] else {
             // The same words on the computer's page took this row's place. They may be another message, so it returns.
             if case .failed = outcome { restoreOutboxRows() }
@@ -142,6 +145,34 @@ extension GoatBotFullViewModel {
             show(entry, attachments: outbox.attachments(of: entry.record), createdAt: try? Date(entry.record.createdAt, strategy: .iso8601))
         }
         if kept.contains(where: { $0.state == .waiting }) { pumpOutbox() }
+        refreshOutboxLine()
+    }
+
+    /// The outbox sends one message of a chat at a time. A failed one does not hold up the ones after it.
+    private func refreshOutboxLine() {
+        var line: [String: Bool] = [:]
+        if let chatID, bot != nil {
+            let entries = outbox.entries(environmentID: outboxEnvironmentID, chatID: chatID)
+            let isSending = entries.contains { $0.state == .sending }
+            for entry in entries where entry.state == .waiting { line[entry.record.clientKey] = isSending }
+        }
+        if line != outboxLine { outboxLine = line }
+    }
+
+    /// What is known about a message on its way; nil for one the computer has.
+    func outboxFacts(for row: GoatBotChatRow) -> MobileOutboxFacts? {
+        let standing: MobileOutboxFacts.Standing
+        switch row.delivery {
+        case .failed(rejection: nil, reason: .unknownDelivery): standing = .unconfirmed
+        case .failed: standing = .failed
+        case .sending: standing = outboxLine[row.id] == nil ? .inFlight : .waiting
+        case .queued, .waitingForConnection: standing = .waiting
+        case .sent, .delivered, .read: return nil
+        }
+        return MobileOutboxFacts(
+            standing: standing, isOnPhone: row.id.hasPrefix("local-"), isMachineOffline: !isBotOnline || ![.quiet, .slow].contains(link.shown),
+            isBehindEarlier: outboxLine[row.id] == true, machine: bot?.machineName
+        )
     }
 
     private func show(_ entry: GoatBotOutboxEntry, attachments: [ComposerAttachmentItem], createdAt: Date?) {
@@ -185,6 +216,7 @@ extension GoatBotFullViewModel {
         rows[index].delivery = isBotOnline ? .sending : .waitingForConnection
         refreshFeedRow(at: index)
         pumpOutbox()
+        refreshOutboxLine()
     }
 
     /// RN Edit (offered with text and no attachments): the words go back to the box and the failed copy leaves the chat.
@@ -207,6 +239,7 @@ extension GoatBotFullViewModel {
         guard rowIndexByID[rowID] != nil else { return }
         outbox.discard(clientKey: rowID, environmentID: outboxEnvironmentID)
         dropLocalRow(rowID)
+        refreshOutboxLine()
     }
 
     private func dropLocalRow(_ rowID: String) {

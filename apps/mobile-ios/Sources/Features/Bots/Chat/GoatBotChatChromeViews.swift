@@ -29,10 +29,7 @@ struct GoatBotToolbarTitleCluster: View {
                     )
                     .moving(viewModel.faceMotion)
                     .hearing(viewModel.face.cues)
-                    Text(viewModel.bot?.name ?? "")
-                        .font(.headline)
-                        .foregroundStyle(palette.foreground.color)
-                        .lineLimit(1)
+                    GoatBotHeaderName(viewModel: viewModel)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(palette.iconMuted.color)
@@ -86,10 +83,7 @@ struct GoatBotChatHeader: View {
                         )
                         .moving(viewModel.faceMotion)
                         .hearing(viewModel.face.cues)
-                        Text(viewModel.bot?.name ?? "")
-                            .font(.headline)
-                            .foregroundStyle(palette.foreground.color)
-                            .lineLimit(1)
+                        GoatBotHeaderName(viewModel: viewModel)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(palette.iconMuted.color)
@@ -213,10 +207,16 @@ struct GoatBotBannerView: View {
     let onDismiss: () -> Void
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.circle")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(palette.danger.color)
+                .frame(width: 16)
+                .accessibilityHidden(true)
             Button(message, action: onRetry)
                 .font(.footnote)
-                .foregroundStyle(palette.danger.color)
+                .foregroundStyle(palette.foreground.color)
                 .buttonStyle(.plain)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button(action: onDismiss) {
@@ -228,7 +228,11 @@ struct GoatBotBannerView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(BotL10n.dismiss(GoatL10n.activeLocale))
         }
+        .padding(.leading, 12)
+        .background(palette.card.color, in: shape)
+        .overlay(shape.strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth))
         .padding(.horizontal, GoatBotFullMetrics.feedGutter)
+        .padding(.vertical, 4)
     }
 }
 

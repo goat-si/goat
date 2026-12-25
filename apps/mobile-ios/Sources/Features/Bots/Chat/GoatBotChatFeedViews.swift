@@ -407,7 +407,7 @@ struct GoatBotUserBubbleView: View {
         )
             .padding(GoatBotFullMetrics.userBubblePadding)
             .background(colors.fill, in: RoundedRectangle(cornerRadius: GoatBotFullMetrics.userBubbleRadius, style: .continuous))
-            .opacity(row.delivery.isPending ? GoatBotFullMetrics.pendingOpacity : 1)
+            .modifier(MobileOutboxDimming(facts: viewModel.outboxFacts(for: row), start: row.createdAt))
             .frame(maxWidth: max(maxWidth, 80), alignment: .trailing)
     }
 
@@ -429,18 +429,14 @@ struct GoatBotUserBubbleView: View {
 
     @ViewBuilder
     private var caption: some View {
-        switch row.delivery {
-        case .failed(let rejection, let reason):
-            failedCaption(waiting: false, rejection: rejection, reason: reason)
-        case .waitingForConnection:
-            // Held while offline is not an error; once the chat can send again it reads as not delivered (H-36).
-            failedCaption(waiting: !viewModel.isBotOnline, rejection: nil, reason: nil)
-        case .read(let at) where position.showsTime:
-            captionText(Self.localizedReadReceiptText(at: at, clock: viewModel.clock, locale: effectiveLocale))
-        default:
-            if row.delivery.isPending, let receipt = goatBotReceiptText(row.delivery, clock: viewModel.clock) {
-                captionText(receipt)
-            } else if position.showsTime {
+        if let facts = viewModel.outboxFacts(for: row) {
+            MobileOutboxQuietWindow(since: row.createdAt) { isQuiet in
+                outboxCaption(MobileOutboxStatusPresentation(facts, isQuiet: isQuiet, locale: effectiveLocale))
+            }
+        } else if position.showsTime {
+            if case .read(let at) = row.delivery {
+                captionText(Self.localizedReadReceiptText(at: at, clock: viewModel.clock, locale: effectiveLocale))
+            } else {
                 captionText(viewModel.clock.time(row.createdAt))
             }
         }
@@ -452,31 +448,47 @@ struct GoatBotUserBubbleView: View {
             .foregroundStyle(palette.foregroundMuted.color)
     }
 
-    /// RN GoatBotPersonCaption failed branch (GoatBotMessageParts.tsx:262-336).
-    private func failedCaption(waiting: Bool, rejection: GoatBotRejection?, reason: GoatBotFailureReason?) -> some View {
-        VStack(alignment: .trailing, spacing: 2) {
+    /// RN GoatBotPersonCaption (GoatBotMessageParts.tsx:262-336). A message that waits names what it waits for.
+    @ViewBuilder
+    private func outboxCaption(_ status: MobileOutboxStatusPresentation) -> some View {
+        switch status.state {
+        case .quiet:
+            if position.showsTime { captionText(viewModel.clock.time(row.createdAt)) }
+        case .sending, .queued:
+            MobileOutboxCaptionLabel(status: status)
+        case .waitingForMachine, .waitingForEarlier, .failed, .unconfirmed:
+            heldCaption(status)
+        }
+    }
+
+    private func heldCaption(_ status: MobileOutboxStatusPresentation) -> some View {
+        let (rejection, reason): (GoatBotRejection?, GoatBotFailureReason?) =
+            if case .failed(let rejection, let reason) = row.delivery { (rejection, reason) } else { (nil, nil) }
+        let detail = status.state == .unconfirmed ? MobileOutboxCopy(locale: effectiveLocale).reviewBeforeResending
+            : rejection == nil ? reason?.localizedText(locale: effectiveLocale) : nil
+        return VStack(alignment: .trailing, spacing: 2) {
             HStack(spacing: 4) {
-                if waiting {
-                    captionText(GoatBotChatCopy.sendsWhenBackOnline)
-                } else {
-                    Text(rejection?.text(botName: viewModel.bot?.name ?? "GOAT Bot") ?? GoatBotChatCopy.notDelivered)
-                        .font(.caption)
-                        .foregroundStyle(palette.danger.color)
-                }
-                if rejection == nil && !waiting {
-                    captionButton(BotL10n.retry(effectiveLocale), disabled: !viewModel.chatCanCompose) { viewModel.retryTriggerAware(rowID: row.id) }
+                MobileOutboxCaptionLabel(
+                    status: status, text: rejection?.text(botName: viewModel.bot?.name ?? "GOAT Bot", locale: effectiveLocale)
+                )
+                if rejection == nil, status.state == .failed || status.state == .unconfirmed {
+                    captionButton(
+                        status.state == .failed ? BotL10n.retry(effectiveLocale) : ThreadDetailCopy.resend(effectiveLocale),
+                        disabled: !viewModel.chatCanCompose
+                    ) { viewModel.retryTriggerAware(rowID: row.id) }
                 }
                 if viewModel.canEdit(row) {
                     captionButton(BotL10n.edit(effectiveLocale)) { viewModel.editTriggerAware(rowID: row.id) }
                 }
                 captionButton(BotL10n.discard(effectiveLocale)) { viewModel.discardTriggerAware(rowID: row.id) }
             }
-            if rejection == nil && !waiting, let reason {
-                Text(reason.text)
+            if let detail {
+                Text(detail)
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
-                    .lineLimit(1)
-                    .accessibilityLabel(BotL10n.reason(reason.text, effectiveLocale))
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(status.state == .unconfirmed ? detail : BotL10n.reason(detail, effectiveLocale))
             }
         }
     }

@@ -37,6 +37,35 @@ public struct ComposerConnectionNotice: Sendable, Equatable {
         needsSignIn = row.needsSignIn
     }
 
+    /// What the strip of a live thread says. `isAway`: the hub answered that the computer is not reachable, or it did not come back
+    /// for a while. `isExplained`: a notice about another computer taking over is on screen already.
+    static func status(
+        link: ThreadLinkState, isPhoneOffline: Bool, isAway: Bool, isExplained: Bool = false, savedAt: Date?, now: Date, copy: ThreadOpenCopy
+    ) -> MobileLinkStatus? {
+        let status: MobileLinkStatus? = switch link {
+        case .quiet, .syncing: nil
+        case .slow: .init(kind: .slow, title: copy.slow, detail: copy.showingSaved, action: copy.tryNow, actionLabel: copy.tryNowLabel)
+        case .stale: .init(
+            kind: .stale, title: copy.couldNotUpdate, detail: savedAt.map { copy.saved(age: copy.age(from: $0, to: now)) } ?? copy.showingSaved,
+            action: copy.retry, actionLabel: copy.retryLabel
+        )
+        case .offline where isPhoneOffline: MobileLinkRules.phoneOffline(copy, hasMessages: true)
+        case .offline: isAway ? MobileLinkRules.unreachable(copy, hasMessages: true) : MobileLinkRules.reconnecting(copy, isAsked: false)
+        case .reconnecting: MobileLinkRules.reconnecting(copy, isAsked: true)
+        case .signInRequired: .init(kind: .signInRequired, title: copy.signInNeeded)
+        }
+        // It says nothing about a phone without a network, or about a sign-in.
+        if isExplained, ![.phoneOffline, .signInRequired].contains(status?.kind) { return nil }
+        return status
+    }
+
+    /// The row of a client that names its own connection, such as the demo.
+    var status: MobileLinkStatus {
+        MobileLinkStatus(
+            kind: needsSignIn ? .signInRequired : showsSpinner ? .reconnecting : symbolName != nil ? .phoneOffline : .stale, title: rowText
+        )
+    }
+
     /// When a live connection starts reconnecting the row waits out the grace (RN ThreadDetailScreen.tsx:284-304):
     /// the start is the moment the phase left connected, kept while it stays connecting or reconnecting.
     public static func liveReconnectStart(
@@ -57,6 +86,9 @@ struct ComposerConnectionNoticeView: View {
     @Environment(\.locale) private var locale
     @Environment(\.threadOpenModel) private var thread
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.linkOutageExplained) private var isExplained
+    @State private var isPhoneOffline = false
+    @State private var isLongGone = false
     let connection: ComposerConnectionState
     let liveReconnectStartedAt: Date?
 
@@ -65,22 +97,43 @@ struct ComposerConnectionNoticeView: View {
     var body: some View {
         if let thread, thread.opening.client != nil {
             // The delays ran before the state changed, so the row follows it at once.
-            Group {
+            VStack(spacing: 0) {
                 if thread.openPresentation(locale: effectiveLocale).row != nil {
                     TimelineView(.everyMinute) { context in
-                        if let notice = ComposerConnectionNotice(thread.openPresentation(locale: effectiveLocale, now: max(context.date, Date())).row) {
-                            ComposerConnectionNoticeRow(notice: notice, retry: retry(thread))
+                        if let status = status(of: thread, now: max(context.date, Date())) {
+                            MobileLinkStatusStrip(status: status, onAction: retry(thread))
                         }
                     }
                     .transition(.opacity)
                 }
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: thread.linkState)
+            .task(id: thread.linkState == .offline) { await followOutage(thread) }
         } else if let start = liveReconnectStartedAt, Date().timeIntervalSince(start) < ComposerConnectionNotice.reconnectGraceSeconds {
             // Inside the grace, tick each second so the notice appears when the 5 s run out.
             TimelineView(.periodic(from: start, by: 1)) { row(now: $0.date) }
         } else {
             TimelineView(.everyMinute) { row(now: $0.date) }
+        }
+    }
+
+    private func status(of thread: ThreadDetailViewModel, now: Date) -> MobileLinkStatus? {
+        ComposerConnectionNotice.status(
+            link: thread.linkState, isPhoneOffline: isPhoneOffline, isAway: isLongGone || thread.opening.failure?.kind == .unreachable,
+            isExplained: isExplained, savedAt: thread.savedAt, now: now, copy: ThreadOpenCopy(machine: thread.openMachineName, locale: effectiveLocale)
+        )
+    }
+
+    /// While the connection is lost: whether the phone itself has no network, and whether the computer stayed away.
+    private func followOutage(_ thread: ThreadDetailViewModel) async {
+        isLongGone = false
+        guard thread.linkState == .offline else { return }
+        let start = Date()
+        while !Task.isCancelled {
+            let isOffline = PairingNetworkMonitor.shared.isOffline()
+            if isPhoneOffline != isOffline { isPhoneOffline = isOffline }
+            if !isLongGone, Date().timeIntervalSince(start) >= MobileLinkRules.unreachableAfter { isLongGone = true }
+            try? await Task.sleep(for: .seconds(1))
         }
     }
 
@@ -98,50 +151,7 @@ struct ComposerConnectionNoticeView: View {
             liveReconnectStartedAt: liveReconnectStartedAt,
             locale: effectiveLocale
         ) {
-            ComposerConnectionNoticeRow(notice: notice, retry: nil)
+            MobileLinkStatusStrip(status: notice.status)
         }
-    }
-}
-
-struct ComposerConnectionNoticeRow: View {
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.locale) private var locale
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    let notice: ComposerConnectionNotice
-    let retry: (() -> Void)?
-
-    var body: some View {
-        // At accessibility sizes the words take the whole width and Retry gets its own line.
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 8))
-        layout {
-            HStack(spacing: 6) {
-                if notice.showsSpinner {
-                    ProgressView().controlSize(.mini)
-                } else if let symbol = notice.symbolName {
-                    Image(systemName: symbol).goatFont(.caption)
-                }
-                Text(notice.rowText)
-                    .font(GoatTokens.Typography.caption)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .foregroundStyle(notice.needsSignIn ? palette.danger.color : palette.foregroundMuted.color)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(notice.rowText)
-            if notice.showsRetry, let retry {
-                let copy = ThreadOpenCopy(machine: nil, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-                if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                Button(action: retry) {
-                    Text(copy.retry)
-                        .font(GoatTokens.Typography.caption.weight(.semibold))
-                        .foregroundStyle(palette.foreground.color)
-                        .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(copy.retryLabel)
-            }
-        }
-        .padding(.horizontal, 6)
     }
 }

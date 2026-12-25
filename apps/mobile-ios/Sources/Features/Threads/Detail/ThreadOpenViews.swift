@@ -131,6 +131,7 @@ struct ThreadOpenEffects: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .environment(\.threadOutboxLine, viewModel.outboxLine)
             .onAppear {
                 isShown = true
                 viewModel.opening.slowRetry.setVisible(scenePhase != .background)

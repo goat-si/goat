@@ -6,6 +6,7 @@ public struct GoatBotChatView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var viewModel: GoatBotFullViewModel
     /// Non-scrolling, non-interactive composition for headless renders.
     let staticLayout: Bool
@@ -27,6 +28,7 @@ public struct GoatBotChatView: View {
     @State private var topFadeBucket: UInt8 = 0
     @State private var isViewAppeared = false
     @State private var chatApproval = GoatBotChatApprovalController()
+    @State private var seenSends = GoatBotSeenSends()
 
     static let bottomAnchorID = "goat-bot-feed-bottom"
     nonisolated static let scrollViewportSpace = "goat-bot-scroll-viewport"
@@ -61,6 +63,7 @@ public struct GoatBotChatView: View {
         }
         .modifier(GoatBotDraftReplyPresentation(viewModel: viewModel))
         .modifier(GoatBotRequestedChatModifier(viewModel: viewModel, isOnScreen: isViewAppeared))
+        .modifier(GoatBotChatLinkEffects(viewModel: viewModel, isLive: !staticLayout))
         .onAppear {
             guard !staticLayout else { return }
             isViewAppeared = true
@@ -183,7 +186,8 @@ public struct GoatBotChatView: View {
     /// share what is left, each never taller than itself. RN needs no such give because its header and chat tabs sit in
     /// the native navigation bar, while here they take about 100 pt of the screen (a Native look deviation).
     private var liveColumn: some View {
-        VStack(spacing: 0) {
+        let linkStrip = viewModel.linkPresentation(locale: effectiveLocale).strip
+        return VStack(spacing: 0) {
             chromeTop
             GoatBotPoolFailoverBanner(viewModel: viewModel)
             if let briefing = viewModel.briefing {
@@ -197,7 +201,8 @@ public struct GoatBotChatView: View {
             }
             feedArea
                 .frame(maxHeight: .infinity)
-            if viewModel.isShowingSavedMessages { GoatBotSavedMessagesRow() }
+            // The strip says it too.
+            if viewModel.isShowingSavedMessages, linkStrip == nil { GoatBotSavedMessagesRow() }
             if viewModel.showsChatChrome {
                 GoatBotStallDockContainerView(viewModel: viewModel)
             }
@@ -214,7 +219,7 @@ public struct GoatBotChatView: View {
                 .padding(.top, 2)
                 .padding(.bottom, 4)
             }
-            if let banner = viewModel.banner {
+            if let banner = viewModel.visibleBanner {
                 bannerView(banner)
             }
             if !viewModel.approvals.isEmpty {
@@ -259,6 +264,7 @@ public struct GoatBotChatView: View {
                 GoatBotQueuedTray(viewModel: viewModel)
                 GoatBotPausedQueueStrip(viewModel: viewModel)
                 GoatBotLinkedPromptNotice(viewModel: viewModel)
+                linkStripView(linkStrip)
                 GoatBotComposerBar(viewModel: viewModel, staticLayout: false, chatApproval: chatApproval)
                     .layoutPriority(2)
                     .task(id: "\(viewModel.chatID ?? "")|\(viewModel.approvals.map(\.requestID).joined(separator: ","))") {
@@ -275,7 +281,7 @@ public struct GoatBotChatView: View {
             GoatBotPoolFailoverBanner(viewModel: viewModel)
             if let briefing = viewModel.briefing { GoatBotBriefingCardView(briefing: briefing, viewModel: viewModel) }
             feedArea
-            if let banner = viewModel.banner { bannerView(banner) }
+            if let banner = viewModel.visibleBanner { bannerView(banner) }
             if !viewModel.approvals.isEmpty { approvalCards }
             GoatBotChildApprovalsStack(viewModel: viewModel, staticLayout: true)
             if !viewModel.questions.isEmpty { GoatBotQuestionCardsStack(viewModel: viewModel, staticLayout: true) }
@@ -284,8 +290,18 @@ public struct GoatBotChatView: View {
             GoatBotStopNotice(viewModel: viewModel)
             GoatBotQueuedTray(viewModel: viewModel)
             GoatBotPausedQueueStrip(viewModel: viewModel)
+            if viewModel.showsChatChrome { linkStripView(viewModel.linkPresentation(locale: effectiveLocale).strip) }
             if viewModel.showsChatChrome { GoatBotComposerBar(viewModel: viewModel, staticLayout: true).layoutPriority(1) }
         }
+    }
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
+    private func linkStripView(_ status: MobileLinkStatus?) -> some View {
+        VStack(spacing: 0) {
+            if let status { GoatBotLinkStrip(status: status, viewModel: viewModel).transition(.opacity) }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: status)
     }
 
     @ViewBuilder
@@ -351,13 +367,12 @@ public struct GoatBotChatView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed where viewModel.showsRosterRetry:
             // RN GoatBotRouteScreen.tsx:267-286: the syncing line and a Try again pill.
-            let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
             VStack(spacing: 12) {
                 Text(GoatBotChatCopy.localizedRosterSyncing(locale: effectiveLocale))
                     .font(.callout)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .multilineTextAlignment(.center)
-                Button(GoatBotChatCopy.localizedTryAgain(locale: effectiveLocale)) { viewModel.retry() }
+                Button(GoatBotChatCopy.localizedTryAgain(locale: effectiveLocale)) { viewModel.reconnect() }
                     .font(.callout.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
                     .buttonStyle(.plain)
@@ -367,15 +382,11 @@ public struct GoatBotChatView: View {
             }
             .padding(.horizontal, 24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .failed(let message) where viewModel.rows.isEmpty:
-            Button(message) { viewModel.retry() }
-                .font(.callout)
-                .foregroundStyle(palette.danger.color)
-                .buttonStyle(.plain)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .idle where viewModel.rows.isEmpty, .loading where viewModel.rows.isEmpty:
-            ProgressView()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .failed where viewModel.rows.isEmpty, .idle where viewModel.rows.isEmpty, .loading where viewModel.rows.isEmpty:
+            GoatBotColdChatView(
+                content: viewModel.contentState, caption: viewModel.linkPresentation(locale: effectiveLocale).skeletonCaption, viewModel: viewModel,
+                locale: effectiveLocale, isStatic: staticLayout
+            )
         default:
             if staticLayout {
                 feedStack(width: feedWidth)
@@ -464,7 +475,9 @@ public struct GoatBotChatView: View {
                 GoatBotLatestControl(newBelow: viewModel.newBelowCount, latest: scrollTracker.latest) { jumpToEnd() }
             }
             .refreshable {
-                if viewModel.hasOlderHistory {
+                if viewModel.needsReconnect {
+                    await viewModel.reconnectNow()
+                } else if viewModel.hasOlderHistory {
                     await pullForOlderHistory()
                 } else {
                     await viewModel.refreshCurrentChat()
@@ -511,7 +524,9 @@ public struct GoatBotChatView: View {
                 guard !viewModel.feedItems.isEmpty, scrollTracker.anchor.beginLanding(key: key) else { return }
                 goToEnd()
             }
-            .onChange(of: viewModel.rows.last?.id) { _, _ in followNewestRow() }
+            .onChange(of: viewModel.rows.last?.id, initial: true) { old, new in
+                if seenSends.takeNew(viewModel.rows), old != new { followNewestRow() }
+            }
             .onChange(of: viewModel.rows.last(where: \.isStreaming)?.id) { written, _ in keepOpen(written) }
             .onChange(of: viewModel.unreadDividerRowID) { _, dividerID in
                 if dividerID == nil { scrollTracker.lastDividerFrame = nil }
@@ -541,7 +556,7 @@ public struct GoatBotChatView: View {
     }
 
     private func bannerView(_ message: String) -> some View {
-        GoatBotBannerView(message: message, onRetry: { viewModel.retry() }, onDismiss: { viewModel.dismissBanner() })
+        GoatBotBannerView(message: message, onRetry: { viewModel.reconnect() }, onDismiss: { viewModel.dismissBanner() })
     }
 }
 
