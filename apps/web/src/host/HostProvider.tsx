@@ -4,7 +4,8 @@
 // with a dynamic import only for those last two (loadHostFromLocation), so it stays out of the production entry chunk.
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
-import { refreshCloudAccountStatus, useInitialAccountPending } from "../auth/cloudAccountClient.ts";
+import { askAccountAgain } from "../auth/askAccountAgain.ts";
+import { useInitialAccountPending } from "../auth/cloudAccountClient.ts";
 import { BootScreen } from "../shell/BootScreen.tsx";
 import { desktopWakeups, type DesktopWakeup } from "./desktopWakeups.ts";
 import { HostClient, localStorageCache, newId, type HostSnapshot } from "./client.ts";
@@ -200,7 +201,7 @@ export function bootRetry(client: HostClient): (() => void) | undefined {
   if (typeof window !== "undefined" && window.goat2Host && !window.goat2Host.onHostEndpointChanged) return undefined;
   return () => {
     client.reconnectNow();
-    void refreshCloudAccountStatus({ silent: true, immediate: true });
+    void askAccountAgain();
   };
 }
 

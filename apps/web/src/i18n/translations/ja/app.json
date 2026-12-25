@@ -57,6 +57,7 @@
   "app.hostStartRelaunchHint": "問題を解決した後、GOAT を終了してもう一度開き、再試行してください。",
   "app.loading": "読み込み中…",
   "app.loadingBots": "ボットを読み込み中…",
+  "app.localUsePending": "このコンピューターに誰もサインインしていないことを、まだ確認できていません。確認でき次第、以前の下書きと待機中のメッセージがここに戻ります。",
   "app.reload": "再読み込み",
   "app.spinner": "読み込み中",
   "app.toast.copyError": "エラーをコピー",

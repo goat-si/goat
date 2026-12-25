@@ -57,6 +57,7 @@
   "app.hostStartRelaunchHint": "Corrigez le problème, puis quittez GOAT et rouvrez-le pour réessayer.",
   "app.loading": "Chargement…",
   "app.loadingBots": "Chargement des bots…",
+  "app.localUsePending": "Cet ordinateur n’a pas encore confirmé que personne n’est connecté. Vos brouillons et messages en attente reviendront ici dès que ce sera fait.",
   "app.reload": "Recharger",
   "app.spinner": "Chargement",
   "app.toast.copyError": "Copier l’erreur",
