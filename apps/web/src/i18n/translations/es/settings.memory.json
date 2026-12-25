@@ -36,7 +36,7 @@
   "settings.memory.config.lastBuilt": "Última generación: {time}",
   "settings.memory.config.retention30d": "30 días",
   "settings.memory.config.retention90d": "90 días",
-  "settings.memory.config.retentionNever": "Nunca",
+  "settings.memory.config.retentionNever": "No eliminar nunca",
   "settings.memory.config.retentionSubtitle": "Controla si GOAT usa la memoria y cuánto tiempo se conservan las notas diarias.",
   "settings.memory.config.retentionTitle": "Memoria y retención",
   "settings.memory.config.semanticChunks": "{count} secciones indexadas",

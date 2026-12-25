@@ -36,7 +36,7 @@
   "settings.memory.config.lastBuilt": "上次构建：{time}",
   "settings.memory.config.retention30d": "30 天",
   "settings.memory.config.retention90d": "90 天",
-  "settings.memory.config.retentionNever": "永不",
+  "settings.memory.config.retentionNever": "永不删除",
   "settings.memory.config.retentionSubtitle": "控制 GOAT 是否使用记忆，以及每日笔记保留多久。",
   "settings.memory.config.retentionTitle": "记忆与保留",
   "settings.memory.config.semanticChunks": "{count} 个已索引分段",

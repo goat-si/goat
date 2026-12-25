@@ -36,7 +36,7 @@
   "settings.memory.config.lastBuilt": "Последняя сборка: {time}",
   "settings.memory.config.retention30d": "30 дней",
   "settings.memory.config.retention90d": "90 дней",
-  "settings.memory.config.retentionNever": "Никогда",
+  "settings.memory.config.retentionNever": "Никогда не удалять",
   "settings.memory.config.retentionSubtitle": "Определите, использует ли GOAT память и как долго хранятся ежедневные заметки.",
   "settings.memory.config.retentionTitle": "Память и хранение",
   "settings.memory.config.semanticChunks": "Проиндексировано разделов: {count}",
