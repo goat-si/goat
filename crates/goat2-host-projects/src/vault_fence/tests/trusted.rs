@@ -45,6 +45,7 @@ fn a_program_in_the_data_folder_counts_when_no_policy_opens_its_folder() {
         "cache/private-starts",
         "provider-homes",
         "claude-home",
+        "agent-downloads",
     ];
     let open: Vec<PathBuf> = (FENCE_WRITABLE_DIRS.iter().chain(&names))
         .map(|name| host.data.join(name))

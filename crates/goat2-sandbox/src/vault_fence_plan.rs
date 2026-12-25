@@ -274,11 +274,30 @@ pub(crate) fn plan_for_homes(
         hidden,
         aliases: data.aliases,
         denied: denied.into_iter().collect(),
+        denied_prefixes: prefixes(&policy.hidden_prefixes)?,
         denied_loopback_ports: policy.denied_loopback_ports.clone(),
         host_program: policy.host_program.clone(),
         startup: startup.names.into_iter().collect(),
         startup_parents: startup.parents.into_iter().collect(),
     })
+}
+
+/// Each beginning as given and in the resolved folder. In a folder that is not there, nothing is hidden yet.
+fn prefixes(given: &[PathBuf]) -> Result<Vec<PathBuf>, FenceRefusal> {
+    let mut all = BTreeSet::new();
+    for path in given {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(FenceRefusal::unsupported(format!(
+                "{path:?} is not the beginning of a name"
+            )));
+        };
+        all.insert(path.clone());
+        match find(folder)? {
+            Found::At(real) => all.insert(real.join(name)),
+            Found::Missing | Found::BrokenLink(_) => false,
+        };
+    }
+    Ok(all.into_iter().collect())
 }
 
 /// Whether `given` belongs to the running host: it lies in the host's data folder and not in another one below that,

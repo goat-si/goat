@@ -42,6 +42,7 @@ fn plan() -> FencePlan {
         denied_loopback_ports: vec![4100, 4101],
         startup: vec!["/Users/a/.zshrc".into(), "/Users/a/.ssh/config".into()],
         startup_parents: vec!["/Users/a/.ssh".into()],
+        denied_prefixes: vec!["/private/tmp/goat2-cdp-".into()],
     }
 }
 
@@ -237,9 +238,11 @@ fn a_linked_data_folder_is_denied_under_both_names_and_odd_paths_cannot_add_rule
     }
 
     let mut quoted = plan();
+    quoted.denied_prefixes = vec!["/y\"))(allow default)".into()];
     quoted.denied = vec!["/x\"))(allow default)".into()];
     let profile = compile_vault_fence_profile(&quoted).unwrap();
     assert!(profile.contains(r#"(subpath "/x\"))(allow default)")"#));
+    assert!(profile.contains(r#"(prefix "/y\"))(allow default)")"#));
     quoted.denied = vec!["/x\n(allow default)".into()];
     assert!(compile_vault_fence_profile(&quoted).is_err());
 }

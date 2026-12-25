@@ -523,12 +523,12 @@ fence now asks for that list through `HostEnv`, and only tests about these folde
 
 Open, before the fence is made ready:
 
-- [ ] Downloads in the desktop app (`apps/desktop/src/preview/Downloads.ts`) and in the person's Chrome (`apps/chrome-extension/src/downloads.ts`) go to a
+- [x] Downloads in the desktop app (`apps/desktop/src/preview/Downloads.ts`) and in the person's Chrome (`apps/chrome-extension/src/downloads.ts`) go to a
   path that an agent can turn into a link. The review saw this in GOAT's code. Whether Electron and Chrome then write through the link was not
   tried. If they do, this is a P1.
-- [ ] At most 64 folders of earlier hosts are hidden. An agent can make more with such names, so that after a restart of the host a real one may stay visible.
+- [x] At most 64 folders of earlier hosts are hidden. An agent can make more with such names, so that after a restart of the host a real one may stay visible.
   The host should say so and not count the fence as holding.
-- [ ] The log of a decommission is opened again by its path when the finalizer starts, so an agent has a moment to put a link there.
+- [x] The log of a decommission is opened again by its path when the finalizer starts, so an agent has a moment to put a link there.
 - [ ] The two tests for keyboard and mouse, see section 6.
 
 NOT RUN: what section 7 lists, a real decommission, a download with the fence on in a real browser, the helpers of real phones with the fence on, and the settings page of a packaged app.
@@ -547,3 +547,14 @@ These fail as well, in code that this branch does not change:
 - `every_row_cites_the_go_line_that_defines_it` on Linux and Windows, `the_bulk_walk_agrees_with_the_portable_walk` and `a_mutation_that_cannot_connect_is_a_plain_transport_failure` on macOS, and those that section 8 names.
 - Three tests ran into their time limit on the macOS runner and pass here: `the_listener_sockets_are_made_while_no_guarded_spawn_runs`, `grace_disable_and_shutdown_reap_the_inhibitor`
   and `a_program_that_agents_could_have_changed_is_not_updated`.
+
+## 10. Before the activation (2026-12-26)
+
+Part 2 is #7403. This work is on top of it.
+
+- **Downloads in the app and in the person's Chrome.** Agents only read `agent-downloads` now, and `~/Downloads/goat-downloads`, where the extension saves. So
+  no agent can put a link there, and none can replace `~/Downloads`. Another download folder that the person chose in Chrome is not known to GOAT.
+- **Folders of earlier hosts.** On macOS the fence hides everything whose name begins like a folder of GOAT's helpers, so their number does not matter. GOAT's own tools look at
+  4,096 of them and open no file for a fenced agent when there are more.
+- **The log of a decommission** is opened without following a link.
+

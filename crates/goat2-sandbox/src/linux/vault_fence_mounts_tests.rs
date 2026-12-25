@@ -48,6 +48,7 @@ fn plan() -> FencePlan {
         host_program: "/opt/goat/goat2-host".into(),
         startup: Vec::new(),
         startup_parents: Vec::new(),
+        denied_prefixes: Vec::new(),
     }
 }
 

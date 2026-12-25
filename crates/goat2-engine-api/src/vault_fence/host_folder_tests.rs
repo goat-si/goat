@@ -2,7 +2,10 @@ use std::path::PathBuf;
 
 use super::super::test_support::FixedFence;
 use super::super::{FenceDecision, fence_for_this_thread};
-use super::{HostFolder, hide_from_agents, hide_left_in, open_host_folders, own_host_folders};
+use super::{
+    HostFolder, MAX_LEFT, MAX_LEFT_IN_POLICY, hide_from_agents, hide_left_in,
+    host_folders_for_policy, open_host_folders, own_host_folders,
+};
 
 fn is_listed(path: &std::path::Path) -> bool {
     open_host_folders().iter().any(|open| open == path)
@@ -101,9 +104,30 @@ fn what_an_earlier_host_left_is_hidden_and_not_touched() {
     for folder in [&left, &other] {
         std::fs::create_dir(folder).unwrap();
     }
-    hide_left_in(&[root.path().to_path_buf()]);
+    let parents = [root.path().to_path_buf()];
+    assert!(hide_left_in(&parents, 1));
     assert!(is_listed(&left) && left.is_dir());
     assert!(!is_listed(&other));
     // Nobody makes it again when it goes.
     assert!(!own_host_folders().contains(&left));
+}
+
+#[test]
+fn a_policy_names_few_of_the_left_folders_and_the_list_says_when_it_is_not_all() {
+    let root = tempfile::tempdir().unwrap();
+    let own = HostFolder::new_in(root.path(), "goat2-up-").unwrap();
+    for number in 0..MAX_LEFT_IN_POLICY + 9 {
+        std::fs::create_dir(root.path().join(format!("g2p-{number:016}"))).unwrap();
+    }
+    let parents = [root.path().to_path_buf()];
+    assert!(!hide_left_in(&parents, 9));
+    assert!(hide_left_in(&parents, MAX_LEFT));
+    let here = |list: Vec<PathBuf>| {
+        let here = list.iter().filter(|path| path.starts_with(root.path()));
+        here.count()
+    };
+    assert_eq!(here(open_host_folders()), MAX_LEFT_IN_POLICY + 10);
+    let in_policy = host_folders_for_policy();
+    assert!(in_policy.iter().any(|path| path == own.path()));
+    assert!(here(in_policy) <= MAX_LEFT_IN_POLICY + 1);
 }

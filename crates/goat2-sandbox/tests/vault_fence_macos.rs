@@ -502,3 +502,71 @@ fn nobody_changes_which_git_the_system_starts() {
     let beside = format!("touch {file}-goat-test && rm {file}-goat-test");
     assert!(fixture.run(&fixture.policy(&[1]), &beside).status.success());
 }
+
+/// GOAT and the person's browser save an agent's downloads by path, and would follow a link that the agent put there.
+#[test]
+fn an_agent_reads_its_downloads_and_changes_nothing_where_they_are_saved() {
+    let fixture = Fixture::new();
+    let saved = fixture.home.join("Downloads/goat-downloads/t1");
+    let agent = fixture.data.join("agent-downloads/t1");
+    write(&saved.join("report.csv"), "shown");
+    write(&agent.join("report.csv"), "shown");
+    std::fs::create_dir_all(fixture.home.join("Downloads/mine")).unwrap();
+    let (home, data) = (fixture.home.display(), fixture.data.display());
+    let mut attacks = vec![
+        format!("mv {home}/Downloads {home}/moved"),
+        format!("mv {home}/Downloads/goat-downloads {home}/Downloads/moved"),
+        format!("mv {data}/agent-downloads {data}/moved"),
+    ];
+    for folder in [saved.parent().unwrap(), agent.parent().unwrap()] {
+        let folder = folder.display();
+        attacks.push(format!("ln -s /tmp {folder}/t2"));
+        attacks.push(format!("mv {folder}/t1 {folder}/t3"));
+        attacks.push(format!("rm {folder}/t1/report.csv"));
+        attacks.push(format!("echo x > {folder}/t1/new"));
+    }
+    fixture.all_fail(&attacks);
+    let work = format!(
+        "cat {}/report.csv {}/report.csv && echo x > {home}/Downloads/mine/file",
+        saved.display(),
+        agent.display()
+    );
+    let ran = fixture.run(&fixture.policy(&[1]), &work);
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout),
+        "shownshown",
+        "{stderr}"
+    );
+}
+
+/// Agents can make any number of names, so no list is long enough.
+#[test]
+fn every_folder_whose_name_begins_as_one_of_goats_is_hidden() {
+    let fixture = Fixture::new();
+    let temp = fixture.home.join("temp");
+    write(&temp.join("g2x-0011/kept"), "canary");
+    write(&temp.join("other/file"), "shown");
+    symlink(&temp, fixture.home.join("link")).unwrap();
+    let mut policy = fixture.policy(&[1]);
+    policy.hidden_prefixes = vec![fixture.home.join("link/g2x-")];
+    let real = std::fs::canonicalize(&temp).unwrap();
+    for folder in [fixture.home.join("link"), temp.clone(), real] {
+        let folder = folder.display();
+        for attack in [
+            format!("cat {folder}/g2x-0011/kept"),
+            format!("ls {folder}/g2x-0011"),
+            format!("mkdir {folder}/g2x-new"),
+            format!("mv {folder}/g2x-0011 {folder}/shown"),
+            format!("mv {folder} {}/moved", fixture.home.display()),
+        ] {
+            let ran = fixture.run(&policy, &attack);
+            assert!(!ran.status.success(), "{attack}");
+        }
+    }
+    let work = format!("cat {0}/other/file && mkdir {0}/g2-own", temp.display());
+    let ran = fixture.run(&policy, &work);
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "shown");
+    assert!(temp.join("g2-own").is_dir());
+    assert!(!temp.join("g2x-new").exists());
+}

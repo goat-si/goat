@@ -73,6 +73,22 @@ impl HostEnv {
         self.host_folders.map(|ask| ask()).unwrap_or_default()
     }
 
+    /// The same, as many as a policy takes.
+    pub(super) fn host_folders_for_policy(&self) -> Vec<PathBuf> {
+        let folders = goat2_engine_api::vault_fence::host_folders_for_policy;
+        self.host_folders.map(|_| folders()).unwrap_or_default()
+    }
+
+    pub(super) fn knows_all_host_folders(&self) -> bool {
+        self.host_folders.is_none() || goat2_engine_api::vault_fence::knows_all_host_folders()
+    }
+
+    /// How the paths of all such folders begin, also of those that earlier hosts left or later ones make.
+    pub(super) fn host_folder_names(&self) -> Vec<PathBuf> {
+        let names = goat2_engine_api::vault_fence::host_folder_names;
+        self.host_folders.map(|_| names()).unwrap_or_default()
+    }
+
     /// Where a person's own services lie when `XDG_CONFIG_HOME` is set. They start at sign-in without the fence.
     pub(super) fn units_folder(&self) -> Option<PathBuf> {
         let config = self.config_home.as_ref().filter(|dir| dir.is_absolute());

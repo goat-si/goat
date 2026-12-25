@@ -124,6 +124,12 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
             rule("deny", operation, "subpath", path)?;
         }
     }
+    for path in &plan.denied_prefixes {
+        for operation in everything {
+            rule("deny", operation, "prefix", path)?;
+        }
+        pinned.extend(folders_above(path));
+    }
     for path in &plan.startup {
         for operation in ["file-write*", "file-link"] {
             rule("deny", operation, "subpath", path)?;

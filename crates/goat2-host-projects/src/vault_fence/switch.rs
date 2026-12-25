@@ -179,7 +179,11 @@ fn serve_in(
     port: u16,
     settings: &SettingsStore,
 ) -> Result<(TcpListener, PortGuard), String> {
-    hide_left_folders();
+    if !hide_left_folders() {
+        tracing::warn!(
+            "the temporary folder holds too many folders with names of GOAT's helpers, so GOAT opens no files for fenced agents"
+        );
+    }
     remove_left_folders(
         &config.data_dir,
         early
