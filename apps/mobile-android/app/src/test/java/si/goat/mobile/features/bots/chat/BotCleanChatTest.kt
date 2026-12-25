@@ -9,16 +9,20 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import si.goat.mobile.FakeNativeClientBridge
 import si.goat.mobile.core.rpc.BotAnsweredRuns
 import si.goat.mobile.core.rpc.LeafDirectives
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.rpc.ThreadLogNotes
+import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 
 /** A bot chat shows what the bot says to the person: no notes to itself, no engine directives, no "Sent." after its answer. */
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class BotCleanChatTest {
     private val leak = "::browser-complete{title=\"Checked browser availability only\"}"
 
@@ -46,7 +50,7 @@ class BotCleanChatTest {
         LiveGoatCoreClientProjections.parseThreadPage(JSONObject().put("threadId", "thr").put("lines", JSONArray(lines.toList())).toString())
 
     private fun shown(streaming: String = "", vararg lines: JSONObject): List<String> {
-        val client = LiveGoatCoreClient()
+        val client = LiveGoatCoreClient(PenChannel.DEV, bridge = FakeNativeClientBridge())
         val key = "env::thr"
         // The app reads a bot's page twice.
         ThreadLogNotes.record("thr", lines.toList(), isPage = true)
