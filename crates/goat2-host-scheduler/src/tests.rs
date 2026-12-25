@@ -2153,8 +2153,8 @@ fn a_scheduled_run_reply_is_never_a_working_note() {
     use crate::store::ThreadStore;
     use crate::test_store::{Counting, created};
     use goat2_contracts::{
-        AssistantMessagePhase, ItemCompleted, ItemId, LogEvent, RunId, RunStarted, ThreadId,
-        TurnItemBody,
+        AssistantMessagePhase, ItemCompleted, ItemId, LogEvent, RunFinished, RunId, RunOutcome,
+        RunStarted, ThreadId, TurnItemBody,
     };
 
     let dir = tempfile::tempdir().unwrap();
@@ -2191,6 +2191,14 @@ fn a_scheduled_run_reply_is_never_a_working_note() {
                 started("r_notes"),
                 said("r_notes", "n1", "Reading the journal.", note.clone()),
                 said("r_notes", "n2", leak, None),
+                LogEvent::RunFinished(RunFinished {
+                    run_id: RunId::new("r_notes"),
+                    outcome: RunOutcome::Completed,
+                    stopped_by: None,
+                    reason: None,
+                    token_usage: None,
+                    model_unavailable: None,
+                }),
                 started("r_answer"),
                 said("r_answer", "a1", &format!("It is free.\n{leak}"), None),
                 said("r_answer", "a2", "Checking once more.", note),
