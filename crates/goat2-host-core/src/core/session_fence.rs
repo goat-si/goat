@@ -100,15 +100,17 @@ impl Host {
         asked.await.unwrap_or(false)
     }
 
-    /// [Self::thread_runs_fenced], and true as well when its account cannot start now, so that nobody knows.
+    /// [Self::thread_runs_fenced] or [Self::is_unknown].
     async fn needs_fence(&self, thread: &ThreadId) -> bool {
         let card = self.inner.store.card(thread);
-        let is_unknown = card.is_some_and(|card| {
-            let account = card.engine.provider_instance_id.as_str();
-            is_full_access(&card.engine.runtime_mode)
-                && self.inner.providers.factory_for_start(account).is_err()
-        });
-        is_unknown || self.thread_runs_fenced(thread).await
+        card.is_some_and(|card| self.is_unknown(&card)) || self.thread_runs_fenced(thread).await
+    }
+
+    /// Whether a thread in full access has an account that cannot start now, so that nobody can say whether it ran fenced.
+    fn is_unknown(&self, card: &ThreadCard) -> bool {
+        let account = card.engine.provider_instance_id.as_str();
+        is_full_access(&card.engine.runtime_mode)
+            && self.inner.providers.factory_for_start(account).is_err()
     }
 
     /// Decide how the session of `spec` starts and tell its driver. None without the setting. An error is a reason for the
@@ -272,7 +274,7 @@ impl Host {
         let is_behind = |maker: &ThreadId| {
             let card = || self.inner.store.card(maker);
             self.maker_note(maker).exists()
-                || card().is_some_and(|card| self.card_runs_fenced(&card))
+                || card().is_some_and(|card| self.card_runs_fenced(&card) || self.is_unknown(&card))
         };
         installed().is_some() && makers.iter().any(is_behind)
     }
@@ -306,7 +308,7 @@ impl Host {
                 return false;
             };
             let card = self.inner.store.card(&id);
-            if card.is_some_and(|card| self.card_runs_fenced(&card)) {
+            if card.is_some_and(|card| self.card_runs_fenced(&card) || self.is_unknown(&card)) {
                 return true;
             }
             next.extend(above(&id));

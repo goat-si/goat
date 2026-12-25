@@ -347,3 +347,46 @@ async fn a_session_whose_fence_never_fits_is_not_started_forever() {
     codex.hold_starts(false);
     assert_eq!(fenced(&codex, &id).len(), 5);
 }
+
+/// An account that is gone or turned off does not say how its thread ran.
+#[tokio::test]
+async fn a_side_chat_of_a_thread_whose_account_is_gone_counts_as_made_behind_the_fence() {
+    use crate::core::commands::{NewThread, create_thread};
+    let (host, codex, _dir, home) = host().await;
+    let work = home.path().canonicalize().unwrap().join("work");
+    let cwd = work.display().to_string();
+    let (first, _) = start_person_run(&host, &codex, "one", RuntimeMode::Auto, &cwd).await;
+    let fence = fence_in(home.path(), &host.options().data_dir);
+    let _seen = vault_fence_for_this_thread(Some(fence));
+    let make = |account: &str, mode: RuntimeMode, side_chat_of: Option<ThreadId>| {
+        let mut engine = host.store().card(&first).unwrap().engine;
+        engine.provider_instance_id = account.into();
+        engine.model_selection.instance_id = account.into();
+        engine.runtime_mode = mode;
+        let new = NewThread {
+            kind: goat2_contracts::ThreadKind::User,
+            title: "thread".into(),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            bot_work_kind: None,
+            side_chat_of,
+            engine,
+            project_id: None,
+        };
+        create_thread(&host, None, new).unwrap().id
+    };
+    let is_marked = |thread: &ThreadId| {
+        let threads = host.options().data_dir.join("threads");
+        (threads
+            .join(thread.as_str())
+            .join("made-behind-vault-fence"))
+        .exists()
+    };
+    for (mode, expected) in [(RuntimeMode::FullAccess, true), (RuntimeMode::Auto, false)] {
+        let main = make("gone", mode, None);
+        assert!(!is_marked(&main));
+        let side = make("codex", RuntimeMode::Auto, Some(main));
+        assert_eq!(is_marked(&side), expected);
+    }
+}

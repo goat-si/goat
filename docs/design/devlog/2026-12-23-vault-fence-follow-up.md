@@ -316,7 +316,7 @@ real launcher in `goat2-sandbox` and 14 in `goat2-host`, ratchets with unchanged
 other reasons, in code this branch does not change: an upload path test (`/var` against `/private/var`), an HTTP test (a
 refused connection arrives as a timeout), a sandbox test without `HOME`, and under load a checkpoint test with a 250 ms limit.
 
-NOT RUN: the merged tree on Linux or Windows, PR Fast Gate.
+The state of the merged tree is in section 7.
 
 ## 6. Review of the whole branch (2026-12-25)
 
@@ -386,6 +386,14 @@ A last reviewer (Opus 5.6, high) read these fixes and found two P1 and four P2 i
 | P2: updates on this computer and over ssh refused each other | They run one after the other while the fence is on |
 | P2: a request for a goal got no answer when the fence changed during the start | It fails with the reason |
 
+CI found one defect that every review had missed, and it did not depend on the setting. In `thread.start` a new local name hid the
+lock of the calling thread, so the lock was held for as long as the thread waited for its child, and a person could not stop it in that
+time. The name is changed, and the test that caught it is `stop_agents_on_child_stops_wait_mode_and_async_grandchildren_and_holds_queues`.
+
+The last review (Opus 5.6, high) read `23662a15a5` and found no P0, no P1 and two P2. Both are fixed: image and video programs stay in
+the host's process group without the fence, as before, and a side chat counts as made behind the fence when the account of its main
+thread cannot start.
+
 Known limits of installs while the fence is on: a package whose install script loads a module that is missing from the package finds it
 in `node_modules` of a folder above, where agents can write. On Linux an agent that runs at that moment can still make a missing settings
 file between GOAT's check and the start of a session without the fence.
@@ -398,3 +406,23 @@ Before `VAULT_FENCE_READY` becomes true:
   permission. They passed at `8e1b8165a4`. On the final code the control without the fence could not send input, because the
   program that ran it has no such permission.
 - [ ] Measure whether a fenced agent can use the socket of the phone helper in the temporary folder.
+
+## 7. Verification of the merged tree (2026-12-25)
+
+On macOS 26.6.2: Clippy of the changed crates with `-D warnings`, format, ratchets with unchanged limits (`host-core-src-lines` 87,711 of
+88,000), parity, discipline and layers. With the real launcher: 35 tests in `goat2-sandbox`, 185 tests of the fence in `goat2-host-projects` and 15 in
+`goat2-host`, all passed.
+
+CI on Linux and Windows ran with `lane=rust`. Three tests fail there on `goat2` at `14b6531ca4` as well, and this branch does not touch what
+they test: `the_rest_template_reads_below_its_address_only`, `a_purge_of_a_folder_with_a_persons_files_is_refused_before_anything_stops` and,
+now and then, `a_replay_that_leaves_newer_runs_out_still_names_the_newest`.
+
+While the local suite was stopped once, processes were ended by the name of a `cargo test` command and not by their number. A test run
+of another worktree on the same machine could have ended with it. None was seen to.
+
+NOT RUN:
+
+- The two tests for keyboard and mouse on the final code (`vault_fence_macos_input`), see section 6.
+- The packaged app, and an update of GOAT from one release to the next with the fence on.
+- Real sign-ins of `gh` in the Keychain, and real installs and updates of providers with the fence on. The tests use programs that stand in.
+- Linux on aarch64, kernels with Landlock below 6, real container and display services.

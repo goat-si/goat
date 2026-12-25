@@ -148,8 +148,8 @@ pub struct StartedProgram {
     pub fence: Option<FenceRequest>,
 }
 
-/// Start `command`, which has everything except its pipes: all three get one, and it leads a process group of its own. `plain` starts
-/// it in the driver's own way when it does not run behind the fence.
+/// Start `command`, which has everything except its pipes: all three get one. Behind the fence it leads a process group of its own.
+/// `plain` starts it in the driver's own way otherwise, and decides about its group.
 ///
 /// The environment of `command` must not have been cleared, because nobody can read that from it.
 pub async fn start_program(
@@ -175,8 +175,6 @@ pub async fn start_program(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(unix)]
-    command.process_group(0);
     let (child, tree) = plain(&mut command)?;
     Ok(StartedProgram {
         child,

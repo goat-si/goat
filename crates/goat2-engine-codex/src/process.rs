@@ -348,6 +348,8 @@ impl ChildProcess {
     pub async fn start(launch: &Launch) -> io::Result<Self> {
         let command = Self::command(launch)?;
         let started = vault_fence::start_program(&launch.fence, command, |command| {
+            #[cfg(unix)]
+            command.process_group(0);
             ProcessTree::spawn(command, spawn_retrying_text_busy)
         });
         let started = started.await?;
