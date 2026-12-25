@@ -106,6 +106,7 @@ const KNOWN: &[&str] = &[
     "hub-writes.frozen",
     "identity-confirmed",
     "keybindings.json",
+    "keys",
     "live-actions.sqlite",
     "live-heads-epoch",
     "live_progress.sqlite",
@@ -163,6 +164,7 @@ const KNOWN: &[&str] = &[
     "scratch",
     "search.sqlite",
     "secret-burn.current",
+    "secret-files",
     "secret-providers.json",
     "secrets",
     "server-owner.log",
@@ -170,6 +172,7 @@ const KNOWN: &[&str] = &[
     "service.env",
     "service.log",
     "session-catalog-cache.json",
+    "settings",
     "settings.json",
     "sidecars",
     "site_notes.sqlite",
@@ -217,6 +220,40 @@ fn is_known(name: &str) -> bool {
         .find_map(|suffix| name.strip_suffix(suffix))
         .unwrap_or(name);
     KNOWN.contains(&base) || (name.starts_with("server-update-") && name.ends_with(".fence"))
+}
+
+/// Names in [KNOWN] that a person's own folder can have just as well, with what a host keeps in them. Anything else in
+/// them is the person's (private keys, for one).
+const ORDINARY_NAMES: [(&str, &[&str]); 2] = [
+    ("keys", &["mcp-lazy.key"]),
+    (
+        "settings",
+        &["client.json", "client.initialized", "theme-backgrounds"],
+    ),
+];
+
+/// Whether this name in the data folder can be a host's: always, except for one of [ORDINARY_NAMES] that is no
+/// folder, cannot be read or has other files in it. A write that was cut off leaves .FILE.*.tmp beside the file.
+fn holds_hosts_files(dir: &Path, name: &str) -> bool {
+    let Some((_, files)) = ORDINARY_NAMES.iter().find(|(known, _)| *known == name) else {
+        return true;
+    };
+    let folder = dir.join(name);
+    let cut_off = |entry: &str, file: &str| {
+        entry
+            .strip_prefix('.')
+            .and_then(|rest| rest.strip_prefix(file))
+            .is_some_and(|rest| rest.starts_with('.') && rest.ends_with(".tmp"))
+    };
+    let hosts = |entry: std::io::Result<std::fs::DirEntry>| {
+        entry.is_ok_and(|entry| {
+            let entry = entry.file_name();
+            let entry = entry.to_string_lossy();
+            files.iter().any(|f| entry == *f || cut_off(&entry, f))
+        })
+    };
+    std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir())
+        && std::fs::read_dir(&folder).is_ok_and(|mut entries| entries.all(hosts))
 }
 
 fn names_in(dir: &Path) -> Vec<String> {
@@ -316,7 +353,9 @@ fn refusal(request: &Request, used_by: &[String]) -> Option<String> {
         .iter()
         .map(String::as_str)
         .filter(|name| {
-            *name == ".git" || is_data_folder(&dir.join(name)) || (!channel && !is_known(name))
+            *name == ".git"
+                || is_data_folder(&dir.join(name))
+                || (!channel && (!is_known(name) || !holds_hosts_files(dir, name)))
         })
         .collect();
     if !strange.is_empty() {

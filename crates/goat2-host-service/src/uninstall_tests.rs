@@ -423,6 +423,67 @@ fn a_purge_refuses_whatever_may_hold_more_than_goats_data() {
     assert!(!blocker("").is_empty(), "the home folder is never purged");
 }
 
+/// The lazy MCP cache key, secrets delivered as files and the appearance settings: each folder is there only once its
+/// feature was used, so a data folder from a short test run has none of them.
+#[test]
+fn a_purge_takes_the_folders_a_host_makes_on_first_use() {
+    let a = Account::new();
+    let request = a.request("custom", true);
+    let with = |files: &[&str]| {
+        let data = a.data("custom");
+        for file in files {
+            let path = data.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+        }
+        data
+    };
+    for files in [
+        &["keys/mcp-lazy.key", "keys/.mcp-lazy.key.7.a1.tmp"][..],
+        &["secret-files/thr_a/0123"],
+        &[
+            "settings/client.json",
+            "settings/client.initialized",
+            "settings/.client.json.7.a1.tmp",
+            "settings/theme-backgrounds/a.png",
+        ],
+    ] {
+        let data = with(files);
+        let blockers = plan(&request, &NoExtra).blockers;
+        assert!(blockers.is_empty(), "{files:?}: {blockers:?}");
+        let mut report = Report::default();
+        data::apply(&request, &[], &mut report);
+        assert!(report.failed.is_empty(), "{files:?}: {report:?}");
+        assert!(!data.exists(), "{files:?}");
+    }
+    // A person's own files under the same or a similar name stay, whatever GOAT keeps beside them.
+    for (files, named) in [
+        (&["keys/mcp-lazy.key", "keys/id_ed25519"][..], "(keys)"),
+        (
+            &["settings/client.json", "settings/mine.toml"],
+            "(settings)",
+        ),
+        (&["keys"], "(keys)"),
+        (&["secret-files-mine/x"], "(secret-files-mine)"),
+    ] {
+        let data = with(files);
+        let blockers = plan(&request, &NoExtra).blockers;
+        assert!(blockers[0].contains(named), "{files:?}: {blockers:?}");
+        let mut report = Report::default();
+        data::apply(&request, &[], &mut report);
+        assert_eq!(report.failed.len(), 1, "{files:?}: {report:?}");
+        assert!(data.join(files[0]).exists(), "{files:?}");
+        std::fs::remove_dir_all(data).unwrap();
+    }
+    // Nor does one that cannot be looked into (root can look into every folder).
+    use std::os::unix::fs::PermissionsExt;
+    let keys = with(&["keys/id_ed25519"]).join("keys");
+    std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let blockers = plan(&request, &NoExtra).blockers;
+    std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(blockers[0].contains("(keys)"), "{blockers:?}");
+}
+
 #[test]
 fn a_purge_keeps_what_every_data_folder_shares_while_another_exists() {
     let a = Account::new();
