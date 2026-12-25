@@ -5,6 +5,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -28,6 +30,7 @@ import si.goat.mobile.core.ffi.LivePenHttp
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
+import si.goat.mobile.core.media.MediaLibraryQuery
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
@@ -36,6 +39,7 @@ import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
+import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.detail.ThreadOpenStore
 import si.goat.mobile.features.threads.detail.ThreadSheetActionHelper
 
@@ -47,7 +51,8 @@ import si.goat.mobile.features.threads.detail.ThreadSheetActionHelper
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], instrumentedPackages = ["si.goat.mobile.beta33fast"])
 class Beta33FastRecoveryTest {
-    private val raw = "thr-5g"
+    /** Its own thread for every test: what one leaves on its way counts as syncing for the whole process. */
+    private val raw = "thr-5g-${threadSeq.incrementAndGet()}"
     private val key = HostScopedThreadId.format(HUB, raw)
 
     @Before
@@ -207,6 +212,71 @@ class Beta33FastRecoveryTest {
         assertTrue("After a page the first question counts again", p.isClosed(quick))
     }
 
+    /** What is sent fills the way up, so the answer to a question comes late. Without its socket the upload would be lost. */
+    @Test
+    fun anUploadOnASlowLinkKeepsItsConnection() = phone { p ->
+        val socket = p.connect()
+        p.bridge.answersLinkQuestions = false
+        val upload = async { p.client.uploadMediaInput(HUB, ByteArray(9), "image/png") }
+        advanceTimeBy(25_000)
+        assertFalse(p.isClosed(socket))
+        p.transfer.complete(JSONObject().put("status", 200).put("body", """{"path":"inputs/a.png"}"""))
+        runCurrent()
+        assertTrue("${upload.await()}", upload.await() is CoreValueResult.Success)
+        advanceTimeBy(30_000)
+        assertTrue("A dead one is replaced all the same", p.isClosed(socket))
+    }
+
+    @Test
+    fun aDownloadThatRunsKeepsThePatienceOfASlowLink() = phone { p ->
+        p.connect()
+        p.client.observeThread(key)
+        p.bridge.answersLinkQuestions = false
+        advanceTimeBy(7_200)
+        val second = p.connect()
+        val download = async { p.client.fetchMediaLibrary(HUB, MediaLibraryQuery()) }
+        runCurrent()
+        p.answer(p.newestReads().last(), page(1..3))
+        p.client.runtime.fastRecovery.probeNow(HUB)
+        advanceTimeBy(5_000)
+        assertFalse("A small page does not show that the file needs no time", p.isClosed(second))
+        advanceTimeBy(1_500)
+        assertTrue(p.isClosed(second))
+        advanceTimeBy(1_000)
+        assertTrue(download.isCompleted)
+    }
+
+    @Test
+    fun pullToRefreshHasThePatienceOfASlowLink() = phone { p ->
+        p.connect()
+        p.client.observeThread(key)
+        p.bridge.answersLinkQuestions = false
+        advanceTimeBy(7_200)
+        val second = p.connect()
+        val pull = async { p.client.runtime.linkCheck.forceReconnectAndRefresh("pull") }
+        advanceTimeBy(5_500)
+        assertFalse(p.isClosed(second))
+        advanceTimeBy(1_000)
+        assertTrue(p.isClosed(second))
+        pull.cancel()
+    }
+
+    /** The images of a computer behind another one load again when that one connects, and no other. */
+    @Test
+    fun aRelayedComputerFollowsTheConnectionThatCarriesIt() = phone { p ->
+        p.connect()
+        p.frame("""{"type":"fleet_summary","subId":"sub-fleet","seq":1,"machines":[{"machine":{"nodeId":"peer-1","name":"GPU Box"},"state":"online","running":0}]}""")
+        val seen = mutableListOf<Long>()
+        val watch = launch { p.client.observeConnection("peer-1").toList(seen) }
+        runCurrent()
+        val hub = p.client.runtime.fastRecovery.connections.value.getValue(HUB)
+        assertEquals(hub, seen.last())
+        p.client.runtime.fastRecovery.onConnected("env-other")
+        runCurrent()
+        assertEquals(hub, seen.last())
+        watch.cancel()
+    }
+
     // ---- The thread ----
 
     @Test
@@ -253,7 +323,7 @@ class Beta33FastRecoveryTest {
         p.frame("""{"type":"thread_caught_up","threadId":"$raw","cursor":{"epoch":"e","seq":3}}""")
         val reads = p.newestReads().size
         p.drop(socket)
-        advanceTimeBy(8_100)
+        advanceTimeBy(3_000)
         p.connect()
         advanceTimeBy(3_900)
         assertEquals("The replay has its time", reads, p.newestReads().size)
@@ -270,7 +340,7 @@ class Beta33FastRecoveryTest {
         p.answer(p.newestReads().last(), page(1..3))
         val reads = p.newestReads().size
         p.drop(socket)
-        advanceTimeBy(8_100)
+        advanceTimeBy(3_000)
         p.connect()
         p.frame("""{"type":"thread_caught_up","threadId":"$raw","cursor":{"epoch":"e","seq":3}}""")
         advanceTimeBy(30_000)
@@ -381,11 +451,13 @@ class Beta33FastRecoveryTest {
 
     private inner class Phone(private val scope: TestScope) {
         val bridge = FakeNativeClientBridge()
+        /** The answer to every transfer beside the socket. */
+        val transfer = CompletableDeferred<JSONObject>()
         private var revision = 0L
         private val answered = HashSet<String>()
         val client = LiveGoatCoreClient(
             penChannel = PenChannel.DEV, bridge = bridge, secretStore = store(), ioDispatcher = UnconfinedTestDispatcher(scope.testScheduler),
-            clockMs = { START_MS + scope.testScheduler.currentTime },
+            clockMs = { START_MS + scope.testScheduler.currentTime }, penHttpExecute = { _, _ -> transfer.await() },
         )
 
         fun dials() = bridge.openedManagedSockets.size
@@ -403,6 +475,7 @@ class Beta33FastRecoveryTest {
 
         fun connect(): String = lastDial().also {
             state(it, connected = true)
+            assertEquals("The dial was still wanted", it, client.runtime.attachedSockets[HUB]?.socketId)
             frame("""{"type":"phone_hello","environmentId":"$HUB","label":"Mac Studio"}""")
         }
         fun drop(socket: String) = state(socket, connected = false)
@@ -475,6 +548,7 @@ class Beta33FastRecoveryTest {
     private fun page(seqs: IntRange, thread: String = raw) = """{"threadId":"$thread","hasMore":false,"lines":[${seqs.joinToString { line(it) }}]}"""
 
     private companion object {
+        val threadSeq = java.util.concurrent.atomic.AtomicInteger()
         const val HUB = "env-hub"
         const val BOT_THREAD = "thr-bot"
         const val START_MS = 1_798_174_140_000L

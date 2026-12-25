@@ -37,6 +37,11 @@ internal interface PenMediaProxyClient {
     fun unregisterMediaProxyRoute(routeUrl: String)
 }
 
+/** Is told about every transfer while it runs, because a busy link answers late. */
+internal fun interface PenTransfers {
+    suspend fun track(environmentId: String, socketId: String, isSending: Boolean, transfer: suspend () -> JSONObject): JSONObject
+}
+
 /** PenHttpMedia is in the optional generated bindings, like PenPairingService. */
 internal class LivePenHttp private constructor(
     private val channel: PenChannel,
@@ -47,6 +52,7 @@ internal class LivePenHttp private constructor(
     private val execute: (suspend (JSONObject, ByteArray?) -> JSONObject)?,
     private val registerProxyRoute: (suspend (JSONObject) -> String)?,
     private val unregisterProxyRoute: ((String) -> Unit)?,
+    private val transfers: PenTransfers = PenTransfers { _, _, _, transfer -> transfer() },
 ) : PenMediaProxyClient {
     constructor(
         channel: PenChannel,
@@ -54,8 +60,9 @@ internal class LivePenHttp private constructor(
         identityFor: (PersistedPairedHost) -> PenPhoneIdentityRecord,
         socketFor: (String) -> String?,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        transfers: PenTransfers = PenTransfers { _, _, _, transfer -> transfer() },
         execute: (suspend (JSONObject, ByteArray?) -> JSONObject)? = null,
-    ) : this(channel, hostFor, identityFor, socketFor, ioDispatcher, execute, null, null)
+    ) : this(channel, hostFor, identityFor, socketFor, ioDispatcher, execute, null, null, transfers)
 
     private val defaultService by lazy { PenMediaService(channel, ioDispatcher) }
     private val proxyRegistry = PenMediaProxyRouteRegistry()
@@ -381,7 +388,9 @@ internal class LivePenHttp private constructor(
                     withTimeoutOrNull(125_000) {
                         val transfer: suspend () -> JSONObject = { execute?.invoke(request, body) ?: defaultService.execute(request, body) }
                         // Its result would be thrown away below, and whoever wants the same file next would wait behind it.
-                        if (body == null) whileConnected({ socketFor(id) == socket }, transfer) else transfer()
+                        transfers.track(id, socket, body != null) {
+                            if (body == null) whileConnected({ socketFor(id) == socket }, transfer) else transfer()
+                        }
                     },
                 )
                 check(socket == socketFor(id) && host == hostFor(id))

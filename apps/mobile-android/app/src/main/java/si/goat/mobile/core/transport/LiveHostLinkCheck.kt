@@ -72,7 +72,7 @@ internal class LiveHostLinkCheck(
 
     private suspend fun check(id: String, reason: String): Boolean {
         val attached = rt.attachedSockets[id]
-        if (attached != null && (!isDialable(id) || rt.fastRecovery.answers(attached, ANSWER_SILENCE_MS, ANSWER_TIMEOUT_MS))) {
+        if (attached != null && (!isDialable(id) || rt.fastRecovery.answers(attached) { maxOf(ANSWER_TIMEOUT_MS, rt.fastRecovery.probeTimeoutMs(id)) })) {
             LiveGoatCoreClientRuntimeSocketLifecycle.onHostConnected(rt, attached, replaceSubscriptions = true)
             return true
         }
@@ -96,7 +96,10 @@ internal class LiveHostLinkCheck(
     private fun redial(id: String, dead: LiveGoatCoreClientRuntime.AttachedSocket?) = synchronized(rt.dialLock(id)) {
         val current = rt.attachedSockets[id]
         if (current != null && current != dead) return@synchronized
-        if (current != null) LiveGoatCoreClientRuntimeSocketLifecycle.teardownForRedial(rt, id, "link_check_timeout")
+        if (current != null) {
+            rt.fastRecovery.onSilent(id)
+            LiveGoatCoreClientRuntimeSocketLifecycle.teardownForRedial(rt, id, "link_check_timeout")
+        }
         val dialedAt = rt.pendingSocketOpenedAtMs[id]
         if (dialedAt != null && rt.hasPendingSocket(id) && rt.clockMs() - dialedAt < FRESH_DIAL_MS) return@synchronized
         rt.reconnect.redialNow(id)
@@ -104,7 +107,6 @@ internal class LiveHostLinkCheck(
 
     companion object {
         const val CHECK_BUDGET_MS: Long = 10_000L
-        const val ANSWER_SILENCE_MS: Long = LiveFastRecovery.PROBE_TIMEOUT_MS
         const val ANSWER_TIMEOUT_MS: Long = 5_000L
         private const val FRESH_DIAL_MS: Long = 5_000L
         private const val POLL_MS: Long = 100L

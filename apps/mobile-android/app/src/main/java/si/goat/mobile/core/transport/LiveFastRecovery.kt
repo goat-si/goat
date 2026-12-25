@@ -48,6 +48,10 @@ internal class LiveFastRecovery(
     /** Reads that wait now, by the computer that carries them. */
     private val waitingReads = ConcurrentHashMap<String, Int>()
 
+    private val downloads = ConcurrentHashMap<String, Int>()
+    /** Uploads by the socket they were started over. One that outlives its socket says nothing about the next. */
+    private val uploads = ConcurrentHashMap<String, Int>()
+
     private val connectionSeq = AtomicLong()
     private val _connections = MutableStateFlow<Map<String, Long>>(emptyMap())
     /** A number for the newest connection of each computer. It stays when the connection ends and changes with the next one. */
@@ -57,9 +61,13 @@ internal class LiveFastRecovery(
 
     fun setForeground(active: Boolean) { _isForeground.value = active }
 
-    /** 3, 6, 12, 24, then 30 seconds. A slow link that brings a large page needs them, or it would be cut off again and again. */
+    /**
+     * 3, 6, 12, 24, then 30 seconds. A slow link that brings a large page needs them, or it would be cut off again and again.
+     * All 30 while something is sent: that fills the way up, the answer is late, and an upload without its socket is lost.
+     */
     fun probeTimeoutMs(environmentId: String): Long =
-        (PROBE_TIMEOUT_MS shl (silentSockets[environmentId] ?: 0).coerceAtMost(MAX_SHIFT)).coerceAtMost(MAX_PROBE_MS)
+        if (rt.attachedSockets[environmentId]?.let { uploads.containsKey(it.socketId) } == true) MAX_PROBE_MS
+        else (PROBE_TIMEOUT_MS shl (silentSockets[environmentId] ?: 0).coerceAtMost(MAX_SHIFT)).coerceAtMost(MAX_PROBE_MS)
 
     /** 8, 16, then 30 seconds. */
     fun dialTimeoutMs(environmentId: String): Long =
@@ -108,12 +116,31 @@ internal class LiveFastRecovery(
         }
         waitingReads.merge(id, 1, Int::plus)
         try {
-            read().also { if (isArrived(it)) silentSockets.remove(id) }
+            read().also { if (isArrived(it) && !downloads.containsKey(id)) silentSockets.remove(id) }
         } finally {
-            waitingReads.computeIfPresent(id) { _, count -> (count - 1).takeIf { it > 0 } }
+            waitingReads.countDown(id)
             watch.cancel()
         }
     }
+
+    /** Runs a transfer beside the socket. A download that ends shows, as a page does, that the link got enough patience. */
+    suspend fun transferring(environmentId: String, socketId: String, isSending: Boolean, transfer: suspend () -> JSONObject): JSONObject {
+        val (running, key) = if (isSending) uploads to socketId else downloads to environmentId
+        running.merge(key, 1, Int::plus)
+        var isDone = false
+        try {
+            return transfer().also { isDone = true }
+        } finally {
+            val left = running.countDown(key)
+            if (isDone && !isSending && left == null) silentSockets.remove(environmentId)
+        }
+    }
+
+    private fun ConcurrentHashMap<String, Int>.countDown(key: String): Int? =
+        computeIfPresent(key) { _, count -> (count - 1).takeIf { it > 0 } }
+
+    /** The socket of [environmentId] was given up because it stayed silent. */
+    fun onSilent(environmentId: String) { silentSockets.merge(environmentId, 1, Int::plus) }
 
     /** Something on screen waits for this computer longer than it should. Asks at most once in [SLOW_PROBE_EVERY_MS]. */
     fun probeIfSlow(environmentId: String?) {
@@ -172,13 +199,12 @@ internal class LiveFastRecovery(
     }
 
     /**
-     * Asks the computer at the other end of [attached] and waits until it was silent for [silenceMs]. Its frames that still arrive
+     * Asks the computer at the other end of [attached] and waits until it was silent for [probeTimeoutMs]. Its frames that still arrive
      * mean that the answer is behind them, as on a slow link, but no longer than [maxMs].
      */
     suspend fun answers(
         attached: LiveGoatCoreClientRuntime.AttachedSocket,
-        silenceMs: Long = probeTimeoutMs(attached.environmentId),
-        maxMs: Long = MAX_PROBE_MS,
+        maxMs: () -> Long = { MAX_PROBE_MS },
     ): Boolean {
         val id = attached.environmentId
         val subId = "$LINK_QUESTION_PREFIX$id-${questionSeq.incrementAndGet()}"
@@ -188,9 +214,11 @@ internal class LiveFastRecovery(
             var lastFrameMs = rt.lastInboundFrameMsByEnv[id]
             val question = JSONObject().put("type", LiveGoatCoreClient.TOPIC_SUBSCRIBE_HOST_STATUS).put("subId", subId)
             if (!rt.sendFireAndForgetFrame(id, question)) return false
+            var patience = probeTimeoutMs(id)
             var waited = 0L
             var heardAt = 0L
-            while (!answer.isCompleted && rt.attachedSockets[id] == attached && waited - heardAt < silenceMs && waited < maxMs) {
+            while (!answer.isCompleted && rt.attachedSockets[id] == attached && waited - heardAt < patience && waited < maxMs()) {
+                patience = maxOf(patience, probeTimeoutMs(id)) // An upload that began meanwhile.
                 withTimeoutOrNull(POLL_MS) { answer.await() }
                 waited += POLL_MS
                 val frameMs = rt.lastInboundFrameMsByEnv[id]
@@ -201,7 +229,7 @@ internal class LiveFastRecovery(
             }
             if (!answer.isCompleted || rt.attachedSockets[id] != attached) return false
             // While a page is on its way, one quick answer says nothing about how long that page needs.
-            if (waited <= PROBE_TIMEOUT_MS && !waitingReads.containsKey(id)) silentSockets.remove(id)
+            if (waited <= PROBE_TIMEOUT_MS && !waitingReads.containsKey(id) && !downloads.containsKey(id)) silentSockets.remove(id)
             rt.unsubscribeOnHost(id, subId)
             return true
         } finally {
@@ -219,7 +247,7 @@ internal class LiveFastRecovery(
         runCatching(forgetPaths)
         synchronized(rt.dialLock(id)) {
             if (rt.attachedSockets[id] != dead) return
-            silentSockets.merge(id, 1, Int::plus)
+            onSilent(id)
             GoatCoreLog.w("Replacing a silent connection env=$id socket=${dead.socketId} reason=$reason")
             LiveGoatCoreClientRuntimeSocketLifecycle.teardownForRedial(rt, id, reason)
             // A thread of this computer is open, so its dial may take the second connection of the phone.

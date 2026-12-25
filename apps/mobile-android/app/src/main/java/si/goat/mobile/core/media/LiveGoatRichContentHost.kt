@@ -136,7 +136,8 @@ internal class LiveGoatRichContentHost(
     override fun observeConnection(environmentId: String): Flow<Long> =
         combine(runtime.fastRecovery.connections, observeEnvironmentLink(environmentId)) { connections, link ->
             // A computer behind another one has no connection of its own.
-            if (link != EnvironmentLinkPhase.CONNECTED) 0L else connections[environmentId] ?: connections.values.maxOrNull() ?: 0L
+            val carrier = if (environmentId in connections) environmentId else runtime.resolveTransportAndMachine(environmentId).first
+            if (link != EnvironmentLinkPhase.CONNECTED) 0L else connections[carrier] ?: connections.values.maxOrNull() ?: 0L
         }.distinctUntilChanged()
 
     // ---- Artifacts delegation ----
