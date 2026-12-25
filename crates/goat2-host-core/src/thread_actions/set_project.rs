@@ -65,7 +65,7 @@ impl Host {
         let root = match project {
             None => self.options().default_cwd.clone(),
             Some(id) => {
-                let projects = self.projects().as_ref().map_err(internal)?;
+                let projects = self.inner.forge.projects().as_ref().map_err(internal)?;
                 let found = projects.get(id, false).ok_or_else(|| {
                     Refusal::passing(Reason::ProjectNotFound, "project not found")
                 })?;
@@ -174,7 +174,7 @@ impl Host {
             // Written while the project is live, so its delete cannot finish in between.
             let written = match &target.project_id {
                 None => append(),
-                Some(project) => (self.projects().as_ref().map_err(internal)?)
+                Some(project) => (self.inner.forge.projects().as_ref().map_err(internal)?)
                     .while_live(project, |_| append())
                     .map_err(|e| Refusal::passing(Reason::ProjectNotFound, e.to_string()))?,
             };

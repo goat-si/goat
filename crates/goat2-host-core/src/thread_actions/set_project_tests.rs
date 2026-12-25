@@ -9,7 +9,7 @@ use goat2_contracts::{
 
 use crate::api::Reason;
 use crate::core::{Host, HostOptions};
-use crate::projects::{HostThreads, ProjectThreads};
+use crate::projects::{ProjectThreads, frames::HostThreads};
 use crate::worktree::wiring::WorkspaceChangeGuard;
 
 struct Env {
@@ -51,7 +51,7 @@ impl Env {
     }
 
     fn project(&self, name: &str) -> ProjectId {
-        let projects = self.host.projects().as_ref().unwrap();
+        let projects = self.host.inner.forge.projects().as_ref().unwrap();
         let id = ProjectId::new(format!("p-{name}"));
         projects
             .open_folder(&self.dir(name), id, None)
@@ -166,7 +166,7 @@ async fn a_refused_move_leaves_every_thread_as_it_was() {
         },
     );
     let unsent = env.thread("unsent", "none", |t| {
-        t.engine_ref = session(EngineDriver::Claude)
+        t.engine_ref = session(EngineDriver::ClaudeAgent)
     });
     let all = [&main, &side, &worker, &archived, &unsent];
     let before = all.map(|id| env.card(id));
@@ -245,14 +245,14 @@ async fn side_chats_go_along_and_a_repeated_move_takes_the_ones_left_behind() {
 async fn a_session_kept_by_folder_stays_when_the_folder_does() {
     let env = Env::new().await;
     let a = env.project("a");
-    let id = env.thread("t", "a", |t| t.engine_ref = session(EngineDriver::Claude));
+    let id = env.thread("t", "a", |t| t.engine_ref = session(EngineDriver::ClaudeAgent));
     let card = env
         .host
         .set_thread_project(&id, Some(&a), None)
         .await
         .unwrap();
     assert_eq!(card.project_id, Some(a));
-    assert_eq!(card.engine_ref, session(EngineDriver::Claude));
+    assert_eq!(card.engine_ref, session(EngineDriver::ClaudeAgent));
     env.host.shutdown().await;
 }
 
