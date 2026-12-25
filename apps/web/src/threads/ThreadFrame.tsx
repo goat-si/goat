@@ -1,7 +1,9 @@
 import { useWebT } from "../i18n/index.ts";
 import { usePanelAnimationRow } from "../panelAnimations.ts";
-import { workspaceAreaProps } from "../surfaces.ts";
+import { V1Boundary, workspaceAreaProps } from "../surfaces.ts";
+import { UpdateReadyBanner } from "../desktop/RestartCoordinators.tsx";
 import { HintTooltip } from "../HintTooltip.tsx";
+import { JoinAsidePlace } from "../onboarding/joinAsidePlace.tsx";
 // Thread-mode frame (lane F). Was the generated part ThreadFrame (board 1NEM-1 path 0); the thread boards are now drawn
 // from GOAT v1 code and are a visual check only (docs/DECISIONS.md 2026-11-29), so the frame is GOAT 2 code until v1's
 // AppSidebarLayout is lifted. Change from the generated copy: the title bar control (top 6px, after the traffic lights at
@@ -65,6 +67,7 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
         <div data-workspace-row="" {...panelAnimation.attributes} ref={rowRef} style={{ ...panelAnimation.style, bottom: '0px', boxSizing: 'border-box', display: 'flex', left: mainLeft, position: 'absolute', right: '0px', top: '0px' }}>
           <div {...workspaceAreaProps("conversation", 1, t("workspace.conversation"))} data-chat-column="" data-chat-column-maximized-away={chatAway ? 'true' : 'false'} inert={chatAway} style={{ backgroundColor: 'var(--surface-shell)', ...(inlineOpen ? { backgroundImage: 'linear-gradient(var(--surface-sidebar), var(--surface-sidebar))', backgroundPosition: 'left bottom', backgroundRepeat: 'no-repeat', backgroundSize: 'calc(var(--well-radius) + 2px) calc(var(--well-radius) + 2px)' } : {}), boxSizing: 'border-box', flex: chatAway ? 'none' : '1 1 0%', minWidth: 0, overflow: 'clip', position: 'relative', width: chatAway ? 0 : undefined }}>
             <div data-main-well="" style={{ backgroundColor: 'var(--surface-well)', borderBottomLeftRadius: 'var(--well-radius)', borderLeftColor: 'var(--well-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--well-rim-top)', borderTopLeftRadius: 'var(--well-radius)', borderTopStyle: 'solid', borderTopWidth: '1px', bottom: '0px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: '0px', overflow: 'clip', position: 'absolute', right: '0px', top: '40px' }}>
+              <V1Boundary style={{ display: "contents" }}><UpdateReadyBanner /></V1Boundary>
               {main}
             </div>
             <div data-topbar="" data-chat-header="" style={{ alignItems: 'center', backgroundColor: 'var(--surface-shell)', color: 'var(--fg-primary)', boxSizing: 'border-box', display: 'flex', height: '40px', left: '0px', paddingLeft: '20px', paddingRight: panelInline ? '13px' : 'max(13px, var(--workspace-native-controls-inset, 0px))', ...(headerInset !== undefined ? { paddingLeft: `${headerInset}px` } : {}), position: 'absolute', right: '0px', top: '0px' }}>
@@ -78,6 +81,8 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
                 </div>
               ) : null}
               <div data-window-controls="" style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: 'var(--chrome-gap-topbar)', flexShrink: 0, height: '40px', marginLeft: '8px' }}>
+                {/* In full view the panel's own title bar has it. */}
+                {chatAway ? null : <JoinAsidePlace />}
                 {stamp}
                 {sideChat}
                 {threadPanel}

@@ -63,6 +63,7 @@
   "pulls.noProjectsTitle": "В этом рабочем пространстве нет проектов",
   "pulls.noRepoDescription": "Ни один проект рабочего пространства не указывает на настроенный удалённый git-форж.",
   "pulls.noRepoTitle": "Репозитории форджа не найдены",
+  "pulls.offlineDescription": "Список появится, когда соединение восстановится.",
   "pulls.openExternalAria": "Открыть PR #{number} на {host}",
   "pulls.refreshAria": "Обновить пул-реквесты",
   "pulls.resetFilters": "Сбросить фильтры",

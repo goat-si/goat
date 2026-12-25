@@ -220,6 +220,7 @@ export function MemorySettingsHeader({
           {feed.message && feed.message !== "Memory is not available on this host yet." ? (
             <p style={{ ...text(12, MUTED), margin: 0 }}><HostErrorText message={feed.message} /></p>
           ) : null}
+          {feed.retry ? <div style={{ marginTop: 6 }}><Button size="sm" variant="outline" data-memory-retry="" onClick={feed.retry}>{webT("settings.memory.retry")}</Button></div> : null}
         </section>
       ) : null}
 

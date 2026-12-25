@@ -7,6 +7,7 @@ import type { Project } from "@goat2/contracts-rs";
 
 vi.mock("../contextMenuFallback.ts", () => ({ showContextMenuFallback: vi.fn() }));
 
+import { completeConfirmDialogClose, readConfirmDialogState, resetConfirmDialogForTests, respondToConfirmDialog, subscribeConfirmDialogHost } from "../confirmDialog.ts";
 import { showContextMenuFallback } from "../contextMenuFallback.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
 import { environmentProjectsOf, remoteCardGroupOf, sidebarProjectGroupsOf } from "./sidebarProjects.ts";
@@ -25,10 +26,11 @@ const STUDIO = { nodeId: "studio", name: "Mac Studio" };
 const remoteCard = (root: string) => card({ machine: STUDIO, projectId: "proj-on-studio", engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "m" }, runtimeMode: "full-access", cwd: root }, workspace: { root } });
 
 const menu = vi.mocked(showContextMenuFallback);
-afterEach(() => menu.mockReset());
+afterEach(() => { menu.mockReset(); resetConfirmDialogForTests(); });
 
 /** Opens the row menu for a card, picks `picked`, and returns what the menu showed and what the pick did. */
-async function pick(target: Goat2SidebarCard, picked: string | null, scopeKeys: ReadonlyArray<string> = []) {
+async function pick(target: Goat2SidebarCard, picked: string | null, scopeKeys: ReadonlyArray<string> = [], cards: () => Record<string, unknown> = () => ({})) {
+  const command = vi.fn().mockResolvedValue({ ok: true });
   const projects = environmentProjectsOf([project("app"), project("site")]);
   const projectGroups = sidebarProjectGroupsOf(projects, {
     grouping: { sidebarProjectGroupingMode: "repository", sidebarProjectGroupingOverrides: {} },
@@ -47,7 +49,7 @@ async function pick(target: Goat2SidebarCard, picked: string | null, scopeKeys: 
   const noop = () => {};
   openSidebarThreadMenu({
     card: target, position: { x: 0, y: 0 }, projectGroups, scopeKeys, setScopeKeys,
-    hostClient: { command: vi.fn(), getSnapshot: () => ({ connection: "open" }), remoteThreadCommands: () => true, remoteSideChatFork: () => true } as never,
+    hostClient: { command, getSnapshot: () => ({ connection: "open", state: { cards: cards() } }), remoteThreadCommands: () => true, remoteSideChatFork: () => true } as never,
     forkingRef: { current: false }, onOpenThread: noop, pinOrderKey: () => null,
     onPin: noop, onUnpin: noop, onSettle: noop, onUnsettle: noop, onSnooze: noop, onUnsnooze: noop, onSetAutoSettle: noop,
     onRenameStart: noop, onRegenerateTitle: noop, onDelete: noop, onArchive: noop, onError: noop, onOpenProjectSettings,
@@ -55,7 +57,7 @@ async function pick(target: Goat2SidebarCard, picked: string | null, scopeKeys: 
   await chosen;
   await Promise.resolve();
   const item = (id: string) => shown.flatMap((entry) => [entry, ...(entry.children ?? [])]).find((entry) => entry.id === id);
-  return { item, setScopeKeys, onOpenProjectSettings, projectGroups };
+  return { item, setScopeKeys, onOpenProjectSettings, projectGroups, command };
 }
 
 describe("the sidebar menu of a thread on another machine", () => {
@@ -94,6 +96,7 @@ describe("the sidebar menu of a thread on another machine", () => {
   });
 
   it("merges section and parent actions into one Move▸ submenu and dispatches clear_session via hostClient", async () => {
+    subscribeConfirmDialogHost(() => {});
     const command = vi.fn().mockResolvedValue({ ok: true });
     let shown: ReadonlyArray<ContextMenuItem<string>> = [];
     let chosen: Promise<string | null> = Promise.resolve(null);
@@ -110,7 +113,7 @@ describe("the sidebar menu of a thread on another machine", () => {
       projectGroups: [],
       scopeKeys: [],
       setScopeKeys: noop,
-      hostClient: { command, getSnapshot: () => ({ connection: "open" }), remoteThreadCommands: () => true, remoteSideChatFork: () => true } as never,
+      hostClient: { command, getSnapshot: () => ({ connection: "open", state: { cards: {} } }), remoteThreadCommands: () => true, remoteSideChatFork: () => true } as never,
       forkingRef: { current: false },
       onOpenThread: noop,
       pinOrderKey: () => null,
@@ -148,10 +151,51 @@ describe("the sidebar menu of a thread on another machine", () => {
       "move-to-top-level",
       "detach-thread",
     ]);
-    expect(command).toHaveBeenCalledWith({
+    expect(command).not.toHaveBeenCalled();
+    respondToConfirmDialog(true);
+    await vi.waitFor(() => expect(command).toHaveBeenCalledWith({
       type: "clear_session",
       threadId: "thr_1",
       reason: "user_clear",
-    });
+    }));
+  });
+});
+
+describe("Clear session asks first", () => {
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0)); // discipline-allow: test-fixed-sleep zero-delay yield so the answered question reaches its caller, no fake child
+  const asked = () => { const state = readConfirmDialogState(); return state.status === "confirming" ? state : null; };
+
+  it("names the lost context of an idle thread and sends nothing until it is confirmed", async () => {
+    subscribeConfirmDialogHost(() => {});
+    const { command } = await pick(card(), "clear-session");
+    expect(command).not.toHaveBeenCalled();
+    expect(asked()?.message).toContain('"Fix the build"');
+    expect(asked()?.message).not.toContain("stops the work");
+    expect(asked()).toMatchObject({ variant: "destructive", labels: { confirm: "Clear session" } });
+    respondToConfirmDialog(false);
+    await settle();
+    expect(command).not.toHaveBeenCalled();
+  });
+
+  it("says that running work stops", async () => {
+    subscribeConfirmDialogHost(() => {});
+    const { command } = await pick(card({ status: "running", activeRunId: "r1" }), "clear-session");
+    expect(asked()?.message).toContain("stops the work that is running now");
+    respondToConfirmDialog(true);
+    await vi.waitFor(() => expect(command).toHaveBeenCalledTimes(1));
+  });
+
+  it("asks again when work began while the question was open", async () => {
+    subscribeConfirmDialogHost(() => {});
+    let now = card();
+    const { command } = await pick(now, "clear-session", [], () => ({ thr_1: now }));
+    now = card({ status: "running", activeRunId: "r1" });
+    respondToConfirmDialog(true);
+    await settle();
+    completeConfirmDialogClose();
+    expect(command).not.toHaveBeenCalled();
+    expect(asked()?.message).toContain("stops the work that is running now");
+    respondToConfirmDialog(true);
+    await vi.waitFor(() => expect(command).toHaveBeenCalledTimes(1));
   });
 });

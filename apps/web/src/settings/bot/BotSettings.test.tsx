@@ -365,15 +365,19 @@ describe("Settings > Bots lifecycle", () => {
     const { host, sent, onSelectBot, onBotDeleted } = await mountFake("scout");
     const life = cardOf(host, "Lifecycle")!;
     act(() => button(life, "Delete permanently")!.click());
-    const confirm = button(life, "Delete Scout")!;
+    // The question is a dialog over the page: in sight wherever the card stands, with the keyboard in it.
+    const dialog = document.querySelector<HTMLElement>("[data-delete-bot-dialog]")!;
+    expect(host.contains(dialog)).toBe(false);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    const confirm = button(dialog, "Delete Scout")!;
     expect(confirm.disabled).toBe(true);
-    expect(life.textContent).toContain("Scout's conversation");
-    const typed = life.querySelector<HTMLInputElement>('input[aria-label="Type Scout to confirm"]')!;
+    expect(dialog.textContent).toContain("Scout's conversation");
+    const typed = dialog.querySelector<HTMLInputElement>('input[aria-label="Type Scout to confirm"]')!;
     act(() => setValue(typed, "scout"));
-    expect(button(life, "Delete Scout")!.disabled).toBe(true);
+    expect(button(dialog, "Delete Scout")!.disabled).toBe(true);
     act(() => setValue(typed, "Scout"));
-    expect(button(life, "Delete Scout")!.disabled).toBe(false);
-    await act(async () => { button(life, "Delete Scout")!.click(); });
+    expect(button(dialog, "Delete Scout")!.disabled).toBe(false);
+    await act(async () => { button(dialog, "Delete Scout")!.click(); });
     await flush();
     expect(sent.filter((f) => f.type === "archive_bot" || f.type === "delete_bot").map((f) => f.type)).toEqual(["archive_bot", "delete_bot"]);
     expect(onBotDeleted).toHaveBeenCalledWith("scout");
@@ -390,11 +394,24 @@ describe("Settings > Bots lifecycle", () => {
     const life = cardOf(host, "Lifecycle")!;
     expect(button(life, "Archive bot")).toBeNull();
     act(() => button(life, "Delete permanently")!.click());
-    act(() => setValue(life.querySelector<HTMLInputElement>('input[aria-label="Type Old Helper to confirm"]')!, "Old Helper"));
-    await act(async () => { button(life, "Delete Old Helper")!.click(); });
+    const dialog = document.querySelector<HTMLElement>("[data-delete-bot-dialog]")!;
+    act(() => setValue(dialog.querySelector<HTMLInputElement>('input[aria-label="Type Old Helper to confirm"]')!, "Old Helper"));
+    await act(async () => { button(dialog, "Delete Old Helper")!.click(); });
     await flush();
     expect(commands(sent, "archive_bot")).toHaveLength(0);
     expect(commands(sent, "delete_bot")).toEqual([expect.objectContaining({ botId: "old" })]);
+  });
+
+  it("Escape answers the delete question with Cancel and goes back to the button", async () => {
+    const { host, sent } = await mountFake("scout");
+    const opener = button(cardOf(host, "Lifecycle")!, "Delete permanently")!;
+    opener.focus();
+    act(() => opener.click());
+    expect(document.querySelector("[data-delete-bot-dialog]")).not.toBeNull();
+    act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    expect(document.querySelector("[data-delete-bot-dialog]")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+    expect(sent.some((f) => f.type === "archive_bot" || f.type === "delete_bot")).toBe(false);
   });
 
   it("restores an archived bot", async () => {

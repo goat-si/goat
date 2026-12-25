@@ -195,6 +195,7 @@
   "settings.projects.removeTitle": "Projekt entfernen",
   "settings.projects.renameFailed": "Projekt konnte nicht umbenannt werden",
   "settings.projects.reset": "Zurücksetzen",
+  "settings.projects.retry": "Erneut versuchen",
   "settings.projects.saveFolder": "Ordner speichern",
   "settings.projects.scriptIcon.build": "Erstellen",
   "settings.projects.scriptIcon.configure": "Konfigurieren",

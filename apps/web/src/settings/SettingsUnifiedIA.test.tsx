@@ -158,6 +158,12 @@ describe("Settings 5-group · 15-page IA + permanent redirects", () => {
       tab: "shortcuts",
       search: { scopeMachine: "mac-studio-1", tab: "shortcuts" },
     });
+    expect(resolveSettingsRoute("/settings/hub", scope)).toMatchObject({
+      kind: "settings",
+      canonicalPath: "/settings/machines",
+      search: { scopeMachine: "mac-studio-1" },
+      redirected: true,
+    });
     expect(resolveSettingsRoute("/settings/voice", scope)).toMatchObject({
       kind: "settings",
       canonicalPath: SETTINGS_GENERAL_PATH,
