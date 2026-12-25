@@ -50,13 +50,44 @@ As a static library, nothing was embedded and the app's dSYM covered the library
 |---|---|---|
 | `goat2_ios_b33_l1_store_dsym_privacy_hygiene` | iOS Build 33, lane 1 | 009d00126f |
 
+## Review
+
+Independent review of 33eb4a35d4 by Claude Opus 5.6 at high effort, reading only: PASS, 0 P0, 0 P1, 1 P2, 9 P3. The P2 was that
+`ios --with-macos` always failed, because an xcframework cannot hold libraries and frameworks. The P2 and the nine P3 are addressed in e3cec2379d.
+No second round was held for those fixes.
+
 ## Verification Proofs
 
-- `node --test native/goat-pen-rs/scripts/*.test.ts`: 15 passed on a Mac.
-- Native ratchets and discipline: 0 findings.
+On e3cec2379d unless a line names another commit. Two Macs, both under heavy load for most of the time.
+
+- `swift build --build-tests -Xswiftc -warnings-as-errors`: 0 warnings.
+- `swift test` without the three link tests of `Build26NewTaskListInboxTests` that wait for a mouse-up:
+  - 33eb4a35d4: 7,074 XCTest, 94 skipped, 0 failures. 915 Swift Testing passed.
+  - e3cec2379d: 7,074 XCTest, 94 skipped, 2 tests failed. 917 Swift Testing passed. The two are
+    `Build31HistoryOscillationTests.testARefreshAfterTheStoreLostTheThreadReadsItAgain` and `ComposerSecretScannerTests.testTimeGrowsWithTheTextOnly`. This
+    change does not touch the code they cover. Each passed 5 of 5 alone. On the second Mac the first one failed once more, and then the suites
+    of both passed three times at a lower load. Load as the cause is likely, not proven.
+- The new tests on the plist, config, extension and project files of the base: 6 fail. Without the line that reports a page that leads elsewhere,
+  `aPageThatLeadsElsewhereIsNotLeftBlank` fails (33eb4a35d4).
+- `node --test native/goat-pen-rs/scripts/*.test.ts`: 16 passed. Native ratchets and discipline: 0 findings.
+- Compile for the generic iOS Simulator destination, warnings as errors: passed. Nothing was booted.
+- Release build for iOS without the Rust core: stops, and the only error is the one of `ReleaseCoreGuard.swift`.
+- `build-goat-pen-rs.sh ios --with-macos`: three static libraries of about 64.5 MB, 3,144 exported functions each, line tables verified for device and
+  simulator. Sync and `sync --check`, `check-host` and `check-macos` passed.
+- Unsigned Release archive of `GOAT2Native` for iOS devices, with the Rust core:
+  - `check-archive-symbols.sh`: ok, 1 binary with its dSYM. There is no `Frameworks` folder.
+  - `atos` resolves a Rust address to its file and line in `goat2-client-core`.
+  - Schemes `goat2-native` and `goat2`, name GOAT2, no `NSSupportsLiveActivities`, the privacy manifest is in the app, and the camera text is there in nine languages.
+- The legal error page was drawn on macOS and looked at: English and German in Light, Korean in Dark.
+
+NOT RUN: a signed archive and an upload to App Store Connect, so Apple has not confirmed yet that the warning is gone. A Camera scan on a phone. The pages
+and permission questions on a simulator or phone. VoiceOver. The opt-in CI jobs.
 
 ## Open Gaps
 
 - https://trygoat.ai/support/ answered 404 on 2026-12-25. The app does not link to it. App Store Connect must not name it as the support address either.
 - `ITSAppUsesNonExemptEncryption` is false, as before. The app carries its own encryption for the connection to a computer, so the owner should confirm
   that answer for App Store Connect.
+- The archive prints one new warning: the umbrella header of GhosttyKit does not include `GoatClientCoreFFI.h`. Xcode puts the headers of both libraries into
+  one folder, and GhosttyKit's module map claims that folder. The build and the app are not affected.
+- `CURRENT_PROJECT_VERSION` is still 31. The release step sets the build number.
