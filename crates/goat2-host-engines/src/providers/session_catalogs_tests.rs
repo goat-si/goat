@@ -151,11 +151,22 @@ async fn a_check_that_only_lost_the_email_is_not_another_account() {
     land(&providers, signed_in(Some(EMAIL)));
     let epoch = providers.workspace_epoch(ID);
     land(&providers, signed_in(None));
+    assert!(shown(&providers).is_empty());
+    let doubted = providers.workspace_epoch(ID);
+    assert_ne!(
+        doubted, epoch,
+        "the first account's sessions no longer count"
+    );
+    land(&providers, signed_in(None));
+    assert_eq!(providers.workspace_epoch(ID), doubted);
     land(&providers, signed_in(Some(" Person@Example.com ")));
-    assert_eq!(providers.workspace_epoch(ID), epoch);
+    assert_ne!(
+        providers.workspace_epoch(ID),
+        doubted,
+        "nor do those started in between"
+    );
     assert_eq!(shown(&providers), ["/work"]);
     land(&providers, signed_in(Some("other@example.com")));
-    assert_ne!(providers.workspace_epoch(ID), epoch);
     assert!(shown(&providers).is_empty());
 }
 
@@ -312,35 +323,50 @@ async fn account_fields_are_compared_one_by_one() {
     let epoch = providers.workspace_epoch(ID);
     for same in [
         named(Some(EMAIL), Some("profile"), Some("team")),
-        named(None, Some("profile"), None),
+        named(Some(EMAIL), None, None),
         named(Some(EMAIL), None, Some("team")),
     ] {
         land(&providers, same);
         assert_eq!(providers.workspace_epoch(ID), epoch);
-        assert_eq!(
-            providers
-                .state
-                .lock()
-                .unwrap()
-                .session_catalogs
-                .confirmed(ID)
-                .len(),
-            1
-        );
     }
     land(&providers, named(Some(EMAIL), None, Some("another team")));
     assert_ne!(providers.workspace_epoch(ID), epoch);
+    providers.save_session_catalogs().await;
+    assert!(saved_folders(dir.path()).await.is_empty());
+}
+
+/// Grok names its sign-in slot in the profile field, with an API key as with a login.
+#[tokio::test]
+async fn the_same_profile_without_the_email_is_not_the_same_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let login = named(Some(EMAIL), Some("unified"), None);
+    let mut key = named(None, Some("unified"), None);
+    key.auth.auth_type = Some("api_key".into());
+    let providers = open(dir.path());
+    land(&providers, login.clone());
+    report(&providers, "/work", "review");
+    providers.save_session_catalogs().await;
+    let providers = open(dir.path());
+    land(&providers, key.clone());
+    assert!(shown(&providers).is_empty());
+    report(&providers, "/key", "review");
+    providers.save_session_catalogs().await;
+    let providers = open(dir.path());
+    land(&providers, login);
+    assert_eq!(shown(&providers), ["/work"]);
+    land(&providers, key);
+    assert!(shown(&providers).is_empty());
 }
 
 #[tokio::test]
-async fn an_account_that_gets_a_name_starts_over_without_stopping_its_sessions() {
+async fn an_unnamed_account_that_gets_a_name_starts_over() {
     let dir = tempfile::tempdir().unwrap();
     let providers = open(dir.path());
     land(&providers, signed_in(None));
     report(&providers, "/unnamed", "review");
     let epoch = providers.workspace_epoch(ID);
     land(&providers, signed_in(Some(EMAIL)));
-    assert_eq!(providers.workspace_epoch(ID), epoch);
+    assert_ne!(providers.workspace_epoch(ID), epoch);
     report(&providers, "/work", "review");
     providers.save_session_catalogs().await;
     assert_eq!(saved_folders(dir.path()).await, ["/work"]);

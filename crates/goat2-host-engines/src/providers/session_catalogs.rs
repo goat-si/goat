@@ -75,9 +75,7 @@ struct Account {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Finding {
     Same,
-    /// The account had no name before and has one now. It may be the same one.
-    Named,
-    /// The check names nobody the known account could be compared with.
+    /// The known account has an email and the check gives none.
     Unclear,
     Other,
 }
@@ -102,28 +100,21 @@ impl Account {
         })
     }
 
-    fn named(&self) -> bool {
-        self.email.is_some() || self.profile.is_some()
-    }
-
-    /// Fields are compared one by one: a driver that leaves one out this time proves nothing.
+    /// Only an equal email proves the same person: a profile can be the name of a sign-in slot. Fields
+    /// are compared one by one, as a driver may leave one out.
     fn compare(&self, next: &Self) -> Finding {
-        let both = |a: &Option<String>, b: &Option<String>| Some(a.as_ref()? == b.as_ref()?);
-        let person = [
-            both(&self.email, &next.email),
-            both(&self.profile, &next.profile),
-        ];
-        if person.contains(&Some(false)) || both(&self.workspace, &next.workspace) == Some(false) {
+        let differ = |a: &Option<String>, b: &Option<String>| a.is_some() && b.is_some() && a != b;
+        if differ(&self.email, &next.email)
+            || differ(&self.profile, &next.profile)
+            || differ(&self.workspace, &next.workspace)
+        {
             return Finding::Other;
         }
-        if person.contains(&Some(true)) {
-            return Finding::Same;
-        }
-        match (self.named(), next.named(), self.sign_in == next.sign_in) {
-            (true, ..) => Finding::Unclear,
-            (false, _, false) => Finding::Other,
-            (false, true, true) => Finding::Named,
-            (false, false, true) => Finding::Same,
+        match (&self.email, &next.email) {
+            (Some(_), Some(_)) => Finding::Same,
+            (Some(_), None) => Finding::Unclear,
+            (None, None) if self.sign_in == next.sign_in => Finding::Same,
+            (None, _) => Finding::Other,
         }
     }
 
@@ -142,17 +133,18 @@ impl Account {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Standing {
-    /// Read from the file; no check has named the account since.
+    /// No check has said anything about the account since the lists were read.
     Waiting,
-    /// The last check that could tell found this account: its lists show and reports are saved.
+    /// The last check found this account: its lists show and reports are saved.
     Confirmed,
-    /// The last check could not tell: hidden, and nothing is saved.
+    /// The last check could not tell, or found nobody signed in: hidden, and nothing is saved.
     Unclear,
 }
 
 /// The lists of one instance and whose they are.
 struct Kept {
-    account: Account,
+    /// None until a check names one.
+    account: Option<Account>,
     standing: Standing,
     /// Oldest first: what the file holds.
     catalogs: Vec<SavedCatalog>,
@@ -191,7 +183,7 @@ impl SessionCatalogs {
                 saved.catalogs.retain(|catalog| !catalog.cwd.is_empty());
                 keep_newest(&mut saved.catalogs);
                 let kept = Kept {
-                    account: saved.account,
+                    account: Some(saved.account),
                     standing: Standing::Waiting,
                     catalogs: saved.catalogs,
                 };
@@ -252,15 +244,25 @@ impl SessionCatalogs {
     /// Takes the account a check found; from here on reports are saved for it.
     fn confirm(&mut self, instance_id: &str, account: Account) {
         let kept = self.kept.entry(instance_id.to_owned()).or_insert(Kept {
-            account: account.clone(),
+            account: None,
             standing: Standing::Confirmed,
             catalogs: Vec::new(),
         });
         kept.standing = Standing::Confirmed;
-        if kept.account != account {
-            kept.account = account;
+        if kept.account.as_ref() != Some(&account) {
+            kept.account = Some(account);
             self.revision += 1;
         }
+    }
+
+    /// The last check could not tell the account: hidden and unsaved until one can.
+    fn doubt(&mut self, instance_id: &str) {
+        let kept = self.kept.entry(instance_id.to_owned()).or_insert(Kept {
+            account: None,
+            standing: Standing::Unclear,
+            catalogs: Vec::new(),
+        });
+        kept.standing = Standing::Unclear;
     }
 
     fn behind(&self) -> bool {
@@ -284,7 +286,7 @@ impl SessionCatalogs {
                     instance.instance_id.clone(),
                     SavedInstance {
                         settings_digest: settings_digest(instance),
-                        account: kept.account.clone(),
+                        account: kept.account.clone()?,
                         catalogs: kept.catalogs.clone(),
                     },
                 ))
@@ -389,6 +391,9 @@ fn settings_digest(instance: &ProviderInstance) -> String {
 
 /// A check's result is in the instance's row: shows the saved lists of the account it found, hides
 /// them when it cannot tell, or drops them when it proves the account gone.
+///
+/// A session's reports count for the account confirmed while it runs. Whenever that account may
+/// have changed the epoch ends, so nothing a session started before says is taken for the next one.
 pub(super) fn probe_landed(state: &mut State, instance_id: &str) {
     let Some(probe) = state.probes.get(instance_id) else {
         return;
@@ -396,65 +401,62 @@ pub(super) fn probe_landed(state: &mut State, instance_id: &str) {
     if refresh::holds_no_result(probe) {
         return;
     }
-    let known = (state.session_catalogs.kept.get(instance_id))
-        .map(|kept| (kept.account.clone(), kept.standing));
-    // The first check since the lists were read, or since the account may have changed.
-    let first = known
-        .as_ref()
-        .is_none_or(|(_, standing)| *standing == Standing::Waiting);
-    match probe.auth.status {
-        ServerProviderAuthStatus::Authenticated => {}
-        ServerProviderAuthStatus::Unauthenticated if !first => {
-            return drop_account(state, instance_id);
+    let (known, standing) = (state.session_catalogs.kept.get(instance_id))
+        .map_or((None, Standing::Waiting), |kept| {
+            (kept.account.clone(), kept.standing)
+        });
+    let found = match probe.auth.status {
+        ServerProviderAuthStatus::Authenticated => Account::of(probe),
+        ServerProviderAuthStatus::Unauthenticated if standing == Standing::Confirmed => {
+            end_epoch(state, instance_id);
+            return state.session_catalogs.forget(instance_id);
         }
+        ServerProviderAuthStatus::Unauthenticated => None,
         _ => return,
-    }
-    let (account, finding) = match (known, Account::of(probe)) {
-        (None, None) => return,
-        (None, Some(now)) => (now, Finding::Same),
-        (Some((before, _)), None) => (before, Finding::Unclear),
-        (Some((before, _)), Some(now)) => match before.compare(&now) {
-            Finding::Same => (before.updated(&now), Finding::Same),
-            finding => (now, finding),
-        },
     };
-    let was_shown = !state.session_catalogs.confirmed(instance_id).is_empty();
-    match finding {
-        Finding::Same => {}
-        Finding::Unclear => {
-            hide_saved(state, instance_id);
-            if let Some(kept) = state.session_catalogs.kept.get_mut(instance_id) {
-                kept.standing = Standing::Unclear;
-            }
-            return;
+    let finding = match (&known, &found) {
+        (_, None) => Finding::Unclear,
+        (None, Some(_)) => Finding::Same,
+        (Some(known), Some(found)) => known.compare(found),
+    };
+    let (Some(found), Finding::Same | Finding::Other) = (found, finding) else {
+        if standing == Standing::Confirmed {
+            end_epoch(state, instance_id);
         }
-        // Sessions of this run started for the account just found.
-        Finding::Named | Finding::Other if first => state.session_catalogs.forget(instance_id),
-        Finding::Named => {
-            hide_saved(state, instance_id);
-            state.session_catalogs.forget(instance_id);
-        }
-        Finding::Other => drop_account(state, instance_id),
+        return state.session_catalogs.doubt(instance_id);
+    };
+    if standing == Standing::Unclear
+        || (standing == Standing::Confirmed && finding == Finding::Other)
+    {
+        end_epoch(state, instance_id);
+    }
+    let account = match known {
+        Some(known) if finding == Finding::Same => known.updated(&found),
+        _ => found,
+    };
+    if finding == Finding::Other {
+        state.session_catalogs.forget(instance_id);
     }
     state.session_catalogs.confirm(instance_id, account);
-    if !was_shown {
-        show_saved(state, instance_id);
-    }
-    if first {
-        save_early_reports(state, instance_id);
+    match standing {
+        Standing::Waiting => {
+            show_saved(state, instance_id);
+            save_early_reports(state, instance_id);
+        }
+        Standing::Unclear => show_saved(state, instance_id),
+        Standing::Confirmed => {}
     }
 }
 
-/// The account the lists came from is gone: they go, and so does whatever its sessions still
-/// report (they started in the epoch that ends here).
-fn drop_account(state: &mut State, instance_id: &str) {
+/// Ends what the sessions running now may report, and takes their lists and the shown ones away.
+fn end_epoch(state: &mut State, instance_id: &str) {
     let epoch = state
         .workspace_epochs
         .entry(instance_id.to_owned())
         .or_default();
     let before = *epoch;
     *epoch += 1;
-    // This check already speaks for the new account.
+    // This check already speaks for the epoch that starts.
     if let Some(probed) = state.probe_catalog_epochs.get_mut(instance_id)
         && *probed == before
     {
@@ -465,15 +467,6 @@ fn drop_account(state: &mut State, instance_id: &str) {
     state
         .workspace_generations
         .retain(|(id, _), _| id != instance_id);
-    state.session_catalogs.forget(instance_id);
-}
-
-/// Takes the rows of saved folders off the list. A session that reports again brings its own back.
-fn hide_saved(state: &mut State, instance_id: &str) {
-    let saved = state.session_catalogs.confirmed(instance_id);
-    if let Some(rows) = state.workspaces.get_mut(instance_id) {
-        rows.retain(|row| !saved.iter().any(|catalog| catalog.cwd == row.snapshot.cwd));
-    }
 }
 
 /// Sessions that reported before the first check could name their account.

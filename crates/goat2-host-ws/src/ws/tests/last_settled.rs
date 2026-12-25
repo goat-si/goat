@@ -58,9 +58,16 @@ async fn a_replay_that_leaves_newer_runs_out_still_names_the_newest() {
             json!({"type": "subscribe_thread", "subId": "s", "threadId": "t", "compactWindow": compact}),
         )
         .await;
+        // The replay left out both the newest run's answer and its end.
+        assert!(!frames.iter().any(|frame| {
+            let line = &frame["line"];
+            line["runId"] == "newest"
+                && ["item.completed", "run.finished"].contains(&line["type"].as_str().unwrap())
+        }));
         assert!(
-            !format!("{frames:?}").contains("msg-newest"),
-            "compact={compact}: the newest run was replayed"
+            frames
+                .iter()
+                .any(|frame| frame["line"]["runId"] == "active")
         );
         let done = frames.last().unwrap();
         assert_eq!(done["lastSettledTurnId"], "newest", "compact={compact}");

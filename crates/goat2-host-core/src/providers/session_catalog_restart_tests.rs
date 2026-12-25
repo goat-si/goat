@@ -2,6 +2,7 @@
 //! for the same account and settings only.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,7 +20,8 @@ use crate::engine::{EngineError, EngineFactory, ProviderTarget};
 struct SignedIn {
     email: Mutex<Option<&'static str>>,
     /// Whether a check without an email still says that someone is signed in.
-    unnamed: std::sync::atomic::AtomicBool,
+    unnamed: AtomicBool,
+    signed_out: AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -38,7 +40,9 @@ impl EngineFactory for SignedIn {
         if let Some(email) = *self.email.lock().unwrap() {
             probe.auth.status = ServerProviderAuthStatus::Authenticated;
             probe.auth.email = Some(email.into());
-        } else if self.unnamed.load(std::sync::atomic::Ordering::SeqCst) {
+        } else if self.signed_out.load(SeqCst) {
+            probe.auth.status = ServerProviderAuthStatus::Unauthenticated;
+        } else if self.unnamed.load(SeqCst) {
             probe.auth.status = ServerProviderAuthStatus::Authenticated;
             probe.auth.auth_type = Some("pay-as-you-go".into());
         }
@@ -62,7 +66,8 @@ async fn open(dir: &Path, email: Option<&'static str>) -> (Host, Arc<SignedIn>) 
     let stall = crate::stall::StallRecorder::open(dir).unwrap();
     let factory = Arc::new(SignedIn {
         email: Mutex::new(email),
-        unnamed: Default::default(),
+        unnamed: AtomicBool::new(false),
+        signed_out: AtomicBool::new(false),
     });
     let host = Host::open(opts, Arc::new(store), factory.clone(), stall).unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
@@ -209,7 +214,7 @@ async fn a_switch_through_an_unnamed_account_drops_the_lists() {
     let epoch = host.inner.providers.workspace_epoch("codex");
     report(&host, "one", "/one", "review");
     let refresh = || (host.inner.providers).refresh(&host, Some("codex"));
-    (factory.unnamed).store(true, std::sync::atomic::Ordering::SeqCst);
+    factory.unnamed.store(true, SeqCst);
     *factory.email.lock().unwrap() = None;
     refresh().await.unwrap();
     assert_eq!(commands(&host, "/one"), None);
@@ -236,6 +241,28 @@ async fn a_report_before_the_account_is_known_is_saved_once_it_is() {
     close(host).await;
     let (host, _) = open(dir.path(), Some("a@example.com")).await;
     assert_eq!(commands(&host, "/one"), names("review"));
+    close(host).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_report_from_before_a_sign_in_outside_goat_is_not_the_new_accounts() {
+    let dir = crate::server::test_support::private_tempdir();
+    let (host, factory) = open(dir.path(), None).await;
+    let refresh = || (host.inner.providers).refresh(&host, Some("codex"));
+    report(&host, "one", "/one", "review");
+    factory.signed_out.store(true, SeqCst);
+    refresh().await.unwrap();
+    assert_eq!(
+        commands(&host, "/one"),
+        names("review"),
+        "still the session's own"
+    );
+    *factory.email.lock().unwrap() = Some("b@example.com");
+    refresh().await.unwrap();
+    assert_eq!(commands(&host, "/one"), None);
+    close(host).await;
+    let (host, _) = open(dir.path(), Some("b@example.com")).await;
+    assert_eq!(commands(&host, "/one"), None);
     close(host).await;
 }
 
