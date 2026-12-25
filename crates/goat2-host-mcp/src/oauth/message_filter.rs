@@ -1,9 +1,11 @@
 //! Reads the messages in a server's answer before the engine does: takes out the requests the host answers, tools set to
 //! Blocked and the long form of a large tool list, and notices an answer that says the sign-in is no longer good.
 
+use std::borrow::Cow;
+
 use goat2_acp_mcp_bridge::tool_catalog::{self, Shortened};
 use goat2_host_ports::connectors::scope::strip_blocked_tools_from_body;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::task::AbortHandle;
 
 use super::host_call::HostCall;
@@ -78,6 +80,62 @@ pub(super) fn event_data(event: &str) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+/// Characters some readers also take for the end of a line. The format does not, so they must not go on as they are: what
+/// follows one could be a line of its own there.
+const ODD_LINE_ENDS: [char; 8] = [
+    '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}', '\u{2029}',
+];
+
+/// JSON text with those characters as escapes. They only stand inside strings, where an escape means the same.
+fn escape_line_ends(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if ODD_LINE_ENDS.contains(&c) {
+            out.push_str(&format!("\\u{:04x}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Replaces half of a surrogate pair, which a server writes when it cuts a text inside an emoji. JavaScript reads it and
+/// GOAT's parser does not. Everything after this reads the repaired text only.
+fn repair_surrogates(json: &str) -> Cow<'_, str> {
+    let bytes = json.as_bytes();
+    let unit = |at: usize| -> Option<u16> {
+        let digits = bytes
+            .get(at..at + 6)?
+            .strip_prefix(b"\\u")
+            .filter(|d| d.iter().all(u8::is_ascii_hexdigit))?;
+        u16::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
+    };
+    let (mut out, mut copied, mut at) = (String::new(), 0, 0);
+    while at < bytes.len() {
+        if bytes[at] != b'\\' {
+            at += 1;
+            continue;
+        }
+        at += match unit(at) {
+            Some(0xd800..=0xdbff) if matches!(unit(at + 6), Some(0xdc00..=0xdfff)) => 12,
+            Some(0xd800..=0xdfff) => {
+                out.push_str(&json[copied..at]);
+                out.push_str("\\ufffd");
+                copied = at + 6;
+                6
+            }
+            Some(_) => 6,
+            // An escaped character. After a backslash it is not the start of another escape.
+            None => 2,
+        };
+    }
+    if copied == 0 {
+        return Cow::Borrowed(json);
+    }
+    out.push_str(&json[copied..]);
+    Cow::Owned(out)
+}
+
 /// What becomes of a text of messages.
 #[derive(Debug, PartialEq)]
 enum Outcome {
@@ -85,7 +143,7 @@ enum Outcome {
     Changed(String),
     /// Nothing in it is for the engine.
     Gone,
-    /// Not JSON as GOAT reads it. Some clients read more (a lone surrogate, 1e999), so it never goes on.
+    /// Not JSON as GOAT reads it. Some clients read more (1e999, very deep nesting), so it never goes on.
     Unreadable,
 }
 
@@ -97,13 +155,37 @@ pub(super) struct MessageFilter {
     blocked: Vec<String>,
     /// The answer is to a tools/list request whose list may be shortened: whether it asked for the first page.
     short_list: Option<bool>,
+    /// Requests of the engine this answer has not answered yet, by id.
+    asked: Vec<Value>,
+    /// A message was left out because GOAT cannot read it.
+    lost: bool,
     /// The host's answers that end with this stream when the engine goes away.
     answers: Vec<AbortHandle>,
 }
 
+/// The ids of the requests in a message of the engine.
+pub(super) fn requests_in(message: Option<&Value>) -> Vec<Value> {
+    let one = |m: &Value| {
+        let id = m.get("id").filter(|id| !id.is_null())?;
+        m.get("method").is_some().then(|| id.clone())
+    };
+    match message {
+        Some(Value::Array(items)) => items.iter().filter_map(one).collect(),
+        Some(message) => one(message).into_iter().collect(),
+        None => Vec::new(),
+    }
+}
+
 impl MessageFilter {
-    pub(super) fn new(call: HostCall, blocked: Vec<String>, short_list: Option<bool>) -> Self {
+    pub(super) fn new(
+        call: HostCall,
+        asked: Vec<Value>,
+        blocked: Vec<String>,
+        short_list: Option<bool>,
+    ) -> Self {
         Self {
+            asked,
+            lost: false,
             call,
             events: EventReader::default(),
             blocked,
@@ -126,13 +208,28 @@ impl MessageFilter {
     /// another stream.
     pub(super) fn finish(mut self) -> String {
         let rest = self.events.rest();
-        let out = if rest.is_empty() {
+        let mut out = if rest.is_empty() {
             rest
         } else {
             self.event(rest)
         };
+        if self.lost {
+            // Without an answer the engine would wait until its own time is up.
+            for id in std::mem::take(&mut self.asked) {
+                let error = json!({"jsonrpc": "2.0", "id": id, "error": {
+                    "code": -32603,
+                    "message": "The MCP server's answer could not be read. It may have done what was asked.",
+                }});
+                out.push_str(&format!("\n\ndata: {error}\n\n"));
+            }
+        }
         self.answers.clear();
         out
+    }
+
+    /// Whether a request of the engine waits for this answer.
+    pub(super) fn is_awaited(&self) -> bool {
+        !self.asked.is_empty()
     }
 
     /// The server's side broke off. The call may go on there, so its open requests stay, as after finish.
@@ -157,8 +254,9 @@ impl MessageFilter {
     }
 
     fn event(&mut self, event: String) -> String {
+        let odd = event.contains(ODD_LINE_ENDS);
         let Some(data) = event_data(&event) else {
-            return event;
+            return if odd { String::new() } else { event };
         };
         // The other fields of the event, and above all its id, where a resumed stream continues.
         let keep = |data: Option<&str>| {
@@ -167,12 +265,13 @@ impl MessageFilter {
                 if data.is_none() && field == "event" {
                     continue;
                 }
-                if let Some(value) = field_values(&event, field).last() {
+                let value = field_values(&event, field).last();
+                if let Some(value) = value.filter(|v| !v.contains(ODD_LINE_ENDS)) {
                     out.push_str(&format!("{field}: {value}\n"));
                 }
             }
             if let Some(data) = data {
-                out.push_str(&format!("data: {data}\n"));
+                out.push_str(&format!("data: {}\n", escape_line_ends(data)));
             }
             if !out.is_empty() {
                 out.push('\n');
@@ -180,9 +279,15 @@ impl MessageFilter {
             out
         };
         match self.messages(&data) {
+            // Its lines are one JSON text, so they can stand on one line.
+            Outcome::Same if odd => keep(Some(&data.replace('\n', " "))),
             Outcome::Same => event,
             Outcome::Changed(text) => keep(Some(&text)),
-            Outcome::Gone | Outcome::Unreadable => keep(None),
+            Outcome::Gone => keep(None),
+            Outcome::Unreadable => {
+                self.lost = true;
+                keep(None)
+            }
         }
     }
 
@@ -191,7 +296,8 @@ impl MessageFilter {
         if text.trim().is_empty() {
             return Outcome::Same;
         }
-        let stripped = strip_blocked_tools_from_body(text, &self.blocked);
+        let repaired = repair_surrogates(text);
+        let stripped = strip_blocked_tools_from_body(&repaired, &self.blocked);
         let mut changed = stripped != text;
         match serde_json::from_str::<Value>(&stripped) {
             Ok(Value::Array(items)) => {
@@ -261,7 +367,10 @@ impl MessageFilter {
                 keep
             }
             (Some(_), _) => false,
-            (None, _) => {
+            (None, id) => {
+                if let Some(id) = id {
+                    self.asked.retain(|asked| asked != id);
+                }
                 if let Some(error) = fields.get("error") {
                     self.note_sign_in(error);
                 }
@@ -304,6 +413,25 @@ impl Drop for MessageFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_half_surrogate_pairs_are_replaced() {
+        for (text, repaired) in [
+            (r#""plain \\ \n \u00e9""#, None),
+            (r#""\ud83d\ude00""#, None),
+            (r#""\\ud83d""#, None),
+            (r#""cut \ud83d""#, Some(r#""cut \ufffd""#)),
+            (r#""\ude00\ud83d\ude00""#, Some(r#""\ufffd\ud83d\ude00""#)),
+            (r#""\ud83d\ud83d\ude00é""#, Some(r#""\ufffd\ud83d\ude00é""#)),
+            (r#""\\\uD83D""#, Some(r#""\\\ufffd""#)),
+        ] {
+            assert_eq!(repair_surrogates(text), repaired.unwrap_or(text));
+            assert!(serde_json::from_str::<Value>(&repair_surrogates(text)).is_ok());
+        }
+        // Text that ends inside an escape stays as it is.
+        assert_eq!(repair_surrogates(r#""\ud8"#), r#""\ud8"#);
+        assert_eq!(repair_surrogates("\\"), "\\");
+    }
 
     fn events(chunks: &[&str]) -> Vec<String> {
         let mut reader = EventReader::default();

@@ -62,6 +62,14 @@ pub(crate) fn install(host: &Host) {
 /// One sign-in card: the thread, and the record the sign-in is stored under.
 type SignInKey = (ThreadId, String);
 
+#[derive(Default)]
+struct SignInCards {
+    /// The last card of each sign-in.
+    last: HashMap<SignInKey, SignInCard>,
+    /// What the person dismissed, with the run it was asked in and whether it was for more permissions.
+    dismissed: HashSet<(SignInKey, Option<RunId>, bool)>,
+}
+
 struct SignInCard {
     request_id: RequestId,
     server: String,
@@ -76,7 +84,7 @@ struct HostThreadPrompts {
     policy: HostInteractiveUiPolicy,
     /// Servers the person declined in a run: they ask no more in it.
     declined: Mutex<HashSet<(ThreadId, String, RunId)>>,
-    sign_ins: Arc<Mutex<HashMap<SignInKey, SignInCard>>>,
+    sign_ins: Arc<Mutex<SignInCards>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -268,6 +276,7 @@ impl HostThreadPrompts {
     ) {
         let Some(host) = self.host() else { return };
         let ended: Vec<(ThreadId, RequestId)> = locked(&self.sign_ins)
+            .last
             .extract_if(|key, card| gone(key, card))
             .map(|((thread, _), card)| (thread, card.request_id))
             .collect();
@@ -402,22 +411,29 @@ impl McpThreadPrompts for HostThreadPrompts {
         let record = oauth_storage_key(&need.server, need.account_id.as_deref());
         let key = (thread.clone(), record);
         let mut cards = locked(&self.sign_ins);
-        if let Some(card) = cards.get(&key) {
-            let open = is_open(&host, &thread, &card.request_id);
-            // A new sign-in also asks for the permissions that are missing.
-            let covered = card.missing_scope == need.missing_scope || !card.missing_scope;
-            let dismissed = card.run_id == run_id && card.missing_scope == need.missing_scope;
-            if (open && covered) || (!open && dismissed) {
+        // A dismissal holds for its run, and the runs before this one are over.
+        cards
+            .dismissed
+            .retain(|((t, _), run, _)| *t != thread || *run == run_id);
+        if let Some(card) = cards.last.remove(&key) {
+            if !is_open(&host, &thread, &card.request_id) {
+                if card.run_id == run_id {
+                    let dismissal = (key.clone(), card.run_id, card.missing_scope);
+                    cards.dismissed.insert(dismissal);
+                }
+            } else if !card.missing_scope || need.missing_scope {
+                // A new sign-in also asks for the permissions that are missing.
+                cards.last.insert(key, card);
                 return;
+            } else {
+                let text = "This sign-in ended.";
+                let id = &card.request_id;
+                close(&host, &thread, id, RequestOutcome::Withdrawn, text);
             }
-            let text = "This sign-in ended.";
-            close(
-                &host,
-                &thread,
-                &card.request_id,
-                RequestOutcome::Withdrawn,
-                text,
-            );
+        }
+        let asked = (key.clone(), run_id.clone(), need.missing_scope);
+        if cards.dismissed.contains(&asked) {
+            return;
         }
         let id = RequestId::new(crate::util::new_id("mcpauth"));
         let Some(request) = sign_in_request(&id, &need) else {
@@ -433,7 +449,7 @@ impl McpThreadPrompts for HostThreadPrompts {
             run_id,
             missing_scope: need.missing_scope,
         };
-        cards.insert(key.clone(), card);
+        cards.last.insert(key.clone(), card);
         drop(cards);
         // The scopes a server asked for are kept only so long. A sign-in after that would not ask for them.
         if need.missing_scope
@@ -442,22 +458,17 @@ impl McpThreadPrompts for HostThreadPrompts {
             let (host, sign_ins) = (Arc::downgrade(&host.inner), Arc::downgrade(&self.sign_ins));
             runtime.spawn(async move {
                 tokio::time::sleep(Duration::from_millis(CHALLENGE_TTL_MS as u64)).await;
-                if let Some(cards) = sign_ins.upgrade() {
-                    // The next call that needs them asks again.
-                    let mut cards = locked(&cards);
-                    if cards.get(&key).is_some_and(|c| c.request_id == id) {
-                        cards.remove(&key);
+                let (Some(inner), Some(cards)) = (host.upgrade(), sign_ins.upgrade()) else {
+                    return;
+                };
+                let (host, mut cards) = (Host { inner }, locked(&cards));
+                // The next call that needs them asks again. One the person dismissed stays known as that.
+                if is_open(&host, &key.0, &id) {
+                    if cards.last.get(&key).is_some_and(|c| c.request_id == id) {
+                        cards.last.remove(&key);
                     }
-                }
-                if let Some(inner) = host.upgrade() {
                     let text = "This request for more access expired.";
-                    close(
-                        &Host { inner },
-                        &key.0,
-                        &id,
-                        RequestOutcome::Withdrawn,
-                        text,
-                    );
+                    close(&host, &key.0, &id, RequestOutcome::Withdrawn, text);
                 }
             });
         }
@@ -465,6 +476,9 @@ impl McpThreadPrompts for HostThreadPrompts {
 
     fn signed_in(&self, server: &str, account_id: Option<&str>) {
         let record = oauth_storage_key(server, account_id);
+        locked(&self.sign_ins)
+            .dismissed
+            .retain(|((_, key), _, _)| *key != record);
         let done = |(_, key): &SignInKey, _: &SignInCard| *key == record;
         self.end_sign_ins(done, RequestOutcome::Accept, "Signed in.");
     }
@@ -521,6 +535,7 @@ async fn keep_sign_ins(prompts: Arc<HostThreadPrompts>, broker: Weak<McpOAuthBro
         let open = host.store().fold(&card.id).map(|f| f.open_requests);
         for request in open.into_iter().flatten().filter(is_sign_in_card) {
             let ours = locked(&prompts.sign_ins)
+                .last
                 .values()
                 .any(|c| c.request_id == request.request_id);
             if !ours {

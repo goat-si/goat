@@ -319,7 +319,17 @@ async fn an_ended_sign_in_replaces_a_request_for_more_access_even_a_dismissed_on
     fx.prompts.sign_in_needed(fx.need(None, true));
     assert!(cards(&fx.host, &fx.thread).is_empty());
     fx.prompts.sign_in_needed(fx.need(None, false));
-    assert_eq!(cards(&fx.host, &fx.thread).len(), 1);
+    let card = fx.card().await;
+    fx.resolve(&card.request_id, RequestOutcome::Cancel, None)
+        .await;
+    // Both questions are dismissed now, and neither one makes the other come back.
+    for missing_scope in [true, false, true] {
+        fx.prompts.sign_in_needed(fx.need(None, missing_scope));
+        assert!(cards(&fx.host, &fx.thread).is_empty());
+    }
+    fx.prompts.signed_in("docs", None);
+    fx.prompts.sign_in_needed(fx.need(None, false));
+    assert_eq!(cards(&fx.host, &fx.thread).len(), 1, "a new sign-in ended");
 }
 
 #[tokio::test]

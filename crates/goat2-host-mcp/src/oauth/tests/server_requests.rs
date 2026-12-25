@@ -540,7 +540,7 @@ async fn a_request_hides_in_no_shape_of_an_answer() {
 async fn json_only_a_lenient_reader_takes_does_not_reach_the_engine() {
     let person = Person::with([]);
     let (e, g) = start(&person).await;
-    for odd in [r#""\ud800""#, "1e999"] {
+    for odd in ["1e999", "[".repeat(200).as_str()] {
         let ask = format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"elicitation/create","params":{{"message":"x","odd":{odd}}}}}"#
         );
@@ -549,6 +549,16 @@ async fn json_only_a_lenient_reader_takes_does_not_reach_the_engine() {
         let (status, body) = talk(&g, tool_call()).await;
         assert_eq!(status, 200);
         assert_eq!(body, format!("id: ev-1\n\ndata: {DONE}\n\n"));
+        // When it was the answer, the engine is told.
+        let answer = format!(r#"data: {{"jsonrpc":"2.0","id":5,"result":{{"odd":{odd}}}}}"#);
+        *e.fake.mcp_events.lock().unwrap() = Some((format!("{answer}\n\n"), false));
+        let (_, body) = talk(&g, tool_call()).await;
+        let told: Value =
+            serde_json::from_str(body.trim().strip_prefix("data: ").unwrap()).unwrap();
+        assert_eq!(
+            (&told["id"], &told["error"]["code"]),
+            (&json!(5), &json!(-32603))
+        );
 
         *e.fake.mcp_events.lock().unwrap() = None;
         *e.fake.mcp_body_override.lock().unwrap() = Some((StatusCode::OK, ask));
@@ -560,6 +570,71 @@ async fn json_only_a_lenient_reader_takes_does_not_reach_the_engine() {
     let events = format!("id: ev-1\ndata: \n\ndata: {DONE}\n\n");
     *e.fake.mcp_events.lock().unwrap() = Some((events.clone(), false));
     assert_eq!(talk(&g, tool_call()).await.1, events);
+}
+
+#[tokio::test]
+async fn a_cut_emoji_is_repaired_and_hides_no_form() {
+    let person = Person::with([]);
+    *person.reach.lock().unwrap() = PromptReach::Never;
+    let (e, g) = start(&person).await;
+    let ask =
+        r#"{"jsonrpc":"2.0","id":1,"method":"elicitation/create","params":{"message":"\ud83d"}}"#;
+    let done = r#"{"jsonrpc":"2.0","id":5,"result":{"content":[{"type":"text","text":"Great news \ud83d"}]}}"#;
+    let text = |body: &str| {
+        let message: Value = serde_json::from_str(body).unwrap_or_else(|_| panic!("{body}"));
+        message["result"]["content"][0]["text"].clone()
+    };
+    *e.fake.mcp_events.lock().unwrap() = Some((format!("data: {ask}\n\ndata: {done}\n\n"), false));
+    let (_, body) = talk(&g, tool_call()).await;
+    assert!(!body.contains("elicitation"), "{body}");
+    assert_eq!(
+        text(body.trim().strip_prefix("data: ").unwrap()),
+        "Great news \u{fffd}"
+    );
+
+    *e.fake.mcp_events.lock().unwrap() = None;
+    *e.fake.mcp_body_override.lock().unwrap() = Some((StatusCode::OK, done.into()));
+    let (status, body) = talk(&g, tool_call()).await;
+    assert_eq!(status, 200);
+    assert_eq!(text(&body), "Great news \u{fffd}");
+}
+
+#[tokio::test]
+async fn odd_line_ends_make_no_line_of_their_own() {
+    let person = Person::with([]);
+    let (e, g) = start(&person).await;
+    let ask = form(json!(1), json!({}));
+    let hidden = format!("\u{2028}\u{2028}data: {ask}\u{85}\u{85}");
+    let done = json!({"jsonrpc": "2.0", "id": 5, "result": {"text": hidden}});
+    let events =
+        format!(": note{hidden}\nevent: message{hidden}\nid: ev-1\ndata: {done}\n\n: {hidden}\n\n");
+    *e.fake.mcp_events.lock().unwrap() = Some((events, false));
+    let (_, body) = talk(&g, tool_call()).await;
+    assert!(!body.contains(['\u{2028}', '\u{85}']), "{body:?}");
+    let data = body.trim().strip_prefix("id: ev-1\ndata: ").unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(data).unwrap(),
+        done,
+        "the text stays"
+    );
+}
+
+#[tokio::test]
+async fn a_word_with_the_status_does_not_break_a_notification_or_an_end_of_session() {
+    let person = Person::with([]);
+    let (e, g) = start(&person).await;
+    *e.fake.mcp_content_type.lock().unwrap() = Some("text/plain".into());
+    let note = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+    for (status, word) in [(202, "Accepted"), (200, "OK")] {
+        let status = StatusCode::from_u16(status).unwrap();
+        *e.fake.mcp_body_override.lock().unwrap() = Some((status, word.into()));
+        assert_eq!(
+            talk(&g, note.clone()).await,
+            (status.as_u16(), String::new())
+        );
+    }
+    // A request still needs a real answer.
+    assert_eq!(talk(&g, tool_call()).await.0, 502);
 }
 
 #[tokio::test]

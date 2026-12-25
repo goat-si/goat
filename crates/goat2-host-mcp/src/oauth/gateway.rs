@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 use super::credential::{ConfiguredHeader, UpstreamCredential};
 use super::declarative::{Prepared, as_upstream_response};
 use super::host_call::HostCall;
-use super::message_filter::{EventReader, MessageFilter, event_data};
+use super::message_filter::{EventReader, MessageFilter, event_data, requests_in};
 use super::refresh::TokenFailure;
 use super::refusal_text::{self, server_label};
 use super::server_requests::{self, PromptReach, ServerSession, SignInNeed};
@@ -40,6 +40,8 @@ const MAX_GRANTS: usize = 4096;
 const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 /// Largest upstream response body streamed back through the gateway (16 MiB).
 const MAX_GATEWAY_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+/// Longest the gateway reads an answer that is no event stream when the engine sent no request.
+const UNAWAITED_ANSWER_TIME: std::time::Duration = std::time::Duration::from_secs(30);
 /// Largest auxiliary host-initiated MCP response body (`tools/list`, `get_draft`, approved send: 1 MiB).
 pub(super) const MAX_MCP_AUX_RESPONSE_BYTES: usize = 1024 * 1024;
 
@@ -2094,7 +2096,8 @@ async fn handle_gateway(
         .filter(|m| m.is_object() && lists_tools && grant.short_lists)
         .filter(|_| !session.describe_name_taken())
         .map(|m| m.pointer("/params/cursor").is_none_or(Value::is_null));
-    let filter = MessageFilter::new(call, blocked, short_list);
+    let asked = requests_in(parsed_json.as_ref());
+    let filter = MessageFilter::new(call, asked, blocked, short_list);
     if is_event_stream(&resp) {
         stream_back(resp, filter)
     } else {
@@ -2144,7 +2147,20 @@ fn with_head((status, headers): (StatusCode, HeaderMap), body: Body) -> Response
 /// JSON goes back as JSON whatever the server called it. The text of an error goes back as text.
 async fn whole_back(resp: reqwest::Response, filter: MessageFilter) -> Response {
     let (status, mut headers) = answer_head(&resp);
-    let Ok(bytes) = read_bounded_bytes(resp, MAX_GATEWAY_RESPONSE_BYTES).await else {
+    if matches!(status, StatusCode::ACCEPTED | StatusCode::NO_CONTENT) {
+        // The status is the whole answer. Some servers add a word to it.
+        return with_head((status, headers), Body::empty());
+    }
+    let awaited = filter.is_awaited();
+    let read = read_bounded_bytes(resp, MAX_GATEWAY_RESPONSE_BYTES);
+    let bytes = if awaited {
+        read.await.ok()
+    } else {
+        // Nothing the engine asked for takes this long.
+        let read = tokio::time::timeout(UNAWAITED_ANSWER_TIME, read).await;
+        read.ok().and_then(Result::ok)
+    };
+    let Some(bytes) = bytes else {
         return refusal(
             StatusCode::BAD_GATEWAY,
             "mcp_gateway_upstream_unreachable",
@@ -2155,6 +2171,8 @@ async fn whole_back(resp: reqwest::Response, filter: MessageFilter) -> Response 
     let (kind, text) = match filter.body(raw.clone()) {
         Some(text) => ("application/json", text),
         None if !status.is_success() => ("text/plain; charset=utf-8", raw),
+        // The engine sent no request, so it needs the status only.
+        None if !awaited => ("text/plain; charset=utf-8", String::new()),
         None => {
             return refusal(
                 StatusCode::BAD_GATEWAY,
@@ -2536,6 +2554,9 @@ fn stream_back(resp: reqwest::Response, filter: MessageFilter) -> Response {
                 Ok(Some(chunk)) => {
                     total_bytes = total_bytes.saturating_add(chunk.len());
                     if total_bytes > MAX_GATEWAY_RESPONSE_BYTES {
+                        if let Some(f) = filter.as_mut() {
+                            f.detach();
+                        }
                         return Some((
                             Err(std::io::Error::other(
                                 "upstream response exceeded 16 MiB cap",
