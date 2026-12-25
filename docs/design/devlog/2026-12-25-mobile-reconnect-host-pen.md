@@ -90,6 +90,23 @@ Work class C4: authentication, a protocol contract and connection handling.
 - Dropping a socket ends its subscriptions, its presence, its live view holds and its thread searches (a drop guard sets
   their cancel flags). The Pen slot returns through the node rule below.
 
+### H3. A dead spare stream does not hold up a thread of another machine
+
+- A hub opens a peer's thread on a spare stream (`ws/warm_thread.rs`). When its path had gone away unnoticed, the open
+  waited 5 s for an answer before it dialed. A phone shows a slow connection after 4 s.
+- A WebSocket ping now goes out before the request. If nothing at all came back within 750 ms, the pool's next spare
+  takes over. Its dial began when the first one was taken, so usually only the rest of that dial is waited for. Without
+  one, a stream is dialed.
+- An owner that is only slow to read the thread answers the ping, and its stream stays. The 5 s limit is unchanged.
+- When the replacement ends unanswered too, one more stream is dialed before the machine is reported unreachable.
+
+### H4. `client-ping/1`
+
+- No change was needed. The host grants it to phones and writes `client_pong` straight to the socket, past both queues and
+  the flow limit. It can still follow a frame that is being written, or a few queued ones below the limit, because the
+  connection's `select!` has no fixed order.
+- It counts as an answer for an older socket that was challenged (H2).
+
 ### P1. Phone slots: silent sessions make way first (Go and Rust)
 
 - For each client session the node keeps, on a monotonic clock, when it last received any record (data, credit or FIN),
@@ -158,20 +175,26 @@ Independent, Opus 5.6 at high effort, by reading only.
   two newer ones opened within 10 s. All were fixed except one P3, which is listed under Open Gaps.
 - Round 2 on `522881423b`: PASS with 0 P0, 0 P1, 0 P2 and 3 P3. One asked for this devlog update, two are listed under
   Open Gaps.
+- H3 and H4, a separate review of `3a1c562bd2`: PASS with 0 P0, 0 P1, 3 P2 and 4 P3. Two P2 and two P3 were fixed in
+  `a6ea9c4940`, which was not reviewed again. The others are listed under Open Gaps.
 
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/b23f9182` | host and Pen lane | all of the above | code complete at `522881423b` (2026-12-25), not pushed |
+| `goat/b23f9182` | host and Pen lane | all of the above | code complete at `832cbd3f96` (2026-12-25) |
 
 ## Verification Proofs
 
-On `522881423b`, Linux, Rust with plain cargo (this machine has no kache), Go 1.26.0.
+Linux, Rust with plain cargo (this machine has no kache), Go 1.26.0. The `goat2-host-ws` and `goat2-host` rows ran on
+`832cbd3f96`, as did the formatting, discipline and Clippy checks for `goat2-host-ws`. Ratchets and layers ran one
+commit earlier, before a change of comments only. The Pen rows and Clippy for the Pen crates ran on `522881423b`, and
+no file under `pen/` or `crates/goat2-pen-*` changed after it.
 
 | Command | Result |
 |---|---|
-| `cargo test -p goat2-host-ws` | 801 passed, 0 failed, 1 ignored |
+| `cargo test -p goat2-host-ws` | 808 passed, 0 failed, 1 ignored |
+| `cargo test -p goat2-host --test remote_thread_view` | 99 passed, 0 failed |
 | `cargo test -p goat2-pen-node` | 517 passed, 0 failed |
 | `cargo test -p goat2-pen-cli` | 170 passed, 0 failed |
 | `cargo test -p goat2-pen-proto` | 127 passed, 0 failed |
@@ -188,12 +211,16 @@ On `522881423b`, Linux, Rust with plain cargo (this machine has no kache), Go 1.
   refused the admit. With the new slot rules switched off: the silent session stayed, a full path answered 4429, and a
   session outlived its program (Go and Rust). With the fix for the P1, the `heard` call or the byte share undone, its
   test fails.
+- H3 and H4, each undone once: without the replacement the dead spare test fails, without the ping the slow owner test
+  fails, without the second dial the open ends in "unreachable", and with `client_pong` in the queue its test times out.
+- With a dial of 1 s on a paused clock, a thread behind a dead spare opens within 1.05 s.
+- Here the linker needed `LIBRARY_PATH=/usr/lib/gcc/x86_64-linux-gnu/13` for `goat2-host` (clang looks in 14).
 - **Under load.** The socket tests of `goat2-host-ws`, the phone tests of `p2h_admission` and the new Go session tests
   passed 50 of 50 runs each, with a busy loop on each of the 4 cores.
-- `git merge-tree` with `origin/goat2` at `1d2d7d3f35` has no conflict.
+- `git merge-tree` with `origin/goat2` at `b9df27a82f` has no conflict.
 
 NOT RUN: a real phone, Simulator or emulator over a relay, so the effect on the "slow connection" label is not measured.
-NOT RUN: tests on the merge result with `1d2d7d3f35`, or with #7365.
+NOT RUN: tests on the merge result with `b9df27a82f`, or with #7365.
 NOT RUN: macOS and Windows, CI, `go test -race` on the last commit (the session tests passed it before the review fixes).
 NOT RUN: a visual check of the dashboard's text for an account without an email (`node --check` only).
 
@@ -211,3 +238,8 @@ NOT RUN: a visual check of the dashboard's text for an account without an email 
   `awake_for` there too.
 - `stalled_ms_since` adds up stalls that overlap, so on an overloaded host a dead older socket can stay longer, as with
   the heartbeat. Next step: cap the extension.
+- `warm_thread::take` runs before the 750 ms of H3. It can wait up to 10 s for a dial in flight or for a keeper that is
+  blocked in its pong. The lane RECON-A2b takes this up. H3 relies on `take` starting the next dial at once.
+- When several threads of one machine are opened at once, the one that got the dead spare may wait for two dials.
+- A replacement that is still being dialed when the 5 s of the spare end is dropped, and the dial starts again.
+- When the spare answers while its replacement is being fetched, that replacement is dropped.
