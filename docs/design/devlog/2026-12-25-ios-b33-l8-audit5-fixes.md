@@ -67,4 +67,25 @@ can still arrive. The package's own test runner has no host app, so CI does not 
 
 ## Verification Proofs
 
-In progress.
+On 3b4d2d8d26, Xcode 27.2, Swift 6.4.2:
+
+- `swift build --build-tests -Xswiftc -warnings-as-errors`: exit 0, 0 warnings.
+- `swift test` without the three known hanging link tests of `Build26NewTaskListInboxTests`: exit 0. XCTest 7,089 run, 95 skipped, 0 failures.
+  Swift Testing 904 passed.
+- iOS Simulator, `Build33UnsavedTextSheetTests` in a host app with a scene: 10 of 10 passed, none skipped.
+- iOS Simulator, real swipes in a scratch app with the app's own sheets (line comment in Light and Dark, PR title, PR comment, commit, and an
+  untouched sheet): 5 of 6 passed. The PR comment test failed because another app came to the front during a tap. Run again alone, it passed
+  3 of 3.
+- Native ratchets 0 over the limit, discipline 0 findings.
+
+Seen failing first: the seven audit findings on the base (table above). The swipe lock on d610b24238, before the change to the sheet host. Enter
+after a failed text and the returned text, each with the older source file. A sheet opened again, with the check for the own sheet taken out.
+
+NOT RUN: a paired app against a real host, a real push notification from Apple's servers, a real slow GitHub or a media job over two minutes, a
+real iPhone, iPad and VoiceOver, CI, and a third independent review of the last code change (3b4d2d8d26).
+
+## Merging
+
+Conflicts with lane 3 in two files. `PullRequestEditView.swift`: keep this lane's action and lane 3's `localized("Cancel")`.
+`LiveGoatCoreClient+SettingsHost.swift`: drop the older block that calls `primaryEnvironmentID()` and wrap the message further down in lane 3's
+`GoatL10n.sourceText`.
