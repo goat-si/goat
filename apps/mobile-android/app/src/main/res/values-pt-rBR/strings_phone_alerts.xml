@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Phone alerts. The first block is crates/goat2-contracts/tests/fixtures/phone_alert_content_v1.json. -->
+    <string name="phone_alert_status_approval">Aprovação necessária</string>
+    <string name="phone_alert_status_question">Pergunta</string>
+    <string name="phone_alert_status_decision">Escolha necessária</string>
+    <string name="phone_alert_status_signin">Login necessário</string>
+    <string name="phone_alert_status_secret">Entrada necessária</string>
+    <string name="phone_alert_status_needs_you">Precisa de você</string>
+    <string name="phone_alert_status_failed">Falhou</string>
+    <string name="phone_alert_status_stalled">Parado</string>
+    <string name="phone_alert_cause_usage_limit">Você atingiu o limite de uso.</string>
+    <string name="phone_alert_cause_auth">O login expirou. Entre novamente.</string>
+    <string name="phone_alert_cause_network">A conexão caiu e o trabalho parou.</string>
+    <string name="phone_alert_cause_crashed">A tarefa parou inesperadamente.</string>
+    <string name="phone_alert_cause_stalled">Sem progresso há algum tempo.</string>
+    <string name="phone_alert_finished_fallback">Concluído. Abra o GOAT para ver o resultado.</string>
+    <string name="phone_alert_hidden_finished">Novo resultado</string>
+    <string name="phone_alert_hidden_reply">Nova resposta</string>
+    <string name="phone_alert_hidden_request">Precisa de você</string>
+    <string name="phone_alert_hidden_failed">Uma tarefa parou</string>
+    <string name="phone_alert_hidden_unopened">Nova notificação</string>
+    <string name="phone_alert_action_reply">Responder</string>
+    <string name="phone_alert_action_approve">Aprovar</string>
+    <string name="phone_alert_action_deny">Recusar</string>
+    <string name="phone_alert_preview_notice">As notificações agora mostram o conteúdo da resposta.</string>
+    <string name="phone_alert_preview_notice_hide">Ocultar conteúdo</string>
+    <string name="phone_alert_send_failed">Não foi possível enviar sua resposta. Toque para abrir o GOAT.</string>
+    <string name="phone_alert_channel_needs_you">Aprovações, perguntas e escolhas que esperam por você.</string>
+    <string name="phone_alert_channel_bot_replies">Respostas dos seus bots.</string>
+    <string name="phone_alert_channel_turn_updates">Tarefas concluídas ou paradas.</string>
+</resources>

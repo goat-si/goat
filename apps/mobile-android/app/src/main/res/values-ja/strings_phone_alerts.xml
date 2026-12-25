@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Phone alerts. The first block is crates/goat2-contracts/tests/fixtures/phone_alert_content_v1.json. -->
+    <string name="phone_alert_status_approval">承認が必要</string>
+    <string name="phone_alert_status_question">回答が必要</string>
+    <string name="phone_alert_status_decision">選択が必要</string>
+    <string name="phone_alert_status_signin">サインインが必要</string>
+    <string name="phone_alert_status_secret">入力が必要</string>
+    <string name="phone_alert_status_needs_you">確認が必要</string>
+    <string name="phone_alert_status_failed">失敗</string>
+    <string name="phone_alert_status_stalled">停滞中</string>
+    <string name="phone_alert_cause_usage_limit">利用上限に達しました。</string>
+    <string name="phone_alert_cause_auth">サインインの期限が切れました。もう一度サインインしてください。</string>
+    <string name="phone_alert_cause_network">接続が切れて作業が止まりました。</string>
+    <string name="phone_alert_cause_crashed">タスクが予期せず停止しました。</string>
+    <string name="phone_alert_cause_stalled">しばらく進んでいません。</string>
+    <string name="phone_alert_finished_fallback">完了しました。GOATを開いて結果を確認してください。</string>
+    <string name="phone_alert_hidden_finished">新しい結果があります</string>
+    <string name="phone_alert_hidden_reply">新しい返信があります</string>
+    <string name="phone_alert_hidden_request">確認が必要です</string>
+    <string name="phone_alert_hidden_failed">停止したタスクがあります</string>
+    <string name="phone_alert_hidden_unopened">新しい通知があります</string>
+    <string name="phone_alert_action_reply">返信</string>
+    <string name="phone_alert_action_approve">承認</string>
+    <string name="phone_alert_action_deny">拒否</string>
+    <string name="phone_alert_preview_notice">通知に返信の内容が表示されるようになりました。</string>
+    <string name="phone_alert_preview_notice_hide">内容を隠す</string>
+    <string name="phone_alert_send_failed">回答を送信できませんでした。タップして GOAT を開いてください。</string>
+    <string name="phone_alert_channel_needs_you">承認、質問、選択など、返答を待っている依頼です。</string>
+    <string name="phone_alert_channel_bot_replies">ボットからの返信です。</string>
+    <string name="phone_alert_channel_turn_updates">完了または停止したタスクです。</string>
+</resources>

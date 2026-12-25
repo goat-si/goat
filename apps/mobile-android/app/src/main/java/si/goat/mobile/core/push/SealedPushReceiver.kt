@@ -46,7 +46,7 @@ internal class SealedPushReceiver(
                 SealedPushReceiver(SealedPushStore(secretsForTests ?: AndroidEncryptedSecretStore.open(context))).open(data)
             }.getOrElse { Outcome.Unopened(SealedPushMark.of(data), data["goat_seal_op"] == "clear") }
             when (outcome) {
-                is Outcome.Show -> GoatPushMessageHandler.onReadable(context, readable(outcome.payload, outcome.pairedAs), title = outcome.payload.title, mark = outcome.mark)
+                is Outcome.Show -> GoatPushMessageHandler.onReadable(context, readable(outcome.payload, outcome.pairedAs), sealed = outcome.payload, mark = outcome.mark)
                 is Outcome.Clear -> SealedPushNotifications.clear(context, outcome.payload, outcome.mark, outcome.pairedAs)
                 is Outcome.Unopened -> if (!outcome.isClear && !foreground()) SealedPushNotifications.postNeutral(context, outcome.mark)
                 Outcome.NotNews -> Unit

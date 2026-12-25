@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Phone alerts. The first block is crates/goat2-contracts/tests/fixtures/phone_alert_content_v1.json. -->
+    <string name="phone_alert_status_approval">需要批准</string>
+    <string name="phone_alert_status_question">需要回答</string>
+    <string name="phone_alert_status_decision">需要选择</string>
+    <string name="phone_alert_status_signin">需要登录</string>
+    <string name="phone_alert_status_secret">需要输入</string>
+    <string name="phone_alert_status_needs_you">需要您处理</string>
+    <string name="phone_alert_status_failed">失败</string>
+    <string name="phone_alert_status_stalled">已停滞</string>
+    <string name="phone_alert_cause_usage_limit">已达到使用上限。</string>
+    <string name="phone_alert_cause_auth">登录已过期。请重新登录。</string>
+    <string name="phone_alert_cause_network">连接中断，任务已停止。</string>
+    <string name="phone_alert_cause_crashed">任务意外停止。</string>
+    <string name="phone_alert_cause_stalled">已有一段时间没有进展。</string>
+    <string name="phone_alert_finished_fallback">已完成。打开 GOAT 查看结果。</string>
+    <string name="phone_alert_hidden_finished">有新结果</string>
+    <string name="phone_alert_hidden_reply">有新回复</string>
+    <string name="phone_alert_hidden_request">需要您处理</string>
+    <string name="phone_alert_hidden_failed">有任务已停止</string>
+    <string name="phone_alert_hidden_unopened">有新通知</string>
+    <string name="phone_alert_action_reply">回复</string>
+    <string name="phone_alert_action_approve">批准</string>
+    <string name="phone_alert_action_deny">拒绝</string>
+    <string name="phone_alert_preview_notice">通知现在会显示回复内容。</string>
+    <string name="phone_alert_preview_notice_hide">隐藏内容</string>
+    <string name="phone_alert_send_failed">无法发送您的回答。点按以打开 GOAT。</string>
+    <string name="phone_alert_channel_needs_you">等待您处理的批准、问题和选择。</string>
+    <string name="phone_alert_channel_bot_replies">来自机器人的回复。</string>
+    <string name="phone_alert_channel_turn_updates">已完成或已停止的任务。</string>
+</resources>

@@ -963,8 +963,8 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             """{"type":"phone_alert","eventId":"ev-2","threadId":"t-2","requestId":"req-2","kind":"needs_you","preview":"Second","viaPush":false}""",
             NotificationPrivacyMode.FULL,
         )
-        val first = manager.activeNotifications.single { it.tag.endsWith("ev-1") }.notification.contentIntent
-        val second = manager.activeNotifications.single { it.tag.endsWith("ev-2") }.notification.contentIntent
+        val first = manager.alertOf("ev-1").notification.contentIntent
+        val second = manager.alertOf("ev-2").notification.contentIntent
         val code1 = shadowOf(first).requestCode
         val code2 = shadowOf(second).requestCode
         assertNotEquals("PendingIntent requestCode must not collide at 0", 0, code1)

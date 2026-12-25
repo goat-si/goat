@@ -1,5 +1,7 @@
 import Foundation
+import SwiftUI
 import Testing
+import XCTest
 @testable import GoatMobileiOSCore
 
 // Behavior of the device Settings pages, checked against the RN screens:
@@ -586,3 +588,48 @@ struct SettingsDevicePagesTests {
     }
 }
 
+/// Opt-in headless pictures of the notification settings. Skips unless GOAT_SNAPSHOT_DIR is set.
+@MainActor
+final class SettingsNotificationsSnapshotTests: XCTestCase {
+    func testWriteSnapshots() async throws {
+        #if canImport(UIKit)
+        guard let path = ProcessInfo.processInfo.environment["GOAT_SNAPSHOT_DIR"], !path.isEmpty else {
+            throw XCTSkip("Set GOAT_SNAPSHOT_DIR to write snapshots")
+        }
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for (name, away) in [("always", false), ("when-away", true)] {
+            for scheme in [ColorScheme.light, .dark] {
+                let host = ScriptedHostNotifications()
+                host.snapshot = HostNotificationSettingsSnapshot(settings: HostNotificationSettings(phoneOnlyWhenAway: away), canWrite: true)
+                let (model, _) = notificationsModel(permission: .enabled, host: host, opened: Opened())
+                await model.load()
+                let palette = GoatColorPalette.resolved(for: scheme)
+                let page = NavigationStack { SettingsNotificationsPage(model: model) }
+                    .environment(\.goatPalette, palette).environment(\.locale, Locale(identifier: "ko")).tint(palette.focus.color)
+                let controller = UIHostingController(rootView: page)
+                controller.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+                let size = CGSize(width: 402, height: 1700)
+                let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+                window.rootViewController = controller
+                window.makeKeyAndVisible()
+                controller.view.frame = window.bounds
+                controller.view.layoutIfNeeded()
+                // discipline-allow: test-fixed-sleep layout settles before a headless render; no child process or deadline
+                try? await Task.sleep(for: .milliseconds(600))
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 2
+                format.opaque = true
+                let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                    controller.view.layer.render(in: UIGraphicsGetCurrentContext()!)
+                }
+                let suffix = scheme == .dark ? "dark" : "light"
+                try XCTUnwrap(image.pngData()).write(to: directory.appendingPathComponent("headless-ios-notification-settings-\(name)-\(suffix).png"))
+                window.isHidden = true
+            }
+        }
+        #else
+        throw XCTSkip("Snapshot rendering needs UIKit")
+        #endif
+    }
+}

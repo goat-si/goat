@@ -1110,7 +1110,8 @@
     <string name="b23_set_preview_scale">Los mensajes, las etiquetas y los títulos se ajustan a este tamaño.</string>
     <string name="b23_set_quiet_hours_desc">Silencia los avisos no urgentes durante el horario de silencio programado.</string>
     <string name="b23_set_needs_you_desc">Avisa igualmente de aprobaciones, preguntas y códigos de inicio de sesión.</string>
-    <string name="b23_set_only_away_desc">Evita que el teléfono suene mientras usas activamente GOAT en el ordenador.</string>
+    <string name="b23_set_only_away_desc">El móvil recibe avisos aunque el ordenador esté encendido o en uso.</string>
+    <string name="b23_set_only_away_on_desc">Los avisos esperan mientras usas el ordenador y llegan cuando te alejas.</string>
     <string name="b23_set_hide_previews">Ocultar vista previa de notificaciones</string>
     <string name="b23_set_hide_previews_desc">Oculta los fragmentos de mensajes en las notificaciones push y de escritorio y muestra un aviso genérico.</string>
     <string name="b23_set_themes_light">Temas (claro)</string>

@@ -953,7 +953,6 @@ class Beta19ProdOverridesSettingsTest {
             terminalsStore = LiveThreadsTerminalsStore(runtime),
             missingKeyText = { "Missing key for $it" },
             isVisible = { true },
-            onPushStateSynced = {},
             clockMs = { 300_000L },
         )
         val settings = LiveSettingsSuiteService(

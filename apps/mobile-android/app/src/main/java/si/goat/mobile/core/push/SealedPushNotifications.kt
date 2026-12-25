@@ -48,7 +48,7 @@ internal object SealedPushNotifications {
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, PhoneAlertPoster.CHANNEL_NEEDS_YOU) else Notification.Builder(context)
         val notification = builder.setSmallIcon(R.drawable.ic_goat_bots)
             .setContentTitle("GOAT")
-            .setContentText(context.getString(R.string.notifications_generic_sealed))
+            .setContentText(context.phoneAlertWord("hidden_unopened"))
             .setContentIntent(tap)
             .setAutoCancel(true)
             .addExtras(Bundle().apply(mark::putInto))
@@ -84,5 +84,6 @@ internal object SealedPushNotifications {
             }
             if (covered && !later) manager.cancel(active.tag, active.id)
         }
+        PhoneAlertGroups.refresh(context)
     }
 }

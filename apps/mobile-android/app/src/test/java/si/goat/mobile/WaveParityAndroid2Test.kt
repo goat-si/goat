@@ -42,6 +42,8 @@ import si.goat.mobile.core.push.NotificationBadgeSynchronizer
 import si.goat.mobile.core.auth.NotificationPrivacyMode
 import si.goat.mobile.core.push.NotificationQuickActionBuilder
 import si.goat.mobile.core.push.NotificationReplyActionReceiver
+import si.goat.mobile.core.push.PhoneAlertAction
+import si.goat.mobile.core.push.PhoneAlertPoster
 import si.goat.mobile.features.threads.NullableGuard
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.threads.PersistenceControlAction
@@ -444,6 +446,13 @@ class WaveParityAndroid2Test {
 
     // ---- PAR-14: Notification Direct Reply & Quick-Approve RemoteInput + Badge Sync ----
 
+    private fun postApproval(requestId: String, text: String) = PhoneAlertPoster(context, foreground = { false }).onFrame(
+        "env-1",
+        JSONObject().put("type", "phone_alert").put("viaPush", false).put("eventId", "ev-$requestId").put("kind", "needs_you").put("threadId", "thr-9")
+            .put("requestId", requestId).put("title", "Deploy").put("preview", text).put("detail", "approval").toString(),
+        NotificationPrivacyMode.FULL,
+    )
+
     @Test
     fun par14_actionBuilderCreatesMutableRemoteInputAndImmutableApproveDenyActions() {
         val actions = NotificationQuickActionBuilder.buildActions(
@@ -452,6 +461,7 @@ class WaveParityAndroid2Test {
             threadId = "thr-9",
             requestId = "req-7",
             alertKind = "needs_you",
+            actions = PhoneAlertAction.entries,
             notificationTag = "env-1/ev-1",
             notificationId = 0,
         )
@@ -477,37 +487,12 @@ class WaveParityAndroid2Test {
 
         val manager = context.getSystemService(NotificationManager::class.java)!!
         // Fail-closed on API 34 when POST_NOTIFICATIONS is not granted.
-        assertFalse(
-            NotificationQuickActionBuilder.postActionableAlert(
-                context = context,
-                environmentId = "env-1",
-                threadId = "thr-9",
-                requestId = "req-approve-1",
-                eventId = "ev-approve-denied",
-                alertKind = "needs_you",
-                title = "Needs approval",
-                body = "Secret deployment command",
-                privacy = NotificationPrivacyMode.FULL,
-                badgeCount = 3,
-            ),
-        )
+        postApproval("req-approve-1", "Secret deployment command")
         assertTrue(manager.activeNotifications.isEmpty())
 
         shadowOf(context as Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
-        assertTrue(
-            NotificationQuickActionBuilder.postActionableAlert(
-                context = context,
-                environmentId = "env-1",
-                threadId = "thr-9",
-                requestId = "req-approve-1",
-                eventId = "ev-approve-1",
-                alertKind = "needs_you",
-                title = "Needs approval",
-                body = "Run deployment script?",
-                privacy = NotificationPrivacyMode.FULL,
-                badgeCount = 3,
-            ),
-        )
+        postApproval("req-approve-1", "Run deployment script?")
+        NotificationBadgeSynchronizer.sync(context, 3)
         assertEquals(1, manager.activeNotifications.size)
         val postedNotification = manager.activeNotifications.single().notification
         assertEquals(Notification.VISIBILITY_PRIVATE, postedNotification.visibility)
@@ -746,20 +731,8 @@ class WaveParityAndroid2Test {
         NotificationReplyActionReceiver.runSynchronouslyForTests = true
 
         val manager = context.getSystemService(NotificationManager::class.java)!!
-        assertTrue(
-            NotificationQuickActionBuilder.postActionableAlert(
-                context = context,
-                environmentId = "env-1",
-                threadId = "thr-9",
-                requestId = "req-fail-1",
-                eventId = "ev-fail-1",
-                alertKind = "needs_you",
-                title = "Approval",
-                body = "Private command",
-                privacy = NotificationPrivacyMode.FULL,
-                badgeCount = 3,
-            ),
-        )
+        postApproval("req-fail-1", "Private command")
+        NotificationBadgeSynchronizer.sync(context, 3)
         val postedTag = manager.activeNotifications.single().tag
 
         val receiver = NotificationReplyActionReceiver()
@@ -777,7 +750,7 @@ class WaveParityAndroid2Test {
         val recovered = manager.activeNotifications.single { it.tag == postedTag }.notification
         assertEquals(Notification.VISIBILITY_PRIVATE, recovered.visibility)
         assertTrue(recovered.actions.isNullOrEmpty())
-        assertTrue(recovered.extras.getString(Notification.EXTRA_TEXT).orEmpty().contains("Could not send response"))
+        assertTrue(recovered.extras.getString(Notification.EXTRA_TEXT).orEmpty().contains("Could not send your answer"))
 
         // 2. Replying to a bot_reply notification must NOT decrement needsYouCount badge.
         NotificationBadgeSynchronizer.sync(context, 4)
