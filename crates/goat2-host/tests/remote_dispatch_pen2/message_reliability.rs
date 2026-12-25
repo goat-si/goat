@@ -50,6 +50,7 @@ async fn unknown_peer_mode_cannot_replay_an_accepted_key_or_fence_the_target() {
                         reply_to: None,
                         grant: None,
                         attachments: Vec::new(),
+                        exchange: None,
                     },
                 },
             )

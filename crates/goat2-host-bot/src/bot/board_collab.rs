@@ -42,12 +42,15 @@ mod cards;
 mod ledger;
 mod origin;
 mod post_wakes;
+mod remote;
 mod returns;
 pub use actions::{act, list, read};
 pub use cards::about;
 pub use ledger::*;
 pub use origin::{work_ended, work_started};
 pub(crate) use post_wakes::admit_board_wake;
+pub use remote::{RemoteTarget, prepare_remote, surface};
+pub(crate) use remote::{receive, take_result, take_stop};
 pub(crate) use returns::recheck;
 pub use returns::{Awaited, expect_reply};
 
@@ -427,6 +430,7 @@ fn prepare_from(
         to_ordinary: !to.bot,
         shown_in: shown_in.as_ref(),
         about,
+        machine: None,
         now_ms: chrono::Utc::now().timestamp_millis(),
     };
     let (admitted, stored) = with_flows(host, |f| {
@@ -640,6 +644,7 @@ pub(crate) fn start(host: &Host) {
         }
     }
     returns::start(host);
+    remote::start(host);
     cards::start(host);
 }
 

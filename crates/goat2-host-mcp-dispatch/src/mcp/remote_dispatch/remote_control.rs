@@ -1,6 +1,8 @@
 //! The caller side of send, wait, stop and interrupt for threads on another machine. Cancels that a launch still
 //! owes its peer stay in goat2-host-core (`remote_control.rs` there), which retries them.
 
+use goat2_host_bot::bot::board_collab;
+
 use super::*;
 
 /// Remote `thread.send` routed over Pen 2.
@@ -92,6 +94,7 @@ pub async fn thread_send_remote(
     };
     // The peer's receipt carries ids only; the text is this machine's, so its preview is too.
     let preview = crate::core::mcp_ops::sent_message_preview(host, &args.text);
+    let about = board_collab::about(&args.text, args.purpose, args.subject.as_deref());
     let wire_text = if let Some(ref meta) = verified_reply_to {
         let banner =
             crate::core::external_mailbox::format_external_provenance(&meta.peer_id, &meta.label);
@@ -99,6 +102,26 @@ pub async fn thread_send_remote(
     } else {
         args.text
     };
+    // A hand-off between bots counts across machines, and is checked here before anything leaves. Dropped unsent, it goes.
+    let place = match goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller) {
+        Some(_) => None,
+        None => {
+            let id = (args.client_request_id.clone()).unwrap_or_else(|| new_id("call"));
+            let to = board_collab::RemoteTarget {
+                node: &client.peer_node_id,
+                machine: &client.peer_name,
+                thread: &args.thread_id,
+                keeps_count: client.supports(goat2_host_peer::peer::MESH_CAP_BOT_EXCHANGE),
+            };
+            let delivery = format!("mcp:{}:send:{id}", caller.thread_id);
+            let (from, run) = (&caller.thread_id, &caller.run_id);
+            match board_collab::prepare_remote(host, from, run, &to, &delivery, &about) {
+                Ok(place) => place,
+                Err(refusal) => return board_collab::surface(&refusal),
+            }
+        }
+    };
+    let (prepared, exchange) = place.map_or((None, None), |(p, e)| (Some(p), e));
     // An agent's files (lane AT): carried on this stream right before the message.
     let files = match admitted {
         None => AgentFiles::default(),
@@ -154,8 +177,12 @@ pub async fn thread_send_remote(
         reply_to: verified_reply_to.as_ref().map(|m| m.peer_id.clone()),
         grant: files.grant,
         attachments: files.attachments,
+        exchange: exchange.map(Box::new),
     };
-    let uncertain = || {
+    let uncertain = |prepared: Option<board_collab::Prepared>| {
+        if let Some(prepared) = prepared {
+            prepared.unknown();
+        }
         SurfaceResult::err(
             ErrorCode::UnknownOutcome,
             "outcome_unknown",
@@ -170,7 +197,7 @@ pub async fn thread_send_remote(
         Err(SurfaceResult::Error { error })
             if matches!(error.reason.as_str(), "host_unavailable" | "remote_error") =>
         {
-            return uncertain();
+            return uncertain(prepared);
         }
         Err(error) => return error,
     };
@@ -178,11 +205,11 @@ pub async fn thread_send_remote(
         return if resp.error.is_some() {
             resp.into_surface()
         } else {
-            uncertain()
+            uncertain(prepared)
         };
     }
     let Some(Value::Object(mut receipt)) = resp.value else {
-        return uncertain();
+        return uncertain(prepared);
     };
     // Earlier peers only returned inputId, including on a keyed retry.
     let Some(id) = receipt
@@ -190,16 +217,19 @@ pub async fn thread_send_remote(
         .and_then(Value::as_str)
         .filter(|id| valid_id_token(id))
     else {
-        return uncertain();
+        return uncertain(prepared);
     };
     if receipt
         .get("threadId")
         .is_some_and(|t| t != args.thread_id.as_str())
         || receipt.get("messageId").is_some_and(|m| m != id)
     {
-        return uncertain();
+        return uncertain(prepared);
     }
     let input_id = goat2_contracts::InputId::new(id);
+    if let Some(prepared) = prepared {
+        prepared.sent(&input_id);
+    }
     receipt.insert("messageId".into(), json!(input_id));
     receipt.insert("host".into(), json!(peer_name));
     match preview {

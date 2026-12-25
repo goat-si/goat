@@ -224,6 +224,11 @@ pub fn peer_rpc_audit_metadata(body: &PeerRpcBody) -> PeerRpcAuditMeta {
         }
         PeerRpcBody::PoolReplicaPush { .. } => "pool_replica_push".to_owned(),
         PeerRpcBody::BrainFenceConfirm { .. } => "brain_fence_confirm".to_owned(),
+        PeerRpcBody::BotExchangeResult { result } => {
+            target_thread_id = Some(result.thread_id.as_str().to_owned());
+            "bot_exchange_result".to_owned()
+        }
+        PeerRpcBody::BotExchangeStop { .. } => "bot_exchange_stop".to_owned(),
         PeerRpcBody::FleetHub { .. } => "fleet_hub".to_owned(),
         PeerRpcBody::BoardCall { .. } => "board_call".to_owned(),
         PeerRpcBody::BoardPushWake { .. } => "board_push_wake".to_owned(),

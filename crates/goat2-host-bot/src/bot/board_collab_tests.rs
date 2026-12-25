@@ -35,6 +35,7 @@ impl World {
         self.next += 1;
         let delivery = format!("d{}", self.next);
         let admitted = self.ledger.admit(&HopRequest {
+            machine: None,
             cursor,
             from: &bot(from),
             to: &bot(to),
@@ -191,6 +192,7 @@ fn an_external_boundary_never_reaches_an_owner_bot() {
 fn a_retry_keeps_its_hop_and_a_failed_send_leaves_nothing() {
     let mut w = World::new();
     let request = |delivery: &'static str| HopRequest {
+        machine: None,
         cursor: None,
         from: Box::leak(Box::new(bot("a"))),
         to: Box::leak(Box::new(bot("b"))),
@@ -592,6 +594,8 @@ fn a_run_with_both_kinds_of_work_is_internal_at_the_higher_hop() {
         about: About::default(),
         answered: None,
         settled_at_ms: None,
+        machine: None,
+        asker: None,
     };
     let flow = |id: &str, visibility: Visibility, at: u32| Flow {
         id: format!("flow_{id}"),
@@ -606,6 +610,8 @@ fn a_run_with_both_kinds_of_work_is_internal_at_the_higher_hop() {
         updated_at_ms: 1,
         extra_hops: 0,
         refused: Vec::new(),
+        peer: None,
+        unconfirmed: Vec::new(),
         shown: Shown::default(),
         shown_in: None,
         stopped_at_ms: None,
@@ -630,6 +636,7 @@ fn board_work_from_a_conversation_is_internal_and_goes_on_counting() {
     let mut w = World::new();
     let mut hand_off = |at: Option<&Cursor>, key: &str, visibility: Visibility| {
         w.ledger.admit(&HopRequest {
+            machine: None,
             cursor: at,
             from: &bot("a"),
             to: &bot("b"),
@@ -686,6 +693,7 @@ fn everything_a_person_started_shares_one_budget() {
         w.next += 1;
         let delivery = format!("d{}", w.next);
         w.ledger.admit(&HopRequest {
+            machine: None,
             cursor: Some(at),
             from: &bot("a"),
             to: &bot("b"),

@@ -79,6 +79,9 @@ pub struct Refused {
     pub reason: goat2_contracts::BotExchangeReasonKnown,
     #[serde(default)]
     pub about: About,
+    /// The other machine, when to_thread is not here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<Remote>,
     pub at_ms: i64,
 }
 
@@ -154,7 +157,67 @@ pub struct Hop {
     /// When it settled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_at_ms: Option<i64>,
+    /// The machine `to_thread` is on, when it is another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<Remote>,
+    /// Who sent it, when it came from another machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asker: Option<PeerAsker>,
 }
+
+impl Hop {
+    /// The thread that asked, on whichever machine it is.
+    pub fn asked_from(&self) -> Option<&ThreadId> {
+        (self.from_thread.as_ref()).or(self.asker.as_ref().map(|a| &a.thread))
+    }
+}
+
+/// A request that went to another machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Remote {
+    /// The machine's node id.
+    pub node: String,
+    /// The bot there, when the thread is known to be one's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<BotId>,
+    /// The name of the bot or thread there, when it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// That machine cannot say how the request ends.
+    #[serde(default)]
+    pub outdated: bool,
+    /// No receipt came, so nobody knows whether it arrived.
+    #[serde(default)]
+    pub unknown: bool,
+    /// It was taken from the queue there before a run took it.
+    #[serde(default)]
+    pub not_started: bool,
+}
+
+/// A request that came from another machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerAsker {
+    pub node: String,
+    pub name: String,
+    pub thread: ThreadId,
+    /// Its id there. None: that machine takes no result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+}
+
+/// An exchange another machine keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerFlow {
+    pub node: String,
+    pub exchange: String,
+}
+
+/// Stops of exchanges this machine had not heard of, kept for a message that arrives late: at most, and for how long.
+pub const STOP_MARKS_MAX: usize = 256;
+pub const STOP_MARK_TTL_MS: i64 = 7 * FLOW_TTL_MS;
 
 /// One collaboration between bots.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,6 +258,12 @@ pub struct Flow {
     pub stopped_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<Refused>,
+    /// Another machine keeps it, and this is the part that came here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<PeerFlow>,
+    /// Machines that have not said yet that their part has stopped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed: Vec<String>,
     pub updated_at_ms: i64,
 }
 
@@ -259,6 +328,11 @@ pub const WORK_TTL_MS: i64 = 90 * FLOW_TTL_MS;
 pub const WORKERS_MAX: usize = 1024;
 
 impl Flow {
+    /// The id all machines know the exchange by.
+    pub fn name(&self) -> &str {
+        self.peer.as_ref().map_or(&self.id, |p| &p.exchange)
+    }
+
     pub fn max_hops(&self) -> u32 {
         MAX_AUTO_HOPS + self.extra_hops
     }
@@ -338,6 +412,8 @@ pub enum Refusal {
     RequestLimit { max: usize },
     /// A person stopped the exchange.
     Stopped,
+    /// The other machine cannot keep the count, so it gets one message and no more.
+    RemoteOutdated { name: String },
     /// The target already handed work along this chain: the work would go round.
     RingDetected { to: BotId },
     /// The target's message to the sender in this flow is still on its way.
@@ -363,6 +439,7 @@ impl Refusal {
             Self::HopLimitExceeded { .. } => "board_hop_limit_exceeded",
             Self::RequestLimit { .. } => "board_request_limit",
             Self::Stopped => "exchange_stopped",
+            Self::RemoteOutdated { .. } => "remote_outdated",
             Self::RingDetected { .. } => "board_ring_detected",
             Self::Crossed { .. } => "board_crossed_message",
             Self::ExternalBoundary => "board_external_boundary",
@@ -374,6 +451,7 @@ impl Refusal {
                 Self::HopLimitExceeded { .. } => "hop_limit",
                 Self::RequestLimit { .. } => "request_limit",
                 Self::Stopped => "exchange_stopped",
+                Self::RemoteOutdated { .. } => "remote_outdated",
                 Self::RingDetected { .. } => "ring",
                 Self::Crossed { .. } => "crossed",
                 Self::ExternalBoundary => "external_boundary",
@@ -393,6 +471,9 @@ impl Refusal {
             ),
             Self::RequestLimit { max } => format!(
                 "This bot-to-bot exchange used all of its {max} hand-offs and is stopped. A new one starts when a person writes."
+            ),
+            Self::RemoteOutdated { name } => format!(
+                "GOAT on {name} must be updated before bots can go on talking to each other across these machines. Nothing was sent."
             ),
             Self::Stopped => "The person stopped this bot-to-bot exchange. Hand nothing on, and answer in this conversation. A new message of the person starts a new exchange.".to_owned(),
             Self::RingDetected { to } => format!(
@@ -434,6 +515,8 @@ pub struct HopRequest<'a> {
     /// The conversation that shows the exchange this hand-off may open.
     pub shown_in: Option<&'a ThreadId>,
     pub about: &'a About,
+    /// The other machine, when to_thread is not here.
+    pub machine: Option<&'a Remote>,
     pub now_ms: i64,
 }
 
@@ -498,6 +581,16 @@ pub struct Ledger {
     pub work: Vec<Placed<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub posts: Vec<PostedBy>,
+    /// Exchanges of other machines that were stopped before their work came here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop_marks: Vec<StopMark>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopMark {
+    pub peer: PeerFlow,
+    pub at_ms: i64,
 }
 
 impl Ledger {
@@ -533,7 +626,7 @@ impl Ledger {
     }
 
     /// The card of a visible exchange also shows what was refused, and why.
-    fn note_refused(&mut self, r: &HopRequest<'_>, refusal: &Refusal) {
+    pub fn note_refused(&mut self, r: &HopRequest<'_>, refusal: &Refusal) {
         use goat2_contracts::BotExchangeReasonKnown as Reason;
         let reason = match refusal {
             Refusal::HopLimitExceeded { .. } => Reason::HopLimit,
@@ -541,6 +634,7 @@ impl Ledger {
             Refusal::RingDetected { .. } => Reason::Ring,
             Refusal::Crossed { .. } => Reason::Crossed,
             Refusal::ExternalBoundary => Reason::ExternalBoundary,
+            Refusal::RemoteOutdated { .. } => Reason::RemoteOutdated,
             _ => return,
         };
         let (Some(at), Some(from_thread)) = (r.cursor, r.from_thread) else {
@@ -561,6 +655,7 @@ impl Ledger {
             at: at.clone(),
             reason,
             about: r.about.clone(),
+            machine: r.machine.cloned(),
             at_ms: r.now_ms,
         });
         if flow.refused.len() > REFUSED_MAX {
@@ -621,6 +716,8 @@ impl Ledger {
                     extra_hops: 0,
                     stopped_at_ms: None,
                     refused: Vec::new(),
+                    peer: None,
+                    unconfirmed: Vec::new(),
                     hops: Vec::new(),
                     updated_at_ms: r.now_ms,
                 });
@@ -691,6 +788,8 @@ impl Ledger {
             extra_hops: 0,
             stopped_at_ms: None,
             refused: Vec::new(),
+            peer: None,
+            unconfirmed: Vec::new(),
             hops: Vec::new(),
             updated_at_ms: r.now_ms,
         };
@@ -881,7 +980,11 @@ impl Ledger {
     pub fn unreturned(&self, thread: Option<&ThreadId>) -> Vec<String> {
         (self.flows.iter().filter(|f| !f.visibility.is_internal()))
             .flat_map(|f| &f.hops)
-            .filter(|h| !h.carried && !h.answers && h.from_thread.is_some())
+            // A request on another machine is settled by that machine ([Ledger::peer_result]).
+            .filter(|h| !h.carried && !h.answers && h.machine.is_none())
+            .filter(|h| {
+                h.from_thread.is_some() || h.asker.as_ref().is_some_and(|a| a.request.is_some())
+            })
             .filter(|h| matches!(h.ret, Return::Open | Return::Owed))
             .filter(|h| thread.is_none_or(|t| &h.to_thread == t))
             .map(|h| h.delivery.clone())
@@ -957,6 +1060,48 @@ impl Ledger {
         hop || (self.inputs.iter()).any(|p| &p.id == input && self.is_withdrawn(&p.at))
     }
 
+    /// The machines that got work of the exchange `id`.
+    pub fn machines_of(&self, id: &str) -> Vec<String> {
+        let mut nodes: Vec<String> = (self.flows.iter())
+            .filter(|f| f.id == id || f.continues.as_deref() == Some(id))
+            .flat_map(|f| &f.hops)
+            .filter_map(|h| h.machine.as_ref())
+            .map(|m| m.node.clone())
+            .collect();
+        nodes.sort();
+        nodes.dedup();
+        nodes
+    }
+
+    /// Every part this machine has of the exchange that all machines call `name`. More than one, when its work came here
+    /// from several machines.
+    pub fn parts_of(&self, name: &str) -> Vec<&Flow> {
+        self.flows.iter().filter(|f| f.name() == name).collect()
+    }
+
+    /// The flow that holds the work of `peer`'s exchange here, opened when it is new. Err: it was stopped already.
+    pub fn open_peer(
+        &mut self,
+        peer: &PeerFlow,
+        origin: &BotId,
+        visibility: Visibility,
+        now_ms: i64,
+    ) -> Result<String, Refusal> {
+        self.prune(now_ms);
+        if self.stop_marks.iter().any(|m| &m.peer == peer) {
+            return Err(Refusal::Stopped);
+        }
+        if let Some(known) = self.flows.iter().find(|f| f.peer.as_ref() == Some(peer)) {
+            return Ok(known.id.clone());
+        }
+        let id = format!("peer_{}_{}", peer.node, peer.exchange);
+        self.open_exchange(&id, origin, now_ms);
+        if let Some(flow) = self.flows.iter_mut().find(|f| f.id == id) {
+            (flow.visibility, flow.peer) = (visibility, Some(peer.clone()));
+        }
+        Ok(id)
+    }
+
     /// The threads that got work of the exchange `id`.
     pub fn threads_of(&self, id: &str) -> BTreeSet<ThreadId> {
         let ours = |flow: &str| {
@@ -983,6 +1128,7 @@ impl Ledger {
 
     /// A person stops the exchange `id`: no hand-off passes in it from now on, and no result comes back.
     pub fn stop(&mut self, id: &str, now_ms: i64) -> bool {
+        let machines = self.machines_of(id);
         let Some(flow) = self.flows.iter_mut().find(|f| f.id == id) else {
             return false;
         };
@@ -990,6 +1136,7 @@ impl Ledger {
             return false;
         }
         (flow.stopped_at_ms, flow.updated_at_ms) = (Some(now_ms), now_ms);
+        flow.unconfirmed = machines;
         for hop in &mut flow.hops {
             if !hop.carried && matches!(hop.ret, Return::Open | Return::Owed) {
                 hop.ret = Return::Dropped;
@@ -1061,6 +1208,8 @@ impl Ledger {
                 from_run: None,
                 taken_by: None,
                 from_thread: None,
+                asker: None,
+                machine: None,
                 ret: Return::Open,
                 ..request.clone()
             };
@@ -1134,6 +1283,8 @@ impl Ledger {
             extra_hops: 0,
             stopped_at_ms: None,
             refused: Vec::new(),
+            peer: None,
+            unconfirmed: Vec::new(),
             hops: vec![Hop {
                 delivery: delivery.to_owned(),
                 from: to.clone(),
@@ -1155,6 +1306,8 @@ impl Ledger {
                 about: About::default(),
                 answered: None,
                 settled_at_ms: None,
+                machine: None,
+                asker: None,
             }],
             updated_at_ms: now_ms,
         });
@@ -1204,6 +1357,8 @@ impl Ledger {
             extra_hops: 0,
             stopped_at_ms: None,
             refused: Vec::new(),
+            peer: None,
+            unconfirmed: Vec::new(),
             hops: Vec::new(),
             updated_at_ms: now_ms,
         });
@@ -1247,9 +1402,8 @@ impl Ledger {
         }) {
             return Err(Refusal::Crossed { with: r.to.clone() });
         }
-        let back = (parent.as_deref().and_then(|d| flow.hop(d))).is_some_and(|h| {
-            !h.answers && !h.carried && h.from_thread.as_ref() == Some(r.to_thread)
-        });
+        let back = (parent.as_deref().and_then(|d| flow.hop(d)))
+            .is_some_and(|h| !h.answers && !h.carried && h.asked_from() == Some(r.to_thread));
         // A question back to the bot that asked is a request of its own.
         let back =
             back && r.about.purpose != Some(goat2_contracts::BotMessagePurposeKnown::Question);
@@ -1263,18 +1417,25 @@ impl Ledger {
             hop,
             parent,
             input: None,
-            taken: false,
+            // Nothing here can take what went to another machine, so it is not on its way here either.
+            taken: r.machine.is_some(),
             carried: false,
             from_run: r.from_run.cloned(),
             taken_by: None,
             from_thread: r.from_thread.cloned(),
             sent_at_ms: r.now_ms,
             answers: back,
-            ret: Return::Open,
+            ret: match r.machine {
+                // That machine says nothing about how it ends.
+                Some(machine) if machine.outdated => Return::Done,
+                _ => Return::Open,
+            },
             to_ordinary: r.to_ordinary,
             about: r.about.clone(),
             answered: None,
             settled_at_ms: None,
+            machine: r.machine.cloned(),
+            asker: None,
         });
         Ok(Admitted {
             flow: flow.id.clone(),
@@ -1433,6 +1594,8 @@ impl Ledger {
             about: About::default(),
             answered: None,
             settled_at_ms: None,
+            machine: None,
+            asker: None,
         });
         true
     }
@@ -1485,6 +1648,8 @@ impl Ledger {
             .retain(|p| now_ms.saturating_sub(p.at_ms) < WORK_TTL_MS);
         self.posts
             .retain(|p| now_ms.saturating_sub(p.at_ms) < FLOW_TTL_MS);
+        self.stop_marks
+            .retain(|m| now_ms.saturating_sub(m.at_ms) < STOP_MARK_TTL_MS);
     }
 
     /// Read them; a missing file is none.

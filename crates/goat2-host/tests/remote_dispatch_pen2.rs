@@ -16,6 +16,8 @@ mod agent_attachments;
 mod archived_launcher;
 #[path = "remote_dispatch_pen2/artifacts.rs"]
 mod artifacts;
+#[path = "remote_dispatch_pen2/bot_exchange.rs"]
+mod bot_exchange;
 #[path = "remote_dispatch_pen2/bot_remote_lanes.rs"]
 mod bot_remote_lanes;
 #[path = "remote_dispatch_pen2/delegation_delivery.rs"]

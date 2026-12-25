@@ -134,7 +134,7 @@ fn unstored() -> CommandError {
 
 /// Stops every bot that works for the exchange. The mark is stored first, so nothing new is handed on from then on. Each
 /// thread then takes its queued work back and ends its run. No lock is held while a thread is asked.
-async fn stop(host: &Host, id: &str) -> Result<(), CommandError> {
+pub(super) async fn stop(host: &Host, id: &str) -> Result<(), CommandError> {
     let now_ms = chrono::Utc::now().timestamp_millis();
     let (threads, stored) = with_flows(host, |f| {
         let changed = f.ledger.stop(id, now_ms);
@@ -143,6 +143,7 @@ async fn stop(host: &Host, id: &str) -> Result<(), CommandError> {
     if !stored {
         return Err(unstored());
     }
+    remote::stop_elsewhere(host, id);
     let running = running_threads(host);
     let all: BTreeSet<ThreadId> = threads.into_iter().chain(running).collect();
     futures_util::future::join_all(all.iter().map(|thread| withdraw(host, thread))).await;

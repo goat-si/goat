@@ -6,8 +6,8 @@ use std::time::Duration;
 use goat2_contracts::{
     BOT_EXCHANGE_PARTICIPANTS_MAX, BOT_EXCHANGE_PREVIEW_MAX_CHARS, BOT_EXCHANGE_SUBJECT_MAX_CHARS,
     BotExchangeAction, BotExchangeChanged, BotExchangeLeg, BotExchangeLegState, BotExchangeParty,
-    BotExchangeReason, BotExchangeState, BotExchangeSummary, BotId, BotMessagePurpose,
-    BotMessagePurposeKnown, InputId, LogEvent, RunId, ThreadId,
+    BotExchangeReason, BotExchangeReasonKnown, BotExchangeState, BotExchangeSummary, BotId,
+    BotMessagePurpose, BotMessagePurposeKnown, InputId, LogEvent, RunId, ThreadId,
 };
 
 use super::*;
@@ -76,6 +76,59 @@ fn is_request(hop: &Hop) -> bool {
     !hop.carried && !hop.answers && hop.hop > 0
 }
 
+/// Where a request on another machine stands, as far as that machine has said.
+fn remote_leg_state(
+    flow: &Flow,
+    hop: &Hop,
+    at: &Remote,
+    reachable: bool,
+) -> (BotExchangeLegState, Option<BotExchangeReasonKnown>) {
+    use BotExchangeReasonKnown::{DeliveryUnknown, MachineOffline, RemoteOutdated};
+    if flow.stopped_at_ms.is_some() && (hop.ret == Return::Dropped || at.outdated) {
+        return match flow.unconfirmed.contains(&at.node) {
+            true if at.outdated => (BotExchangeLegState::Stopping, Some(RemoteOutdated)),
+            true => (
+                BotExchangeLegState::Stopping,
+                (!reachable).then_some(MachineOffline),
+            ),
+            false => (BotExchangeLegState::Stopped, None),
+        };
+    }
+    match hop.answered {
+        Some(true) => return (BotExchangeLegState::Answered, None),
+        Some(false) if at.not_started => return (BotExchangeLegState::NotSent, None),
+        Some(false) => return (BotExchangeLegState::EndedWithoutAnswer, None),
+        None => {}
+    }
+    if at.unknown {
+        return (BotExchangeLegState::DeliveryUnknown, Some(DeliveryUnknown));
+    }
+    match hop.input {
+        None => (BotExchangeLegState::Queued, None),
+        Some(_) if at.outdated => (BotExchangeLegState::Sent, Some(RemoteOutdated)),
+        Some(_) => (
+            BotExchangeLegState::Sent,
+            (!reachable && !is_note(hop)).then_some(MachineOffline),
+        ),
+    }
+}
+
+/// Whether the machine that has `thread` can be reached now. One this host has no word of counts as reachable.
+fn reachable(host: &Host, at: &Remote, thread: &ThreadId) -> bool {
+    let Some(hub) = crate::api::WsHost::remote_cards(host) else {
+        return true;
+    };
+    (hub.thread_machines(thread).iter())
+        .find(|(machine, _)| machine.node_id == at.node)
+        .is_none_or(|(_, reachable)| *reachable)
+}
+
+/// Whether anything on this machine still works for a request of the stopped exchange `flow`.
+pub(super) fn still_works(host: &Host, flow: &Flow) -> bool {
+    (flow.hops.iter().filter(|h| h.machine.is_none()))
+        .any(|h| leg_state(host, flow, h) == BotExchangeLegState::Stopping)
+}
+
 fn leg_state(host: &Host, flow: &Flow, hop: &Hop) -> BotExchangeLegState {
     let Some(input) = &hop.input else {
         return BotExchangeLegState::Queued;
@@ -102,6 +155,40 @@ fn leg_state(host: &Host, flow: &Flow, hop: &Hop) -> BotExchangeLegState {
     match work_on(host, flow, hop).asks {
         true => BotExchangeLegState::WaitingPerson,
         false => BotExchangeLegState::Working,
+    }
+}
+
+/// A side of a request on another machine.
+fn remote_party(at: &Remote, thread: &ThreadId) -> BotExchangeParty {
+    BotExchangeParty {
+        bot_id: at.bot.clone(),
+        name: at.name.clone().unwrap_or_else(|| at.node.clone()),
+        thread_id: thread.clone(),
+        machine: Some(at.node.clone()),
+    }
+}
+
+fn target(host: &Host, id: &BotId, thread: &ThreadId, at: Option<&Remote>) -> BotExchangeParty {
+    match at {
+        Some(at) => remote_party(at, thread),
+        None => party(host, id, thread),
+    }
+}
+
+/// Who asked. A message that came from another machine names itself.
+fn asked_by(host: &Host, hop: &Hop) -> BotExchangeParty {
+    match &hop.asker {
+        Some(peer) => BotExchangeParty {
+            bot_id: None,
+            name: peer.name.clone(),
+            thread_id: peer.thread.clone(),
+            machine: Some(peer.node.clone()),
+        },
+        None => party(
+            host,
+            &hop.from,
+            hop.from_thread.as_ref().unwrap_or(&hop.to_thread),
+        ),
     }
 }
 
@@ -136,21 +223,21 @@ fn ms(at: i64) -> u64 {
 pub(super) fn legs(host: &Host, flow: &Flow) -> Vec<BotExchangeLeg> {
     let sent = flow.hops.iter().filter(|h| is_request(h)).map(|h| {
         let parent = (h.parent.as_ref()).filter(|p| flow.hops.iter().any(|h| &&h.delivery == p));
+        let (state, reason) = match &h.machine {
+            Some(at) => remote_leg_state(flow, h, at, reachable(host, at, &h.to_thread)),
+            None => (leg_state(host, flow, h), None),
+        };
         BotExchangeLeg {
             leg_id: leg_id(&h.delivery),
             parent_leg_id: parent.map(|p| leg_id(p)),
             hop: h.hop,
-            from: party(
-                host,
-                &h.from,
-                h.from_thread.as_ref().unwrap_or(&h.to_thread),
-            ),
-            to: party(host, &h.to, &h.to_thread),
+            from: asked_by(host, h),
+            to: target(host, &h.to, &h.to_thread, h.machine.as_ref()),
             purpose: purpose(&h.about),
             subject: h.about.subject.clone(),
             preview: h.about.preview.clone(),
-            state: leg_state(host, flow, h),
-            reason: None,
+            state,
+            reason: reason.map(Into::into),
             target_input_id: h.input.clone(),
             can_resend: false,
             created_at_ms: ms(h.sent_at_ms),
@@ -162,7 +249,7 @@ pub(super) fn legs(host: &Host, flow: &Flow) -> Vec<BotExchangeLeg> {
         parent_leg_id: r.at.parent.as_deref().map(leg_id),
         hop: r.at.hop + 1,
         from: party(host, &r.from, &r.from_thread),
-        to: party(host, &r.to, &r.to_thread),
+        to: target(host, &r.to, &r.to_thread, r.machine.as_ref()),
         purpose: purpose(&r.about),
         subject: r.about.subject.clone(),
         preview: r.about.preview.clone(),
@@ -182,7 +269,9 @@ fn is_open(leg: &BotExchangeLeg) -> bool {
     match leg.state {
         BotExchangeLegState::Queued | BotExchangeLegState::Working => true,
         BotExchangeLegState::WaitingPerson => true,
-        BotExchangeLegState::Sent => leg.purpose != BotMessagePurpose::Status,
+        BotExchangeLegState::Sent => {
+            leg.purpose != BotMessagePurpose::Status && leg.reason.is_none()
+        }
         _ => false,
     }
 }
@@ -191,8 +280,11 @@ fn is_open(leg: &BotExchangeLeg) -> bool {
 fn state(flow: &Flow, legs: &[BotExchangeLeg]) -> (BotExchangeState, Option<BotExchangeReason>) {
     let any = |state: BotExchangeLegState| legs.iter().any(|leg| leg.state == state);
     if flow.stopped_at_ms.is_some() {
-        return match any(BotExchangeLegState::Stopping) {
-            true => (BotExchangeState::Stopping, None),
+        let waits_for = (legs.iter())
+            .filter(|leg| leg.state == BotExchangeLegState::Stopping)
+            .find_map(|leg| leg.reason.clone());
+        return match any(BotExchangeLegState::Stopping) || !flow.unconfirmed.is_empty() {
+            true => (BotExchangeState::Stopping, waits_for),
             false => (BotExchangeState::Stopped, None),
         };
     }
@@ -213,8 +305,13 @@ fn state(flow: &Flow, legs: &[BotExchangeLeg]) -> (BotExchangeState, Option<BotE
     // The newest request to some bot surely did not reach it, for a reason a person can do something about.
     let lost = legs.iter().enumerate().rev().find(|(at, leg)| {
         let newest = !legs[at + 1..].iter().any(|later| later.to == leg.to);
+        let lost = match leg.state {
+            BotExchangeLegState::NotSent | BotExchangeLegState::DeliveryUnknown => true,
+            BotExchangeLegState::Sent => leg.reason.is_some(),
+            _ => false,
+        };
         newest
-            && leg.state == BotExchangeLegState::NotSent
+            && lost
             && !matches!(
                 leg.reason,
                 Some(BotExchangeReason::Ring | BotExchangeReason::Crossed)
@@ -238,7 +335,7 @@ pub(super) fn summary(host: &Host, flow: &Flow) -> Option<BotExchangeSummary> {
         let known = participants
             .iter()
             .any(|p| match (&p.bot_id, &side.bot_id) {
-                (Some(a), Some(b)) => a == b,
+                (Some(a), Some(b)) => a == b && p.machine == side.machine,
                 _ => p.thread_id == side.thread_id,
             });
         if !known {

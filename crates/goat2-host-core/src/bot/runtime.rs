@@ -39,6 +39,29 @@ pub use goat2_host_ports::thread_rules::{BoardWakeAdmit, BoardWakeTicket};
 
 /// The bot services host-core calls (see the module docs). Implemented by
 /// `goat2_host_bot::BotService`.
+/// A message an agent on another machine sent to a thread here.
+pub struct PeerMessage<'a> {
+    pub node: &'a str,
+    /// The machine's name.
+    pub name: &'a str,
+    pub from_thread: &'a ThreadId,
+    pub to_thread: &'a ThreadId,
+    /// The key of the input it becomes.
+    pub key: &'a str,
+    pub text: &'a str,
+    /// Its place in a bot-to-bot exchange. None: that machine does not keep the count.
+    pub exchange: Option<&'a goat2_host_peer::rpc::PeerExchange>,
+}
+
+fn no_exchanges() -> crate::api::SurfaceResult {
+    crate::api::SurfaceResult::err(
+        crate::api::ErrorCode::FailedPrecondition,
+        "not_available",
+        "bots are not enabled on this host",
+        false,
+    )
+}
+
 #[async_trait]
 pub trait BotRuntime: Send + Sync + 'static {
     /// Admit board work before it enters the target actor.
@@ -69,6 +92,33 @@ pub trait BotRuntime: Send + Sync + 'static {
     fn inputs_bound(&self, host: &Host, run: &RunId, inputs: &[InputId]);
     fn inputs_unbound(&self, host: &Host, run: &RunId, inputs: &[InputId]);
     fn inputs_dropped(&self, host: &Host, run: &RunId, inputs: &[InputId]);
+    /// A message of another machine is about to enter a thread here. The ticket is told which input it became. Err: refused.
+    #[allow(clippy::result_large_err)] // reason: the caller API returns the shared surface envelope
+    fn receive_exchange(
+        &self,
+        _: &Host,
+        _: &PeerMessage<'_>,
+    ) -> Result<Option<Box<dyn BoardWakeTicket>>, crate::api::SurfaceResult> {
+        Ok(None)
+    }
+    /// The machine `node` says how a request ended that this one sent it.
+    async fn exchange_result(
+        &self,
+        _: &Host,
+        _node: &str,
+        _: goat2_host_peer::rpc::PeerExchangeResult,
+    ) -> crate::api::SurfaceResult {
+        no_exchanges()
+    }
+    /// The machine `node` stops the part of an exchange that it passed to this one.
+    async fn exchange_stop(
+        &self,
+        _: &Host,
+        _node: &str,
+        _exchange: &str,
+    ) -> crate::api::SurfaceResult {
+        no_exchanges()
+    }
     /// Whether this host shows bot-to-bot exchanges ([goat2_contracts::BOT_EXCHANGES_CAPABILITY]).
     fn shows_exchanges(&self) -> bool {
         false

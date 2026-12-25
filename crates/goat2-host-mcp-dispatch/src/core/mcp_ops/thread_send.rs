@@ -98,17 +98,16 @@ impl McpSurface {
             }
             let timeout_ms = args.wait_timeout_ms.take();
             // Another bot's result goes to this wait and not to a wake: said before the send, under its key.
-            let awaited = if host.is_none() {
-                let id = args.client_request_id.get_or_insert_with(|| new_id("call"));
-                let key = format!("mcp:{}:send:{id}", caller.thread_id);
-                goat2_host_bot::bot::board_collab::expect_reply(self, &key, &caller.run_id)
-            } else {
-                None
-            };
+            args.purpose =
+                (args.purpose).or(Some(goat2_contracts::BotMessagePurposeKnown::Question));
+            let id = args.client_request_id.get_or_insert_with(|| new_id("call"));
+            let key = format!("mcp:{}:send:{id}", caller.thread_id);
+            let awaited =
+                goat2_host_bot::bot::board_collab::expect_reply(self, &key, &caller.run_id);
             let sent = Box::pin(self.thread_send(caller, args)).await;
             let mut answer = self.attach_reply(caller, host, timeout_ms, sent).await;
             if let (Some(awaited), SurfaceResult::Ok { value, .. }) = (awaited, &mut answer) {
-                *value = awaited.hand_over(value.take());
+                *value = awaited.hand_over(value.take()).await;
             }
             return answer;
         }
@@ -569,10 +568,7 @@ impl McpSurface {
             .unwrap_or_else(|| format!("mcp:{}:send:{}", caller.thread_id, new_id("call")));
         let about = goat2_host_bot::bot::board_collab::about(
             &args.text,
-            args.purpose.or_else(|| {
-                (args.wait_for_reply == Some(true))
-                    .then_some(goat2_contracts::BotMessagePurposeKnown::Question)
-            }),
+            args.purpose,
             args.subject.as_deref(),
         );
         // P0-05 (C04): a hand-off between two bots passes its flow's hop, ring, crossing and boundary checks, and board
@@ -589,7 +585,7 @@ impl McpSurface {
                 &about,
             ) {
                 Ok(hop) => hop,
-                Err(refusal) => return board_hop_refusal(&refusal),
+                Err(refusal) => return goat2_host_bot::bot::board_collab::surface(&refusal),
             },
         };
         let attachments = if !requested {
@@ -865,28 +861,4 @@ impl McpSurface {
             Err(r) => thread_send_refusal(r),
         }
     }
-}
-
-/// A refused hand-off between bots ([goat2_host_bot::bot::board_collab::Refusal]).
-fn board_hop_refusal(refusal: &goat2_host_bot::bot::board_collab::Refusal) -> SurfaceResult {
-    use goat2_host_bot::bot::board_collab::Refusal;
-    let inner = match refusal {
-        Refusal::InConversation(inner) => inner.as_ref(),
-        other => other,
-    };
-    let (code, retryable) = match inner {
-        Refusal::HopLimitExceeded { .. } | Refusal::RequestLimit { .. } => {
-            (ErrorCode::ResourceExhausted, false)
-        }
-        Refusal::RingDetected { .. } => (ErrorCode::FailedPrecondition, false),
-        Refusal::Crossed { .. } => (ErrorCode::Conflict, false),
-        Refusal::ExternalBoundary => (ErrorCode::PermissionDenied, false),
-        Refusal::FlowUnknown | Refusal::UnknownOrigin | Refusal::Stopped => {
-            (ErrorCode::FailedPrecondition, false)
-        }
-        Refusal::OwnConversation => (ErrorCode::PermissionDenied, false),
-        Refusal::Unavailable(_) => (ErrorCode::Unavailable, true),
-        Refusal::InConversation(_) => (ErrorCode::FailedPrecondition, false),
-    };
-    SurfaceResult::err(code, refusal.code(), refusal.message(), retryable)
 }

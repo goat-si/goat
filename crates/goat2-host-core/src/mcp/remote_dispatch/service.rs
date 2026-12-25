@@ -274,6 +274,14 @@ impl RemoteDispatchService {
             .collect()
     }
 
+    /// The thread of this host that started `thread` on the machine `node`.
+    pub fn launched_thread_on(&self, node: &str, thread: &ThreadId) -> Option<ThreadId> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        (guard.persisted.dispatched.values())
+            .find(|d| d.remote_peer_node_id == node && d.remote_thread_id.as_ref() == Some(thread))
+            .map(|d| d.origin_thread_id.clone())
+    }
+
     pub fn has_pending_cancel(&self, correlation_id: &str) -> bool {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.persisted.pending_cancels.contains_key(correlation_id)

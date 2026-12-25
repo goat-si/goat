@@ -410,6 +410,9 @@ pub const MESH_CAP_REMOTE_WAIT_RUN: &str = "remote_dispatch.wait_run/1";
 /// brain lease of the sending machine. Older peers decode the request with `deny_unknown_fields`,
 /// so the Pool's main bot dispatches a write only to a peer that advertises this.
 pub const MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE: &str = "remote_dispatch.brain_fence/1";
+/// Peer keeps the count of a bot-to-bot exchange across machines: `exchange` on `SendThread`, and
+/// [crate::rpc::PeerRpcBody::BotExchangeResult] and `BotExchangeStop`.
+pub const MESH_CAP_BOT_EXCHANGE: &str = "remote_dispatch.bot_exchange/1";
 /// Peer answers [crate::rpc::PeerRpcBody::BrainFenceConfirm] for its own brain fence (#6312): a
 /// machine outside the Pool's control record (a non-voter of the fleet: no copy of the lease) that
 /// received a fenced write from this machine asks it, and this machine checks the fence with its
@@ -464,6 +467,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_WAIT_RUN,
     MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE,
     MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE_CONFIRM,
+    MESH_CAP_BOT_EXCHANGE,
     MESH_CAP_REMOTE_DISPATCH_INTERACTION,
     MESH_CAP_REMOTE_SEND_MODE,
     MESH_CAP_REMOTE_STOP,

@@ -306,6 +306,39 @@ impl BotRuntime for BotService {
         super::inputs_dropped(host, run, inputs)
     }
 
+    fn receive_exchange(
+        &self,
+        host: &Host,
+        message: &goat2_host_core::bot::runtime::PeerMessage<'_>,
+    ) -> Result<
+        Option<Box<dyn goat2_host_core::bot::runtime::BoardWakeTicket>>,
+        crate::api::SurfaceResult,
+    > {
+        super::board_collab::receive(host, message)
+    }
+
+    async fn exchange_result(
+        &self,
+        host: &Host,
+        node: &str,
+        result: goat2_host_peer::rpc::PeerExchangeResult,
+    ) -> crate::api::SurfaceResult {
+        match super::board_collab::take_result(host, node, result).await {
+            Ok(ack) => crate::api::SurfaceResult::ok(serde_json::json!(ack)),
+            Err(refused) => refused,
+        }
+    }
+
+    async fn exchange_stop(
+        &self,
+        host: &Host,
+        node: &str,
+        exchange: &str,
+    ) -> crate::api::SurfaceResult {
+        let ack = super::board_collab::take_stop(host, node, exchange).await;
+        crate::api::SurfaceResult::ok(serde_json::json!(ack))
+    }
+
     fn shows_exchanges(&self) -> bool {
         true
     }
