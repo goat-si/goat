@@ -1,4 +1,4 @@
-import { desktopText, type DesktopTranslator } from "../i18n/desktopText.ts";
+import { desktopText, type DESKTOP_TEXT_EN, type DesktopTranslator } from "../i18n/desktopText.ts";
 // Lifted from GOAT v1 apps/desktop/src/window/DesktopApplicationMenu.ts (adapted): same template,
 // order, labels and accelerators, without the items whose features GOAT 2 does not have yet
 // (Check for Updates, Settings..., Paste as Text, "Let GOAT Use a Browser Tab…"). v1's
@@ -32,6 +32,8 @@ export interface DesktopApplicationMenuActions {
   readonly runMainContentsCommand: (command: MainWindowContentsCommand) => void;
 }
 
+type MenuRole = keyof typeof DESKTOP_TEXT_EN extends infer K ? (K extends `role.${infer R}` ? R & NonNullable<MenuItemConstructorOptions["role"]> : never) : never;
+
 export function buildApplicationMenuTemplate(
   actions: DesktopApplicationMenuActions,
   t: DesktopTranslator = desktopText,
@@ -40,6 +42,8 @@ export function buildApplicationMenuTemplate(
   const zoomClick = (direction: MainWindowZoomDirection) => () => actions.zoomMain(direction);
   const mainContentsClick = (command: MainWindowContentsCommand) => () =>
     actions.runMainContentsCommand(command);
+  // Electron names a role in English in every language, so each role item carries its own label.
+  const roleItem = (role: MenuRole): MenuItemConstructorOptions => ({ role, label: t(`role.${role}`) });
   const template: MenuItemConstructorOptions[] = [];
 
   if (platform === "darwin") {
@@ -63,11 +67,11 @@ export function buildApplicationMenuTemplate(
             ]
           : []),
         { type: "separator" },
-        { role: "services", label: t("menuServices") },
+        roleItem("services"),
         { type: "separator" },
         { role: "hide", label: t("hide", { name: displayName }) },
-        { role: "hideOthers", label: t("menuHideOthers") },
-        { role: "unhide", label: t("menuShowAll") },
+        roleItem("hideOthers"),
+        roleItem("unhide"),
         { type: "separator" },
         { role: "quit", label: t("quitNamed", { name: displayName }) },
       ],
@@ -111,23 +115,23 @@ export function buildApplicationMenuTemplate(
       label: t("edit"),
       // No Find item: Cmd/Ctrl+F reaches the renderer, which opens the thread and bot find bar (or the preview's own find).
       submenu: [
-        { role: "undo", label: t("menuUndo") },
-        { role: "redo", label: t("menuRedo") },
+        roleItem("undo"),
+        roleItem("redo"),
         { type: "separator" },
-        { role: "cut", label: t("menuCut") },
-        { role: "copy", label: t("menuCopy") },
-        { role: "paste", label: t("menuPaste") },
-        { role: "delete", label: t("menuDelete") },
+        roleItem("cut"),
+        roleItem("copy"),
+        roleItem("paste"),
+        roleItem("delete"),
         { type: "separator" },
-        { role: "selectAll", label: t("menuSelectAll") },
+        roleItem("selectAll"),
         ...(platform === "darwin"
           ? [
               { type: "separator" as const },
               {
                 label: t("speech"),
                 submenu: [
-                  { role: "startSpeaking" as const, label: t("menuStartSpeaking") },
-                  { role: "stopSpeaking" as const, label: t("menuStopSpeaking") },
+                  roleItem("startSpeaking"),
+                  roleItem("stopSpeaking"),
                 ],
               },
             ]
@@ -208,7 +212,7 @@ export function buildApplicationMenuTemplate(
               { type: "separator" as const },
             ]
           : []),
-        { role: "togglefullscreen", label: t("menuFullScreen") },
+        roleItem("togglefullscreen"),
       ],
     },
     {
@@ -216,15 +220,15 @@ export function buildApplicationMenuTemplate(
       role: "windowMenu",
       label: t("windowMenu"),
       submenu: [
-        { role: "minimize", label: t("menuMinimize") },
+        roleItem("minimize"),
         ...(platform === "darwin"
           ? [
-              { role: "zoom" as const, label: t("menuZoom") },
+              roleItem("zoom"),
               ...(actions.keepOnTop
                 ? [{ id: "keep-on-top", label: t("keepOnTop"), type: "checkbox" as const, ...actions.keepOnTop.state(), click: () => actions.keepOnTop?.toggle() }]
                 : []),
               { type: "separator" as const },
-              { role: "front" as const, label: t("menuBringAllToFront") },
+              roleItem("front"),
             ]
           : []),
       ],
