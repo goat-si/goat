@@ -67,10 +67,11 @@ public enum ThreadLiveVoiceEntryPolicy: Equatable, Sendable {
         isMachineOffline: Bool = false,
         isStagingAttachments: Bool = false,
         awaitingQuestionAnswer: Bool,
-        isSessionActive: Bool
+        isSessionActive: Bool,
+        isOffered: Bool = true
     ) -> ThreadLiveVoiceEntryPolicy {
         let hasContent = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasStagedAttachments
-        guard !hasContent, !isEditingQueuedMessage else {
+        guard isOffered, !hasContent, !isEditingQueuedMessage else {
             return .standardSend
         }
         guard let target = resolveTarget(

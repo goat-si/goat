@@ -255,7 +255,7 @@ public struct ThreadComposerBarView: View {
                 selections: viewModel.composerConfig.optionSelections
             )
         )
-        context.offersSecret = true
+        context.offersSecret = !viewModel.isDemoMode
         return ComposerAttachmentMenuModel.items(context)
     }
 
@@ -472,6 +472,7 @@ public struct ThreadComposerBarView: View {
                 HStack(spacing: 0) {
                     ComposerDictationControl(
                         voice: voice,
+                        isOffered: !viewModel.isDemoMode,
                         onStart: startDictation,
                         onConfirm: finishDictation,
                         onCancel: { Task { await dictationStore.cancel() } }

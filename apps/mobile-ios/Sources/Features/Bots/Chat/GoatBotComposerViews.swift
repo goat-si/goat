@@ -198,7 +198,7 @@ struct GoatBotComposerBar: View {
                 ) {
                     attachSlot
                     field
-                    modelPillButton(isExpanded: isExpanded)
+                    modelSlot(isExpanded: isExpanded)
                     HStack(spacing: 0) {
                         dictationControl
                         trailingAction
@@ -265,6 +265,16 @@ struct GoatBotComposerBar: View {
             Color.clear
                 .frame(width: 12, height: ComposerCapsuleStyle.compactRowHeight)
                 .accessibilityHidden(true)
+        }
+    }
+
+    /// The model button. The demo has no models for a bot, and an empty view keeps the four subviews then.
+    @ViewBuilder
+    private func modelSlot(isExpanded: Bool) -> some View {
+        if viewModel.isDemo {
+            Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+        } else {
+            modelPillButton(isExpanded: isExpanded)
         }
     }
 
@@ -413,6 +423,7 @@ struct GoatBotComposerBar: View {
                 || dictationStore.isBusy(outside: viewModel.dictationOwnerKey)
             ComposerDictationControl(
                 voice: voice,
+                isOffered: !viewModel.isDemo,
                 onStart: startDictation,
                 onConfirm: finishDictation,
                 onCancel: { Task { await dictationStore.cancel() } }

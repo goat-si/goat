@@ -116,6 +116,7 @@ extension SettingsPageDestinations {
                     bundleIdentifier: context.identity.bundleIdentifier,
                     penChannel: context.identity.penChannel
                 ),
+                canOpen: { !context.hostedByNavigator || context.canOpenExternal($0) },
                 onOpen: open
             )) { SettingsAboutPage(model: $0) }) },
             .settingsDiagnostics: { _, _ in AnyView(SettingsStatefulPage(SettingsDiagnosticsViewModel(

@@ -139,6 +139,8 @@ public final class GoatBotFullViewModel {
 
     public internal(set) var liveVoicePresentation: GoatBotLiveVoicePresentation?
     public var liveVoiceClient: (any GoatCoreLiveVoiceProviding)?
+    /// Demo Mode has no computer, no voice provider and no models. Calls, dictation and the model picker are not offered then.
+    var isDemo = false
     public var onPresentLiveVoice: (@MainActor (LiveVoiceV2Target) -> Void)?
 
     // MARK: Proactive briefing

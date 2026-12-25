@@ -81,20 +81,30 @@ public final class SettingsAboutViewModel {
     @ObservationIgnored private let consent: AIDataConsentStore
     @ObservationIgnored private let voiceConsent: LiveVoiceConsentStore
 
+    @ObservationIgnored private let canOpen: @MainActor (SettingsRouteName) -> Bool
     @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
 
-    public convenience init(build: SettingsAboutBuildInfo, onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void) {
-        self.init(build: build, consent: .shared, voiceConsent: .shared, reporter: ProblemReporter(), onOpen: onOpen)
+    /// Rows whose page `canOpen` refuses are left out.
+    public convenience init(
+        build: SettingsAboutBuildInfo,
+        canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in true },
+        onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void
+    ) {
+        self.init(
+            build: build, consent: .shared, voiceConsent: .shared, reporter: ProblemReporter(), canOpen: canOpen, onOpen: onOpen
+        )
     }
 
     init(
         build: SettingsAboutBuildInfo, consent: AIDataConsentStore, voiceConsent: LiveVoiceConsentStore, reporter: ProblemReporter,
+        canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in true },
         onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void
     ) {
         self.build = build
         self.consent = consent
         self.voiceConsent = voiceConsent
         self.reporter = reporter
+        self.canOpen = canOpen
         self.onOpen = onOpen
     }
 
@@ -142,21 +152,23 @@ public final class SettingsAboutViewModel {
         return [SettingsDeviceSection(
             id: "app",
             title: SettingsL10n.pair(en: "App", ko: "앱", locale: effectiveLocale),
-            rows: rows
+            rows: rows.filter { row in Self.pages[row.id].map(canOpen) ?? true }
         )]
     }
 
     public func perform(_ id: String) {
         switch id {
-        case "storage": onOpen(SettingsRouteRequest(.settingsClientStorage))
-        case "diagnostics": onOpen(SettingsRouteRequest(.settingsDiagnostics))
-        case "licenses": onOpen(SettingsRouteRequest(.settingsOpenSourceLicenses))
-        case "legal": onOpen(SettingsRouteRequest(.settingsLegal))
         case "report": Task { await reporter.start(.app, locale: GoatL10n.activeLocale) }
         case "ai-consent":
             consent.withdrawAll()
             voiceConsent.withdrawAll()
-        default: break
+        default:
+            if let page = Self.pages[id] { onOpen(SettingsRouteRequest(page)) }
         }
     }
+
+    private static let pages: [String: SettingsRouteName] = [
+        "storage": .settingsClientStorage, "diagnostics": .settingsDiagnostics,
+        "licenses": .settingsOpenSourceLicenses, "legal": .settingsLegal,
+    ]
 }

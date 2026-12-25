@@ -30,15 +30,11 @@ public enum NotesL10n {
     }
 
     public static func connectHubTitle(locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Connect a hub", ko: "허브 연결", locale: locale)
+        DemoModeText.pairTitle.string(locale)
     }
 
     public static func connectHubDetail(locale: Locale = GoatL10n.activeLocale) -> String {
-        pick(
-            "Pair with your hub to read and edit notes.",
-            ko: "노트를 읽고 편집하려면 허브와 페어링해 주세요.",
-            locale: locale
-        )
+        DemoModeText.pairForNotes.string(locale)
     }
 
     public static func hubOfflineNotice(locale: Locale = GoatL10n.activeLocale) -> String {

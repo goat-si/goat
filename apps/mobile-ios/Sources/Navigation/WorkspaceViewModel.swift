@@ -247,7 +247,9 @@ public final class WorkspaceViewModel {
             self.cutoverGate = nil
             self.client = client
         }
-        self.threadBoardService = (self.client as? any GoatThreadBoardProviding)?.makeThreadBoardService()
+        // The demo has no sample board, and without a service its threads offer none.
+        let isDemo = (self.client as? PreviewGoatCoreClient)?.demoMode != nil
+        self.threadBoardService = isDemo ? nil : (self.client as? any GoatThreadBoardProviding)?.makeThreadBoardService()
         self.liveSurfaceClients = LiveSurfaceClients.resolve(for: self.client)
         self.cloudAccountClient = (self.client as? any GoatCloudAccountProviding)?.makeCloudAccountClient()
         self.qrApprovalClient = (self.client as? any GoatQrApprovalProviding)?.makeQrApprovalClient()

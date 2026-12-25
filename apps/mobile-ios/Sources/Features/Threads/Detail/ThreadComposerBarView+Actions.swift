@@ -87,7 +87,8 @@ extension ThreadComposerBarView {
                 isMachineOffline: viewModel.isMachineOffline,
                 isStagingAttachments: viewModel.isStagingAttachments,
                 awaitingQuestionAnswer: viewModel.awaitingQuestionAnswer,
-                isSessionActive: liveVoiceStore.isSessionActive
+                isSessionActive: liveVoiceStore.isSessionActive,
+                isOffered: !viewModel.isDemoMode
             )
             switch liveEntry {
             case .liveVoice(let target, let liveEnabled, let isSessionActive):

@@ -88,7 +88,7 @@ extension GoatBotFullViewModel {
     }
 
     public var canOpenModelPicker: Bool {
-        guard chatCanSend else { return false }
+        guard chatCanSend, !isDemo else { return false }
         if let state = activeModelState ?? bot?.modelState {
             return state.canChange
         }
@@ -212,7 +212,9 @@ extension GoatBotFullViewModel {
             items += [.photoLibrary, .takePhoto]
             if bot.maxUploadBytes != nil { items.append(.chooseFiles) }
         }
-        if chatCanSend { items += [.newRoutine, .resetSession, .resetBotMemory] }
+        if chatCanSend { items.append(.newRoutine) }
+        // The demo has no session and no memory to reset.
+        if chatCanSend, !isDemo { items += [.resetSession, .resetBotMemory] }
         return items
     }
 

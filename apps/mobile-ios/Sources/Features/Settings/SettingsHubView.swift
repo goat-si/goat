@@ -25,8 +25,10 @@ public struct SettingsHubView: View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let sections = SettingsHubModel.filtered(model.sections(locale: effectiveLocale), query: searchQuery)
         List {
+            DemoModeSettingsSection()
             if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                SettingsChecklistSection(model: model)
+                // The demo's sample computers would count as paired and connected.
+                if DemoModeController.shared.phase != .active { SettingsChecklistSection(model: model) }
             } else if sections.isEmpty {
                 ContentUnavailableView.search(text: searchQuery)
             }
