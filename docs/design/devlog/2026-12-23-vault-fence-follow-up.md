@@ -544,6 +544,6 @@ These fail as well, in code that this branch does not change:
 
 - `the_first_document_of_a_frame_is_watched_from_its_start`. It fails on `goat2` at daf46af20b too, on macOS and Linux: the password of the test page is in the console history that is read.
 - `paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence`. It does not expect `ui_thread_control.set_project/1`, which the host sends.
-- `every_row_cites_the_go_line_that_defines_it` on Windows, `the_bulk_walk_agrees_with_the_portable_walk` and `a_mutation_that_cannot_connect_is_a_plain_transport_failure` on macOS, and those that section 8 names.
+- `every_row_cites_the_go_line_that_defines_it` on Linux and Windows, `the_bulk_walk_agrees_with_the_portable_walk` and `a_mutation_that_cannot_connect_is_a_plain_transport_failure` on macOS, and those that section 8 names.
 - Three tests ran into their time limit on the macOS runner and pass here: `the_listener_sockets_are_made_while_no_guarded_spawn_runs`, `grace_disable_and_shutdown_reap_the_inhibitor`
   and `a_program_that_agents_could_have_changed_is_not_updated`.
