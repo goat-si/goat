@@ -118,22 +118,22 @@ composer wrappers, the dock hook and the hosted boot path. Round 2: PASS, zero P
 save the default it sets during render; either is dropped if a test cannot show that.
 
 ## Results
-**After merging goat2** (14b6531ca4, which includes #7347), measured the same way on both trees at 605e8216fc:
+**After merging goat2** (14b6531ca4, which includes #7347), measured the same way on goat2 and on this branch at f6101112e6:
 
 | Budget line | goat2 gzip B | This branch gzip B | Change | Ceiling | Spare |
 |---|---|---|---|---|---|
-| entry | 1,366,477 | 1,170,936 | -195,541 | 1,428,000 | 257,064 |
-| bots | 2,569,720 | 2,271,543 | -298,177 | 2,593,000 | 321,457 |
-| bots with a split thread | 2,706,680 | 2,406,323 | -300,357 | 2,919,000 | 512,677 |
-| bots with a worker panel | 2,583,019 | 2,284,984 | -298,035 | 2,603,000 | 318,016 |
-| threads | 2,912,241 | 2,593,127 | -319,114 | 2,934,000 | 340,873 |
-| threads with a terminal drawer | 2,950,273 | 2,631,228 | -319,045 | 2,960,000 | 328,772 |
-| goat.bot-inspector | 22,724 | 22,615 | -109 | 26,000 | 3,385 |
+| entry | 1,366,477 | 1,170,954 | -195,523 | 1,428,000 | 257,046 |
+| bots | 2,569,720 | 2,271,688 | -298,032 | 2,593,000 | 321,312 |
+| bots with a split thread | 2,706,680 | 2,406,507 | -300,173 | 2,919,000 | 512,493 |
+| bots with a worker panel | 2,583,019 | 2,285,133 | -297,886 | 2,603,000 | 317,867 |
+| threads | 2,912,241 | 2,593,347 | -318,894 | 2,934,000 | 340,653 |
+| threads with a terminal drawer | 2,950,273 | 2,631,459 | -318,814 | 2,960,000 | 328,541 |
+| goat.bot-inspector | 22,724 | 22,611 | -113 | 26,000 | 3,389 |
 | goat.mcp-app | 7,660 | 7,664 | +4 | 8,500 | 836 |
-| goat.media-studio | 22,500 | 21,435 | -1,065 | 23,000 | 1,565 |
-| board-handoff-detail | 2,658 | 2,657 | -1 | 26,000 | 23,343 |
-| live-voice-panel | 22,010 | 22,009 | -1 | 24,000 | 1,991 |
-| live-voice-session | 20,913 | 18,365 | -2,548 | 21,000 | 2,635 |
+| goat.media-studio | 22,500 | 20,868 | -1,632 | 23,000 | 2,132 |
+| board-handoff-detail | 2,658 | 2,659 | +1 | 26,000 | 23,341 |
+| live-voice-panel | 22,010 | 22,013 | +3 | 24,000 | 1,987 |
+| live-voice-session | 20,913 | 18,369 | -2,544 | 21,000 | 2,631 |
 
 The lane's own base gives the same picture. Measured on `d8119a3eb9` with `node apps/web/scripts/check-entry-bundle.mjs --report`. Every ceiling is unchanged.
 
@@ -191,10 +191,16 @@ an approval without its buttons, and a message that needed the HTML parser kept 
 fail without the fix, and so are its two P2 and three P3. Round 2: PASS, zero P0 and P1. Its one P2, a retry test that timed out on a
 busy machine, is fixed.
 
+**Media Studio, second pass.** The goal asks each chunk to gain 1,500 B, and Media Studio had gained about 1,000 B. A tile's hover actions and
+the mask button now load with the page's other on-demand parts, the provider actions with their panel, and `onDemand.ts` replaces
+three copies of one loader. Spare room went from 559 B at the start to 2,132 B. A separate review of that change found one P1: the shared
+loader tells its readers about a failure, and the gallery then fetched the running job's card again without end. Fixed with a test that
+counts 21 fetches without the fix and 1 with it. Round 2: PASS.
+
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/10be33ec` | ROADMAP-7115-WEB-DIET | this entry | code at `7cc8e99d4f`, from `039284051d`, with goat2 merged at `14b6531ca4` (2026-12-25) |
+| `goat/10be33ec` | ROADMAP-7115-WEB-DIET | this entry | code at `f6101112e6`, from `039284051d`, with goat2 merged at `14b6531ca4` (2026-12-25) |
 
 ## Verification Proofs
 - `pnpm check:ratchets`, `check:frontend`, `check:i18n`, `check:parity`, `lint:oxlint` and
@@ -203,6 +209,8 @@ busy machine, is fixed.
   machine's git wrapper does not run in the environment of cloudHandoff.git.test.ts, which is untouched here.) Only the needs-you retry test
   changed after that run.
 - Client package, whole suite after the merge: 4,225 pass. Contracts agent surface 54 and shared markdown 339 passed before it.
+- After the Media Studio pass: 74 unit tests of its folders, the smoke test and the repository checks pass. Of its 15 browser tests 14 pass:
+  the German label test in `MediaStudioSilhouette.browser.test.tsx` fails on the development machine, and on plain goat2 there too. It passed there earlier the same day, and what changed is not known.
 - Browser project after the fixes and the merge, with the pinned test browser: the 60 files that name the changed surfaces, 447 tests, pass.
 - Browser project, before the review fixes and the merge: the 62 files that use changed surfaces. 34 passed with the desktop browser and the other 28 (212 tests) with the
   pinned test browser. With the desktop browser those 28 fail on the base commit too.
