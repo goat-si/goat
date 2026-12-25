@@ -1472,6 +1472,7 @@ mod live_port {
 /// nothing more.
 #[tokio::test]
 async fn artifact_ai_needs_the_right_to_act_and_only_its_state_is_open_to_a_reader() {
+    use axum::routing::post;
     let phones = Arc::new(Phones::in_memory());
     for (who, scopes) in [
         (READER, vec!["orchestration:read".into()]),

@@ -238,64 +238,68 @@ async fn an_artifact_asks_a_model_only_after_a_person_allows_it() {
     assert_eq!(live.status().await["artifactAi"], true);
     let render_open = |id: &str| json!({"type": "artifact_render_open", "artifactId": id, "shell": {"kind": "desktop", "origin": "goat2://app"}, "capabilities": {"storage": false, "ai": true}});
 
+    let port = live.running.ready.port;
+    let ask =
+        |render: &Value, op: &'static str, handle: Option<String>, prompt: Option<&'static str>| {
+            let mut body = json!({"frameGeneration": render["frameGeneration"]});
+            if let Some(prompt) = prompt {
+                body["prompt"] = json!(prompt);
+            }
+            let mut request = reqwest::Client::new()
+                .post(format!("http://127.0.0.1:{port}/api/artifacts/ai/{op}"))
+                .header("origin", "goat2://app")
+                .header("content-type", "application/json")
+                .body(body.to_string());
+            if let Some(handle) = handle {
+                request = request.bearer_auth(handle);
+            }
+            async move {
+                let answer = request.send().await.unwrap();
+                let status = answer.status().as_u16();
+                let text = answer.text().await.unwrap();
+                (
+                    status,
+                    serde_json::from_str::<Value>(&text).unwrap_or(Value::Null),
+                )
+            }
+        };
+
     // Asking for the bridge is not enough: the artifact has to declare it.
     let plain = live.create(ArtifactKind::Html, false, "<p>plain</p>");
     let opened = live.command(render_open(&plain)).await;
-    assert!(
-        opened["value"]["artifactRender"]
-            .get("bridgeHandle")
-            .is_none(),
-        "{opened}"
+    let undeclared = opened["value"]["artifactRender"].clone();
+    assert!(undeclared["capabilities"].get("ai").is_none(), "{opened}");
+    let its = undeclared["bridgeHandle"].as_str().map(str::to_owned);
+    let (code, answer) = ask(&undeclared, "allow", its, None).await;
+    assert_eq!(
+        (code, &answer["code"]),
+        (403, &json!("capability_not_granted"))
     );
 
     let id = live.create(ArtifactKind::Html, true, "<p>asks</p>");
     let opened = live.command(render_open(&id)).await;
     let render = opened["value"]["artifactRender"].clone();
     assert_eq!(render["capabilities"]["ai"], true, "{opened}");
-    let port = live.running.ready.port;
-    let ask = |op: &'static str, handle: Option<String>, prompt: Option<&'static str>| {
-        let mut body = json!({"frameGeneration": render["frameGeneration"]});
-        if let Some(prompt) = prompt {
-            body["prompt"] = json!(prompt);
-        }
-        let mut request = reqwest::Client::new()
-            .post(format!("http://127.0.0.1:{port}/api/artifacts/ai/{op}"))
-            .header("origin", "goat2://app")
-            .header("content-type", "application/json")
-            .body(body.to_string());
-        if let Some(handle) = handle {
-            request = request.bearer_auth(handle);
-        }
-        async move {
-            let answer = request.send().await.unwrap();
-            let status = answer.status().as_u16();
-            let text = answer.text().await.unwrap();
-            (
-                status,
-                serde_json::from_str::<Value>(&text).unwrap_or(Value::Null),
-            )
-        }
-    };
     let handle = render["bridgeHandle"].as_str().map(str::to_owned);
     assert_ne!(
-        ask("status", None, None).await.0,
+        ask(&render, "status", None, None).await.0,
         200,
         "no handle, no answer"
     );
-    let (_, status) = ask("status", handle.clone(), None).await;
+    let (_, status) = ask(&render, "status", handle.clone(), None).await;
     assert_eq!(status["value"]["allowed"], false, "{status}");
-    let (_, refused) = ask("complete", handle.clone(), Some("hi")).await;
+    let (_, refused) = ask(&render, "complete", handle.clone(), Some("hi")).await;
     assert_eq!(refused["code"], "ai_consent_required", "{refused}");
-    let (_, paused) = ask("pause", handle.clone(), None).await;
+    let (_, paused) = ask(&render, "pause", handle.clone(), None).await;
     assert_eq!(paused["value"]["paused"], true, "{paused}");
-    ask("resume", handle.clone(), None).await;
-    let (_, allowed) = ask("allow", handle.clone(), None).await;
+    ask(&render, "resume", handle.clone(), None).await;
+    let (_, allowed) = ask(&render, "allow", handle.clone(), None).await;
     assert_eq!(allowed["value"]["allowed"], true, "{allowed}");
     // The fake engine has no proven tool-free launch, so even an allowed call runs nothing.
-    let (code, answer) = ask("complete", handle.clone(), Some("hi")).await;
+    let (code, answer) = ask(&render, "complete", handle.clone(), Some("hi")).await;
     assert_ne!(code, 200, "{answer}");
     assert_ne!(answer["code"], "ai_consent_required", "{answer}");
-    let (_, stopped) = ask("stop", handle, None).await;
+    let (_, stopped) = ask(&render, "stop", handle, None).await;
     assert_eq!(stopped["value"]["allowed"], false, "{stopped}");
 
     let reviewed = live.share(&id, json!({"op": "review", "version": 1})).await;
