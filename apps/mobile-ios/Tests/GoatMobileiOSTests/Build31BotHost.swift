@@ -104,7 +104,7 @@ final class Build31BotHost: @unchecked Sendable {
         bridge.onRawText = { [weak self] socketID, text in
             guard text.contains("subscribe_host_status"), text.contains("probe-fg-") else { return }
             // Not on the queue that asks, as from a real connection.
-            DispatchQueue.global().async {
+            DispatchQueue.global().async { [weak self] in
                 guard let self, self.isAlive else { return }
                 self.bridge.emitInboundFrame(environmentID: "env-hub", socketID: socketID, rawJSON: Self.status)
             }
