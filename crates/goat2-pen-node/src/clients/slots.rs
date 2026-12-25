@@ -1,6 +1,7 @@
 //! Phone slots (contract "Phone slots"): every kind 0x01 handshake from a key a list admits, every service-pair
 //! handshake and every direct-address ask holds one slot from before message 2 until its session ends, so phones and
-//! pairings take at most 8 of a relay's 32 active sessions, 12 on the node and 4 per key.
+//! pairings take at most 8 of a relay's 32 active sessions, 12 on the node and 4 per key, besides
+//! the extra slots below while a session is being replaced.
 //!
 //! A listed key may take one slot past the caps when a registered session of its own can make way for it: an old socket
 //! can stay open when the phone returns. That is the session silent longest ([`super::activity`]), else, when only the

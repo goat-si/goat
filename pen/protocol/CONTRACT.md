@@ -988,7 +988,7 @@ Every kind `0x01` handshake admitted through a client list (`service` and `addrs
 | Slots per node | 12 |
 | Slots per initiator key | 4 |
 
-A handshake that finds no free slot is refused with 4429 before message 2, after every other admission check has passed (a key the node would refuse anyway still gets 4401). 4429 is busy, never a verdict on the key: it takes none of a service invite's budget, a client retries after one of its sessions ends, and a race (section "Several relays") goes on on its other paths, because a slot closed elsewhere is returned only when its close reaches the node. With 8 per relay, phones and pairings take at most 8 of a relay's 256 active sessions for the node.
+A handshake that finds no free slot is refused with 4429 before message 2, after every other admission check has passed (a key the node would refuse anyway still gets 4401). 4429 is busy, never a verdict on the key: it takes none of a service invite's budget, a client retries after one of its sessions ends, and a race (section "Several relays") goes on on its other paths, because a slot closed elsewhere is returned only when its close reaches the node. With 8 per relay, phones and pairings take at most 8 of a relay's 256 active sessions for the node, besides the extra slots below while a session is being replaced.
 
 **A phone that changed path.** A phone that leaves a network without closing its sockets (Wi-Fi to cellular) can hold slots with sessions that are already dead, even when it returns through the same relay or direct peer. So a listed client's `service` handshake that finds a cap full is still admitted, with one extra slot, when a registered `service` session of the same key can make way for it:
 

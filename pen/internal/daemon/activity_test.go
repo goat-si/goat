@@ -343,3 +343,22 @@ func TestAReplacementFromAnotherPathKeepsItsPlaceOnTheNewOne(t *testing.T) {
 		t.Fatalf("a over %v, b over %v, %d on the path", newA.over, newB.over, b.phones.byRelay[p])
 	}
 }
+
+// The 30 s start at the later of the program's close and the phone's last record.
+func TestWhenAPhoneCountsAsGone(t *testing.T) {
+	c := &phoneClock{at: time.Unix(1_800_000_000, 0)}
+	a := newClientActivity(c.now)
+	c.pass(10 * time.Minute)
+	a.closed = c.now()
+	if left := a.goneIn(c.now()); left != phoneGoneAfter {
+		t.Fatalf("%v left at the close, want all of it", left)
+	}
+	c.pass(phoneGoneAfter - time.Millisecond)
+	if left := a.goneIn(c.now()); left != time.Millisecond {
+		t.Fatalf("%v left", left)
+	}
+	a.record()
+	if left := a.goneIn(c.now()); left != phoneGoneAfter {
+		t.Fatalf("%v left after a record, want all of it", left)
+	}
+}

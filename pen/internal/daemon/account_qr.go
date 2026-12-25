@@ -129,7 +129,7 @@ func (d *Daemon) queueRequestWithQR(card *mesh.Card, c mesh.Claim, deviceOS, obs
 	if err != nil {
 		return mesh.QueuedQR{}, err
 	}
-	d.opt.Logf("queued %s (%s, %s); approve with: goat2-pen approve '%s'", p.Name, p.Email, fp, fp)
+	d.opt.Logf("queued %s (%s, %s); approve with: goat2-pen approve '%s'", p.Name, accountName(p.Email), fp, fp)
 	return mesh.QueuedQR{
 		ID:               p.ID,
 		QRRequestID:      p.RequestID,

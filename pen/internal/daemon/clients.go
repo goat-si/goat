@@ -31,7 +31,7 @@ type clientAdmission struct {
 	hs   *handshake
 	// inv is set for a service-pair handshake: the invite instance that answered its message 1.
 	inv *serviceInvite
-	// roam is set when slot was taken past phoneSlotsPerKey (reservePhoneOrRoamLocked): roamPhone settles it once the
+	// roam is set when slot was taken past a cap (reservePhoneOrRoamLocked): roamPhone settles it once the
 	// handshake is confirmed.
 	roam bool
 	// accountVerified marks a same-account browser client admitted via a verified login.Assertion in message 1.
