@@ -566,7 +566,7 @@
     "hostRoutable": true,
     "name": "goat_thread_organize",
     "summary": "Organize a thread",
-    "description": "Pin, snooze, settle, archive or move a sidebar subtree on this machine or another host. Use reparent with parentThreadId or unparent for the top level; detach cuts its parent/launcher link; set_project files it under projectId (null for none). Marking unread is unavailable. Settling your own active thread waits for successful turn completion; a failed or interrupted turn, or a queued message, leaves it active. Retry with the same clientRequestId.",
+    "description": "Pin, snooze, settle, archive or move a sidebar subtree on this or another host. reparent needs parentThreadId; unparent goes to the top level; detach cuts its parent/launcher link; set_project sets projectId (null: no project). Marking unread is unavailable. Settling your own active thread waits for its turn; a failed turn or queued message leaves it active. Retry with the same clientRequestId.",
     "effect": "destructive",
     "capability": "threads.launch",
     "requires": "either",
