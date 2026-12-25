@@ -387,8 +387,7 @@ impl McpOAuthBroker {
             account_id,
             allow_legacy_fallback,
             None,
-            draft_id,
-            mailbox,
+            DraftRef { draft_id, mailbox },
         )
         .await
     }
@@ -594,10 +593,12 @@ impl McpOAuthBroker {
                 account_id,
                 allow_legacy_fallback,
                 configured.as_deref(),
-                did,
-                parsed_body
-                    .pointer("/params/arguments/mailbox")
-                    .and_then(Value::as_str),
+                DraftRef {
+                    draft_id: did,
+                    mailbox: parsed_body
+                        .pointer("/params/arguments/mailbox")
+                        .and_then(Value::as_str),
+                },
             )
             .await
             .ok_or_else(|| {
@@ -1435,8 +1436,10 @@ async fn handle_gateway(
                         active_account.as_deref(),
                         allow_legacy_fallback,
                         grant.configured.as_deref(),
-                        did,
-                        args.get("mailbox").and_then(Value::as_str),
+                        DraftRef {
+                            draft_id: did,
+                            mailbox: args.get("mailbox").and_then(Value::as_str),
+                        },
                     )
                     .await
                 } else {
@@ -1991,6 +1994,12 @@ async fn strip_blocked_back(resp: reqwest::Response, blocked: &[String]) -> Resp
     out
 }
 
+/// The draft a send names, and the shared Outlook mailbox it is in.
+struct DraftRef<'a> {
+    draft_id: &'a str,
+    mailbox: Option<&'a str>,
+}
+
 /// Host-side live resolution of a Gmail draft referenced by `draftId` so the human approval card
 /// and effective payload hash bind the REAL draft recipients/Bcc/body/attachments rather than
 /// caller-supplied metadata. Rejects `isError: true`, JSON-RPC errors, and non-draft results
@@ -2002,9 +2011,9 @@ async fn resolve_upstream_draft_for_url(
     account_id: Option<&str>,
     allow_legacy_fallback: bool,
     configured: Option<&ConfiguredHeader>,
-    draft_id: &str,
-    mailbox: Option<&str>,
+    draft: DraftRef<'_>,
 ) -> Option<Value> {
+    let DraftRef { draft_id, mailbox } = draft;
     let UpstreamCredential {
         authorization,
         token,
