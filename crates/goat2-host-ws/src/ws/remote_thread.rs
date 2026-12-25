@@ -77,7 +77,9 @@ pub(super) async fn forward(
         cards.pin_thread(&machine.node_id, thread_id.clone());
     }
     let Some(dialer) = host.peer_dialer() else {
-        let (sub, req, ..) = asked(&frame);
+        let Some((sub, req, ..)) = asked(&frame) else {
+            return;
+        };
         let message = format!("{} is offline or unreachable", machine.name);
         error(&tx.unbounded(), sub, req, "remote_unreachable", message);
         return;
@@ -85,11 +87,11 @@ pub(super) async fn forward(
     forward_through(dialer, tx, machine, frame, resync, view, devices).await;
 }
 
-/// The subscription, the request, the thread and the frame that answers the request.
+/// The subscription, the request, the thread and the frame that answers the request; None for any other frame.
 type Asked = (Option<String>, Option<String>, String, Option<&'static str>);
 
-fn asked(frame: &ClientFrame) -> Asked {
-    match frame {
+fn asked(frame: &ClientFrame) -> Option<Asked> {
+    Some(match frame {
         ClientFrame::SubscribeThread {
             sub_id, thread_id, ..
         } => (Some(sub_id.clone()), None, thread_id.to_string(), None),
@@ -117,8 +119,8 @@ fn asked(frame: &ClientFrame) -> Asked {
             thread_id.to_string(),
             Some("thread_find_matches"),
         ),
-        _ => (None, None, String::new(), None),
-    }
+        _ => return None,
+    })
 }
 
 /// [forward] once the host said how to reach the machine.
@@ -131,7 +133,9 @@ async fn forward_through(
     view: Option<Box<dyn crate::api::RemoteThreadView>>,
     devices: Vec<String>,
 ) {
-    let (sub, req, thread, expected_reply) = asked(&frame);
+    let Some((sub, req, thread, expected_reply)) = asked(&frame) else {
+        return;
+    };
     let fail = |code: &str, message: String| {
         error(&tx.unbounded(), sub.clone(), req.clone(), code, message)
     };
@@ -161,6 +165,7 @@ async fn forward_through(
     };
     loop {
         let from_spare = spare.is_some();
+        let from_pool = from_spare || replacement.is_some();
         let redialing = redials.failed > 0;
         let opened = match spare.take().or_else(|| replacement.take()) {
             Some(opened) => opened,
@@ -224,9 +229,10 @@ async fn forward_through(
         };
         match relayed {
             Relayed::Ended => return,
+            // Each comes once, and then a stream is dialed here.
             Relayed::Lost {
                 answered: false, ..
-            } if from_spare => continue,
+            } if from_pool => continue,
             // A subscription the owner was serving lost its stream (a Pen path change, a relay or sleep drop, an
             // idle close): the machine is usually still there, so dial it again and resubscribe after the last line
             // relayed (the owner's own Again::Resume does the same on one stream). Only when every re-dial fails

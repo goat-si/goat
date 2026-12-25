@@ -13,6 +13,8 @@ use tokio::time::Instant;
 enum Owner {
     /// The path is gone: the stream stays open and carries nothing more.
     Dead,
+    /// Its stream ends as soon as something is asked.
+    Ends,
     /// Answers a subscription after this long, and WebSocket pings at once.
     Answers(Duration),
     /// Answers after this long and reads nothing until then, so no ping is answered either.
@@ -63,6 +65,10 @@ async fn serve(owner: Owner, stream: tokio::io::DuplexStream) {
     let mut due = None;
     match owner {
         Owner::Dead => return std::future::pending().await,
+        Owner::Ends => {
+            let _ = ws.next().await;
+            return;
+        }
         Owner::Deaf(wait) => {
             tokio::time::sleep(DIAL + wait).await;
             let _ = ws.send(Message::Text(answer.to_string().into())).await;
@@ -95,7 +101,9 @@ async fn open(owners: &[Owner]) -> (Value, Duration, usize) {
         owners: Mutex::new(owners.iter().copied().collect()),
     });
     let dialer: Arc<dyn PeerDialer> = fake.clone();
-    warm_thread::hold(&dialer, 1, &machine(), true);
+    // The pool is shared with the other tests of this process, and a connection that closes there lets go of its id.
+    let conn = crate::ws::next_live_view_conn_id();
+    warm_thread::hold(&dialer, conn, &machine(), true);
     tokio::time::sleep(DIAL * 2).await;
     let (queue, mut frames) = mpsc::unbounded_channel();
     let frame = serde_json::from_value(
@@ -114,8 +122,10 @@ async fn open(owners: &[Owner]) -> (Value, Duration, usize) {
     ));
     let first = frames.recv().await.unwrap().into_text();
     let took = start.elapsed();
+    // Longer than a silent spare would have.
+    tokio::time::sleep(DIAL * 2).await;
     forward.abort();
-    warm_thread::hold(&dialer, 1, &machine(), false);
+    warm_thread::hold(&dialer, conn, &machine(), false);
     let left = fake.owners.lock().unwrap().len();
     (serde_json::from_str(&first).unwrap(), took, left)
 }
@@ -170,4 +180,13 @@ async fn a_dead_spare_of_a_machine_that_is_gone_ends_in_unreachable() {
         took <= SPARE_ANSWER_WAIT + DIAL + Duration::from_millis(50),
         "{took:?}"
     );
+}
+
+/// The network changed again: the replacement ends before it answered, and one more stream is dialed.
+#[tokio::test(start_paused = true)]
+async fn a_replacement_that_ends_is_not_the_end_of_the_open() {
+    let owners = [Owner::Dead, Owner::Ends, Owner::Dead, Owner::Answers(NOW)];
+    let (first, took, _) = open(&owners).await;
+    assert_eq!(first["type"], "thread_caught_up", "{first}");
+    assert!(took <= DIAL * 2 + Duration::from_millis(50), "{took:?}");
 }
