@@ -174,4 +174,12 @@ describe("CloudAuthGate onboarding lifecycle regressions", () => {
     expect(container.textContent).not.toContain("continues in the background");
     expect(container.querySelector("[data-auth-gate-skip-local]")?.textContent).toBe("Start on this computer");
   });
+
+  it("has a strip along its top edge that moves the desktop window", () => {
+    const { container } = mountGate({ snapshotOverride: buildFakeAccountSnapshot("auth-gate-waitlist") });
+    const strip = container.querySelector<HTMLElement>("[data-cloud-auth-gate] > [data-auth-gate-drag]")!;
+    expect(strip.classList.contains("drag-region")).toBe(true);
+    expect(strip.style.height).toBe("40px");
+    expect(strip.style.zIndex, "under the card, so every control stays clickable").toBe("-1");
+  });
 });

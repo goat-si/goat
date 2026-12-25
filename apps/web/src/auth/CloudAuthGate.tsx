@@ -389,6 +389,8 @@ function AuthGateSurface({
       onKeyDown={handleDialogKeyDown}
       style={{ ...SHELL_STYLE, outline: "none" }}
     >
+      {/* The gate covers the top bar, so it brings its own edge to move the desktop window by. It lies under the card. */}
+      <div aria-hidden="true" data-auth-gate-drag="" className="drag-region" style={{ position: "absolute", insetInline: 0, top: 0, height: 40, zIndex: -1 }} />
       <div style={COLUMN_STYLE}>
         <section className="goat2-onb-card" style={CARD_STYLE}>
           <header style={{ display: "flex", flexDirection: "column", gap: 12 }}>
