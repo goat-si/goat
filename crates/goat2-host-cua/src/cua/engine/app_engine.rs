@@ -37,6 +37,9 @@ impl AppEngine for CuaAppEngine {
         method: AppMethod,
         args: Value,
     ) -> Result<AppReply, AppError> {
+        if let Some(refusal) = goat2_host_screen::screen::remote_app::fence_refusal(&ctx.thread) {
+            return Err(refusal);
+        }
         let _idle_call = self.idle_reclaim.enter().await;
         self.ensure_idle_reclaim_task();
         let (pre_bundle, pre_window) = self.resolve_audit_target(&ctx, None);
@@ -157,6 +160,10 @@ impl AppEngine for CuaAppEngine {
         &self,
         calls: &[(AppCallCtx, AppMethod, Value)],
     ) -> Option<Vec<(u64, AppError)>> {
+        let fenced = goat2_host_screen::screen::remote_app::fence_refusals(calls);
+        if fenced.is_some() {
+            return fenced;
+        }
         self.preflight_desktop_batch_calls(calls).await
     }
 
@@ -164,6 +171,10 @@ impl AppEngine for CuaAppEngine {
         &self,
         calls: &[(AppCallCtx, AppMethod, Value)],
     ) -> Option<Vec<Result<AppReply, AppError>>> {
+        // One call each gives the reason.
+        if goat2_host_screen::screen::remote_app::fence_refusals(calls).is_some() {
+            return None;
+        }
         let _idle_call = self.idle_reclaim.enter().await;
         self.ensure_idle_reclaim_task();
         self.call_action_batch_inner(calls).await

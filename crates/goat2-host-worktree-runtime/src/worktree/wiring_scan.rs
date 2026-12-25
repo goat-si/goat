@@ -4,7 +4,8 @@
 use std::path::PathBuf;
 
 use super::{
-    orphan_git_deadline, referenced_snapshots, repository_git_args, snapshot_root_candidates,
+    off_worker, orphan_git_deadline, referenced_snapshots, repository_git_args,
+    snapshot_root_candidates,
 };
 
 /// Bounds the warnings of one cleanup pass. A host with many folders on one broken disk or
@@ -176,7 +177,17 @@ async fn scan_roots(
 }
 
 pub(super) async fn cleanup_unreferenced_refs(host: &crate::core::Host) -> (usize, usize) {
-    let (roots, mut skipped) = snapshot_root_candidates(host);
+    let listed = {
+        let host = host.clone();
+        off_worker(move || Ok(snapshot_root_candidates(&host))).await
+    };
+    let (roots, mut skipped) = match listed {
+        Ok(listed) => listed,
+        Err(e) => {
+            tracing::warn!("cannot list the fork snapshot repositories: {e}");
+            return (0, 1);
+        }
+    };
     let mut cleaned = 0;
     let git = crate::worktree::git::Git::default();
     let deadline = orphan_git_deadline(&host.options().data_dir);
@@ -256,12 +267,20 @@ pub(super) async fn cleanup_unreferenced_refs(host: &crate::core::Host) -> (usiz
                 skipped += 1;
                 continue;
             }
-            if !crate::dev_import::snapshot_ref_unreferenced_across_homes(
-                &host.options().data_dir,
-                host.options().dev_data_dir.as_deref(),
-                reference,
-                |dir| referenced_snapshots(dir, None),
-            ) {
+            // Reads every saved launch of this home and its siblings; only the wait holds the command lock.
+            let unreferenced = {
+                let (host, reference) = (host.clone(), reference.to_owned());
+                off_worker(move || {
+                    Ok(crate::dev_import::snapshot_ref_unreferenced_across_homes(
+                        &host.options().data_dir,
+                        host.options().dev_data_dir.as_deref(),
+                        &reference,
+                        |dir| referenced_snapshots(dir, None),
+                    ))
+                })
+                .await
+            };
+            if !unreferenced.unwrap_or(false) {
                 skipped += 1;
                 continue;
             }

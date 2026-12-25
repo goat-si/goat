@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::git::{Git, GitError, GitOutput, Overflow};
+use super::index_files::IndexFiles;
 use super::turn_start::{self, TurnStartInput};
 
 /// v1 `gitStdoutPaths.ts:3`.
@@ -203,14 +204,6 @@ impl Drop for TempIndex {
     }
 }
 
-fn set_mtime(path: &Path, secs: u64) -> std::io::Result<()> {
-    #[cfg(test)]
-    io_probe::hit("set_mtime", path);
-    let at = std::time::UNIX_EPOCH + Duration::from_secs(secs);
-    let file = std::fs::File::options().write(true).open(path)?;
-    file.set_times(std::fs::FileTimes::new().set_accessed(at).set_modified(at))
-}
-
 /// Runs one filesystem step of a capture on the blocking pool: the real index can be tens of MB,
 /// too much to copy on an async worker. The closure keeps the capture's temp index guard until the
 /// step returns, so when the capture is dropped at this await (a timeout) and the step keeps
@@ -232,23 +225,12 @@ where
     }
 }
 
-fn index_metadata(path: &Path) -> std::io::Result<std::fs::Metadata> {
-    #[cfg(test)]
-    io_probe::hit("metadata", path);
-    std::fs::metadata(path)
-}
-
-fn copy_index(from: &Path, to: &Path) -> std::io::Result<u64> {
-    #[cfg(test)]
-    io_probe::hit("copy", from);
-    std::fs::copy(from, to)
-}
-
 /// Snapshot the real index, optionally followed by the worktree, without writing the real index.
 pub async fn review_snapshots(
     cwd: &Path,
     worktree: bool,
 ) -> Result<(PathBuf, String, String), CaptureError> {
+    let files = IndexFiles::of(cwd);
     let root = PathBuf::from(
         Git::new(
             cwd,
@@ -285,7 +267,8 @@ pub async fn review_snapshots(
     let durable = durable_write();
     let head = resolve_head(&root).await?;
     let real_path = real.clone();
-    match blocking_io(&cleanup, move || index_metadata(&real_path)).await {
+    let own = files.clone();
+    match blocking_io(&cleanup, move || own.metadata(&real_path)).await {
         Ok(meta) => {
             let ms = meta
                 .modified()?
@@ -293,10 +276,10 @@ pub async fn review_snapshots(
                 .unwrap_or_default()
                 .as_millis();
             let secs = (ms.saturating_sub(1) / 1000) as u64;
-            let (from, to) = (real.clone(), temp.clone());
+            let (own, from, to) = (files.clone(), real.clone(), temp.clone());
             blocking_io(&cleanup, move || {
-                copy_index(&from, &to)?;
-                set_mtime(&to, secs)
+                own.copy(&from, &to)?;
+                own.set_mtime(&to, secs)
             })
             .await?;
             Git::new(&root, cat(&[&cfg], &["update-index", "--no-split-index"]))
@@ -304,7 +287,7 @@ pub async fn review_snapshots(
                 .run()
                 .await?;
             let to = temp.clone();
-            blocking_io(&cleanup, move || set_mtime(&to, secs)).await?;
+            blocking_io(&cleanup, move || files.set_mtime(&to, secs)).await?;
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if !worktree {
@@ -471,6 +454,7 @@ async fn reuse_index(
     head: &str,
     index_cfg: &[String],
     env: &[(OsString, OsString)],
+    files: &IndexFiles,
 ) -> bool {
     let attempt = async {
         let index_path = PathBuf::from(
@@ -483,7 +467,8 @@ async fn reuse_index(
             .line(),
         );
         let meta_path = index_path.clone();
-        let modified = blocking_io(temp, move || index_metadata(&meta_path))
+        let own = files.clone();
+        let modified = blocking_io(temp, move || own.metadata(&meta_path))
             .await?
             .modified()?;
         let ms = modified
@@ -496,7 +481,8 @@ async fn reuse_index(
             return Ok::<bool, CaptureError>(false);
         }
         let to = temp.0.clone();
-        blocking_io(temp, move || copy_index(&index_path, &to)).await?;
+        let own = files.clone();
+        blocking_io(temp, move || own.copy(&index_path, &to)).await?;
         // Retain stat data only where the copied index already matches HEAD.
         Git::new(cwd, cat(&[index_cfg], &["read-tree", "--reset", head]))
             .envs(env)
@@ -504,7 +490,8 @@ async fn reuse_index(
             .await?;
         // read-tree can rewrite the index, so restore its racy timestamp afterward.
         let to = temp.0.clone();
-        blocking_io(temp, move || set_mtime(&to, index_time)).await?;
+        let own = files.clone();
+        blocking_io(temp, move || own.set_mtime(&to, index_time)).await?;
         // Assume-unchanged (lowercase tag) and skip-worktree ('S') entries would hide edits from
         // add -A: v1 re-indexes those entries, GOAT 2 takes a fresh index.
         let mut flagged = false;
@@ -721,6 +708,7 @@ pub async fn diff_working_tree_paths(
     cwd: &Path,
     baseline_commit: &str,
 ) -> Result<(Vec<String>, bool), CaptureError> {
+    let files = IndexFiles::of(cwd);
     let sparse = Git::new(cwd, ["config", "--bool", "core.sparseCheckout"])
         .allow_nonzero()
         .run()
@@ -743,7 +731,7 @@ pub async fn diff_working_tree_paths(
 
     let head = resolve_head(cwd).await?;
     if let Some(head) = &head
-        && !reuse_index(cwd, &cleanup, head, &index_cfg, &env).await
+        && !reuse_index(cwd, &cleanup, head, &index_cfg, &env, &files).await
     {
         let _ = std::fs::remove_file(&temp);
         Git::new(cwd, cat(&[&index_cfg], &["read-tree", head]))
@@ -781,6 +769,7 @@ pub async fn diff_working_tree_paths(
 /// Capture the working folder as a checkpoint commit (non-strict path).
 pub async fn capture(input: CaptureInput<'_>) -> Result<Captured, CaptureError> {
     let cwd = input.cwd;
+    let files = IndexFiles::of(cwd);
     let index_cfg = index_config();
     let durable = durable_write();
     let stage_cfg = strings(&["-c", "core.safecrlf=false"]);
@@ -817,7 +806,7 @@ pub async fn capture(input: CaptureInput<'_>) -> Result<Captured, CaptureError> 
     }
 
     if let Some(head) = &head
-        && !reuse_index(cwd, &cleanup, head, &index_cfg, &env).await
+        && !reuse_index(cwd, &cleanup, head, &index_cfg, &env, &files).await
     {
         let _ = std::fs::remove_file(&temp);
         Git::new(cwd, cat(&[&index_cfg], &["read-tree", head]))
@@ -913,7 +902,7 @@ pub const START_TRAILER: &str = "GOAT-Start-Turn";
 /// step until the test releases it. Steps and gates are matched by path, so parallel tests only see
 /// their own folders.
 #[cfg(test)]
-mod io_probe {
+pub(super) mod io_probe {
     use std::path::{Path, PathBuf};
     use std::sync::{Mutex, mpsc};
     use std::thread::ThreadId;

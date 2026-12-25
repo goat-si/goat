@@ -11,7 +11,7 @@
   "terminals.launcher.noFolders": "还没有文件夹。请先在项目中开始一个聊天：终端会在聊天的文件夹中打开。",
   "terminals.launcher.noMatch": "没有匹配项。",
   "terminals.launcher.running": "运行中的终端",
-  "terminals.launcher.search": "搜索终端、文件夹和机器",
+  "terminals.launcher.search": "搜索终端、文件夹和设备",
   "terminals.launcher.title": "打开终端",
   "terminals.list.aria": "终端",
   "terminals.list.empty": "还没有终端。用新建终端 ({shortcut}) 打开一个。",

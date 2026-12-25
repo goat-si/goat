@@ -517,13 +517,14 @@ pub fn realtime_launch(program: impl Into<std::path::PathBuf>) -> Launch {
 }
 
 impl CodexRealtimeBridge {
-    /// Spawns an official `codex app-server` child process (via `ChildProcess::spawn` using
+    /// Spawns an official `codex app-server` child process (via `ChildProcess::start` using
     /// `spawn_guard` + scrubbed environment) and negotiates a WebRTC V3 realtime session.
     pub async fn spawn_and_start(
         launch: Launch,
         request: CodexRealtimeStartRequest,
     ) -> Result<CodexRealtimeHandshake, CodexRealtimeError> {
-        let mut child = ChildProcess::spawn(&launch)
+        let mut child = ChildProcess::start(&launch)
+            .await
             .map_err(|err| CodexRealtimeError::Spawn(err.to_string()))?;
         let Some(stdin) = child.take_stdin() else {
             child.shutdown().await;

@@ -94,6 +94,20 @@ impl EngineFactory for ApiGateFactory {
         self.inner.screen_approval_identity()
     }
 
+    fn vault_fence_support(
+        &self,
+        target: &ProviderTarget,
+    ) -> goat2_engine_api::vault_fence::VaultFenceSupport {
+        self.inner.vault_fence_support(target)
+    }
+
+    fn account_files(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<goat2_engine_api::vault_fence::AccountFiles, String> {
+        self.inner.account_files(target)
+    }
+
     fn supports_bot_api_confinement(&self) -> bool {
         self.inner.supports_bot_api_confinement()
     }
@@ -151,6 +165,14 @@ impl EngineFactory for ConfinedFactory {
 
     async fn start_bot_api_confined(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
         self.start(spec).await
+    }
+
+    /// It never has full access and still runs the same program with the same homes.
+    fn account_files(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<goat2_engine_api::vault_fence::AccountFiles, String> {
+        self.inner.account_files(target)
     }
 }
 

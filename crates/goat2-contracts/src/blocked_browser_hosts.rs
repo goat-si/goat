@@ -4,7 +4,8 @@
 //! bare host with an optional port, no scheme, path, user info, query or fragment, reduced to the WHATWG URL hostname
 //! (lowercase, IDNA, IPv4 forms canonical, IPv6 bracketed) without a trailing dot. Matching follows GOAT 1
 //! `isBlockedBrowserUrl` (packages/shared/src/preview.ts:12-25 on dev): a listed name blocks itself and every
-//! subdomain; an IP literal blocks only itself; ports never matter. Electron's egress guard
+//! subdomain; an IP literal blocks only itself; ports never matter. The host itself can add [port_entry] entries to the
+//! list it sends to browsers. Electron's egress guard
 //! (apps/desktop/src/preview/automation/blockedHosts.ts) and the Rust DirectCDP backend
 //! (crates/goat2-host-screen/src/direct_cdp/) apply the same rule to every request an agent tab makes.
 
@@ -45,6 +46,15 @@ pub fn normalize(value: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_owned())
 }
 
+/// Most [port_entry] entries the host adds to a person's list.
+pub const MAX_PORT_ENTRIES: usize = 16;
+
+/// The entry that blocks a port on every host name. Only the host makes one, for its own ports while the Vault fence is on.
+/// [normalize] refuses it, so no settings hold one.
+pub fn port_entry(port: u16) -> String {
+    format!(":{port}")
+}
+
 fn is_ip_entry(entry: &str) -> bool {
     entry.starts_with('[') || entry.parse::<std::net::Ipv4Addr>().is_ok()
 }
@@ -62,6 +72,20 @@ pub fn host_is_blocked(host: &str, hosts: &[String]) -> bool {
         })
 }
 
+fn has_blocked_port(url: &url::Url, hosts: &[String]) -> bool {
+    let port = url.port_or_known_default().map(port_entry);
+    port.is_some_and(|port| hosts.contains(&port))
+}
+
+/// Whether only a [port_entry] is why this URL is blocked, and no host that a person chose.
+pub fn is_own_port(url: &str, hosts: &[String]) -> bool {
+    let chosen: Vec<String> = (hosts.iter())
+        .filter(|entry| !entry.starts_with(':'))
+        .cloned()
+        .collect();
+    url_is_blocked(url, hosts) && !url_is_blocked(url, &chosen)
+}
+
 /// Whether a URL an agent tab would load is blocked. blob: URLs are judged by their origin; URLs without a host
 /// (about:, data:) are not blocked; an unparseable URL with a non-empty list is treated as blocked (fail closed).
 pub fn url_is_blocked(url: &str, hosts: &[String]) -> bool {
@@ -70,7 +94,8 @@ pub fn url_is_blocked(url: &str, hosts: &[String]) -> bool {
     }
     match url::Url::parse(url) {
         Ok(parsed) if parsed.scheme() == "blob" => url_is_blocked(parsed.path(), hosts),
-        Ok(parsed) => parsed.host_str().is_some_and(|h| host_is_blocked(h, hosts)),
+        Ok(parsed) => (parsed.host_str())
+            .is_some_and(|h| has_blocked_port(&parsed, hosts) || host_is_blocked(h, hosts)),
         Err(_) => true,
     }
 }
@@ -168,6 +193,32 @@ mod tests {
             !url_is_blocked("not a url", &[]),
             "an empty list blocks nothing"
         );
+    }
+
+    #[test]
+    fn a_port_entry_blocks_the_port_on_every_host_and_nobody_can_save_one() {
+        let hosts = [port_entry(4773), port_entry(80), "a.example".to_owned()];
+        for url in [
+            "http://127.0.0.1:4773/",
+            "http://localhost:4773/x",
+            "http://[::1]:4773/",
+            "https://rebound.example:4773/",
+            "ws://localhost:4773/ws",
+            "blob:http://localhost:4773/0b7e",
+            "http://example.org/",
+            "https://a.example/",
+        ] {
+            assert!(url_is_blocked(url, &hosts), "{url}");
+            assert_eq!(is_own_port(url, &hosts), !url.contains("a.example"));
+        }
+        for url in [
+            "http://localhost:47730/",
+            "https://example.org/",
+            "about:blank",
+        ] {
+            assert!(!url_is_blocked(url, &hosts), "{url}");
+        }
+        assert_eq!(normalize(&port_entry(4773)), None);
     }
 
     #[test]

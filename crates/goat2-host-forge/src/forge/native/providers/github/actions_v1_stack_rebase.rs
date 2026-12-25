@@ -301,7 +301,7 @@ async fn cascade(
     {
         return Err(ForgeError::Transport);
     }
-    let git = cx.credentialed_git(remote).map_err(failure)?;
+    let git = cx.credentialed_git(remote).await.map_err(failure)?;
     let run = |args: Vec<String>, allow| {
         let git = &git;
         async move {

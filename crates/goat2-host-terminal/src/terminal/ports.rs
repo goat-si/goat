@@ -158,9 +158,9 @@ mod system {
 #[cfg(target_os = "macos")]
 mod system {
     use super::*;
+    use tokio::process::Command;
 
-    async fn run(program: &str, args: &[&str]) -> Option<String> {
-        let mut command = tokio::process::Command::new(program);
+    async fn run(mut command: Command, args: &[&str]) -> Option<String> {
         command.args(args).kill_on_drop(true);
         let output = goat2_engine_api::spawn_guard::tokio_output(&mut command)
             .await
@@ -171,7 +171,7 @@ mod system {
     }
 
     pub(super) async fn listening(roots: Vec<u32>) -> Option<HashMap<u32, Vec<u16>>> {
-        let table = parse_ps(&run("/bin/ps", &["-axo", "pid=,ppid="]).await?);
+        let table = parse_ps(&run(Command::new("/bin/ps"), &["-axo", "pid=,ppid="]).await?);
         let trees: Vec<(u32, HashSet<u32>)> = roots
             .iter()
             .map(|root| (*root, programs(&table, *root)))
@@ -194,7 +194,7 @@ mod system {
             "pn",
         ];
         // lsof leaves out programs of other users, which a terminal of this user starts only through sudo.
-        let ports = parse_lsof(&run("/usr/sbin/lsof", &args).await?);
+        let ports = parse_lsof(&run(Command::new("/usr/sbin/lsof"), &args).await?);
         let of = |pids: HashSet<u32>| {
             pids.iter()
                 .filter_map(|pid| ports.get(pid))

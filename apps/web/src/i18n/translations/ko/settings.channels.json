@@ -169,7 +169,7 @@
   "settings.channels.sidecars.error.tokenRequired": "새 슬롯에는 Bearer 토큰이 필요합니다.",
   "settings.channels.sidecars.failedCredentials": "자격 증명이 거부됨",
   "settings.channels.sidecars.lastError": "마지막 오류",
-  "settings.channels.sidecars.openDm": "Open DM",
+  "settings.channels.sidecars.openDm": "DM 열기",
   "settings.channels.sidecars.openDmLimited": "발신자가 등록되어 있으면 Open DM은 적용되지 않습니다. 등록된 발신자만 받습니다.",
   "settings.channels.sidecars.openDmOff": "꺼짐",
   "settings.channels.sidecars.openDmOn": "Open DM 켜짐",

@@ -1,6 +1,6 @@
 //! Egress checks shared by navigation and the connection proxy.
 use futures_util::future::BoxFuture;
-use goat2_contracts::blocked_browser_hosts::url_is_blocked;
+use goat2_contracts::blocked_browser_hosts::{is_own_port, url_is_blocked};
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -27,7 +27,11 @@ impl AgentPolicy {
         if !self.agent_access {
             Some("Agent browser access is turned off on this computer.")
         } else if url_is_blocked(url, &self.blocked_hosts) {
-            Some("A person blocked this browser host for agents on this computer.")
+            Some(if is_own_port(url, &self.blocked_hosts) {
+                "This port belongs to GOAT, and agents cannot open it while the Vault fence is on."
+            } else {
+                "A person blocked this browser host for agents on this computer."
+            })
         } else {
             None
         }

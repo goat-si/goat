@@ -161,6 +161,8 @@ goat2-host-peer = { workspace = true, features = ["test-support"] }
 goat2-host-store = { workspace = true, features = ["test-support"] }
 # providers::settings::save_hook for the facade provider tests.
 goat2-host-engines = { workspace = true, features = ["test-support"] }
+# The fence of a test reaches the work it hands to other threads (tests/vault_fence_commands.rs).
+goat2-host-kit = { workspace = true, features = ["test-support"] }
 # Worktree test hooks armed by the facade's worktree tests and glue files (PART_HOT section 6).
 goat2-host-worktree = { workspace = true, features = ["test-support"] }
 goat2-host-diagnostics = { workspace = true, features = ["test-support"] }
@@ -180,6 +182,8 @@ goat2-host-mesh = { workspace = true, features = ["test-support"] }
 goat2-host-mcp-catalog = { workspace = true, features = ["test-support"] }
 goat2-host-ports = { workspace = true, features = ["test-support"] }
 goat2-host-core = { workspace = true, features = ["test-support"] }
+# A Vault fence of a test's own (tests/vault_fence_accounts.rs).
+goat2-host-projects = { workspace = true, features = ["test-support"] }
 goat2-host-worktree-runtime = { workspace = true, features = ["test-support"] }
 goat2-host-ws = { workspace = true, features = ["test-support"] }
 goat2-host-mcp = { workspace = true, features = ["test-support"] }

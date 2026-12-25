@@ -1,5 +1,5 @@
 import "../i18n/groups/providers.ts";
-import { useWebT, getWebLocale } from "../i18n/index";
+import { useWebLocale, useWebT, getWebLocale } from "../i18n/index";
 // GOAT 2 seam: PR detail header pieces lifted from GOAT 1 (origin/dev, apps/web/src/components/pullRequest):
 // PullRequestDetailLayout.tsx:9-57 (header body: author, updated, base <- head, files, diff stat),
 // PullRequestCopyableCode.tsx (copyable head branch), pullRequestPresentation.tsx:383-470 (actor avatar/label),
@@ -32,9 +32,10 @@ import { formatShortRelativeTime, PullRequestDiffStat } from "./pullRequestPrese
 // v1 RelativeTime.tsx.
 function RelativeTime({ timestamp }: { readonly timestamp: string }) {
   const t = useWebT();
+  const locale = useWebLocale();
   const relative = useRelativeTimeState(timestamp);
   if (relative.status !== "relative") return null;
-  return t("pullRequest.updated", { time: formatShortRelativeTime(timestamp) });
+  return t("pullRequest.updated", { time: formatShortRelativeTime(timestamp, locale) });
 }
 
 // v1 pullRequestPresentation.tsx PullRequestActorAvatar.

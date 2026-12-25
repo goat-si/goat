@@ -8,6 +8,8 @@ import type { StoragePort } from "@goat2/client";
 // The encryption port belongs to the client. Late writes must never follow the
 // current window's active account to a different storage namespace.
 export const ownerStores = new WeakMap<object, StoragePort>();
+/** The same owner's store before the last host restart, for a popout that closed before it took its own list over. */
+export const priorOwnerStores = new WeakMap<object, { readonly storageScope: string; readonly store: StoragePort }>();
 
 export function snapshotStorage(scope: string, credential: string): StoragePort {
   const key = sha256(new TextEncoder().encode(JSON.stringify(["goat2-snapshot", scope, credential])));

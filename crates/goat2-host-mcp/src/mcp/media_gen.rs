@@ -309,6 +309,7 @@ pub async fn dispatch(
             false,
         );
     };
+    let fenced = goat2_host_kit::fenced_files::FencedCaller::of(caller.thread_id.as_str());
     let media_ctx = host.media_caller_context(caller).await;
     let exec_ctx = MediaExecutionContext {
         thread_id: Some(caller.thread_id.clone()),
@@ -319,6 +320,7 @@ pub async fn dispatch(
             .unwrap_or(RuntimeMode::ApprovalRequired),
         is_plan_mode: media_ctx.as_ref().is_some_and(|c| c.is_plan_mode),
         is_phone_caller: false,
+        fenced,
         may_receive: Some(goat2_host_media_gen::MediaReceiverCheck({
             let (host, thread) = (service.host.clone(), caller.thread_id.clone());
             std::sync::Arc::new(move |receiver| host.may_send_thread_to(&thread, receiver))

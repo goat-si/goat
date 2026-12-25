@@ -105,7 +105,7 @@ pub(super) fn should_scrub_isolated_env_key(name: &str) -> bool {
 
 /// Removes GOAT host-runtime identity, internal secret, provider/MCP/VCS credential, and Electron
 /// runtime-selector environment variables across all platforms (R4 P1-4).
-pub(super) fn apply_host_env_scrub(cmd: &mut tokio::process::Command) {
+pub(super) fn apply_host_env_scrub(cmd: &mut std::process::Command) {
     for (name, _) in std::env::vars_os() {
         let text = name.to_string_lossy();
         if should_scrub_host_env_key(&text) {
@@ -116,7 +116,7 @@ pub(super) fn apply_host_env_scrub(cmd: &mut tokio::process::Command) {
 
 /// Removes Git config override vars, proxy vars, and GOAT host-runtime identity/secret vars on
 /// isolated Git runs across all platforms (including non-Unix managed bootstrap fallback, R4 P1-4).
-pub(super) fn apply_isolated_env_scrub(cmd: &mut tokio::process::Command) {
+pub(super) fn apply_isolated_env_scrub(cmd: &mut std::process::Command) {
     for name in ISOLATE_GIT_CONFIG_REMOVE_ENV {
         cmd.env_remove(name);
     }

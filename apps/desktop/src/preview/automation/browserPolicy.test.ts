@@ -63,6 +63,31 @@ test("IP literals match exactly and blob: URLs are judged by their origin", () =
   assert.equal(isBlockedBrowserUrl("data:text/html,hi", ["example.com"]), false);
 });
 
+test("a port of GOAT itself is refused on every host name, also for a redirect, a popup and a WebSocket", async () => {
+  const policy = parseAgentBrowserPolicy({ generation: ++generation, agentAccess: true, blockedBrowserHosts: [":4773", ":80"] });
+  assert.ok(policy && installAgentBrowserPolicy(policy));
+  for (const url of [
+    "http://127.0.0.1:4773/",
+    "http://localhost:4773/x",
+    "http://[::1]:4773/",
+    "http://rebound.example:4773/",
+    "blob:http://localhost:4773/0b7e",
+    "http://example.org/",
+    "ws://example.org/",
+  ]) {
+    assert.equal(isBlockedBrowserUrl(url, policy.blockedBrowserHosts), true, url);
+  }
+  for (const url of ["http://localhost:47730/", "https://example.org/", "about:blank", "http://4773.example:81/"]) {
+    assert.equal(isBlockedBrowserUrl(url, policy.blockedBrowserHosts), false, url);
+  }
+  const from = { allowedLoopbackOrigin: "http://localhost:3000", currentUrl: "http://localhost:3000/", lookup: publicLookup };
+  for (const [url, resourceType] of [["http://localhost:4773/", "mainFrame"], ["ws://localhost:4773/ws", "webSocket"]] as const) {
+    const verdict = await evaluateAgentWebRequest({ url, resourceType }, { ...from, prevHopUrl: "http://localhost:3000/go" });
+    assert.match(JSON.stringify(verdict), /belongs to GOAT/u, url);
+  }
+  assert.match(JSON.stringify(checkAgentPopupOpenUrl("http://localhost:4773/")), /belongs to GOAT/u);
+});
+
 test("a malformed or older policy never replaces the installed one; the floor resets per attach", () => {
   install(true, ["example.com"]);
   const installed = agentBrowserPolicy();
@@ -72,6 +97,8 @@ test("a malformed or older policy never replaces the installed one; the floor re
     { generation: 99, agentAccess: true },
     { generation: 99, agentAccess: true, blockedBrowserHosts: ["https://x.org"] },
     { generation: 99, agentAccess: true, blockedBrowserHosts: ["Upper.COM"] },
+    { generation: 99, agentAccess: true, blockedBrowserHosts: [":65536"] },
+    { generation: 99, agentAccess: true, blockedBrowserHosts: [":0"] },
     { generation: -1, agentAccess: true, blockedBrowserHosts: [] },
     { generation: 99, agentAccess: true, blockedBrowserHosts: [], extra: true },
   ]) {

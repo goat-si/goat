@@ -324,10 +324,10 @@ fn parse_and_preflight_batch(
     }
 
     // Fenced blocked_host on current tab page applies to all non-Close requests (Close is excluded).
-    if initial_tab_url.as_deref().is_some_and(|u| {
+    if let Some(url) = initial_tab_url.as_deref().filter(|u| {
         goat2_contracts::blocked_browser_hosts::url_is_blocked(u, &policy.blocked_hosts)
     }) {
-        return Err(blocked_host::blocked());
+        return Err(blocked_host::blocked(url, &policy.blocked_hosts));
     }
 
     let mut steps = Vec::with_capacity(raw_steps.len());

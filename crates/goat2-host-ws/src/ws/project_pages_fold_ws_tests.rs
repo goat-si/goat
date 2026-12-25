@@ -11,7 +11,11 @@ fn family() -> Vec<ThreadCard> {
         card.project_id = Some("p".into());
         card.repository_key = Some("repo".into());
         card.status = goat2_contracts::ThreadStatus::Idle;
-        card.children = goat2_contracts::ChildCounts { total, done: total, ..Default::default() };
+        card.children = goat2_contracts::ChildCounts {
+            total,
+            done: total,
+            ..Default::default()
+        };
         card.updated_at = format!("2026-12-01T10:{:02}:{:02}Z", seq / 60, seq % 60);
         match owner {
             Some((owner, true)) => {
@@ -30,7 +34,11 @@ fn family() -> Vec<ThreadCard> {
         add(format!("sub-{i:02}"), Some(("root", true)), 0);
     }
     for i in 0..14 {
-        add(format!("launch-{i:02}"), Some(("root", false)), if i < 2 { 2 } else { 0 });
+        add(
+            format!("launch-{i:02}"),
+            Some(("root", false)),
+            if i < 2 { 2 } else { 0 },
+        );
     }
     for owner in ["launch-00", "launch-01"] {
         for i in 0..2 {
@@ -45,7 +53,10 @@ fn folded_request() -> Value {
 }
 
 fn ids(frames: &[(Value, usize)]) -> HashSet<String> {
-    frames.iter().filter_map(|(f, _)| f["card"]["id"].as_str().map(str::to_owned)).collect()
+    frames
+        .iter()
+        .filter_map(|(f, _)| f["card"]["id"].as_str().map(str::to_owned))
+        .collect()
 }
 
 fn page<'a>(frames: &'a [(Value, usize)], owner: &str, subagents: bool) -> &'a Value {
@@ -54,7 +65,9 @@ fn page<'a>(frames: &'a [(Value, usize)], owner: &str, subagents: bool) -> &'a V
         .rev()
         .filter(|(f, _)| f["type"] == "card_page")
         .flat_map(|(f, _)| f["pages"].as_array().unwrap())
-        .find(|p| p["parentThreadId"] == owner && p["subagents"].as_bool().unwrap_or(false) == subagents)
+        .find(|p| {
+            p["parentThreadId"] == owner && p["subagents"].as_bool().unwrap_or(false) == subagents
+        })
         .unwrap_or_else(|| panic!("no page of {owner}"))
 }
 
@@ -67,9 +80,17 @@ async fn update(ws: &mut Socket) -> Vec<(Value, usize)> {
 }
 
 async fn children(ws: &mut Socket, extra: Value) -> Vec<(Value, usize)> {
-    let mut request = json!({"kind":"children","parentThreadId":"root","nodeId":"peer","before":null});
-    request.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-    write(ws, json!({"type":"subscribe_cards","subId":"read","includeRemote":true,"projectPage":request})).await;
+    let mut request =
+        json!({"kind":"children","parentThreadId":"root","nodeId":"peer","before":null});
+    request
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    write(
+        ws,
+        json!({"type":"subscribe_cards","subId":"read","includeRemote":true,"projectPage":request}),
+    )
+    .await;
     let frames = until_type(ws, "card_page").await;
     assert_eq!(frames.last().unwrap().0["subId"], "read");
     frames
@@ -91,7 +112,14 @@ async fn peer() -> Peer {
     let mut feed = hub.attach(machine("peer")).unwrap();
     let cards = family();
     sync(&mut feed, &cards);
-    Peer { host, hub, feed, url, cards, _dir: dir }
+    Peer {
+        host,
+        hub,
+        feed,
+        url,
+        cards,
+        _dir: dir,
+    }
 }
 
 impl Peer {
@@ -110,27 +138,50 @@ async fn the_first_answer_leaves_out_finished_descendants_only_for_a_client_that
     let peer = peer().await;
     let mut old = connect(&peer.url).await;
     let mut request = folded_request();
-    request["projectPage"].as_object_mut().unwrap().remove("foldDescendants");
+    request["projectPage"]
+        .as_object_mut()
+        .unwrap()
+        .remove("foldDescendants");
     let before = subscribe(&mut old, None, request).await;
     // Every subagent, and the two launched threads that once had one: only two launches are held back.
     assert_eq!(ids(&before).len(), 1 + peer.cards.len() - 2);
-    let wire = before.iter().map(|(f, _)| f.to_string()).collect::<String>();
+    let wire = before
+        .iter()
+        .map(|(f, _)| f.to_string())
+        .collect::<String>();
     for field in ["\"subagents\"", "\"unreadCount\"", "\"update\""] {
-        assert!(!wire.contains(field), "{field} in an answer without the opt-in");
+        assert!(
+            !wire.contains(field),
+            "{field} in an answer without the opt-in"
+        );
     }
 
     let mut ws = connect(&peer.url).await;
     let first = subscribe(&mut ws, None, folded_request()).await;
     let shown = ids(&first);
-    assert_eq!(shown.len(), 12, "the local thread, root and its ten newest launches: {shown:?}");
+    assert_eq!(
+        shown.len(),
+        12,
+        "the local thread, root and its ten newest launches: {shown:?}"
+    );
     let launches = page(&first, "root", false);
-    assert_eq!((&launches["remaining"], &launches["totalCount"]), (&json!(4), &json!(14)));
+    assert_eq!(
+        (&launches["remaining"], &launches["totalCount"]),
+        (&json!(4), &json!(14))
+    );
     assert!(launches.get("unreadCount").is_none());
     let subagents = page(&first, "root", true);
-    assert_eq!((&subagents["remaining"], &subagents["nodeId"]), (&json!(30), &json!("peer")));
+    assert_eq!(
+        (&subagents["remaining"], &subagents["nodeId"]),
+        (&json!(30), &json!("peer"))
+    );
     assert!(bytes(&first) * 3 < bytes(&before));
     // A held thread's own page comes with the thread.
-    assert!(!first.iter().any(|(f, _)| f.to_string().contains("\"parentThreadId\":\"launch-00\"")));
+    assert!(
+        !first
+            .iter()
+            .any(|(f, _)| f.to_string().contains("\"parentThreadId\":\"launch-00\""))
+    );
 
     let read = children(&mut ws, json!({"subagents":true})).await;
     assert_eq!(ids(&read).len(), 30);
@@ -162,7 +213,10 @@ async fn a_running_descendant_brings_its_owners_and_a_read_state_change_moves_on
         c.active_run_id = Some("run".into());
     });
     let woke = update(&mut ws).await;
-    assert_eq!(ids(&woke), HashSet::from(["launch-00".to_owned(), "launch-00-sub-1".to_owned()]));
+    assert_eq!(
+        ids(&woke),
+        HashSet::from(["launch-00".to_owned(), "launch-00-sub-1".to_owned()])
+    );
     assert_eq!(page(&woke, "root", false)["remaining"], 2);
     assert_eq!(page(&woke, "launch-00", true)["remaining"], 1);
 }
@@ -180,10 +234,20 @@ async fn a_lookup_brings_the_owners_on_the_live_subscription() {
         (update(&mut ws).await, answer)
     };
     let on = |frames: &[(Value, usize)], sub: &str| -> HashSet<String> {
-        frames.iter().filter(|(f, _)| f["subId"] == sub).filter_map(|(f, _)| f["card"]["id"].as_str().map(str::to_owned)).collect()
+        frames
+            .iter()
+            .filter(|(f, _)| f["subId"] == sub)
+            .filter_map(|(f, _)| f["card"]["id"].as_str().map(str::to_owned))
+            .collect()
     };
-    assert_eq!(on(&answer, "look"), HashSet::from(["launch-00-sub-0".to_owned()]));
-    let named: HashSet<String> = on(&answer, "live").into_iter().chain(on(&follow, "live")).collect();
+    assert_eq!(
+        on(&answer, "look"),
+        HashSet::from(["launch-00-sub-0".to_owned()])
+    );
+    let named: HashSet<String> = on(&answer, "live")
+        .into_iter()
+        .chain(on(&follow, "live"))
+        .collect();
     assert_eq!(named, HashSet::from(["launch-00".to_owned()]));
     assert_eq!(page(&follow, "root", false)["remaining"], 3);
 }
@@ -198,7 +262,9 @@ async fn frames_dropped_in_an_overflow_come_back_with_every_page() {
     assert_eq!(peer.host.overflow.trigger(), 1);
     // Nothing reaches the client until the recovery answers its cursor. A launcher archived meanwhile
     // sends what it held, as it would live.
-    peer.change("root", |c| c.archived_at = Some("2026-12-02T00:00:00Z".into()));
+    peer.change("root", |c| {
+        c.archived_at = Some("2026-12-02T00:00:00Z".into())
+    });
     let mut again = until_type(&mut ws, "card_page").await;
     while !ids(&again).contains("launch-00") || !again.iter().any(|(f, _)| f["update"] == true) {
         again.extend(until_type(&mut ws, "card_page").await);
@@ -264,7 +330,11 @@ impl Steps {
             host,
             client: CardsClient {
                 local_management: false,
-                pages: Some(crate::ws::project_pages::ProjectFeed::new(None, true, true, true, false, None).ok().unwrap()),
+                pages: Some(
+                    crate::ws::project_pages::ProjectFeed::new(None, true, true, true, false, None)
+                        .ok()
+                        .unwrap(),
+                ),
                 cursor: None,
                 bots: HashSet::new(),
                 policy: None,
@@ -283,7 +353,14 @@ impl Steps {
 
     /// The first answer, or the one after an overflow.
     async fn answer(&mut self) {
-        cards_answer(&self.host, &self.tx.unbounded(), "live", &mut self.client, Some(&mut self.side)).await;
+        cards_answer(
+            &self.host,
+            &self.tx.unbounded(),
+            "live",
+            &mut self.client,
+            Some(&mut self.side),
+        )
+        .await;
     }
 
     fn caught_up(&mut self) {
@@ -292,7 +369,10 @@ impl Steps {
 
     fn events(&mut self) {
         while let Ok(event) = self.side.rx.try_recv() {
-            assert!(self.side.on_event(event, &self.tx, "live", &mut self.client));
+            assert!(
+                self.side
+                    .on_event(event, &self.tx, "live", &mut self.client)
+            );
         }
     }
 
@@ -332,9 +412,16 @@ async fn an_overflow_that_drops_a_late_sync_starts_that_machine_over() {
     steps.tx.wait_drained().await;
     steps.answer().await;
     let again = steps.frames();
-    assert!(again.iter().any(|(f, _)| f["type"] == "cards_reset" && f["machine"]["nodeId"] == "peer"));
+    assert!(
+        again
+            .iter()
+            .any(|(f, _)| f["type"] == "cards_reset" && f["machine"]["nodeId"] == "peer")
+    );
     let shown = ids(&again);
-    assert!(shown.contains("root") && !shown.contains("launch-00"), "{shown:?}");
+    assert!(
+        shown.contains("root") && !shown.contains("launch-00"),
+        "{shown:?}"
+    );
     assert_eq!(page(&again, "root", false)["remaining"], 4);
     assert_eq!(page(&again, "root", true)["remaining"], 30);
 }
@@ -354,14 +441,24 @@ async fn a_machine_whose_arrival_was_missed_before_the_first_caught_up_is_folded
     let mut after = steps.side.local.clone().unwrap();
     after.remotes = steps.side.delivered();
     let full = steps.tx.unbounded();
-    steps.side.answer(&full, "live", Some(&after), None, steps.client.pages.as_mut());
+    steps.side.answer(
+        &full,
+        "live",
+        Some(&after),
+        None,
+        steps.client.pages.as_mut(),
+    );
     steps.caught_up();
     let frames = steps.frames();
-    assert_eq!(ids(&frames).len(), 11, "root and its ten newest launches: {:?}", ids(&frames));
+    assert_eq!(
+        ids(&frames).len(),
+        11,
+        "root and its ten newest launches: {:?}",
+        ids(&frames)
+    );
     assert_eq!(page(&frames, "root", false)["remaining"], 4);
     assert_eq!(page(&frames, "root", true)["remaining"], 30);
 }
-
 
 #[tokio::test]
 async fn descendant_reads_need_the_subscription_that_holds_them() {
@@ -392,8 +489,17 @@ async fn a_fleet_like_the_measured_one_starts_with_a_fraction_of_its_cards() {
     let mut add = |mut card: ThreadCard, id: String, total: u32| {
         card.id = ThreadId::from(id);
         card.card_seq = cards.len() as u64 + 1;
-        card.children = goat2_contracts::ChildCounts { total, done: total, ..Default::default() };
-        card.updated_at = format!("2026-11-{:02}T10:{:02}:{:02}Z", 1 + cards.len() / 3600, cards.len() / 60 % 60, cards.len() % 60);
+        card.children = goat2_contracts::ChildCounts {
+            total,
+            done: total,
+            ..Default::default()
+        };
+        card.updated_at = format!(
+            "2026-11-{:02}T10:{:02}:{:02}Z",
+            1 + cards.len() / 3600,
+            cards.len() / 60 % 60,
+            cards.len() % 60
+        );
         cards.push(card);
     };
     let child_of = |owner: &str| {
@@ -431,14 +537,25 @@ async fn a_fleet_like_the_measured_one_starts_with_a_fraction_of_its_cards() {
     for fold in [false, true] {
         let mut request = folded_request();
         if !fold {
-            request["projectPage"].as_object_mut().unwrap().remove("foldDescendants");
+            request["projectPage"]
+                .as_object_mut()
+                .unwrap()
+                .remove("foldDescendants");
         }
         let mut ws = connect(&url).await;
         let started = std::time::Instant::now();
         let answer = subscribe(&mut ws, None, request).await;
-        eprintln!("fold {fold}: {} cards, {} JSON bytes, {:?}", ids(&answer).len(), bytes(&answer), started.elapsed());
+        eprintln!(
+            "fold {fold}: {} cards, {} JSON bytes, {:?}",
+            ids(&answer).len(),
+            bytes(&answer),
+            started.elapsed()
+        );
         measured.push((ids(&answer).len(), bytes(&answer)));
     }
     let ((all, all_bytes), (some, some_bytes)) = (measured[0], measured[1]);
-    assert!(some * 20 < all && some_bytes * 15 < all_bytes, "{measured:?}");
+    assert!(
+        some * 20 < all && some_bytes * 15 < all_bytes,
+        "{measured:?}"
+    );
 }

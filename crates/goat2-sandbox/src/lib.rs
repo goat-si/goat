@@ -19,6 +19,7 @@ pub mod limits;
 pub mod linux;
 mod login_shell_script;
 pub mod macos;
+pub mod macos_compiled_profile;
 pub mod macos_vault_fence;
 pub mod permission_ceiling;
 pub mod policy;
@@ -91,6 +92,7 @@ pub use macos::{
     SeatbeltCredentialRule, compile_seatbelt_profile, compile_seatbelt_profile_for_homes,
     escape_sbpl_string, seatbelt_credential_files,
 };
+pub use macos_compiled_profile::{MAX_COMPILED_PROFILE_BYTES, ProfileForm};
 pub use macos_vault_fence::compile_vault_fence_profile;
 pub use permission_ceiling::{
     ERR_EXEC_APPROVAL_ALREADY_CONSUMED, ERR_EXEC_APPROVAL_CWD_MISMATCH,
@@ -121,10 +123,13 @@ pub use vault_fence::{
     FENCE_CONTROL_NAMES, FENCE_READ_ONLY_DIRS, FENCE_RUNTIME_NAMES, FENCE_SECRET_NAMES,
     FENCE_THREAD_WRITABLE_DIRS, FENCE_WRITABLE_DIRS, FenceDataDir, FenceInputs, FenceMount,
     FencePlan, FenceRefusal, FenceStatus, FenceUnavailable, FolderIdentity, HiddenKind, HiddenPath,
-    SandboxMode, VAULT_FENCE_POLICY_VERSION, VaultFencePolicy,
+    SandboxMode, ToolEnv, VAULT_FENCE_POLICY_VERSION, VaultFencePolicy, display_sockets,
+    system_tool_paths, tmux_folders,
 };
 #[cfg(unix)]
-pub use vault_fence::{InstallInputs, install_paths, prepare_terminal_folders, terminal_folders};
+pub use vault_fence::{
+    InstallInputs, MachineProbe, install_paths, prepare_terminal_folders, terminal_folders,
+};
 pub use windows::{
     AppContainerPlan, CAPABILITY_INTERNET_CLIENT, CAPABILITY_PRIVATE_NETWORK_CLIENT_SERVER,
     CapabilitySid, DEFAULT_PLANNING_APP_CONTAINER_SID, JobObjectLimitsPlan, PathAccessMask,
@@ -158,7 +163,9 @@ pub use linux::{apply_linux, apply_linux_in_private_network};
 #[cfg(target_os = "macos")]
 pub use macos::{apply_seatbelt, apply_seatbelt_for_homes};
 #[cfg(target_os = "macos")]
-pub use macos_vault_fence::enter_vault_fence;
+pub use macos_compiled_profile::compile_vault_fence;
+#[cfg(target_os = "macos")]
+pub use macos_vault_fence::{enter_vault_fence, enter_vault_fence_with};
 #[cfg(windows)]
 pub use windows::{
     IsolatedWindowsProcess, WindowsJobGuard, WindowsJobObservedLimits, apply_windows_job,

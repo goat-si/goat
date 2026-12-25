@@ -50,7 +50,9 @@ impl SharedSshMux {
 
 /// Start `program` with `args` after scrubbing host identity from the child environment.
 pub fn spawn_master(program: &Path, args: &[String]) -> io::Result<std::process::Child> {
-    let mut cmd = Command::new(program);
+    let mut cmd = Command::new(goat2_engine_api::vault_fence::program::unchangeable(
+        program,
+    )?);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

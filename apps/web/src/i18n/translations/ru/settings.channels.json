@@ -169,7 +169,7 @@
   "settings.channels.sidecars.error.tokenRequired": "Для нового слота нужен токен Bearer.",
   "settings.channels.sidecars.failedCredentials": "Учётные данные отклонены",
   "settings.channels.sidecars.lastError": "Последняя ошибка",
-  "settings.channels.sidecars.openDm": "Open DM",
+  "settings.channels.sidecars.openDm": "Открыть личные сообщения",
   "settings.channels.sidecars.openDmLimited": "Пока указаны отправители, Open DM не действует. Принимаются только указанные отправители.",
   "settings.channels.sidecars.openDmOff": "Выкл.",
   "settings.channels.sidecars.openDmOn": "Open DM включён",

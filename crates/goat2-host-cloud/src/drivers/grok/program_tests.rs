@@ -303,6 +303,22 @@ async fn a_start_runs_in_an_empty_clean_checkout_of_the_asked_branch() {
     assert_eq!(lab.calls(), ["send", "get"]);
 }
 
+/// Grok's program would run without the fence, and so would what it starts.
+#[tokio::test]
+async fn with_a_fence_nothing_starts() {
+    use goat2_host_kit::fenced_start::test_support::FakeFence;
+    let lab = lab();
+    let (fence, _seen) = FakeFence::working().on_this_thread();
+    let refused = lab.spawn(json!({})).await.unwrap_err();
+    assert!(
+        refused.message.contains("Vault fence"),
+        "{}",
+        refused.message
+    );
+    assert!(lab.calls().is_empty());
+    assert!(fence.starts().is_empty());
+}
+
 #[tokio::test]
 async fn a_start_the_program_cannot_make_is_refused_before_it_runs() {
     let lab = lab();

@@ -9,7 +9,7 @@
   "remoteVault.saved": "Gespeichert auf {host}. Diese Aufgabe läuft auf {machine}.",
   "remoteVault.sendOnce": "Einmal von {host} senden",
   "remoteVault.sentOnce": "Einmal von {host} gesendet. {machine} speichert es nicht.",
-  "remoteVault.title": "Auf einem anderen Gerät gespeichert",
+  "remoteVault.title": "Auf einer anderen Maschine gespeichert",
   "remoteVault.typeHere": "Hier eingeben",
   "remoteVault.unknown": "Es wurde vielleicht schon gesendet. Prüfe die Aufgabe, bevor du es erneut versuchst."
 }

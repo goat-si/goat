@@ -134,6 +134,10 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         return domains::repl_cmd::execute_guide(parsed.json);
     }
 
+    if let args::CliCommand::Schema(schema_args) = &parsed.command {
+        return domains::schema_cmd::execute_output(schema_args, parsed.json);
+    }
+
     let data_dir = match crate::config::resolve_data_dir(parsed.data_dir) {
         Ok(dir) => dir,
         Err(err) => {
@@ -141,6 +145,10 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
             return output::format_outcome(&outcome, Some(&parsed.command), parsed.json);
         }
     };
+
+    if let args::CliCommand::UsageReceipt(receipt_cmd) = &parsed.command {
+        return domains::receipt_cmd::execute_output(&data_dir, receipt_cmd, parsed.json).await;
+    }
 
     if let args::CliCommand::Auth(auth_cmd) = &parsed.command {
         return domains::auth_cmd::execute_output(&data_dir, auth_cmd, parsed.json);

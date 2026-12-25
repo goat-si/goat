@@ -9,4 +9,9 @@ export type CardsOptions = {
 /**
  * Resume a cursorless subscription from the card versions the client holds.
  */
-known?: KnownCards, };
+known?: KnownCards,
+/**
+ * A linked host asks for this host's `group_rollups` beside its cards. Sent only to a peer whose hello lists
+ * the mesh capability `group_rollups/1`: an older one refuses the field. Omitted when false.
+ */
+groupRollups?: boolean, };

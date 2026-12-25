@@ -13,10 +13,11 @@
 //! as in v1, so a snapshot ref cannot carry a credential file that git ignores.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+use super::blocking::{self, Stop};
 use super::git::{Git, GitCommandError, GitOptions, complete};
 
 /// v1 `maxOutputBytes: 16 * 1024 * 1024`.
@@ -132,13 +133,31 @@ fn identity(extra: Option<(&str, &Path)>) -> Vec<(String, String)> {
 /// keep the old content while `git status` (on the real index) shows the edit. v1's
 /// `fs.copyFile` has that gap (review on 686327b07bb).
 fn copy_index(source: &Path, target: &Path) -> std::io::Result<()> {
-    // Read first: an index rewritten meanwhile then only gets an older mtime, so git re-reads more.
-    let modified = std::fs::metadata(source)?.modified()?;
-    std::fs::copy(source, target)?;
+    let modified = goat2_host_kit::fenced_files::named_by_git::copy(source, target)?;
     std::fs::OpenOptions::new()
         .write(true)
         .open(target)?
         .set_modified(modified)
+}
+
+/// Refuses a snapshot whose changed files are too large (the text is the reason).
+fn check_sizes(cwd: &Path, names: &[String], stop: &Stop) -> Result<(), String> {
+    #[cfg(test)]
+    blocking::step_probe::hit("sizes", cwd);
+    let mut total = 0u64;
+    for name in names {
+        stop.check().map_err(|e| e.to_string())?;
+        let size = match std::fs::symlink_metadata(cwd.join(name)) {
+            Ok(m) => m.len(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err("cannot inspect changed file".into()),
+        };
+        total += size;
+        if size > MAX_FILE_BYTES || total > MAX_TOTAL_BYTES {
+            return Err("changed files exceed snapshot size limit".into());
+        }
+    }
+    Ok(())
 }
 
 /// A private folder for the temporary index, removed on drop (v1 `makeTempDirectoryScoped`).
@@ -194,6 +213,55 @@ async fn hash_paths(
         .collect())
 }
 
+/// What a file hidden from git status is on disk.
+enum OnDisk {
+    Missing,
+    File,
+    /// A link, with what it points to (None: it could not be read).
+    Link(Option<String>),
+    Other,
+    Unreadable,
+}
+
+fn on_disk(target: &Path) -> OnDisk {
+    match std::fs::symlink_metadata(target) {
+        Ok(meta) if meta.is_file() => OnDisk::File,
+        Ok(meta) if meta.file_type().is_symlink() => OnDisk::Link(
+            std::fs::read_link(target)
+                .ok()
+                .map(|link| link.to_string_lossy().into_owned()),
+        ),
+        Ok(_) => OnDisk::Other,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            OnDisk::Missing
+        }
+        Err(_) => OnDisk::Unreadable,
+    }
+}
+
+/// Looks at every flagged file: a sparse checkout flags each file outside its patterns.
+fn look_at(
+    cwd: &Path,
+    flagged: Vec<Flagged>,
+    stop: &Stop,
+) -> std::io::Result<Vec<(Flagged, OnDisk)>> {
+    #[cfg(test)]
+    blocking::step_probe::hit("hidden files", cwd);
+    flagged
+        .into_iter()
+        .map(|entry| {
+            stop.check()?;
+            let found = on_disk(&cwd.join(&entry.file));
+            Ok((entry, found))
+        })
+        .collect()
+}
+
 /// v1 `hiddenTrackedChange`: the first assume-unchanged or skip-worktree file whose content on
 /// disk differs from the index. Git status and the snapshot's own `git add` skip these, so such
 /// an edit would be lost. A file missing on disk is no edit; a name git cannot round-trip counts.
@@ -222,45 +290,47 @@ async fn hidden_tracked_change(run: &Run<'_>) -> Result<Option<String>, Snapshot
     if let Some(bad) = flagged.iter().find(|f| f.file.contains('\u{FFFD}')) {
         return Ok(Some(bad.file.clone()));
     }
+    if flagged.is_empty() {
+        return Ok(None);
+    }
+    let cwd = run.cwd.to_path_buf();
+    let seen = blocking::bulk(move |stop| look_at(&cwd, flagged, stop))
+        .await
+        .and_then(std::convert::identity)
+        .map_err(|_| run.fail("cannot inspect a file hidden from git status"))?;
     let mut files = Vec::new();
     let mut link_files = Vec::new();
-    for entry in &flagged {
-        let target = run.cwd.join(&entry.file);
-        let meta = match std::fs::symlink_metadata(&target) {
-            Ok(m) => m,
-            Err(e)
-                if e.kind() == std::io::ErrorKind::NotFound
-                    || e.kind() == std::io::ErrorKind::NotADirectory =>
-            {
-                continue;
-            }
-            Err(_) => return Err(run.fail("cannot inspect a file hidden from git status")),
-        };
+    for (entry, found) in &seen {
+        if matches!(found, OnDisk::Missing) {
+            continue;
+        }
+        if matches!(found, OnDisk::Unreadable) {
+            return Err(run.fail("cannot inspect a file hidden from git status"));
+        }
         if entry.file.contains('\n') {
             return Ok(Some(entry.file.clone()));
         }
-        if meta.is_file() {
+        if matches!(found, OnDisk::File) {
             if entry.mode == "120000" {
                 link_files.push(entry);
             } else {
                 files.push(entry);
             }
-        } else if !meta.file_type().is_symlink() || entry.mode != "120000" {
-            return Ok(Some(entry.file.clone()));
-        } else {
-            let link = std::fs::read_link(&target)
-                .map_err(|_| run.fail("cannot read a link hidden from git status"))?;
+        } else if let OnDisk::Link(link) = found
+            && entry.mode == "120000"
+        {
+            let link = link
+                .clone()
+                .ok_or_else(|| run.fail("cannot read a link hidden from git status"))?;
             // Hashing a link's path would hash the file it points to.
             let id = run
-                .git(
-                    &["hash-object", "--stdin"],
-                    &[],
-                    Some(link.to_string_lossy().into_owned()),
-                )
+                .git(&["hash-object", "--stdin"], &[], Some(link))
                 .await?;
             if id.trim() != entry.id {
                 return Ok(Some(entry.file.clone()));
             }
+        } else {
+            return Ok(Some(entry.file.clone()));
         }
     }
     let file_ids = hash_paths(run, &files, false).await?;
@@ -351,18 +421,11 @@ pub async fn capture(git: &Git, cwd: &Path) -> Result<Captured, SnapshotError> {
     }
     names.sort();
     names.dedup();
-    let mut total = 0u64;
-    for name in &names {
-        let size = match std::fs::symlink_metadata(cwd.join(name)) {
-            Ok(m) => m.len(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => return Err(run.fail("cannot inspect changed file")),
-        };
-        total += size;
-        if size > MAX_FILE_BYTES || total > MAX_TOTAL_BYTES {
-            return Err(run.fail("changed files exceed snapshot size limit"));
-        }
-    }
+    let folder = cwd.to_path_buf();
+    blocking::bulk(move |stop| check_sizes(&folder, &names, stop))
+        .await
+        .map_err(|e| run.fail(format!("snapshot capture failed ({e})")))?
+        .map_err(|reason| run.fail(reason))?;
     let head_sha = run
         .plain(&["rev-parse", "--verify", "HEAD^{commit}"])
         .await?
@@ -370,18 +433,30 @@ pub async fn capture(git: &Git, cwd: &Path) -> Result<Captured, SnapshotError> {
         .to_string();
     let index_path = run.plain(&["rev-parse", "--git-path", "index"]).await?;
     let index_path = cwd.join(index_path.trim());
-    let tmp =
-        TempDir::new().map_err(|e| run.fail(format!("snapshot capture failed (temp dir: {e})")))?;
+    let tmp = Arc::new(
+        TempDir::new().map_err(|e| run.fail(format!("snapshot capture failed (temp dir: {e})")))?,
+    );
     let temp_index = tmp.0.join("index");
-    copy_index(&index_path, &temp_index)
-        .map_err(|e| run.fail(format!("snapshot capture failed (copy index: {e})")))?;
     // Run `git write-tree` against a private copy rather than the live worktree index:
     // `git write-tree` takes `<index>.lock` even under GIT_OPTIONAL_LOCKS=0 and would race with
     // concurrent index refreshes (#6726). Copy from `temp_index` so both trees capture the same
     // index snapshot while `temp_index` keeps its original mtime for the racy-entry check below.
     let temp_index_ro = tmp.0.join("index-ro");
-    std::fs::copy(&temp_index, &temp_index_ro)
-        .map_err(|e| run.fail(format!("snapshot capture failed (copy index-ro: {e})")))?;
+    // The index can be tens of MB. The step keeps the folder, so a late copy is removed with it.
+    let (folder, index, index_ro) = (tmp.clone(), temp_index.clone(), temp_index_ro.clone());
+    #[cfg(test)]
+    let probed = cwd.to_path_buf();
+    blocking::bulk(move |_| {
+        let _folder = folder;
+        #[cfg(test)]
+        blocking::step_probe::hit("index copies", &probed);
+        copy_index(&index_path, &index).map_err(|e| format!("copy index: {e}"))?;
+        std::fs::copy(&index, &index_ro).map_err(|e| format!("copy index-ro: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(std::convert::identity)
+    .map_err(|e| run.fail(format!("snapshot capture failed ({e})")))?;
     let env_ro = identity(Some(("GIT_INDEX_FILE", &temp_index_ro)));
     let index_tree_sha = run
         .git(&["write-tree"], &env_ro, None)

@@ -52,6 +52,7 @@ fn exhausted_startup_budget_refuses_a_new_probe() {
         &["-c", "exit 0"],
         Duration::from_secs(5),
         Instant::now(),
+        Start::Plain,
     );
     assert!(result.unwrap_err().cleanup_failed);
 }

@@ -2,7 +2,7 @@
   "codeCell.approvalDetails": "Подробности утверждения режима кода",
   "codeCell.approvalScope": "Утверждение применимо только к этому одиночному вызову.",
   "codeCell.completedOne": "{count} предыдущий шаг завершен",
-  "codeCell.completedOther": "{count} предыдущие шаги выполнены",
+  "codeCell.completedOther": "Выполнено предыдущих шагов: {count}",
   "codeCell.effectiveArguments": "Эффективные аргументы",
   "codeCell.fullScript": "Скрипт режима полного кода",
   "codeCell.hideScript": "Скрыть полный сценарий",

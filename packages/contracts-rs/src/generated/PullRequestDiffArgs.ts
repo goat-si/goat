@@ -7,4 +7,13 @@ export type PullRequestDiffArgs = { reference: PullRequestRef, cursor?: string, 
  * Also scan this page's patch for merge hazards (conflict markers, secrets, debug
  * artifacts, binary or generated files) and return the report as `mergeProof`.
  */
-mergeProof?: boolean, };
+mergeProof?: boolean,
+/**
+ * List this page's files with their sizes, and leave large patches out
+ * (`PullRequestDiffResult.files`). Cannot be combined with a commit, a path or `mergeProof`.
+ */
+patchesDeferred?: boolean,
+/**
+ * Read the patches of these listed files. `cursor` is the `patchesCursor` of their page.
+ */
+paths?: Array<string>, };

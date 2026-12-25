@@ -398,6 +398,47 @@ impl CdpConnection {
         (connection, events)
     }
 
+    /// Runs the connection over the pipes of --remote-debugging-pipe, where a zero byte ends each message.
+    #[cfg(unix)]
+    pub(crate) fn over_pipe_guarded(
+        from: impl AsyncRead + Unpin + Send + 'static,
+        mut to: impl AsyncWrite + Unpin + Send + 'static,
+        ws_guard: super::stability::WsInstanceGuard,
+    ) -> (Self, CdpEvents) {
+        use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
+        let (wiring, mut out_rx, events, connection) = Self::wire(ws_guard);
+        let writer = tokio::spawn(async move {
+            while let Some(frame) = out_rx.recv().await {
+                let mut bytes = frame.into_bytes();
+                bytes.push(0);
+                if to.write_all(&bytes).await.is_err() || to.flush().await.is_err() {
+                    return;
+                }
+            }
+        });
+        let reader = tokio::spawn(async move {
+            let mut from = tokio::io::BufReader::new(from);
+            let mut frame = Vec::new();
+            loop {
+                frame.clear();
+                let most = MAX_FRAME_BYTES as u64 + 1;
+                let read = (&mut from).take(most).read_until(0, &mut frame).await;
+                // Without its end a message is cut off or too long.
+                if read.is_err() || frame.pop() != Some(0) {
+                    break;
+                }
+                if !std::str::from_utf8(&frame).is_ok_and(|text| wiring.dispatch(text)) {
+                    break;
+                }
+            }
+            wiring.close();
+        });
+        if let Ok(mut guard) = connection.tasks.lock() {
+            *guard = vec![writer, reader];
+        }
+        (connection, events)
+    }
+
     /// Whether the browser side has gone away.
     pub(crate) fn is_closed(&self) -> bool {
         *self.closed.borrow()

@@ -7,6 +7,7 @@ import type { EnvironmentId, ProjectId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 
 import { GOAT2_ENVIRONMENT_ID, localMachineLabel } from "../../environment";
+import { useWebLocale } from "../../i18n/index.ts";
 import { goat2SettingsAtom } from "../../providerPort";
 import { usePrimaryEnvironment, type EnvironmentPresentation } from "../../state/environments";
 import {
@@ -65,6 +66,7 @@ export function useOptionalSettingsScope(): SettingsScopeValue | null {
 }
 
 export function useSettingsScope(): SettingsScopeValue {
+  const locale = useWebLocale();
   const primary = usePrimaryEnvironment();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const keybindingsConfigPath = useAtomValue(primaryServerKeybindingsConfigPathAtom);
@@ -75,7 +77,7 @@ export function useSettingsScope(): SettingsScopeValue {
     : {
         environment: {
           environmentId: GOAT2_ENVIRONMENT_ID,
-          label: localMachineLabel(),
+          label: localMachineLabel(undefined, locale),
           platform: goat2Platform(),
           capabilities: {
             storageUsage: true,
@@ -94,7 +96,7 @@ export function useSettingsScope(): SettingsScopeValue {
 
   const environment: EnvironmentPresentation = {
     environmentId: primary?.environmentId ?? GOAT2_ENVIRONMENT_ID,
-    label: primary?.label ?? localMachineLabel(),
+    label: primary?.label ?? localMachineLabel(undefined, locale),
     displayUrl: primary?.displayUrl ?? null,
     relayManaged: primary?.relayManaged ?? false,
     entry: primary?.entry ?? FALLBACK_ENTRY,

@@ -4,7 +4,7 @@
   "rail.hostPressureAgents.forceStop": "Остановить принудительно",
   "rail.hostPressureAgents.heaviestAgentsTitle": "Самые ресурсоёмкие агенты",
   "rail.hostPressureAgents.keepHere": "Оставить здесь",
-  "rail.hostPressureAgents.moveHint": "Остановит агента здесь и продолжит в новой ветке на {name}.",
+  "rail.hostPressureAgents.moveHint": "Остановит агента здесь и продолжит в новом треде на {name}.",
   "rail.hostPressureAgents.moveToHost": "Перенести на {name}",
   "rail.hostPressureAgents.movedToHost": "{title}: работа продолжается на {name}",
   "rail.hostPressureAgents.moving": "Переносится…",

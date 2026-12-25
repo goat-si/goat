@@ -480,11 +480,25 @@ async fn fail_over(host: &Host, thread: &ThreadId, tried: Option<Tried>) -> Outc
     }
     let mut found = Default::default();
     if may {
-        found = host.providers_service().failover_account(
-            now.account(),
-            Some(now.model()),
-            &tried.trail.at_limit,
-        );
+        let mut left_out = tried.trail.at_limit.clone();
+        loop {
+            found = host.providers_service().failover_account(
+                now.account(),
+                Some(now.model()),
+                &left_out,
+            );
+            match &found.account {
+                // Nobody chose this account, so the thread must not lose its Vault fence there.
+                Some(to) if !host.may_move_alone(thread, to).await => {
+                    tracing::info!(%thread, %to, "left out: its sessions run without the Vault fence");
+                    if !left_out.insert(to.clone()) {
+                        found = Default::default();
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
     }
     let mut outcome = match &found.account {
         Some(to) => {

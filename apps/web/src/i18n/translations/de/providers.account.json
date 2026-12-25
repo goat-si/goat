@@ -2,7 +2,7 @@
   "providers.account.creditsAvailable": "Verfügbar",
   "providers.account.creditsUnlimited": "Unbegrenzt",
   "providers.account.default": "Standard",
-  "providers.account.deleteNote": "Löschen entfernt das Konto und den privaten Ordner, den GOAT dafür auf diesem Rechner angelegt hat.",
+  "providers.account.deleteNote": "Löschen entfernt das Konto und den privaten Ordner, den GOAT dafür auf dieser Maschine angelegt hat.",
   "providers.account.extraCredits": "Zusatzguthaben: {amount}",
   "providers.account.hereOnly": "Nur hier: {account}",
   "providers.account.logoutBody": "Nur {account} wird abgemeldet. Deine anderen {provider}-Konten bleiben angemeldet.",

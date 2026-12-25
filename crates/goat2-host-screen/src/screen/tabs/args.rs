@@ -74,6 +74,12 @@ fn unavailable_with(
                 "Run the cell again in a minute; the download keeps going in the background.",
                 30_000,
             ),
+            // Also when one is installed that agents can change.
+            Some(BrowserInstallNote::Failed(_)) | None if vault_fence_is_on() => refused(
+                "browser_not_installed",
+                "While the Vault fence is on, GOAT uses only a browser that agents cannot change, and it has none on this host; nothing was sent.",
+                "Ask the person to remove GOAT2_BROWSER_HELPER_EXECUTABLE and GOAT2_CHROME_HEADLESS_SHELL_DIR if they are set, so that GOAT downloads its own browser, or to open the GOAT desktop app.",
+            ),
             Some(BrowserInstallNote::Failed(error)) => refused(
                 "browser_not_installed",
                 &format!(
@@ -94,6 +100,10 @@ fn unavailable_with(
         ),
         None => unavailable_default(),
     }
+}
+
+fn vault_fence_is_on() -> bool {
+    goat2_engine_api::vault_fence::installed().is_some()
 }
 
 fn unavailable_default() -> Value {

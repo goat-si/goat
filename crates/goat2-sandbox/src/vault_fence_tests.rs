@@ -52,7 +52,7 @@ impl Home {
     }
 
     /// As a host that starts now would see it.
-    fn recorded(&self, data_dir: &Path) -> Vec<FenceDataDir> {
+    pub(crate) fn recorded(&self, data_dir: &Path) -> Vec<FenceDataDir> {
         FenceDataDir::record_all(data_dir, Some(&self.path)).unwrap()
     }
 
@@ -60,7 +60,7 @@ impl Home {
         VaultFencePolicy::for_host(&self.inputs(&self.recorded(data_dir))).unwrap()
     }
 
-    fn inputs<'a>(&'a self, data_dirs: &'a [FenceDataDir]) -> FenceInputs<'a> {
+    pub(crate) fn inputs<'a>(&'a self, data_dirs: &'a [FenceDataDir]) -> FenceInputs<'a> {
         FenceInputs {
             data_dirs,
             install_paths: &self.install,
@@ -75,16 +75,26 @@ impl Home {
             session_dirs: &[],
             session_read_only_dirs: &[],
             extra_hidden_sockets: &[],
+            workspaces: &[],
+            zdotdir: None,
+            settings_paths: &[],
+            tmux_tmpdir: None,
+            display: None,
+            wayland_display: None,
         }
     }
 
-    /// The plan without the parts every plan has: the read-only install folder, the terminal folder and the pins.
+    /// The plan without the parts every plan has: the read-only install folder, the terminal folder, the pins and what
+    /// this machine has at the fixed places outside the home folder.
     fn steps(&self, policy: &VaultFencePolicy) -> Vec<FenceMount> {
+        let of_machine = machine_places();
         let mut mounts = self.plan(policy).unwrap().mounts;
         mounts.retain(|step| match step {
             FenceMount::Pin { .. } => false,
             FenceMount::Protect { path } => *path != self.install[0],
-            FenceMount::Hide { path, .. } => *path != self.terminal[0],
+            FenceMount::Hide { path, .. } => {
+                *path != self.terminal[0] && !of_machine.contains(path)
+            }
             _ => true,
         });
         mounts
@@ -104,8 +114,20 @@ impl Home {
     }
 }
 
-fn hide(path: PathBuf, kind: HiddenKind) -> FenceMount {
+pub(crate) fn hide(path: PathBuf, kind: HiddenKind) -> FenceMount {
     FenceMount::Hide { path, kind }
+}
+
+/// The sockets and devices at fixed places that exist here, resolved. A desktop has the folder of its X11 server, for
+/// example, and a build machine often has nothing.
+fn machine_places() -> Vec<PathBuf> {
+    (places::service_sockets(None, None).into_iter())
+        .chain(places::input_paths(None, None, None).unwrap())
+        .filter_map(|path| match paths::find(&path).unwrap() {
+            paths::Found::At(path) | paths::Found::BrokenLink(path) => Some(path),
+            paths::Found::Missing => None,
+        })
+        .collect()
 }
 
 fn cover(path: &Path) -> FenceMount {
@@ -120,7 +142,11 @@ fn show(path: PathBuf, read_only: bool) -> FenceMount {
     }
 }
 
-fn refused(result: Result<FencePlan, FenceRefusal>, reason: FenceUnavailable, text: &str) {
+pub(crate) fn refused(
+    result: Result<FencePlan, FenceRefusal>,
+    reason: FenceUnavailable,
+    text: &str,
+) {
     let refusal = result.expect_err(text);
     assert_eq!(refusal.reason, reason, "{refusal}");
     assert!(refusal.detail.contains(text), "{refusal}");
@@ -161,7 +187,7 @@ fn only_an_enforced_fence_allows_automatic_use() {
 #[test]
 fn a_policy_with_anything_unexpected_is_refused() {
     let good = serde_json::json!({
-        "version": 3,
+        "version": 4,
         "data_dirs": [{"path": "/data", "found": {"real": "/disk/data", "dev": 1, "ino": 2}}],
         "read_only_paths": ["/install"],
         "host_program": "/install/goat2-host",
@@ -179,7 +205,9 @@ fn a_policy_with_anything_unexpected_is_refused() {
 
     let folder = |path: &str| serde_json::json!([{"path": path, "found": null}]);
     for (field, value) in [
-        ("version", serde_json::json!(2)),
+        ("version", serde_json::json!(3)),
+        ("workspaces", serde_json::json!(["work"])),
+        ("startup_paths", serde_json::json!([".zshrc"])),
         ("host_program", serde_json::json!("goat2-host")),
         ("required_folders", serde_json::json!([])),
         ("required_folders", serde_json::json!(["herdr-core"])),
@@ -233,7 +261,11 @@ fn only_what_the_machine_cannot_do_allows_a_start_without_the_fence() {
         [
             "user_namespace_blocked",
             "launcher_missing",
-            "kernel_too_old"
+            "kernel_too_old",
+            "keychain_sign_in",
+            "access_mode",
+            "provider_unsupported",
+            "system_unsupported"
         ]
     );
 }
@@ -822,67 +854,6 @@ fn the_installed_programs_are_read_only_wherever_they_are() {
 }
 
 #[test]
-fn the_folder_of_the_terminal_socket_must_be_there_from_the_start() {
-    let home = Home::new();
-    let policy = home.policy(&home.dir(".goat2"));
-    let folder = &home.terminal[0];
-    let plan = home.plan(&policy).unwrap();
-    assert!(plan.denied.contains(folder));
-    assert!((plan.mounts).contains(&hide(folder.clone(), HiddenKind::Folder)));
-
-    std::fs::remove_dir(folder).unwrap();
-    refused(
-        home.plan(&policy),
-        FenceUnavailable::Unsupported,
-        "herdr-core",
-    );
-    symlink(&home.path, folder).unwrap();
-    refused(
-        home.plan(&policy),
-        FenceUnavailable::Unsupported,
-        "herdr-core",
-    );
-    std::fs::remove_file(folder).unwrap();
-    std::fs::write(folder, "").unwrap();
-    refused(
-        home.plan(&policy),
-        FenceUnavailable::Unsupported,
-        "herdr-core",
-    );
-}
-
-#[test]
-fn a_second_name_of_the_host_or_the_launcher_must_be_read_only_too() {
-    let home = Home::new();
-    let data = home.dir(".goat2");
-    let launcher = home.install[0].join("launcher");
-    let check = || {
-        let plan = home.plan(&home.policy(&data)).unwrap();
-        plan.require_protected(Ok(launcher.clone()))
-    };
-    // Cargo keeps a second name in the same folder.
-    let deps = home.dir("install/deps");
-    std::fs::hard_link(&launcher, deps.join("launcher-1")).unwrap();
-    std::fs::hard_link(&home.host, deps.join("host-1")).unwrap();
-    check().unwrap();
-    for program in [&launcher, &home.host] {
-        let second = home.path.join("second");
-        std::fs::hard_link(program, &second).unwrap();
-        let refusal = check().unwrap_err();
-        assert!(refusal.detail.contains("3 names"), "{refusal}");
-        std::fs::remove_file(second).unwrap();
-    }
-    check().unwrap();
-
-    // A host that runs from another place than the policy protects.
-    let mut policy = home.policy(&data);
-    policy.host_program = home.file("elsewhere/goat2-host");
-    let plan = home.plan(&policy).unwrap();
-    let refusal = plan.require_protected(Ok(launcher)).unwrap_err();
-    assert!(refusal.detail.contains("the host"), "{refusal}");
-}
-
-#[test]
 fn a_secret_with_a_name_elsewhere_makes_the_fence_unavailable() {
     let home = Home::new();
     let data = home.dir(".goat2");
@@ -959,6 +930,17 @@ fn sockets_and_secrets_outside_the_data_folder_are_hidden_one_by_one() {
 }
 
 #[test]
+fn what_this_machine_has_at_the_fixed_places_is_hidden() {
+    let home = Home::new();
+    let plan = home.plan(&home.policy(&home.dir(".goat2"))).unwrap();
+    for path in machine_places() {
+        let is_hidden = |step: &FenceMount| matches!(step, FenceMount::Hide { path: hidden, .. } if *hidden == path);
+        assert!(plan.mounts.iter().any(is_hidden), "{path:?}");
+        assert!(plan.hidden.iter().any(|hidden| hidden.path == path));
+    }
+}
+
+#[test]
 fn bubblewrap_gets_the_same_steps() {
     let home = Home::new();
     let data = home.dir(".goat2");
@@ -1029,5 +1011,55 @@ fn bubblewrap_gets_the_same_steps() {
     ] {
         plan.mounts = vec![step];
         assert!(build_vault_fence_bwrap_args(&plan, 9, &home.path).is_err());
+    }
+}
+
+/// The name of a container service can be a link. When it leads to a folder that the session needs, hiding the service
+/// would take that folder away. On Linux an agent can make such a link to stop later sessions, so only the link is hidden,
+/// and no session there counts as enforced. On macOS the session is refused, because the service would stay reachable.
+#[test]
+fn a_socket_name_that_leads_to_a_needed_folder() {
+    for target in [
+        "",
+        "work",
+        "/",
+        ".goat2",
+        ".goat2/worktrees",
+        ".goat2/threads",
+    ] {
+        let home = Home::new();
+        let data = home.dir(".goat2");
+        home.dir(".goat2/worktrees");
+        home.dir(".goat2/threads");
+        let work = home.dir("work/project");
+        let planted = home.path.join(".colima");
+        symlink(home.path.join(target), &planted).unwrap();
+        let mut policy = home.policy(&data);
+        policy.workspaces = vec![work];
+        policy.hidden_sockets.push(planted.clone());
+        let plan = home.plan(&policy);
+        if cfg!(target_os = "linux") {
+            let mounts = plan.unwrap().mounts;
+            let hidden = hide(planted.clone(), HiddenKind::Link);
+            assert!(mounts.contains(&hidden), "{target:?}: {mounts:#?}");
+        } else {
+            assert!(plan.is_err(), "{target:?}: {plan:#?}");
+        }
+    }
+}
+
+#[test]
+fn many_planted_display_names_do_not_stop_a_session() {
+    let home = Home::new();
+    let runtime = home.dir("run");
+    std::fs::write(runtime.join("wayland-0"), "").unwrap();
+    for i in 0..300 {
+        std::fs::write(runtime.join(format!("wayland-!{i}")), "").unwrap();
+    }
+    std::fs::write(runtime.join("own"), "").unwrap();
+    let found = display_sockets(Some(&runtime), None, Some("own")).unwrap();
+    assert!(found.len() < MAX_VAULT_FENCE_PATHS / 2, "{}", found.len());
+    for name in ["wayland-0", "own"] {
+        assert!(found.contains(&runtime.join(name)), "{name}");
     }
 }

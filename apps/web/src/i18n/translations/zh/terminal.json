@@ -4,5 +4,5 @@
   "terminal.providerLinkFailed": "无法打开提供商链接。",
   "terminal.providerLoadFailed": "无法加载登录终端。取消并重试登录。",
   "terminal.providerSignIn": "提供商登录终端",
-  "terminal.waitingHost": "等待楼主..."
+  "terminal.waitingHost": "正在等待主机…"
 }

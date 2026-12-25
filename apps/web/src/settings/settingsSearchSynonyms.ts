@@ -160,6 +160,25 @@ const RAW_BILINGUAL_SYNONYMS: Readonly<Record<string, ReadonlyArray<string>>> = 
   mirroring: ["cursor", "agent cursor", "computer use", "mirroring"],
   미러링: ["cursor", "agent cursor", "computer use", "mirroring"],
   "agent cursor": ["cursor", "agent cursor", "computer use", "mirroring"],
+  // Words these pages used before each language settled on one name (wordSenses.test.ts), so a person's old word still finds them.
+  rechner: ["machines", "machine"],
+  gerät: ["devices", "machines", "machine"],
+  arbeitsbaum: ["worktree"],
+  arbeitsbäume: ["worktree"],
+  máquina: ["machines", "machine"],
+  máquinas: ["machines", "machine"],
+  appareil: ["devices", "machines", "machine"],
+  "árvore de trabalho": ["worktree"],
+  "árvores de trabalho": ["worktree"],
+  tópico: ["thread"],
+  tópicos: ["threads"],
+  компьютер: ["machines", "machine", "computer"],
+  компьютеры: ["machines", "machine", "computer"],
+  устройство: ["devices", "machines", "machine"],
+  поток: ["thread"],
+  потоки: ["threads"],
+  コンピュータ操作: ["computer use"],
+  机器: ["machines", "machine"],
 };
 
 const BILINGUAL_SYNONYM_MAP: ReadonlyMap<string, ReadonlyArray<string>> = new Map(

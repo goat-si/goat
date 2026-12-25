@@ -106,6 +106,8 @@ goat2-host-ports = { workspace = true, features = ["test-support"] }
 goat2-host-projects = { workspace = true, features = ["test-support"] }
 # brain_deadline::test_clock: runs a call's brain deadline out at an exact point in the held-start tests.
 goat2-engine-api = { workspace = true, features = ["test-support"] }
+# The fake Vault fence (fenced_start::test_support).
+goat2-host-kit = { workspace = true, features = ["test-support"] }
 # The fake herdr-core and the TUI launcher hook used by the facade's terminal, ws, core and worktree tests.
 goat2-host-terminal = { workspace = true, features = ["test-support"] }
 # The real Codex and Claude engine factories the TUI launcher tests build (terminal/tui_tests.rs).
