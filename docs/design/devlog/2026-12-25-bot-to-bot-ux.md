@@ -479,6 +479,9 @@ Phase B, contracts and host, on Linux. The counts are from runs on 2026-12-25.
 | Origin of each run | A host wake, a worker and a restart each started at the first hop again | 11 of 11 `bot_exchange` tests, 12 ledger tests and 11 `board_bot_collab` tests pass |
 | One exchange per person's message | Waits, commands and pull request watches could not hand on, and a chain of waits would have got a fresh budget each time | 17 of 17 `bot_exchange` tests and 14 ledger tests pass. 574 tests of the bot services crate passed at this step |
 | Boards and ordinary threads | Six tests. A board wake began at hop 0, messages through an ordinary thread had no limit, and a wait that timed out hid the bot's answer | 23 of 23 `bot_exchange`, 14 ledger, 11 `board_bot_collab` and 13 `board_mcp` tests pass, Clippy is clean on the changed crates |
+| Hidden and visible work | One hidden message steered into a run hid the answer the person was waiting for | The hidden message waits for its own run. 397 `core_behaviour` and 127 `bot_runtime` tests pass |
+| Card, Stop, Continue | Eight tests on the card, its place, Stop, Continue and the three frames | 32 of 32 `bot_exchange` tests passed at this step. Clippy is clean on the whole workspace. Contracts, client core and thread store suites pass |
+| When a request is answered | A background command, a wait and a queued wake let an interim word pass for the result, and an explicit answer was not noticed until the run ended | 40 of 40 `bot_exchange` tests pass |
 
 Tests that failed in long runs and what was found.
 
@@ -511,7 +514,19 @@ Whole `goat2-host` suite, one run on 2026-12-26 before the last two small edits.
 - `uninstall_keepalive` fails in one test, also when repeated. The purge finds a folder `artifact-shares` that is missing from
   its list of known names. This work does not touch that folder or that list. The test was not run on `goat2` alone.
 
-NOT RUN: ratchets after these slices, messages from another machine, and everything on web, iOS and Android.
+Also decided while building.
+
+- An `answer` that reaches a run waiting for the reply is delivered as a message. The waiting call then says so and repeats
+  nothing. D4 step 3 delivers it through the waiter.
+- All exchanges are still in `bot-board-flows.json`. D1 asks for one file per exchange so that an older GOAT never reads a
+  visible one as hidden. This is open.
+- The card leaves out the link to the quoted answer until the shared quote type is pushed.
+- A card of an exchange GOAT no longer has is not marked yet. D8 asks for `attention` in that case.
+
+Next: other machines (D10), then the independent review of contracts and host, then client core and the screens.
+
+NOT RUN: ratchets after these slices, the whole `goat2-host` suite after the card slice, messages from another machine, and
+everything on web, iOS and Android.
 
 ## Open Gaps
 
