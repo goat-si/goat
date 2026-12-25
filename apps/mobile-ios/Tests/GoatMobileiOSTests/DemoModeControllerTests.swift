@@ -307,6 +307,17 @@ final class DemoModeControllerTests: XCTestCase {
     }
     #endif
 
+    /// The sample data takes no new artifact, so a code block of a sample thread has no button to save it.
+    func testACodeBlockInTheDemoOffersNoSaving() {
+        func target(_ client: PreviewGoatCoreClient) -> ArtifactSaveTarget? {
+            ArtifactSaveTarget(context: ThreadMcpAppFeedContext(
+                client: client, viewModel: ThreadDetailViewModel(threadID: "thr-demo-checkout", client: client), environmentID: "computer"
+            ))
+        }
+        XCTAssertNotNil(target(PreviewGoatCoreClient()))
+        XCTAssertNil(target(DemoModeFixtures.makeClient()))
+    }
+
     /// The allowed pages have rows of their own. A row for a page the demo does not open would do nothing.
     func testAllowedPagesOfferNothingThatCannotWork() async throws {
         let client = DemoModeFixtures.makeClient()

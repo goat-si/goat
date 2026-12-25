@@ -70,8 +70,9 @@ struct ArtifactSaveTarget {
     }
 
     /// A thread another machine runs behind this one is left out, as its artifact cards are (TurnArtifactCardsStackView).
+    /// So is a thread of Demo Mode, whose sample data takes no new artifact.
     init?(context: ThreadMcpAppFeedContext?) {
-        guard let context, let machineID = context.environmentID, !machineID.isEmpty else { return nil }
+        guard let context, !context.viewModel.isDemoMode, let machineID = context.environmentID, !machineID.isEmpty else { return nil }
         let client = GoatLibraryClientResolver.resolveArtifacts(context.viewModel.client)
         guard !(client is UnattachedArtifactsClient),
               !LiveSurfaceThreadIds.isRemoteMachineThread(context.viewModel.threadID) else { return nil }
