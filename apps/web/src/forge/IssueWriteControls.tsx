@@ -1,6 +1,6 @@
 import { useRef, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
-import { beginIssueCreate, finishIssueCreate, issueCreateState, subscribeIssueCreates } from "./issueCreateGuard.ts";
+import { beginIssueCreate, finishIssueCreate, issueCreateState, issueRepositoryName, subscribeIssueCreates } from "./issueCreateGuard.ts";
 import { useIssueOptions, type IssueCandidates } from "./useIssueOptions.ts";
 import { useWebT } from "../i18n/index.ts";
 import { keptPlace, unlessChanged, useKeptText } from "../ui-state/keptText.ts";
@@ -31,7 +31,8 @@ export type CreatedIssue = { number: number; url: string };
 
 /** `repository: null`: two texts for different ones came together (joinKept.ts), so the person has to choose. */
 type NewIssueDraft = { readonly title: string; readonly body: string; readonly repository: IssueRepository | null };
-const repositoryKey = (repository: IssueRepository) => JSON.stringify([repository.cwd, repository.host.toLowerCase(), repository.repository.toLowerCase()]);
+/** One repository in one folder. */
+const repositoryKey = (repository: IssueRepository) => JSON.stringify([repository.cwd, issueRepositoryName(repository)]);
 
 export function IssueCreatedNotice({ issue }: { issue: CreatedIssue }) {
   const t = useWebT();
@@ -93,7 +94,7 @@ export function NewIssueButton({ repositories, execute, onCreated, labelClassNam
     <Dialog open={open} onOpenChange={(next) => { if (!busy) { setOpen(next); if (!next) sequence.current++; } }}>
       <DialogPopup><DialogHeader><DialogTitle>{t("pullRequestPanel.issueNew")}</DialogTitle><DialogDescription>{t("pullRequestPanel.issueNewDescription")}</DialogDescription></DialogHeader>
         <DialogPanel><div className="space-y-3">
-          <label className="block text-xs">{t("pullRequestPanel.issueRepository")}<select disabled={busy} className="w-full rounded-sm border border-border bg-background p-2" value={wantedKey} onChange={(event) => choose(event.target.value)}>{repository ? null : <option value={wantedKey} disabled>{wanted ? `${wanted.title} · ${wanted.repository} (${t("pullRequestPanel.unavailableShort")})` : t("pullRequestPanel.issueChooseRepository")}</option>}{repositories.map((item) => <option key={repositoryKey(item)} value={repositoryKey(item)}>{item.title} · {item.repository}</option>)}</select></label>
+          <label className="block text-xs">{t("pullRequestPanel.issueRepository")}<select disabled={busy} className="w-full rounded-sm border border-border bg-background p-2" value={wantedKey} onChange={(event) => choose(event.target.value)}>{repository ? null : <option value={wantedKey} disabled>{wanted ? <>{wanted.title} · {wanted.repository} ({t("pullRequestPanel.unavailableShort")})</> : t("pullRequestPanel.issueChooseRepository")}</option>}{repositories.map((item) => <option key={repositoryKey(item)} value={repositoryKey(item)}>{item.title} · {item.repository}</option>)}</select></label>
           {wanted && !repository ? <p role="status" className="text-xs text-muted-foreground">{t("pullRequestPanel.issueRepositoryUnavailable")}</p> : null}
           <label className="block text-xs">{t("pullRequestPanel.issueTitle")}<input aria-label={t("pullRequestPanel.issueTitle")} className="w-full rounded-sm border border-border bg-background p-2" maxLength={1024} value={title} onChange={(event) => write({ title: event.target.value })} /></label>
           <label className="block text-xs">{t("pullRequestPanel.issueDescription")}<textarea aria-label={t("pullRequestPanel.issueDescription")} className="w-full rounded-sm border border-border bg-background p-2" maxLength={65536} value={body} onChange={(event) => write({ body: event.target.value })} /></label>
