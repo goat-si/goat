@@ -18,7 +18,7 @@ public struct TerminalView: View {
     @State private var showClose = false
     @State private var restartTarget: TerminalSessionItem?
     @State private var showCompose = false
-    @State private var keyboardVisible = false
+    @State private var keyboard = WorkspaceKeyboardState()
     @State private var focusRequest = 0.0
     @State private var terminalVisible = false
     @State private var captureSequence = 0.0
@@ -77,7 +77,7 @@ public struct TerminalView: View {
                     if viewModel.access.canOperate {
                         Button {
                             viewModel.browseMode.toggle()
-                            if viewModel.browseMode { keyboardVisible = false }
+                            if viewModel.browseMode { keyboard.handle(.didHide) }
                         } label: { Image(systemName: viewModel.browseMode ? "keyboard" : "eye") }
                         .accessibilityLabel(viewModel.browseMode ? t(.resumeTyping) : t(.browseMode))
                         .tint(palette.foreground.color)
@@ -92,11 +92,14 @@ public struct TerminalView: View {
                 if case .idle = viewModel.loadState { await viewModel.loadRoute() }
             }
             #if canImport(UIKit)
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-                keyboardVisible = true
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+                keyboard.handleShow(.willShow, note)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { note in
+                keyboard.handleShow(.didShow, note)
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-                keyboardVisible = false
+                keyboard.handle(.didHide)
             }
             #endif
             .onAppear { terminalVisible = true }
@@ -133,7 +136,7 @@ public struct TerminalView: View {
                 TerminalIssueSheet(opened: opened, threadID: viewModel.threadID)
             }
             .onChange(of: viewModel.browseMode) { _, browsing in
-                if browsing { keyboardVisible = false }
+                if browsing { keyboard.handle(.didHide) }
             }
             // RN `useTerminalExitNavigation`: no live terminal left, so the screen goes back to the thread.
             .onChange(of: viewModel.exitRequested) { _, exit in
@@ -270,7 +273,7 @@ public struct TerminalView: View {
             }
             Button {
                 viewModel.browseMode.toggle()
-                if viewModel.browseMode { keyboardVisible = false }
+                if viewModel.browseMode { keyboard.handle(.didHide) }
             } label: {
                 Label { Text(viewModel.browseMode ? t(.resumeTyping) : t(.browseMode)); Text(t(.scrollAndInspectWithoutTyping)) }
                     icon: { Image(systemName: viewModel.browseMode ? "keyboard" : "eye") }
@@ -455,7 +458,7 @@ public struct TerminalView: View {
                     Rectangle().fill(palette.border.color).frame(height: GoatTokens.Layout.borderWidth)
                 }
             } else {
-                if keyboardVisible {
+                if keyboard.isVisible {
                     TerminalKeyBar(viewModel: viewModel, showCompose: $showCompose, dismissKeyboard: dismissKeyboard)
                 } else if showsAttachVisibleOutput || (viewModel.access.canOperate && session.status.isInteractive) {
                     // RN iOS row while the keyboard is down (TerminalOverlayControls.tsx:276-310): Attach visible output
@@ -494,7 +497,7 @@ public struct TerminalView: View {
         }
         .overlay(alignment: .bottomTrailing) {
             // RN's floating 48×48 glass Show keyboard button (TerminalOverlayControls.tsx:356-380).
-            if viewModel.access.canOperate && !viewModel.browseMode && !showCompose && !keyboardVisible {
+            if viewModel.access.canOperate && !viewModel.browseMode && !showCompose && !keyboard.isVisible {
                 Button { focusRequest += 1 } label: {
                     Image(systemName: "keyboard")
                         .font(.system(size: 20))

@@ -5,6 +5,9 @@ import XCTest
 @MainActor
 final class Build31BotHistoryTests: XCTestCase {
     private func open(_ client: LiveGoatCoreClient) async -> GoatBotFullViewModel {
+        // A refresh waits two seconds for the lines between the new page and the old ones, and then shows them with a gap. Here it
+        // waits until they are there, however slow the Mac is. Build31BotRowsTests cover the gap.
+        client.threadOpens.timing.gapWait = .seconds(120)
         let model = Build31BotHost.model(client)
         model.loadPhase = .loading
         await model.loadChat(generation: model.generation)
@@ -15,11 +18,10 @@ final class Build31BotHistoryTests: XCTestCase {
         for _ in 0..<pages where model.hasOlderHistory && model.olderHistoryError == nil { await model.loadOlderHistory() }
     }
 
-    /// The rest of the short first page is read by itself. A refresh during that read shares its answer.
-    private func waitForTheRestOfTheFirstPage(_ model: GoatBotFullViewModel, _ host: Build31BotHost) async throws {
-        // discipline-allow: test-fixed-sleep polls the condition with a deadline; it never reads a result after a fixed wait
-        for _ in 0..<1_000 where host.reads.count < 2 || model.rows.count < 12 { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertGreaterThanOrEqual(model.rows.count, 12, "the first page is whole")
+    /// The rest of the short first page is read by itself, and only that read shows so many messages. A refresh during it shares its
+    /// answer.
+    private func waitForTheRestOfTheFirstPage(_ model: GoatBotFullViewModel, rows: Int = 12) async {
+        await waitUntilObserved("the rest of the first page", timeout: .seconds(120)) { model.rows.count >= rows }
     }
 
     private func texts(_ model: GoatBotFullViewModel) -> [String] { model.rows.map(\.text) }
@@ -42,8 +44,7 @@ final class Build31BotHistoryTests: XCTestCase {
         let host = Build31BotHost()
         host.addTurns(1...45, tools: 3)
         let model = await open(try await host.connect())
-        // discipline-allow: test-fixed-sleep polls the condition with a deadline; it never reads a result after a fixed wait
-        for _ in 0..<300 where host.reads.count < 2 || model.rows.count < 20 { try await Task.sleep(for: .milliseconds(10)) }
+        await waitForTheRestOfTheFirstPage(model, rows: 20)
         XCTAssertEqual(host.reads.compactMap { $0["limit"] as? Int }, [30, 100])
         for page in 1...4 where model.hasOlderHistory {
             let count = model.rows.count
@@ -60,7 +61,7 @@ final class Build31BotHistoryTests: XCTestCase {
         host.addTurns(1...45)
         let client = try await host.connect()
         let first = await open(client)
-        try await waitForTheRestOfTheFirstPage(first, host)
+        await waitForTheRestOfTheFirstPage(first)
         // The phone keeps the lines of every page it read while the chat was open.
         for number in 46...60 {
             host.addTurns(number...number)
@@ -112,7 +113,7 @@ final class Build31BotHistoryTests: XCTestCase {
             let host = Build31BotHost()
             host.addTurns(1...12)
             let model = await open(try await host.connect())
-            try await waitForTheRestOfTheFirstPage(model, host)
+            await waitForTheRestOfTheFirstPage(model)
             if readsBack { await readBack(model) }
             host.addTurns(13...50)
             await model.refreshCurrentChat()
@@ -130,7 +131,7 @@ final class Build31BotHistoryTests: XCTestCase {
         host.addTurns(1...12)
         let client = try await host.connect()
         let model = await open(client)
-        try await waitForTheRestOfTheFirstPage(model, host)
+        await waitForTheRestOfTheFirstPage(model)
         let taken = expectation(description: "the page was taken"), mayAnswer = DispatchSemaphore(value: 0)
         host.onNextPageTaken = {
             taken.fulfill()
@@ -149,8 +150,7 @@ final class Build31BotHistoryTests: XCTestCase {
         mayAnswer.signal()
         await earlier.value
         await later.value
-        // discipline-allow: test-fixed-sleep polls the condition with a deadline; it never reads a result after a fixed wait
-        for _ in 0..<1_000 where model.rows.last?.text != "A50 is done." { try await Task.sleep(for: .milliseconds(10)) }
+        await waitUntilObserved("the chat catches up", timeout: .seconds(120)) { model.rows.last?.text == "A50 is done." }
         XCTAssertGreaterThan(host.reads.count, reads, "the chat read once more by itself")
         assertUnbroken(model, upTo: 50)
         await readBack(model)
@@ -168,7 +168,7 @@ final class Build31BotHistoryTests: XCTestCase {
         let host = Build31BotHost()
         host.addTurns(1...12)
         let model = await open(try await host.connect())
-        try await waitForTheRestOfTheFirstPage(model, host)
+        await waitForTheRestOfTheFirstPage(model)
         await readBack(model)
         host.addTurns(13...220)
         await model.refreshCurrentChat()
