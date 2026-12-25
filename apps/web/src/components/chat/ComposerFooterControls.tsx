@@ -6,7 +6,7 @@ import type {
   RuntimeMode,
 } from "@goat2/contracts";
 import { createModelSelection } from "@goat2/client/runtime/shared/model";
-import { CheckIcon, CodeIcon, PencilRulerIcon } from "~/components/solar";
+import { CheckIcon, CodeIcon, PencilRulerIcon, PinIcon } from "~/components/solar";
 import { type ComponentProps, memo } from "react";
 import { cn } from "~/lib/utils";
 
@@ -20,6 +20,9 @@ import { resolveModelPickerSelectedModel } from "./ProviderModelPicker.logic";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 import { runtimeModeConfig } from "./runtimeModeConfig";
 import { useComposerMenuState } from "./useComposerMenuState";
+import { createSkillChipAttrs } from "../../composer/composerChipNodes.tsx";
+import type { ComposerEditorHandle } from "../../composer/ComposerPromptEditor.tsx";
+import { draftHasSkill, type PinnedSkill } from "../../composer/pinnedSkills.ts";
 import "../../i18n/groups/composerView.ts";
 import { useWebT } from "../../i18n/index.ts";
 
@@ -160,6 +163,39 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
     </>
   );
 });
+
+/** The skills a person pinned in the `/` menu (#6316): a click puts one in the draft. Plain controls like their neighbours:
+ * no border and no fill at rest. A composer too narrow for them leaves them to the menu, where they stand first. */
+export function ComposerPinnedSkillChips({ skills, editorRef }: { readonly skills: ReadonlyArray<PinnedSkill>; readonly editorRef: { readonly current: ComposerEditorHandle | null } }) {
+  const t = useWebT();
+  if (skills.length === 0) return null;
+  return (
+    <div role="group" aria-label={t("composer.pinnedSkills")} data-pinned-skills="" className="flex min-w-0 items-center gap-0.5 overflow-hidden @max-[560px]/composer-surface:hidden">
+      {skills.map((skill) => (
+        <ComposerControl
+          key={skill.id}
+          size="sm"
+          type="button"
+          className="min-w-0 max-w-36 shrink"
+          aria-label={t("composer.insertPinnedSkill", { name: skill.label })}
+          data-pinned-skill={skill.name}
+          // The caret stays where the skill goes.
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            const editor = editorRef.current;
+            if (!editor) return;
+            const attrs = createSkillChipAttrs(skill.name, skill.label);
+            if (draftHasSkill(editor.getValue(), attrs.source)) editor.focus();
+            else editor.insertChips([{ type: "composer-skill", attrs }]);
+          }}
+        >
+          <ComposerControlIcon icon={PinIcon} size="sm" className="size-3.5" />
+          <span className="min-w-0 truncate">{skill.label}</span>
+        </ComposerControl>
+      ))}
+    </div>
+  );
+}
 
 export const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(props: {
   voiceControl?: ComposerVoiceButtonProps | undefined;

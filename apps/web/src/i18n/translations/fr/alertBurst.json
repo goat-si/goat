@@ -1,0 +1,7 @@
+{
+  "alertBurst.dismiss": "Fermer",
+  "alertBurst.mute": "Mettre en sourdine 1 h",
+  "alertBurst.muted": "{name} est en sourdine jusqu'à {time}. Les demandes qui vous attendent vous parviennent toujours.",
+  "alertBurst.offer": "{name} a envoyé {count} alertes en une minute.",
+  "alertBurst.unmute": "Réactiver"
+}
