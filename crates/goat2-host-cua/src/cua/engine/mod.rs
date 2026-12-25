@@ -125,6 +125,7 @@ mod expected_change;
 mod final_frame;
 mod find_text;
 mod foreground_mark;
+mod foreign_input;
 mod gate;
 mod guards;
 mod hover;
@@ -510,6 +511,7 @@ struct Inner {
     /// Active per-window foreground leases acquired via a successful `bring_to_front`, cleared on
     /// `end_foreground`, turn end, stop/pause/revoke, or target drop (`D017`).
     foreground_window_leases: HashSet<(ThreadId, RunId, u64)>,
+    foreign: foreign_input::ForeignInputs,
     /// The engine's slot, here so dropping a target ends its hold.
     foreground_mark: foreground_mark::ForegroundSlot,
     /// Set while the silent-freeze recovery raises a window: that raise is no foreground hold.

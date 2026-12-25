@@ -210,6 +210,9 @@ impl CuaAppEngine {
         if let Ok(pid32) = u32::try_from(pid) {
             self.promote_live_target(&ctx.thread, pid32, window_id);
         }
+        inner
+            .foreign
+            .note_input(pid, foreign_input::InputSource::Thread(ctx.thread.clone()));
         for bound in inner.bound.values_mut().filter(|b| b.pid == pid) {
             bound.browser_surface.clear();
             bound.frames_outdated = true;
@@ -318,6 +321,7 @@ impl CuaAppEngine {
                 .resolve_element(&element)
                 .map(str::to_owned)
         };
+        inner.foreign.check(&ctx.thread, bound, TOOL, args)?;
         crate::cua::desktop::browser_surface::guard(bound, TOOL, args, &resolve)?;
         let stale = || {
             refused(

@@ -120,6 +120,7 @@ impl CuaAppEngine {
                 bound: HashMap::new(),
                 foreground_ended: HashSet::new(),
                 foreground_window_leases: HashSet::new(),
+                foreign: Default::default(),
                 foreground_mark: foreground_mark.clone(),
                 quiet_raise: false,
                 last_input: HashMap::new(),

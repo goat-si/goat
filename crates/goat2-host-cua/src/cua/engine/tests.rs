@@ -43,6 +43,7 @@ include!("tests/respawn_cap_tests.rs");
 include!("tests/front_modal_tests.rs");
 include!("tests/front_reply_tests.rs");
 include!("tests/panel_return_tests.rs");
+include!("tests/foreign_input_tests.rs");
 include!("tests/escape_tap_tests.rs");
 include!("tests/ax_privacy_tests.rs");
 include!("tests/clipboard_owner_tests.rs");

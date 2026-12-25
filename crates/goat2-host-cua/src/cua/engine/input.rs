@@ -108,6 +108,7 @@ impl CuaAppEngine {
                 observations: obs_map,
                 cell_trackers,
                 generation,
+                foreign,
                 ..
             } = inner;
             let observations = obs_map.entry(ctx.thread.clone()).or_default();
@@ -136,6 +137,7 @@ impl CuaAppEngine {
                 .get_mut(&key)
                 .ok_or_else(super::errors_redaction::not_bound)?;
             bound.apply_input_guard_policy(Some(strict_guards));
+            foreign.check(&ctx.thread, bound, tool, args_map)?;
             let has_coordinate_args = [
                 "x",
                 "y",
