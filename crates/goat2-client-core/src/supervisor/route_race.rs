@@ -71,6 +71,8 @@ impl ActiveSocketFence {
 #[derive(Debug, Default)]
 struct HostRouteState {
     fence: ActiveSocketFence,
+    /// The active socket is under a check after a wake or a path change: nothing protects it.
+    suspect: bool,
     sticky: Option<StickyWinner>,
     cooldowns: BTreeMap<String, u64>,
     refused_routes: BTreeSet<String>,
@@ -367,6 +369,7 @@ impl RouteRaceEngine {
         };
 
         if host.fence.active_socket_id.is_some()
+            && !host.suspect
             && !should_replace_sticky(
                 host.sticky.as_ref(),
                 &candidate,
@@ -419,7 +422,7 @@ impl RouteRaceEngine {
             return Some((true, failed_route));
         }
         if let Some(candidate) = host.fence.racing_sockets.remove(socket_id) {
-            if host.fence.active_socket_id.is_some() {
+            if host.fence.active_socket_id.is_some() && !host.suspect {
                 host.cooldowns.insert(
                     candidate.route_id.clone(),
                     now_ms.saturating_add(self.better_route_cooldown_ms),
@@ -458,6 +461,59 @@ impl RouteRaceEngine {
             delay_ms: 0,
             is_race: false,
         })
+    }
+
+    pub(crate) fn set_suspect(&mut self, environment_id: &str, suspect: bool) {
+        if let Some(host) = self.hosts.get_mut(environment_id) {
+            host.suspect = suspect;
+        }
+    }
+
+    /// The dial that may replace the active socket: the relay route if there is one, because its dial races the direct
+    /// addresses too, else the best direct route. The current route counts as well: a new socket on it can work.
+    pub(crate) fn plan_replacement(
+        &mut self,
+        environment_id: &str,
+        preference: RoutePreference,
+        now_ms: u64,
+    ) -> Option<PlannedRaceLeg> {
+        let candidate = {
+            let host = self.hosts.get(environment_id)?;
+            let pool: Vec<RouteCandidate> = host.route_pool.values().cloned().collect();
+            let eligible = filter_and_sort_candidates(&pool, host, preference, now_ms);
+            eligible
+                .iter()
+                .find(|c| !c.route_kind.is_direct())
+                .or_else(|| eligible.first())
+                .cloned()?
+        };
+        let socket_id = self.allocate_socket_id(environment_id);
+        let host = self.hosts.get_mut(environment_id)?;
+        host.fence
+            .racing_sockets
+            .insert(socket_id.clone(), candidate.clone());
+        Some(PlannedRaceLeg {
+            socket_id,
+            candidate,
+            delay_ms: 0,
+            is_race: true,
+        })
+    }
+
+    /// Takes one dial out of the race without a cooldown for its route.
+    pub(crate) fn withdraw_racing_socket(&mut self, environment_id: &str, socket_id: &str) -> bool {
+        self.hosts
+            .get_mut(environment_id)
+            .is_some_and(|host| host.fence.racing_sockets.remove(socket_id).is_some())
+    }
+
+    /// Hosts with a dial on its way.
+    pub(crate) fn racing_hosts(&self) -> BTreeSet<String> {
+        self.hosts
+            .iter()
+            .filter(|(_, host)| !host.fence.racing_sockets.is_empty())
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// Close all sockets fenced for `environment_id` and clear sticky winner.

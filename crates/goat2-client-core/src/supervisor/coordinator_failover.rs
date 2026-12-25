@@ -501,7 +501,7 @@ impl ConnectionSupervisor {
         }
     }
 
-    fn resolve_effective_home_hub_id(&self) -> Option<String> {
+    pub(crate) fn resolve_effective_home_hub_id(&self) -> Option<String> {
         if self.hub_failover_enabled
             && let Some(active) = self.hub_failover.state().active_hub_id.clone()
         {
