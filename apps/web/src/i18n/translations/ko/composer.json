@@ -11,7 +11,7 @@
   "composer.actions.envDisconnected": "환경 연결이 끊겼어요",
   "composer.actions.full": "전체",
   "composer.actions.implement": "구현",
-  "composer.actions.implementNewThread": "새 스레드에서 구현",
+  "composer.actions.implementNewThread": "새 대화에서 구현",
   "composer.actions.implementationActions": "구현 작업",
   "composer.actions.interrupt": "중단",
   "composer.actions.keepFull": "전체 유지",

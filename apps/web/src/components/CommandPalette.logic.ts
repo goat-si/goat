@@ -36,6 +36,7 @@ import { formatRelativeTimeLabel } from "../timestampFormat";
 import { type Project, type SidebarThreadSummary, type Thread } from "../types";
 import { isSidebarSubagentThread } from "./Sidebar.logic";
 import { webT } from "../i18n/index.ts";
+import { withCurrentKoreanWords } from "../palette/formerKoreanWords.ts";
 
 export const RECENT_THREAD_LIMIT = 12;
 export const ITEM_ICON_CLASS = "size-4 text-icon-muted";
@@ -635,9 +636,13 @@ export function filterCommandPaletteGroups(input: {
   }
 
   const now = input.now ?? Date.now();
+  const currentWords = withCurrentKoreanWords(searchQuery);
+  const currentWordsQuery = currentWords === null ? null : foldSearchQuery(currentWords);
   const ranked = rankSearchGroups(
     searchableGroups.map((group) => ({ group, items: group.items })),
-    (item, options) => rankPaletteItem(item, normalizedQuery, now, options),
+    (item, options) =>
+      rankPaletteItem(item, normalizedQuery, now, options) ??
+      (currentWordsQuery === null || item.threadSearch ? null : rankPaletteItem(item, currentWordsQuery, now, options)),
   );
   const threadsMatch = ranked.some(({ group }) => group.value === "threads-search");
   const groups = ranked.map(({ group, ranked }): CommandPaletteGroup => {
