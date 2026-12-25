@@ -409,6 +409,45 @@ describe("TeamRoutinesPanel", () => {
     client.close();
   });
 
+  it("keeps what was written after a team routine was sent", async () => {
+    const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+    let done = () => {};
+    const show = async (open: boolean) => {
+      act(() => root?.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>{open
+        ? <TeamRoutinesPanel catalog={catalogWith()} routines={[]} bots={[]} locale="en" onCreateScheduledRoutine={() => new Promise((resolve) => { done = () => resolve({ ok: true }); })} onToggleEnabled={async () => ({ ok: true })} onRunNow={async () => ({ ok: true })} onDeleteScheduledRoutine={async () => ({ ok: true })} />
+        : null}</HostProvider>));
+      await settle();
+    };
+    root = createRoot(container);
+    await show(true);
+    await click(button("New team routine"));
+    change(field("Routine name"), "First");
+    change(field<HTMLTextAreaElement>("Step instructions"), "Do it");
+    await submitBuilder();
+    await show(false);
+    await show(true);
+    change(field("Routine name"), "Second");
+    done();
+    await settle();
+    expect(field("Routine name").value).toBe("Second");
+    client.close();
+  });
+
+  it("does not read the list of routines again for every letter typed into the builder", async () => {
+    const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+    let passes = 0;
+    const routines = new Proxy([routine()], { get(target, key, receiver) { if (key === Symbol.iterator) passes += 1; return Reflect.get(target, key, receiver) as unknown; } });
+    root = createRoot(container);
+    act(() => root?.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><TeamRoutinesPanel catalog={catalogWith()} routines={routines} bots={[]} locale="en" onCreateScheduledRoutine={async () => ({ ok: true })} onToggleEnabled={async () => ({ ok: true })} onRunNow={async () => ({ ok: true })} onDeleteScheduledRoutine={async () => ({ ok: true })} /></HostProvider>));
+    await settle();
+    await click(button("New team routine"));
+    const before = passes;
+    for (const text of ["R", "Re", "Rel"]) change(field("Routine name"), text);
+    expect(field("Routine name").value).toBe("Rel");
+    expect(passes - before).toBe(0);
+    client.close();
+  });
+
   it("shows that a step's bot is gone and saves nothing for it until the person chooses", async () => {
     const onCreate = vi.fn(async (_input: CreateRoutineInput) => ({ ok: true as const }));
     const show = (bots: TeamRoutinesPanelProps["bots"]) => act(() => root?.render(<TeamRoutinesPanel catalog={catalogWith()} routines={[]} bots={bots} locale="en" onCreateScheduledRoutine={onCreate} onToggleEnabled={async () => ({ ok: true })} onRunNow={async () => ({ ok: true })} onDeleteScheduledRoutine={async () => ({ ok: true })} />));

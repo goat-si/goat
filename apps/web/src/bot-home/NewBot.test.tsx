@@ -426,6 +426,29 @@ describe("NewBotDialog closed by accident", () => {
   });
 });
 
+it("keeps what was typed for the next bot while the first one is still being created", async () => {
+  const { port } = makePort(multiProviderEntries());
+  let done = (_result: unknown) => {};
+  const { client } = makeClient(vi.fn(() => new Promise((resolve) => { done = resolve; })) as never);
+  const dialog = () => {
+    cleanup?.();
+    return render(
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        <ProvidersProvider port={port}><NewBotDialog onClose={() => {}} onCreated={vi.fn()} initial={{ modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" } as never }} /></ProvidersProvider>
+      </HostProvider>,
+    );
+  };
+  const nameInput = (root: HTMLElement) => root.querySelector<HTMLInputElement>('input[aria-label="Name"]')!;
+  let host = dialog();
+  act(() => setInputValue(nameInput(host), "First"));
+  await act(async () => host.querySelector<HTMLElement>('[role="button"][aria-label="Create bot"]')!.click());
+  host = dialog();
+  act(() => setInputValue(nameInput(host), "Second"));
+  await act(async () => done({ ok: true, value: { botId: "bot-1" } }));
+  host = dialog();
+  expect(nameInput(host).value).toBe("Second");
+});
+
 describe("NewBotDialog one-step creation (S2e)", () => {
   it("shows name and face up front and folds Purpose and Model under More options with defaults filled in", async () => {
     const { port } = makePort(multiProviderEntries());

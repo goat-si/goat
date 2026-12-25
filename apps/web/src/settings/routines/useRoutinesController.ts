@@ -25,7 +25,7 @@ import {
   type WebhookSecretRotateResult,
   type WebhookTestEventResult,
 } from "./webhookPresets.ts";
-import { keptPlace, useKeptText } from "../../ui-state/keptText.ts";
+import { keptPlace, readKept, useKeptText } from "../../ui-state/keptText.ts";
 import { routineFormPlace } from "./routineFormPlace.ts";
 import { createWebhookControllerActions } from "./webhookControllerActions.ts";
 import {
@@ -130,10 +130,9 @@ export function useRoutinesController({
   const [selectedRoutineId, setSelectedRoutineId] = useState<string | null>(null);
   // The form that was open when the page was left: with something in it, it is open again on return.
   const [leftForm, setLeftForm] = useKeptText<{ readonly template: RoutineStarterTemplate | null }>(keptPlace("open-routine-form"));
-  const [leftDraft] = useKeptText<object>(routineFormPlace(null, leftForm?.template?.id ?? null));
-  const reopen = draftBotThreadId === null && leftForm !== undefined && leftDraft !== undefined;
+  const [reopen] = useState(() => draftBotThreadId === null && leftForm !== undefined && readKept(hostClient, routineFormPlace(null, leftForm.template?.id ?? null)) !== undefined);
   const [createOpen, setCreateOpen] = useState(draftBotThreadId !== null || reopen);
-  const [selectedTemplate, setSelectedTemplate] = useState<RoutineStarterTemplate | null>(reopen ? leftForm.template : null);
+  const [selectedTemplate, setSelectedTemplate] = useState<RoutineStarterTemplate | null>(reopen ? leftForm?.template ?? null : null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   // The draft's bot can resolve after mount (reload restores Routines before bots load): open the form bound to it.

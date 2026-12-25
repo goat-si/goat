@@ -10,7 +10,8 @@ import { machineScopedClient } from "../host/machineScopedClient.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import { remoteBotsClient } from "../host/remoteBotsClient.ts";
 import { OfflineTransport } from "../host/transport.ts";
-import { keptPlace, keptStoreOf, unlessChanged, useKeptText, type KeepText } from "./keptText.ts";
+import { joinKept } from "./joinKept.ts";
+import { createKeptStore, keptPlace, keptStoreOf, unlessChanged, useKeptText, type KeepText } from "./keptText.ts";
 
 let root: Root;
 let container: HTMLElement;
@@ -86,6 +87,25 @@ it("leaves the next owner's text alone when something of the one before ends lat
   keptStoreOf(before).update(place, unlessChanged<unknown>("sent by a"));
   expect(keptStoreOf(before).get(place)).toBeUndefined();
   expect(keptStoreOf(now).get(place)).toBe("typed by b");
+});
+
+it("drops a sent text that was joined to an earlier one meanwhile, and nothing else", () => {
+  const place = keptPlace("issue-comment", 7);
+  const unconfirmed = keptStoreOf(newClient());
+  const owner = keptStoreOf(newClient("owner-a"));
+  const send = (more?: string) => {
+    unconfirmed.update(place, () => undefined);
+    owner.update(place, () => "earlier");
+    const store = createKeptStore<unknown>();
+    store.update(place, () => "sent");
+    store.moveTo(owner, joinKept);
+    expect(owner.get(place)).toBe("earlier\n\nsent");
+    if (more) owner.update(place, () => more);
+    store.update(place, unlessChanged<unknown>("sent"));
+    return owner.get(place);
+  };
+  expect(send()).toBe("earlier");
+  expect(send("earlier\n\nsent, and more")).toBe("earlier\n\nsent, and more");
 });
 
 it("treats a page scoped to another machine as the same session", () => {

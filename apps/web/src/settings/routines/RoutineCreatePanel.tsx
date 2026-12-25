@@ -374,7 +374,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
           ...(trimmedGateScript.length > 0 && gateTimeoutMs !== null ? { gateTimeoutMs } : {}),
         });
         if (result.ok) {
-          form.clear();
+          form.sent();
           setWebhookSecret("");
           setWebhookSecretError(null);
           setWebhookFilterError(null);

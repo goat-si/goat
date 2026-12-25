@@ -92,3 +92,37 @@ it("opens a half-filled form again after the page was left, without its signing 
   await show(true);
   expect(container.querySelector("form")!.textContent).toBe(answered);
 });
+
+it("keeps what was written after a routine was sent, and drops what was sent", async () => {
+  const answers: Array<() => void> = [];
+  const store = { listRoutines: async () => ({ ok: true, routines: [] }), createRoutine: () => new Promise((resolve) => answers.push(() => resolve({ ok: true }))) } as unknown as RoutinesStorePort;
+  const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  end = () => { act(() => root.unmount()); client.close(); container.remove(); };
+  const show = async (open: boolean) => {
+    await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>{open ? <RoutinesSettingsMain store={store} /> : null}</HostProvider>));
+    await flush();
+  };
+  const title = () => container.querySelector<HTMLInputElement>('input[name="routineTitle"]');
+  const send = async () => { await act(async () => container.querySelector<HTMLButtonElement>('button[type="submit"]')?.click()); await flush(); };
+  const answer = async () => { await act(async () => answers.shift()!()); await flush(); };
+  await show(true);
+  await act(async () => findButton(container, "Create routine")?.click());
+  await act(async () => { setNativeValue(title()!, "First"); });
+  await act(async () => { setNativeValue(container.querySelector<HTMLTextAreaElement>('textarea[name="routinePrompt"]')!, "Do it"); });
+  await send();
+  await show(false);
+  await show(true);
+  await act(async () => { setNativeValue(title()!, "Second"); });
+  await answer();
+  expect(title()?.value).toBe("Second");
+  await send();
+  await show(false);
+  await answer();
+  await show(true);
+  expect(title()).toBeNull();
+  await act(async () => findButton(container, "Create routine")?.click());
+  expect(title()?.value).toBe("");
+});

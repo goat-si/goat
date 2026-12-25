@@ -44,8 +44,8 @@ function mount() {
 }
 
 const target = (thread: string) => scopeThreadRef("env" as EnvironmentId, thread as ThreadId);
-const view = (thread: string, files: ReturnType<typeof filesOf>) => (
-  <AnnotatableCodeView codeViewKey="k" files={files} pendingFiles={[]} sectionId="branch" sectionTitle="Branch"
+const view = (thread: string, files: ReturnType<typeof filesOf>, pending: ReadonlyArray<ReturnType<typeof filesOf>[number]["fileDiff"]> = []) => (
+  <AnnotatableCodeView codeViewKey="k" files={files} pendingFiles={pending} sectionId="branch" sectionTitle="Branch"
     composerDraftTarget={target(thread)} className="h-full overflow-auto" options={{ diffStyle: "unified" }}
     renderHeaderFilenameSuffix={() => null} renderHeaderPrefix={() => null} onRevealSearchMatch={() => {}} />
 );
@@ -102,4 +102,18 @@ it("asks for a new line when the commented lines changed, and drops the text onl
   await expect.element(page.getByText("Why two?")).toBeVisible();
   await page.getByRole("button", { name: "Discard draft" }).click();
   await expect.poll(() => row.textContent?.includes("Why two?")).toBe(false);
+});
+
+it("keeps the comment while its file is still loading, also when other files are there already", async () => {
+  const { row, show } = mount();
+  const files = filesOf(patchOf("src/a.ts", "const a = 2;"));
+  await show(view("t-5", files));
+  await comment(row, "Why two?");
+  const others = filesOf(patchOf("src/other.ts", "const z = 1;"));
+  await show(view("t-5", others, files.map((file) => file.fileDiff)));
+  await expect.poll(() => row.querySelector("diffs-container")).not.toBeNull();
+  // Not known yet is not gone: nothing asks for a new line.
+  expect(row.textContent).not.toContain("Select a current line for this draft.");
+  await show(view("t-5", files));
+  await expect.element(box()).toHaveValue("Why two?");
 });

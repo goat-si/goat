@@ -947,6 +947,65 @@ describe("Settings > Memory UI (Memory v2 + backward compatibility)", () => {
     expect(container.querySelector("[data-memory-editor]")).toBeNull();
   });
 
+  /** Holds what the page sends of one kind until it is let go. */
+  const holdFrames = (fake: { send(frame: never): void }, type: string) => {
+    const held: Array<() => void> = [];
+    const send = fake.send.bind(fake) as (frame: { type: string; path?: string }) => void;
+    let holding = true;
+    vi.spyOn(fake as { send(frame: { type: string }): void }, "send").mockImplementation((frame) => {
+      if (holding && frame.type === type) held.push(() => send(frame)); else send(frame);
+    });
+    return async () => { holding = false; await act(async () => { for (const go of held.splice(0)) go(); }); };
+  };
+  const openFile = async (container: HTMLElement, name: string) => { await act(async () => { findButtonContaining(container, name)?.click(); }); };
+  const twoEdits = async () => {
+    const page = await renderMemoryPage("memory");
+    const { container } = page;
+    for (const [file, line] of [["MEMORY.md", "Mine for MEMORY"], ["USER.md", "Mine for USER"]] as const) {
+      await openFile(container, file);
+      await waitForCondition(() => expect(findButton(container, "Edit")).toBeTruthy());
+      await openEditor(container);
+      await act(async () => { setEditorMarkdown(container, getEditorMarkdown(container) + "\n- " + line + "\n"); });
+    }
+    return page;
+  };
+
+  it("shows a late conflict only on the file it is about", async () => {
+    const { container, fake, memory } = await twoEdits();
+    memory?.simulateRemoteEdit("USER.md", "# User Preferences\n\n- From another device\n", "ui");
+    const answer = holdFrames(fake as never, "memory_write_file");
+    await act(async () => { findButton(container, "Done")?.click(); });
+    await openFile(container, "MEMORY.md");
+    await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("Mine for MEMORY"));
+    await answer();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(container.querySelector("[data-memory-conflict-banner]")).toBeNull();
+    expect(getEditorMarkdown(container)).toContain("Mine for MEMORY");
+    // The other file still has its edit, and says there what happened.
+    await openFile(container, "USER.md");
+    await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("Mine for USER"));
+    await act(async () => { findButton(container, "Done")?.click(); });
+    await waitForCondition(() => expect(container.querySelector("[data-memory-conflict-banner]")).not.toBeNull());
+  });
+
+  it("never takes the text of one file into the edit of another one that is still being read", async () => {
+    const { container, fake } = await twoEdits();
+    const read = holdFrames(fake as never, "memory_read_file");
+    // USER.md is open. MEMORY.md is chosen and not read yet, but its edit is here already.
+    await openFile(container, "MEMORY.md");
+    if (container.querySelector("[data-memory-editor]")) {
+      await act(async () => { setEditorMarkdown(container, getEditorMarkdown(container) + "\n- typed too early\n"); });
+    }
+    await read();
+    await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("Mine for MEMORY"));
+    expect(getEditorMarkdown(container)).not.toContain("Mine for USER");
+    await act(async () => { findButton(container, "Done")?.click(); });
+    await waitForCondition(() => expect(container.querySelector("[data-memory-editor]")).toBeNull());
+    expect(container.textContent).toContain("Mine for MEMORY");
+    await openFile(container, "USER.md");
+    await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("Mine for USER"));
+  });
+
   it("renders Korean locale cleanly across the page and its views with zero forbidden jargon or em-dashes", async () => {
     setWebLocaleForTest("ko");
     const { container } = await renderMemoryPage("memory");

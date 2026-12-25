@@ -154,3 +154,27 @@ it("keeps a review comment for its environment and answer when the question is c
   await expect.element(comment).toHaveValue("After the freeze");
   client.close();
 });
+
+it("keeps a comment that was written after a review was sent", async () => {
+  let done = (_ok: boolean) => {};
+  const load = async () => ({ deployments: [], pendingReviews: [{ runId: 7, environments: [{ id: 4, name: "production" }], canApprove: true }], truncated: false });
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+  const show = (head: string) => root!.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><Deployments key={head} place="pr-1" load={load} review={() => new Promise((resolve) => { done = resolve; })} /></HostProvider>);
+  const comment = page.getByRole("textbox", { name: "Comment (optional)" });
+  const open = async (head: string) => {
+    show(head);
+    await page.getByText("Deployments", { exact: true }).click();
+    await page.getByRole("button", { name: "Approve" }).click();
+  };
+  await open("a");
+  await comment.fill("Sent");
+  (page.getByRole("button", { name: "Confirm approval" }).element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
+  await open("b");
+  await comment.fill("Written later");
+  done(true);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await expect.element(comment).toHaveValue("Written later");
+  client.close();
+});

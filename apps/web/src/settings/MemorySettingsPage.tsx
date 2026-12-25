@@ -98,7 +98,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
   const [editedPath, keepEditedPath] = useKeptText<string>(keptPlace("memory-edited-file", node));
   const [selectedPath, setSelectedPath] = useState<string | null>(editedPath ?? null);
 
-  const [activeFile, setActiveFile] = useState<MemoryFileDocument | null>(null);
+  const [readFile, setActiveFile] = useState<MemoryFileDocument | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
@@ -115,6 +115,9 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
     setEditBaseRevision(keptEdit.baseRevision);
     setEditBaseContent(keptEdit.baseContent);
   }
+  // While the chosen file is still being read, the one before it is no longer the file that is edited: its editor would
+  // take text for the chosen file, and a save would go to the one before.
+  const activeFile = editing && readFile?.path !== selectedPath ? null : readFile;
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [editConflict, setEditConflict] = useState<MemoryEditConflict | null>(null);
@@ -200,7 +203,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
   const historyReqSeq = useRef(0);
   const promptReqSeq = useRef(0);
   const selectedPathRef = useLatestRef(selectedPath);
-  const activeFileRef = useLatestRef(activeFile);
+  const activeFileRef = useLatestRef(readFile);
   const keptEditRef = useLatestRef(keptEdit);
   const filesRef = useLatestRef(files);
 
@@ -448,20 +451,23 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
       memoryTransport,
     ).then((outcome) => {
       setSavingEdit(false);
+      // Another file is open by now: what went wrong is not about it. The edit still waits with its own file.
+      const open = selectedPathRef.current === path;
       if (!outcome.ok) {
-        setEditError(outcome.message);
+        if (open) setEditError(outcome.message);
         return;
       }
       if (outcome.value.status === "ok") {
         // Only what was saved goes; another file may be open by now.
         keepEdit((edit) => (edit?.text === content ? undefined : edit));
         keepEditedPath((edited) => (edited === path ? undefined : edited));
-        if (selectedPathRef.current === path) clearEditorState();
+        if (open) clearEditorState();
         setFilesReloadNonce((n) => n + 1);
         setFileReloadNonce((n) => n + 1);
         setHistoryReloadNonce((n) => n + 1);
         return;
       }
+      if (!open) return;
       if (outcome.value.status === "conflict") {
         setEditConflict({
           currentRevision: outcome.value.currentRevision,

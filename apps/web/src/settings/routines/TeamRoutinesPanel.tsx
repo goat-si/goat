@@ -4,7 +4,7 @@ import { HostErrorText } from "../../i18n/HostErrorText";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { useWebT, type WebLocale } from "../../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
-import { keptPlace, useKeptForm, useKeptText } from "../../ui-state/keptText.ts";
+import { keptPlace, readKept, useKeptForm } from "../../ui-state/keptText.ts";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 import {
   CARD_STYLE,
@@ -543,7 +543,7 @@ function TeamRoutineBuilder({ bots, existingIds, onCreateScheduledRoutine, onClo
           setError(result.message || t("settings.routines.team.actionFailed"));
           return;
         }
-        form.clear();
+        form.sent();
         onClose();
       } catch {
         setError(t("settings.routines.team.actionFailed"));
@@ -781,8 +781,7 @@ export function TeamRoutinesPanel({
   }
   const catalogState = useSyncExternalStore(bound.resource.subscribe, bound.resource.getSnapshot);
   // A half-written team routine opens the builder on it again.
-  const [keptBuilder] = useKeptText<TeamRoutineForm>(TEAM_ROUTINE_PLACE);
-  const [builderOpen, setBuilderOpen] = useState(keptBuilder !== undefined);
+  const [builderOpen, setBuilderOpen] = useState(() => readKept(hostClient, TEAM_ROUTINE_PLACE) !== undefined);
 
   const displays: readonly TeamRoutineDisplay[] = (() => {
     const referencedByFileId = new Map<string, RoutineEntry[]>();

@@ -30,12 +30,18 @@ export interface KeptStore<T> {
 
 export function createKeptStore<T>(): KeptStore<T> {
   let movedTo: KeptStore<T> | null = null;
+  /** The places whose text was joined to one the heir had. */
+  const joins = new Map<string, { readonly earlier: T; readonly moved: T; readonly joined: T }>();
   const entries = new Map<string, T>();
   const listeners = new Set<() => void>();
   return {
     get: (place) => (movedTo ? movedTo.get(place) : entries.get(place)),
     update: (place, change) => {
-      if (movedTo) return movedTo.update(place, change);
+      if (movedTo) {
+        const join = joins.get(place);
+        // What was sent from here went, so only the earlier text is left of the two.
+        return movedTo.update(place, (current) => (join && current === join.joined && change(join.moved) === undefined ? join.earlier : change(current)));
+      }
       const current = entries.get(place);
       const next = change(current);
       if (next === current) return;
@@ -49,7 +55,12 @@ export function createKeptStore<T>(): KeptStore<T> {
     },
     moveTo: (heir, join) => {
       if (movedTo) return;
-      for (const [place, moved] of entries) heir.update(place, (earlier) => (earlier === undefined ? moved : join(place, earlier, moved)));
+      for (const [place, moved] of entries) heir.update(place, (earlier) => {
+        if (earlier === undefined) return moved;
+        const joined = join(place, earlier, moved);
+        joins.set(place, { earlier, moved, joined });
+        return joined;
+      });
       entries.clear();
       movedTo = heir;
       for (const listener of [...listeners]) listener();
@@ -120,7 +131,13 @@ export function useKeptText<T>(place: string): readonly [T | undefined, KeepText
 
 /** For the end of a save or send: forgets the text only while it is still what was sent. */
 export function unlessChanged<T>(sent: T | undefined): (current: T | undefined) => T | undefined {
-  return (current) => (current === sent ? undefined : current);
+  // The same text may have been written once more, or put together again from its fields.
+  return (current) => (current === sent || JSON.stringify(current) === JSON.stringify(sent) ? undefined : current);
+}
+
+/** What is kept for `place` now, for a page that only has to know it once: nothing is subscribed. */
+export function readKept<T>(client: HostClient | null, place: string): T | undefined {
+  return client ? (keptStoreOf(client).get(place) as T | undefined) : undefined;
 }
 
 export interface KeptForm<T> {
@@ -130,6 +147,8 @@ export interface KeptForm<T> {
   /** The setter of one field, used like the one of useState. */
   readonly set: <K extends keyof T>(field: K) => (next: T[K] | ((current: T[K]) => T[K])) => void;
   readonly clear: () => void;
+  /** Call the one of the render that sent the form, when it was taken: what was written since then stays. */
+  readonly sent: () => void;
 }
 
 /** A form of several fields kept together. It starts from `start`, and clear() goes back there. */
@@ -144,6 +163,7 @@ export function useKeptForm<T extends object>(place: string, start: T): KeptForm
       return { ...values, [field]: value };
     }),
     clear: () => keep(undefined),
+    sent: () => keep(unlessChanged(kept)),
   };
 }
 
@@ -170,7 +190,8 @@ export function useKeptEdit(place: string, saved: string | null): KeptEdit {
     newer: edit !== undefined && saved !== null && edit.base !== saved,
     write: (text) => keep((current) => {
       const base = current !== undefined && current.text !== saved ? current.base : saved ?? "";
-      return text === base ? undefined : { text, base };
+      // Back at its start is no edit any more, unless somebody saved another text: then the person chooses.
+      return text === (saved ?? base) ? undefined : { text, base };
     }),
     drop: () => keep(undefined),
     saved: (text) => keep((current) => (current === undefined || current.text === text ? undefined : { ...current, base: text })),

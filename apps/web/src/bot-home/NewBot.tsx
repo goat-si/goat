@@ -76,7 +76,7 @@ function useBotDraft({ initial, scopedMachine }: NewBotProps) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   return { ...form.values, setName: form.set("name"), setPurpose: form.set("purpose"), setFace: form.set("face"),
-    setPickedSelection: form.set("pickedSelection"), setPickedMachine: form.set("pickedMachine"), clear: form.clear,
+    setPickedSelection: form.set("pickedSelection"), setPickedMachine: form.set("pickedMachine"), clear: form.clear, sent: form.sent,
     moreOpen, setMoreOpen, error, setError, busy, setBusy };
 }
 
@@ -256,7 +256,7 @@ function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked
       ...(machine && scopedMachine === undefined ? { machine } : {}) });
     setBusy(false);
     if (r.ok && r.value?.botId) {
-      draft.clear();
+      draft.sent();
       if (recordLast) recordLastExecutionMachine(machine?.nodeId ?? null);
       if (machine) onCreated(r.value.botId, machine, r.value.threadId);
       else onCreated(r.value.botId);

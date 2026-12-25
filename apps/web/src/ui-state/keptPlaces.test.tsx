@@ -2,7 +2,7 @@
 // The smaller places to write in: what was typed is there again after the page or dialog was away, and gone after Cancel.
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import type { ProactiveDraft, Project } from "@goat2/contracts-rs";
+import type { BotProfile, ProactiveDraft, Project } from "@goat2/contracts-rs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ProactiveDraftModal } from "../bot-home/ProactiveDraftModal.tsx";
 import { CloudHandoffDialog } from "../cloud-agents/CloudHandoffDialog.tsx";
@@ -16,6 +16,7 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { V1I18n } from "../i18n.tsx";
 import { setWebLocaleForTest } from "../i18n/index.ts";
+import { useBotDrafts } from "../settings/bot/useBotDrafts.ts";
 import { ProjectScriptsCard } from "../settings/projects/ProjectScriptsCard.tsx";
 import { UserMessageInlineEditor } from "../timeline/UserMessageInlineEditor.tsx";
 import { useKeptEdit, type KeptEdit } from "./keptText.ts";
@@ -47,6 +48,19 @@ const type = (selector: string, value: string) => act(async () => {
   element.dispatchEvent(new Event("input", { bubbles: true }));
 });
 const press = (label: string) => act(async () => { [...document.body.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!.click(); });
+
+it("leaves the choice to the person when an edit is back at its start and somebody saved another text", async () => {
+  const { show } = app();
+  let edit!: KeptEdit;
+  function Field({ saved }: { saved: string }) { edit = useKeptEdit("field", saved); return <p>{edit.text}</p>; }
+  await show(<Field saved="one" />);
+  await act(async () => edit.write("one!"));
+  await show(<Field saved="two" />);
+  await act(async () => edit.write("one"));
+  expect(edit).toMatchObject({ text: "one", edited: true, newer: true });
+  await act(async () => edit.write("two"));
+  expect(edit).toMatchObject({ text: "two", edited: false });
+});
 
 it("names a newer version of an edited text, and goes on from a saved one", async () => {
   const { show } = app();
@@ -102,8 +116,27 @@ it("a project script that was removed meanwhile is added again, and its text is 
   const other = { ...script("pnpm lint"), id: "lint", name: "Lint" };
   await show(card(project([other])));
   expect(field("[data-script-editor] textarea")?.value).toBe("make release");
-  await press("Add script");
+  expect(document.body.textContent).toContain("This script was deleted.");
+  await press("Save as new script");
   expect(saved.mock.calls[0]?.[0].map(({ id, command }) => [id, command])).toEqual([["lint", "pnpm lint"], ["build", "make release"]]);
+});
+
+it("a project script that is written further while it is being saved", async () => {
+  const { show } = app();
+  let done = () => {};
+  const card = (value: Project) => <ProjectScriptsCard project={value} allScriptIds={["build"]} busy={false} onSaveScripts={() => new Promise((resolve) => { done = () => resolve(true); })} onSaveRepositoryActions={async () => {}} />;
+  await show(card(project([script("make")])));
+  await press("Edit");
+  await type("[data-script-editor] textarea", "make release");
+  await press("Save script");
+  await show(null);
+  await show(card(project([script("make")])));
+  await type("[data-script-editor] textarea", "make release --fast");
+  await act(async () => done());
+  await show(card(project([script("make release")])));
+  expect(field("[data-script-editor] textarea")?.value).toBe("make release --fast");
+  // Its own save is not somebody else's change.
+  expect(document.body.textContent).not.toContain("This changed while you were writing.");
 });
 
 it("a problem report", async () => {
@@ -175,4 +208,17 @@ it("a message to a cloud session", async () => {
   await vi.waitFor(() => expect(message()?.value).toBe(""));
   await show(dialog("s-wait"));
   await vi.waitFor(() => expect(message()?.value).toBe("Euro, please"));
+});
+
+it("the edits of a bot, for its machine alone", async () => {
+  const { show } = app();
+  const bots = {} as Readonly<Record<string, BotProfile>>;
+  let drafts!: ReturnType<typeof useBotDrafts>;
+  function Page({ machine }: { machine: string | null }) { drafts = useBotDrafts(bots, machine); return null; }
+  await show(<Page machine="studio" />);
+  await act(async () => drafts.updateDraft("scout", "instructions")(() => ({ value: "For the studio", base: "" })));
+  await show(<Page machine={null} />);
+  expect(drafts.drafts).toEqual({});
+  await show(<Page machine="studio" />);
+  expect(drafts.drafts.scout?.instructions?.value).toBe("For the studio");
 });

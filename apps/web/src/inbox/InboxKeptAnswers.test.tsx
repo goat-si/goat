@@ -48,10 +48,10 @@ const decisionItem = {
   expiresAt: null, status: "open", answer: null, answeredBy: null, createdAt: AT, updatedAt: AT, humanRequired: true, routedTo: "person",
 };
 
-const source = (connected: boolean) => act(() => setGoat2InboxSource({
+const source = (connected: boolean, items: ReadonlyArray<unknown> = [decisionItem, question("t-one", "Which theme?"), question("t-two", "Which font?")]) => act(() => setGoat2InboxSource({
   connected, waiting: ["t-dec"], cards: { "t-dec": decisionCard },
   threads: { "t-dec": { open: [decision as never], items: {}, caughtUp: true } },
-  inbox: { loaded: true, items: [decisionItem, question("t-one", "Which theme?"), question("t-two", "Which font?")], unavailable: null },
+  inbox: { loaded: true, items, unavailable: null },
 } as unknown as NonNullable<Parameters<typeof setGoat2InboxSource>[0]>));
 
 function mount() {
@@ -129,4 +129,20 @@ it.each([["question", "Thread t-one"], ["decision", "Archive policy"]])("shows a
   if (!inbox.chosen()) act(() => inbox.option()!.click());
   await inbox.press("Enter");
   expect(sent).toHaveLength(1);
+});
+
+it("keeps the answers of two machines apart that ask in the same thread under the same request", async () => {
+  const on = (nodeId: string) => {
+    const item = question("t-one", "Which theme on " + nodeId + "?");
+    return { ...item, id: "pending:" + nodeId + ":t-one:req", machine: { nodeId, name: nodeId }, from: { ...item.from, threadTitle: "Asked on " + nodeId } };
+  };
+  source(true, [on("studio"), on("laptop")]);
+  const inbox = mount();
+  inbox.show(true);
+  inbox.open("Asked on studio");
+  inbox.type("For the studio");
+  inbox.open("Asked on laptop");
+  expect(inbox.field()!.value).toBe("");
+  inbox.open("Asked on studio");
+  expect(inbox.field()!.value).toBe("For the studio");
 });
