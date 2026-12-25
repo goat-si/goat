@@ -114,7 +114,7 @@ internal fun ThreadFeedList(
     var openedAgent by remember { mutableStateOf<ThreadFeedSubagent?>(null) }
     // A plan on a saved page may be answered or replaced already, like a saved approval.
     val actionablePlan = remember(rows, presentation.confirmsRequests) { if (presentation.confirmsRequests) actionablePlanId(rows) else null }
-    var activeActionTarget by remember { mutableStateOf<ThreadMessageActionTarget?>(null) }
+    val messageMenu = remember { ThreadMessageMenuState() }
     var copiedKey by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(copiedKey) {
         if (copiedKey != null) {
@@ -234,7 +234,7 @@ internal fun ThreadFeedList(
                         onToggle = onToggleHaptic,
                         onCopy = copy,
                         onRead = onReadCallback,
-                        onOpenMessageActions = { activeActionTarget = it },
+                        messageMenu = messageMenu,
                     ) } }
                 }
                 if (extras.inherited?.isIncomplete == true) {
@@ -254,14 +254,7 @@ internal fun ThreadFeedList(
         val current = rows.asSequence().filterIsInstance<ThreadFeedRow.Subagents>().flatMap { it.subagents }.firstOrNull { it.id == opened.id } ?: opened
         ThreadSubagentTranscriptSheet(current, extras.controller?.let { it::fetchTurnItem }, onClose = { openedAgent = null })
     }
-    ThreadMessageActionSheetHost(
-        target = activeActionTarget,
-        actions = activeActionTarget?.let { target ->
-            actions.branchOptions?.let { options -> actions.copy(siblingBranches = options(target.runId)) }
-        } ?: actions,
-        onCopy = copy,
-        onDismiss = { activeActionTarget = null },
-    )
+    ThreadMessageMenuDialogs(messageMenu, actions)
 }
 
 @Composable
@@ -283,8 +276,9 @@ private fun ThreadFeedRowView(
     onToggle: () -> Unit,
     onCopy: (String, String) -> Unit,
     onRead: (String) -> Unit,
-    onOpenMessageActions: (ThreadMessageActionTarget) -> Unit,
+    messageMenu: ThreadMessageMenuState,
 ) {
+    val actionsMenu: @Composable () -> Unit = { ThreadMessageMenu(messageMenu, row.key, actions, onCopy) }
     val plainUserRow = remember(row, firstServerQueuedId, actions) {
         resolvePlainUserRowInput(row, firstServerQueuedId, actions)
     }
@@ -304,11 +298,11 @@ private fun ThreadFeedRowView(
             onOpenThreadLink = actions.onOpenThread,
             onOpenActions = if (!plainUserRow.footer.pending) {
                 {
-                    onOpenMessageActions(
-                        userMessageActionTarget(row.key, if (isInherited) plainUserRow.item.copy(runId = null) else plainUserRow.item, runId),
-                    )
+                    messageMenu.target = userMessageActionTarget(row.key, if (isInherited) plainUserRow.item.copy(runId = null) else plainUserRow.item, runId)
                 }
             } else null,
+            onQuote = actions.onQuoteReply.takeUnless { plainUserRow.footer.pending },
+            actionsMenu = actionsMenu,
         )
         (row as? ThreadFeedRow.PendingMessage)?.let { waiting ->
             ThreadPendingMessageNotes(
@@ -425,15 +419,12 @@ private fun ThreadFeedRowView(
                     footer = ThreadUserMessageFooter(
                         intentBadge = steerIntentBadge(row.message.intent, row.message.isUnread),
                         pending = false,
-                        onCopyPromptLink = { link -> onCopy(row.key, link) },
                     ),
                     onCopy = { onCopy(row.key, it) },
                     onOpenThreadLink = actions.onOpenThread,
-                    onOpenActions = {
-                        onOpenMessageActions(
-                            userMessageActionTarget(row.key, item, row.message.runId ?: item.runId),
-                        )
-                    },
+                    onOpenActions = { messageMenu.target = userMessageActionTarget(row.key, item, row.message.runId ?: item.runId) },
+                    onQuote = actions.onQuoteReply,
+                    actionsMenu = actionsMenu,
                 )
                 isProposedPlanFeedItem(item) -> ThreadProposedPlanCard(
                     markdown = item.body,
@@ -509,17 +500,17 @@ private fun ThreadFeedRowView(
                         onOpenThread = actions.onOpenThread,
                         onOpenActions = if (sanitizedForActions.isNotBlank()) {
                             {
-                                onOpenMessageActions(
-                                    ThreadMessageActionTarget(
-                                        key = row.key,
-                                        item = item,
-                                        isUser = false,
-                                        rawMarkdown = sanitizedForActions,
-                                        runId = row.message.runId ?: item.runId,
-                                    ),
+                                messageMenu.target = ThreadMessageActionTarget(
+                                    key = row.key,
+                                    item = item,
+                                    isUser = false,
+                                    rawMarkdown = sanitizedForActions,
+                                    runId = row.message.runId ?: item.runId,
                                 )
                             }
                         } else null,
+                        onQuote = actions.onQuoteReply,
+                        actionsMenu = actionsMenu,
                     )
                 }
             }
@@ -557,7 +548,6 @@ private fun ThreadFeedRowView(
                     } else {
                         null
                     },
-                    onCopyPromptLink = { link -> onCopy(row.key, link) },
                 ),
                 onCopy = { onCopy(row.key, it) },
                 onOpenThreadLink = actions.onOpenThread,
