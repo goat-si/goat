@@ -81,7 +81,8 @@ It covers everything below. Never send these fields to a host without it.
 
 - `initialBudget` is 1..=200, default 50. It is valid only with `zeroIdleChildren`.
 - `sort` must be absent or `updated_at`. `launchChildren`, `crossMachineLaunchChildren`,
-  `foldDescendants`, `archivedPages` and `foldExternalJobs` must be absent. Their pages can still be read on their own (`projectPage.archived`).
+  `foldDescendants`, `archivedPages` and `foldExternalJobs` must be absent. Archived pages can still be read on their own
+  (`projectPage.archived`).
 - Answer order: `card_changed` for active cards and the window, bots as today, `group_rollups` with `reset: true` once
   for this host and once per linked machine, `card_page` with no pages, `cards_caught_up`.
 - Active means running, queued, needs you, failed and unread, or pinned, and not archived. Each bot's session thread is always sent.
@@ -215,6 +216,18 @@ Round 2, same reviewer, 2026-12-25, on `87266567b8`: no P0 and no P1 in this bra
 - P1 and P2 in the phone apps already on goat2, reported to the mobile lane: both apps ask for cards before the hello, so
   a large host still builds most cards for that first request. Android also counts late cards of an old subscription.
 
+## Merge with external jobs (#7302), 2026-12-25
+
+This came after the code review, so the review did not read it.
+
+- External jobs belong to the host that serves a card. A group page from another machine passed on the owner's
+  `externalJobId` and `originClient` for a thread the hub does not hold. Such a card now gets this host's labels only
+  (`RemoteCards::label_card`), as every held card does.
+- `zeroIdleChildren` refuses `foldExternalJobs` with `bad_frame`, as it refuses the other rules that shorten the first
+  answer. No client sends both.
+- Each side added one host frame, so the frame counts in Rust, iOS and Android are 91.
+- The hub's group methods are in `crates/goat2-mesh/src/remote_groups.rs`.
+
 ## Implementation notes
 
 - The feed is its own loop in `crates/goat2-host-ws/src/ws/project_pages_rollups.rs`, with `_machines.rs` (linked machines) and
@@ -230,35 +243,50 @@ Round 2, same reviewer, 2026-12-25, on `87266567b8`: no P0 and no P1 in this bra
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_2a_group_rollups` | Phase 2 lane 2A | host, hub, store, contracts, shared client | compiled and tested, not landed, delivered as a git bundle |
+| `goat2_2a_group_rollups` | Phase 2 lane 2A | host, hub, store, contracts, shared client | compiled and tested, pull request open, not landed |
 
 ## Verification Proofs
 
-Linux, Rust 1.95, debug builds, 2026-12-25. Each line names the commit it ran on.
+Linux, Rust 1.95, debug builds, umask 0022, 2026-12-25. Each line names the commit it ran on. `44eeecf5c9` is `f4ef747d92`
+with one more commit of `goat2` merged (#7358), which changes the release build profile and no crate source.
 
 | Command | Result | Commit |
 |---|---|---|
-| `cargo test -p goat2-contracts` | 1,037 passed, 0 failed | `d56487dda3` |
-| `cargo test -p goat2-thread-store` | 533 passed, 0 failed, 2 ignored | `ecff54a68c` |
-| `cargo test -p goat2-mesh` | 248 passed, 0 failed | `d56487dda3` |
-| `cargo test` for host-store, host-search, host-ports, host-peer and host-mesh | 1,467 passed, 0 failed, 7 ignored | `7352ecfb6f` |
-| `cargo test -p goat2-host-ws` | 722 passed, 0 failed, 1 ignored | `d56487dda3` |
-| `cargo test -p goat2-host`, the seven test targets of this change | 397 passed, 0 failed | `d56487dda3` |
-| `cargo test -p goat2-client-ffi`, umask 0022 | 614 passed, 0 failed | `1b913a2803` |
-| `cargo clippy --all-targets -- -D warnings`, the 12 changed crates without client-ffi | clean | `d56487dda3` |
-| `cargo check --workspace --all-targets` | clean | `d5a7d61ee0` |
+| `cargo check --workspace --all-targets` | clean | `44eeecf5c9` |
+| `cargo clippy --all-targets -- -D warnings`, the 13 changed crates | clean | `44eeecf5c9` |
+| `cargo fmt --all --check` | clean | `44eeecf5c9` |
+| `cargo test -p goat2-contracts` | 1,074 passed, 0 failed | `f4ef747d92` |
+| `cargo test -p goat2-thread-store` | 556 passed, 0 failed, 2 ignored | `f4ef747d92` |
+| `cargo test -p goat2-mesh` | 258 passed, 0 failed | `f4ef747d92` |
+| `cargo test -p goat2-host-ws` | 786 passed, 0 failed, 1 ignored | `f4ef747d92` |
+| `cargo test` for host-api, host-ports, host-peer, host-store and host-search | 1,141 passed, 0 failed, 5 ignored | `f4ef747d92` |
+| `cargo test -p goat2-host-mesh` | 487 passed, 0 failed, 5 ignored (one earlier run failed, see below) | `44eeecf5c9` |
+| `cargo test` for client-core and client-ffi | 1,579 passed, 0 failed | `f4ef747d92` |
+| `cargo test -p goat2-host-core --lib` | 741 passed, 0 failed, 2 ignored | `f4ef747d92` |
+| `cargo test -p goat2-host`, ten test targets | 698 passed, 0 failed, 2 ignored | `f4ef747d92` |
+| Typecheck of contracts-rs, goat2-client, web and desktop | clean | `44eeecf5c9` |
+| `pnpm --filter @goat2/client test` | 4,226 passed | `44eeecf5c9` |
+| `pnpm check:ratchets`, `node scripts/check-discipline.ts`, `pnpm check:parity` | clean | `44eeecf5c9` |
 
-- 100,000 idle children: built in 1.54 s, first answer 1.48 ms, one page 23 µs.
-- First answer for 1,044 threads: 32,716 bytes zero-idle, 685,476 bytes with every card.
-- The two-host rollup test passed 10 of 10 repeats on `d56487dda3`.
+- The ten `goat2-host` targets: admission, phone_ws, pen_links_two_hosts, ws_host, mark_read_many, core_behaviour,
+  end_to_end, remote_thread_view, slot_cards and thread_actions.
+- 100,000 idle children: built in 0.96 s, first answer 1.11 ms, one page 19 µs.
+- First answer for 1,044 threads: 32,723 bytes zero-idle, 685,491 bytes with every card.
+- The two-host rollup test passed 10 of 10 repeats on `44eeecf5c9`.
+- One full run of goat2-host-mesh on `f4ef747d92`, while other builds loaded the machine, failed three `control_plane` tests:
+  no leader was elected in time. This branch does not change that module. The next full run on the same commit passed, and
+  so did 10 of 10 repeats of the three tests. The cause was not looked for, and `goat2` alone was not run.
+- Six tests of goat2-host-ws were shown to fail when their fix is undone: page numbering, counts of an older machine,
+  removals, cards refreshed together, job labels of a paged card, and the refusal of `foldExternalJobs`.
 - With umask 0002, eight `cloud_auth` tests of goat2-client-ffi fail, on `0c1534da02` too.
 
 One behaviour was wrong and is fixed. A page from another machine used the hub's held copy of a card, which could say read
 while the owner's answer and counts said unread. A copy held since before the question now takes the answer's unread
 state.
 
-NOT RUN: `pnpm -r typecheck` and `pnpm check:ratchets`, the iOS and Android builds, a live app or real Pen link, and any
-run on macOS or Windows.
+NOT RUN: the iOS build and its tests, an Android app build (only the unit test classes `Beta20FfiWire3HostFramesTest` and
+`LaunchedThreadsWireTest` ran, 21 passed, with the stand-in bindings), a live app, a phone or a real Pen link, and any run
+on macOS or Windows.
 
 ## Open Gaps
 
