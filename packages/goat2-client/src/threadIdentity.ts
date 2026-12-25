@@ -6,7 +6,7 @@
 // - runtime thread ids (the phone's v1 thread refs): `goat2-remote:<encoded nodeId>:<threadId>`
 //   (`encodeRemoteMachineThreadId`, `decodeRemoteMachineThreadId`).
 // Both name the same pair (machine node id, the thread's id on that machine).
-import type { MachineRef, TurnItem } from "@goat2/contracts-rs";
+import type { EngineRef, MachineRef, TurnItem } from "@goat2/contracts-rs";
 import { makeLauncherOwnerIndex, type LauncherOwnerIndex } from "./cardSync.ts";
 
 export const REMOTE_MACHINE_ID_PREFIX = "goat2-remote:";
@@ -299,7 +299,7 @@ export function resolveThreadLinkKey<C extends { readonly id: string; readonly m
 export function codexThreadLinkKey<C extends {
   readonly id: string;
   readonly machine?: Pick<MachineRef, "nodeId"> | null | undefined;
-  readonly engineRef?: { readonly driver: string; readonly id: string } | null | undefined;
+  readonly engineRef?: Readonly<EngineRef> | null | undefined;
 }>(cards: Readonly<Record<string, C | undefined>>, session: string, contextNodeId: string | null): string | null {
   const imported = resolveThreadLinkKey(cards, ["codex-" + session], contextNodeId);
   if (imported.held) return imported.key;

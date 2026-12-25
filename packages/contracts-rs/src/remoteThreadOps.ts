@@ -157,6 +157,8 @@ export const REMOTE_THREAD_OPS = {
   clear_session: cmd("Clearing the session of"),
   settle_thread: cmd("Settling"), unsettle_thread: cmd("Unsettling"), set_auto_settle: cmd("Changing auto-settle of"),
   set_thread_parent: cmd("Moving a thread"),
+  // Filed under a project of its own machine (goat2-host-peer thread_commands.rs SetProject); an older one asks for an update.
+  set_thread_project: cmd("Changing the project of"),
   snooze_thread: cmd("Snoozing"), unsnooze_thread: cmd("Unsnoozing"), pin_thread: cmd("Pinning"), unpin_thread: cmd("Unpinning"),
   reorder_pinned_thread: { remote: "owner", since: "remoteMoreThreadCommands", what: "Reordering pinned" },
   // computer use, skills, memory

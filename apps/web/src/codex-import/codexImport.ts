@@ -1,9 +1,10 @@
 // Import from Codex (#7315), the part without React: reads the list of Codex conversations of one machine, keeps what the
 // person picked, and imports it in batches. The Codex folder is only read by the host, on the machine that holds it.
 import type {
-  CodexCatalog, CodexCatalogProject, CodexCatalogThread, CodexImportProblemReason, CommandResult, MachineRef,
+  CodexCatalog, CodexCatalogProject, CodexCatalogThread, CodexImportProblemReason, MachineRef,
 } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
+import type { CommandResult } from "../host/wire.ts";
 
 export type ImportClient = Pick<HostClient, "command">;
 
