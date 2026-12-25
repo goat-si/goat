@@ -27,7 +27,7 @@ import {
 import { BotActivityBuckets } from "./BotActivityBuckets.tsx";
 import { CacheKeepWarmRow } from "./CacheKeepWarmRow.tsx";
 import { botActivityCounts, filterBotActivity, liveBotWorkRows, type BotActivityBucket } from "../../bot-home/botActivity.ts";
-import { useWebLocale, useWebT } from "../../i18n/index.ts";
+import { useWebT } from "../../i18n/index.ts";
 import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { BotLibrary } from "./BotLibrary.tsx";
 import { BotOverviewBody } from "./BotOverviewBody.tsx";
@@ -165,7 +165,6 @@ export function BotInspector({
 }: BotInspectorProps) {
   const copy = useBotSidebarCopy();
   const webT = useWebT();
-  const locale = useWebLocale();
   const client = useClient();
   const ids = useId();
   const [uncontrolledTab, setUncontrolledTab] = useState<InspectorTab>("activity");
@@ -267,7 +266,7 @@ export function BotInspector({
     tasksRef.current?.scrollIntoView({ block: "nearest" });
     onFocusWorkHandled?.();
   }, [spentBucket, dropSpentBucket, focusWorkRequest, tab, onFocusWorkHandled]);
-  for (const e of parent.entries) if (e.kind === "child" && e.reported) childTimes.set(e.childThreadId, localDuration(e.at, e.reported.at, locale));
+  for (const e of parent.entries) if (e.kind === "child" && e.reported) childTimes.set(e.childThreadId, localDuration(e.at, e.reported.at, webT));
   const suggested = suggestions({ slack, channels, routineCount, hidden: hiddenSuggestions });
   const runSuggestion: Readonly<Record<SuggestionId, () => void>> = {
     "connect-slack": onOpenChannels,

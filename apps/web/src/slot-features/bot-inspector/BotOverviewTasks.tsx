@@ -219,7 +219,7 @@ export function BotOverviewTasks({
       case "queued":
         return webT("botHome.work.queued");
       case "no_progress":
-        return webT("botHome.work.noProgress", { duration: localDuration(row.since, nowIso, locale) });
+        return webT("botHome.work.noProgress", { duration: localDuration(row.since, nowIso, webT) });
       case "waiting_reset":
         return row.resumeAt
           ? webT("botHome.work.waitingResetUntil", { time: shortTime(row.resumeAt, now).toLowerCase() })
@@ -248,7 +248,7 @@ export function BotOverviewTasks({
   const baseMeta = (card: ThreadCard, bucket: BotTaskBucket): string => {
     const label = statusLabel(bucket);
     if (bucket === "running") {
-      return card.activeRunStartedAt ? `${label} · ${localDuration(card.activeRunStartedAt, nowIso, locale)}` : label;
+      return card.activeRunStartedAt ? `${label} · ${localDuration(card.activeRunStartedAt, nowIso, webT)}` : label;
     }
     if (bucket === "done") {
       const when = childTimes?.get(card.id) ?? shortTime(card.updatedAt, now).toLowerCase();
