@@ -199,7 +199,7 @@ public enum OfflineHubRecoveryCopy {
     public static func noStandbyDetail(locale: Locale = GoatL10n.activeLocale) -> String {
         pair(
             en: "Bring it back online or manage your saved machines.",
-            ko: "머신을 다시 온라인으로 만들거나 저장된 머신을 관리해 주세요.",
+            ko: "기기를 다시 온라인으로 만들거나 저장된 기기를 관리해 주세요.",
             locale: locale
         )
     }
@@ -261,7 +261,7 @@ public enum OfflineHubRecoveryCopy {
         guard isSleepProne else { return base }
         let laptopWarning = pair(
             en: "Laptops sleep when closed. Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server.",
-            ko: "노트북은 덮개를 닫으면 잠자기에 들어가요. 허브는 Mac Studio, Mac mini, Linux 서버처럼 항상 켜져 있는 머신에 두는 게 가장 좋아요.",
+            ko: "노트북은 덮개를 닫으면 잠자기에 들어가요. 허브는 Mac Studio, Mac mini, Linux 서버처럼 항상 켜져 있는 기기에 두는 게 가장 좋아요.",
             locale: locale
         )
         return "\(base)\n\n\(laptopWarning)"
