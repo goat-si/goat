@@ -121,6 +121,32 @@ WASM memory is only used again for the same size class, and three P2: repair not
 child, composition repaints that read half-changed images. All fixed in `336a32e865`. Round 2 there: PASS, 0 P0, 0 P1. Its P2 and P3 are fixed after it, without a third
 round: one repair per run and then a new file at the next open, larger eviction steps, room for a support query, the higher memory maximum.
 
+## Verification
+
+On the merge with origin/goat2 of 2026-12-25 (`ae675c51ab`), on Linux:
+
+| Check | Result |
+|---|---|
+| Clippy `-D warnings`, all targets, nine touched crates; `cargo fmt --all --check` | pass |
+| `goat2-host-ws` library tests | 747 passed |
+| `goat2-host-search`, `goat2-host-terminal`, `goat2-thread-store` library tests | 162, 159, 144 passed |
+| `goat2-host-store` artifacts; `goat2-host-mcp` and `goat2-host-mcp-dispatch` terminal, catalog, schema, describe | 117; 36 and 15 passed |
+| `goat2-host` integration tests `tcp_nodelay` and `ws_host` | 1 and 19 passed |
+| Web typecheck | pass |
+| Web unit tests of terminal and markdown; terminal browser tests | pass |
+| Real build with `check-entry-bundle.mjs`; `build-libghostty-wasm.sh --check` | pass |
+| `check:ratchets`, no cap changed | pass |
+
+Before that merge, on the same lane code: the patched library's own tests (`--test`), `check:parity`, `check:frontend`, `check:i18n`, `check-discipline`, `check-layers`.
+
+The drain guard's test fails without the guard. Seven of the new image tests fail with the first WASM build of this lane.
+
+`e2e/terminal-ime-preedit.spec.ts` passes against a warm dev server. 11 of the 12 specs of `e2e/terminal-drawer.spec.ts` fail on the lane machine, and the same
+11 fail there with upstream's web files.
+
+NOT RUN: macOS and Windows builds and tests, so the `ps` and `lsof` path of `ports.rs` is only parsed in tests. The packaged app. A real GPU: browser tests use a
+software one. The changes after review round 2 (its own findings, document repair, build fixes) had no further review.
+
 ## Active Branches/SHAs
 
 | Branch | Owner | Scope | Tip |
