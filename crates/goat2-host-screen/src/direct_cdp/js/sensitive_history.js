@@ -25,12 +25,18 @@
     values.add(value);
     chars += value.length;
   }
-  // A frame that is removed takes its history along, so the readable page around it keeps a copy of
-  // everything: the values, the times that are not covered, and that a read was not complete.
+  // A frame that is removed takes its history along, so the nearest readable page around it that has a
+  // history keeps a copy of everything: the values, the times that are not covered, and that a read was
+  // not complete. The frames in between may have none: Chrome starts this script in a document only when
+  // a script first needs it, and a document of another origin cannot be read.
   function above(tell) {
     try {
-      var up = window.parent !== window && window.parent[KEY];
-      if (up) tell(up);
+      for (var at = window; at.parent !== at;) {
+        at = at.parent;
+        var up = null;
+        try { up = at[KEY]; } catch (_) {}
+        if (up) { tell(up); return; }
+      }
     } catch (_) {}
   }
   function share(value) {

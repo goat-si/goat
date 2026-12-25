@@ -134,7 +134,8 @@ async fn read_around_frame(frame: &str, set_up: &str) -> Option<Value> {
 const CLEARS: &str = r#"<input id=v type=password value="hunter2secret"><script>top.console.log("got:" + v.value); v.value = ""; if (top.gone) top.document.querySelector('iframe').remove()</script>"#;
 
 /// Chrome keeps the window of a new frame, and the scripts in it, for the frame's first real document. The
-/// history has to move on to that document by itself.
+/// history has to move on to that document by itself. A frame around it may have no history to tell: one without
+/// any script of its own, or one of another origin.
 #[tokio::test]
 async fn the_first_document_of_a_frame_is_watched_from_its_start() {
     let srcdoc = |html: &str| {
@@ -145,10 +146,19 @@ async fn the_first_document_of_a_frame_is_watched_from_its_start() {
         r#"<iframe srcdoc="{}"></iframe>"#,
         CLEARS.replace('"', "&quot;")
     );
+    if port_or_skip().is_none() {
+        return;
+    }
+    // A page of another origin that shows /frame of the page around it.
+    let other = Server::start(html(
+        r#"<script>document.write('<iframe src="' + document.referrer + 'frame"></iframe>')</script>"#,
+    ))
+    .await;
     for frame in [
         srcdoc(CLEARS),
         "f.src = '/frame'".to_owned(),
         srcdoc(&nested),
+        format!("f.src = '{}'", other.url("/")),
     ] {
         for gone in ["", "globalThis.gone = true; "] {
             let Some(read) = read_around_frame(&format!("{gone}{frame}"), "").await else {

@@ -104,6 +104,31 @@ Last round on `a838ea8f49`: 0 P0, 0 P1, 1 P2, 2 P3. The P2 was a page that cance
 stopped the interval for good. `3b2fc96408` starts it again as soon as the new document is noticed, as the reviewer
 proposed and probed. That line had no round of its own.
 
+## 2026-12-26: frames without a history in between
+
+Observed in the Cut #6 full run on `15b46e72cf` (Linux) and on macOS arm64 with chrome-headless-shell 159.0.8154.6:
+`the_first_document_of_a_frame_is_watched_from_its_start` fails, on macOS in 3 of 3 runs. The line reads
+`got:hunter2secret`, with nothing withheld.
+
+Observed with a CDP probe that loads the same scripts and writes down what runs where:
+
+1. This Chrome starts the registered script in a frame only when a script context is made there. A `srcdoc` frame that
+   holds nothing but another frame has none, so it has no history.
+2. The inner frame saw the value and told `window.parent`, which had no history, so the value was dropped. When the
+   inner script removed the outer frame, the page still answered `complete` with no gap.
+3. A frame of another origin in between has the same effect, because reading its history throws. There the value was
+   missing also when nothing was removed, since the read of the page does not go through such a frame.
+
+A history now tells the nearest frame above it that can be read and has a history. That one passes it on, so the page
+at the top gets everything. Values, gaps and "not complete" all go this way.
+
+- The nested page fails on the old script and passes on the new one. So does the new case, a page of another origin in
+  between, when it runs alone: `got:hunter2secret` before, `got:[REDACTED]` after.
+- `cargo test --locked -p goat2-host-screen --lib ops_logs`: 20 passed, 5 of 5 runs on chrome-headless-shell
+  159.0.8154.6 and 2 of 2 on Chrome 157.0.8103.38, macOS arm64.
+
+NOT RUN: Windows, and Chrome 159.0.8154.113 from the first part.
+
 ## Known limits that stay
 
 The history polls and listens, so it does not see every value. These were so before this change:
