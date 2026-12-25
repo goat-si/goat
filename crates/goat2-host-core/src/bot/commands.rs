@@ -668,20 +668,16 @@ pub(crate) async fn write_bot_notes(
     })
 }
 
-#[allow(clippy::result_large_err)] // the contracts CommandError, as core/commands.rs change()
-pub(crate) fn mark_read(host: &Host, thread: &ThreadId, seq: u64) -> CommandReply {
-    attention::mark_read(host, thread, seq)
-        .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+/// Marks the threads read and sends their cards again. Returns the threads this host does not have.
+pub(crate) fn mark_read(host: &Host, marks: Vec<goat2_contracts::ReadMark>) -> Vec<ThreadId> {
+    let (marked, missing) = attention::mark_read(host, marks);
     // A subscriber whose link was down now (a phone, another machine's card link) resumes from a
     // cursor this cardSeq-less change is at or past: it is sent again then (ws cards_answer).
     // Recorded before the publish, so a subscriber starting between the two cannot miss both.
-    host.note_read_refreshed(thread);
-    // Published under the thread's publish lock, so never after a delete's CardRemoved.
-    host.publish_refreshed(thread);
-    Ok(CommandValue {
-        thread_id: Some(thread.clone()),
-        ..Default::default()
-    })
+    host.note_read_refreshed(&marked);
+    // Published under each thread's publish lock, so never after a delete's CardRemoved.
+    host.publish_refreshed_many(&marked);
+    missing
 }
 
 /// Archive a member bot: marks `archived_at` FIRST so concurrent inputs/firings fail closed,
@@ -1111,7 +1107,12 @@ mod tests {
         let thread = host.bots_snapshot()[0].session_thread_id.clone();
         let mut rx = host.inner.cards_tx.subscribe();
         // mark_read has seen the card...
-        assert!(super::attention::mark_read(&host, &thread, 1).is_some());
+        let mark = goat2_contracts::ReadMark {
+            thread_id: thread.clone(),
+            seq: 1,
+        };
+        let (marked, missing) = super::attention::mark_read(&host, vec![mark]);
+        assert_eq!((marked, missing), (vec![thread.clone()], vec![]));
         // ...then the thread is deleted before the refresh goes out.
         let (seq, deleted) = host.delete_published(&thread);
         assert!(deleted.is_ok() && seq.is_some());

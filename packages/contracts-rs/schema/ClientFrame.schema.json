@@ -9051,6 +9051,26 @@
       },
       "type": "object"
     },
+    "ReadMark": {
+      "additionalProperties": false,
+      "description": "One thread's read position, as mark_read carries it.",
+      "properties": {
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "seq"
+      ],
+      "type": "object"
+    },
     "RemoteCardCursor": {
       "additionalProperties": false,
       "description": "Where the client stands in one remote machine's cards (R-D). Opaque to the client: the host numbers each\nmachine's cards in its own projection, so `cardSeq` keeps rising when that machine's store changes epoch\n(the host sends that as card_changed / card_removed), and `epoch` changes only when the host's\nprojection of the machine starts over (a host restart), which makes an older cursor unservable. So\nafter a host restart every `includeRemote` subscription gets one machine-scoped `cards_reset` per machine\non its next resubscribe (unless the host keeps its projection on disk): expected, not an error.",
@@ -15751,6 +15771,44 @@
         "clientRequestId",
         "threadId",
         "seq"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "mark_read for many threads of one machine at once (host_status markReadMany). The threads are\nmarked in one step and their cards go out together. A thread that is gone fails alone, in\nvalue.markReadMany.failed. A repeated thread keeps its highest seq.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/ReadMark"
+          },
+          "maxItems": 500,
+          "minItems": 1,
+          "type": "array"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Machine that owns the threads; omitted for this host. This host answers remote_outdated,\nwith nothing sent, when that machine does not take the batch: send single mark_read then."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "mark_read_many",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "entries"
       ],
       "type": "object"
     },

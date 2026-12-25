@@ -12,6 +12,7 @@ use crate::peer::PeerIo;
 use crate::rpc::PeerBrainFence;
 
 mod handshake;
+mod outdated;
 mod round_trip;
 
 pub use handshake::open_peer_rpc;

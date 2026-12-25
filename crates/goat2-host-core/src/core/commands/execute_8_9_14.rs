@@ -56,7 +56,18 @@ pub(super) async fn execute_8(
             }
         }
         Command::MarkRead { thread_id, seq, .. } => {
-            crate::bot::commands::mark_read(host, &thread_id, seq).map_err(Refused::from)
+            let mark = goat2_contracts::ReadMark { thread_id, seq };
+            let id = mark.thread_id.clone();
+            if crate::bot::commands::mark_read(host, vec![mark]).is_empty() {
+                return Ok(thread_value(&id));
+            }
+            Err(command_error(Reason::ThreadNotFound, "thread not found").into())
+        }
+        Command::MarkReadMany { entries, .. } => {
+            let missing = goat2_thread_store::off_async_workers(|| {
+                crate::bot::commands::mark_read(host, entries)
+            });
+            Ok(goat2_host_ports::bot::attention::marked_value(missing))
         }
         Command::RetryThread {
             thread_id,

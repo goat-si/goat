@@ -8,7 +8,10 @@ use std::time::Instant;
 
 use goat2_contracts::{GateScriptOutcome, GateScriptTest};
 use goat2_host_core::core::Host;
-use goat2_host_ports::scheduled_tasks::edit::{normalize_gate_script, normalize_gate_timeout_ms};
+use goat2_host_ports::api::{Command, CommandError, CommandValue, Reason, command_error};
+use goat2_host_ports::scheduled_tasks::edit::{
+    normalize_gate_script, normalize_gate_timeout_ms, schedule_command_error, validate_ws_task_id,
+};
 use goat2_host_ports::scheduled_tasks::{ScheduleError, ScheduledTaskService};
 
 use crate::gate_script::{GateDecision, GateExecutionRequest, run_gate_script};
@@ -41,8 +44,34 @@ impl Drop for Testing {
     }
 }
 
+/// Answers a `test_gate_script` command.
+pub(crate) async fn answer(
+    service: &Arc<ScheduledTaskService>,
+    host: &Host,
+    frame: Command,
+) -> Result<CommandValue, CommandError> {
+    let Command::TestGateScript {
+        scheduled_task_id: id,
+        gate_script,
+        gate_timeout_ms,
+        ..
+    } = frame
+    else {
+        return Err(command_error(Reason::Internal, "not a gate script test"));
+    };
+    validate_ws_task_id(&id)?;
+    let timeout_ms = gate_timeout_ms.map(u64::from);
+    let tested = test_gate(service, host, &id, gate_script, timeout_ms)
+        .await
+        .map_err(schedule_command_error)?;
+    Ok(CommandValue {
+        gate_script_test: Some(Box::new(tested)),
+        ..CommandValue::default()
+    })
+}
+
 /// Runs the stored script, or `script` in its place, where and how a real run of the routine would.
-pub(crate) async fn test_gate(
+async fn test_gate(
     service: &Arc<ScheduledTaskService>,
     host: &Host,
     task_id: &str,

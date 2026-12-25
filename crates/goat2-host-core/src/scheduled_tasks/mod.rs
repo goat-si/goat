@@ -11,6 +11,7 @@ use async_trait::async_trait;
 
 pub use goat2_host_ports::scheduled_tasks::*;
 
+use crate::api::{Command, CommandError, CommandValue};
 use crate::core::{Host, HostOptions};
 
 const NO_SCHEDULER_RUNNER: &str =
@@ -45,15 +46,13 @@ pub trait SchedulerPort: Send + Sync + 'static {
         wakes: guards::ScheduleWakes,
     );
 
-    /// Runs the task's gate script once without running the task. `script` and `timeout_ms` replace the stored ones.
+    /// Runs a task's gate script once without running the task (`test_gate_script`).
     async fn test_gate(
         &self,
         service: &Arc<ScheduledTaskService>,
         host: &Host,
-        task_id: &str,
-        script: Option<String>,
-        timeout_ms: Option<u64>,
-    ) -> Result<goat2_contracts::GateScriptTest, ScheduleError>;
+        frame: Command,
+    ) -> Result<CommandValue, CommandError>;
 
     /// Lists declarative team routines stored under `<dataDir>/team-routines/` plus non-fatal parse issues.
     fn list_team_routines(
@@ -117,16 +116,12 @@ impl Host {
     }
 
     /// [SchedulerPort::test_gate] through the installed runner.
-    pub async fn test_gate_script(
-        &self,
-        task_id: &str,
-        script: Option<String>,
-        timeout_ms: Option<u64>,
-    ) -> Result<goat2_contracts::GateScriptTest, ScheduleError> {
-        let runner = (self.inner.opts.scheduler_runner.as_ref())
-            .ok_or_else(|| ScheduleError::Internal(NO_SCHEDULER_RUNNER.to_owned()))?;
-        let test = runner.test_gate(self.scheduled_tasks(), self, task_id, script, timeout_ms);
-        test.await
+    pub async fn test_gate_script(&self, frame: Command) -> Result<CommandValue, CommandError> {
+        let Some(runner) = self.inner.opts.scheduler_runner.as_ref() else {
+            let missing = ScheduleError::Internal(NO_SCHEDULER_RUNNER.to_owned());
+            return Err(edit::schedule_command_error(missing));
+        };
+        runner.test_gate(self.scheduled_tasks(), self, frame).await
     }
 
     /// List declarative team routines stored under `<dataDir>/team-routines/`.

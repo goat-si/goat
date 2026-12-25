@@ -429,12 +429,13 @@ pub(in crate::bot::proactive) async fn run_background_loop_with_clock(
             card = cards_rx.recv() => {
                 if !rebuild_deadlines {
                     match &card {
-                        Ok(CardUpdate::Changed(card) | CardUpdate::Refreshed(card)) => {
-                            unanswered.changed(card, now_ms());
-                        }
                         Ok(CardUpdate::Removed { thread_id, .. }) => unanswered.remove(thread_id),
                         Ok(CardUpdate::Reset(_)) | Err(_) => rebuild_deadlines = true,
-                        _ => {}
+                        Ok(update) => {
+                            for card in update.cards() {
+                                unanswered.changed(card, now_ms());
+                            }
+                        }
                     }
                 }
                 if let Ok(CardUpdate::Changed(card)) = card

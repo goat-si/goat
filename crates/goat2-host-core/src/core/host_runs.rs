@@ -58,7 +58,7 @@ impl Host {
     /// Re-publish a thread's card at the same cardSeq with current in-memory overlays and record
     /// the refresh so resumed card subscriptions receive it.
     pub fn refresh_overlay_card(&self, id: &ThreadId) {
-        self.note_read_refreshed(id);
+        self.note_read_refreshed(std::slice::from_ref(id));
         if let Some(card) = self.inner.store.card(id) {
             let _ = self
                 .inner
@@ -880,14 +880,11 @@ impl Host {
         }
     }
 
-    /// Records that `thread`'s read state was served again (mark_read) without a new cardSeq.
-    pub fn note_read_refreshed(&self, thread: &ThreadId) {
+    /// Records that the threads' read state was served again (mark_read) without a new cardSeq.
+    pub fn note_read_refreshed(&self, threads: &[ThreadId]) {
         let head = self.inner.store.card_head();
-        self.inner
-            .read_refreshes
-            .lock()
-            .expect("read refreshes")
-            .insert(thread.clone(), head);
+        let mut log = self.inner.read_refreshes.lock().expect("read refreshes");
+        log.extend(threads.iter().map(|id| (id.clone(), head)));
     }
 
     /// Threads whose read state changed while the newest cardSeq was `card_seq` or later: a cards

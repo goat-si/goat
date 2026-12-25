@@ -159,7 +159,8 @@ Round 2 (same reviewer, commit `454c6ac7dd`): go, no P0, no P1. All four are clo
 - A late Stop still holds newer input in the queue while a workspace is restored or a collect window is open, as on an idle thread.
 - When an agent's Stop reached a start first, a person's Stop of the same run can lose its queue hold in a very narrow order of events.
 
-To keep `goat2-host-core/src` from growing, the capability refusals in `ui_control.rs` became one table. The messages are the same.
+To keep `goat2-host-core/src` from growing, the capability refusals in `ui_control.rs` became one table. The messages are the same. A later
+merge replaced the table, see below.
 
 ## Verification
 
@@ -201,8 +202,18 @@ in the table. All pass. `goat2-client-core` passes 781 tests and fails 2.
 Those two fail because of `goat2` at `a0ded6bad1`: the new frame `delete_finished_threads` is missing from the phone client's tables. This
 branch does not touch it.
 
-The independent review covers the code up to `454c6ac7dd`. The draft step, the two conflict resolutions and a test helper without
-`expect` came later and had no second reader.
+### Merges for PR #7335
+
+`goat2` went on, so the branch took it in again at `abccdd52f9`, `c9e2feb783` and `039284051d`.
+
+- `command_receipts.rs` lost its tests to a file of their own. This change's one line moved with them.
+- `goat2` made the same cleanup of machine names in `ui_control.rs`. The table is gone again. The refusals of `goat2` moved word for word
+  to `goat2-host-peer/src/client/outdated.rs`, beside the capabilities they ask about, which keeps `goat2-host-core/src` from growing.
+- The scheduler now reads the `test_gate_script` command itself, for the same reason.
+- `goat2` fixed the two `goat2-client-core` tests named above (#7337).
+
+The independent review covers the code up to `454c6ac7dd`. What came later had no second reader: the draft step, the conflict resolutions,
+the move of the refusals, the shorter path of the gate test and a test helper without `expect`.
 
 NOT RUN:
 

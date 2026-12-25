@@ -11,9 +11,17 @@ final class LaunchedReadsTests: XCTestCase {
         private let lock = NSLock()
         private var stored: [(method: String, params: [String: Any])] = []
         var refusal: String?
+        /// The answers of `mark_read_many` in order. The last one stays.
+        var batchAnswers: [(ok: Bool, resultJSON: String?, errorCode: String?, error: String?)] = []
         var all: [(method: String, params: [String: Any])] { lock.withLock { stored } }
         func record(_ method: String, _ params: String) -> (ok: Bool, resultJSON: String?, errorCode: String?, error: String?) {
-            lock.withLock { stored.append((method, LiveGoatCoreClientProjections.parseJSONObject(params) ?? [:])) }
+            let batch = lock.withLock { () -> (ok: Bool, resultJSON: String?, errorCode: String?, error: String?)? in
+                stored.append((method, LiveGoatCoreClientProjections.parseJSONObject(params) ?? [:]))
+                guard method == "mark_read_many", let answer = batchAnswers.first else { return nil }
+                if batchAnswers.count > 1 { batchAnswers.removeFirst() }
+                return answer
+            }
+            if let batch { return batch }
             return refusal.map { (false, nil, $0, "The group changed.") } ?? (true, "{}", nil, nil)
         }
         func named(_ method: String) -> [[String: Any]] { all.filter { $0.method == method }.map(\.params) }
@@ -238,5 +246,78 @@ final class LaunchedReadsTests: XCTestCase {
         XCTAssertEqual(plan.markReadIDs, [])
         await viewModel.clearReadThreads(threads: threads, client: host.client, refresh: {})
         XCTAssertEqual(calls.named("mark_group_read").map { $0["groupKey"] as? String }, ["thread:lead", "thread:mid"])
+    }
+
+    // MARK: - Many threads in one call
+
+    /// A host that takes many reads in one call, with unread threads.
+    private func batchingHost(_ ids: [String]) async throws -> (Host, Calls, [String]) {
+        let host = try await Host.connect(capabilities: ["launch_pages/1"]), calls = calls(host)
+        await host.emit(["type": "host_status", "markReadMany": true])
+        for start in stride(from: 0, to: ids.count, by: 200) {
+            await host.emit(["type": "cards_changed", "cards": ids[start ..< min(start + 200, ids.count)].map { Host.card($0, unread: true, seq: 7) }])
+        }
+        return (host, calls, ids.map { Host.scoped($0) })
+    }
+
+    private func entries(_ calls: Calls) -> [[[String: Any]]] { calls.named("mark_read_many").compactMap { $0["entries"] as? [[String: Any]] } }
+
+    func testManyThreadsGoInOneCallAndOnlyTheOneThatFailedComesBack() async throws {
+        let ids = (1 ... 600).map { "t\($0)" }
+        let (host, calls, scoped) = try await batchingHost(ids)
+        calls.batchAnswers = [(true, #"{"markReadMany":{"failed":[{"threadId":"t2","code":"not_found","reason":"thread_not_found"}]}}"#, nil, nil)]
+        let viewModel = ThreadListFixtures.viewModel()
+        let failed = await viewModel.send(viewModel.noteReads(of: scoped, sequences: [:], client: host.client), visitedAt: nil, refresh: {})
+        XCTAssertEqual(failed, [Host.scoped("t2")])
+        XCTAssertNotNil(viewModel.alert)
+        XCTAssertEqual(entries(calls).map(\.count), [500, 100])
+        XCTAssertEqual(entries(calls).first?.first?["seq"] as? Int, 7)
+        XCTAssertTrue(calls.named("mark_read").isEmpty)
+        XCTAssertTrue(isUnread(host, "t2"))
+        XCTAssertFalse(isUnread(host, "t1"))
+        XCTAssertFalse(isUnread(host, "t600"))
+    }
+
+    func testNewsThatArrivesAfterTheTapStaysUnreadInOneCall() async throws {
+        let (host, calls, scoped) = try await batchingHost(["a", "b"])
+        calls.batchAnswers = [(true, #"{"markReadMany":{"failed":[]}}"#, nil, nil)]
+        let reads = host.client.noteReads(threadIDs: scoped, sequences: [:], targets: [:])
+        await host.emit(["type": "card_changed", "card": Host.card("b", unread: true, seq: 9)])
+        XCTAssertEqual(reads.count, 1)
+        try await reads.first?.send(nil)
+        XCTAssertEqual(entries(calls).first?.compactMap { $0["seq"] as? Int }, [7, 7])
+        XCTAssertFalse(isUnread(host, "a"))
+        XCTAssertTrue(isUnread(host, "b"))
+    }
+
+    /// The native client passes on the code of a refusal and never its reason.
+    func testAnOlderMachineThatRefusesTheCallGetsOneReadPerThreadFromThenOn() async throws {
+        let (host, calls, scoped) = try await batchingHost(["a", "b", "c"])
+        calls.batchAnswers = [(false, nil, "failed_precondition", "Update GOAT 2 on Studio")]
+        for _ in 0 ..< 2 {
+            for read in host.client.noteReads(threadIDs: scoped, sequences: [:], targets: [:]) { try await read.send(nil) }
+        }
+        XCTAssertEqual(entries(calls).count, 1)
+        XCTAssertEqual(calls.named("mark_read").count, 6)
+        XCTAssertFalse(isUnread(host, "a"))
+    }
+
+    func testAnAnswerThatDoesNotSayWhichThreadsWereReadLeavesThemUnread() async throws {
+        let (host, _, scoped) = try await batchingHost(["a", "b"])
+        do {
+            try await host.client.noteReads(threadIDs: scoped, sequences: [:], targets: [:]).first?.send(nil)
+            XCTFail("nothing says that these were read")
+        } catch {}
+        XCTAssertTrue(isUnread(host, "a"))
+        XCTAssertTrue(isUnread(host, "b"))
+    }
+
+    func testAFullQueueSendsTheCallAgain() async throws {
+        let (host, calls, scoped) = try await batchingHost(["a", "b"])
+        host.client.markReadBackpressureRetryDelaysNs = [1_000_000]
+        calls.batchAnswers = [(false, nil, nil, "outbound queue full"), (true, #"{"markReadMany":{"failed":[]}}"#, nil, nil)]
+        try await host.client.noteReads(threadIDs: scoped, sequences: [:], targets: [:]).first?.send(nil)
+        XCTAssertEqual(entries(calls).count, 2)
+        XCTAssertFalse(isUnread(host, "a"))
     }
 }

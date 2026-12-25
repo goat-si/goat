@@ -29,7 +29,7 @@ internal class ThreadsPriorityReads(
             for (request in requests) {
                 val result = request.send(clockEpochMs())
                 if (result is CoreActionResult.Accepted) continue
-                val failed = (request.threadIds + listOfNotNull(request.groupOwnerId)).mapNotNullTo(HashSet()) { plan.rowKeyByThreadId[it] }
+                val failed = (request.failedIds(result) + listOfNotNull(request.groupOwnerId)).mapNotNullTo(HashSet()) { plan.rowKeyByThreadId[it] }
                 putBack(failed.ifEmpty { plan.releaseKeys.toSet() }, version, before)
                 report(result)
             }
