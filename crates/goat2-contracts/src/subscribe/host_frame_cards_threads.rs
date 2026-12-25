@@ -6,6 +6,46 @@ macro_rules! host_frame_cards_threads {
     ($($variants:tt)*) => {
         host_frame_vcs_runtime! {
             $($variants)*
+            /// An alert the host let through for the phone (capability `phone_alerts/1`): the same decision as
+            /// its push doorbell (output gate, bot alerts, finished-turn mode, quiet hours, desktop hold and
+            /// presence), sent the moment it is admitted, so a `notification_dismissed` for it always comes
+            /// after. Host-wide and unsolicited, sent only to paired phone connections that sent
+            /// `set_client_presence` and may read orchestration; older clients drop the unknown frame type.
+            /// `viaPush` is true when the host also sends it to its push relay under the same `eventId`, so a
+            /// phone registered there can leave it to the push.
+            /// `preview` is the first line of the reply, answer or ask as plain text (at most 160 characters),
+            /// absent when there is none or the host predates it. It travels only on this end-to-end encrypted
+            /// socket: the push relay's doorbells never carry message text.
+            PhoneAlert {
+                event_id: String,
+                kind: crate::PhoneAlertKind,
+                thread_id: crate::ThreadId,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                bot_id: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                request_id: Option<crate::RequestId>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                preview: Option<String>,
+                via_push: bool,
+            },
+            /// The answer to a paired phone's push_seal_key, on its own end-to-end encrypted socket only. confirmed
+            /// is true once the host seals with this key; pushSealKey (32 bytes, base64url) is there only while the
+            /// phone still has to confirm it. After a disable keyEpoch is 0 and kid is empty.
+            PushSealKey {
+                req_id: String,
+                environment_id: String,
+                account_id: String,
+                device_id: String,
+                key_epoch: u32,
+                kid: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                push_seal_key: Option<crate::PushSealKeyMaterial>,
+                confirmed: bool,
+            },
             /// Whole list of live projects in the host's stored order; no host field.
             Projects {
                 sub_id: String,

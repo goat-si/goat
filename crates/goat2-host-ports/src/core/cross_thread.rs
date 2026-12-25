@@ -6,8 +6,8 @@ use std::collections::HashMap;
 
 use goat2_contracts::bot::{BotProfile, BotSessionCapabilities, BotTrustOrigin};
 use goat2_contracts::{
-    Actor, BotTools, CreationSource, InputAccepted, InputId, InputSource, LogEvent, LogLine, RunId,
-    RuntimeMode, ThreadCard, ThreadId, ThreadKind,
+    Actor, BotConnectorBindings, BotTools, CreationSource, InputAccepted, InputId, InputSource,
+    LogEvent, LogLine, RunId, RuntimeMode, ThreadCard, ThreadId, ThreadKind,
 };
 use sha2::{Digest, Sha256};
 
@@ -51,7 +51,7 @@ pub fn runtime_mode_exceeds(limit: &RuntimeMode, mode: &RuntimeMode) -> bool {
     }
 }
 
-#[allow(clippy::too_many_arguments)] // reason: one pure verdict over both cards, both capability sets and both tool profiles
+#[allow(clippy::too_many_arguments)] // reason: one pure verdict over both cards, both capability sets and both owning bots
 pub fn evaluate_message_escalation(
     sender: &ThreadCard,
     recipient: &ThreadCard,
@@ -59,8 +59,8 @@ pub fn evaluate_message_escalation(
     message: &str,
     sender_caps: BotSessionCapabilities,
     recipient_caps: BotSessionCapabilities,
-    sender_tools: Option<&BotTools>,
-    recipient_tools: Option<&BotTools>,
+    sender_bot: Option<&BotProfile>,
+    recipient_bot: Option<&BotProfile>,
     plan_mode: bool,
     interactive: bool,
 ) -> EscalationVerdict {
@@ -96,8 +96,18 @@ pub fn evaluate_message_escalation(
     if runtime_mode_exceeds(&sender.engine.runtime_mode, &recipient.engine.runtime_mode) {
         axes.push("runtimeMode".into());
     }
-    if BotTools::narrowed(recipient_tools, sender_tools) {
+    if BotTools::narrowed(
+        recipient_bot.and_then(|b| b.tools.as_ref()),
+        sender_bot.and_then(|b| b.tools.as_ref()),
+    ) {
         axes.push("tools".into());
+    }
+    // Access, accounts and tool lists of external servers: the recipient would make the call the sender may not.
+    if BotConnectorBindings::narrowed(
+        recipient_bot.and_then(|b| b.connectors.as_ref()),
+        sender_bot.and_then(|b| b.connectors.as_ref()),
+    ) {
+        axes.push("connectors".into());
     }
     if axes.is_empty() {
         return EscalationVerdict::Allow;

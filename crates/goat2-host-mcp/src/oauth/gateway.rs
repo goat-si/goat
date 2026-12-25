@@ -20,6 +20,9 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::credential::{ConfiguredHeader, UpstreamCredential};
+use super::refresh::TokenFailure;
+use super::refusal_text::{self, server_label};
 use super::{McpOAuthBroker, random_token};
 
 /// Prefix of every gateway token.
@@ -115,6 +118,8 @@ pub struct GatewayGrant {
     pub upstream_url: String,
     /// The server's other configured headers (never `Authorization`).
     pub headers: BTreeMap<String, String>,
+    /// The server's configured `Authorization` header. Only [McpOAuthBroker::upstream_credential] reads it.
+    pub(super) configured: Option<Arc<ConfiguredHeader>>,
 }
 
 impl std::fmt::Debug for GatewayGrant {
@@ -184,6 +189,10 @@ impl McpOAuthBroker {
         headers: &BTreeMap<String, String>,
     ) -> String {
         let token = format!("{GATEWAY_TOKEN_PREFIX}{}", random_token());
+        let configured = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+            .map(|(_, v)| ConfiguredHeader::new(upstream_url, v));
         let headers = headers
             .iter()
             .filter(|(k, _)| !k.eq_ignore_ascii_case("authorization"))
@@ -199,9 +208,19 @@ impl McpOAuthBroker {
                     server: server.to_owned(),
                     upstream_url: upstream_url.to_owned(),
                     headers,
+                    configured,
                 },
             );
         token
+    }
+
+    /// The configured header held by the live session of `thread_id` on `server`.
+    fn session_header(&self, thread_id: &str, server: &str) -> Option<Arc<ConfiguredHeader>> {
+        let grants = self.grants.lock().unwrap_or_else(|e| e.into_inner());
+        let hash = grants
+            .by_key
+            .get(&(thread_id.to_owned(), server.to_owned()))?;
+        grants.by_hash.get(hash)?.configured.clone()
     }
 
     /// Drops every gateway token of a thread (its MCP grants were revoked).
@@ -224,38 +243,48 @@ impl McpOAuthBroker {
     /// `inputSchema` SHA-256), and records them via `ConnectorService::record_observed_tools`.
     /// This populates `tool_meta_cache` for `ReadOnly` bots and performs the verified transition
     /// into `Connected` (or `NeedsReconsent` on surface widening) (P1-7).
-    pub async fn verify_and_sync_connector_surface(
+    pub(crate) async fn verify_and_sync_connector_surface(
         &self,
         server: &str,
         account_id: Option<&str>,
         allow_legacy_fallback: bool,
+        configured: Option<&ConfiguredHeader>,
     ) -> Result<usize, String> {
         use sha2::{Digest, Sha256};
 
         let Some(svc) = self.connectors_service() else {
             return Err("Connector service unavailable.".to_owned());
         };
+        let shown = server_label(server);
         let settings = self.settings.get();
         let upstream_url = match settings.mcp_servers.get(server) {
             Some(goat2_contracts::McpServerConfig::Http { url, .. }) => url.clone(),
-            _ => return Err(format!("MCP server '{server}' is not configured as HTTP.")),
+            _ => return Err(format!("MCP server '{shown}' is not configured as HTTP.")),
         };
-        let token = self
-            .access_token_for_account(server, account_id, allow_legacy_fallback)
+        let UpstreamCredential {
+            authorization,
+            policy,
+            ..
+        } = self
+            .upstream_credential(
+                server,
+                &upstream_url,
+                account_id,
+                allow_legacy_fallback,
+                configured,
+                false,
+            )
             .await
-            .map_err(|e| e.message().to_owned())?;
-        let policy = self
-            .endpoint_policy_for_account(server, account_id, allow_legacy_fallback)
             .map_err(|e| e.message().to_owned())?;
         let checked = self
             .guard
             .check(&upstream_url, policy)
             .await
-            .map_err(|_| format!("Upstream address for '{server}' refused by net guard."))?;
+            .map_err(|_| format!("Upstream address for '{shown}' refused by net guard."))?;
         let client = self
             .guard
             .streaming_client_for(&checked)
-            .map_err(|_| format!("Could not build upstream client for '{server}'."))?;
+            .map_err(|_| format!("Could not build upstream client for '{shown}'."))?;
         let body = json!({
             "jsonrpc": "2.0",
             "id": "goat-host-verify-tools",
@@ -266,12 +295,12 @@ impl McpOAuthBroker {
             .post(checked.url.clone())
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::ACCEPT, "application/json")
-            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::AUTHORIZATION, authorization.unwrap_or_default())
             .json(&body)
             .send()
             .await
             .map_err(|_| {
-                format!("Could not reach upstream MCP server '{server}' for tools/list.")
+                format!("Could not reach upstream MCP server '{shown}' for tools/list.")
             })?;
         if !resp.status().is_success() {
             return Err(format!(
@@ -377,6 +406,7 @@ impl McpOAuthBroker {
             server,
             account_id,
             allow_legacy_fallback,
+            None,
             draft_id,
         )
         .await
@@ -396,25 +426,22 @@ impl McpOAuthBroker {
         // P1-6: Bind execution URL strictly to the authoritative `settings.mcp_servers` HTTP URL
         // matching the OAuth token resource, refusing any registry/settings URL mismatch fail-closed.
         let settings_url = self.verified_settings_http_url(server, upstream_url)?;
-        let (token_opt, policy) = match self
-            .access_token_for_account(server, account_id, allow_legacy_fallback)
-            .await
-        {
-            Ok(token) => {
-                let policy = self
-                    .endpoint_policy_for_account(server, account_id, allow_legacy_fallback)
-                    .map_err(|e| e.message().to_owned())?;
-                (Some(token), policy)
-            }
-            Err(_) if is_non_oauth_managed => (
+        // This machine holds no session of the calling thread, so a server with its own header is refused.
+        let UpstreamCredential {
+            authorization,
+            policy,
+            ..
+        } = self
+            .upstream_credential(
+                server,
+                &settings_url,
+                account_id,
+                allow_legacy_fallback,
                 None,
-                super::net_guard::EndpointPolicy {
-                    allow_private: false,
-                    allow_loopback: false,
-                },
-            ),
-            Err(e) => return Err(e.message().to_owned()),
-        };
+                is_non_oauth_managed,
+            )
+            .await
+            .map_err(|e| e.message().to_owned())?;
         let checked = self
             .guard
             .check(&settings_url, policy)
@@ -429,8 +456,8 @@ impl McpOAuthBroker {
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::ACCEPT, "application/json, text/event-stream")
             .json(payload);
-        if let Some(ref token) = token_opt {
-            req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        if let Some(authorization) = authorization {
+            req = req.header(header::AUTHORIZATION, authorization);
         }
         let mut resp = req
             .send()
@@ -552,12 +579,21 @@ impl McpOAuthBroker {
         // P1-3: Never fall back to a server-only default token whenever ANY named account is selected
         // (whether explicit header or implicit default account).
         let allow_legacy_fallback = account_id.is_none();
-        let token = self
-            .access_token_for_account(server, account_id, allow_legacy_fallback)
+        let configured = self.session_header(&dispatch.thread_id, server);
+        let UpstreamCredential {
+            authorization,
+            policy,
+            ..
+        } = self
+            .upstream_credential(
+                server,
+                &upstream_url,
+                account_id,
+                allow_legacy_fallback,
+                configured.as_deref(),
+                false,
+            )
             .await
-            .map_err(|e| e.message().to_owned())?;
-        let policy = self
-            .endpoint_policy_for_account(server, account_id, allow_legacy_fallback)
             .map_err(|e| e.message().to_owned())?;
         // P1-2: Mutable draft TOCTOU re-check immediately before dispatch.
         if let Some(ref did) = dispatch.draft_id {
@@ -567,6 +603,7 @@ impl McpOAuthBroker {
                 server,
                 account_id,
                 allow_legacy_fallback,
+                configured.as_deref(),
                 did,
             )
             .await
@@ -616,7 +653,7 @@ impl McpOAuthBroker {
             .post(checked.url.clone())
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::ACCEPT, "application/json")
-            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::AUTHORIZATION, authorization.unwrap_or_default())
             .body(dispatch.body_bytes.clone());
         let resp = req
             .send()
@@ -678,6 +715,7 @@ impl McpOAuthBroker {
 /// The `/mcp/gateway/{server}` router. The host merges it beside the MCP router, under
 /// `http_guard`.
 pub fn gateway_router(broker: Arc<McpOAuthBroker>) -> Router {
+    let _ = broker.shared.set(Arc::downgrade(&broker));
     Router::new()
         .route("/mcp/gateway/{server}", axum::routing::any(handle_gateway))
         .with_state(broker)
@@ -686,7 +724,10 @@ pub fn gateway_router(broker: Arc<McpOAuthBroker>) -> Router {
 fn refusal(status: StatusCode, error: &'static str, message: String) -> Response {
     let mut resp = (
         status,
-        axum::Json(json!({"error": error, "message": message})),
+        axum::Json(refusal_text::with_message(
+            json!({"error": error}),
+            &message,
+        )),
     )
         .into_response();
     resp.headers_mut()
@@ -695,6 +736,7 @@ fn refusal(status: StatusCode, error: &'static str, message: String) -> Response
 }
 
 fn sign_in_message(server: &str) -> String {
+    let server = server_label(server);
     format!(
         "The MCP server '{server}' needs you to sign in again: open GOAT Settings > Skills & MCP and choose Sign in for '{server}'."
     )
@@ -709,10 +751,41 @@ fn sign_in_required_with_challenge(
     message: String,
     challenge: Option<&super::challenge::McpOAuthChallenge>,
 ) -> Response {
+    let shown = server_label(server);
+    let server = &*shown;
     let action = challenge
         .map(|c| c.reauth_action(server, account_id))
         .unwrap_or_else(|| super::challenge::McpOAuthReauthAction::sign_in(server, account_id));
     gateway_auth_error_response(server, body, reason, message, Some(action), challenge)
+}
+
+/// Largest message of a sign-in error, which leaves room for the action beside it.
+const MAX_SIGN_IN_MESSAGE_BYTES: usize = 256;
+/// Largest request id that counts for the size of the answer. A longer one is the caller's own and goes back as it came.
+const MAX_COUNTED_ID_BYTES: usize = 64;
+
+/// The fields a sign-in error can do without, the most dispensable first. Settings reads the whole challenge from the
+/// broker, and the hint follows from the error code.
+const OPTIONAL_CHALLENGE_FIELDS: [&str; 5] = [
+    "errorDescription",
+    "realm",
+    "resourceMetadata",
+    "scopes",
+    "error",
+];
+const OPTIONAL_ACTION_FIELDS: [&str; 3] = ["resourceMetadata", "requiredScopes", "error"];
+
+/// `body` within the size limit, with the sign-in fields at `data` and the message in `message_in`.
+fn bounded_sign_in_error(body: Value, message_in: &str, data: &str) -> Value {
+    let (challenge, action) = (format!("{data}/challenge"), format!("{data}/action"));
+    let mut optional: Vec<(&str, &str)> = OPTIONAL_CHALLENGE_FIELDS
+        .iter()
+        .map(|key| (challenge.as_str(), *key))
+        .collect();
+    optional.push((data, "hint"));
+    optional.extend(OPTIONAL_ACTION_FIELDS.map(|key| (action.as_str(), key)));
+    optional.push((data, "challenge"));
+    refusal_text::within_limit(body, message_in, &optional)
 }
 
 fn gateway_auth_error_response(
@@ -723,6 +796,8 @@ fn gateway_auth_error_response(
     action: Option<super::challenge::McpOAuthReauthAction>,
     challenge: Option<&super::challenge::McpOAuthChallenge>,
 ) -> Response {
+    let server = &*server_label(server);
+    let message = refusal_text::plain(&message, MAX_SIGN_IN_MESSAGE_BYTES);
     let hint = goat2_host_ports::connectors::health::ConnectorHintEngine::classify_error_message(
         server,
         Some(GATEWAY_SIGN_IN_ERROR),
@@ -742,15 +817,22 @@ fn gateway_auth_error_response(
         }
     }
     let make_err = |id: Value| {
-        json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": {
-                "code": GATEWAY_SIGN_IN_ERROR,
-                "message": message,
-                "data": data,
-            }
-        })
+        let counted = id.to_string().len() <= MAX_COUNTED_ID_BYTES;
+        let mut answer = bounded_sign_in_error(
+            json!({
+                "jsonrpc": "2.0",
+                "id": if counted { id.clone() } else { Value::Null },
+                "error": {
+                    "code": GATEWAY_SIGN_IN_ERROR,
+                    "message": message,
+                    "data": data,
+                }
+            }),
+            "/error",
+            "/error/data",
+        );
+        answer["id"] = id;
+        answer
     };
     if let Ok(parsed) = serde_json::from_slice::<Value>(body) {
         if let Some(arr) = parsed.as_array() {
@@ -785,6 +867,7 @@ fn gateway_auth_error_response(
             obj.insert("challenge".into(), json!(challenge));
         }
     }
+    let body_json = bounded_sign_in_error(body_json, "", "");
     let mut resp = (StatusCode::UNAUTHORIZED, axum::Json(body_json)).into_response();
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -800,16 +883,16 @@ fn sign_in_required_with_reason(
     gateway_auth_error_response(server, body, reason, message, None, None)
 }
 
+/// What to do comes before the scopes, because a long list of them is cut.
 fn insufficient_scope_message(server: &str, scopes: &[String]) -> String {
+    let server = server_label(server);
+    let todo = format!(
+        "The MCP server '{server}' needs more OAuth permissions for this tool. Sign in again for '{server}' in GOAT Settings > Skills & MCP, then retry."
+    );
     if scopes.is_empty() {
-        format!(
-            "The MCP server '{server}' requires additional OAuth permissions before this tool can run: re-authorize '{server}' in GOAT Settings > Skills & MCP and retry."
-        )
+        todo
     } else {
-        format!(
-            "The MCP server '{server}' requires additional OAuth scopes ({}) before this tool can run: re-authorize '{server}' in GOAT Settings > Skills & MCP and retry.",
-            scopes.join(" ")
-        )
+        format!("{todo} Scopes: {}", scopes.join(" "))
     }
 }
 
@@ -822,6 +905,31 @@ fn sign_in_required(server: &str, body: &[u8]) -> Response {
         sign_in_message(server),
         None,
     )
+}
+
+/// The sign-in could not be renewed for now. It is kept, so this asks to try again and not to sign in.
+fn refresh_unavailable(server: &str) -> Response {
+    refusal(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "mcp_oauth_refresh_unavailable",
+        format!(
+            "The access to the MCP server '{}' could not be renewed right now. Try again in a moment.",
+            server_label(server)
+        ),
+    )
+}
+
+/// Whether a server that ignores the case of keys could read another method or tool in `item` than GOAT does.
+fn has_misspelled_call_key(item: &Value) -> bool {
+    let misspelled = |object: Option<&Value>, keys: &[&str]| {
+        object.and_then(Value::as_object).is_some_and(|fields| {
+            fields.keys().any(|field| {
+                keys.iter()
+                    .any(|key| field.eq_ignore_ascii_case(key) && field != key)
+            })
+        })
+    };
+    misspelled(Some(item), &["method", "params"]) || misspelled(item.get("params"), &["name"])
 }
 
 async fn handle_gateway(
@@ -856,13 +964,14 @@ async fn handle_gateway(
             "This token does not open that server.".into(),
         );
     }
-    if !broker.scope_allows(&grant.thread_id, &server) {
+    let shown = server_label(&server);
+    let Some(limits) = broker.limits_for(&grant.thread_id, &server) else {
         return refusal(
             StatusCode::FORBIDDEN,
             "mcp_oauth_scope_denied",
-            format!("This thread may not use the MCP server '{server}'."),
+            format!("This thread may not use the MCP server '{shown}'."),
         );
-    }
+    };
     let settings = broker.settings.get();
     if matches!(
         settings.mcp_servers.get(&server),
@@ -871,7 +980,7 @@ async fn handle_gateway(
         return refusal(
             StatusCode::FORBIDDEN,
             "mcp_gateway_server_disabled",
-            format!("The MCP server '{server}' is turned off in GOAT Settings."),
+            format!("The MCP server '{shown}' is turned off in GOAT Settings."),
         );
     }
     if McpOAuthBroker::http_url(&settings, &server).as_deref() != Some(grant.upstream_url.as_str())
@@ -880,7 +989,7 @@ async fn handle_gateway(
             StatusCode::FORBIDDEN,
             "mcp_gateway_server_changed",
             format!(
-                "The MCP server '{server}' changed since this session started; start a new turn."
+                "The MCP server '{shown}' changed since this session started; start a new turn."
             ),
         );
     }
@@ -889,11 +998,11 @@ async fn handle_gateway(
             StatusCode::FORBIDDEN,
             "google_connector_renamed",
             format!(
-                "'{server}' is Google's '{id}' server under another name. Install '{id}' from GOAT's connector catalogue instead."
+                "'{shown}' is Google's '{id}' server under another name. Install '{id}' from GOAT's connector catalogue instead."
             ),
         );
     }
-    let Ok(body) = axum::body::to_bytes(body, MAX_REQUEST_BYTES).await else {
+    let Ok(mut body) = axum::body::to_bytes(body, MAX_REQUEST_BYTES).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
     // D5 & fail-whole JSON-RPC batch enforcement BEFORE any upstream dispatch.
@@ -919,8 +1028,18 @@ async fn handle_gateway(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    if requested_account
+        .as_deref()
+        .is_some_and(|id| !goat2_contracts::is_valid_connector_account_id(id))
+    {
+        return refusal(
+            StatusCode::FORBIDDEN,
+            "unknown_connector_account",
+            format!("That is not an account of the MCP server '{shown}'."),
+        );
+    }
     let explicit_account_header = requested_account.is_some();
-    let bot_bindings = broker.bot_bindings_for(&grant.thread_id);
+    let bot_bindings = limits.bindings;
     let policy_version = bot_bindings.as_ref().map(|b| b.policy_version).unwrap_or(0);
     // Resolve the single authoritative `(active_account, allow_legacy_fallback)` ONCE BEFORE
     // scope, D5, surface verification, and upstream token load so they can NEVER diverge.
@@ -933,7 +1052,7 @@ async fn handle_gateway(
             return refusal(
                 StatusCode::FORBIDDEN,
                 "unknown_connector_account",
-                format!("Account '{req_acct}' is not registered on connector '{server}'."),
+                format!("Account '{req_acct}' is not registered on connector '{shown}'."),
             );
         }
         requested_account.clone().or_else(|| {
@@ -969,6 +1088,18 @@ async fn handle_gateway(
     {
         return refusal(StatusCode::FORBIDDEN, code, message);
     }
+    // The check above covers registered connectors. The bot's limits hold for any other server too, on every request.
+    if !goat2_contracts::SessionScope::opens_server(
+        bot_bindings.as_ref(),
+        &server,
+        active_account.as_deref(),
+    ) {
+        return refusal(
+            StatusCode::FORBIDDEN,
+            "connector_scope_off",
+            format!("This bot may not use the MCP server '{shown}' with this account."),
+        );
+    }
     let catalog_preset_id: Option<String> = broker
         .connectors_service()
         .and_then(|svc| svc.registry.get(&server))
@@ -1002,6 +1133,43 @@ async fn handle_gateway(
                 );
             }
         };
+        // The bot's tool list holds for every call of the request, whether or not the server is a registered
+        // connector, and before anything is sent.
+        let scope = goat2_contracts::SessionScope::on_server(
+            bot_bindings.as_ref(),
+            &server,
+            active_account.as_deref(),
+            broker
+                .connectors_service()
+                .is_some_and(|svc| svc.registry.get(&server).is_some()),
+        );
+        if !scope.is_all() {
+            for item in &items {
+                if has_misspelled_call_key(item) {
+                    return refusal(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_json_rpc",
+                        "The keys 'method', 'params' and 'name' must be in lower case.".to_owned(),
+                    );
+                }
+                if item.get("method").and_then(Value::as_str) != Some("tools/call") {
+                    continue;
+                }
+                let name = item.pointer("/params/name").and_then(Value::as_str);
+                if !name.is_some_and(|name| scope.allows(name)) {
+                    return refusal(
+                        StatusCode::FORBIDDEN,
+                        "connector_tool_denied",
+                        format!(
+                            "This bot may not call the tool '{}' of '{shown}'.",
+                            refusal_text::plain(name.unwrap_or_default(), 80)
+                        ),
+                    );
+                }
+            }
+            // The server gets the request as it was checked: a key given twice is in it once.
+            body = Bytes::from(payload.to_string());
+        }
         let has_tools_call = items
             .iter()
             .any(|item| item.get("method").and_then(Value::as_str) == Some("tools/call"));
@@ -1043,13 +1211,14 @@ async fn handle_gateway(
                         &server,
                         active_account.as_deref(),
                         allow_legacy_fallback,
+                        grant.configured.as_deref(),
                     )
                     .await
                 {
                     return refusal(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "surface_verification_failed",
-                        format!("Could not verify tool surface for '{server}': {err}"),
+                        format!("Could not verify tool surface for '{shown}': {err}"),
                     );
                 }
                 tool_meta = svc.cached_tool_meta_for_account(&server, active_account.as_deref());
@@ -1192,7 +1361,7 @@ async fn handle_gateway(
                             StatusCode::FORBIDDEN,
                             "external_send_consent_required",
                             format!(
-                                "External send '{tool_name}' on '{server}' requires per-call approval or a 4-tuple standing grant."
+                                "External send '{tool_name}' on '{shown}' requires per-call approval or a 4-tuple standing grant."
                             ),
                         );
                     }
@@ -1268,6 +1437,7 @@ async fn handle_gateway(
                         &server,
                         active_account.as_deref(),
                         allow_legacy_fallback,
+                        grant.configured.as_deref(),
                         did,
                     )
                     .await
@@ -1427,28 +1597,33 @@ async fn handle_gateway(
             )
         })
     });
-    let (token_opt, policy) = match broker
-        .access_token_for_account(&server, active_account.as_deref(), allow_legacy_fallback)
+    let UpstreamCredential {
+        authorization,
+        token,
+        policy,
+    } = match broker
+        .upstream_credential(
+            &server,
+            &grant.upstream_url,
+            active_account.as_deref(),
+            allow_legacy_fallback,
+            grant.configured.as_deref(),
+            is_non_oauth_managed,
+        )
         .await
     {
-        Ok(token) => {
-            let Ok(policy) = broker.endpoint_policy_for_account(
-                &server,
-                active_account.as_deref(),
-                allow_legacy_fallback,
-            ) else {
-                return sign_in_required(&server, &body);
-            };
-            (Some(token), policy)
+        Ok(credential) => credential,
+        Err(TokenFailure::Refused(_)) => return sign_in_required(&server, &body),
+        Err(TokenFailure::Transient) => return refresh_unavailable(&server),
+        Err(TokenFailure::AuthModeConflict) => {
+            return refusal(
+                StatusCode::FORBIDDEN,
+                "mcp_gateway_auth_mode_changed",
+                format!(
+                    "The sign-in settings of the MCP server '{shown}' changed since this session started; start a new turn."
+                ),
+            );
         }
-        Err(_) if is_non_oauth_managed => (
-            None,
-            super::net_guard::EndpointPolicy {
-                allow_private: false,
-                allow_loopback: false,
-            },
-        ),
-        Err(_) => return sign_in_required(&server, &body),
     };
     // P1-1: Any external MCP tool call taints active runs on this thread with ExternalToolOutput
     // so untrusted MCP responses cannot trigger same-turn `connector.install` / `connector.uninstall`.
@@ -1494,7 +1669,7 @@ async fn handle_gateway(
         )
     });
     // The request is fully prepared (address checked, client built) before any receipt is spent.
-    let prepared = match up.prepare(token_opt.as_deref()).await {
+    let prepared = match up.prepare(authorization.as_deref()).await {
         Ok(req) => req,
         Err(resp) => return resp,
     };
@@ -1529,7 +1704,19 @@ async fn handle_gateway(
         Ok(resp) => resp,
         Err(resp) => return resp,
     };
-    let resp = if first.status() == reqwest::StatusCode::UNAUTHORIZED {
+    // No sign-in replaces a configured header, so its refusal asks for none.
+    let resp = if grant.configured.is_some() {
+        if first.status() == reqwest::StatusCode::UNAUTHORIZED {
+            return refusal(
+                StatusCode::BAD_GATEWAY,
+                "mcp_gateway_header_refused",
+                format!(
+                    "The MCP server '{shown}' refused its configured Authorization header. Check it in GOAT Settings > Skills & MCP."
+                ),
+            );
+        }
+        first
+    } else if first.status() == reqwest::StatusCode::UNAUTHORIZED {
         let first_challenge =
             super::challenge::parse_bearer_challenge_headers(first.headers(), policy);
         if first_challenge
@@ -1556,7 +1743,7 @@ async fn handle_gateway(
                 ch,
             );
         }
-        let Some(ref token) = token_opt else {
+        let Some(ref token) = token else {
             if let Some(ref c) = first_challenge {
                 broker.record_challenge(
                     &server,
@@ -1576,15 +1763,19 @@ async fn handle_gateway(
             );
         };
         drop(first);
-        let Ok(fresh) = broker
-            .refresh_for_account(
+        let refreshed = broker
+            .refresh_token(
                 &server,
                 active_account.as_deref(),
                 allow_legacy_fallback,
+                Some(&grant.upstream_url),
                 token,
             )
-            .await
-        else {
+            .await;
+        if refreshed == Err(TokenFailure::Transient) {
+            return refresh_unavailable(&server);
+        }
+        let Ok(fresh) = refreshed else {
             if let Some(ref c) = first_challenge {
                 broker.record_challenge(
                     &server,
@@ -1621,11 +1812,11 @@ async fn handle_gateway(
                 &body,
                 "write_auth_retry_required",
                 format!(
-                    "Token refreshed for '{server}', but this non-replayable write/batch request was not automatically resubmitted. Verify state and retry explicitly."
+                    "Token refreshed for '{shown}', but this non-replayable write/batch request was not automatically resubmitted. Verify state and retry explicitly."
                 ),
             );
         }
-        match up.send(Some(&fresh)).await {
+        match up.send(Some(&format!("Bearer {fresh}"))).await {
             Ok(resp) if resp.status() == reqwest::StatusCode::UNAUTHORIZED => {
                 let retry_challenge =
                     super::challenge::parse_bearer_challenge_headers(resp.headers(), policy)
@@ -1799,14 +1990,23 @@ async fn resolve_upstream_draft_for_url(
     server: &str,
     account_id: Option<&str>,
     allow_legacy_fallback: bool,
+    configured: Option<&ConfiguredHeader>,
     draft_id: &str,
 ) -> Option<Value> {
-    let token = broker
-        .access_token_for_account(server, account_id, allow_legacy_fallback)
+    let UpstreamCredential {
+        authorization,
+        policy,
+        ..
+    } = broker
+        .upstream_credential(
+            server,
+            upstream_url,
+            account_id,
+            allow_legacy_fallback,
+            configured,
+            false,
+        )
         .await
-        .ok()?;
-    let policy = broker
-        .endpoint_policy_for_account(server, account_id, allow_legacy_fallback)
         .ok()?;
     let checked = broker.guard.check(upstream_url, policy).await.ok()?;
     let client = broker.guard.streaming_client_for(&checked).ok()?;
@@ -1826,7 +2026,7 @@ async fn resolve_upstream_draft_for_url(
         .post(checked.url.clone())
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::ACCEPT, "application/json")
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::AUTHORIZATION, authorization.unwrap_or_default())
         .json(&body)
         .send()
         .await
@@ -1911,8 +2111,8 @@ impl Upstream<'_> {
     /// The server's address is checked against the policy fixed at sign-in on every call and
     /// the request is pinned to the checked address, so a name that later resolves to a
     /// private, loopback or metadata address never receives the bearer.
-    async fn send(&self, token: Option<&str>) -> Result<reqwest::Response, Response> {
-        let req = self.prepare(token).await?;
+    async fn send(&self, authorization: Option<&str>) -> Result<reqwest::Response, Response> {
+        let req = self.prepare(authorization).await?;
         self.dispatch(req).await
     }
 
@@ -1921,7 +2121,7 @@ impl Upstream<'_> {
         &self,
         (client, req): (reqwest::Client, reqwest::Request),
     ) -> Result<reqwest::Response, Response> {
-        let server = &self.grant.server;
+        let server = server_label(&self.grant.server);
         client.execute(req).await.map_err(|_| {
             refusal(
                 StatusCode::BAD_GATEWAY,
@@ -1935,9 +2135,9 @@ impl Upstream<'_> {
     /// could raise before it leaves the host surfaces here, before any receipt is spent.
     async fn prepare(
         &self,
-        token: Option<&str>,
+        authorization: Option<&str>,
     ) -> Result<(reqwest::Client, reqwest::Request), Response> {
-        let server = &self.grant.server;
+        let server = server_label(&self.grant.server);
         let unsafe_upstream = || {
             refusal(
                 StatusCode::FORBIDDEN,
@@ -1967,8 +2167,8 @@ impl Upstream<'_> {
                 req = req.header(name, value.clone());
             }
         }
-        if let Some(token) = token {
-            req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        if let Some(authorization) = authorization {
+            req = req.header(header::AUTHORIZATION, authorization);
         }
         let req = req.build().map_err(|_| unsafe_upstream())?;
         Ok((client, req))

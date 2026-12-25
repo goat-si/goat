@@ -12,7 +12,8 @@ import { consumeEscape, escapeOwnedAbove, isNonBlockingOverlay, MODAL_SELECTOR }
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import { ArtifactFrame } from "./ArtifactFrame.tsx";
-import { deleteArtifact, getArtifact, readArtifactText, renameArtifact, restoreArtifactVersion, saveArtifactToWorkspace, setArtifactStarred, setArtifactVersionPinned, updateArtifactText, type ArtifactDetail, type ArtifactRef } from "./api.ts";
+import { deleteArtifact, getArtifact, markArtifactOpened, readArtifactText, renameArtifact, restoreArtifactVersion, saveArtifactToWorkspace, setArtifactStarred, setArtifactVersionPinned, updateArtifactText, useArtifactsFeed, type ArtifactDetail, type ArtifactRef } from "./api.ts";
+import { servesArtifactLibrary } from "../host/artifacts.ts";
 import { ArtifactDiffView } from "./ArtifactDiffView.tsx";
 import { ArtifactCopyIcon, ArtifactDownloadIcon, ArtifactKindIcon, ArtifactMoreIcon, ArtifactPinIcon, ArtifactStarIcon } from "./ArtifactIcons.tsx";
 import { ArtifactMachineOffline, isMachineOfflineReason } from "./ArtifactMachineOffline.tsx";
@@ -128,6 +129,9 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const webT = useWebT();
   const helpId = useId();
   const [detail, setDetail] = useState<ArtifactDetail | null>(null);
+  /** The artifact this viewer has reported as opened: once each time it shows one. */
+  const openedRef = useRef<string | null>(null);
+  const hasLibrary = servesArtifactLibrary(useArtifactsFeed(client), artifact.machine);
   const viewerRoot = useRef<HTMLDivElement | null>(null);
   const [loadError, setLoadError] = useState<{ readonly message: string; readonly reason: string | null } | null>(null);
   const [selected, setSelected] = useState<number | null>(props.initialVersion ?? null);
@@ -226,11 +230,17 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
     let cancelled = false;
     void getArtifact(client, artifactRef.current).then((answer) => {
       if (cancelled) return;
-      if (answer.ok) { setDetail(answer.value); setLoadError(null); }
-      else setLoadError({ message: answer.message, reason: answer.reason });
+      if (answer.ok) {
+        setDetail(answer.value); setLoadError(null);
+        const shownNow = artifact.artifactId + "@" + machineKey;
+        if (openedRef.current !== shownNow && hasLibrary) {
+          openedRef.current = shownNow;
+          void markArtifactOpened(client, artifactRef.current);
+        }
+      } else setLoadError({ message: answer.message, reason: answer.reason });
     });
     return () => { cancelled = true; };
-  }, [client, artifact.artifactId, machineKey, liveVersion, attempt, artifactRef]);
+  }, [client, artifact.artifactId, machineKey, liveVersion, attempt, artifactRef, hasLibrary]);
 
   const current = record ?? detail?.artifact ?? null;
   const latest = Math.max(current?.latestVersion ?? 0, detail?.artifact.latestVersion ?? 0);

@@ -14,20 +14,26 @@ use crate::settings::provider_order;
 /// Most drivers one of the account maps may name.
 pub const MAX_ACCOUNT_DRIVERS: usize = 64;
 
-/// What happens to running sessions of a driver when a person switches its account.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+/// What happens to a driver's running and limit-stopped threads when a person switches its default account.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum RunningSessionSwitchPolicy {
     /// Ask each time.
     Ask,
-    /// Restart running sessions on the new account.
+    /// Move them to the new account, where they go on. What an unset policy means.
+    #[default]
     Restart,
-    /// Keep running sessions on the account they started with.
+    /// Keep them on the account they started with.
     Keep,
 }
 
 /// Longest account name set_display_name takes, in characters.
 pub const MAX_ACCOUNT_NAME_CHARS: usize = 128;
+
+/// Most threads one move_threads edit names.
+pub const MAX_MOVE_THREADS: usize = 256;
 
 /// One change to the accounts of one driver (patch_provider_accounts). It changes only the entry it names, so
 /// edits of different accounts sent at the same time all stay.
@@ -57,6 +63,16 @@ pub enum ProviderAccountEdit {
         #[schemars(length(max = 128))]
         display_name: String,
     },
+    /// Move the driver's running and limit-stopped threads to one account, where they go on: the answer to
+    /// [ProviderAccounts::affected_threads] when the person is asked each time.
+    MoveThreads {
+        instance_id: ProviderInstanceId,
+        /// Only these threads. Absent moves every affected one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(length(max = 256))]
+        thread_ids: Option<Vec<crate::ThreadId>>,
+    },
 }
 
 /// The account settings of one driver right after a patch_provider_accounts edit.
@@ -75,6 +91,12 @@ pub struct ProviderAccounts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub display_name: Option<String>,
+    /// How many running or limit-stopped threads use another account of the driver, after a set_default that
+    /// changed the default and after move_threads. With the policy restart they are moving, with ask they wait for
+    /// the person's answer. Absent when there are none, with keep, and for the other edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub affected_threads: Option<u32>,
 }
 
 /// One instance id per driver.

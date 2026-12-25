@@ -4,7 +4,8 @@
 // on its own page (another app page opens in the main window, anything else in the browser), its title from the page
 // (the thread's), and a reload after a renderer crash. Loaded with the subsystems (mainSubsystems.ts): popouts open on
 // a renderer's request, never at boot.
-import { BrowserWindow, nativeTheme, screen } from "electron";
+import { BrowserWindow, Menu, nativeTheme, screen } from "electron";
+import { desktopText } from "../i18n/desktopText.ts";
 import { attachAppWindowLifecycle } from "./appWindowLifecycle.ts";
 import type { MainWindowZoomDirection } from "./DesktopApplicationMenu.ts";
 import {
@@ -13,6 +14,7 @@ import {
   readWindowBackground,
 } from "./DesktopWindowAppearance.ts";
 import { installAppWindowContextMenu } from "./guestContextMenu.ts";
+import { createKeepOnTop, KEEP_ON_TOP_MENU_ID } from "./keepOnTop.ts";
 import { resolvePopoutWindowChromeOptions, sanitizeDisplayWorkAreas } from "./linuxChromePolicy.ts";
 import { mainWindowWebPreferences } from "./mainWindowWebPreferences.ts";
 import { createRendererRecovery } from "./rendererLoadPolicy.ts";
@@ -64,11 +66,23 @@ export interface ThreadPopoutInstallDeps extends ThreadPopoutWindowOptions {
   readonly onClosed: (ref: ThreadPopoutRef) => void;
 }
 
-export type ThreadPopouts = ThreadPopoutManager<BrowserWindow>;
+type KeepOnTop = ReturnType<typeof createKeepOnTop<BrowserWindow>>;
+export type ThreadPopouts = ThreadPopoutManager<BrowserWindow> & { readonly keepOnTop: KeepOnTop };
 
 export function installThreadPopouts(deps: ThreadPopoutInstallDeps): ThreadPopouts {
-  return createThreadPopoutManager<BrowserWindow>({
-    createWindow: (request, index) => createThreadPopoutWindow(deps, request, index),
+  const keepOnTop = createKeepOnTop<BrowserWindow>({
+    frontPopout: () => {
+      const focused = BrowserWindow.getFocusedWindow();
+      return focused !== null && manager.isPopout(focused) ? focused : undefined;
+    },
+    menuItem: () => Menu.getApplicationMenu()?.getMenuItemById(KEEP_ON_TOP_MENU_ID) ?? null,
+  });
+  const manager = createThreadPopoutManager<BrowserWindow>({
+    createWindow: (request, index) => {
+      const win = createThreadPopoutWindow(deps, request, index, keepOnTop);
+      keepOnTop.watch(win);
+      return win;
+    },
     mainContents: () => {
       const main = deps.mainWindow();
       return main !== undefined && !main.isDestroyed() ? main.webContents : undefined;
@@ -78,6 +92,7 @@ export function installThreadPopouts(deps: ThreadPopoutInstallDeps): ThreadPopou
     onClosed: deps.onClosed,
     log: deps.log,
   });
+  return { ...manager, keepOnTop };
 }
 
 function displayWorkAreas(log: (line: string) => void): Electron.Rectangle[] {
@@ -89,7 +104,7 @@ function displayWorkAreas(log: (line: string) => void): Electron.Rectangle[] {
   }
 }
 
-function createThreadPopoutWindow(deps: ThreadPopoutInstallDeps, request: ThreadPopoutRequest, index: number): BrowserWindow {
+function createThreadPopoutWindow(deps: ThreadPopoutInstallDeps, request: ThreadPopoutRequest, index: number, keepOnTop: KeepOnTop): BrowserWindow {
   const dark = nativeTheme.shouldUseDarkColors;
   const main = deps.mainWindow();
   const bounds = threadPopoutBounds({
@@ -157,7 +172,14 @@ function createThreadPopoutWindow(deps: ThreadPopoutInstallDeps, request: Thread
     }),
   );
   contents.on("will-redirect", guard("redirect"));
-  installAppWindowContextMenu(win, deps.log, { openExternal: deps.openExternalIfSafe, isAppUrl: deps.isAppUrl });
+  installAppWindowContextMenu(win, deps.log, {
+    openExternal: deps.openExternalIfSafe,
+    isAppUrl: deps.isAppUrl,
+    // macOS has it in the Window menu; the others hide the menu bar.
+    ...(process.platform === "darwin"
+      ? {}
+      : { windowItems: () => [{ label: desktopText("keepOnTop"), type: "checkbox" as const, checked: win.isAlwaysOnTop(), click: () => keepOnTop.toggle(win) }] }),
+  });
   // #5630: trackpad scroll end, the update quit past beforeunload, wheel zoom and its traffic lights, as the main window.
   attachAppWindowLifecycle(win, {
     platform: process.platform,

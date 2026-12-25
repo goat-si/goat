@@ -228,6 +228,12 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::CreateAssetUrl { .. }
         | Command::ArtifactList { .. }
         | Command::ArtifactGet { .. }
+        | Command::ArtifactQuery { .. }
+        | Command::ArtifactFacets { .. }
+        | Command::ArtifactPreviews { .. }
+        | Command::ArtifactSetArchived { .. }
+        | Command::ArtifactSetPurpose { .. }
+        | Command::ArtifactMarkOpened { .. }
         | Command::ArtifactReadText { .. }
         | Command::ArtifactCreate { .. }
         | Command::ArtifactPromote { .. }

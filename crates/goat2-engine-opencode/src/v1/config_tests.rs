@@ -33,3 +33,40 @@ fn merges_unique_trimmed_extra_paths_and_preserves_other_config() {
         json!({"model":"a/b","skills":{"paths":["/existing","/new"],"urls":["https://example.invalid"]}})
     );
 }
+
+#[test]
+fn a_model_that_asks_for_thinking_titles_gets_the_beta_header() {
+    let beta = "thinking-display-titles-2026-12-01";
+    let titles = json!({"thinking": {"type": "adaptive", "display": "titles"}});
+    let config = json!({"provider": {"anthropic": {"models": {
+        "options": {"options": titles},
+        "variant": {"variants": {"high": titles, "low": {}}, "headers": {"Anthropic-Beta": "a-1", "x": "y"}},
+        "plain": {"options": {"thinking": {"display": "summarized"}}, "headers": {"anthropic-beta": "a-1"}},
+    }}}});
+    let read = |content: &str| {
+        let value: Value = serde_json::from_str(content).unwrap();
+        value["provider"]["anthropic"]["models"].clone()
+    };
+    for skills in [vec![], vec!["/skills".to_owned()]] {
+        let models = read(&resolve_config_content(
+            Some(&config.to_string()),
+            None,
+            &skills,
+        ));
+        assert_eq!(
+            models["options"]["headers"],
+            json!({"anthropic-beta": beta})
+        );
+        assert_eq!(
+            models["variant"]["headers"],
+            json!({"Anthropic-Beta": format!("a-1,{beta}"), "x": "y"})
+        );
+        assert_eq!(
+            models["plain"],
+            config["provider"]["anthropic"]["models"]["plain"]
+        );
+    }
+    for same in ["{ \"provider\": {} }", "{ // titles\n}", "[\"titles\"]"] {
+        assert_eq!(resolve_config_content(Some(same), None, &[]), same);
+    }
+}

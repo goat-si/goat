@@ -301,7 +301,7 @@ impl Goat2PhoneEngine {
         let (duration_ms, motion, edge) = swipe_style(args)?;
         let receipt = self
             .adapter
-            .swipe_with_options(
+            .agent_swipe(
                 Self::command_target(binding),
                 SwipeRequest {
                     start_x,

@@ -13,7 +13,7 @@ export interface ThreadConfirmationSettings {
 
 export type ConfirmDialogFn = (
   message: string,
-  options?: { readonly variant?: "default" | "destructive"; readonly initialFocus?: "cancel" | "confirm"; readonly confirmLabel?: string },
+  options?: { readonly variant?: "default" | "destructive"; readonly initialFocus?: "cancel" | "confirm"; readonly labels?: { readonly confirm: string } },
 ) => Promise<boolean>;
 
 export function shouldConfirmThreadAction(
@@ -44,7 +44,7 @@ export function threadConfirmationPrompt(
   action: ThreadConfirmationAction,
   title: string,
   context: ThreadDeletePromptContext = {},
-): { readonly message: string; readonly variant: "default" | "destructive"; readonly confirmLabel?: string } {
+): { readonly message: string; readonly variant: "default" | "destructive"; readonly labels?: { readonly confirm: string } } {
   const label = title.trim() || webT("thread.confirm.fallbackTitle");
   const machine = context.machine ? context.machine.name.trim() || context.machine.nodeId : null;
   switch (action) {
@@ -64,7 +64,7 @@ export function threadConfirmationPrompt(
         return {
           message: webT("thread.confirm.deleteOn", { title: label, machine }),
           variant: "destructive",
-          confirmLabel: webT("sidebar.childMenu.delete"),
+          labels: { confirm: webT("sidebar.childMenu.delete") },
         };
       }
       // GOAT 1 wording for a host that deletes for good (useThreadActionMenu.ts:365 @ 916b5ccc1b2).
@@ -72,7 +72,7 @@ export function threadConfirmationPrompt(
         return {
           message: webT("thread.confirm.deleteForever", { title: label }),
           variant: "destructive",
-          confirmLabel: webT("sidebar.childMenu.delete"),
+          labels: { confirm: webT("sidebar.childMenu.delete") },
         };
       }
       // Recovery is promised only when the host said it keeps deleted threads: an older host (no field) or no status
@@ -81,13 +81,13 @@ export function threadConfirmationPrompt(
         return {
           message: webT("thread.confirm.deleteUnknown", { title: label }),
           variant: "destructive",
-          confirmLabel: webT("sidebar.childMenu.delete"),
+          labels: { confirm: webT("sidebar.childMenu.delete") },
         };
       }
       return {
         message: webT("thread.confirm.deleteRestorable", { title: label }),
         variant: "destructive",
-        confirmLabel: webT("sidebar.childMenu.delete"),
+        labels: { confirm: webT("sidebar.childMenu.delete") },
       };
   }
 }
@@ -120,10 +120,10 @@ export function runWithThreadConfirmation(input: {
     return false;
   }
   inFlight.add(lockKey);
-  const { message, variant, confirmLabel } = threadConfirmationPrompt(input.action, input.title, input.deleteContext);
+  const { message, variant, labels } = threadConfirmationPrompt(input.action, input.title, input.deleteContext);
   try {
     void Promise.resolve(
-      input.confirm(message, variant === "destructive" ? { variant, ...(confirmLabel ? { confirmLabel } : {}) } : undefined),
+      input.confirm(message, variant === "destructive" ? { variant, ...(labels ? { labels } : {}) } : undefined),
     ).then(
       (confirmed) => {
         inFlight.delete(lockKey);

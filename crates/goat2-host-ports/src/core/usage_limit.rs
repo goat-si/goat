@@ -11,7 +11,7 @@ use goat2_contracts::{
 use crate::thread_rules::parse_ms;
 
 pub const USAGE_LIMIT_REQ_PREFIX: &str = "usage_limit:";
-pub const RETRY_INPUT_PREFIX: &str = "retry:";
+pub use goat2_contracts::account_move::RETRY_INPUT_PREFIX;
 pub const DEFAULT_USAGE_LIMIT_SUMMARY: &str = "Usage limit reached.";
 /// `RequestOpened.context` of a usage limit whose reset the provider did not name: its
 /// `expires_at` is GOAT's next look, never a reset time (no snooze, no `resumeAt`). Durable in
@@ -188,6 +188,25 @@ pub fn retry_origin_run_of_input(input_id: &InputId) -> Option<&str> {
 /// True when `input_id` is a retry admission belonging to `origin_run_id`.
 pub fn is_retry_input_for(input_id: &InputId, origin_run_id: &RunId) -> bool {
     retry_origin_run_of_input(input_id) == Some(origin_run_id.as_str())
+}
+
+/// True when `fold` has an open run-scoped `RequestKind::UsageLimit` request AND at least one
+/// pending input belonging to that retry admission: holds `maybe_start()` until every input of the
+/// retried run is durably admitted and the usage-limit request is withdrawn.
+pub fn usage_limit_retry_pending_in(fold: &goat2_contracts::Fold) -> bool {
+    let pending = goat2_host_kit::stranded_queue::pending_in(fold);
+    if pending.is_empty() {
+        return false;
+    }
+    fold.open_requests
+        .iter()
+        .filter(|r| r.kind == RequestKind::UsageLimit)
+        .filter_map(|r| parse_usage_limit_run_id(&r.request_id))
+        .any(|origin_run_id| {
+            pending
+                .iter()
+                .any(|q| is_retry_input_for(&q.input_id, &origin_run_id))
+        })
 }
 
 /// Pick the authoritative open `RequestKind::UsageLimit` request (highest generation, or newest).

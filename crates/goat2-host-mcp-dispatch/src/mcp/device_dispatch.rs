@@ -333,7 +333,10 @@ impl DeviceBackend for HostDeviceBackend<'_> {
         host_id: Option<&str>,
         device_id: &str,
     ) -> Result<DeviceScreenshot, DeviceError> {
-        self.host.devices().screenshot(host_id, device_id).await
+        self.host
+            .devices()
+            .screenshot_for_agent(host_id, device_id)
+            .await
     }
     fn local_host_base_url(&self) -> Option<String> {
         self.host.devices().local_host_base_url()

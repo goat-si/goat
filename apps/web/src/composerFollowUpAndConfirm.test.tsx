@@ -603,7 +603,7 @@ describe("ThreadMode & BotChat followUpBehavior + thread confirmation runtime wi
       // This test host sends no host_status, so its soft delete setting is unknown: no recovery is promised.
       message: 'Delete thread "Pinned release"?\nIt may be deleted permanently: this host has not said whether it keeps deleted threads for 7 days.',
       variant: "destructive",
-      confirmLabel: "Delete",
+      labels: { confirm: "Delete" },
     });
     expect(transport.sent.some((f) => f.type === "delete_thread")).toBe(false);
     await act(async () => {

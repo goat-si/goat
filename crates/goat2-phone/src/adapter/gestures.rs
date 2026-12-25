@@ -625,7 +625,7 @@ fn find_matching_element_ref(
 }
 
 /// The screen's size in points, from any place an observation reports it.
-fn extract_viewport_dims(detail: &Value) -> Option<(f64, f64)> {
+pub(crate) fn extract_viewport_dims(detail: &Value) -> Option<(f64, f64)> {
     let size = |from: &Value, width: &str, height: &str| {
         let side = |key: &str| {
             from.get(key)

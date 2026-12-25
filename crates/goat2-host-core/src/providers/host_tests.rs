@@ -555,13 +555,15 @@ mod settings_writer_tests {
                 .unwrap()
         };
 
-        // Park saves under this data dir until released.
+        // Park the command's own save until released. publish() shows the first list before it
+        // saves account-health.json, so that save may still come: parked here too, one of the two
+        // would get no release and the command would never end.
         let (entered_tx, entered) = std::sync::mpsc::channel::<()>();
         let (release, released) = std::sync::mpsc::channel::<()>();
         let (entered_tx, released) = (Mutex::new(entered_tx), Mutex::new(released));
-        let ours = path.clone();
+        let own_save = path.join("provider-instances.json");
         settings::save_hook::set(Some(Arc::new(move |saving: &std::path::Path| {
-            if saving.starts_with(&ours) {
+            if saving == own_save {
                 let _ = entered_tx.lock().unwrap().send(());
                 let _ = released.lock().unwrap().recv();
             }
@@ -686,9 +688,11 @@ mod settings_writer_tests {
             let (entered_tx, entered) = std::sync::mpsc::channel::<()>();
             let (release, released) = std::sync::mpsc::channel::<()>();
             let (entered_tx, released) = (Mutex::new(entered_tx), Mutex::new(released));
-            let ours = path.clone();
+            // Only the write's own first save parks, never a late account-health.json save (see
+            // a_parked_settings_save_holds_up_nothing_else).
+            let first_save = path.join("provider-secrets.json.wal");
             settings::save_hook::set(Some(Arc::new(move |saving: &std::path::Path| {
-                if saving.starts_with(&ours) {
+                if saving == first_save {
                     let _ = entered_tx.lock().unwrap().send(());
                     let _ = released.lock().unwrap().recv();
                 }

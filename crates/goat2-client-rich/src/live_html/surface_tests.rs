@@ -215,3 +215,21 @@ fn a_full_size_document_of_tags_hidden_in_quotes_is_sanitized_in_linear_time() {
     assert!(!out.contains("<a"));
     assert!(!out.contains("<script"));
 }
+
+/// Engines that do not know the directive ignore it: there only the egress lockdown script stands in for it.
+#[test]
+fn every_offline_policy_names_webrtc_as_blocked() {
+    for mode in [
+        LiveHtmlRenderMode::Svg,
+        LiveHtmlRenderMode::LiveHtml,
+        LiveHtmlRenderMode::HtmlRender,
+        LiveHtmlRenderMode::McpApp,
+    ] {
+        let csp = csp_for_mode(mode);
+        assert!(
+            csp.split("; ")
+                .any(|directive| directive == "webrtc 'block'"),
+            "{csp}"
+        );
+    }
+}

@@ -11,6 +11,8 @@ import ai.trygoat.bridge.access.UiNode
 import ai.trygoat.bridge.access.WindowKind
 import ai.trygoat.bridge.control.BridgeControlState
 import ai.trygoat.bridge.control.Origin
+import ai.trygoat.bridge.control.TouchFence
+import ai.trygoat.bridge.diag.NotificationDisconnect
 import ai.trygoat.bridge.notify.KeyedHash
 import ai.trygoat.bridge.notify.NotificationPort
 import ai.trygoat.bridge.notify.OperationIdempotencyStore
@@ -79,6 +81,7 @@ class BridgeRpcDispatcher(
             "type" -> { it, generation -> type(it.params, generation) }
             "press" -> { it, generation -> press(it.params, generation) }
             "open_app" -> { it, generation -> openApp(it.params, generation) }
+            "resolve_url" -> { it, generation -> resolveUrl(it.params, generation) }
             "notifications_list" -> { _, generation -> notificationsList(generation) }
             "notification_reply" -> { it, generation -> notificationReply(it, generation) }
             else -> throw BridgeException(ErrorCode.UNKNOWN_OP, "This phone does not know the operation.")
@@ -108,6 +111,8 @@ class BridgeRpcDispatcher(
             .put("locked", info.locked)
             .put("accessibilityEnabled", info.accessibilityEnabled)
             .put("notificationAccessEnabled", info.notificationAccessEnabled)
+            .putOpt("accessibilityDisconnectReason", info.accessibilityDisconnect?.wire)
+            .putOpt("notificationDisconnectReason", info.notificationDisconnect?.wire)
             .put("batteryExempt", info.batteryExempt)
             .putOpt("activePackage", if (hidden) null else active?.packageName)
             .put("secureWindow", active != null && hidden)
@@ -238,9 +243,8 @@ class BridgeRpcDispatcher(
             throw BridgeException(ErrorCode.STALE_SNAPSHOT, "The element moved. Observe again.")
         }
         presence()?.showTouch(x, y)
-        control.requireActive(generation)
-        val sent = port.tap(x, y)
-        if (!sent) throw BridgeException(ErrorCode.GESTURE_FAILED, "Android did not finish the tap.")
+        val fence = control.touchFence(generation)
+        if (!port.tap(x, y, fence)) throw unfinished(fence, "tap")
         return JSONObject().put("pausedCheckPassed", true)
     }
 
@@ -258,10 +262,16 @@ class BridgeRpcDispatcher(
         presence()?.keepClear(TouchPath(x1, y1, x2, y2))
         presence()?.glideTo(x1, y1)
         recheckAfterGlide(port, generation, start, listOf(x1 to y1, x2 to y2))
-        control.requireActive(generation)
-        val sent = port.swipe(x1, y1, x2, y2, duration)
-        if (!sent) throw BridgeException(ErrorCode.GESTURE_FAILED, "Android did not finish the swipe.")
+        val fence = control.touchFence(generation)
+        if (!port.swipe(x1, y1, x2, y2, duration, fence)) throw unfinished(fence, "swipe")
         return JSONObject()
+    }
+
+    /** A touch that a pause took back may have landed in part, so it is not reported as a pause that came before it. */
+    private fun unfinished(fence: TouchFence, name: String) = if (fence.isLost) {
+        BridgeException(ErrorCode.GESTURE_FAILED, "A pause ended the $name. Observe again after resuming.", retryable = false)
+    } else {
+        BridgeException(ErrorCode.GESTURE_FAILED, "Android did not finish the $name.")
     }
 
     private suspend fun type(params: JSONObject, generation: Long): JSONObject {
@@ -321,10 +331,7 @@ class BridgeRpcDispatcher(
         val port = requireDevice()
         val target = params.requiredString("packageName", 255)
         if (!PACKAGE_NAME.matches(target)) throw BridgeException(ErrorCode.INVALID_PARAMS, "packageName is not valid.")
-        val url = params.optionalString("url", 4096)
-        if (url != null && !WEB_URL.matches(url)) {
-            throw BridgeException(ErrorCode.INVALID_PARAMS, "url must start with https:// or http://.")
-        }
+        val url = params.optionalString("url", MAX_URL)?.also(::requireWebUrl)
         if (guard.isBlocked(target)) {
             throw BridgeException(ErrorCode.SENSITIVE_APP_BLOCKED, "This app or screen is protected on the phone.")
         }
@@ -339,6 +346,23 @@ class BridgeRpcDispatcher(
         }
         control.requireActive(generation)
         return JSONObject().putOpt("activePackage", shown?.takeUnless(guard::isBlocked))
+    }
+
+    private fun requireWebUrl(url: String) {
+        if (!WEB_URL.matches(url)) throw BridgeException(ErrorCode.INVALID_PARAMS, "url must start with https:// or http://.")
+    }
+
+    /** Names the app that opens a web address, so the host can judge it before anything opens. A protected app is not named. */
+    private fun resolveUrl(params: JSONObject, generation: Long): JSONObject {
+        val port = requireDevice()
+        val url = params.requiredString("url", MAX_URL).also(::requireWebUrl)
+        val handler = port.handlerOf(url)
+            ?: throw BridgeException(ErrorCode.APP_NOT_FOUND, "No single app opens this address.")
+        if (guard.isBlocked(handler)) {
+            throw BridgeException(ErrorCode.SENSITIVE_APP_BLOCKED, "This app or screen is protected on the phone.")
+        }
+        control.requireActive(generation)
+        return JSONObject().put("packageName", handler)
     }
 
     private fun notificationsList(generation: Long): JSONObject {
@@ -412,7 +436,11 @@ class BridgeRpcDispatcher(
         ?: throw BridgeException(ErrorCode.ACCESSIBILITY_UNAVAILABLE, "Screen control is off on the phone.", retryable = false)
 
     private fun requireNotifications(): NotificationPort = notifications()
-        ?: throw BridgeException(ErrorCode.NOTIFICATION_ACCESS_UNAVAILABLE, "Notification access is off on the phone.", retryable = false)
+        ?: throw if (health.invoke().notificationDisconnect == NotificationDisconnect.LISTENER_UNBOUND) {
+            BridgeException(ErrorCode.NOTIFICATION_LISTENER_UNBOUND, "Android has not connected the notification listener.")
+        } else {
+            BridgeException(ErrorCode.NOTIFICATION_ACCESS_UNAVAILABLE, "Notification access is off on the phone.", retryable = false)
+        }
 
     private fun requireUnlocked(port: DevicePort) {
         if (port.isLocked()) throw BridgeException(ErrorCode.DEVICE_LOCKED, "The phone is locked.")
@@ -474,6 +502,7 @@ class BridgeRpcDispatcher(
         const val OVERLAY_SETTLE_MS = 40L
         const val MAX_SWIPE_MS = 3000
         private const val MAX_TYPED = 10_000
+        private const val MAX_URL = 4096
         private const val OPEN_CHECKS = 10
         private const val OPEN_CHECK_MS = 200L
         private val PACKAGE_NAME = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")

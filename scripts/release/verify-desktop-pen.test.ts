@@ -36,6 +36,7 @@ async function seedLinuxApp(appRoot: string, arch: CrossArch): Promise<void> {
   await writeFile(join(appRoot, "goat2-desktop.sh"), '#!/usr/bin/env sh\nexec "./goat2-desktop" "$@"\n', { mode: 0o755 });
   await writeFile(join(appRoot, "goat2-desktop.desktop"), "[Desktop Entry]\nType=Application\nExec=goat2-desktop.sh %U\n");
   await writeFile(join(appRoot, "resources", "app.asar"), "asar-payload");
+  await writeFile(join(appRoot, "resources", "THIRD-PARTY-NOTICES.txt"), "notices\n");
   for (const bin of [...GOAT2_CLI_BINARIES, "hc", ...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, "libonnxruntime.so"]) {
     await writeFile(join(appRoot, "resources", "bin", bin), elf, { mode: 0o755 });
   }
@@ -59,6 +60,7 @@ async function seedWindowsApp(stagedDir: string, arch: CrossArch): Promise<void>
   await writeFile(join(bin, "conpty", "conpty.dll"), buildMinimalPeBuffer("x64"));
   await writeFile(join(bin, "conpty", "x64", "OpenConsole.exe"), buildMinimalPeBuffer("x64"));
   await mkdir(join(stagedDir, "resources", "herdr-core", "THIRD-PARTY-NOTICES"), { recursive: true });
+  await writeFile(join(stagedDir, "resources", "THIRD-PARTY-NOTICES.txt"), "notices\n");
   await writeFile(join(stagedDir, "resources", "herdr-core", "LICENSE"), "Apache-2.0\n");
   await mkdir(join(stagedDir, "resources", "cli"), { recursive: true });
   for (const launcher of windowsCliLaunchers()) await writeFile(join(stagedDir, ...launcher.rel.split("\\")), launcher.text);

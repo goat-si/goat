@@ -147,31 +147,14 @@ pub(crate) fn wake_input(outcome: &ChildOutcome, child_title: &str) -> NewInput 
         "[child thread {} \"{}\" finished: {}]\n{}",
         outcome.child_thread_id, child_title, status, outcome.summary
     );
+    let run = outcome.child_run_id.as_ref();
+    let run = run.map_or("restart", |r| r.as_str());
+    let key = format!("child:{}:{run}", outcome.child_thread_id);
     NewInput {
-        caller_run: None,
         from: InputSource::Child {
             thread_id: outcome.child_thread_id.clone(),
         },
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        text,
-        attachments: Vec::new(),
-        context_records: Vec::new(),
-        mode: None,
-        client_request_id: format!(
-            "child:{}:{}",
-            outcome.child_thread_id,
-            outcome
-                .child_run_id
-                .as_ref()
-                .map_or("restart", |r| r.as_str())
-        ),
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        model_override: None,
+        ..NewInput::system(text, key)
     }
 }
 

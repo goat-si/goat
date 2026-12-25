@@ -32,6 +32,7 @@ thiserror.workspace = true
 # The thread group change counter (thread_groups.rs).
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
+unicode-normalization.workspace = true
 uuid.workspace = true
 zstd = "0.13"
 

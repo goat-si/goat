@@ -240,8 +240,21 @@ impl PhoneDriver for AndroidBridgeDriver {
             DriverCommand::PressKey { key } => session.press(&key, epoch).await,
             DriverCommand::PressButton { button } => session.press(&button, epoch).await,
             DriverCommand::OpenApp { bundle_id } => session.open_app(&bundle_id, epoch).await,
+            DriverCommand::OpenUrl { url } => session.open_url(&url, epoch).await,
             other => return Err(unsupported(other.method_name())),
         })
+    }
+
+    async fn resolve_url_handler(
+        &self,
+        _device_id: &str,
+        url: &str,
+    ) -> Result<Option<String>, PhoneError> {
+        self.session
+            .resolve_url(url)
+            .await
+            .map(Some)
+            .map_err(|e| refusal(&e))
     }
 
     async fn release_hid(&self, _device_id: &str) -> Result<(), PhoneError> {

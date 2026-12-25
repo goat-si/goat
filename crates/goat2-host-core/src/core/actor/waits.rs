@@ -344,8 +344,8 @@ impl Actor {
         let Phase::Running(run) = &mut self.phase else {
             return;
         };
-        if run.turn_id != turn_id {
-            return;
+        if run.turn_id != turn_id || text.is_empty() {
+            return; // an empty delta is only a sign of life ([Self::watch_engine_event])
         }
         if kind != ContentStreamKind::AssistantText {
             self.host.stream_text(&self.id, item_id, kind, text);

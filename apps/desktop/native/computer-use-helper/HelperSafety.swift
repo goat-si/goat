@@ -241,6 +241,7 @@ enum HelperSafety {
     "com.apple.systempreferences",
     "com.apple.tccd",
     "com.apple.usernotificationcenter",
+    "com.hicknhacksoftware.macpass",
     "microsoft.sechealthui",
   ]
 
@@ -496,7 +497,6 @@ struct DisplayMaskPolicy: Equatable {
     "com.bitwarden.desktop",
     "com.dashlane.dashlane",
     "com.dashlane.dashlanephonefinal",
-    "com.hicknhacksoftware.macpass",
     "com.keepersecurity.passwordmanager",
     "com.lastpass.lastpass",
     "com.lastpass.lastpassmacdesktop",

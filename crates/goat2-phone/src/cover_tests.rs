@@ -4,6 +4,7 @@ use super::*;
 
 fn el(ref_id: &str, role: &str, x: f64, y: f64, width: f64, height: f64) -> CoverElement {
     CoverElement {
+        picker_host: is_picker_host(&norm(role)),
         ref_id: ref_id.to_owned(),
         role: role.to_owned(),
         label: String::new(),
@@ -649,4 +650,133 @@ fn only_clear_cases_are_refused_as_not_editable() {
     assert!(!takes_no_text(&[label.clone(), label], "@e1", false, false));
     let unknown = el("@e1", "other", 0.0, 0.0, 10.0, 10.0);
     assert!(!takes_no_text(&[unknown], "@e1", false, false));
+}
+
+/// A photo picker over an app: its Metal canvas, a cell that juts out of the canvas under the
+/// navigation bar, and a cell inside it.
+fn picker(host_role: &str) -> Vec<CoverElement> {
+    vec![
+        el("@e1", "other", 0.0, 0.0, 402.0, 874.0),
+        el("@e2", "cell", 0.0, 100.0, 130.0, 130.0),
+        el("@e3", "cell", 134.0, 240.0, 130.0, 130.0),
+        el("@e4", host_role, 0.0, 150.0, 402.0, 724.0),
+    ]
+}
+
+#[test]
+fn a_picker_cell_is_tapped_at_its_centre_and_not_above_the_canvas() {
+    for role in ["MTKView", "PHPickerViewController", "AXPHPicker"] {
+        for (target, x, y) in [("@e2", 65.0, 165.0), ("@e3", 199.0, 305.0)] {
+            match recheck_ref_tap_cover(&picker(role), target) {
+                CoverRecheck::Clear { x: tx, y: ty, .. } => {
+                    assert_eq!((tx, ty), (x, y), "{role} {target}");
+                }
+                other => panic!("{role} {target}: {other:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_picker_never_hides_a_secure_element_and_a_secure_host_still_covers() {
+    let mut over = picker("MTKView");
+    over.push(CoverElement {
+        is_secure: true,
+        ..el("@e9", "text_field", 0.0, 150.0, 402.0, 40.0)
+    });
+    assert!(matches!(
+        recheck_ref_tap_cover(&over, "@e2"),
+        CoverRecheck::Covered {
+            reason: "secure_element",
+            ..
+        }
+    ));
+    let mut host = picker("MTKView");
+    host[3].is_secure = true;
+    assert!(matches!(
+        recheck_ref_tap_cover(&host, "@e2"),
+        CoverRecheck::Covered { .. }
+    ));
+}
+
+#[test]
+fn a_dismiss_area_behind_a_picker_is_tapped_beside_the_picker() {
+    let elements = vec![
+        el("@e1", "button", 0.0, 0.0, 402.0, 874.0),
+        el("@e2", "MTKView", 0.0, 300.0, 402.0, 580.0),
+    ];
+    match recheck_ref_tap_cover(&elements, "@e1") {
+        CoverRecheck::Clear { y, .. } => assert!(y < 300.0, "tapped inside the picker at {y}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_picker_host_without_bounds_does_not_make_the_screen_unreadable() {
+    let screen = |host: serde_json::Value| {
+        let mut detail = json!({
+            "locked": false,
+            "secureScreenDetected": false,
+            "hasPasswordField": false,
+            "elements": [
+                { "refId": "@e2", "role": "text_view", "label": "", "value": "hello", "isSecure": false,
+                  "bounds": { "x": 0.0, "y": 100.0, "width": 130.0, "height": 30.0 } },
+                { "refId": "@e3", "role": "text_view", "label": "hello", "value": "", "isSecure": false,
+                  "bounds": { "x": 0.0, "y": 100.0, "width": 130.0, "height": 30.0 } },
+            ],
+        });
+        if let Some(elements) = detail["elements"].as_array_mut() {
+            elements.insert(0, host);
+        }
+        detail
+    };
+    let host = json!({ "refId": "@e1", "role": "MTKView", "isSecure": false, "bounds": null });
+    let read = parse_cover_elements(&screen(host.clone())).expect("the rest of the screen counts");
+    assert_eq!(read.len(), 2);
+    assert!(
+        read.iter().all(|e| e.mirrored_text),
+        "entries keep their own label and value"
+    );
+
+    let with = |key: &str, value: serde_json::Value| {
+        let mut changed = host.clone();
+        changed[key] = value;
+        screen(changed)
+    };
+    for (case, detail) in [
+        ("secure host", with("isSecure", json!(true))),
+        ("secure alias", with("is_secure", json!(true))),
+        ("unknown security", with("isSecure", json!(null))),
+        ("another role", with("role", json!("button"))),
+        ("secure role", with("role", json!("MTKViewSecure"))),
+    ] {
+        assert!(parse_cover_elements(&detail).is_none(), "{case}");
+    }
+    for key in [
+        "locked",
+        "secureScreenDetected",
+        "hasPasswordField",
+        "secureOverlayDetected",
+    ] {
+        let mut detail = screen(host.clone());
+        detail[key] = json!(true);
+        assert!(parse_cover_elements(&detail).is_none(), "{key}");
+    }
+}
+
+#[test]
+fn a_control_of_the_app_behind_a_picker_is_never_tapped_through_it() {
+    let mut elements = picker("PHPickerViewController");
+    elements[1].role = "button".into();
+    match recheck_ref_tap_cover(&elements, "@e2") {
+        CoverRecheck::Clear { y, .. } => assert!(y < 150.0, "tapped inside the picker at {y}"),
+        other => panic!("{other:?}"),
+    }
+    // A host that does not say it is not secure covers like anything else.
+    let mut unsaid = picker("MTKView");
+    unsaid[3].picker_host = false;
+    match recheck_ref_tap_cover(&unsaid, "@e2") {
+        CoverRecheck::Clear { y, .. } => assert!(y < 150.0, "{y}"),
+        other => panic!("{other:?}"),
+    }
 }
