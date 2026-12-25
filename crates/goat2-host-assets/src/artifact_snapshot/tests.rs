@@ -12,11 +12,19 @@ use tempfile::TempDir;
 
 use super::keys::{OfflineSnapshotKey, OwnerDeviceRootKey, PublishRootKey};
 use super::offline::{self, LatestVersion, ResyncAction, SealRequest};
-use super::published::{OwnerReview, PublishGate, PublishRequest, PublishedSnapshotStore, scan};
+use super::published::{
+    OwnerReview, PublishGate, PublishRequest, PublishedSnapshotStore, RedactionScan,
+    shared_redaction,
+};
 use super::revocation::{RevocationScope, RevocationStore};
 use super::sha256_hex;
 
 const GITHUB_TOKEN: &str = "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB";
+
+/// The review of `text` under the title every fixture artifact has.
+fn scan(text: &str) -> RedactionScan {
+    super::published::scan("Plan", text, &shared_redaction())
+}
 
 fn record(ai: bool) -> ArtifactRecord {
     ArtifactRecord {
@@ -699,5 +707,91 @@ fn every_multiline_secret_is_reported_even_next_to_a_line_secret() {
         line_one && pem,
         "a secret is not reported: {:?}",
         result.findings
+    );
+}
+
+// ---- P2 wiring: titles, listing and ending an artifact's links ----
+
+#[test]
+fn a_copy_has_a_redacted_title_and_a_rename_after_the_review_refuses_it() {
+    let f = fixture();
+    let text = "hello";
+    let version = version(text);
+    let mut artifact = record(false);
+    artifact.title = format!("Notes {GITHUB_TOKEN} /Users/jun/plan");
+    let review = OwnerReview {
+        review_sha256: f.store.scan(&artifact.title, text).review_sha256,
+    };
+    let publish = |artifact: &ArtifactRecord| {
+        f.store.create(PublishRequest {
+            artifact,
+            version: &version,
+            text,
+            review: Some(&review),
+            ttl_ms: 60_000,
+        })
+    };
+    let shared = publish(&artifact).unwrap();
+    assert!(!shared.title.contains(GITHUB_TOKEN) && !shared.title.contains("jun"));
+    assert!(shared.title.starts_with("Notes "));
+    artifact.title = "Renamed".into();
+    assert_eq!(
+        publish(&artifact).unwrap_err().code,
+        Code::RedactionReviewRequired
+    );
+}
+
+#[test]
+fn a_secret_the_person_approved_is_found_and_taken_out() {
+    let f = fixture();
+    let store = f.store.with_redactor(Arc::new(|t| {
+        goat2_secret_redaction::redact_text(t).replace("open sesame", "[secret]")
+    }));
+    let scan = store.scan("open sesame", "a\nsay open sesame\n");
+    assert_eq!(scan.findings.len(), 1);
+    assert_eq!(scan.findings[0].line, 2);
+    assert_eq!(scan.published_title, "[secret]");
+    assert_eq!(scan.published_text, "a\nsay [secret]\n");
+}
+
+#[test]
+fn live_copies_are_newest_first_and_end_by_expiry_revoke_or_artifact() {
+    let f = fixture();
+    let text = "hello";
+    let review = OwnerReview {
+        review_sha256: scan(text).review_sha256,
+    };
+    let first = publish(&f, text, Some(&review)).unwrap();
+    f.now.store(2_000, Ordering::SeqCst);
+    let second = publish(&f, text, Some(&review)).unwrap();
+    let ids = |f: &Fixture| -> Vec<_> {
+        f.store
+            .live()
+            .unwrap()
+            .into_iter()
+            .map(|r| r.snapshot_id)
+            .collect()
+    };
+    assert_eq!(
+        ids(&f),
+        [second.snapshot_id.clone(), first.snapshot_id.clone()]
+    );
+    // The first one expires at 61,000: it leaves the list and its copy is deleted.
+    f.now.store(61_000, Ordering::SeqCst);
+    assert_eq!(ids(&f), [second.snapshot_id.clone()]);
+    assert_eq!(snapshot_folders(&f), 1);
+    let other = ArtifactId::new(format!("art_{}", "9".repeat(32)));
+    assert_eq!(f.store.revoke_artifact(&other).unwrap(), 0);
+    assert_eq!(f.store.revoke_artifact(&second.artifact_id).unwrap(), 1);
+    assert!(ids(&f).is_empty());
+    assert_eq!(
+        f.store.serve(&second.snapshot_id).unwrap_err().code,
+        Code::Revoked
+    );
+    std::fs::write(f.store.revocations().path(), "{not json").unwrap();
+    publish(&f, text, Some(&review)).unwrap();
+    assert_eq!(
+        f.store.live().unwrap_err().code,
+        Code::RevocationUnavailable
     );
 }

@@ -160,6 +160,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ArtifactSetArchived { .. } => "ArtifactSetArchived",
         crate::api::Command::ArtifactSetPurpose { .. } => "ArtifactSetPurpose",
         crate::api::Command::ArtifactMarkOpened { .. } => "ArtifactMarkOpened",
+        crate::api::Command::ArtifactShare { .. } => "ArtifactShare",
         crate::api::Command::ArtifactReadText { .. } => "ArtifactReadText",
         crate::api::Command::ArtifactCreate { .. } => "ArtifactCreate",
         crate::api::Command::ArtifactPromote { .. } => "ArtifactPromote",

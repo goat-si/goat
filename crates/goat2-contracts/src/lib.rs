@@ -20,6 +20,7 @@ pub mod allowed_model_providers;
 pub mod app_event;
 pub mod appearance;
 pub mod artifact;
+pub mod artifact_share;
 pub mod attachment_upload;
 pub mod attention;
 pub mod blocked_browser_hosts;
@@ -180,6 +181,7 @@ pub use account_join::*;
 pub use app_event::*;
 pub use appearance::*;
 pub use artifact::*;
+pub use artifact_share::*;
 pub use attachment_upload::{
     AttachmentImageMimeType, AttachmentUploadRequest, AttachmentUploadUrl,
 };

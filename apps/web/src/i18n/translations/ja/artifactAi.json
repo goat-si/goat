@@ -1,0 +1,15 @@
+{
+  "artifactAi.allow": "許可",
+  "artifactAi.ask": "このページが AI の使用を求めています。モデル: {model}",
+  "artifactAi.askNote": "ページのテキストがあなたのアカウントでモデルに送られます。1 日最大 {count} 回です。モデルはツールを使えず、ファイルも読めません。",
+  "artifactAi.changed": "AI を許可した後にページが変更されました。",
+  "artifactAi.decline": "今はしない",
+  "artifactAi.failed": "AI の設定を変更できませんでした。",
+  "artifactAi.off": "このページは AI を使えます。モデル: {model}",
+  "artifactAi.on": "AI はオンです。モデル: {model}。今日の残り呼び出し: {count} 回",
+  "artifactAi.pause": "すべてのアーティファクトで一時停止",
+  "artifactAi.paused": "すべてのアーティファクトで AI を一時停止しています。",
+  "artifactAi.resume": "再開",
+  "artifactAi.stop": "オフにする",
+  "artifactAi.unavailable": "このページは AI を使えますが、このマシンで使えるモデルがありません。"
+}

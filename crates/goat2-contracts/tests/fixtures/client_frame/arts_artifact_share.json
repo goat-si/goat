@@ -1,0 +1,12 @@
+{
+  "type": "artifact_share",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "action": {
+    "op": "create",
+    "version": 2,
+    "reviewSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "ttlMs": 604800000
+  }
+}

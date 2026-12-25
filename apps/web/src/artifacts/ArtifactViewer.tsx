@@ -22,8 +22,17 @@ import { downloadArtifactPng, serializeRenderedSvg } from "./artifactPng.ts";
 import { openArtifactSourceThread, openInArtifacts, requestArtifactRevision } from "./navigation.ts";
 import { clearArtifactPaletteTarget, setArtifactPaletteTarget, type ArtifactPaletteAction } from "./artifactPalette.ts";
 import { ArtifactCanvas } from "./ArtifactCanvas.tsx";
-import { artifactCodeLanguage, artifactLineCount, comparesVisually } from "./artifactPresentation.ts";
+import { artifactCodeLanguage, artifactLineCount, comparesVisually, fenced, previewMarkdown, svgDataUrl } from "./artifactPresentation.ts";
+import type { SavedCopyFallbackProps } from "./offline/SavedCopyFallback.tsx";
+import { keepOpenedArtifact } from "./offline/deferredCopies.ts";
+import { deferredSurface } from "../deferredSurface.ts";
 import "./artifacts.css";
+
+// Not part of the panel's own chunk: sharing, and the copy shown while a machine is offline. Without its chunk the share
+// button is not there, and an artifact out of reach says only that.
+const ArtifactShareControl = deferredSurface(() => import("./share/ArtifactShareControl.tsx").then((m) => m.ArtifactShareControl), { failed: () => null });
+const noSavedCopy = ({ children }: SavedCopyFallbackProps) => children;
+const SavedCopyFallback = deferredSurface(() => import("./offline/SavedCopyFallback.tsx").then((m) => m.SavedCopyFallback), { pending: noSavedCopy, failed: noSavedCopy });
 
 export type ArtifactViewerTab = "preview" | "code" | "diff";
 /** Preview width of an HTML artifact: the pane's own width, or a phone's (390 px) centered in it. */
@@ -44,29 +53,6 @@ function newRequestKey(): string {
   return "ui-artifact-" + (globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + "-" + String(Math.random()).slice(2));
 }
 
-/** A Markdown fence long enough that no run of backticks inside the text can close it. */
-export function fenced(text: string, language: string): string {
-  let longest = 2;
-  for (const run of text.match(/\x60+/g) ?? []) longest = Math.max(longest, run.length);
-  const fence = "\x60".repeat(longest + 1);
-  return fence + language + "\n" + text + (text.endsWith("\n") ? "" : "\n") + fence;
-}
-
-/** What the Preview tab draws for a kind that is not a frame (P1-C: the shell draws every kind but html). */
-export function previewMarkdown(kind: string, text: string): string | null {
-  switch (kind) {
-    case "markdown": return text;
-    case "mermaid": return fenced(text, "mermaid");
-    case "chart_json": return fenced(text, "chart-json");
-    case "code": return fenced(text, "");
-    default: return null;
-  }
-}
-
-export function svgDataUrl(text: string): string {
-  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text);
-}
-
 export interface ArtifactViewerProps {
   readonly client: HostClient;
   readonly artifact: ArtifactRef;
@@ -75,8 +61,7 @@ export interface ArtifactViewerProps {
   /** The owning machine's name when it is another machine. */
   readonly machineLabel: string | null;
   readonly placement: "panel" | "well";
-  /** Header actions. The person's Publish / Unpublish control plugs in here once public publishing ships
-   * (docs/design/artifacts-publish.md section 5); nothing publishes yet. */
+  /** Header actions of the place that shows the viewer, after its own. */
   readonly actions?: ReactNode;
   /** Draws Markdown (and fenced code, Mermaid, chart-json) with the chat's renderer inside a [data-v1] boundary. */
   readonly renderMarkdown: (text: string) => ReactNode;
@@ -131,7 +116,8 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const [detail, setDetail] = useState<ArtifactDetail | null>(null);
   /** The artifact this viewer has reported as opened: once each time it shows one. */
   const openedRef = useRef<string | null>(null);
-  const hasLibrary = servesArtifactLibrary(useArtifactsFeed(client), artifact.machine);
+  const feed = useArtifactsFeed(client);
+  const hasLibrary = servesArtifactLibrary(feed, artifact.machine);
   const viewerRoot = useRef<HTMLDivElement | null>(null);
   const [loadError, setLoadError] = useState<{ readonly message: string; readonly reason: string | null } | null>(null);
   const [selected, setSelected] = useState<number | null>(props.initialVersion ?? null);
@@ -232,6 +218,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
       if (cancelled) return;
       if (answer.ok) {
         setDetail(answer.value); setLoadError(null);
+        keepOpenedArtifact(client, artifactRef.current, answer.value.artifact);
         const shownNow = artifact.artifactId + "@" + machineKey;
         if (openedRef.current !== shownNow && hasLibrary) {
           openedRef.current = shownNow;
@@ -279,7 +266,12 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   );
   const machineLabel = props.machineLabel ?? artifact.machine?.name ?? artifact.machine?.nodeId ?? "";
   const retry = () => { setLoadError(null); setAttempt((n) => n + 1); };
-  const offlineState = <ArtifactMachineOffline machineLabel={machineLabel} onRetry={retry} />;
+  const offlineState = (
+    <SavedCopyFallback key={artifact.artifactId + "@" + machineKey} machine={artifact.machine} artifactId={artifact.artifactId} renderMarkdown={props.renderMarkdown}
+      actions={<button className="artifact-action artifact-ghost" type="button" data-artifact-offline-retry="" onClick={retry}>{webT("artifacts.offline.retry")}</button>}>
+      <ArtifactMachineOffline machineLabel={machineLabel} onRetry={retry} />
+    </SavedCopyFallback>
+  );
 
   if (props.deleted || deletedLocally) {
     return <div className="artifact-viewer" data-artifact-viewer="" data-placement={props.placement}><div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.deleted")}</div></div>;
@@ -458,7 +450,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   else if (tab === "preview" && framed) {
     body = (
       <div className="artifact-viewport" data-artifact-viewport="" data-viewport={viewport}>
-        <ArtifactFrame key={attempt} client={client} artifact={artifact} version={shown} title={current.title} storage={current.capabilities.storage} machineLabel={remote ? machineLabel : null} />
+        <ArtifactFrame key={attempt} client={client} artifact={artifact} version={shown} title={current.title} storage={current.capabilities.storage} ai={feed.ai && current.capabilities.ai} machineOffline={offlineState} />
       </div>
     );
   } else if (tab === "code" && draft) {
@@ -582,6 +574,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           <button className="artifact-action artifact-icon-action artifact-header-secondary" type="button" data-artifact-copy="" aria-label={webT(copied ? "artifacts.actions.copied" : "artifacts.actions.copy")} data-tooltip={webT(copied ? "artifacts.actions.copied" : "artifacts.actions.copy")} onClick={() => void sourceAction("copy")}><ArtifactCopyIcon /></button>
           {copied ? <span className="artifact-copy-feedback" role="status">{webT("artifacts.actions.copied")}</span> : null}
           <button className="artifact-action artifact-icon-action artifact-header-secondary" type="button" data-artifact-download="" aria-label={webT("artifacts.actions.download")} data-tooltip={webT("artifacts.actions.download")} onClick={() => void sourceAction("download")}><ArtifactDownloadIcon /></button>
+          {feed.shares && !remote && shown !== null ? <ArtifactShareControl key={artifact.artifactId} client={client} artifact={artifact} title={current.title} version={shown} /> : null}
           <details ref={moreMenuRef} className="artifact-actions-menu" onToggle={(event) => setMoreOpen(event.currentTarget.open)} onClick={(event) => { if ((event.target as HTMLElement).closest("button")) { event.currentTarget.open = false; setMoreOpen(false); } }}><summary className="artifact-action artifact-icon-action" aria-label={webT("artifacts.actions.more")} data-tooltip={webT("artifacts.actions.more")}><ArtifactMoreIcon /></summary>
           <div className="artifact-actions-menu-items">
           {/* A narrow viewer (a thread's side panel) folds the header's icon actions in here; a wide one hides these. */}

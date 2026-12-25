@@ -1,0 +1,9 @@
+{
+  "artifactOffline.back": "閉じる",
+  "artifactOffline.copy": "{machine} のバージョン {version} の保存コピー、{date}",
+  "artifactOffline.more": "さらに {count} 件を表示",
+  "artifactOffline.row": "{machine}、{date}",
+  "artifactOffline.section": "オフライン用に保存済み",
+  "artifactOffline.sectionNote": "このブラウザで開いたアーティファクトです。",
+  "artifactOffline.unreadable": "このコピーは読み込めません。"
+}

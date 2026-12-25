@@ -1,7 +1,7 @@
 //! P2 published snapshots: one immutable, owner-reviewed, redacted copy of one artifact version.
 //!
 //! Flow (`docs/design/artifacts-p2-p4.md` section 2):
-//! 1. [scan] reports what the shared secret ruleset (`goat2-secret-redaction`) and the local path
+//! 1. [scan] reports what the [Redactor] (the shared secret ruleset by default) and the local path
 //!    rule find, line by line, and the text it would publish. It never rewrites silently: the
 //!    person sees the findings and approves this exact scan ([OwnerReview] carries its hash).
 //! 2. [PublishedSnapshotStore::create] re-checks the version's hash, re-runs the scan, refuses
@@ -11,15 +11,16 @@
 //!    cannot be read, then the manifest's HMAC, expiry and the content hash.
 //!
 //! A published snapshot is TLS-only, never end-to-end encrypted
-//! ([goat2_contracts::ARTIFACT_PUBLISH_TRANSPORT_LABEL]). Uploading it is gated by
-//! [PublishGate]: with no endpoint configured (the default) there is no target and nothing is sent.
+//! ([goat2_contracts::ARTIFACT_PUBLISH_TRANSPORT_LABEL]). This machine serves it to guests itself
+//! (goat2-host-gateway `artifact_shares`); nothing is uploaded. [PublishGate] names the public address
+//! its links use, when the owner set one.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use goat2_contracts::{
-    ARTIFACT_PUBLISH_MAX_TTL_MS, ArtifactRecord, ArtifactSnapshotErrorCode as Code,
+    ARTIFACT_PUBLISH_MAX_TTL_MS, ArtifactId, ArtifactRecord, ArtifactSnapshotErrorCode as Code,
     ArtifactSnapshotTransport, ArtifactVersionRecord, PublishedSnapshotId, PublishedSnapshotRecord,
 };
 use regex::Regex;
@@ -31,6 +32,15 @@ use super::{SnapshotError, random_hex_128, refuse, sha256_hex};
 
 /// Milliseconds since the Unix epoch.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// Takes secret values out of a text. The host adds the secrets a person approved to the shared
+/// ruleset ([shared_redaction]).
+pub type Redactor = Arc<dyn Fn(&str) -> String + Send + Sync>;
+
+/// The shared secret ruleset alone.
+pub fn shared_redaction() -> Redactor {
+    Arc::new(goat2_secret_redaction::redact_text)
+}
 
 /// What a published copy shows where a home-folder path was.
 pub const LOCAL_PATH_REPLACEMENT: &str = "~";
@@ -64,9 +74,10 @@ pub struct RedactionFinding {
 pub struct RedactionScan {
     pub source_sha256: String,
     pub findings: Vec<RedactionFinding>,
+    pub published_title: String,
     pub published_text: String,
     pub published_sha256: String,
-    /// Hash of (source hash, findings, published hash): what an [OwnerReview] approves.
+    /// Hash of (source hash, findings, title, published hash): what an [OwnerReview] approves.
     pub review_sha256: String,
 }
 
@@ -76,12 +87,18 @@ pub struct OwnerReview {
     pub review_sha256: String,
 }
 
-/// Scans `text` for secrets and home-folder paths and builds the text a publish would upload.
-pub fn scan(text: &str) -> RedactionScan {
+fn without_paths(text: &str) -> String {
+    LOCAL_PATH
+        .replace_all(text, LOCAL_PATH_REPLACEMENT)
+        .into_owned()
+}
+
+/// Scans `text` for secrets and home-folder paths and builds the title and text a guest reads.
+pub fn scan(title: &str, text: &str, redact: &Redactor) -> RedactionScan {
     let mut findings = Vec::new();
     for (i, line) in text.lines().enumerate() {
         let n = u32::try_from(i + 1).unwrap_or(u32::MAX);
-        if goat2_secret_redaction::redact_text(line) != line {
+        if redact(line) != line {
             findings.push(RedactionFinding {
                 line: n,
                 kind: FindingKind::Secret,
@@ -94,12 +111,12 @@ pub fn scan(text: &str) -> RedactionScan {
             });
         }
     }
-    let secrets_out = goat2_secret_redaction::redact_text(text);
+    let secrets_out = redact(text);
     // A secret that spans lines (a PEM block) is found only on the whole text: when the whole-text
     // redaction differs from redacting each line alone, report it too, whatever else was found.
     let per_line: String = text
         .split_inclusive('\n')
-        .map(goat2_secret_redaction::redact_text)
+        .map(|line| redact(line))
         .collect();
     if secrets_out != per_line {
         findings.insert(
@@ -110,20 +127,21 @@ pub fn scan(text: &str) -> RedactionScan {
             },
         );
     }
-    let published_text = LOCAL_PATH
-        .replace_all(&secrets_out, LOCAL_PATH_REPLACEMENT)
-        .into_owned();
+    let published_text = without_paths(&secrets_out);
+    let published_title = without_paths(&redact(title));
     let source_sha256 = sha256_hex(text.as_bytes());
     let published_sha256 = sha256_hex(published_text.as_bytes());
     let review_doc = serde_json::json!({
         "source": source_sha256,
         "findings": findings,
+        "title": published_title,
         "published": published_sha256,
     });
     let review_sha256 = sha256_hex(review_doc.to_string().as_bytes());
     RedactionScan {
         source_sha256,
         findings,
+        published_title,
         published_text,
         published_sha256,
         review_sha256,
@@ -146,6 +164,7 @@ pub struct PublishedSnapshotStore {
     signing: PublishSigningKey,
     revocations: RevocationStore,
     clock: Clock,
+    redact: Redactor,
 }
 
 const MANIFEST: &str = "manifest.json";
@@ -200,7 +219,19 @@ impl PublishedSnapshotStore {
             signing,
             revocations,
             clock,
+            redact: shared_redaction(),
         })
+    }
+
+    /// Reviews and copies go through `redact` instead of the shared ruleset alone.
+    pub fn with_redactor(mut self, redact: Redactor) -> Self {
+        self.redact = redact;
+        self
+    }
+
+    /// What a publish of `text` under `title` would show, for the person's review.
+    pub fn scan(&self, title: &str, text: &str) -> RedactionScan {
+        scan(title, text, &self.redact)
     }
 
     fn folder(&self, id: &PublishedSnapshotId) -> PathBuf {
@@ -238,7 +269,7 @@ impl PublishedSnapshotStore {
                 "a published snapshot lives 1 ms to 90 days",
             ));
         }
-        let scan = scan(req.text);
+        let scan = self.scan(&req.artifact.title, req.text);
         let reviewed = req
             .review
             .is_some_and(|r| r.review_sha256 == scan.review_sha256);
@@ -260,7 +291,7 @@ impl PublishedSnapshotStore {
             version: req.version.version,
             version_id: req.version.version_id.clone(),
             kind: req.artifact.kind.clone(),
-            title: req.artifact.title.clone(),
+            title: scan.published_title.clone(),
             source_content_sha256: scan.source_sha256.clone(),
             published_content_sha256: scan.published_sha256.clone(),
             review_sha256: scan.review_sha256.clone(),
@@ -307,6 +338,23 @@ impl PublishedSnapshotStore {
             return Err(refuse(Code::NotFound, "no such snapshot"));
         }
         self.revocations.require_live(id.as_str(), 0)?;
+        let record = self.manifest(id)?;
+        if (self.clock)() >= record.expires_at_ms {
+            return Err(refuse(Code::Expired, "this snapshot expired"));
+        }
+        let text = std::fs::read_to_string(self.folder(id).join(CONTENT))
+            .map_err(|_| refuse(Code::IntegrityFailed, "the snapshot text is missing"))?;
+        if sha256_hex(text.as_bytes()) != record.published_content_sha256 {
+            return Err(refuse(
+                Code::IntegrityFailed,
+                "the snapshot text was changed",
+            ));
+        }
+        Ok((record, text))
+    }
+
+    /// The record of a stored copy, once its manifest's HMAC holds.
+    fn manifest(&self, id: &PublishedSnapshotId) -> Result<PublishedSnapshotRecord, SnapshotError> {
         let folder = self.folder(id);
         let manifest = std::fs::read(folder.join(MANIFEST))
             .map_err(|_| refuse(Code::NotFound, "no such snapshot"))?;
@@ -337,18 +385,56 @@ impl PublishedSnapshotStore {
                 "the snapshot manifest names another id",
             ));
         }
-        if (self.clock)() >= record.expires_at_ms {
-            return Err(refuse(Code::Expired, "this snapshot expired"));
+        Ok(record)
+    }
+
+    /// Ids of every stored copy.
+    fn ids(&self) -> Result<Vec<PublishedSnapshotId>, SnapshotError> {
+        let entries = std::fs::read_dir(self.dir.join("snapshots"))
+            .map_err(|_| refuse(Code::IoError, "the published snapshots cannot be listed"))?;
+        Ok(entries
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .map(PublishedSnapshotId::new)
+            .filter(PublishedSnapshotId::is_well_formed)
+            .collect())
+    }
+
+    /// Every copy a link may still open, newest first. Deletes the ones that expired or were revoked.
+    /// Fails when the revocation list cannot be read.
+    pub fn live(&self) -> Result<Vec<PublishedSnapshotRecord>, SnapshotError> {
+        let now = (self.clock)();
+        let mut live = Vec::new();
+        for id in self.ids()? {
+            let revoked = match self.revocations.require_live(id.as_str(), 0) {
+                Ok(()) => false,
+                Err(e) if e.code == Code::Revoked => true,
+                Err(e) => return Err(e),
+            };
+            // A damaged copy is never served and names no artifact: it is left out.
+            let record = self.manifest(&id).ok();
+            if revoked || record.as_ref().is_some_and(|r| now >= r.expires_at_ms) {
+                let _ = std::fs::remove_dir_all(self.folder(&id));
+                continue;
+            }
+            live.extend(record);
         }
-        let text = std::fs::read_to_string(folder.join(CONTENT))
-            .map_err(|_| refuse(Code::IntegrityFailed, "the snapshot text is missing"))?;
-        if sha256_hex(text.as_bytes()) != record.published_content_sha256 {
-            return Err(refuse(
-                Code::IntegrityFailed,
-                "the snapshot text was changed",
-            ));
+        live.sort_by(|a, b| {
+            (b.created_at_ms, b.snapshot_id.as_str())
+                .cmp(&(a.created_at_ms, a.snapshot_id.as_str()))
+        });
+        Ok(live)
+    }
+
+    /// Revokes every live copy of one artifact; returns how many there were.
+    pub fn revoke_artifact(&self, artifact: &ArtifactId) -> Result<usize, SnapshotError> {
+        let mut ended = 0;
+        for record in self.live()? {
+            if &record.artifact_id == artifact {
+                self.revoke(&record.snapshot_id)?;
+                ended += 1;
+            }
         }
-        Ok((record, text))
+        Ok(ended)
     }
 
     /// Revokes a snapshot for good, then deletes its copy. The revocation is written first, so a
@@ -368,9 +454,9 @@ impl PublishedSnapshotStore {
     }
 }
 
-/// Where publishes upload, set by `GOAT2_ARTIFACTS_PUBLISH_ENDPOINT` (an `https` URL). Unset by
-/// default: then [PublishGate::target] refuses with `publish_not_configured` and nothing leaves
-/// the machine.
+/// The public address of this machine's share page, set by `GOAT2_ARTIFACTS_PUBLISH_ENDPOINT` (an
+/// `https` URL that reaches the share listener). Unset by default: then [PublishGate::target] refuses
+/// with `publish_not_configured` and links open on this machine only.
 pub const PUBLISH_ENDPOINT_ENV: &str = "GOAT2_ARTIFACTS_PUBLISH_ENDPOINT";
 
 /// A configured publish endpoint.
@@ -426,7 +512,7 @@ impl PublishGate {
         self.endpoint.is_some()
     }
 
-    /// The endpoint an upload goes to, or `publish_not_configured`.
+    /// The public address, or `publish_not_configured`.
     pub fn target(&self) -> Result<&PublishEndpoint, SnapshotError> {
         self.endpoint.as_ref().ok_or_else(|| {
             refuse(

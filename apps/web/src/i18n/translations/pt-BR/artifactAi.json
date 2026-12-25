@@ -1,0 +1,15 @@
+{
+  "artifactAi.allow": "Permitir",
+  "artifactAi.ask": "Esta página quer usar IA. Modelo: {model}",
+  "artifactAi.askNote": "O texto da página é enviado ao modelo com a sua conta, até {count} chamadas por dia. O modelo não pode usar ferramentas nem ler seus arquivos.",
+  "artifactAi.changed": "A página mudou desde que você permitiu a IA.",
+  "artifactAi.decline": "Agora não",
+  "artifactAi.failed": "Não foi possível alterar a configuração de IA.",
+  "artifactAi.off": "Esta página pode usar IA. Modelo: {model}",
+  "artifactAi.on": "A IA está ativada. Modelo: {model}. Chamadas restantes hoje: {count}",
+  "artifactAi.pause": "Pausar em todos os artefatos",
+  "artifactAi.paused": "A IA está pausada em todos os artefatos.",
+  "artifactAi.resume": "Retomar",
+  "artifactAi.stop": "Desativar",
+  "artifactAi.unavailable": "Esta página pode usar IA, mas nenhum modelo desta máquina está pronto para isso."
+}

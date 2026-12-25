@@ -1,15 +1,15 @@
-# GOAT Artifacts P2-P4 cores and mobile Artifacts
+# GOAT Artifacts P2-P4 and mobile Artifacts
 
-Status: cores built and tested (2026-12-10, lane Artifacts-P2-4); no product path calls P2, P3 or P4 yet. The
-mobile Library's Artifacts segment and the `artifact_set_pinned` command are wired end to end. Devlog:
-[2026-12-10-artifacts-p2-p4-mobile.md](./devlog/2026-12-10-artifacts-p2-p4-mobile.md).
+Status: links (P2), `window.goat.ai` (P3) and the web's offline copies (section 4.1) are in the product since
+2026-12-25. The encrypted owner-device envelopes of P4 (section 4) are a library without a caller. Devlogs:
+[cores and mobile](./devlog/2026-12-10-artifacts-p2-p4-mobile.md), [wiring](./devlog/2026-12-25-artifacts-p2-p4-wiring.md).
 
 ## 1. What exists
 
 | Part | Where | Reached from |
 |---|---|---|
-| P2 published snapshots (redaction review, immutable copies, fail-closed revocation, publish switch) | `crates/goat2-host-assets/src/artifact_snapshot/published.rs`, `revocation.rs`, `keys.rs` | tests only |
-| P3 `IsolatedTextCompletion` | `crates/goat2-host-assets/src/artifact_ai.rs`; driver proof `EngineFactory::text_completion_isolation` (`goat2-engine-api`), Claude implementation `goat2-engine-claude` `text_generation.rs` | tests only |
+| P2 published snapshots (redaction review, immutable copies, fail-closed revocation, publish switch) | `crates/goat2-host-assets/src/artifact_snapshot/published.rs`, `revocation.rs`, `keys.rs`; links and guests `crates/goat2-host-gateway/src/gateway/artifact_shares.rs` | `artifact_share`, the viewer's Share control ([artifacts-publish.md](./artifacts-publish.md)) |
+| P3 `IsolatedTextCompletion` | `crates/goat2-host-assets/src/artifact_ai.rs`; driver proof `EngineFactory::text_completion_isolation` (`goat2-engine-api`), Claude implementation `goat2-engine-claude` `text_generation.rs`; consent and limits `artifact_ai/gate.rs`; route `artifact_render/ai.rs` | `window.goat.ai` in an artifact that declares `ai` |
 | P4 owner-device offline snapshots | `crates/goat2-host-assets/src/artifact_snapshot/offline.rs`, `keys.rs` | tests only |
 | Records and refusal codes | `crates/goat2-contracts/src/artifact.rs` (`PublishedSnapshotRecord`, `OfflineSnapshotHeader`, `ArtifactSnapshotErrorCode`, `ArtifactSnapshotTransport`); not on the UI socket, not codegen roots | the cores |
 | Pin a version | `artifact_set_pinned` client frame, host-core handler, phone policy `orchestration:operate` | desktop socket, phone over Pen |
@@ -17,9 +17,9 @@ mobile Library's Artifacts segment and the `artifact_set_pinned` command are wir
 
 ## 2. P2: published snapshots
 
-1. `scan(text)` runs the shared secret ruleset (`goat2-secret-redaction`) line by line, plus a home-folder path rule
+1. `scan(title, text)` runs the shared secret ruleset (`goat2-secret-redaction`) line by line, plus a home-folder path rule
    (`/Users/<name>`, `/home/<name>`, `C:\Users\<name>`, JSON-escaped too). It reports findings by line and builds the text
-   a publish would upload; it never rewrites silently. `review_sha256` hashes (source hash, findings, published hash).
+   a publish would upload; it never rewrites silently. `review_sha256` hashes (source hash, findings, published title, published hash).
 2. `PublishedSnapshotStore::create` refuses, writing nothing, unless the text matches the version's
    `contentSha256`, the artifact does not declare `ai`, the lifetime is 1 ms to 90 days and an `OwnerReview` carries
    this exact `review_sha256`. It writes `content.txt` (the redacted text, its own `publishedContentSha256`),
@@ -29,8 +29,8 @@ mobile Library's Artifacts segment and the `artifact_set_pinned` command are wir
 4. `revoke` writes the revocation first, then deletes the copy, so a copy that fails to delete is still never served.
 5. The record's `transport` is always `tls_not_e2ee`; `ARTIFACT_PUBLISH_TRANSPORT_LABEL` is the person-facing words.
 6. `PublishGate`: off by default. `GOAT2_ARTIFACTS_PUBLISH_ENDPOINT` may name an `https` URL without credentials;
-   without one `target()` answers `publish_not_configured`. The cores contain no network client, so nothing leaves the
-   machine whatever the setting.
+   without one `target()` answers `publish_not_configured` and links are local to the machine. The cores contain no
+   network client: the address only names where the owner's own proxy reaches the guest listener.
 
 The revocation list (`published-revocations.json`) is created only together with a new store (before its
 `snapshots/` folder exists). Every list read or change holds an OS file lock on `<list>.lock`. After that a missing,
@@ -53,6 +53,30 @@ generation launches (`--tools ""`, `--strict-mcp-config`, `--permission-mode don
 managed MCP configuration exists on the machine, Claude omits `--strict-mcp-config` and the proof answers
 `mcp_servers: true`, so the bridge refuses it there.
 
+### 3.1 `window.goat.ai`
+
+An HTML artifact that declares `ai` gets `complete(prompt)`, `json(prompt, schema)` and `limits()`. The frame sends a call
+to its shell on its bridge port. The shell (`apps/web/src/artifacts/ai/aiSession.ts`) adds the bridge handle, which the
+frame never sees, and posts it to `/api/artifacts/ai/{op}`. A person's `allow`, `stop`, `pause` and `resume` come from the bar
+over the artifact, and the shell drops them when a frame sends them. A phone or hosted window needs
+`orchestration:operate` for everything except `status` and `limits`. A shell asks for the bridge only when
+`host_status.artifactAi` is set, because an older host refuses the unknown field.
+
+The gate (`artifact_ai/gate.rs`) keeps consent and usage in one file, and one it cannot read means paused, with no consent.
+A call is written down before the model runs.
+
+| Limit | Value |
+|---|---|
+| Calls of one artifact | 6 a minute, 100 in 24 hours, one at a time |
+| Bytes of one artifact, prompts and answers | 1 MiB in 24 hours |
+| The same prompt | 3 times in 10 minutes |
+| Calls of the machine at once | 2 |
+| Prompt, schema, answer | 64 KiB, 16 KiB, 256 KiB |
+
+A running call ends when the person stops or pauses AI, when a newer frame replaces its own, and when its window closes.
+Consent covers later versions of the artifact, and the bar says when the version changed since. Deleting the artifact
+ends its consent.
+
 ## 4. P4: owner-device offline snapshots
 
 Two key hierarchies, HKDF-SHA256 with different salts, different Rust types and no conversion between them:
@@ -68,6 +92,25 @@ expiry, device and epoch, the tag, then the plaintext hash. An offline list is m
 `key_epoch`; `open_offline` never creates anything, so a lost list or folder refuses every envelope until the owner
 makes a new list, which should come with a new key epoch. `resync` keeps a current copy, replaces it when the machine
 has a newer version or another hash, and drops it when it is revoked, expired, deleted or its revocation cannot be read.
+
+### 4.1 Offline copies on the web
+
+`apps/web/src/artifacts/offline/` keeps the latest version of artifacts a person opened, for artifacts that live elsewhere:
+on another machine, or on any machine for the hosted web. The copies are the plain text `artifact_read_text` answered,
+checked against its `contentSha256` when saved and when read, in this browser's IndexedDB.
+
+- **64 MiB.** Each copy costs its UTF-8 text and metadata. A put reads every entry, evicts and writes in one readwrite
+  transaction, so two tabs never pass the cap together. Expired copies (30 days) go first, then the least recently used,
+  and equal uses by key. One copy per artifact.
+- **Invalidation.** The client listens to every machine with copies (`watchArtifactUpdates`), whether or not a view shows
+  its artifacts: a delete or a newer version drops the copy. When a feed starts, all copies of that machine are asked
+  about in pages of 25, the ones checked longest ago first.
+- **Whose.** Copies belong to the signed-in account. A temporary web session saves nothing. Signing out deletes the
+  database, and a write that began before it is refused inside its transaction.
+- **Fallback.** Without IndexedDB nothing is saved and nothing else changes. When the browser gives less than the cap, the
+  less used half goes and the write is tried once more.
+- **Reading.** The viewer shows the copy when the artifact's machine is out of reach, and the screen for "every machine is
+  offline" lists all copies. HTML runs in the same sandboxed frame page with no bridge.
 
 ## 5. Mobile Artifacts
 
@@ -85,9 +128,8 @@ Live, Cached copy with the time it was saved, or Not available offline.
 
 ## 6. Not built yet
 
-- No UI, MCP path or host command creates, serves or revokes a published snapshot, runs an isolated completion or seals
-  an offline snapshot; the root keys have no home in the host secret store yet; mobile caches plaintext copies, not
-  P4 envelopes. Each needs its wiring slice (the publish design's owner decisions in
-  [artifacts-publish.md](./artifacts-publish.md) section 7 still apply).
+- Nothing seals a P4 envelope: the web and the phones keep plaintext copies, protected by the browser profile or device.
+- What sharing leaves open is in [artifacts-publish.md](./artifacts-publish.md) section 6. The phone apps have no
+  `window.goat.ai`, because they do not load the host's render route.
 - Drivers other than Claude answer `None` to the isolation proof.
 

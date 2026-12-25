@@ -234,6 +234,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::ArtifactSetArchived { .. }
         | Command::ArtifactSetPurpose { .. }
         | Command::ArtifactMarkOpened { .. }
+        | Command::ArtifactShare { .. }
         | Command::ArtifactReadText { .. }
         | Command::ArtifactCreate { .. }
         | Command::ArtifactPromote { .. }

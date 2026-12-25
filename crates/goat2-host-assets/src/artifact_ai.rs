@@ -9,6 +9,8 @@
 //! viewer (an offline snapshot) has no live channel to a model: it gets `no_live_channel` and no
 //! call is made.
 
+pub mod gate;
+
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -20,6 +22,10 @@ use crate::artifact_snapshot::{SnapshotError, refuse};
 
 /// Largest prompt an artifact may send, in UTF-8 bytes.
 pub const MAX_PROMPT_BYTES: usize = 64 * 1024;
+/// Largest answer handed to an artifact, in UTF-8 bytes of its JSON.
+pub const MAX_ANSWER_BYTES: usize = 256 * 1024;
+/// Largest schema an artifact may ask an answer in, in bytes of its JSON.
+pub const MAX_SCHEMA_BYTES: usize = 16 * 1024;
 /// Longest a completion may run.
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -42,6 +48,8 @@ pub struct IsolatedCompletionRequest {
     pub model: String,
     pub reasoning_effort: Option<String>,
     pub prompt: String,
+    /// The JSON Schema the answer must have; none for plain text.
+    pub schema: Option<Value>,
     /// A private, empty folder the caller made for this call.
     pub cwd: PathBuf,
     pub timeout: Duration,
@@ -55,6 +63,37 @@ fn answer_schema() -> Value {
         "required": ["text"],
         "additionalProperties": false
     })
+}
+
+/// Whether an artifact may ask for an answer in `schema`: an object of bounded size that points
+/// nowhere (a `$ref` would resolve against the host's own wrapper).
+pub fn is_answer_schema(schema: &Value) -> bool {
+    fn plain(value: &Value) -> bool {
+        match value {
+            Value::Object(map) => map
+                .iter()
+                .all(|(k, v)| k != "$ref" && k != "$dynamicRef" && plain(v)),
+            Value::Array(items) => items.iter().all(plain),
+            _ => true,
+        }
+    }
+    schema.is_object() && schema.to_string().len() <= MAX_SCHEMA_BYTES && plain(schema)
+}
+
+/// Runs completions for artifacts on the machine's own model. The host installs one
+/// ([crate::artifact_render::ArtifactRenderService::set_ai]).
+#[async_trait::async_trait]
+pub trait ArtifactAiProvider: Send + Sync {
+    /// The model a completion would run on now, for the person. Refuses when there is none that
+    /// proves it answers without tools.
+    fn model(&self) -> Result<String, SnapshotError>;
+    /// One completion: a string, or the value `schema` describes.
+    async fn complete(
+        &self,
+        capabilities: ArtifactCapabilities,
+        prompt: String,
+        schema: Option<Value>,
+    ) -> Result<Value, SnapshotError>;
 }
 
 /// The tool-free text completion bridge.
@@ -91,12 +130,12 @@ impl IsolatedTextCompletion {
         }
     }
 
-    /// Runs one completion and returns the model's text.
+    /// Runs one completion and returns the model's text, or the value the request's schema describes.
     pub async fn complete(
         capabilities: &ArtifactCapabilities,
         channel: CompletionChannel<'_>,
         request: IsolatedCompletionRequest,
-    ) -> Result<String, SnapshotError> {
+    ) -> Result<Value, SnapshotError> {
         Self::admit(capabilities, &channel)?;
         let CompletionChannel::Live { factory, target } = channel else {
             return Err(refuse(Code::NoLiveChannel, "no live channel"));
@@ -107,6 +146,24 @@ impl IsolatedTextCompletion {
                 "the prompt is empty or longer than 64 KiB",
             ));
         }
+        let (field, output_schema) = match request.schema {
+            None => ("text", answer_schema()),
+            Some(schema) if is_answer_schema(&schema) => (
+                "value",
+                json!({
+                    "type": "object",
+                    "properties": { "value": schema },
+                    "required": ["value"],
+                    "additionalProperties": false
+                }),
+            ),
+            Some(_) => {
+                return Err(refuse(
+                    Code::InvalidRequest,
+                    "the schema is not an object of at most 16 KiB without references",
+                ));
+            }
+        };
         let answer = factory
             .generate_text_isolated(
                 target,
@@ -115,7 +172,7 @@ impl IsolatedTextCompletion {
                     model: request.model,
                     reasoning_effort: request.reasoning_effort,
                     prompt: request.prompt,
-                    output_schema: answer_schema(),
+                    output_schema,
                     cwd: request.cwd,
                     timeout: request.timeout.min(MAX_TIMEOUT),
                 },
@@ -130,10 +187,11 @@ impl IsolatedTextCompletion {
                 _ => refuse(Code::ProviderFailed, "the model did not answer"),
             })?;
         answer
-            .get("text")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| refuse(Code::ProviderFailed, "the model's answer had no text"))
+            .get(field)
+            .filter(|v| field != "text" || v.is_string())
+            .filter(|v| v.to_string().len() <= MAX_ANSWER_BYTES)
+            .cloned()
+            .ok_or_else(|| refuse(Code::ProviderFailed, "the model gave no usable answer"))
     }
 }
 
@@ -178,7 +236,7 @@ mod tests {
                 return Err(EngineError::Unsupported("not tool-free now".into()));
             }
             self.calls.lock().unwrap().push(request);
-            Ok(json!({"text": "answer"}))
+            Ok(json!({"text": "answer", "value": [1, 2]}))
         }
         fn text_completion_isolation(
             &self,
@@ -219,6 +277,7 @@ mod tests {
             model: "m".into(),
             reasoning_effort: None,
             prompt: "summarise".into(),
+            schema: None,
             cwd: PathBuf::from("/nonexistent-private"),
             timeout: Duration::from_secs(600),
         }
@@ -251,6 +310,39 @@ mod tests {
         assert_eq!(calls[0].thread_id, None);
         assert_eq!(calls[0].timeout, MAX_TIMEOUT);
         assert_eq!(calls[0].output_schema["required"], json!(["text"]));
+    }
+
+    #[tokio::test]
+    async fn a_schema_is_wrapped_and_one_that_is_large_or_points_elsewhere_is_refused() {
+        let fake = driver(Some(tool_free()));
+        let target = target();
+        let ask = |schema: Value| {
+            IsolatedTextCompletion::complete(
+                &AI,
+                CompletionChannel::Live {
+                    factory: &fake,
+                    target: &target,
+                },
+                IsolatedCompletionRequest {
+                    schema: Some(schema),
+                    ..request()
+                },
+            )
+        };
+        let list = json!({"type": "array", "items": {"type": "integer"}});
+        assert_eq!(ask(list.clone()).await.unwrap(), json!([1, 2]));
+        assert_eq!(
+            fake.calls.lock().unwrap()[0].output_schema["properties"]["value"],
+            list
+        );
+        for bad in [
+            json!("string"),
+            json!({"items": [{"$ref": "#/properties/value"}]}),
+            json!({"description": "x".repeat(MAX_SCHEMA_BYTES)}),
+        ] {
+            assert_eq!(ask(bad).await.unwrap_err().code, Code::InvalidRequest);
+        }
+        assert_eq!(fake.calls.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

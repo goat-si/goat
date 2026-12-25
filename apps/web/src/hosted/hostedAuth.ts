@@ -596,6 +596,8 @@ export function signOutHostedAuth(): void {
   clearHostedAssetBlobs();
   resetHostedLiveWorkspace();
   emitAuth({ status: "unauthenticated", session: null, activeNodeId: null, error: null });
+  // The artifacts saved for offline reading (artifacts/offline/offlineStore.ts OFFLINE_DATABASE) go with the session.
+  try { globalThis.indexedDB?.deleteDatabase("goat2-artifact-offline"); } catch { /* a browser without storage kept none */ }
 }
 
 export function getHostedAuthSnapshot(): HostedAuthSnapshot {

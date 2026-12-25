@@ -13,6 +13,7 @@ import { RailBadge } from "../shell/RailBadge.tsx";
 import { Rail as PaperRail } from "../paper/parts.tsx"; // By name: a compiled `P.Rail` held P in a local, keeping every part in the entry.
 import { useArtifactsFeed } from "../artifacts/api.ts";
 import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenArtifactSourceThread, onOpenArtifactsStudio, onOpenInArtifacts, onRequestArtifactRevision } from "../artifacts/navigation.ts";
+import { followSavedArtifacts } from "../artifacts/offline/deferredCopies.ts";
 import { useClient, useHostContext, useHostSelector, useMachineInterest } from "../host/HostProvider.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { botRows, type BotRowData } from "../host/store.ts";
@@ -114,16 +115,18 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const locale = useWebLocale();
   const webT = useWebT();
   const [ui, setUi] = useUi(store);
-  // ratchet-allow react-effect-hooks -- Artifact links and the shelf share one navigation destination.
+  const client = useClient();
+  // ratchet-allow react-effect-hooks -- Artifact links and the shelf share one navigation destination; saved copies are followed for as long.
   useEffect(() => {
+    const stopFollowing = followSavedArtifacts(client);
     const open = () => setUi({ mode: "artifacts" });
     const stopLink = onOpenInArtifacts((artifact) => {
       openArtifactInThreadPanel(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab(artifact));
       open();
     });
     const stopShelf = onOpenArtifactsStudio(open);
-    return () => { stopLink(); stopShelf(); };
-  }, [setUi]);
+    return () => { stopLink(); stopShelf(); stopFollowing(); };
+  }, [setUi, client]);
   // ratchet-allow react-effect-hooks -- Route source-thread requests to the owning machine.
   useEffect(() => onOpenArtifactSourceThread((id, machine) => setUi({ mode: "threads", threadId: id && machine ? threadKey(id, machine) : id })), [setUi]);
   // ratchet-allow react-effect-hooks -- Apply a revision request to the composer before navigating to its thread.
@@ -141,7 +144,6 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const hostBots = useHostSelector((s) => s.state.bots, Object.is);
   const connection = useHostSelector((s) => s.connection, Object.is);
   const demo = useHostSelector((s) => s.demo, Object.is);
-  const client = useClient();
   // A task row's menu in the bot inspector (#5893): Open peeks it, Archive and Delete clear it.
   const openTaskMenu = useTaskRowMenu(client, (id) => setUi({ panelThreadId: id }), (id) => setUi((s) => (s.panelThreadId === id ? { panelThreadId: null } : {})));
   const poolMain = usePoolMain(client);

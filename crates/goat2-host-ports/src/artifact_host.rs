@@ -1,0 +1,248 @@
+//! What the host's artifact commands need besides the store: refusals as command errors, the links of
+//! this machine's artifacts, and the model behind `window.goat.ai`.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use goat2_contracts::{ArtifactCapabilities, ArtifactSnapshotErrorCode as Code, CommandError};
+use goat2_host_assets::artifact_ai::gate::ArtifactAiGate;
+use goat2_host_assets::artifact_ai::{
+    ArtifactAiProvider, CompletionChannel, IsolatedCompletionRequest, IsolatedTextCompletion,
+    MAX_TIMEOUT,
+};
+use goat2_host_assets::artifact_render::ArtifactRenderService;
+use goat2_host_assets::artifact_snapshot::SnapshotError;
+use goat2_host_engines::providers::Providers;
+use goat2_host_gateway::gateway::artifact_shares::{ArtifactShares, ShareAddress, ShareRefusal};
+use goat2_host_kit::settings::SettingsStore;
+use goat2_host_secrets::approval_values::ApprovalValues;
+use goat2_host_secrets::store::SecretStore;
+use goat2_host_store::artifacts::ArtifactStore;
+use serde_json::Value;
+
+use crate::api::{ErrorCode, SurfaceResult};
+use crate::core::git_text_context::text_generation_route;
+use crate::core::instructions::extract_reasoning_effort;
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// The links of this machine's artifacts, with their keys in the gateway's `secrets`; none when the
+/// keys or the folder are not available.
+pub fn open_shares(
+    data_dir: &Path,
+    secrets: &dyn SecretStore,
+    artifacts: &ArtifactStore,
+    approved: &Arc<ApprovalValues>,
+) -> Option<Arc<ArtifactShares>> {
+    let opened = ArtifactShares::open(
+        &data_dir.join("artifact-shares"),
+        secrets,
+        artifacts.clone(),
+        approved.clone(),
+        ShareAddress::from_env(),
+        Arc::new(now_ms),
+    );
+    opened
+        .map(Arc::new)
+        .inspect_err(|e| tracing::warn!(code = e.code, "artifact links are not available"))
+        .ok()
+}
+
+/// A refused share action as a command error.
+pub fn share_error(refused: ShareRefusal) -> CommandError {
+    let code = match refused.code.as_str() {
+        "not_found" => ErrorCode::NotFound,
+        "invalid_request" => ErrorCode::InvalidRequest,
+        "redaction_review_required" => ErrorCode::Conflict,
+        "capability_not_publishable" => ErrorCode::FailedPrecondition,
+        "share_limit" => ErrorCode::ResourceExhausted,
+        "share_address_in_use" | "busy" | "revocation_unavailable" => ErrorCode::Unavailable,
+        _ => ErrorCode::Internal,
+    };
+    CommandError {
+        code,
+        reason: refused.code,
+        message: refused.detail.into(),
+        retryable: false,
+        details: None,
+    }
+}
+
+/// Turns `window.goat.ai` on for the artifacts this host renders.
+pub fn install_ai(
+    render: &ArtifactRenderService,
+    data_dir: &Path,
+    providers: &Arc<Providers>,
+    settings: &Arc<SettingsStore>,
+) {
+    let folder = data_dir.join("artifact-ai");
+    let gate = ArtifactAiGate::open(&folder.join("ai.json"), Arc::new(now_ms));
+    let model = BackgroundModel {
+        providers: providers.clone(),
+        settings: settings.clone(),
+        workdir: folder.join("workdir"),
+    };
+    render.set_ai(Arc::new(gate), Arc::new(model));
+}
+
+/// The machine's background text model, asked only through its proven tool-free launch.
+struct BackgroundModel {
+    providers: Arc<Providers>,
+    settings: Arc<SettingsStore>,
+    /// Holds nothing; the driver runs in it.
+    workdir: PathBuf,
+}
+
+impl BackgroundModel {
+    fn refuse(code: Code, detail: &'static str) -> SnapshotError {
+        SnapshotError { code, detail }
+    }
+}
+
+#[async_trait::async_trait]
+impl ArtifactAiProvider for BackgroundModel {
+    fn model(&self) -> Result<String, SnapshotError> {
+        let none = || {
+            Self::refuse(
+                Code::ProviderFailed,
+                "no background text model is available",
+            )
+        };
+        let selection = text_generation_route(&self.providers, &self.settings).ok_or_else(none)?;
+        let (factory, target, _) = self
+            .providers
+            .factory_for_start(selection.instance_id.as_str())
+            .map_err(|_| none())?;
+        let declared = ArtifactCapabilities {
+            ai: true,
+            ..Default::default()
+        };
+        let channel = CompletionChannel::Live {
+            factory: factory.as_ref(),
+            target: &target,
+        };
+        IsolatedTextCompletion::admit(&declared, &channel)?;
+        Ok(selection.model)
+    }
+
+    async fn complete(
+        &self,
+        capabilities: ArtifactCapabilities,
+        prompt: String,
+        schema: Option<Value>,
+    ) -> Result<Value, SnapshotError> {
+        let none = || {
+            Self::refuse(
+                Code::ProviderFailed,
+                "no background text model is available",
+            )
+        };
+        let selection = text_generation_route(&self.providers, &self.settings).ok_or_else(none)?;
+        let (factory, target, _) = self
+            .providers
+            .factory_for_start(selection.instance_id.as_str())
+            .map_err(|_| none())?;
+        std::fs::create_dir_all(&self.workdir)
+            .map_err(|_| Self::refuse(Code::IoError, "the model's empty folder is missing"))?;
+        let request = IsolatedCompletionRequest {
+            reasoning_effort: extract_reasoning_effort(selection.options.as_deref()),
+            model: selection.model,
+            prompt,
+            schema,
+            cwd: self.workdir.clone(),
+            timeout: MAX_TIMEOUT,
+        };
+        let channel = CompletionChannel::Live {
+            factory: factory.as_ref(),
+            target: &target,
+        };
+        tokio::time::timeout(
+            MAX_TIMEOUT,
+            IsolatedTextCompletion::complete(&capabilities, channel, request),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(Self::refuse(
+                Code::ProviderFailed,
+                "the model took too long",
+            ))
+        })
+    }
+}
+
+/// A render refusal as a command error (value-free).
+pub fn render_error(
+    error: goat2_host_assets::artifact_render::RenderError,
+) -> goat2_contracts::CommandError {
+    use goat2_host_assets::artifact_render::RenderError;
+    let (code, reason, message) = match error {
+        RenderError::InvalidShell => (
+            crate::api::ErrorCode::InvalidRequest,
+            "invalid_shell",
+            "This window's origin may not show artifacts",
+        ),
+        RenderError::NotRenderable => (
+            crate::api::ErrorCode::FailedPrecondition,
+            "not_renderable",
+            "Only HTML artifacts open in a frame",
+        ),
+        RenderError::NotFound => (
+            crate::api::ErrorCode::NotFound,
+            "artifact_not_found",
+            "This artifact or version is no longer available",
+        ),
+        RenderError::Store(_) => (
+            crate::api::ErrorCode::Internal,
+            "internal",
+            "The artifact could not be opened",
+        ),
+    };
+    goat2_contracts::CommandError {
+        code,
+        reason: reason.into(),
+        message: message.into(),
+        retryable: false,
+        details: None,
+    }
+}
+
+/// An `artifact_save_to_workspace` write refusal: a stable reason per cause, never the path.
+pub fn save_refusal(error: std::io::Error) -> SurfaceResult {
+    use std::io::ErrorKind as K;
+    match error.kind() {
+        K::AlreadyExists => SurfaceResult::err(
+            ErrorCode::Conflict,
+            "file_exists",
+            "The file already exists.",
+            false,
+        ),
+        K::InvalidInput => SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_path",
+            "Choose a path inside the workspace, not through a link or into .git.",
+            false,
+        ),
+        K::NotFound => SurfaceResult::err(
+            ErrorCode::NotFound,
+            "no_workspace",
+            "This thread has no workspace folder to save into.",
+            false,
+        ),
+        K::Unsupported => SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "unsupported_platform",
+            "Saving an artifact into a workspace is not available on this machine yet.",
+            false,
+        ),
+        _ => SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "write_failed",
+            "The file could not be written.",
+            false,
+        ),
+    }
+}

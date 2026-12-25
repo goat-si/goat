@@ -19,6 +19,7 @@ use sha2::{Digest as _, Sha256};
 use crate::api::{ErrorCode, SurfaceResult};
 use crate::core::Host;
 
+use goat2_host_ports::artifact_host::{save_refusal, share_error};
 use goat2_host_ports::mcp::artifacts::*;
 
 /// A store error as an MCP refusal: the store's stable code is the reason, its value-free detail the
@@ -116,6 +117,34 @@ pub fn announce_write(out: &WriteOutcome) -> Option<(goat2_contracts::ArtifactRe
     (!out.replayed).then(|| (out.artifact.clone(), false))
 }
 
+/// `artifact_share`: under the artifact write order, so a delete cannot fall between reading an
+/// artifact and keeping a copy of it.
+async fn share(
+    host: &Host,
+    artifact: goat2_contracts::ArtifactId,
+    action: goat2_contracts::ArtifactShareAction,
+) -> crate::api::CommandReply {
+    use crate::api::{Reason, command_error};
+    let host = host.clone();
+    let shared = tokio::task::spawn_blocking(move || {
+        let files = &host.inner.files;
+        let shares = files.artifact_shares()?.clone();
+        let track = |task| host.track(&task);
+        Some(files.with_artifact_write_order(|| shares.run(&artifact, action, track)))
+    });
+    match shared.await {
+        Ok(Some(value)) => Ok(crate::api::CommandValue {
+            artifact_shares: Some(Box::new(value.map_err(share_error)?)),
+            ..Default::default()
+        }),
+        Ok(None) => Err(command_error(
+            Reason::NotAvailable,
+            "Links are not available on this machine",
+        )),
+        Err(_) => Err(command_error(Reason::Internal, "the link was not changed")),
+    }
+}
+
 /// UI artifact commands bypass command receipts and use the store ledger for writes.
 pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::CommandReply {
     use crate::api::{Command, CommandError, CommandValue};
@@ -133,6 +162,14 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
                 "unexpected artifact response",
             ),
         }
+    }
+    if let Command::ArtifactShare {
+        artifact_id,
+        action,
+        ..
+    } = frame
+    {
+        return share(host, artifact_id, action).await;
     }
     let machine = match &frame {
         Command::ArtifactList { machine, .. }
@@ -458,43 +495,6 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
         _ => unreachable!(),
     };
     Ok(value)
-}
-
-/// An `artifact_save_to_workspace` write refusal: a stable reason per cause, never the path.
-fn save_refusal(error: std::io::Error) -> SurfaceResult {
-    use std::io::ErrorKind as K;
-    match error.kind() {
-        K::AlreadyExists => refusal(
-            ErrorCode::Conflict,
-            "file_exists",
-            "The file already exists.",
-            false,
-        ),
-        K::InvalidInput => refusal(
-            ErrorCode::InvalidRequest,
-            "invalid_path",
-            "Choose a path inside the workspace, not through a link or into .git.",
-            false,
-        ),
-        K::NotFound => refusal(
-            ErrorCode::NotFound,
-            "no_workspace",
-            "This thread has no workspace folder to save into.",
-            false,
-        ),
-        K::Unsupported => refusal(
-            ErrorCode::Unavailable,
-            "unsupported_platform",
-            "Saving an artifact into a workspace is not available on this machine yet.",
-            false,
-        ),
-        _ => refusal(
-            ErrorCode::Unavailable,
-            "write_failed",
-            "The file could not be written.",
-            false,
-        ),
-    }
 }
 
 fn announce_delete(

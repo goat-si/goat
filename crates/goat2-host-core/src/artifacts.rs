@@ -9,6 +9,8 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use goat2_contracts::ThreadId;
+use goat2_host_ports::artifact_host;
+pub(crate) use goat2_host_ports::artifact_host::render_error;
 use goat2_host_store::artifacts::{ArtifactStore, ArtifactStoreConfig};
 
 use crate::core::Host;
@@ -74,6 +76,11 @@ const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 60 
 pub(crate) fn start_maintenance(host: &Host) {
     if host.artifact_store().is_none() {
         return;
+    }
+    let inner = &host.inner;
+    if let Some(render) = inner.files.artifact_render() {
+        let data = &inner.opts.data_dir;
+        artifact_host::install_ai(render, data, &inner.providers, &inner.settings);
     }
     let weak = std::sync::Arc::downgrade(&host.inner);
     let store = move || weak.upgrade()?.files.artifacts().clone();
@@ -183,11 +190,20 @@ impl Host {
     }
 
     /// Tells `subscribe_artifacts` clients about a committed artifact change (none listening is fine).
+    /// A deleted artifact's links and AI consent end first.
     pub(crate) fn publish_artifact_update(
         &self,
         artifact: goat2_contracts::ArtifactRecord,
         deleted: bool,
     ) {
+        if deleted {
+            if let Some(shares) = self.inner.files.artifact_shares() {
+                shares.end_for(&artifact.artifact_id);
+            }
+            if let Some(render) = self.inner.files.artifact_render() {
+                render.forget_ai(&artifact.artifact_id);
+            }
+        }
         let _ = self
             .inner
             .files
@@ -256,41 +272,5 @@ impl Host {
         }
         let host = self.clone();
         let _ = tokio::task::spawn_blocking(move || host.detach_gone_artifact_threads()).await;
-    }
-}
-
-/// A render refusal as a command error (value-free).
-pub(crate) fn render_error(
-    error: goat2_host_assets::artifact_render::RenderError,
-) -> goat2_contracts::CommandError {
-    use goat2_host_assets::artifact_render::RenderError;
-    let (code, reason, message) = match error {
-        RenderError::InvalidShell => (
-            crate::api::ErrorCode::InvalidRequest,
-            "invalid_shell",
-            "This window's origin may not show artifacts",
-        ),
-        RenderError::NotRenderable => (
-            crate::api::ErrorCode::FailedPrecondition,
-            "not_renderable",
-            "Only HTML artifacts open in a frame",
-        ),
-        RenderError::NotFound => (
-            crate::api::ErrorCode::NotFound,
-            "artifact_not_found",
-            "This artifact or version is no longer available",
-        ),
-        RenderError::Store(_) => (
-            crate::api::ErrorCode::Internal,
-            "internal",
-            "The artifact could not be opened",
-        ),
-    };
-    goat2_contracts::CommandError {
-        code,
-        reason: reason.into(),
-        message: message.into(),
-        retryable: false,
-        details: None,
     }
 }

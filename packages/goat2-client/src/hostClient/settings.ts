@@ -1,7 +1,7 @@
 // HostClient layer 7: host status, phones, artifacts, memory, settings and appearance, MCP and skills, forwarded reads, fleet updates, SSH, tailnet, code join and identity.
 // Command bodies, the pending-answer lifecycle and answer shaping live in @goat2/client (settingsCommands.ts); this layer plugs this client in.
 import { type HostStatus, type HostStatusEvent } from "../hostStatus.ts";
-import { type ArtifactsFeed } from "../artifactsFeed.ts";
+import { type ArtifactFeedEvent, type ArtifactsFeed } from "../artifactsFeed.ts";
 import { type ArtifactRecordView } from "../artifactRecordHolds.ts";
 import { type ArtifactFacetsView } from "../artifactFacets.ts";
 import { type ArtifactLibraryFilter } from "../artifactLibrary.ts";
@@ -97,6 +97,10 @@ export abstract class HostClientSettings extends HostClientWatches {
   /** The held counts' view; the same object until they change. */
   artifactFacets(machine: ArtifactsMachineRef | null, filter: ArtifactLibraryFilter): ArtifactFacetsView {
     return this.artifactsFeed.facets(machine, filter);
+  }
+  /** Tells every change of one machine's artifacts until the returned release runs, without listing or reading any. */
+  watchArtifactUpdates(machine: ArtifactsMachineRef | null, listener: (event: ArtifactFeedEvent) => void): () => void {
+    return this.artifactsFeed.watchUpdates(machine, listener);
   }
   retryArtifacts(machine: ArtifactsMachineRef | null): void {
     this.artifactsFeed.retry(machine);
