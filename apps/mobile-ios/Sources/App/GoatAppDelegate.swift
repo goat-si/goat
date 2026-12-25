@@ -315,8 +315,8 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
         )
         bootstrap.suspensionDriver.handleDidFinishLaunching(inBackground: inBackground)
         BackgroundAppRefreshCoordinator.shared.registerIfAvailable(bootstrap: bootstrap)
-        // Observe UIApplication lifecycle notifications directly because UIApplicationSceneManifest
-        // skips UIApplicationDelegate didEnterBackground/didBecomeActive callbacks (C-Gate R1 #3).
+        LiveActivityActionCenter.shared.install(bootstrap: bootstrap)
+        // UIApplicationSceneManifest skips the delegate's didEnterBackground/didBecomeActive callbacks (C-Gate R1 #3).
         let bundleID = bootstrap.identity.bundleIdentifier
         let bootstrapRef = bootstrap
         didEnterBackgroundObserver = NotificationCenter.default.addObserver(

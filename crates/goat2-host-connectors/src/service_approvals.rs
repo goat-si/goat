@@ -4,11 +4,13 @@
 use goat2_contracts::{
     ApprovalOrigin, ConnectorAccessLevel, ConnectorApprovalPreview, ConnectorCatalogCategory,
     ConnectorHealthStatus, ConnectorManifestRecord, ConnectorOnboardingState, ConnectorOrigin,
-    ConnectorPlacement, ConnectorTier, ConnectorTierSpec, StarterCatalogAvailability,
-    is_valid_connector_id,
+    ConnectorPlacement, ConnectorTier, ConnectorTierSpec, is_valid_connector_id,
 };
 
-use crate::catalog::find_catalog_entry;
+use std::collections::BTreeSet;
+
+use crate::catalog::{find_catalog_entry, is_person_only_id};
+use crate::declarative::TemplateConfig;
 use crate::provenance::{
     APPROVAL_TTL_MS, ApprovalActor, ApprovalOutcome, ProvenanceApprovalError, TurnProvenance,
     compute_install_approval_hash,
@@ -242,10 +244,13 @@ impl ConnectorService {
         let Some(entry) = find_catalog_entry(preset_id) else {
             return Err(RegistryError::NotFound(preset_id.to_owned()));
         };
-        if entry.category == ConnectorCatalogCategory::FirstPartyChannel
-            || entry.availability == StarterCatalogAvailability::Phase2Declarative
-        {
+        if entry.category == ConnectorCatalogCategory::FirstPartyChannel {
             return Err(RegistryError::NotInstallable(entry.id));
+        }
+        if entry.tier == ConnectorTier::Tier2Declarative {
+            return self
+                .install_builtin(&entry.id, &TemplateConfig::default(), &BTreeSet::new())
+                .map_err(RegistryError::Refused);
         }
         if self.google_purges.blocks_sign_in(&entry.id, None) {
             return Err(RegistryError::DisconnectUnfinished);
@@ -329,6 +334,16 @@ impl ConnectorService {
     ) -> Result<(ConnectorManifestRecord, ConnectorApprovalPreview), String> {
         if !is_valid_connector_id(connector_id) {
             return Err(format!("invalid connector id: {connector_id}"));
+        }
+        // These IDs decide which definition runs and which token it gets, so only a person may install them.
+        let declarative = self
+            .registry
+            .get(connector_id)
+            .is_some_and(|rec| rec.tier == ConnectorTier::Tier2Declarative);
+        if declarative || is_person_only_id(connector_id) {
+            return Err(format!(
+                "'{connector_id}' can only be installed by a person, in Settings > Connectors."
+            ));
         }
         let allowed_domains: Vec<String> = server_url
             .as_deref()

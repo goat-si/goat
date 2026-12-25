@@ -71,12 +71,14 @@ impl ClaudeSession {
                     reason: "A Claude turn is already running".into(),
                 };
             }
-            state.turn = Some(Turn::new(
+            let mut turn = Turn::new(
                 turn_id.clone(),
                 auto_compact_window,
                 Some(prompt_uuid.clone()),
                 settings.run_id.clone(),
-            ));
+            );
+            turn.empty.plain_prompt = empty_reply::is_plain_prompt(&content);
+            state.turn = Some(turn);
             state.suggestion_turn.started();
             // A wake Claude began before this message is folded into this turn: its frames so far
             // are shown here and its result does not end the turn (Claude runs the message after it).
@@ -446,7 +448,10 @@ impl EngineSession for ClaudeSession {
                 return Ok(());
             }
             match state.turn.as_mut() {
-                Some(turn) if turn.id == turn_id => turn.interrupted = true,
+                Some(turn) if turn.id == turn_id => {
+                    turn.interrupted = true;
+                    turn.empty.stop_asked = true;
+                }
                 // No such active turn: nothing to stop.
                 _ => return Ok(()),
             }

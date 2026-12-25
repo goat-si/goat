@@ -183,6 +183,7 @@
   "botHome.routineSucceeded": "Letzter Lauf erfolgreich",
   "botHome.routineSwitchLabel": "{title} nach Zeitplan ausführen",
   "botHome.routineToggleFailed": "{title} konnte nicht aktualisiert werden: {reason}",
+  "botHome.routinesCompleted": "Abgeschlossen ({count})",
   "botHome.routinesError": "Routinen konnten nicht geladen werden.",
   "botHome.routinesLoading": "Routinen werden geladen",
   "botHome.routinesNew": "Neue Routine",

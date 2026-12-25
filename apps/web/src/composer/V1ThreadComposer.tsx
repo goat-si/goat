@@ -26,7 +26,8 @@ import { useProviderEntries, useProviderFeed } from "../providers/context.tsx";
 import { ComposerBanner } from "../components/chat/ComposerBanner";
 import { ComposerSurface } from "../components/chat/ComposerSurface";
 import { ComposerAttachAction, ComposerAttachButton } from "../components/chat/ComposerAttachAction";
-import { ComposerFooterModeControls, type RuntimeModeOption } from "../components/chat/ComposerFooterControls";
+import { ComposerFooterModeControls, ComposerPinnedSkillChips, type RuntimeModeOption } from "../components/chat/ComposerFooterControls";
+import type { PinnedSkill } from "./pinnedSkills.ts";
 import { resolveCompatibleRuntimeMode } from "../components/chat/runtimeModeConfig";
 import {
   threadContextDropTargetProps,
@@ -184,6 +185,8 @@ export function V1ThreadComposer(props: {
   /** Hide the left attach/snapshot controls when the surface does not accept file attachments (e.g. subagent detail). */
   readonly showAttach?: boolean | undefined;
   readonly editorRef?: { readonly current: ComposerEditorHandle | null } | undefined;
+  /** Pinned skills this thread offers; drawn while `editorRef` takes them. */
+  readonly pinnedSkills?: ReadonlyArray<PinnedSkill> | undefined;
   /** The thread runs on another machine: a dropped folder's local path means nothing there (GOAT 1 refuses too). */
   readonly folderDropRemote?: boolean | undefined;
   /** Active thread workspace root for zero-copy local workspace file reference routing. */
@@ -619,6 +622,7 @@ export function V1ThreadComposer(props: {
                             className="-order-1 min-w-2 flex-1"
                           />
                           {props.picker}
+                          {props.pinnedSkills && props.editorRef ? <ComposerPinnedSkillChips skills={props.pinnedSkills} editorRef={props.editorRef} /> : null}
                           {showRuntimeMode ? (
                             <div
                               data-resting-block="mode"
