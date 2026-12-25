@@ -22,6 +22,9 @@ struct WorkspacePadShell: View {
     let onOpenNewWindow: ((AdaptiveSceneSnapshot) -> Void)?
     /// The split view is folded into one column. It follows `isNarrow` when no page is moving.
     @State private var collapsed: Bool
+    /// The files column stays closed one turn longer than `collapsed`: opened in the same turn as the unfolding, the window
+    /// is left with neither the list nor the files.
+    @State private var holdsFilesColumn: Bool
     @State private var pageMotion = WorkspacePageMotion()
     @State private var columnVisibility: NavigationSplitViewVisibility = WorkspaceSidebarChoice.visible
     /// Bumped when the split view must be told the suppressed visibility again.
@@ -40,6 +43,7 @@ struct WorkspacePadShell: View {
         self.viewModel = viewModel
         isNarrow = collapsed
         _collapsed = State(initialValue: collapsed)
+        _holdsFilesColumn = State(initialValue: collapsed)
         self.explicitSceneID = sceneID
         self.onOpenNewWindow = onOpenNewWindow
     }
@@ -97,7 +101,8 @@ struct WorkspacePadShell: View {
         .navigationSplitViewStyle(.balanced)
         // The split view's own trailing column, as RN's UIKit inspector column is the split controller's
         // (`createWorkspaceStackNavigator.ios.tsx:364-382`): pages pushed in the detail column do not hide it.
-        .workspaceFilesInspector(viewModel, isFolded: collapsed)
+        .workspaceFilesInspector(viewModel, isFolded: collapsed || holdsFilesColumn)
+        .onChange(of: collapsed) { _, folded in Task { holdsFilesColumn = folded } }
         // A window can be too narrow for two columns and still have a regular width.
         .environment(\.horizontalSizeClass, collapsed ? .compact : .regular)
         .background { WorkspacePageMotionReader(motion: pageMotion) }

@@ -203,21 +203,47 @@ final class Build33PadResizeTests: XCTestCase {
         }
     }
 
-    /// The files column opens with the columns, also when the file still slides in while the window widens.
+    /// The files column opens with the columns, also when the file still slides in while the window widens, and the list stays.
+    /// SwiftUI shows no files column at all without the scene of a host app, so there this checks the rest and skips.
     func testAFileThatOpensWhileTheWindowWidensHasTheFilesBesideIt() async throws {
-        let (navigator, probe) = try await openShell()
-        await narrow(navigator)
-        try await openPages(1, navigator, probe, "narrow")
-        let context = GoatFilesContext(GoatThreadRef(environmentId: "mac-studio", threadId: "thr-keychain"))
-        XCTAssertTrue(navigator.navigate(.threadFile(context, path: "README.md")))
-        await pause()
-        await widen(navigator)
-        await expectOnScreen("file", probe, "wide")
-        let hasFiles = await wait { self.shownLabels().contains("Close files") }
-        XCTAssertTrue(hasFiles, "no files beside the file in \(shownLabels())")
-        await settle()
-        XCTAssertTrue(shownLabels().contains("Close files"), "the files stay: \(shownLabels())")
-        XCTAssertNil(window?.rootViewController?.presentedViewController, "the files are a column and no sheet")
+        var isInScene = false
+        for (size, hasList) in [(Self.wide, true), (CGSize(width: 834, height: 1194), false)] {
+            for waits in [true, false] {
+                let moment = "\(size.width) wide, waits \(waits)"
+                let (navigator, probe) = try await openShell()
+                isInScene = window?.windowScene != nil
+                await narrow(navigator)
+                try await openPages(1, navigator, probe, moment)
+                let context = GoatFilesContext(GoatThreadRef(environmentId: "mac-studio", threadId: "thr-keychain"))
+                XCTAssertTrue(navigator.navigate(.threadFile(context, path: "README.md")), moment)
+                if waits { await pause() }
+                setWide(size)
+                var hadSheet = false
+                _ = await wait {
+                    hadSheet = hadSheet || self.window?.rootViewController?.presentedViewController != nil
+                    return navigator.usesColumns && self.showsFiles()
+                }
+                await settle()
+                await expectOnScreen("file", probe, moment)
+                XCTAssertFalse(hadSheet, "\(moment): the files are a column and no sheet")
+                if isInScene {
+                    XCTAssertTrue(showsFiles(), "\(moment): no files beside the file in \(shownLabels())")
+                    // Beside the files the upright window has no room for the list.
+                    XCTAssertEqual(shownLabels().contains("Library"), hasList, "\(moment): the list in \(shownLabels())")
+                }
+                window?.isHidden = true
+            }
+        }
+        if !isInScene { throw XCTSkip("No host app, so SwiftUI shows no files column") }
+    }
+
+    /// The files column is a navigation stack of its own, on the right edge of the window.
+    private func showsFiles() -> Bool {
+        stacks().contains { stack in
+            guard let window, let view = stack.viewIfLoaded, view.window === window else { return false }
+            guard stack.navigationBar.topItem?.title == GoatL10n.sourceText("Files") else { return false }
+            return view.convert(view.bounds, to: window).maxX == window.bounds.maxX
+        }
     }
 
     private enum Start { case back, resize, backThenWait }
@@ -300,9 +326,9 @@ final class Build33PadResizeTests: XCTestCase {
         window?.frame = CGRect(origin: .zero, size: CGSize(width: 375, height: 834))
     }
 
-    private func setWide() {
+    private func setWide(_ size: CGSize = wide) {
         window?.traitOverrides.horizontalSizeClass = .regular
-        window?.frame = CGRect(origin: .zero, size: Self.wide)
+        window?.frame = CGRect(origin: .zero, size: size)
     }
 
     /// The tabs of the list are on the left, and the page that is open, or the words that ask to choose one, on the right.
@@ -344,11 +370,14 @@ final class Build33PadResizeTests: XCTestCase {
     }
 
     private func openStack() throws -> UINavigationController {
+        try XCTUnwrap(stacks().last { $0.viewControllers.count > 1 && $0.viewIfLoaded?.window != nil }, "a page to leave")
+    }
+
+    private func stacks() -> [UINavigationController] {
         func stacks(_ controller: UIViewController) -> [UINavigationController] {
             ((controller as? UINavigationController).map { [$0] } ?? []) + controller.children.flatMap(stacks)
         }
-        let open = window?.rootViewController.map(stacks) ?? []
-        return try XCTUnwrap(open.last { $0.viewControllers.count > 1 && $0.viewIfLoaded?.window != nil }, "a page to leave")
+        return window?.rootViewController.map(stacks) ?? []
     }
 
     /// UIKit moves the columns after the size changes, and a wrong write to the path comes with that.
