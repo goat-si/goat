@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
+import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -74,16 +75,16 @@ internal data class SettingsHubNodesUiModel(
 internal object SettingsHubNodesLogic {
     const val JOIN_CLOUD_TITLE = "Join new cloud machines"
     const val JOIN_CLOUD_BODY =
-        "A cloud machine this hub creates joins as a Child the first time it is used: GOAT installs OpenCodex and Codex, links it, and verifies one request through Home. Off: new machines stay standalone, and linked ones stay linked."
+        "A cloud machine this computer creates joins as a Child the first time it is used: GOAT installs OpenCodex and Codex, links it, and verifies one request through Home. Off: new machines stay standalone, and linked ones stay linked."
     const val ATTACH_DISPOSABLE_TITLE = "Attach disposable machines"
-    const val ATTACH_DISPOSABLE_UNSUPPORTED = "Update GOAT on this hub to attach disposable machines."
-    const val ADD_DEVICES_HELPER = "Add devices from the hub's Settings on desktop or web."
+    const val ATTACH_DISPOSABLE_UNSUPPORTED = "Update GOAT on this computer to attach disposable machines."
+    const val ADD_DEVICES_HELPER = "Add devices from the computer's Settings on desktop or web."
     const val OLDER_HUB_NOTICE =
-        "This hub runs an older GOAT without a device list. Update GOAT on the hub to manage its devices here."
+        "This computer runs an older GOAT without a device list. Update GOAT on it to manage its devices here."
     const val NO_DEVICES_LABEL = "No devices added yet."
 
     fun updateHubBody(hubLabel: String): String =
-        "$hubLabel runs a GOAT that cannot open its devices for this phone. Update GOAT there, then pair again with hub access."
+        "$hubLabel runs a GOAT that cannot open its devices for this phone. Update GOAT there, then pair again with access to its devices."
 
     fun build(snapshot: SettingsSuiteSnapshot, selectedHubId: String? = null): SettingsHubNodesUiModel {
         val hubMachines = snapshot.machines.filter { it.isHub }
@@ -146,7 +147,7 @@ internal fun SettingsHubNodesScreen(
         if (model.hubLabel == null) {
             item {
                 Text(
-                    text = localizedSettingsText("Choose a hub to see its devices."),
+                    text = localizedSettingsText("Choose a computer to see its devices."),
                     style = MaterialTheme.typography.bodyLarge,
                     color = colors.foregroundMuted,
                 )
@@ -158,7 +159,7 @@ internal fun SettingsHubNodesScreen(
             item(key = "hub-selector") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = localizedSettingsText("Choose a hub"),
+                        text = localizedSettingsText("Choose a computer"),
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.foregroundMuted,
                     )
@@ -188,7 +189,7 @@ internal fun SettingsHubNodesScreen(
 
         item(key = "hub-label") {
             Text(
-                text = "${localizedSettingsText("Hub")}: ${model.hubLabel}",
+                text = "${appCopy()("Computer")}: ${model.hubLabel}",
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
                 color = colors.foreground,
             )
@@ -218,7 +219,7 @@ internal fun SettingsHubNodesScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = localizedSettingsText("Update GOAT on the hub"),
+                            text = localizedSettingsText("Update GOAT on the computer"),
                             style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                             color = colors.foreground,
                         )
@@ -332,7 +333,7 @@ internal fun SettingsHubNodesScreen(
                             SettingsSwitch(checked = attachDisposableEnabled, onCheckedChange = null)
                         }
                         Text(
-                            text = localizedSettingsText("Allow disposable cloud machines started from this hub to join automatically with standing 30-day consent."),
+                            text = localizedSettingsText("Allow disposable cloud machines started from this computer to join automatically with standing 30-day consent."),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                         )
@@ -372,7 +373,7 @@ internal fun SettingsHubNodesScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Text(
-                                text = localizedSettingsText("Allow GOAT Connect devices to reach hub devices"),
+                                text = localizedSettingsText("Allow GOAT Connect devices to reach linked computers"),
                                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                                 color = colors.foreground,
                                 modifier = Modifier.weight(1f),
@@ -384,7 +385,7 @@ internal fun SettingsHubNodesScreen(
                             )
                         }
                         Text(
-                            text = localizedSettingsText("Allows paired GOAT Connect clients to reach hub-managed devices through this hub."),
+                            text = localizedSettingsText("Allows paired GOAT Connect clients to reach the devices this computer manages through it."),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                         )
@@ -430,7 +431,7 @@ internal fun SettingsHubNodesScreen(
                             .heightIn(min = 44.dp)
                             .border(GoatLayout.BorderWidth, colors.border, RoundedCornerShape(999.dp))
                             .clickable(role = Role.Button) {
-                                retryMessage = "Retrying hub link status\u2026"
+                                retryMessage = "Retrying link status\u2026"
                                 viewModel.load(preserveStatus = true)
                             },
                     ) {

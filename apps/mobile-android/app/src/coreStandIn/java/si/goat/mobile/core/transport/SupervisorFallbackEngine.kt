@@ -427,7 +427,11 @@ private class FallbackSupervisorFleetBinding(
 
     override fun clearHostForManualRetry(environmentId: String): List<SupervisorAction> = synchronized(lock) {
         clearHostSlotLocked(environmentId)
-        hosts.remove(environmentId)
+        val previous = hosts.remove(environmentId)
+        // The pause the relay asked for with 4430 outlives a manual retry.
+        if (previous != null && !previous.revoked) {
+            previous.overCapUntilMs?.let { entryLocked(environmentId).overCapUntilMs = it }
+        }
         emptyList()
     }
 

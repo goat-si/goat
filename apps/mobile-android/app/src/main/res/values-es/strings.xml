@@ -358,8 +358,8 @@
     <string name="adaptive_rail_navigation">Navegación</string>
     <string name="adaptive_rail_close">Cerrar</string>
     <string name="adaptive_pending_badge">%1$d pendientes</string>
-    <string name="adaptive_connect_hub_title">Conecta tu hub</string>
-    <string name="adaptive_connect_hub_detail">Escanea el código QR que muestra tu hub para ver sus sesiones aquí.</string>
+    <string name="adaptive_connect_hub_title">Conecta tu ordenador</string>
+    <string name="adaptive_connect_hub_detail">Escanea el código QR que muestra tu ordenador para ver sus sesiones aquí.</string>
     <string name="adaptive_scan_qr_code">Escanear código QR</string>
     <string name="adaptive_empty_thread_title">Selecciona un hilo</string>
     <string name="adaptive_empty_thread_detail">Elige un hilo de la barra lateral o inicia uno nuevo.</string>

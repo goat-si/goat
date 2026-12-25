@@ -506,6 +506,8 @@ data class GoatBotFullUiState(
 data class GoatBotTranscriptState(
     val settledRows: List<GoatBotChatRow> = emptyList(), val hasStreaming: Boolean = false,
     val streamingId: String? = null, val hasMoreHistory: Boolean = false,
+    /** Where the reply that is being written stands in its group, so nothing moves when it is finished. */
+    val streamingPosition: GoatBotGroupPosition = GoatBotGroupPosition.SINGLE,
     val isLoadingOlderHistory: Boolean = false, val olderHistoryFailed: Boolean = false, val canAnswer: Boolean = false,
     val isMember: Boolean = false, val avatar: String = "", val avatarColor: String? = null,
     val avatarImageUrl: String? = null, val avatarCrop: String? = null,
@@ -539,21 +541,19 @@ internal fun GoatBotFullUiState.toTranscriptState(): GoatBotTranscriptState {
     val snap = snapshot
     val showsTaskSteps = snap?.showsTaskSteps == true
     val streaming = extractStreamingEntry()
-    val rawSettled = if (streaming != null) rows.dropLast(1) else rows
     val placement = computeGoatBotActivityPlacement(
         entries = snap?.entries.orEmpty(),
         activeRunRunning = !snap?.activeRunId.isNullOrBlank(),
         taskId = snap?.taskId,
         isTaskView = snap?.isTaskView == true,
     )
-    val settled = rawSettled.filterNot { row ->
-        row is GoatBotChatRow.Item && (
-            row.entry.id in placement.foldedWorkLogIds ||
-                (!showsTaskSteps && row.entry is GoatBotEntry.WorkLog)
-            )
+    val shown = goatBotShownRows(rows) { row ->
+        row.entry.id in placement.foldedWorkLogIds || (!showsTaskSteps && row.entry is GoatBotEntry.WorkLog)
     }
+    val settled = if (streaming != null) shown.dropLast(1) else shown
     return GoatBotTranscriptState(
         settledRows = settled, hasStreaming = streaming != null, streamingId = streaming?.id,
+        streamingPosition = (shown.lastOrNull() as? GoatBotChatRow.Item)?.position?.takeIf { streaming != null } ?: GoatBotGroupPosition.SINGLE,
         hasMoreHistory = snap?.hasMoreHistory == true, isLoadingOlderHistory = isLoadingOlderHistory,
         olderHistoryFailed = olderHistoryFailed && !isLoadingOlderHistory,
         canAnswer = snap?.isOnline == true, isMember = snap?.isMember == true,

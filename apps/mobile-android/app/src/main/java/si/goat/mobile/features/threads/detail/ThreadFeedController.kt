@@ -144,7 +144,7 @@ class ThreadFeedController(
 
     val uiState: StateFlow<ThreadFeedUiState> = combine(
         threadFlow,
-        threadOpenSignals(threadId, threadFlow, coreClient.workspace),
+        threadOpenSignals(threadId, threadFlow, coreClient.workspace, observeSlowLink(coreClient, environmentId)),
         inboxQueueFlow,
         local,
         combine(

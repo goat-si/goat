@@ -70,16 +70,16 @@
     <string name="b22_pairing_relay_limit">Das Relay begrenzt gerade die Verbindungen. Warte eine Minute und versuche es erneut.</string>
     <string name="b22_pairing_step_tailscale">Tailscale</string>
     <string name="b22_pairing_step_network">Netzwerk</string>
-    <string name="b22_pairing_step_hub">Hub antwortet</string>
+    <string name="b22_pairing_step_hub">Computer antwortet</string>
     <string name="b22_pairing_step_code">Kopplungscode</string>
     <string name="b22_pairing_state_passed">Bestanden</string>
     <string name="b22_pairing_state_failed">Fehlgeschlagen</string>
     <string name="b22_pairing_state_unchecked">Nicht geprüft</string>
     <string name="b22_pairing_advice_offline">Dieses Telefon ist offline. Verbinden Sie sich mit WLAN oder Mobilfunk und versuchen Sie es erneut.</string>
-    <string name="b22_pairing_advice_tailnet">Der Hub ist über Tailscale nicht erreichbar. Öffnen Sie Tailscale auf diesem Telefon, schalten Sie es ein und melden Sie sich im selben Tailnet wie der Hub an. Prüfen Sie sonst, ob der Hub wach ist.</string>
-    <string name="b22_pairing_advice_network">Diese Adresse ist nicht erreichbar. Prüfen Sie, ob das Telefon im selben Netzwerk wie der Hub ist, oder nutzen Sie den Tailscale-QR-Code des Hubs.</string>
-    <string name="b22_pairing_advice_hub">Die Adresse hat geantwortet, jedoch nicht als kompatibler GOAT-Hub. Prüfen Sie die Adresse und ob GOAT auf dem Hub aktuell ist.</string>
-    <string name="b22_pairing_advice_code">Der Hub hat den Kopplungscode abgelehnt. Er wurde möglicherweise bereits verwendet oder ist abgelaufen. Zeigen Sie einen neuen QR-Code an und scannen Sie erneut.</string>
+    <string name="b22_pairing_advice_tailnet">Der Computer ist über Tailscale nicht erreichbar. Öffnen Sie Tailscale auf diesem Telefon, schalten Sie es ein und melden Sie sich im selben Tailnet wie der Computer an. Prüfen Sie sonst, ob der Computer wach ist.</string>
+    <string name="b22_pairing_advice_network">Diese Adresse ist nicht erreichbar. Prüfen Sie, ob das Telefon im selben Netzwerk wie der Computer ist, oder nutzen Sie den Tailscale-QR-Code des Computers.</string>
+    <string name="b22_pairing_advice_hub">Die Adresse hat geantwortet, jedoch nicht als Computer mit einem kompatiblen GOAT. Prüfen Sie die Adresse und ob GOAT auf dem Computer aktuell ist.</string>
+    <string name="b22_pairing_advice_code">Der Computer hat den Kopplungscode abgelehnt. Er wurde möglicherweise bereits verwendet oder ist abgelaufen. Zeigen Sie einen neuen QR-Code an und scannen Sie erneut.</string>
     <!-- Settings, Channels -->
     <string name="b22_channels_mode_full">Vollzugriff</string>
     <string name="b22_channels_mode_auto">Automatisch</string>

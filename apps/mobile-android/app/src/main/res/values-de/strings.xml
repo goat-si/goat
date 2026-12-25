@@ -358,8 +358,8 @@
     <string name="adaptive_rail_navigation">Navigation</string>
     <string name="adaptive_rail_close">Schließen</string>
     <string name="adaptive_pending_badge">%1$d ausstehend</string>
-    <string name="adaptive_connect_hub_title">Hub verbinden</string>
-    <string name="adaptive_connect_hub_detail">Scannen Sie den QR-Code Ihres Hubs, um dessen Sitzungen hier zu sehen.</string>
+    <string name="adaptive_connect_hub_title">Computer verbinden</string>
+    <string name="adaptive_connect_hub_detail">Scannen Sie den QR-Code auf Ihrem Computer, um dessen Sitzungen hier zu sehen.</string>
     <string name="adaptive_scan_qr_code">QR-Code scannen</string>
     <string name="adaptive_empty_thread_title">Thread auswählen</string>
     <string name="adaptive_empty_thread_detail">Wählen Sie einen Thread in der Seitenleiste oder starten Sie einen neuen Thread.</string>

@@ -57,6 +57,7 @@ import java.util.concurrent.atomic.AtomicReference
 import si.goat.mobile.BuildConfig
 import si.goat.mobile.R
 import si.goat.mobile.crash.CrashCaptureManager
+import si.goat.mobile.core.transport.retireOldPenTunnels
 
 /**
  * Explicit, sanitized startup migration outcome observed by core startup (`M1-A` / `M1-INT`)
@@ -99,7 +100,7 @@ class GoatNativeApplication : Application() {
     internal val roamingRecoveryCoordinator: PenRoamingRecoveryCoordinator by lazy {
         PenRoamingRecoveryCoordinator(
             scope = appScope,
-            onNetworkAvailable = { liveCoreClient?.onNetworkAvailable() },
+            onNetworkAvailable = { isPathChange -> liveCoreClient?.onNetworkAvailable(isPathChange) },
         )
     }
     private val roamingLifecycleParticipant = object : GoatLifecycleParticipant {
@@ -650,7 +651,7 @@ internal object RoamingNetworkFingerprint {
 
 /**
  * Debounced roaming recovery coordinator invoking Rust `pen_forget_paths()` and
- * `pen_retire_tunnels()` off the main thread on real network topology transitions and foreground
+ * [retireOldPenTunnels] off the main thread on real network topology transitions and foreground
  * resume without storming relays during rapid Wi-Fi/Cellular/VPN handover bursts.
  */
 internal class PenRoamingRecoveryCoordinator(
@@ -658,8 +659,8 @@ internal class PenRoamingRecoveryCoordinator(
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val debounceMs: Long = DEFAULT_DEBOUNCE_MS,
     private val onForgetPaths: () -> Boolean = { DirectCoreUtilityUniFfi.penForgetPaths() },
-    private val onRetireTunnels: () -> Int? = { DirectCoreUtilityUniFfi.penRetireTunnels() },
-    private val onNetworkAvailable: () -> Unit = {},
+    private val onRetireTunnels: () -> Int? = { retireOldPenTunnels() },
+    private val onNetworkAvailable: (isPathChange: Boolean) -> Unit = {},
 ) {
     private val lock = Any()
     private var hasObservedNetwork: Boolean = false
@@ -691,7 +692,7 @@ internal class PenRoamingRecoveryCoordinator(
             }
         }
         if (notifyInitial) {
-            scope.launch(dispatcher) { runCatching { onNetworkAvailable() } }
+            scope.launch(dispatcher) { runCatching { onNetworkAvailable(false) } }
         }
     }
 
@@ -787,7 +788,7 @@ internal class PenRoamingRecoveryCoordinator(
             runCatching { onForgetPaths() }
             runCatching { onRetireTunnels() }
             if (shouldNotify) {
-                runCatching { onNetworkAvailable() }
+                runCatching { onNetworkAvailable(true) }
             }
         }
     }

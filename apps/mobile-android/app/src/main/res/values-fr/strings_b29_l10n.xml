@@ -126,7 +126,7 @@
         <item>Fonctionnalités</item>
         <item>Catégories</item>
         <item>Modifier des fichiers</item>
-        <item>Changer de hub</item>
+        <item>Changer d’ordinateur</item>
         <item>Changer de machine</item>
         <item>Les fichiers modifiés ne sont pas disponibles sur cet hôte.</item>
         <item>Modifications</item>
@@ -188,13 +188,13 @@
         <item>Connectez d\'abord un ordinateur GOAT2 jumelé.</item>
         <item>Connectez un environnement</item>
         <item>Connectez un environnement pour voir l\'utilisation.</item>
-        <item>Connecter un hub</item>
+        <item>Connecter un ordinateur</item>
         <item>Se connecter avec Google</item>
-        <item>Connecter votre hub</item>
-        <item>Connectez votre hub avant de créer une tâche.</item>
+        <item>Connectez votre ordinateur</item>
+        <item>Connectez votre ordinateur avant de créer une tâche.</item>
         <item>Connecté</item>
         <item>Machines connectées</item>
-        <item>Connecté au nouveau hub, mais impossible de supprimer {0}. Supprimez-le depuis Environnements.</item>
+        <item>Connecté au nouvel ordinateur, mais impossible de supprimer {0}. Supprimez-le depuis Environnements.</item>
         <item>Connexion en cours</item>
         <item>Connexion à l’environnement</item>
         <item>Connexion…</item>
@@ -282,7 +282,7 @@
         <item>Impossible de joindre les environnements : {0}</item>
         <item>Impossible de lire l’utilisation des autres machines. Réessayez.</item>
         <item>Impossible de lire l’utilisation de {0}. Réessayez.</item>
-        <item>Impossible d’enregistrer le nouveau hub.</item>
+        <item>Impossible d’enregistrer le nouvel ordinateur.</item>
         <item>Impossible d’effectuer la recherche sur l’hôte</item>
         <item>Impossible de rechercher des utilisateurs sur l\'hôte</item>
         <item>Dissociation impossible ({0*})</item>
@@ -429,8 +429,8 @@
         <item>Masquer les brouillons</item>
         <item>Heure</item>
         <item>Heures</item>
-        <item>Hub</item>
-        <item>Hub inaccessible</item>
+        <item>Ordinateur principal</item>
+        <item>Ordinateur inaccessible</item>
         <item>Inactif</item>
         <item>Si votre hébergeur affiche une clé d’hôte, vérifiez qu’elle correspond.</item>
         <item>Les images peuvent être au format PNG, JPEG, GIF, WebP, HEIC, AVIF, BMP, TIFF ou SVG, jusqu\'à 10 Mo.</item>
@@ -690,7 +690,7 @@
         <item>Reconnectez-vous pour enregistrer les modifications.</item>
         <item>Reconnectez-vous pour démarrer un fil sur {0}.</item>
         <item>Reconnexion</item>
-        <item>Reconnexion au hub…</item>
+        <item>Reconnexion à l’ordinateur…</item>
         <item>Reconnexion à {0}</item>
         <item>Reconnexion…</item>
         <item>Régénérer le titre</item>
@@ -876,7 +876,7 @@
         <item>L’hôte n’a pas répondu. Réessayez dans un instant.</item>
         <item>Les messages sont conservés. Le dossier de travail devient celui du projet. Les agents autres que Codex continuent dans une nouvelle session avec l\'historique récent.</item>
         <item>Le nouvel ordinateur peut désormais rejoindre votre mesh GOAT2. Vous pouvez révoquer son accès à tout moment dans Réglages &gt; Compte.</item>
-        <item>Le nouveau hub est connecté. {0*}</item>
+        <item>Le nouvel ordinateur est connecté. {0*}</item>
         <item>Le prompt s\'ouvre dans une nouvelle tâche dès que le clonage démarre.</item>
         <item>Le fournisseur n\'a pas pu effectuer cette action. Réessayez.</item>
         <item>Le fournisseur a plus de relecteurs que ceux listés ici. Recherchez pour les trouver.</item>

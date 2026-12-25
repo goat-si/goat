@@ -219,11 +219,11 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   useEffect(() => {
     const id = ui.threadId;
     if (!id) return;
-    void markReadRef.current([id], readByPerson());
+    void markReadRef.current([id], readByPerson(client, id));
     return () => {
-      if (!isThreadManuallyUnread(id)) void markReadRef.current([id], readByPerson());
+      if (!isThreadManuallyUnread(id)) void markReadRef.current([id], readByPerson(client, id));
     };
-  }, [ui.threadId, selectedLoaded]);
+  }, [client, ui.threadId, selectedLoaded]);
   useAttendedRead(ui.threadId);
   const parentColumn = useRef<HTMLDivElement>(null);
   const parentScroll = useRef<{ threadId: string; offset: number; atEnd: boolean } | null>(null);

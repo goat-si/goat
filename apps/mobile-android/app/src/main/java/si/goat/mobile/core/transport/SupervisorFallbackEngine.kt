@@ -59,6 +59,8 @@ internal data class DialSlotDecision(
 
 internal interface SupervisorFleetBinding : AutoCloseable {
     val isNativeRust: Boolean
+    /** The link rules of the library, or null when it has none. */
+    val link: SupervisorLinkBinding? get() = null
     fun syncCatalog(hosts: List<SupervisorHostSpec>, homeHostId: String?): List<SupervisorAction>
     fun setHomeHost(environmentId: String?): List<SupervisorAction>
     fun focusHost(environmentId: String?, nowMs: Long): List<SupervisorAction>
@@ -75,6 +77,8 @@ internal interface SupervisorFleetBinding : AutoCloseable {
     fun hostState(environmentId: String): SupervisorHostState
     fun isRevoked(environmentId: String): Boolean
     fun activeSocketCount(): Int
+    /** The id of the dial the supervisor waits for, or of the socket that came of it. Null once it gave that dial up. */
+    fun trackedSocketId(environmentId: String): String? = null
 
     // Wave 17-D: Cross-host Hub failover & one-hop machine interest folding (strictly additive)
     fun configureHubFailover(config: si.goat.mobile.core.ffi.RustHubFailoverConfig): Boolean = false

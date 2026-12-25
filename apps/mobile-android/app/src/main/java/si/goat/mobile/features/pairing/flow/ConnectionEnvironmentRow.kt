@@ -314,7 +314,7 @@ fun ConnectionEnvironmentRow(
                                 .padding(horizontal = 8.dp, vertical = 2.dp),
                         ) {
                             Text(
-                                text = tr("Hub"),
+                                text = tr("Main computer"),
                                 style = PairingText.xs.copy(
                                     fontSize = 12.sp,
                                     lineHeight = 18.sp,

@@ -449,9 +449,12 @@ class Beta13ZeroReflectionRoamingTest {
             appCode.contains("DirectCoreUtilityUniFfi.penForgetPaths"),
         )
         assertTrue(
-            "GoatNativeApplication must invoke penRetireTunnels via DirectCoreUtilityUniFfi",
-            appCode.contains("DirectCoreUtilityUniFfi.penRetireTunnels"),
+            "GoatNativeApplication must retire the old tunnels",
+            appCode.contains("retireOldPenTunnels()"),
         )
+        val linkCode = File(appSrc, "main/java/si/goat/mobile/core/transport/LinkHealth.kt").readText()
+        assertTrue("Only the stale ones where the library can tell", linkCode.contains("DirectLinkHealthUniFfi.penRetireStaleTunnels()"))
+        assertTrue("All of them otherwise", linkCode.contains("DirectCoreUtilityUniFfi.penRetireTunnels()"))
     }
 
     private fun locateAppSrcDir(): File {

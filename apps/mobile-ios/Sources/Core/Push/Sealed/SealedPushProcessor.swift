@@ -66,6 +66,17 @@ enum SealedPushContent {
         return content
     }
 
+    /// A push the relay could not have sealed names only the kind of alert, so the phone says that in its own language.
+    static func unsealed(_ original: UNNotificationContent, quietBurst: () -> Bool = { false }, words: (String) -> String) -> UNNotificationContent {
+        guard let kind = original.userInfo["kind"] as? String, PhoneAlertPresentation.hiddenKey(kind) != "hidden_unopened",
+              let content = original.mutableCopy() as? UNMutableNotificationContent else { return original }
+        PhoneAlertPresentation.make(PhoneAlertFacts(kind: kind), privacy: .generic, words: words)
+            .apply(to: content, conversation: original.threadIdentifier, quietBurst: quietBurst)
+        // It may name no conversation, and a later reply of another bot takes its place, so an answer opens the app.
+        if kind == "bot_reply" { content.categoryIdentifier = "GOAT_UPDATE" }
+        return content
+    }
+
     private static func alert(_ payload: SealedPushPayload, original: UNNotificationContent, privacy: SealedPushPrivacy, quietBurst: () -> Bool, words: (String) -> String) -> UNNotificationContent {
         let content = UNMutableNotificationContent()
         PhoneAlertPresentation.make(payload.facts, privacy: privacy, words: words)
