@@ -1,6 +1,7 @@
 // Shared 40px top bar across every GOAT 2 screen (BotHome, Threads, Inbox, Usage, Fleet, Settings).
 // Reuses v1's ThreadTitlebarControls so every screen gets identical icons, sizing, spacing, disabled-aware
 // History Back/Forward, and right-aligned GOAT logo SVG without hand-editing generated paper/parts.tsx.
+import { JoinAsidePlace } from "../onboarding/joinAsidePlace.tsx";
 import type { ReactNode } from "react";
 import {
   isMacDesktop,
@@ -269,6 +270,7 @@ export function TopBar({
             gap: 2,
           }}
         >
+          <JoinAsidePlace />
           {actions}
         </div>
       </div>

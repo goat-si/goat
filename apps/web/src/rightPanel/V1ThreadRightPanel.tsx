@@ -1,5 +1,6 @@
 import "../i18n/groups/boardTab.ts";
 import { webT } from "../i18n/index";
+import { JoinAsidePlace } from "../onboarding/joinAsidePlace.tsx";
 import { ArtifactPanelSurface } from "./ArtifactPanelSurface.tsx";
 import { AttachmentPanelSurface } from "./AttachmentPanelSurface.tsx";
 import { PanelThreadContext } from "./panelThreadContext.ts";
@@ -350,6 +351,7 @@ function PresentRightPanel(
   };
   const layoutControls = open ? (
     <div className="mr-px flex items-center gap-0.5">
+      {maximized ? <JoinAsidePlace /> : null}
       {props.boardChip && !state.surfaces.some((surface) => surface.kind === "board") ? props.boardChip : null}
       {props.fullPane ? null : <RightPanelMaximizeControl maximized={maximized} onToggle={panel.toggleMaximized} />}
       <PanelLayoutControls

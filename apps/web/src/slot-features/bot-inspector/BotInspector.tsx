@@ -48,6 +48,7 @@ import { BotFacePicker } from "../../bot-home/BotFacePicker.tsx";
 import { openMediaStudio } from "../../media-gen/studio.ts";
 import { faceFromId } from "@goat2/bot-face";
 import type { BotFace } from "@goat2/contracts-rs";
+import { confirmClearSession } from "../../threads/clearSessionConfirm.ts";
 import { ResetBotMemoryDialog } from "../../settings/bot/ResetBotMemoryDialog.tsx";
 import { useBotSidebarCopy, type BotSidebarCopy } from "../../bot-home/sidebarCopy.ts";
 import { taskListState } from "../../bot-home/taskListState.ts";
@@ -193,6 +194,23 @@ export function BotInspector({
   const [resetSessionBusy, setResetSessionBusy] = useState(false);
   const [confirmResetMemory, setConfirmResetMemory] = useState(false);
   const [resetFeedback, setResetFeedback] = useState<{ readonly kind: "ok" | "error"; readonly text: string } | null>(null);
+  const resetSession = async () => {
+    const threadId = bot.threadId;
+    if (!threadId || resetSessionBusy) return;
+    setResetFeedback(null);
+    const card = () => client.getSnapshot().state.cards[threadKey(threadId, remoteMachine)] ?? bot.card;
+    if (!(await confirmClearSession({ title: bot.name, action: webT("settings.bot.session.reset"), card }))) return;
+    setResetSessionBusy(true);
+    try {
+      const res = await client.command({ type: "clear_session", threadId, reason: "bot_session_reset", ...(remoteMachine ? { machine: remoteMachine } : {}) });
+      setResetFeedback(res.ok
+        ? { kind: "ok", text: webT("settings.bot.session.resetDone") }
+        : { kind: "error", text: res.error?.message ?? webT("settings.bot.session.resetFailed") });
+    } catch {
+      setResetFeedback({ kind: "error", text: webT("settings.bot.session.resetFailed") });
+    }
+    setResetSessionBusy(false);
+  };
   const [lastFocusWorkNonce, setLastFocusWorkNonce] = useState(focusWorkNonce);
   if (focusWorkNonce !== lastFocusWorkNonce) {
     setLastFocusWorkNonce(focusWorkNonce);
@@ -627,32 +645,7 @@ export function BotInspector({
                     className="bh-group-row"
                     data-settings-row="reset-session"
                     disabled={!bot.threadId || resetSessionBusy}
-                    onClick={() => {
-                      if (!bot.threadId || resetSessionBusy) return;
-                      setResetSessionBusy(true);
-                      setResetFeedback(null);
-                      void client
-                        .command({
-                          type: "clear_session",
-                          threadId: bot.threadId,
-                          reason: "bot_session_reset",
-                          ...(remoteMachine ? { machine: remoteMachine } : {}),
-                        })
-                        .then(
-                          (res) => {
-                            if (res.ok) {
-                              setResetFeedback({ kind: "ok", text: webT("settings.bot.session.resetDone") });
-                            } else {
-                              setResetFeedback({ kind: "error", text: res.error?.message ?? webT("settings.bot.session.resetFailed") });
-                            }
-                            setResetSessionBusy(false);
-                          },
-                          () => {
-                            setResetFeedback({ kind: "error", text: webT("settings.bot.session.resetFailed") });
-                            setResetSessionBusy(false);
-                          },
-                        );
-                    }}
+                    onClick={() => void resetSession()}
                   >
                     <span className="bh-settings-row-label">
                       {resetSessionBusy ? webT("settings.bot.session.resetting") : webT("settings.bot.session.reset")}

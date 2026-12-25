@@ -86,6 +86,7 @@ import {
   DesktopRestartCoordinator as DesktopRestartCoordinatorComp,
   RestartActiveWorkDialog as RestartActiveWorkDialogComp,
   RestartProgressOverlay as RestartProgressOverlayComp,
+  UpdateReadyBanner as UpdateReadyBannerComp,
   UpdateRecoveryBanner as UpdateRecoveryBannerComp,
   showUpdateAppliedToast as showUpdateAppliedToastFn,
 } from "./updates/RestartCoordinators.tsx";
@@ -291,5 +292,6 @@ export const openPaletteProject: typeof Api.openPaletteProject = openPaletteProj
 export const DesktopRestartCoordinator: typeof Api.DesktopRestartCoordinator = DesktopRestartCoordinatorComp;
 export const RestartActiveWorkDialog: typeof Api.RestartActiveWorkDialog = RestartActiveWorkDialogComp;
 export const RestartProgressOverlay: typeof Api.RestartProgressOverlay = RestartProgressOverlayComp;
+export const UpdateReadyBanner: typeof Api.UpdateReadyBanner = UpdateReadyBannerComp;
 export const UpdateRecoveryBanner: typeof Api.UpdateRecoveryBanner = UpdateRecoveryBannerComp;
 export const showUpdateAppliedToast: typeof Api.showUpdateAppliedToast = showUpdateAppliedToastFn;

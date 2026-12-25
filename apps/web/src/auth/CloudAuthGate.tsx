@@ -54,6 +54,7 @@ import {
   acknowledgeCloudMeshJoinCompleted,
   cancelCloudMeshJoin,
   cancelCloudSignIn,
+  isActiveMeshJoinState,
   isBlockingMeshJoinState,
   refreshCloudAccountStatus,
   refreshCloudMeshJoinQr,
@@ -317,6 +318,8 @@ function AuthGateSurface({
     snap.pendingLogin === null && !isWaitlistState && data?.meshJoin && isBlockingMeshJoinState(data.meshJoin.state)
       ? data.meshJoin
       : null;
+  // A join that ended (conflict, declined, expired) does not go on in the background, so nothing here may say so.
+  const joinStopped = activeMeshJoin !== null && !isActiveMeshJoinState(activeMeshJoin.state);
   const isMeshJoinReady =
     snap.pendingLogin === null && !isWaitlistState && activeMeshJoin === null && snap.meshJoinCompleted === true;
   const railStep = isMeshJoinReady || inviteSuccess ? 3 : activeMeshJoin !== null || isWaitlistState ? 2 : 1;
@@ -386,6 +389,8 @@ function AuthGateSurface({
       onKeyDown={handleDialogKeyDown}
       style={{ ...SHELL_STYLE, outline: "none" }}
     >
+      {/* The gate covers the top bar, so it brings its own edge to move the desktop window by. It lies under the card. */}
+      <div aria-hidden="true" data-auth-gate-drag="" className="drag-region" style={{ position: "absolute", insetInline: 0, top: 0, height: 40, zIndex: -1 }} />
       <div style={COLUMN_STYLE}>
         <section className="goat2-onb-card" style={CARD_STYLE}>
           <header style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -405,7 +410,9 @@ function AuthGateSurface({
                   color: INK,
                 }}
               >
-                {isWaitlistState
+                {inviteSuccess
+                  ? tr("authGate.unlockedTitle")
+                  : isWaitlistState
                   ? tr("authGate.waitlistTitle")
                   : isMeshJoinReady
                     ? tr("authGate.readyTitle")
@@ -424,14 +431,16 @@ function AuthGateSurface({
                   color: MUTED,
                 }}
               >
-                {isWaitlistState
+                {inviteSuccess
+                  ? tr("authGate.unlockedSubtitle")
+                  : isWaitlistState
                   ? tr("authGate.waitlistSubtitle")
                   : isMeshJoinReady
                     ? tr("authGate.readySubtitle")
                     : activeMeshJoin !== null
                       ? activeMeshJoin.state === "waiting_for_online_member" && !hideLocalSkip
                         ? tr("authGate.meshJoinStartHere")
-                        : tr("authGate.connectSubtitle")
+                        : tr(joinStopped ? "authGate.joinStoppedSubtitle" : "authGate.connectSubtitle")
                       : tr("authGate.subtitle")}
               </p>
             </div>
@@ -785,7 +794,7 @@ function AuthGateSurface({
                   <button
                     type="button"
                     className="goat2-onb-btn-primary"
-                    data-auth-gate-continue=""
+                    data-auth-gate-continue="" autoFocus
                     onClick={() => {
                       setDismissedAfterUnlock(true);
                       onUnlocked?.();
@@ -805,7 +814,7 @@ function AuthGateSurface({
                   </label>
                   <input
                     id="cloud-auth-invite-input"
-                    data-auth-gate-invite-input=""
+                    data-auth-gate-invite-input="" autoFocus
                     type="text"
                     autoComplete="off"
                     spellCheck={false}
@@ -943,7 +952,7 @@ function AuthGateSurface({
                 <>
                   {activeMeshJoin?.state !== "waiting_for_online_member" ? (
                     <button type="button" className="goat2-onb-btn-quiet" data-auth-gate-skip-local="" onClick={handleSkipLocal} style={QUIET_BTN}>
-                      {isWaitlistState ? tr("authGate.startOnThisComputer") : activeMeshJoin !== null ? tr("authGate.useWhileWaiting") : tr("authGate.continueWithoutSignIn")}
+                      {isWaitlistState || joinStopped ? tr("authGate.startOnThisComputer") : activeMeshJoin !== null ? tr("authGate.useWhileWaiting") : tr("authGate.continueWithoutSignIn")}
                     </button>
                   ) : null}
                   {activeMeshJoin?.requiresSignIn !== true ? (
@@ -962,7 +971,7 @@ function AuthGateSurface({
                       }}
                     >
                       {activeMeshJoin !== null
-                        ? tr("authGate.useWhileWaitingCaption")
+                        ? tr(joinStopped ? "authGate.joinStoppedCaption" : "authGate.useWhileWaitingCaption")
                         : tr("authGate.continueWithoutSignInCaption")}
                     </p>
                   ) : null}

@@ -11,6 +11,7 @@ import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { localizeHostError } from "../i18n/hostErrors.ts";
 import { webT } from "../i18n/index.ts";
+import { confirmClearSession } from "../threads/clearSessionConfirm.ts";
 import {
   shouldConfirmThreadAction,
   threadConfirmationPrompt,
@@ -347,16 +348,20 @@ export function useThreadActionMenu(input: {
           },
           clearSession: () => {
             track(
-              runHostCommand(
-                client,
-                {
-                  type: "clear_session",
-                  threadId: card.id,
-                  reason: card.kind === "bot" ? "bot_session_reset" : "user_clear",
-                  ...(card.machine ? { machine: card.machine } : {}),
-                },
-                webT("thread.clearSessionFailed"),
-              ),
+              (async () => {
+                const latest = () => client?.getSnapshot().state.cards[cmdThreadId] ?? card;
+                if (!(await confirmClearSession({ title: card.title, action: webT("sidebar.menu.clearSession"), card: latest }))) return;
+                await runHostCommand(
+                  client,
+                  {
+                    type: "clear_session",
+                    threadId: card.id,
+                    reason: card.kind === "bot" ? "bot_session_reset" : "user_clear",
+                    ...(card.machine ? { machine: card.machine } : {}),
+                  },
+                  webT("thread.clearSessionFailed"),
+                );
+              })(),
             );
           },
           delete: () => {
