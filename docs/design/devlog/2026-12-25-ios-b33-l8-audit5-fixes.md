@@ -86,6 +86,9 @@ real iPhone, iPad and VoiceOver, CI, and a third independent review of the last 
 
 ## Merging
 
-Conflicts with lane 3 in two files. `PullRequestEditView.swift`: keep this lane's action and lane 3's `localized("Cancel")`.
-`LiveGoatCoreClient+SettingsHost.swift`: drop the older block that calls `primaryEnvironmentID()` and wrap the message further down in lane 3's
-`GoatL10n.sourceText`.
+Conflicts with lane 3 (1cdb9a0fa0) in three files, none with the other iOS lanes of this build:
+
+- `PullRequestReviewRouteScreens.swift`: lane 3's title with `GoatL10n.sourceText("Add comment")`, and this lane's `onCancel: closeSheet`.
+- `PullRequestEditView.swift`: this lane's action with lane 3's `localized("Cancel")`.
+- `LiveGoatCoreClient+SettingsHost.swift`: drop the block that calls `primaryEnvironmentID()`, and wrap the same message further down in
+  `GoatL10n.sourceText`.
