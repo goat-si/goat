@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use goat2_phone::{ScreenCheck, ToolFence};
 use tokio::process::Child;
 
-use super::record::{Recordings, Source, fronted_since_for_test};
+use super::record::{Recordings, Source, fronted_since};
 use super::run::StartLine;
 use super::*;
 
@@ -471,9 +471,9 @@ fn old_files_of_phones_make_room() {
 #[test]
 fn the_app_history_has_to_reach_back_to_the_start() {
     let log = events(&[(BANK, 999.0), (NOTES, 1000.5)]);
-    assert_eq!(fronted_since_for_test(&log, START), Some(vec![NOTES]));
-    assert_eq!(fronted_since_for_test(&log, 990), None);
-    assert_eq!(fronted_since_for_test("", START), None);
+    assert_eq!(fronted_since(&log, START), Some(vec![NOTES]));
+    assert_eq!(fronted_since(&log, 990), None);
+    assert_eq!(fronted_since("", START), None);
 }
 
 fn phone_with_log(uid: u32, log: &'static str) -> Arc<Fake> {

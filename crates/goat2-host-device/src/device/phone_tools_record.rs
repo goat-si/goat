@@ -480,7 +480,7 @@ enum Look {
 }
 
 /// The apps that came to the front since `since`. None when the log does not reach back that far.
-fn fronted_since(log: &str, since: u64) -> Option<Vec<&str>> {
+pub(super) fn fronted_since(log: &str, since: u64) -> Option<Vec<&str>> {
     let stamp = |line: &str| line.split_whitespace().next()?.parse::<f64>().ok();
     let oldest = log.lines().find_map(stamp)?;
     // The clock was read in whole seconds, so the same second may be a later moment of it.
@@ -530,8 +530,3 @@ fn interrupt_child(child: &Child) {
 
 #[cfg(not(unix))]
 fn interrupt_child(_child: &Child) {}
-
-#[cfg(test)]
-pub(super) fn fronted_since_for_test(log: &str, since: u64) -> Option<Vec<&str>> {
-    fronted_since(log, since)
-}
