@@ -39,6 +39,13 @@ enum class BotRosterPhase { PENDING, READY, FAILED, REFUSED }
 /** Why a connected computer takes no new bot now. NOT_KNOWN: it has not said yet what it allows and which models it has. */
 enum class BotCreateBlock { NOT_KNOWN, NO_PERMISSION, NO_MODEL }
 
+internal val BotCreateBlock.refusal: String
+    get() = when (this) {
+        BotCreateBlock.NOT_KNOWN -> "Syncing your bots and recent activity."
+        BotCreateBlock.NO_PERMISSION -> "You don't have permission to add bots on this computer."
+        BotCreateBlock.NO_MODEL -> "No bot model is available."
+    }
+
 data class BotRosterSnapshot(
     val entries: List<BotRosterEntry> = emptyList(),
     val phase: BotRosterPhase = BotRosterPhase.PENDING,

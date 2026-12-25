@@ -552,12 +552,6 @@ internal class LiveBotRoster(
         val permissionsKnown: Boolean,
     )
 
-    private fun creationRefusal(block: BotCreateBlock): String = when (block) {
-        BotCreateBlock.NOT_KNOWN -> "Syncing your bots and recent activity."
-        BotCreateBlock.NO_PERMISSION -> "You don't have permission to add bots on this computer."
-        BotCreateBlock.NO_MODEL -> "No bot model is available."
-    }
-
     private fun resolveRemoteBotCreationContext(targetEnvId: String): RemoteBotCreationContext? {
         if (targetEnvId.isBlank() || paired(targetEnvId) || isActiveReadyPoolHub(targetEnvId) != null) return null
         val targetHost = workspace.value.hosts.firstOrNull { it.id == targetEnvId }
@@ -620,7 +614,7 @@ internal class LiveBotRoster(
             val block = directState.createBlock
             return BotCreationAvailability(
                 canCreate = block == null,
-                reason = block?.let(::creationRefusal),
+                reason = block?.refusal,
                 block = block,
                 targetEnvironmentId = effectiveId,
                 selectableDirectEnvironmentIds = hub.selectableDirectEnvironmentIds,
@@ -635,7 +629,7 @@ internal class LiveBotRoster(
             }
             return BotCreationAvailability(
                 canCreate = block == null,
-                reason = block?.let(::creationRefusal),
+                reason = block?.refusal,
                 block = block,
                 targetEnvironmentId = effectiveId,
                 selectableDirectEnvironmentIds = hub.selectableDirectEnvironmentIds,
