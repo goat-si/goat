@@ -50,10 +50,26 @@ Baseline `origin/goat2` 8d09bebbef (2026-12-25).
 - The queue over an app quit is a separate decision. No text may claim it: the
   disconnect banner now says messages wait while the window is open, the update question that conversations are kept.
 
+## Use without signing in (owner decision 2026-12-25)
+- Someone who chose "continue locally" in the desktop app is an owner of their own (apps/web/src/host/hostIdentity.ts,
+  localUseScope): drafts, files, answers and the place in the app stay through closing, a reload, a quit, an update and a
+  host restart. The queue follows the rule above.
+- It opens only on the running host process's own answer that nobody is signed in, together with the choice. A 503, a
+  timeout, a network error or a refusal opens nothing.
+- Its scope holds no account generation and no fence, so a sign-in or sign-out neither moves nor empties it. An account's
+  sign-in hides it and ends waiting messages, signing out and choosing local use again brings the text back.
+- What was typed in this window while nobody was signed in goes there when the person chooses local use.
+- A started sign-in takes the choice back, but what is open stays until the host names an account.
+- Accepted by the owner: everybody who opens the app signed out on the same computer account can read this text. It is
+  plain text in the app's browser storage, as drafts always were.
+- "The same host" is the app's own host, named by the app's origin as for a signed-in owner. The page has no host id
+  before it connects, so a data folder replaced under the same app is not noticed.
+
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
 | `fix/keep-text-over-host-restart` | drafts and queue over a host restart | apps/web | see the lane report (2026-12-25) |
+| fix/keep-text-signed-out | use without signing in, on top of it | apps/web | see the lane report (2026-12-25) |
 
 ## Verification Proofs
 - `vitest run --project unit src/host/hostRestart.test.tsx`: 57 pass. Of the first 39, 21 failed with the baseline's
@@ -68,6 +84,8 @@ Baseline `origin/goat2` 8d09bebbef (2026-12-25).
 - Review by a new reviewer on 8f52cc5d69 (those fixes and the refused old token): two P1 (a message for another bot and a
   typed command skipped the loading guard, a refused token could be waited for again after each short endpoint loss), each
   reproduced and fixed. One P2 stays open, see below.
+- vitest run --project unit src/host/signedOutUse.test.tsx: every line of the decision, the wanted behaviour failed on the
+  first branch. The isolation cases fail with their rule removed.
 - No test of #6023 or #6223 was changed.
 - NOT RUN: the packaged desktop app with a real host and Pen.
 

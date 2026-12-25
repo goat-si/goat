@@ -57,6 +57,7 @@
   "app.hostStartRelaunchHint": "Soluciona el problema, cierra GOAT y vuelve a abrirlo para intentarlo de nuevo.",
   "app.loading": "Cargando…",
   "app.loadingBots": "Cargando bots…",
+  "app.localUsePending": "Este ordenador aún no ha confirmado que nadie haya iniciado sesión. Tus borradores y mensajes en espera volverán aquí cuando lo haga.",
   "app.reload": "Recargar",
   "app.spinner": "Cargando",
   "app.toast.copyError": "Copiar error",

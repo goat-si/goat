@@ -2,7 +2,7 @@
 // a window waits for its first account answer anyway. Then the app opens under a client nobody is confirmed for, as it
 // does when an account cannot be read: the person can work, a quiet line says so, and nothing of the last owner shows.
 import { useEffect, type ReactNode } from "react";
-import { refreshCloudAccountStatus, useInitialAccountPending } from "../auth/cloudAccountClient.ts";
+import { refreshCloudAccountStatus, useCloudAccountStore, useInitialAccountPending } from "../auth/cloudAccountClient.ts";
 import { useWebT } from "../i18n/index.ts";
 import { visibleInterval } from "../lib/visibleInterval.ts";
 import { BootScreen } from "../shell/BootScreen.tsx";
@@ -44,9 +44,10 @@ export function AskForAccount({ ownerPending }: { readonly ownerPending: boolean
   return null;
 }
 
-/** Beside the app's other banners: the account is not confirmed yet after a host restart. */
+/** Beside the app's other banners: the account, or that nobody is signed in, is not confirmed yet after a host restart. */
 export function OwnerPendingNotice() {
   const t = useWebT();
+  const localUse = useCloudAccountStore((account) => account.skippedLocal === true);
   if (!useHostContext().ownerPending) return null;
-  return <p role="status" data-owner-pending="">{t("app.accountPending")}</p>;
+  return <p role="status" data-owner-pending="">{t(localUse ? "app.localUsePending" : "app.accountPending")}</p>;
 }

@@ -57,6 +57,7 @@
   "app.hostStartRelaunchHint": "解决问题后，退出 GOAT 并重新打开以重试。",
   "app.loading": "正在加载…",
   "app.loadingBots": "正在加载机器人…",
+  "app.localUsePending": "此电脑尚未确认无人登录。确认后，你之前的草稿和等待发送的消息会回到这里。",
   "app.reload": "重新加载",
   "app.spinner": "正在加载",
   "app.toast.copyError": "复制错误",

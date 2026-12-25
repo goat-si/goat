@@ -10,7 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { App } from "../App.tsx";
 import { preloadWorkspaceRoute } from "../app/workspaceRoutes.tsx";
-import { __resetCloudAccountStoreForTests, refreshCloudAccountStatus } from "../auth/cloudAccountClient.ts";
+import { __resetCloudAccountStoreForTests, refreshCloudAccountStatus, skipCloudAuthGateLocally } from "../auth/cloudAccountClient.ts";
 import { flushDraftPersistence } from "../composerDraftIdb.ts";
 import { __releaseComposerAttachmentDraftsForTests } from "../composerAttachmentDrafts.ts";
 import { __resetComposerDraftStoreForTests, composerDraftKeyForThread, composerDraftLoading, getComposerDraft, setComposerDraft, setComposerDraftText, useComposerDraft } from "../composer/composerDraftStore.ts";
@@ -142,6 +142,45 @@ it("brings a draft's files back after a host restart and uploads them to the new
   await flushDraftPersistence();
   // No render for any client since the switch, confirmed or not, showed one of the owner's files.
   expect([...shown].filter(([scope]) => !earlier.has(scope)).flatMap(([, names]) => [...names])).toEqual(["theirs.txt"]);
+  await __releaseComposerAttachmentDraftsForTests();
+});
+it("keeps the files of someone who uses the app without signing in, apart from an account's", async () => {
+  host.uploads = true;
+  host.account = null;
+  let uploads: ComposerUploads | undefined;
+  let owner = "";
+  function Composer() {
+    uploads = useComposerAttachmentUploads({ threadId: "t-copy" });
+    owner = useClient().storageScope ?? "";
+    return null;
+  }
+  const names = () => uploads!.items.map((item) => [item.name, item.status]);
+  const settled = (before: string) => expect.poll(() => owner !== before && !owner.startsWith("volatile:") && uploads!.available, { timeout: 10_000 }).toBe(true);
+  host.start();
+  mount(<Composer />);
+  await expect.poll(() => uploads?.available, { timeout: 10_000 }).toBe(true);
+  skipCloudAuthGateLocally();
+  await settled("");
+  uploads!.add([new File(["signed out"], "signed-out.txt", { type: "text/plain" })]);
+  await expect.poll(names).toEqual([["signed-out.txt", "ready"]]);
+  let before = owner;
+  host.stop();
+  host.start();
+  await settled(before);
+  await expect.poll(names, { timeout: 15_000 }).toEqual([["signed-out.txt", "ready"]]);
+  before = owner;
+  host.account = "someone";
+  await refreshCloudAccountStatus();
+  await settled(before);
+  uploads!.add([new File(["theirs"], "account.txt", { type: "text/plain" })]);
+  await expect.poll(names).toEqual([["account.txt", "ready"]]);
+  await flushDraftPersistence();
+  before = owner;
+  host.account = null;
+  await refreshCloudAccountStatus();
+  skipCloudAuthGateLocally();
+  await settled(before);
+  await expect.poll(names, { timeout: 15_000 }).toEqual([["signed-out.txt", "ready"]]);
   await __releaseComposerAttachmentDraftsForTests();
 });
 it("hands the next client a file whose write is not on disk yet", async () => {
