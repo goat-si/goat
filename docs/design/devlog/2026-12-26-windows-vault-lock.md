@@ -52,8 +52,8 @@ On the baseline plus this change, native Windows 11:
   integration 1 passed.
 - The whole library test program, 15 runs in a row -> 0 failed runs. The read and repair race tests, 25 more runs -> 0
   failed runs.
-- Independent review of the lock fix (Claude Opus 5.6, high): 0 P0, 0 P1. Its probe with 6 processes of 4 threads took
-  new lock files 14,400 times with no error and no double holder.
+- Independent review (Claude Opus 5.6, high), two rounds, the second on `3370ac18cb`: 0 P0, 0 P1. Its probe with 6
+  processes of 4 threads took new lock files 14,400 times with no error and no double holder.
 - `cargo clippy --locked -p goat2-host-secrets --all-targets -- -D warnings` -> exit 0.
 - `cargo fmt -p goat2-host-secrets -- --check` -> exit 0.
 - `scripts/check-discipline.ts` -> 0 findings.
@@ -69,4 +69,9 @@ before), the live Windows Credential Manager (tests must not touch a person's ow
   files. The Credential Manager code (`keyring_windows.rs`) has no test against a real store. Next step, before a release:
   a manual check in the Windows Dev app that seals an old value, then saves, reads and revokes one.
 - No test fails if the pin, descriptor or same-file check of the reopened lock file is removed: `open_private_append`
-  already refuses the files the tests make, and a swap between the two opens cannot be timed from a test.
+  already refuses the files the tests make, and there is no test hook between the two opens.
+- Older than this change, reported by the review's probe: on Windows two callers that remove the same value at once
+  without a shared lock can both get `true` from `FileSecretStore::remove_present` (233 and 248 of 300 values), against
+  its contract, or one gets an access error although the value is gone (62 and 48 of 300). Within one host every path
+  that hands out a one-use value holds the store's consume lock, so this needs two hosts on one data folder. Next step:
+  a fix of its own that makes one removal win on Windows.
