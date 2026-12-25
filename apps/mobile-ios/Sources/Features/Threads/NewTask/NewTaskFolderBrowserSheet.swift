@@ -92,14 +92,14 @@ struct NewTaskFolderBrowserSheet: View {
 
     private var field: some View {
         let style = GoatChromeStyleResolver.searchField(palette: palette)
+        let placeholder = model.isListed ? NewTaskFolderBrowserL10n.placeholder() : NewTaskFolderBrowserL10n.pathPlaceholder()
         return HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(style.icon.color)
                 .accessibilityHidden(true)
             TextField(
-                NewTaskFolderBrowserL10n.placeholder(), text: $model.query,
-                prompt: Text(NewTaskFolderBrowserL10n.placeholder()).foregroundStyle(style.placeholder.color)
+                placeholder, text: $model.query, prompt: Text(placeholder).foregroundStyle(style.placeholder.color)
             )
             .goatFont(.rowTitle)
             .foregroundStyle(style.text.color)
@@ -155,6 +155,7 @@ struct NewTaskFolderBrowserSheet: View {
             }
             .scrollIndicators(.hidden)
             .defaultScrollAnchor(.trailing)
+            .defaultScrollAnchor(.leading, for: .alignment)
             .id(model.crumbs.last?.path)
             Button {
                 model.editPath()

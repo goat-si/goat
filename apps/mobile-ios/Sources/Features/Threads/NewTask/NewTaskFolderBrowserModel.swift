@@ -81,6 +81,7 @@ final class NewTaskFolderBrowserModel: Identifiable {
         guard folders.isEmpty else { return nil }
         if isLoading { return .loading }
         if problem == .offline || problem == .unreadable { return .notReached }
+        if case .missing = problem { return nil }
         guard shownListing != nil else { return nil }
         return typedName.isEmpty ? .empty : .noMatch(typedName)
     }

@@ -261,6 +261,7 @@ final class Build33FolderBrowserTests: XCTestCase {
         let path = await model.confirm()
         XCTAssertNil(path)
         XCTAssertEqual(model.problem, .missing("~/Developer/cli-jaw"))
+        XCTAssertNil(model.absence, "it is said once")
         XCTAssertFalse(model.isConfirming)
         model.query = "~/Developer/goat2"
         XCTAssertNil(model.problem, "typing clears the message")
@@ -426,7 +427,8 @@ final class Build33FolderBrowserTests: XCTestCase {
     func testEveryTextIsWrittenInEveryLanguage() {
         typealias L = NewTaskFolderBrowserL10n
         let plain: [(Locale?) -> String] = [
-            L.title, L.placeholder, L.clear, L.cancel, L.startHere, L.editPath, L.home, L.parentFolder, L.newFolder, L.folderName, L.create, L.loading,
+            L.title, L.placeholder, L.pathPlaceholder, L.clear, L.cancel, L.startHere, L.editPath, L.home, L.parentFolder, L.newFolder, L.folderName, L.create,
+            L.loading,
             L.tryAgain, L.empty, L.emptyHint, L.noMatchHint, L.unreadable, L.offline, L.notAbsolute, L.folderExists, L.invalidName,
             L.protectedLocation, L.permissionDenied, L.folderNotCreated,
         ]
@@ -500,7 +502,8 @@ final class Build33FolderBrowserTests: XCTestCase {
         controller.view.frame = window.bounds
         controller.view.layoutIfNeeded()
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.4))
-        let image = UIGraphicsImageRenderer(size: size).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+        // A window without a scene is black in drawHierarchy.
+        let image = UIGraphicsImageRenderer(size: size).image { window.layer.render(in: $0.cgContext) }
         try XCTUnwrap(image.pngData()).write(to: directory.appendingPathComponent("b33-folder-\(name).png"))
     }
     #endif

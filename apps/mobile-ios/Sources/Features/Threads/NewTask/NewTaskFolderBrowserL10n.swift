@@ -57,6 +57,22 @@ enum NewTaskFolderBrowserL10n {
         )
     }
 
+    static func pathPlaceholder(locale: Locale? = nil) -> String {
+        pick(
+            locale,
+            en: "Type a full path",
+            ko: "전체 경로 입력",
+            ja: "フルパスを入力",
+            zhHans: "输入完整路径",
+            zhHant: "輸入完整路徑",
+            es: "Escribe una ruta completa",
+            fr: "Saisir un chemin complet",
+            de: "Vollständigen Pfad eingeben",
+            ptBR: "Digite um caminho completo",
+            ru: "Введите полный путь"
+        )
+    }
+
     static func clear(locale: Locale? = nil) -> String {
         pick(
             locale,
