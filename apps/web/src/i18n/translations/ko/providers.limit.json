@@ -1,4 +1,5 @@
 {
+  "providers.limit.moveAll": "멈춘 스레드 {count}개 모두 {account} 계정 사용",
   "providers.limit.noAccount": "쓸 수 있는 다른 계정 없음",
   "providers.limit.noAccountHint": "다른 계정이 한도에 도달했거나, 일시정지 또는 로그아웃됐거나, 이 모델을 제공하지 않아요.",
   "providers.limit.otherProvider": "다른 모델 선택",

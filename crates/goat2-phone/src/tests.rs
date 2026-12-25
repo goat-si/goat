@@ -486,8 +486,11 @@ fn privacy_curtain_snapshot_is_atomic_with_transitions_and_detects_aba() {
     assert!(!aba.active);
     assert_eq!(
         aba.epoch,
-        before.epoch + 6,
-        "every transition moves the epoch"
+        crate::CurtainEpoch {
+            global_epoch: before.epoch.global_epoch + 2,
+            device_epoch: before.epoch.device_epoch + 4,
+        },
+        "every transition moves its epoch"
     );
 }
 

@@ -240,6 +240,8 @@ fn to_wire_snapshot_caps_sessions_at_fifty() {
                 ..Default::default()
             },
             reported_cost_usd: None,
+            accepted: true,
+            credential_header_id: None,
         });
     }
     let internal = super::super::aggregate::build_snapshot(&events, now);

@@ -156,12 +156,8 @@ impl<'a> Ctx<'a> {
     fn item(&self, r: &RequestOpened, limit: Option<&RuntimeMode>) -> DecisionItem {
         let (host, card) = (self.host, self.card);
         let at = self.opened_at(r);
-        let body = r
-            .item
-            .as_ref()
-            .map(|item| item.body.clone())
-            .or_else(|| request_item(&self.lines, r).map(|done| done.item.body.clone()));
-        let (questions, approval, context) = match body {
+        let asked = (r.item.as_deref()).or_else(|| request_item(&self.lines, r).map(|d| &d.item));
+        let (questions, approval, context) = match asked.map(|item| item.body.clone()) {
             Some(TurnItemBody::UserInputRequest { questions, .. }) => {
                 let context = questions
                     .iter()
@@ -235,11 +231,9 @@ impl<'a> Ctx<'a> {
             human_required: human,
             routed_to: Some(route),
             escalation,
-            pending: (!durable).then(|| DecisionPending {
-                thread_id: card.id.clone(),
-                request_id: r.request_id.clone(),
-                questions,
-                approval,
+            pending: (!durable).then(|| {
+                let (thread, request) = (card.id.clone(), r.request_id.clone());
+                DecisionPending::new(thread, request, questions, approval, asked)
             }),
             // C5-21: clamped only where an item leaves the host (decision.list / decision.read
             // here, the inbox feed in core): answers are checked against the full item.

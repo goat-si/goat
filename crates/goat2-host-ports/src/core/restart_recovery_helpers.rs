@@ -109,7 +109,13 @@ pub fn lost_child_result(
             Some(RunOutcome::Interrupted) => Status::Interrupted,
             _ => Status::KnownUnknown,
         };
-        (status, child.latest_answer_excerpt.clone())
+        let last_text = &child.latest_answer_excerpt;
+        let summary = if settled_now {
+            goat2_host_kit::harness::restart_note::cut_off_summary(last_text)
+        } else {
+            last_text.clone()
+        };
+        (status, summary)
     };
     LostChildResult {
         run_id: fold.report.as_ref().map(|report| report.run_id.clone()),

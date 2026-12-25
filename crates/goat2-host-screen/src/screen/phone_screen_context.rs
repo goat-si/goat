@@ -389,7 +389,7 @@ pub struct CachedPhoneScreenshot {
     pub image: AppImage,
     pub context: ScreenContext,
     pub snapshot_id: Option<String>,
-    pub curtain_epoch: u64,
+    pub curtain_epoch: goat2_phone::CurtainEpoch,
     pub image_dims: (u32, u32),
 }
 

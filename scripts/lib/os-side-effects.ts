@@ -38,13 +38,13 @@ export const OS_SIDE_EFFECT_PATTERNS: readonly OsSideEffectPattern[] = [
   { rule: "OS-CLIPBOARD", pattern: /\bclipboard\s*\.\s*write(?:Text|Image|Buffer|HTML|RTF|Bookmark)?\s*\(|\bNSPasteboard\b|["'`]pbcopy["'`]|\barboard::/gu, skip: WEB },
 ];
 
-const SWIFT = /^apps\/desktop\/native\/.+\.swift$/u;
+const NATIVE = /^apps\/desktop\/native\/.+\.(?:swift|m)$/u;
 const GO = /^pen\/.+\.go$/u;
-/** Production sources this ratchet reads: Rust crates, app TS/JS, desktop Swift helpers, Pen Go. */
+/** Production sources this ratchet reads: Rust crates, app TS/JS, desktop Swift and Objective-C, Pen Go. */
 export function isOsSideEffectSource(filePath: string): boolean {
   const file = normalizeRepoPath(filePath);
   if (/(?:^|\/)(?:tests?|testdata|fixtures?|Tests)\//u.test(file)) return false;
-  if (SWIFT.test(file)) return true;
+  if (NATIVE.test(file)) return true;
   if (GO.test(file)) return !file.endsWith("_test.go") && !/\/[a-z]+test\//u.test(file);
   return isProductionRust(file) || isProductionApp(file);
 }

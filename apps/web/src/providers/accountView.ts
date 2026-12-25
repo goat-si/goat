@@ -3,7 +3,7 @@
 // also shows a change before the host answers it.
 import { useState, useSyncExternalStore } from "react";
 import type { HostSettings, MachineRef, RunningSessionSwitchPolicy } from "@goat2/contracts-rs";
-import { effectiveAutomaticAccountSwitching } from "@goat2/client";
+import { effectiveAutomaticAccountSwitching, effectiveRunningSessionSwitchPolicy } from "@goat2/client";
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { NO_ACCOUNT_VIEW, UNKNOWN_ACCOUNT_VIEW, type AccountView } from "./accounts.ts";
@@ -34,7 +34,7 @@ export const readAccountSettings = (s: HostSettings): AccountSettings => ({
     excludeApiKeysFromAutoSwitch: s.excludeApiKeysFromAutoSwitch ?? true,
     codexAllowExtraCredits: s.codexAllowExtraCredits ?? false,
     claudeOAuthUsageChecks: s.claudeOAuthUsageChecks ?? false,
-    runningSessionSwitchPolicy: s.runningSessionSwitchPolicy ?? "ask",
+    runningSessionSwitchPolicy: effectiveRunningSessionSwitchPolicy(s),
   },
 });
 

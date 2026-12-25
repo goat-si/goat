@@ -13,6 +13,8 @@ import ai.trygoat.bridge.control.ControlSnapshot
 import ai.trygoat.bridge.control.Origin
 import ai.trygoat.bridge.control.PausedBy
 import ai.trygoat.bridge.control.PreferencesControlStore
+import ai.trygoat.bridge.diag.AccessibilityDisconnect
+import ai.trygoat.bridge.diag.NotificationDisconnect
 import ai.trygoat.bridge.net.BridgeLinkSupervisor
 import ai.trygoat.bridge.net.BridgeTransport
 import ai.trygoat.bridge.net.LinkState
@@ -61,6 +63,9 @@ class BridgeRuntime(
 
     @Volatile
     private var device: DevicePort? = null
+
+    @Volatile
+    private var deviceLeft: AccessibilityDisconnect? = null
 
     @Volatile
     private var overlay: AgentPresenceOverlay? = null
@@ -177,8 +182,9 @@ class BridgeRuntime(
         DeviceBridgeForegroundService.start(context)
     }
 
-    fun detachDevice(port: DevicePort) {
+    fun detachDevice(port: DevicePort, reason: AccessibilityDisconnect) {
         if (device !== port) return
+        deviceLeft = reason
         device = null
         overlay = null
         emitServiceState()
@@ -210,8 +216,15 @@ class BridgeRuntime(
         "service_state",
         statePayload(control.snapshot())
             .put("accessibilityEnabled", device != null)
-            .put("notificationAccessEnabled", notifications != null),
+            .put("notificationAccessEnabled", notifications != null)
+            .putOpt("accessibilityDisconnectReason", accessibilityDisconnect()?.wire)
+            .putOpt("notificationDisconnectReason", notificationDisconnect()?.wire),
     )
+
+    private fun accessibilityDisconnect() =
+        AccessibilityDisconnect.of(device != null, AccessibilityDisconnect.isEnabled(context), deviceLeft)
+
+    private fun notificationDisconnect() = NotificationDisconnect.of(notifications != null, isNotificationAccessOn)
 
     private fun onControlChanged(before: ControlSnapshot, after: ControlSnapshot, origin: Origin) {
         if (after.revoked && !before.revoked) {
@@ -247,6 +260,8 @@ class BridgeRuntime(
         batteryExempt = isBatteryExempt,
         locked = context.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked,
         penConnected = link.state.value == LinkState.CONNECTED,
+        accessibilityDisconnect = accessibilityDisconnect(),
+        notificationDisconnect = notificationDisconnect(),
     )
 
     private fun hashKey(): ByteArray {

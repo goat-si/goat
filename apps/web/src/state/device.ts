@@ -418,6 +418,7 @@ export async function deviceConfigure(
       ...(input.phoneSecureScreenCurtain !== undefined
         ? { phoneSecureScreenCurtain: input.phoneSecureScreenCurtain }
         : {}),
+      ...(input.protectedApps !== undefined ? { protectedApps: input.protectedApps } : {}),
     },
   });
   if (environmentId !== undefined) storeForEnvironment(environmentId).applyState(state);

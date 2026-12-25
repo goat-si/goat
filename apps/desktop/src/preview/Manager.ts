@@ -438,6 +438,7 @@ export const createPreviewManager = (
         };
       },
       noteRemoteInput: (tabId, echo) => input.noteRemoteInput(tabId, echo),
+      withRemotePointerInput: (tabId, run) => input.withRemotePointerInput(tabId, run),
       withAgentInputInjection: async (tabId, run, opts) => {
         const releaseHold = acquireAgentThrottlingHold("agent-input");
         try {

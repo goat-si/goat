@@ -56,6 +56,7 @@ impl PhysicalIosBackend for StubPhysicalIosBackend {
             locked: false,
             incoming_call_detected: false,
             top_banner_detected: false,
+            observed_bundle_ids: vec![],
         })
     }
 

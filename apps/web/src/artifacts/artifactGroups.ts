@@ -1,5 +1,5 @@
 // GOAT Artifacts P1-D: lookups over the artifacts feed (one artifact on a machine some view lists) and
-// the list's search and "3 min ago" text. ArtifactsMode.tsx groups one machine's list by project itself (ART-UX).
+// a plain list's search and "3 min ago" text.
 import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
 import { artifactsScopeKey, type ArtifactsFeed } from "../host/artifacts.ts";
 

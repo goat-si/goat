@@ -8,7 +8,10 @@ import type { AppEventAttemptView } from "./AppEventAttemptView.ts";
 import type { AppEventCatalogItem } from "./AppEventCatalogItem.ts";
 import type { ArtifactDeletedValue } from "./ArtifactDeletedValue.ts";
 import type { ArtifactDetailValue } from "./ArtifactDetailValue.ts";
+import type { ArtifactFacetsValue } from "./ArtifactFacetsValue.ts";
 import type { ArtifactListValue } from "./ArtifactListValue.ts";
+import type { ArtifactPreviewsValue } from "./ArtifactPreviewsValue.ts";
+import type { ArtifactQueryValue } from "./ArtifactQueryValue.ts";
 import type { ArtifactRender } from "./ArtifactRender.ts";
 import type { ArtifactSavedValue } from "./ArtifactSavedValue.ts";
 import type { ArtifactTextValue } from "./ArtifactTextValue.ts";
@@ -188,7 +191,7 @@ import type { WorktreeInventory } from "./WorktreeInventory.ts";
 import type { WorktreeMcpHandoffResult } from "./WorktreeMcpHandoffResult.ts";
 import type { WorktreeRemoval } from "./WorktreeRemoval.ts";
 
-export type CommandValue = { artifactList?: ArtifactListValue, artifactDetail?: ArtifactDetailValue, artifactText?: ArtifactTextValue, artifactWrite?: ArtifactWriteValue,
+export type CommandValue = { artifactList?: ArtifactListValue, artifactQuery?: ArtifactQueryValue, artifactFacets?: ArtifactFacetsValue, artifactPreviews?: ArtifactPreviewsValue, artifactDetail?: ArtifactDetailValue, artifactText?: ArtifactTextValue, artifactWrite?: ArtifactWriteValue,
 /**
  * `artifact_delete`: the record as it was.
  */

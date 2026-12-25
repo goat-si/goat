@@ -86,6 +86,7 @@ fn sample_state(devices: Vec<DeviceSummary>, sessions: Vec<DeviceSession>) -> De
         agent_access_enabled: true,
         block_sensitive_apps: false,
         phone_secure_screen_curtain: false,
+        protected_apps: None,
         project_agent_access: None,
         hub_base_path: DEVICE_HUB_ROUTE_PREFIX.to_owned(),
         revision: 1,
