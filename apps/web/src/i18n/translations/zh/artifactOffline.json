@@ -1,0 +1,9 @@
+{
+  "artifactOffline.back": "关闭",
+  "artifactOffline.copy": "{machine} 上版本 {version} 的已保存副本，{date}",
+  "artifactOffline.more": "再显示 {count} 个",
+  "artifactOffline.row": "{machine}，{date}",
+  "artifactOffline.section": "已保存供离线阅读",
+  "artifactOffline.sectionNote": "你在此浏览器中打开过的产物。",
+  "artifactOffline.unreadable": "无法读取此副本。"
+}

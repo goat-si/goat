@@ -501,6 +501,15 @@ artifactLibrary?: boolean,
  */
 remoteArtifactLibrary?: boolean,
 /**
+ * This window may share artifacts of this machine by link (`artifact_share`). Omitted when
+ * false: a phone, the hosted web and a host before it.
+ */
+artifactShares?: boolean,
+/**
+ * This host takes `ai` in the capabilities of `artifact_render_open`. Omitted when false.
+ */
+artifactAi?: boolean,
+/**
  * This host keeps thread groups and serves `subscribe_thread_groups`, `orchestration_change` and the
  * `thread_group.*` and `thread.force_stop` agent tools (capability
  * [crate::THREAD_GROUPS_CAPABILITY]). Omitted when false, which is also what a host before it sends.

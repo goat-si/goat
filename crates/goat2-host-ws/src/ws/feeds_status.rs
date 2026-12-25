@@ -479,6 +479,9 @@ pub(super) async fn host_status(
                         // docs/design/artifacts-library.md: artifact_query and its companions.
                         artifact_library: host.watch_artifacts().is_some(),
                         remote_artifact_library: local && host.watch_artifacts().is_some(),
+                        // A person's window on this machine only (phone_policy_artifacts.rs).
+                        artifact_shares: local && host.watch_artifacts().is_some(),
+                        artifact_ai: host.watch_artifacts().is_some(),
                         // P15-6: thread group frames (ws/thread_groups.rs); a phone by its scopes (phone_policy.rs).
                         thread_groups,
                         external_jobs,

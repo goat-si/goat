@@ -3,10 +3,11 @@
 // and mandatory user confirmation before any `send_input` mutation.
 import { isKnownTurnItem, type LiveVoiceInitialItem, type LiveVoiceMode } from "@goat2/contracts-rs";
 import { stripInlineMarks } from "@goat2/client/inline-mark-text";
+import { stripLeafDirectives } from "@goat2/client/leaf-directives";
 import type { HostClient } from "../host/client.ts";
-import { threadKey } from "../host/threadIdentity.ts";
+import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import type { ThreadCard } from "../host/wire.ts";
-import { readLiveVoiceShellContext } from "./liveVoiceStore.ts";
+import { getLiveVoiceSnapshotOrNull, readLiveVoiceShellContext } from "./liveVoiceStore.ts";
 
 const MAX_INITIAL_ITEMS = 12;
 const MAX_HISTORY_TURNS = 8;
@@ -61,6 +62,29 @@ export function keyOf(card: ThreadCard): string {
   return threadKey(card.id, card.machine);
 }
 
+/**
+ * Whether a voice model may get the words of this chat: its title, folder, branch, excerpt and messages. Google Workspace
+ * data in a chat may go to OpenAI only with the person's consent. The host checks that for its own chats before and during
+ * a call. It does not know what a chat of a linked machine holds, so such a chat is quoted only in a call for which the host
+ * said that every Google app is allowed (linkedChatsAllowed), and the host ends that call when this is withdrawn.
+ */
+export function mayQuoteChat(card: ThreadCard): boolean {
+  return !card.machine || getLiveVoiceSnapshotOrNull()?.linkedChatsAllowed === true;
+}
+
+export const machineOf = (card: ThreadCard): string => (card.machine ? truncateText(card.machine.name || card.machine.nodeId, 48) : "");
+
+/** The title as a voice model may hear it. */
+export function spokenTitle(card: ThreadCard, maxChars: number): string {
+  return mayQuoteChat(card) ? `title="${truncateText(card.title || card.id, maxChars)}"` : "title withheld (chat on another machine)";
+}
+
+/** What the voice model hears when another chat finished. */
+export function liveVoiceFinishedNotice(card: ThreadCard): string {
+  const name = mayQuoteChat(card) ? `Thread "${redactVoiceContextText(card.title || card.id).slice(0, 64)}"` : `A thread on ${machineOf(card)}`;
+  return `${name} finished (${card.status}).`;
+}
+
 export function sortedWorkspaceCards(client: HostClient): ThreadCard[] {
   const snap = client.getSnapshot();
   const cards = Object.values(snap.state.cards).filter((c) => !c.archivedAt);
@@ -68,42 +92,65 @@ export function sortedWorkspaceCards(client: HostClient): ThreadCard[] {
   return cards;
 }
 
-export function formatSiblingSummary(cards: readonly ThreadCard[], activeThreadId: string | null): string {
+export function formatSiblingSummary(client: HostClient, cards: readonly ThreadCard[], activeThreadId: string | null): string {
   const lines: string[] = [];
   for (const card of cards.slice(0, MAX_SIBLING_THREADS)) {
     const marker = keyOf(card) === activeThreadId ? "[ACTIVE]" : "";
-    const machineRaw = card.machine ? card.machine.name || card.machine.nodeId : "";
-    const machine = machineRaw ? ` @${truncateText(machineRaw, 48)}` : "";
-    const branch = card.workspace?.branch ? ` (${truncateText(card.workspace.branch, 64)})` : "";
+    const machine = card.machine ? ` @${machineOf(card)}` : "";
+    const branch = card.workspace?.branch && mayQuoteChat(card) ? ` (${truncateText(card.workspace.branch, 64)})` : "";
     const needs = card.needsYou ? ` needs:${truncateText(card.needsYou.kind, 32)}` : "";
-    const excerpt = card.latestAnswerExcerpt
-      ? ` — ${truncateText(card.latestAnswerExcerpt, MAX_EXCERPT_CHARS)}`
-      : "";
+    // The card's own excerpt does not say whether it is an answer or a working note, so only loaded messages are quoted.
+    const answer = lastAnswer(client, keyOf(card));
+    const excerpt = answer ? ` — ${truncateText(answer, MAX_EXCERPT_CHARS)}` : "";
     lines.push(
-      `- ${marker} id=${truncateText(keyOf(card), 160)} kind=${card.kind} status=${card.status}${needs}${machine}${branch} title="${truncateText(card.title || card.id, 64)}"${excerpt}`.trim(),
+      `- ${marker} id=${truncateText(keyOf(card), 160)} kind=${card.kind} status=${card.status}${needs}${machine}${branch} ${spokenTitle(card, 64)}${excerpt}`.trim(),
     );
   }
   return lines.join("\n");
 }
 
-export function extractRecentTurns(
-  client: HostClient,
-  threadId: string | null,
-): Array<{ readonly role: "user" | "assistant"; readonly text: string }> {
-  if (!threadId) return [];
-  const snap = client.getSnapshot();
-  const view = snap.state.threads[threadId];
-  if (!view) return [];
-  const turns: Array<{ readonly role: "user" | "assistant"; readonly text: string }> = [];
-  for (const line of view.lines) {
-    if (line.type !== "item.completed" || !isKnownTurnItem(line.item)) continue;
-    if (line.item.type === "user_message" && line.item.text.trim()) {
-      turns.push({ role: "user", text: truncateText(line.item.text, MAX_TURN_CHARS) });
-    } else if (line.item.type === "assistant_message" && line.item.text.trim()) {
-      turns.push({ role: "assistant", text: truncateText(line.item.text, MAX_TURN_CHARS) });
+interface SpokenTurn {
+  readonly role: "user" | "assistant";
+  readonly text: string;
+}
+
+/**
+ * The messages of a chat open in this page, latest first. An agent's working notes and the raw directives its engine leaked
+ * are not for the voice model.
+ */
+function* latestTurns(client: HostClient, threadId: string): Generator<SpokenTurn> {
+  const { cards, threads } = client.getSnapshot().state;
+  const lines = threads[threadId]?.lines ?? [];
+  const card = cards[threadId];
+  if (!(card ? mayQuoteChat(card) : threadKeyParts(threadId) === null)) return;
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index];
+    if (line?.type !== "item.completed" || !isKnownTurnItem(line.item)) continue;
+    if (line.item.type === "user_message") {
+      const text = truncateText(line.item.text, MAX_TURN_CHARS);
+      if (text) yield { role: "user", text };
+    } else if (line.item.type === "assistant_message" && line.item.phase !== "commentary") {
+      const text = truncateText(stripLeafDirectives(line.item.text), MAX_TURN_CHARS);
+      if (text) yield { role: "assistant", text };
     }
   }
-  return turns.slice(-MAX_HISTORY_TURNS);
+}
+
+export function extractRecentTurns(client: HostClient, threadId: string | null): SpokenTurn[] {
+  const turns: SpokenTurn[] = [];
+  if (!threadId) return turns;
+  for (const turn of latestTurns(client, threadId)) {
+    turns.unshift(turn);
+    if (turns.length === MAX_HISTORY_TURNS) break;
+  }
+  return turns;
+}
+
+function lastAnswer(client: HostClient, threadId: string): string | null {
+  for (const turn of latestTurns(client, threadId)) {
+    if (turn.role === "assistant") return turn.text;
+  }
+  return null;
 }
 
 /**
@@ -123,10 +170,10 @@ export function buildLiveVoiceInitialItems(
       ? `Active Bot: ${truncateText(source.activeBotName, 64)} (${truncateText(source.activeBotId ?? "", 48)})`
       : null,
     activeCard
-      ? `Active Thread: id=${truncateText(keyOf(activeCard), 160)} title="${truncateText(activeCard.title || activeCard.id, 80)}" status=${activeCard.status}${activeCard.workspace?.branch ? ` branch=${truncateText(activeCard.workspace.branch, 64)}` : ""}${activeCard.effectiveCwd ? ` cwd=${truncateText(activeCard.effectiveCwd, 80)}` : ""}`
+      ? `Active Thread: id=${truncateText(keyOf(activeCard), 160)} ${spokenTitle(activeCard, 80)} status=${activeCard.status}${activeCard.workspace?.branch && mayQuoteChat(activeCard) ? ` branch=${truncateText(activeCard.workspace.branch, 64)}` : ""}${activeCard.effectiveCwd && mayQuoteChat(activeCard) ? ` cwd=${truncateText(activeCard.effectiveCwd, 80)}` : ""}`
       : "Active Thread: none selected (new chat)",
     allCards.length > 0 ? `Visible Workspace Threads (${allCards.length} total, top ${Math.min(allCards.length, MAX_SIBLING_THREADS)}):` : "Visible Workspace Threads: none",
-    allCards.length > 0 ? formatSiblingSummary(allCards, source.activeThreadId) : null,
+    allCards.length > 0 ? formatSiblingSummary(source.client, allCards, source.activeThreadId) : null,
   ].filter((line): line is string => Boolean(line));
 
   const items: LiveVoiceInitialItem[] = [
@@ -155,12 +202,12 @@ export function buildLiveVoiceContextDelta(
   const lines = [
     `[Workspace Context Update: ${reason}]`,
     activeCard
-      ? `Focused Thread: id=${truncateText(keyOf(activeCard), 160)} title="${truncateText(activeCard.title || activeCard.id, 80)}" status=${activeCard.status}`
+      ? `Focused Thread: id=${truncateText(keyOf(activeCard), 160)} ${spokenTitle(activeCard, 80)} status=${activeCard.status}`
       : "Focused Thread: none",
     recent.length > 0
       ? `Recent messages:\n${recent.map((m) => `${m.role}: ${m.text}`).join("\n")}`
       : null,
-    `Active workspace threads:\n${formatSiblingSummary(allCards, source.activeThreadId)}`,
+    `Active workspace threads:\n${formatSiblingSummary(source.client, allCards, source.activeThreadId)}`,
   ].filter((line): line is string => Boolean(line));
   return truncateText(lines.join("\n"), MAX_CONTEXT_DELTA_CHARS);
 }

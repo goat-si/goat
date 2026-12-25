@@ -41,11 +41,16 @@ fn is_unprintable(c: char) -> bool {
         )
 }
 
+/// c, or a space for a character [is_unprintable].
+pub(super) fn printable(c: char) -> char {
+    if is_unprintable(c) { ' ' } else { c }
+}
+
 /// `text` on one line without unprintable characters, at most `max` bytes.
 pub(super) fn plain(text: &str, max: usize) -> String {
     let mut out = String::new();
     for c in text.chars() {
-        let c = if is_unprintable(c) { ' ' } else { c };
+        let c = printable(c);
         if c == ' ' && (out.is_empty() || out.ends_with(' ')) {
             continue;
         }

@@ -9,6 +9,13 @@ import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 import { machineOnline } from "../fleet/machineState.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { getHostedWorkspaceSnapshot } from "../hosted/hostedRuntime.ts";
+
+/** The name of the machine the hosted web is connected to; "" when it does not say. */
+export function connectedHostName(): string {
+  const { hosts, activeNodeId } = getHostedWorkspaceSnapshot();
+  return hosts.find((host) => host.nodeId === activeNodeId)?.name ?? "";
+}
 
 /** Every other machine the fleet lists, by name then node id (never by state, so answers never reorder it). */
 export function artifactMachinesOf(snapshot: FleetSnapshot | null): readonly MachineRef[] {

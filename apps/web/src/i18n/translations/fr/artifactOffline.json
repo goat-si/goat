@@ -1,0 +1,9 @@
+{
+  "artifactOffline.back": "Fermer",
+  "artifactOffline.copy": "Copie enregistrée de la version {version} de {machine}, {date}",
+  "artifactOffline.more": "Afficher {count} de plus",
+  "artifactOffline.row": "{machine}, {date}",
+  "artifactOffline.section": "Enregistré pour la lecture hors ligne",
+  "artifactOffline.sectionNote": "Artefacts que vous avez ouverts dans ce navigateur.",
+  "artifactOffline.unreadable": "Impossible de lire cette copie."
+}

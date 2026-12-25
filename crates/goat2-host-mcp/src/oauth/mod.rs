@@ -24,13 +24,16 @@ mod flow;
 pub mod gateway;
 mod gateway_tiers;
 mod gateway_transfer;
+mod host_call;
 mod inject;
+mod message_filter;
 pub mod net_guard;
 mod port;
 mod record_lock;
 mod records;
 mod refresh;
 mod refusal_text;
+mod server_requests;
 mod surface_probe;
 #[cfg(test)]
 mod tests;
@@ -46,14 +49,17 @@ use goat2_host_kit::settings::SettingsStore;
 use goat2_host_secrets::mcp_oauth_store::McpOAuthTokenStore;
 
 pub use challenge::{
-    McpOAuthChallenge, McpOAuthReauthAction, MetadataUrlRejection, parse_bearer_challenge,
-    parse_bearer_challenge_headers, validate_challenge_metadata_url,
+    CHALLENGE_TTL_MS, McpOAuthChallenge, McpOAuthReauthAction, MetadataUrlRejection,
+    parse_bearer_challenge, parse_bearer_challenge_headers, validate_challenge_metadata_url,
 };
 pub use gateway::{GATEWAY_SIGN_IN_ERROR, gateway_router};
 pub use gateway_transfer::TransferDenial;
 pub use goat2_host_secrets::mcp_oauth_sealed as sealed_store;
 pub use inject::{GatewaySession, gateway_url, resolve_session};
 pub use net_guard::NetGuard;
+pub use server_requests::{
+    ApprovalPrompt, Completion, FormPrompt, McpThreadPrompts, PromptAnswer, PromptReach, SignInNeed,
+};
 
 /// Whether a thread may use an external MCP server through the gateway now. The host implements
 /// it with the thread's capability ceiling and its bot's `tools.mcpServers` allowlist; it is asked
@@ -138,6 +144,8 @@ pub struct McpOAuthBroker {
     change_locks: Mutex<HashMap<String, declarative::ChangeLocks>>,
     grants: Mutex<gateway::GatewayGrants>,
     scope: RwLock<Option<Arc<dyn McpOAuthScope>>>,
+    /// The host's cards on a thread ([McpThreadPrompts]). Until they are set, every request of a server is refused.
+    thread_prompts: std::sync::OnceLock<Arc<dyn McpThreadPrompts>>,
     /// Optional Layer-3 connector service for gateway scope, D5 policy, and replay-safety checks.
     connectors: RwLock<Option<Arc<goat2_host_ports::connectors::ConnectorService>>>,
     /// Set to `true` when host startup failed to open `ConnectorService`; triggers fail-closed omission.
@@ -193,6 +201,7 @@ impl McpOAuthBroker {
             change_locks: Mutex::new(HashMap::new()),
             grants: Mutex::new(gateway::GatewayGrants::default()),
             scope: RwLock::new(None),
+            thread_prompts: std::sync::OnceLock::new(),
             connectors: RwLock::new(None),
             connectors_init_failed: std::sync::atomic::AtomicBool::new(false),
             mobile_return_schemes: Mutex::new(HashMap::new()),
@@ -511,6 +520,15 @@ impl McpOAuthBroker {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove_server_all(server);
+    }
+
+    /// Whether server is on, is reached over HTTP and has no Authorization header of its own.
+    pub fn takes_sign_in(&self, server: &str) -> bool {
+        !self.uses_static_header(server)
+            && matches!(
+                self.settings.get().mcp_servers.get(server),
+                Some(McpServerConfig::Http { enabled: true, .. })
+            )
     }
 
     /// The configured URL of HTTP server `name`.

@@ -20,7 +20,7 @@ import { SettingsRow } from "./components/settings/settingsLayout";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
 
-function failureKey(code: McpOAuthFailure): WebTranslationKey {
+export function oauthFailureKey(code: McpOAuthFailure): WebTranslationKey {
   switch (code) {
     case "oauth_unsupported":
       return "settings.skillsMcp.oauth.error.unsupported";
@@ -87,7 +87,7 @@ export function useCopyStatus(text: string | null): {
  * The browser did not open the sign-in page (#5572): a real link to it (a link the person clicks opens even where
  * scripted tabs are blocked; the desktop app hands it to the OS browser) and a copy of its address.
  */
-function BrowserDidNotOpen({ url }: { readonly url: string }) {
+export function BrowserDidNotOpen({ url }: { readonly url: string }) {
   const t = useWebT();
   const { copied, failed, copy } = useCopyStatus(url);
   return (
@@ -174,7 +174,7 @@ export function McpOAuthRow({
           ) : null}
           {failure ? (
             <span role="alert" className="mt-1 block text-destructive">
-              {t(failureKey(failure))}
+              {t(oauthFailureKey(failure))}
             </span>
           ) : null}
           {page && !page.opened ? <BrowserDidNotOpen url={page.url} /> : null}

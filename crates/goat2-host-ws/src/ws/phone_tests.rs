@@ -493,6 +493,12 @@ fn artifact_reads_on_this_host_need_orchestration_read_and_everything_else_is_lo
         )),
         PhoneFramePolicy::LocalUiOnly
     );
+    assert_eq!(
+        phone_frame_policy(&frame(
+            json!({"type":"artifact_share","artifactId":id,"action":{"op":"list"}})
+        )),
+        PhoneFramePolicy::LocalUiOnly
+    );
     let remote_save = frame(
         json!({"type":"artifact_save_to_workspace","artifactId":id,"threadId":"t","path":"a","machine":{"nodeId":"peer","name":"Peer"}}),
     );
