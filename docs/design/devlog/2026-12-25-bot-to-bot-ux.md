@@ -457,6 +457,10 @@ with 2 P0 and 5 P1. Six of the eight findings of round 3 were closed.
 Every round found one more route that an earlier list had missed. D2 now refuses a run whose cause is not known and gives
 each exchange one budget, so a missed route is a wrong refusal and no longer an endless loop.
 
+Decision by the coordinating thread, 2026-12-25: Contracts, Host and Client-Core start on this version without a fifth plan
+audit. Failing tests come first for the seven findings of round 4, the reviewer's ten invariants and random chains against
+the budget. A new reviewer must find 0 P0 and 0 P1 in that code before work on the web, iOS and Android screens starts.
+
 ## Active Branches/SHAs
 
 | Branch | Scope | Tip |
