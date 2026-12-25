@@ -39,6 +39,14 @@ internal object ThreadPageMerge {
         return if (replies.isEmpty()) rows else rows.filterNot { it.isCopy() && (it.runId to it.body.trim()) in replies }
     }
 
+    /** The rows with the answers the log has for their requests. The answer can be on another page than the request, or inside a gap. */
+    fun withKnownAnswers(rows: List<ThreadFeedItem>, threadId: String): List<ThreadFeedItem> {
+        if (rows.none { it.approval != null || it.ask != null }) return rows
+        val known = ThreadLogFactsStore.outcomesFor(threadId).resolutions
+        if (known.isEmpty()) return rows
+        return rows.toMutableList().also { answered -> known.forEach { LiveGoatCoreClientFeedParser.applyRequestResolution(it, answered) } }
+    }
+
     /** Newest first: rows that came live after the page was asked for, when the thread had [knownBefore] as its newest line, and what [stays]. */
     fun arrivedMeanwhile(
         page: ParsedThreadPage, shown: List<ThreadFeedItem>, freshIds: Set<String>, knownBefore: Long, stays: (ThreadFeedItem) -> Boolean,

@@ -5,10 +5,17 @@ import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 
-/** Lines of the log that are not here yet, between rows that are: after line [after] and before line [before]. */
-data class ThreadHistoryGap(val after: Long, val before: Long)
+/**
+ * Lines of the log that are not here yet, between rows that are: after line [after] and before line [before]. With [isStuck] they could not be
+ * read, and nobody tries any more until somebody asks.
+ */
+data class ThreadHistoryGap(val after: Long, val before: Long, val isStuck: Boolean = false)
 
 private const val GAP_ID_PREFIX = "history-gap:"
+
+/** What the row of a gap holds. The screen says it in the language of the person, and a feed leaves out a row without text. */
+internal const val HISTORY_GAP_STUCK = "stuck"
+private const val HISTORY_GAP_LOADING = "loading"
 
 /** Stands where lines are missing until they arrive. */
 internal fun isHistoryGapId(id: String): Boolean = id.startsWith(GAP_ID_PREFIX)
@@ -54,6 +61,6 @@ internal fun ThreadDetailSnapshot.itemsWithGaps(): List<ThreadFeedItem> {
 private fun ThreadFeedItem.asks() = approval?.decisionState == InlineDecisionState.PENDING || (ask != null && ask.selectedAnswer == null)
 
 private fun gapRow(gap: ThreadHistoryGap, above: ThreadFeedItem) = ThreadFeedItem(
-    id = GAP_ID_PREFIX + gap.after, kind = ThreadMessageKind.SYSTEM, authorLabel = "", body = "Loading the messages in between.", timestampLabel = "",
+    id = GAP_ID_PREFIX + gap.after, kind = ThreadMessageKind.SYSTEM, authorLabel = "", body = if (gap.isStuck) HISTORY_GAP_STUCK else HISTORY_GAP_LOADING, timestampLabel = "",
     createdAtEpochMs = above.createdAtEpochMs,
 )

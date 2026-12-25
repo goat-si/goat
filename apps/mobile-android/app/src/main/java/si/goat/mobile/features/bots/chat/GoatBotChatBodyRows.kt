@@ -1,6 +1,7 @@
 package si.goat.mobile.features.bots.chat
 
 import androidx.compose.runtime.Composable
+import si.goat.mobile.core.rpc.HISTORY_GAP_STUCK
 import si.goat.mobile.core.rpc.isHistoryGapId
 import si.goat.mobile.features.threads.detail.ThreadFeedRow
 import si.goat.mobile.features.threads.detail.ThreadHtmlRenderRetainedCard
@@ -30,6 +31,8 @@ internal fun GoatBotEntryBody(
     replyFold: GoatBotReplyFold? = null,
     /** Find stands on this entry, so what it folds away opens. */
     isFound: Boolean = false,
+    /** Reads the messages of a gap again that could not be loaded. */
+    onReadGap: (() -> Unit)? = null,
 ) {
     when (entry) {
         is GoatBotEntry.User -> GoatBotUserBubble(
@@ -117,7 +120,7 @@ internal fun GoatBotEntryBody(
         )
         is GoatBotEntry.PeerMessage -> GoatBotPeerMessageRow(entry, isFound)
         is GoatBotEntry.Event -> if (isHistoryGapId(entry.id)) {
-            ThreadHistoryGapRow()
+            ThreadHistoryGapRow(isStuck = entry.text == HISTORY_GAP_STUCK, onRetry = onReadGap)
         } else if (GoatBotSessionCleared.isSessionClearedEntryId(entry.id)) {
             GoatBotSessionClearedDividerRow(entryId = entry.id)
         } else if (entry.isNotice) {

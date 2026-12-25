@@ -528,7 +528,8 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                         .put("includeRemote", includeRemoteForSocket).toString()
                 } else sub.paramsJson
                 val fallbackId = sub.subscriptionId ?: sub.scopeId.ifBlank { "${sub.topic}:$id" }
-                if (threadScope != null) rt.frames.coverage.subscribes(threadScope, hasCursor = effectiveCursor != null)
+                val chatScope = sub.scopeId.removePrefix(LiveGoatCoreClientRuntime.BOT_THREAD_SCOPE).takeIf { it != sub.scopeId }
+                (threadScope ?: chatScope)?.let { rt.frames.coverage.subscribes(it, hasCursor = effectiveCursor != null) }
                 val olderId = if (replaceSubscriptions) rt.rpcCoordinator.subscriptionIdForScope(id, sub.scopeId) else null
                 val dispatchedSubId = rt.sendSubscriptionFrame(attached, sub.scopeId, sub.topic, effectiveParamsJson, effectiveCursor, fallbackId)
                 if (olderId != null && dispatchedSubId != null && olderId != dispatchedSubId) {

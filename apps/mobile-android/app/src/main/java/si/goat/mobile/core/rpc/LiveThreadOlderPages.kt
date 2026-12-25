@@ -195,7 +195,8 @@ internal class LiveThreadOlderPages(
         hasMore[key] = more
         threadFlows.getOrPut(key) { MutableStateFlow(defaultThreadSnapshot(key)) }.update { current ->
             val base = current ?: defaultThreadSnapshot(key)
-            base.copy(items = joined(base.items, items, newest), runBoundaries = joinedRuns(base.runBoundaries, runs), hasMoreHistory = more, oldestSeq = oldest, gaps = base.gaps.without(oldest, before - 1))
+            val rows = ThreadPageMerge.withKnownAnswers(joined(base.items, items, newest), HostScopedThreadId.parse(key).threadId)
+            base.copy(items = rows, runBoundaries = joinedRuns(base.runBoundaries, runs), hasMoreHistory = more, oldestSeq = oldest, gaps = base.gaps.without(oldest, before - 1))
         }
         true
     }
@@ -230,21 +231,22 @@ internal class LiveThreadOlderPages(
         item.attachments.forEach { frames.recordAttachmentThread(scoped.environmentId, scoped.threadId, it.id) }
     }
 
-    private fun tooLargeLine(seq: Long) = ThreadFeedItem(
-        id = "$TOO_LARGE_LINE_PREFIX$seq", kind = ThreadMessageKind.SYSTEM, authorLabel = "", body = "This message is too large to load here.", timestampLabel = "", seq = seq,
-    )
-
     private fun saysMore(raw: String): Boolean {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return false
         return (root.optJSONObject("page") ?: root).optBoolean("hasMore", false)
     }
 
     internal companion object {
-        private const val PAYLOAD_TOO_LARGE = "payload_too_large"
+        const val PAYLOAD_TOO_LARGE = "payload_too_large"
         private const val FEW_LINES = 25
         private const val QUICK_MS = 5_000L
         /** Pages without a message that one load goes through. */
         const val MAX_BARE_PAGES = 8
         private const val MAX_RESTARTS = 3
+
+        fun tooLargeLine(seq: Long) = ThreadFeedItem(
+            id = "$TOO_LARGE_LINE_PREFIX$seq", kind = ThreadMessageKind.SYSTEM, authorLabel = "", body = "This message is too large to load here.",
+            timestampLabel = "", seq = seq,
+        )
     }
 }

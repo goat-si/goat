@@ -14,7 +14,7 @@ import si.goat.mobile.features.threads.ThreadRunBoundary
 internal class LiveThreadCoverage {
     /** The lines between [after] and [before] are missing, both not included. With [awaitsReplay] a subscription brings them. */
     class Hole(val after: Long, val before: Long, val awaitsReplay: Boolean = false) {
-        /** Nobody fills it any more. The next newest page has to. */
+        /** Nobody fills it any more, because the thread was left or the lines could not be read. */
         @Volatile var isLeft = false
     }
 
@@ -150,8 +150,9 @@ internal class LiveThreadCoverage {
         noteReplay(scopedId, seqs, known, isStart = startsReplay && known == 0L)
         val isFirstReplay = startsReplay && known > 0L
         val firstNew = seqs.filter { it > known }.minOrNull()
-        val hole = if (isFirstReplay && firstNew != null && firstNew > known + 1) Hole(known, firstNew) else null
-        if (hole != null) holes[scopedId] = hole
+        val gap = if (isFirstReplay && firstNew != null && firstNew > known + 1) ThreadHistoryGap(known, firstNew) else null
+        // Lines from before an earlier jump can still be missing, and only one hole is filled at a time.
+        val hole = gap?.let { synchronized(holeLock) { Hole(minOf(known, holes[scopedId]?.after ?: known), it.before).also { hole -> holes[scopedId] = hole } } }
         seqs.maxOrNull()?.let { newest.merge(scopedId, it, ::maxOf) }
         val (old, fresh) = lines.partition { it.optLong("seq", 0L) in 1L..known && it.optString("type").lowercase() in RUN_LINES }
         var isOver = false
@@ -168,7 +169,7 @@ internal class LiveThreadCoverage {
         if (fresh.isNotEmpty()) apply(fresh)
         if (first != null) flow?.update { shown ->
             val arrived = shown?.gaps?.without(first, seqs.max()) ?: return@update shown
-            val gaps = if (hole == null) arrived else arrived.withGap(hole.after, hole.before)
+            val gaps = if (gap == null) arrived else arrived.withGap(gap.after, gap.before)
             if (gaps === shown.gaps) shown else shown.copy(gaps = gaps)
         }
         // No page has come yet that could say so.

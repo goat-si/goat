@@ -50,16 +50,21 @@ internal fun ThreadOlderHistoryRow(state: ThreadOlderHistory, onRetry: () -> Uni
     }
 }
 
-/** Stands where messages are missing until they arrive. */
+/** Stands where messages are missing until they arrive. A thread offers to try again above its feed, a bot chat here. */
 @Composable
-internal fun ThreadHistoryGapRow() {
+internal fun ThreadHistoryGapRow(isStuck: Boolean = false, onRetry: (() -> Unit)? = null) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).testTag("history_gap"),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CircularProgressIndicator(Modifier.size(14.dp), color = GoatTheme.colors.foregroundMuted, strokeWidth = 1.5.dp)
-        NoticeText(stringResource(R.string.b33h_loading_between))
+        if (isStuck) {
+            NoticeText(stringResource(R.string.b22t_loading_earlier_failed))
+            if (onRetry != null) GoatPillButton(text = stringResource(R.string.b22t_retry), onClick = onRetry)
+        } else {
+            CircularProgressIndicator(Modifier.size(14.dp), color = GoatTheme.colors.foregroundMuted, strokeWidth = 1.5.dp)
+            NoticeText(stringResource(R.string.b33h_loading_between))
+        }
     }
 }
 

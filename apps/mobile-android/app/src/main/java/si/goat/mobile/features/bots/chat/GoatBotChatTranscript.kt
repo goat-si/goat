@@ -353,7 +353,7 @@ internal fun GoatBotTranscript(
                                         onRetryMessage = onRetryMessage, onEditMessage = onEditMessage, onDiscardMessage = onDiscardMessage,
                                         onQuoteMessage = onQuoteMessage, onCopyFeedback = onCopyFeedback, onActionError = onActionError,
                                         replyFold = replyFold,
-                                        isFound = focusedFindMatch?.entryId == row.entry.id,
+                                        isFound = focusedFindMatch?.entryId == row.entry.id, onReadGap = onRefresh,
                                     )
                                 }
                             }

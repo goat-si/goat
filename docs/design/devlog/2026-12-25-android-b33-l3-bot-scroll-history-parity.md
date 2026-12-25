@@ -32,6 +32,9 @@ Find out which of the history bugs the owner met on iOS Build 30 and 31 also exi
 - Above a gap an open request only asks while the computer still lists it. Checkpoint numbers and "Work locally" wait until no gap is open.
 - A gap is filled up to 600 lines, or 2,000 when somebody loaded older messages. After that the older rows go and "Load earlier" continues from
   there without a hole. iOS Bot Chat has the same limit.
+- A line that is too large, or that the computer cannot read, costs only itself. After five failed reads the mark says that the messages did not load.
+  Bot Chat offers Retry in the same row, a thread in the notice above its feed.
+- An answer in the log also counts for a request that comes with an older page, or whose answer was inside a gap.
 - Bot Chat asks for older messages for as long as the start is on screen, up to 12 pages for one message.
 - Rows that come in below the reader do not move him. Bot Chat uses the place rule of the thread feed (`feedPlaceAfter`).
 - `ThreadWorkGroupNames` keeps the first name of a tool group, in the current feed and in the older one.
@@ -47,6 +50,25 @@ Two older Bot Chat tests changed with the older pages. `d4_botChatLoadOlderHisto
 expected the general error message after a failed page, and now expects the Retry row at the top of the chat.
 `build5_loadOlderHistoryStopsWhenHostReturnsEmptyPage` of `LiveTF5CBotsMcpLibraryTest` expected the first empty page to be the end of the history. That
 was the stall. One load now goes through at most 8 empty pages, then the chat stops asking by itself and offers Retry.
+
+## Review
+
+Round 1 (Opus 5.6, high) read `50d129b068`: 0 P0, 2 P1, 6 P2, 2 P3.
+
+| Finding | Result |
+|---|---|
+| P1: an answered request asks again after an older page or a filled gap | Fixed, two tests |
+| P1: a bot chat on a Hub that no computer has listed yet hides a hole after a reconnect | Fixed, one test |
+| P2: a gap that could not be read looks as if it still loads, and a line that is too large blocks it | Fixed, two tests |
+| P2: a gap closes at a line the computer cannot read | Fixed, one test |
+| P2: a second replay without a cursor forgets the first gap | Fixed, one test |
+| P2: Bot Chat offers nothing older after the log began anew | Fixed, one test |
+| P2: a page of the old log can land right after a reset | Fixed, no test: it needs two threads at one moment |
+| P2: the way through another computer outlives its use | Fixed, one test |
+| P3: a new gap reads lines again that are already here | Open. It costs requests, and in a very long gap older rows can go earlier than needed |
+| P3: the jump to the newest message can stop when a gap fills on the way | Fixed, no test |
+
+The nine tests failed on `50d129b068` before the fixes.
 
 ## Verification
 

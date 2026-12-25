@@ -129,6 +129,8 @@ internal class LiveThreadOpenLoader(
         }
     }
 
+    fun isAttached(transport: String?): Boolean = transport != null && runtime?.attachedSockets?.containsKey(transport) == true
+
     fun socketId(scoped: HostScopedThreadId): String? {
         val transport = sync.routeOf(scoped).first ?: return null
         return runtime?.attachedSockets?.get(transport)?.socketId
@@ -274,6 +276,7 @@ internal class LiveThreadOpenLoader(
         var before = hole.before
         var lines = HOLE_LINES
         var failures = 0
+        sync.markGaps(key, hole, isStuck = false)
         while (coverage.isOpen(key, hole)) {
             if (runtime?.subscribedThreads?.contains(key) != true && !sync.relayRoutes.containsKey(key)) {
                 hole.isLeft = true
@@ -297,12 +300,21 @@ internal class LiveThreadOpenLoader(
             val askedAt = clockMs()
             machine?.let { params.put("machine", it) }
             val result = readPage(transport, params)
-            val page = (result as? CoreValueResult.Success)?.let { runCatching { LiveGoatCoreClientProjections.parseThreadPage(it.value) }.getOrNull() }
+            // The first line of a page always goes, so a page is only too large because of the one line right before [before].
+            val isTooLarge = (result as? CoreValueResult.Failure)?.errorCode == LiveThreadOlderPages.PAYLOAD_TOO_LARGE
+            if (isTooLarge && lines > 1) {
+                lines = 1
+                continue
+            }
+            val page = if (isTooLarge) ParsedThreadPage(listOf(LiveThreadOlderPages.tooLargeLine(before - 1)), maxSeq = before - 1, hasMore = true, oldestSeq = before - 1)
+            else (result as? CoreValueResult.Success)?.let { runCatching { LiveGoatCoreClientProjections.parseThreadPage(it.value) }.getOrNull() }
             if (page == null) {
                 failures += 1
                 lines = FEW_HOLE_LINES
                 if (failures == MAX_HOLE_FAILURES) {
-                    // Open, so that the next newest page replaces the rows it does not reach.
+                    // It stays open and says so. A refresh, or the next time the thread is followed, reads it again.
+                    hole.isLeft = true
+                    if (coverage.isOpen(key, hole)) sync.markGaps(key, hole, isStuck = true)
                     if (coverage.isOpen(key, hole)) fail(scoped, result as? CoreValueResult.Failure ?: CoreValueResult.Failure("read_page answer"))
                     return
                 }
@@ -311,10 +323,11 @@ internal class LiveThreadOpenLoader(
             }
             failures = 0
             if (clockMs() - askedAt < QUICK_MS) lines = minOf(lines * 2, HOLE_LINES)
-            if (!synchronized(sync.pageLock) { coverage.whileOpen(key, hole) { sync.mergeMissingPage(scoped, page, before) } }) return
+            // Lines the computer cannot read come as a page without any. Where it began it does not say, only that this one line is gone.
+            val first = page.oldestSeq?.takeIf { it < before } ?: (before - 1)
+            if (!synchronized(sync.pageLock) { coverage.whileOpen(key, hole) { sync.mergeMissingPage(scoped, page, first, before) } }) return
             sync.joinSavedRows(key, page.items.mapTo(HashSet()) { it.id })
-            val oldest = page.oldestSeq
-            before = if (page.hasMore && oldest != null && oldest < before) oldest else 0L
+            before = if (page.hasMore) first else 0L
         }
     }
 

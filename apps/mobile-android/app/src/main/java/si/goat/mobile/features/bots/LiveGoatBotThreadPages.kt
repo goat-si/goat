@@ -55,7 +55,9 @@ internal class LiveGoatBotThreadPages(
     /** The computer sent the newest messages of this chat, so what shows is not only the page this phone saved. */
     fun showsNewest(scopedKey: String): Boolean = scopedKey in currentThreads
 
-    fun hasMore(scopedKey: String): Boolean = sync.older.hasMore[scopedKey] ?: savedWindows[scopedKey]?.hasMore ?: false
+    /** After the log began anew only the replay says it, on the thread itself. */
+    fun hasMore(scopedKey: String): Boolean =
+        sync.older.hasMore[scopedKey] ?: savedWindows[scopedKey]?.hasMore ?: (runtime.threadFlows[scopedKey]?.value?.hasMoreHistory == true)
 
     /** The computer is connected, and the last read of its newest messages did not succeed. */
     fun failed(scopedKey: String): Boolean = scopedKey in failedThreads
@@ -150,18 +152,22 @@ internal class LiveGoatBotThreadPages(
         // The log started anew under the question, so the answer was about the old one.
         if (sync.older.generation(scopedKey) != log) return !isAgain && readNewest(route, rawTid, scopedKey, isAgain = true)
         val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
-        val queuedBefore = queuedIds(scopedKey)
-        LiveGoatBotParityCalls.keepQueue(scopedKey, res.value)
-        if (runtime.frames.coverage.newest(scopedKey) > page.maxSeq && queuedIds(scopedKey) != queuedBefore) disputedThreads.add(scopedKey)
-        if (page.items.isNotEmpty()) saved.saveNewest(route.effectiveEnvId.orEmpty(), rawTid, page.maxSeq, res.value, runtime.clockMs())
-        synchronized(sync.pageLock) {
+        val isPlaced = synchronized(sync.pageLock) {
+            // Also when that happened while the answer was read.
+            if (sync.older.generation(scopedKey) != log) return@synchronized false
+            val queuedBefore = queuedIds(scopedKey)
+            LiveGoatBotParityCalls.keepQueue(scopedKey, res.value)
+            if (runtime.frames.coverage.newest(scopedKey) > page.maxSeq && queuedIds(scopedKey) != queuedBefore) disputedThreads.add(scopedKey)
             val liveNewest = runtime.frames.coverage.newest(scopedKey)
             // The app itself can have read the newest page meanwhile, after a new connection. The saved rows are gone then.
             val savedWindow = savedWindows.remove(scopedKey)?.takeIf { sync.older.hasMore[scopedKey] == null }
             val placement = sync.placer.placeNewest(scopedKey, page, savedWindow)
             show(route, rawTid, page, linesOf(res.value), placement, liveNewest, endedBefore = if (page.maxSeq >= newestBefore) endedBefore else emptySet())
             placement.hole?.let { runtime.frames.coverage.startFilling(scopedKey, it) }
+            true
         }
+        if (!isPlaced) return !isAgain && readNewest(route, rawTid, scopedKey, isAgain = true)
+        if (page.items.isNotEmpty()) saved.saveNewest(route.effectiveEnvId.orEmpty(), rawTid, page.maxSeq, res.value, runtime.clockMs())
         return true
     }
 

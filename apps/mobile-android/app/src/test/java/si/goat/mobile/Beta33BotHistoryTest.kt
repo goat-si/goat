@@ -1,7 +1,9 @@
 package si.goat.mobile
 
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -24,10 +26,13 @@ import si.goat.mobile.core.ffi.DirectFleetBoardUsageUniFfi
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.ffi.RustThreadBaselineStore
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.features.bots.BotTargetRoute
+import si.goat.mobile.features.bots.LiveGoatBotThreadPages
 import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
@@ -238,6 +243,104 @@ class Beta33BotHistoryTest {
     // ---- A reply and its copy ----
 
     @Test
+    fun aGapThatCannotBeReadSaysSoAndIsReadAgain() = runTest {
+        val pc = computer(messages(1..300))
+        val chat = pc.openChat()
+        pc.log += messages(301..900)
+        pc.reconnect()
+        chat.load()
+        pc.pump()
+        pc.refuses = { it.before() < 1_000_000L }
+        val subscription = pc.client.runtime.threadSubIdsByScopedId.getValue("$ENV::$THREAD").second
+        pc.emit(JSONObject().put("type", "error").put("subId", subscription).put("code", "store_error").put("message", "disk"))
+        fun says() = chat.snapshot().entries.filterIsInstance<GoatBotEntry.Event>().single { it.id.startsWith("history-gap") }.text
+        pc.pump()
+        assertEquals("Still on its way", "loading", says())
+        repeat(30) { advanceTimeBy(1_000); pc.pump() }
+        assertEquals("Nothing loads any more, so it must not look like that", "stuck", says())
+        pc.refuses = { false }
+        chat.pullRefresh()
+        pc.pump()
+        assertEquals((201..900).map { "Line $it" }, chat.texts())
+        assertEquals(0, chat.gaps())
+    }
+
+    @Test
+    fun aChatBehindAnotherComputerHasNoHiddenHoleAfterAnAbsence() = runTest {
+        val pc = computer(messages(1..300))
+        val runtime = pc.client.runtime
+        val pages = LiveGoatBotThreadPages(runtime, ConcurrentHashMap(), ConcurrentHashMap())
+        val route = BotTargetRoute(ENV, targetNodeId = "node-far", isRemoteHub = true, expectedPoolOwner = null, hostStatus = null)
+        fun far(frame: JSONObject) = pc.emit(frame.put("threadId", THREAD).put("machine", JSONObject().put("nodeId", "node-far").put("name", "Far")))
+        fun replay(seqs: IntRange) = far(JSONObject().put("type", "thread_event_batch").put("lines", JSONArray(messages(seqs))))
+        fun texts() = requireNotNull(runtime.threadFlows.getValue("node-far::$THREAD").value).items.map { it.body }
+        launch { pages.open(route, THREAD, forceReadPage = true) }
+        pc.pump()
+        replay(251..300)
+        far(JSONObject().put("type", "thread_caught_up").put("cursor", JSONObject().put("epoch", "e").put("seq", 300)))
+        assertEquals((300 downTo 201).map { "Line $it" }, texts())
+        pc.log += messages(301..700)
+        pc.reconnect()
+        // Its subscription has no place to go on from, so the computer sends the newest lines, and they come before the page.
+        replay(551..700)
+        launch { pages.open(route, THREAD, forceReadPage = true) }
+        pc.pump()
+        assertEquals((700 downTo 201).map { "Line $it" }, texts())
+    }
+
+    // ---- Requests that were answered ----
+
+    @Test
+    fun aRequestOnAnOlderPageThatWasAnsweredDoesNotAskAgain() = runTest {
+        val pc = computer(messages(1..99) + opened(100) + resolved(101) + messages(102..200))
+        val chat = pc.openChat()
+        chat.readUpToTheStart(pc)
+        assertEquals("Line 1", chat.texts().first())
+        assertEquals("The answer was on the page after it", 0, chat.asks())
+    }
+
+    @Test
+    fun aRequestThatWasAnsweredInsideAGapDoesNotAskAgain() = runTest {
+        val pc = computer(messages(1..249) + opened(250) + messages(251..300))
+        val chat = pc.openChat()
+        assertEquals(1, chat.asks())
+        pc.log += messages(301..399) + resolved(400) + messages(401..700)
+        pc.reconnect()
+        chat.load()
+        pc.pump()
+        val subscription = pc.client.runtime.threadSubIdsByScopedId.getValue("$ENV::$THREAD").second
+        pc.emit(JSONObject().put("type", "error").put("subId", subscription).put("code", "store_error").put("message", "disk"))
+        pc.pump()
+        assertEquals("The gap is closed", 0, chat.gaps())
+        assertTrue("Line 350" in chat.texts())
+        assertEquals(0, chat.asks())
+    }
+
+    // ---- More of the way up ----
+
+    @Test
+    fun aLogThatStartsAnewStillLeadsUp() = runTest {
+        val pc = computer(messages(1..300))
+        val chat = pc.openChat()
+        pc.log = (1..500).map { message(it, text = "New $it", id = "n-$it") }
+        pc.emit(JSONObject().put("type", "thread_reset").put("threadId", THREAD).put("reason", "epoch_changed"))
+        pc.lines(pc.log.takeLast(100))
+        assertEquals("Without a refresh", "New 500", chat.texts().last())
+        assertTrue("There is more above", chat.snapshot().hasMoreHistory)
+        chat.readUpToTheStart(pc)
+        assertEquals((1..500).map { "New $it" }, chat.texts())
+    }
+
+    @Test
+    fun aWayAroundIsNotTakenOnceTheComputerIsConnected() = runTest {
+        val pc = computer(messages(1..300))
+        pc.openChat()
+        pc.client.runtime.outboxSync.relayRoutes["$ENV::$THREAD"] = "env-gone" to null
+        val route = pc.client.runtime.outboxSync.routeOf(HostScopedThreadId(ENV, THREAD))
+        assertEquals("The computer the chat was first reached through is gone", ENV, route.first)
+    }
+
+    @Test
     fun aReplyAndItsCopyOnTwoPagesShowOnce() = runTest {
         val reply = message(100, text = "The answer", run = "run-1")
         val copy = line(101, "user.notified").put("runId", "run-1").put("kind", "result").put("text", "The answer")
@@ -398,10 +501,13 @@ class Beta33BotHistoryTest {
 
     private fun GoatBotFullViewModel.snapshot(): GoatBotFullSnapshot = requireNotNull(uiState.value.snapshot) { "${uiState.value.loadState}" }
     private fun GoatBotFullViewModel.gaps() = snapshot().entries.count { it.id.startsWith("history-gap") }
+    private fun GoatBotFullViewModel.asks() = snapshot().entries.count { it is GoatBotEntry.Approval }
     private fun GoatBotFullViewModel.texts(): List<String> = snapshot().entries.mapNotNull { (it as? GoatBotEntry.Bot)?.text }
     private fun FakeNativeClientBridge.SentRpc.before() = JSONObject(paramsJson).getLong("before")
 
     private fun messages(seqs: IntRange) = seqs.map { message(it) }
+    private fun opened(seq: Int) = line(seq, "request.opened").put("requestId", "req-1").put("kind", "approval").put("summary", "Run ls").put("context", "ls -la")
+    private fun resolved(seq: Int) = line(seq, "request.resolved").put("requestId", "req-1").put("outcome", "accept")
     private fun line(seq: Int, type: String) = JSONObject().put("seq", seq).put("type", type)
         .put("at", java.time.Instant.ofEpochMilli(NOW_MS - 10_000_000L + seq * 1_000L).toString())
     private fun message(seq: Int, text: String = "Line $seq", run: String? = null, id: String = "m-$seq") = line(seq, "item.completed").apply { run?.let { put("runId", it) } }

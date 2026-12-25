@@ -96,7 +96,10 @@ internal class LiveGoatCoreClientOutboxSync(
     }
 
     /** How the pages of a thread are asked for. */
-    internal fun routeOf(scoped: HostScopedThreadId): Pair<String?, JSONObject?> = relayRoutes[scoped.compositeId] ?: transportAndMachineOf(scoped)
+    internal fun routeOf(scoped: HostScopedThreadId): Pair<String?, JSONObject?> {
+        val listed = transportAndMachineOf(scoped)
+        return relayRoutes[scoped.compositeId]?.takeUnless { openLoader.isAttached(listed.first) } ?: listed
+    }
 
     fun resolveScopedThreadId(rawThreadId: String): HostScopedThreadId {
         fun canonicalizeRemote(remote: MobileWireFfi.ParsedRemoteThreadId): HostScopedThreadId {
@@ -430,8 +433,8 @@ internal class LiveGoatCoreClientOutboxSync(
         AppliedPage(isShown = !fromBaselineCache || appliedBaseline, keptOlder = keepsOlder)
     }
 
-    /** Puts a page into the middle of the thread, where a replay left lines out. It ends right before line [before]. */
-    internal fun mergeMissingPage(scoped: HostScopedThreadId, page: ParsedThreadPage, before: Long) {
+    /** Puts a page into the middle of the thread, where a replay left lines out. It has the lines from [first] up to the one before [before]. */
+    internal fun mergeMissingPage(scoped: HostScopedThreadId, page: ParsedThreadPage, first: Long, before: Long) {
         for (item in page.items) {
             item.approval?.approvalId?.let { frames.recordThreadRequestTarget(it, scoped.environmentId, scoped.threadId) }
             item.attachments.forEach { frames.recordAttachmentThread(scoped.environmentId, scoped.threadId, it.id) }
@@ -439,9 +442,11 @@ internal class LiveGoatCoreClientOutboxSync(
         val written = frames.threadFrames.live.logHolds(scoped.compositeId, page.items)
         updateThread(scoped.compositeId) { current ->
             current.copy(
-                items = LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(current.withoutRows(written).items, page.items.asReversed()),
+                items = ThreadPageMerge.withKnownAnswers(
+                    LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(current.withoutRows(written).items, page.items.asReversed()), scoped.threadId,
+                ),
                 runBoundaries = ThreadPageMerge.olderRuns(current.runBoundaries, page.runBoundaries, current.isStreaming, clockMs()),
-                gaps = current.gaps.without(page.oldestSeq ?: before, before - 1),
+                gaps = current.gaps.without(first, before - 1),
             )
         }
     }
@@ -449,6 +454,11 @@ internal class LiveGoatCoreClientOutboxSync(
     /** The lines after [after] and before [before] are all here, or the computer has none there. */
     internal fun closeGap(scopedId: String, after: Long, before: Long) =
         updateThread(scopedId) { shown -> shown.gaps.without(after + 1, before - 1).let { if (it === shown.gaps) shown else shown.copy(gaps = it) } }
+
+    /** Whether somebody still reads the lines that [hole] misses. */
+    internal fun markGaps(scopedId: String, hole: LiveThreadCoverage.Hole, isStuck: Boolean) = updateThread(scopedId) { shown ->
+        shown.copy(gaps = shown.gaps.map { if (it.after >= hole.after && it.before <= hole.before) it.copy(isStuck = isStuck) else it })
+    }
 
     /** Nothing is missing any more, except where pages of the thread are still being read. */
     internal fun closeFilledGaps(scopedId: String) = updateThread(scopedId) { shown ->

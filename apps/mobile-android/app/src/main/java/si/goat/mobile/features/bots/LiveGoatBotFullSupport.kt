@@ -322,7 +322,7 @@ internal object LiveGoatBotFullSupport {
                 }
                 ThreadMessageKind.SYSTEM -> {
                     if (isHistoryGapId(item.id)) {
-                        projected.add(GoatBotEntry.Event(item.id, "", ts, isNotice = true))
+                        projected.add(GoatBotEntry.Event(item.id, item.body, ts, isNotice = true))
                         continue
                     }
                     if (item.source == "fixed" && item.stallNotice == null && item.body.isNotBlank()) {

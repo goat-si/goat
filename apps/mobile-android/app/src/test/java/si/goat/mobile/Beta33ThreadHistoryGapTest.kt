@@ -135,6 +135,55 @@ class Beta33ThreadHistoryGapTest : Beta22ThreadSteerSyncHarness() {
 
     @Test
     fun aReplyAndItsCopyOnTwoPagesShowOnce() = open { bridge, client ->
+        copiesShowOnce(bridge, client)
+    }
+
+    @Test
+    fun aSecondReplayDoesNotForgetTheFirstGap() = open { bridge, client ->
+        loaded(bridge)
+        fun replay(seqs: IntRange) {
+            // Without a place to go on from, the computer sends the newest lines and does not say what it left out.
+            client.runtime.frames.coverage.subscribes(thread, hasCursor = false)
+            bridge.emitInboundFrame(HUB, "", JSONObject().put("type", "thread_event_batch").put("threadId", raw).put("lines", JSONArray(seqs.map(::line))).toString())
+            runCurrent()
+        }
+        replay(1_301..1_310)
+        replay(1_601..1_610)
+        assertEquals("Both are marked", 2, client.now().gaps.size)
+        fillGaps(bridge)
+        assertEquals((1_610 downTo 901).map { "Line $it" }, client.texts())
+        assertEquals(0, client.now().gaps.size)
+    }
+
+    @Test
+    fun aLineThatIsTooLargeDoesNotHoldUpTheRestOfAGap() = open { bridge, client ->
+        loaded(bridge)
+        refresh(bridge, page(1_171..1_200))
+        // A page always has its first line, so it is only too large when that line alone is.
+        fillGaps(bridge) { read ->
+            val newest = read.before().toInt() - 1
+            if (newest == 1_100) null else page(maxOf(1_101.takeIf { newest > 1_100 } ?: 1, newest + 1 - read.limit())..newest)
+        }
+        val expected = (1_200 downTo 901).map { if (it == 1_100) "This message is too large to load here." else "Line $it" }
+        assertEquals(expected, client.texts())
+        assertEquals(0, client.now().gaps.size)
+    }
+
+    @Test
+    fun aLineTheComputerCannotReadDoesNotEndAGap() = open { bridge, client ->
+        loaded(bridge)
+        refresh(bridge, page(1_171..1_200))
+        fillGaps(bridge) { read ->
+            val newest = read.before().toInt() - 1
+            if (newest == 1_100) """{"threadId":"$raw","hasMore":true,"lines":[]}"""
+            else page(maxOf(1_101.takeIf { newest > 1_100 } ?: 1, newest + 1 - read.limit())..newest)
+        }
+        // The last page goes one line further than the gap.
+        assertEquals("Everything but that one line", ((1_200 downTo 900) - 1_100).map { "Line $it" }, client.texts())
+        assertEquals(0, client.now().gaps.size)
+    }
+
+    private fun TestScope.copiesShowOnce(bridge: FakeNativeClientBridge, client: LiveGoatCoreClient) {
         fun reply(seq: Int) = line(seq).put("runId", "run-1").apply { getJSONObject("item").put("text", "The answer") }
         fun copy(seq: Int) = JSONObject().put("seq", seq).put("type", "user.notified").put("at", AT).put("runId", "run-1").put("kind", "result").put("text", "The answer")
         bridge.answer(bridge.newestReads().single(), page(listOf(copy(971)) + (972..1_000).map(::line)))
@@ -209,12 +258,16 @@ class Beta33ThreadHistoryGapTest : Beta22ThreadSteerSyncHarness() {
         runCurrent()
     }
 
-    /** Answers what is asked about the lines in between, until nothing is asked any more. */
-    private fun TestScope.fillGaps(bridge: FakeNativeClientBridge) {
+    /** Answers what is asked about the lines in between, until nothing is asked any more. Null stands for an answer that is too large. */
+    private fun TestScope.fillGaps(
+        bridge: FakeNativeClientBridge,
+        answer: (FakeNativeClientBridge.SentRpc) -> String? = { read -> page(maxOf(1L, read.before() - read.limit()).toInt() until read.before().toInt()) },
+    ) {
         repeat(80) {
             val read = bridge.reads().firstOrNull { it.requestId !in answered && it.before() < 1_000_000L } ?: return
-            bridge.answer(read, page(maxOf(1L, read.before() - read.limit()).toInt() until read.before().toInt()))
-            advanceTimeBy(10)
+            val json = answer(read)
+            if (json != null) bridge.answer(read, json) else bridge.refuse(read, "payload_too_large")
+            advanceTimeBy(if (json != null) 10 else 6_000)
             runCurrent()
         }
     }
@@ -233,6 +286,14 @@ class Beta33ThreadHistoryGapTest : Beta22ThreadSteerSyncHarness() {
         emitChange(NativeClientChange(
             kind = NativeChangeKind.RPC_RESPONSE_RECEIVED, environmentId = request.environmentId, requestId = request.requestId, method = request.method,
             ok = true, resultJson = json, revision = ++revision,
+        ))
+    }
+
+    private fun FakeNativeClientBridge.refuse(request: FakeNativeClientBridge.SentRpc, code: String) {
+        answered += request.requestId
+        emitChange(NativeClientChange(
+            kind = NativeChangeKind.RPC_RESPONSE_RECEIVED, environmentId = request.environmentId, requestId = request.requestId, method = request.method,
+            ok = false, resultJson = null, errorCodeText = code, errorMessage = code, revision = ++revision,
         ))
     }
 
