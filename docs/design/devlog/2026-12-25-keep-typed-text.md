@@ -1,6 +1,6 @@
 # Typed text stays until it is sent or thrown away
 
-Branch `fix/sweep-keep-typed-text`, base `696a6fb18ce`, code complete at `0a8c0ebcfa9`.
+Branch `fix/sweep-keep-typed-text`, base `696a6fb18ce`, code complete at `8a2e0e30e66`.
 
 ## Decision
 
@@ -11,6 +11,8 @@ and thing (`keptPlace`) for one owner (`keptOwner`), in memory only.
 - Secret values never enter the store. The MCP server form can hold credentials, so it asks before it closes.
 - An edit remembers the saved text it began from. When that changed, the form says so and the person chooses.
 - An open thread that is gone asks the host where it is (`locate_thread`) before the app says that it was deleted.
+- That page takes the focus the composer lost to its heading. Images and files stay with the old thread, and the page says
+  how many before the person goes on.
 
 ## Proof
 
@@ -22,4 +24,5 @@ and thing (`keptPlace`) for one owner (`keptOwner`), in memory only.
 
 - Connect `keptOwner` to the owner scope of `fix/keep-text-over-host-restart` after it lands, and carry over what was typed
   before the account was confirmed.
+- The files that stay with a deleted thread still count as unsent for the update restart until the app is reloaded.
 - NOT RUN: a real host restart, a second real device, the packaged desktop app.
