@@ -117,6 +117,19 @@ final class Build33PadAppearanceTests: XCTestCase {
         }
     }
 
+    /// In the list column of a portrait iPad a value beside its title was cut to "Syst…". It takes a line of its own there.
+    func testASettingsValueWithoutRoomBesideItsTitleGetsItsOwnLine() {
+        func height(_ value: String?, width: CGFloat) -> CGFloat {
+            let row = SettingsHubRow(
+                id: "language", symbol: "globe", title: "Language", value: value, request: SettingsRouteRequest(.settingsLanguage)
+            )
+            return UIHostingController(rootView: SettingsHubRowButton(row: row) {})
+                .sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        }
+        XCTAssertEqual(height("System default", width: 360), height(nil, width: 360), accuracy: 1, "both fit on one line")
+        XCTAssertGreaterThan(height("System default", width: 190), height(nil, width: 190) + 10, "the value moves below")
+    }
+
     // MARK: - Checks
 
     private func expectSwitches(_ screen: Screen, size: CGSize, _ name: String) async throws {
