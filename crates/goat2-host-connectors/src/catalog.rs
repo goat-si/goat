@@ -163,7 +163,7 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
         microsoft_365(
             TEAMS,
             "Microsoft Teams",
-            "Read teams, channels and chats, and send messages a person approves. Work or school accounts only.",
+            "Read teams, channels and chats, and send messages. Sending needs your approval unless you change that. Work or school accounts only.",
         ),
         // --- Google Workspace Official Remote MCP (6) ---
         StarterCatalogEntry {
@@ -469,7 +469,7 @@ pub fn declarative_templates() -> Vec<StarterCatalogEntry> {
             WEBHOOK,
             "Outgoing webhook",
             DeclarativeRecipeKind::InboundOutboundWebhook,
-            "Post signed JSON events to one address. A person approves each event.",
+            "Post signed JSON events to one address. Sending needs your approval unless you change that.",
             "Needs a public https address without a secret in it. To receive events, use a routine with a webhook trigger.",
         ),
         template(

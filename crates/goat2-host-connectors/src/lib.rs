@@ -4,6 +4,7 @@
 //! via L4 `goat2-host-ports` so `goat2-host-core` adds 0 internal dependencies and 0 `Inner` fields.
 
 pub mod auto_review;
+mod card_text;
 pub mod catalog;
 pub mod declarative;
 pub mod google_ledger;

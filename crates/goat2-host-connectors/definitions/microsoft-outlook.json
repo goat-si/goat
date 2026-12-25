@@ -560,6 +560,7 @@
       },
       "response": {
         "fields": {
+          "changeKey": "$.changeKey",
           "draftId": "$.id",
           "isDraft": "$.isDraft",
           "sender": "$.from.emailAddress.address",

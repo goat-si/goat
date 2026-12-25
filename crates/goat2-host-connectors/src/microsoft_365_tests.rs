@@ -142,6 +142,7 @@ fn an_agent_cannot_install_under_a_declarative_or_reserved_id() {
 
 fn outlook_draft(attachments: serde_json::Value) -> serde_json::Value {
     json!({
+        "changeKey": "v1",
         "sender": "team@contoso.com",
         "toRecipients": ["a@example.com"],
         "bccRecipients": ["hidden@example.com"],
@@ -202,4 +203,45 @@ fn a_draft_with_unread_attachments_is_not_sent() {
         1,
     );
     assert!(refused.is_err(), "{refused:?}");
+}
+
+/// Servers of other makers that happen to be called Outlook have no attachment list and no version to show.
+#[test]
+fn another_makers_outlook_server_keeps_sending_drafts() {
+    let draft = json!({ "to": ["a@example.com"], "subject": "Hi", "body": "Text" });
+    let build = |id: &str| {
+        ConnectorService::build_effective_email_payload_verified(
+            id,
+            "default",
+            "send_draft",
+            &json!({ "draftId": "d1", "mailbox": "x@contoso.com" }),
+            Some(&draft),
+            1,
+        )
+    };
+    assert!(build("acme-outlook").is_ok());
+    assert!(build("microsoft-outlook").is_err());
+    // Gmail has no shared mailboxes and never gets the argument, so its card does not claim one.
+    assert_eq!(build("gmail").unwrap().from_label, "default");
+}
+
+/// An edit that is taken back leaves the same text and another version.
+#[test]
+fn a_draft_edited_and_restored_is_not_the_approved_one() {
+    let hash = |version: &str| {
+        let mut draft = outlook_draft(json!([{ "name": "a", "contentBytes": "aGk=" }]));
+        draft["changeKey"] = json!(version);
+        ConnectorService::build_effective_email_payload_verified(
+            "microsoft-outlook",
+            "default",
+            "send_draft",
+            &json!({ "draftId": "d1" }),
+            Some(&draft),
+            1,
+        )
+        .unwrap()
+        .effective_payload_hash()
+    };
+    assert_eq!(hash("v1"), hash("v1"));
+    assert_ne!(hash("v1"), hash("v3"));
 }

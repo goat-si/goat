@@ -181,4 +181,12 @@ fn gate_3_refuses_a_manifest_without_repeating_its_values() {
     );
     let twice = r#"{"schemaVersion":1,"schemaVersion":1}"#;
     assert_eq!(read(twice.as_bytes()).code, "invalid_manifest");
+    // Also where serde would keep the last one without a word.
+    let shown_twice = sample(PUBLIC).to_string().replacen(
+        "\"state\":\"{{state}}\"",
+        "\"state\":\"a\",\"state\":\"{{state}}\"",
+        1,
+    );
+    assert_ne!(shown_twice, sample(PUBLIC).to_string());
+    assert_eq!(read(shown_twice.as_bytes()).code, "duplicate_key");
 }

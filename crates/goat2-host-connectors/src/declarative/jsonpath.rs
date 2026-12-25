@@ -146,7 +146,7 @@ mod tests {
             "@odata.nextLink": "n",
             "odd key": true
         });
-        assert_eq!(pick("$", &v), [v.clone()]);
+        assert_eq!(pick("$", &v), std::slice::from_ref(&v));
         assert_eq!(pick("$.value[*].id", &v), [json!(1), json!(2)]);
         assert_eq!(pick("$.value[1].id", &v), [json!(2)]);
         assert_eq!(pick("$.value[*].from.address", &v), [json!("a")]);

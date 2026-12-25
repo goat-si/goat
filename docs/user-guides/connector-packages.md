@@ -21,7 +21,7 @@ An app for one organization only also needs its tenant ID, given at install as `
 
 A package is a `.zip` of at most 1 MiB with `connector.json` at the top. `README.md`, `LICENSE` and `icon.png` are allowed beside it, nothing else.
 
-1. `POST /api/connectors/import` with the file shows what it would add: the address, each tool with its method and path, the secrets it needs, and bots that already have access under its ID. Nothing is installed.
+1. `POST /api/connectors/import` with the file shows its whole definition, with every request and all fixed values in it, and the bots that could use it right away. Nothing is installed.
 2. `POST /api/connectors/import?install=<packageSha256>` with the same file installs it. The value comes from the preview.
 3. Save the secret it asks for. GOAT then connects it.
 
@@ -61,10 +61,10 @@ If a package is refused, the answer names the gate: `archive`, `entries`, `manif
 ```
 
 - **auth**: `none`, `bearer`, `header` (with `header`), `basic` (with `username`) or `hmac`. The secret itself is never in the file.
-- **effect**: `read` needs GET and a name such as `list_`, `get_` or `search_`. `external_send` reaches other people and needs a name such as `send_message` or `publish_`. If an input says who receives it, name that input in `target`. DELETE needs `destructive`. Everything else is `write`.
+- **effect**: `read` runs without asking, so only use it for requests that change nothing. It needs GET and a name such as `list_`, `get_` or `search_`. `external_send` reaches other people and needs a name such as `send_message` or `publish_`. If an input says who receives it, name that input in `target`. DELETE needs `destructive`. Everything else is `write`.
 - **input**: `string`, `integer`, `number`, `boolean`, `string_list` or `object`, with `required`, `default`, `enum` and the formats `email` and `path`. Every input must be used in the request.
 - **placeholders**: `{{name}}` puts an input into the path, the query or the body. An optional input that is missing leaves its query parameter or field out. `{"$each": "names", "value": {"name": "{{item}}"}}` makes one entry for each item of a `string_list`.
 - **request**: `queryFrom` names an `object` input whose entries become query parameters of a GET. `alternatePath` with `when` and `path` is used when that optional input is given. A body is `json` or `html`.
 - **response**: JSONPath with names, indexes and `[*]`. Without it the answer is returned as it is.
 
-A request may be 1 MiB and an answer 4 MiB, within 30 seconds. GOAT does not follow redirects.
+A request may be 1 MiB and an answer 4 MiB, within 30 seconds. GOAT does not follow redirects, and refuses headers and parameters that turn a request into another one, such as `X-HTTP-Method-Override` and `_method`.

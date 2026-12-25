@@ -699,6 +699,23 @@ async fn post_install(
     let taken = import::configured_servers(&s);
     if find_catalog_entry(&req.preset_id).is_some_and(|e| e.tier == ConnectorTier::Tier2Declarative)
     {
+        if req
+            .machine_id
+            .as_deref()
+            .is_some_and(|m| !m.trim().is_empty())
+        {
+            return finish(
+                &s,
+                &headers,
+                json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({
+                        "code": "machine_not_supported",
+                        "message": "This connector runs on the machine it is installed on. Install it from that machine.",
+                    }),
+                ),
+            );
+        }
         let config = req.config.unwrap_or_default();
         let response = match svc.install_builtin(&req.preset_id, &config, &taken) {
             Ok(record) => import::register(&s, &svc, record).await,
@@ -1070,15 +1087,15 @@ async fn post_uninstall(
             ),
         );
     }
-    // The saved secrets go before the record that knows their names.
-    let declarative = svc
-        .registry
-        .get(&req.connector_id)
-        .is_some_and(|rec| rec.tier == ConnectorTier::Tier2Declarative);
-    let vault_keys = svc.declarative_vault_keys(&req.connector_id);
-    if !vault_keys.is_empty()
+    // A record that cannot be read may have been a declarative one, so its secrets and package go too.
+    let declarative = svc.registry.is_corrupt(&req.connector_id)
+        || svc
+            .registry
+            .get(&req.connector_id)
+            .is_some_and(|rec| rec.tier == ConnectorTier::Tier2Declarative);
+    if declarative
         && let Some(api) = s.host.mcp_oauth_api()
-        && let Err(code) = api.remove_sealed_connector_secrets(&vault_keys)
+        && let Err(code) = api.remove_connector_install_secrets(&req.connector_id)
     {
         return finish(
             &s,

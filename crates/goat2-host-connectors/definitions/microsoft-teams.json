@@ -3,7 +3,7 @@
   "id": "microsoft-teams",
   "displayName": "Microsoft Teams",
   "version": "1.0.0",
-  "description": "Teams, channels and chats through Microsoft Graph. A person approves each message.",
+  "description": "Teams, channels and chats through Microsoft Graph. Sending needs your approval unless you change that.",
   "baseUrl": "https://graph.microsoft.com/v1.0",
   "auth": {
     "type": "microsoft",

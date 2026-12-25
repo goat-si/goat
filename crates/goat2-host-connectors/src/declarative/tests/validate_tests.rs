@@ -272,3 +272,42 @@ async fn the_example_of_the_user_guide_can_be_imported() {
     let record = install(&service, &example).await.expect("installed");
     assert_eq!(record.id, "acme-tickets");
 }
+
+/// WordPress and others run a GET as a DELETE when one of these says so.
+#[test]
+fn a_request_cannot_be_turned_into_another_one() {
+    let refused = |value: Value| code(&value).1;
+    for name in [
+        "X-HTTP-Method-Override",
+        "x-http-method",
+        "X-Method-Override",
+        "X-Original-URL",
+        "X-Rewrite-URL",
+    ] {
+        assert_eq!(
+            refused(with("/headers", json!({ name: "DELETE" }))),
+            "header_not_allowed",
+            "{name}"
+        );
+        let auth = json!({ "type": "header", "header": name, "secret": "api_key" });
+        assert_eq!(refused(with("/auth", auth)), "header_not_allowed", "{name}");
+    }
+    let tool = |request: Value| {
+        let get = request["method"] == "GET";
+        let (name, effect) = if get {
+            ("get_ticket", "read")
+        } else {
+            ("update_ticket", "write")
+        };
+        with(
+            "/tools",
+            json!([{ "name": name, "description": "d", "effect": effect, "request": request }]),
+        )
+    };
+    let query = json!({ "method": "GET", "path": "/p", "query": { "_method": "DELETE" } });
+    assert_eq!(refused(tool(query)), "request_override");
+    let body = json!({ "method": "POST", "path": "/p", "body": { "json": { "a": [{ "_method": "DELETE" }] } } });
+    assert_eq!(refused(tool(body)), "request_override");
+    let named = json!({ "method": "GET", "path": "/p", "query": { "method": "photos.search" } });
+    assert_eq!(check(&tool(named)), Ok(()));
+}

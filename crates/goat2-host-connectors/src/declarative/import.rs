@@ -3,9 +3,10 @@
 use std::collections::BTreeSet;
 use std::io::{Cursor, Read as _};
 
-use serde::Serialize;
+use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 
-use super::manifest::{AuthSpec, ConnectorDefinition, HttpMethod, SecretSlot, ToolEffect};
+use super::manifest::ConnectorDefinition;
 use super::store::{Connector, sha256_hex};
 use super::validate::{Author, validate_manifest};
 use super::{Gate, Refusal};
@@ -23,57 +24,19 @@ const ALLOWED_NAMES: [&str; 4] = [MANIFEST_NAME, "README.md", "LICENSE", "icon.p
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportPreview {
-    pub id: String,
-    pub display_name: String,
-    pub version: String,
-    pub description: String,
-    pub base_url: String,
+    /// The whole definition, so nothing the requests will hold can be left out of what is shown.
+    pub definition: ConnectorDefinition,
     pub host: String,
-    /// How the connector signs in, without any value.
-    pub sign_in: AuthSpec,
-    pub secrets: Vec<SecretSlot>,
-    pub tools: Vec<ToolPreview>,
     /// The install must name this digest, so what is installed is what was shown.
     pub package_sha256: String,
     pub passed_gates: Vec<Gate>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolPreview {
-    pub name: String,
-    pub description: String,
-    pub effect: ToolEffect,
-    pub method: HttpMethod,
-    pub path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub alternate_path: Option<String>,
-}
-
 impl ImportPreview {
     pub fn new(connector: &Connector, package_sha256: String) -> Self {
-        let d = &connector.definition;
         Self {
-            id: d.id.clone(),
-            display_name: d.display_name.clone(),
-            version: d.version.clone(),
-            description: d.description.clone(),
-            base_url: d.base_url.clone(),
+            definition: connector.definition.clone(),
             host: connector.host(),
-            sign_in: d.auth.clone(),
-            secrets: d.secrets.clone(),
-            tools: d
-                .tools
-                .iter()
-                .map(|t| ToolPreview {
-                    name: t.name.clone(),
-                    description: t.description.clone(),
-                    effect: t.effect,
-                    method: t.request.method,
-                    path: t.request.path.clone(),
-                    alternate_path: t.request.alternate_path.as_ref().map(|a| a.path.clone()),
-                })
-                .collect(),
             package_sha256,
             passed_gates: vec![
                 Gate::Archive,
@@ -112,8 +75,63 @@ pub fn read_archive(bytes: &[u8]) -> Result<(ConnectorDefinition, String), Refus
             ),
         )
     })?;
+    if serde_json::from_str::<UniqueKeys>(text).is_err() {
+        return Err(Refusal::new(
+            Gate::Manifest,
+            "duplicate_key",
+            "connector.json has the same name twice in one object, so readers could disagree about it.",
+        ));
+    }
     validate_manifest(&definition, Author::Person)?;
     Ok((definition, sha256_hex(bytes)))
+}
+
+/// JSON in which no object has a name twice. serde keeps the last of two entries of a map without a word.
+struct UniqueKeys;
+
+impl<'de> Deserialize<'de> for UniqueKeys {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Walk;
+        impl<'de> Visitor<'de> for Walk {
+            type Value = UniqueKeys;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON")
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<UniqueKeys, E> {
+                Ok(UniqueKeys)
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<UniqueKeys, E> {
+                Ok(UniqueKeys)
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<UniqueKeys, E> {
+                Ok(UniqueKeys)
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<UniqueKeys, E> {
+                Ok(UniqueKeys)
+            }
+            fn visit_str<E>(self, _: &str) -> Result<UniqueKeys, E> {
+                Ok(UniqueKeys)
+            }
+            fn visit_unit<E>(self) -> Result<UniqueKeys, E> {
+                Ok(UniqueKeys)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<UniqueKeys, A::Error> {
+                while seq.next_element::<UniqueKeys>()?.is_some() {}
+                Ok(UniqueKeys)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<UniqueKeys, A::Error> {
+                let mut seen = BTreeSet::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if !seen.insert(key) {
+                        return Err(A::Error::custom("duplicate key"));
+                    }
+                    map.next_value::<UniqueKeys>()?;
+                }
+                Ok(UniqueKeys)
+            }
+        }
+        deserializer.deserialize_any(Walk)
+    }
 }
 
 fn kind(error: &serde_json::Error) -> String {

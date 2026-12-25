@@ -447,3 +447,27 @@ fn the_written_record_reads_back_whole() {
         assert!(read == original);
     }
 }
+
+#[test]
+fn the_secrets_of_one_connector_are_deleted_by_their_beginning() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = McpOAuthTokenStore::open(dir.path()).unwrap();
+    for key in [
+        "connector-install-acme_1-key",
+        "connector-install-acme_2-key",
+        "connector-install-acme-2_1-key",
+        "gmail",
+    ] {
+        store.save_sealed_connector_secret(key, b"value").unwrap();
+    }
+    assert_eq!(store.remove_sealed_connector_secrets_of("").unwrap(), 0);
+    assert_eq!(
+        store
+            .remove_sealed_connector_secrets_of("connector-install-acme_")
+            .unwrap(),
+        2
+    );
+    let there = |key: &str| store.load_sealed_connector_secret(key).unwrap().is_some();
+    assert!(!there("connector-install-acme_1-key") && !there("connector-install-acme_2-key"));
+    assert!(there("connector-install-acme-2_1-key") && there("gmail"));
+}

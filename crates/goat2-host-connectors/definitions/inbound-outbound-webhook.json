@@ -18,7 +18,7 @@
   "tools": [
     {
       "name": "publish_event",
-      "description": "Posts one event to the webhook address. A person approves each event.",
+      "description": "Posts one event to the webhook address. Sending needs your approval unless you change that.",
       "effect": "external_send",
       "input": {
         "event": {

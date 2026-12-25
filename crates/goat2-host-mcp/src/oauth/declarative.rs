@@ -10,6 +10,7 @@ use base64::Engine as _;
 use goat2_contracts::McpOAuthErrorCode;
 use goat2_host_ports::connectors::declarative::builtin::FETCH_DRAFT_TOOL;
 use goat2_host_ports::connectors::declarative::manifest::AuthSpec;
+use goat2_host_ports::connectors::declarative::store::vault_prefix;
 use goat2_host_ports::connectors::declarative::{
     Access, Connector, Credentials, DeclarativeError, DeclarativeRuntime, Exchange, PreparedCalls,
 };
@@ -19,7 +20,7 @@ use super::McpOAuthBroker;
 
 /// A request that passed every check, for either kind of connector.
 pub(super) enum Prepared {
-    Http(reqwest::Client, reqwest::Request),
+    Http(reqwest::Client, Box<reqwest::Request>),
     Declarative(PreparedCalls),
 }
 
@@ -44,23 +45,40 @@ impl McpOAuthBroker {
         }
     }
 
-    /// Deletes saved connector secrets and their redaction guards.
-    pub fn remove_sealed_connector_secrets(
-        &self,
-        slot_keys: &[String],
-    ) -> Result<(), McpOAuthErrorCode> {
-        for key in slot_keys {
-            self.store
-                .remove_sealed_connector_secret(key)
-                .map_err(super::flow::map_store_error)?;
-            let mut guards = self
-                .live_redaction_guards
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            guards.remove(&format!("vault:{key}"));
-            guards.remove(&format!("vault:{key}:basic"));
-        }
+    /// Deletes every saved secret of connector `server`, of this and earlier installations, with its redaction guards.
+    pub fn remove_connector_install_secrets(&self, server: &str) -> Result<(), McpOAuthErrorCode> {
+        let prefix = vault_prefix(server);
+        self.store
+            .remove_sealed_connector_secrets_of(&prefix)
+            .map_err(super::flow::map_store_error)?;
+        let guarded = format!("vault:{prefix}");
+        self.live_redaction_guards
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|name, _| !name.starts_with(&guarded));
         Ok(())
+    }
+
+    /// Waits until no other call changes anything through declarative connector `server`, and keeps it so while the
+    /// guard lives. A draft is checked and sent under one guard, so no call through GOAT can edit it in between.
+    /// `None` when `payload` changes nothing or `server` is not declarative.
+    pub async fn hold_connector_changes(
+        &self,
+        server: &str,
+        payload: &Value,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        let connector = self.declarative_connector(server).ok()??;
+        if !connector.changes_something(payload) {
+            return None;
+        }
+        let lock = self
+            .change_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(server.to_owned())
+            .or_default()
+            .clone();
+        Some(lock.lock_owned().await)
     }
 
     fn declarative_runtime(&self) -> DeclarativeRuntime {

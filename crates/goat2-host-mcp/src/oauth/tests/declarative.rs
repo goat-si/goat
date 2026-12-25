@@ -2,6 +2,7 @@
 //! nothing that was not sent, and a mail leaves only as the draft a person approved.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use goat2_contracts::{
     ApprovalDecisionScope, ConnectorApprovalPreview, ConnectorOnboardingState, McpOAuthClientKind,
@@ -30,6 +31,8 @@ struct Seen {
 struct Service {
     seen: Arc<Mutex<Vec<Seen>>>,
     answers: Arc<Mutex<HashMap<String, (u16, Value)>>>,
+    /// The request that is answered late.
+    slow: Arc<Mutex<String>>,
 }
 
 impl Service {
@@ -52,6 +55,9 @@ impl Service {
                         .to_owned(),
                     body: String::from_utf8_lossy(&body).into_owned(),
                 });
+                if *state.slow.lock().unwrap() == line {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                }
                 let (status, body) = state
                     .answers
                     .lock()
@@ -274,7 +280,7 @@ fn call(name: &str, arguments: Value) -> Value {
 
 fn draft(to: &str, attachments: Value) -> Value {
     json!({
-        "id": "d1", "isDraft": true, "subject": "Numbers", "hasAttachments": attachments != json!([]),
+        "id": "d1", "changeKey": "v1", "isDraft": true, "subject": "Numbers", "hasAttachments": attachments != json!([]),
         "from": { "emailAddress": { "address": "team@contoso.com" } },
         "toRecipients": [{ "emailAddress": { "address": to } }], "ccRecipients": [], "bccRecipients": [],
         "body": { "contentType": "text", "content": "Hello" }, "attachments": attachments
@@ -563,6 +569,12 @@ async fn a_draft_changed_after_the_approval_is_not_sent() {
         draft("b@example.com", json!([])),
         draft("a@example.com", file),
         json!({ "error": {} }),
+        // Edited and changed back: the same mail, but a later version.
+        {
+            let mut restored = draft("a@example.com", json!([]));
+            restored["changeKey"] = json!("v3");
+            restored
+        },
     ] {
         r.service
             .answer(line, 200, draft("a@example.com", json!([])));
@@ -577,6 +589,51 @@ async fn a_draft_changed_after_the_approval_is_not_sent() {
         "{:?}",
         r.service.lines()
     );
+}
+
+/// Between the last check of a draft and its send, an agent's edit has to wait.
+#[tokio::test]
+async fn an_edit_cannot_slip_between_the_check_and_the_send() {
+    let r = rig().await;
+    r.microsoft(OUTLOOK).await;
+    let (get, send, edit) = (
+        "GET /v1.0/me/messages/d1",
+        "POST /v1.0/me/messages/d1/send",
+        "PATCH /v1.0/me/messages/d1",
+    );
+    r.service
+        .answer(get, 200, draft("a@example.com", json!([])));
+    r.service.answer(send, 202, Value::Null);
+    let (_, held) = r
+        .post(OUTLOOK, &call("send_draft", json!({ "draftId": "d1" })))
+        .await;
+    r.service.seen.lock().unwrap().clear();
+    *r.service.slow.lock().unwrap() = get.to_owned();
+    let update = call("update_draft", json!({ "draftId": "d1", "body": "other" }));
+    let edited = async {
+        while r.service.lines().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        r.post(OUTLOOK, &update).await
+    };
+    let (sent, (status, _)) = tokio::join!(r.send_approved(&held), edited);
+    sent.unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(r.service.lines(), [get, send, edit]);
+}
+
+/// The key is deleted by the connector's ID, so a damaged package cannot leave it behind.
+#[tokio::test]
+async fn secrets_go_with_a_connector_whose_package_is_gone() {
+    let r = rig().await;
+    r.rest().await;
+    let key = r.svc.vault_key(REST, "api_key").unwrap();
+    let saved = || r.e.broker.store.load_sealed_connector_secret(&key).unwrap();
+    assert!(saved().is_some());
+    let package = format!("connector-packages/{REST}.json");
+    std::fs::remove_file(r.e.dir.path().join(package)).unwrap();
+    r.e.broker.remove_connector_install_secrets(REST).unwrap();
+    assert!(saved().is_none());
 }
 
 #[tokio::test]

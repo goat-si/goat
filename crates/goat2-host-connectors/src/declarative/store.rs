@@ -44,6 +44,12 @@ impl PackageSource {
     }
 }
 
+/// The beginning of the stored name of every secret of any installation of connector `id`, so they can be deleted also
+/// when the package that names them is gone. An ID has no underscore, so no other ID gives the same beginning.
+pub fn vault_prefix(id: &str) -> String {
+    format!("connector-install-{id}_")
+}
+
 /// An installed definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -65,16 +71,8 @@ impl Connector {
 
     /// The name a secret of this installation is stored under.
     pub fn vault_key(&self, slot: &str) -> String {
-        format!("connector-install-{}-{slot}", self.installation_id)
-    }
-
-    /// The names of every secret this installation may have stored.
-    pub fn vault_keys(&self) -> Vec<String> {
-        self.definition
-            .secrets
-            .iter()
-            .map(|s| self.vault_key(&s.name))
-            .collect()
+        let prefix = vault_prefix(&self.definition.id);
+        format!("{prefix}{}-{slot}", self.installation_id)
     }
 
     pub fn host(&self) -> String {

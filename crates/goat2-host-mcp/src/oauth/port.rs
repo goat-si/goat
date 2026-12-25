@@ -79,11 +79,16 @@ impl McpOAuthApi for McpOAuthBroker {
         McpOAuthBroker::save_sealed_connector_secret(self, slot_key, plaintext)
     }
 
-    fn remove_sealed_connector_secrets(
+    fn remove_connector_install_secrets(&self, server: &str) -> Result<(), McpOAuthErrorCode> {
+        McpOAuthBroker::remove_connector_install_secrets(self, server)
+    }
+
+    async fn hold_connector_changes(
         &self,
-        slot_keys: &[String],
-    ) -> Result<(), McpOAuthErrorCode> {
-        McpOAuthBroker::remove_sealed_connector_secrets(self, slot_keys)
+        server: &str,
+        payload: &serde_json::Value,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        McpOAuthBroker::hold_connector_changes(self, server, payload).await
     }
 
     async fn verify_connector(&self, server: &str) -> Result<(), String> {

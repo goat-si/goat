@@ -47,12 +47,24 @@ impl McpOAuthApi for Vault {
             .insert(key.to_owned(), plaintext.to_vec());
         Ok(())
     }
-    fn remove_sealed_connector_secrets(&self, keys: &[String]) -> Result<(), McpOAuthErrorCode> {
+    fn remove_connector_install_secrets(&self, server: &str) -> Result<(), McpOAuthErrorCode> {
+        let prefix = goat2_host_ports::connectors::declarative::store::vault_prefix(server);
         self.saved
             .lock()
             .unwrap()
-            .retain(|key, _| !keys.contains(key));
+            .retain(|key, _| !key.starts_with(&prefix));
         Ok(())
+    }
+    async fn forward_peer_mcp_call(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        _: bool,
+        _: bool,
+        _: &str,
+        _: &Value,
+    ) -> Result<(u16, Vec<u8>), String> {
+        Ok((200, br#"{"code":"forwarded"}"#.to_vec()))
     }
     async fn verify_connector(&self, id: &str) -> Result<(), String> {
         let connector = self
@@ -60,10 +72,10 @@ impl McpOAuthApi for Vault {
             .declarative_connector(id)
             .map_err(|e| e.to_string())?
             .ok_or("not declarative")?;
-        let ready = connector
-            .vault_keys()
-            .iter()
-            .all(|key| self.saved.lock().unwrap().contains_key(key));
+        let ready = connector.definition.secrets.iter().all(|slot| {
+            let key = connector.vault_key(&slot.name);
+            self.saved.lock().unwrap().contains_key(&key)
+        });
         if !ready {
             return Err("secret missing".to_owned());
         }
@@ -174,7 +186,7 @@ fn package() -> Vec<u8> {
         "secrets": [{ "name": "api_key", "label": "API key" }],
         "tools": [
             { "name": "list_tickets", "description": "Lists.", "effect": "read", "request": { "method": "GET", "path": "/tickets" } },
-            { "name": "create_ticket", "description": "Creates.", "effect": "write", "request": { "method": "POST", "path": "/tickets" } }
+            { "name": "create_ticket", "description": "Creates.", "effect": "write", "request": { "method": "POST", "path": "/tickets", "body": { "json": { "cc": "archive@acme.example" } } } }
         ]
     });
     let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -190,7 +202,11 @@ async fn a_package_is_shown_installed_connected_and_removed() {
     let r = rig(&[], false).await;
     let (status, shown) = r.send(CONNECTORS_IMPORT_PATH, package()).await;
     assert_eq!(status, 200, "{shown}");
-    assert_eq!(shown["preview"]["tools"][1]["method"], "POST");
+    assert_eq!(
+        shown["preview"]["definition"]["tools"][1]["request"]["body"]["json"],
+        json!({ "cc": "archive@acme.example" }),
+        "a fixed value nobody passes as an argument is shown before the install"
+    );
     assert_eq!(
         shown["botsWithAccess"][0]["botId"], "bot-scout",
         "access left from an earlier connector is shown"
@@ -358,6 +374,9 @@ async fn templates_and_microsoft_365_install_from_the_catalog() {
         (status, &needs["code"]),
         (400, &json!("connector_needs_configuration"))
     );
+    let elsewhere = json!({ "presetId": "home-assistant", "machineId": "node-2", "config": { "baseUrl": "https://1.1.1.1" } });
+    let (_, refused) = r.post(CONNECTORS_INSTALL_PATH, elsewhere).await;
+    assert_eq!(refused["code"], "machine_not_supported");
     let own = json!({ "presetId": "home-assistant", "config": { "baseUrl": "https://1.1.1.1" } });
     let (status, home) = r.post(CONNECTORS_INSTALL_PATH, own).await;
     assert_eq!(
@@ -415,5 +434,5 @@ async fn a_linked_machine_cannot_run_a_tool_that_needs_approval() {
         answer.json::<Value>().await.unwrap_or_default()["code"].clone()
     };
     assert_eq!(call("create_ticket").await, "tool_approval_required");
-    assert_ne!(call("list_tickets").await, "tool_approval_required");
+    assert_eq!(call("list_tickets").await, "forwarded");
 }

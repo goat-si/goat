@@ -480,7 +480,7 @@ async fn outlook_works_in_the_own_and_in_a_shared_mailbox() {
 #[tokio::test]
 async fn the_draft_for_the_approval_card_is_complete_and_for_the_host_only() {
     let graph = json!({
-        "id": "d1", "isDraft": true, "subject": "Numbers", "hasAttachments": true,
+        "id": "d1", "changeKey": "v1", "isDraft": true, "subject": "Numbers", "hasAttachments": true,
         "from": { "emailAddress": { "name": "Team", "address": "team@contoso.com" } },
         "toRecipients": [{ "emailAddress": { "name": "A", "address": "a@example.com" } }],
         "ccRecipients": [], "bccRecipients": [{ "emailAddress": { "address": "b@example.com" } }],
@@ -540,7 +540,7 @@ async fn the_draft_for_the_approval_card_is_complete_and_for_the_host_only() {
         )
     );
     assert_eq!(
-        (mail.subject.as_str(), mail.body_text_full.as_str()),
+        (mail.subject.as_str(), mail.body_html_full.as_str()),
         ("Numbers", "<p>Hello</p>")
     );
     assert!(
@@ -552,9 +552,12 @@ async fn the_draft_for_the_approval_card_is_complete_and_for_the_host_only() {
     let mut unknown = draft.clone();
     unknown.as_object_mut().unwrap().remove("attachments");
     unknown["hasAttachments"] = json!(false);
+    let mut unversioned = draft.clone();
+    unversioned.as_object_mut().unwrap().remove("changeKey");
     let args = json!({ "draftId": "d1" });
     for broken in [
         unknown,
+        unversioned,
         json!({ "isDraft": false, "subject": "x", "attachments": [] }),
     ] {
         assert!(
@@ -631,5 +634,41 @@ async fn the_rest_template_reads_below_its_address_only() {
         .await
         .1
     );
+    // A server that honours these would delete on a GET.
+    for name in [
+        "_method",
+        "_METHOD",
+        ".method",
+        "_method[]",
+        "X-HTTP-Method-Override",
+        "x_http_method",
+    ] {
+        let arguments = json!({ "path": "posts/1", "parameters": { name: "DELETE" } });
+        assert!(
+            answer(&rest, &key, call("get_json", arguments)).await.1,
+            "{name}"
+        );
+    }
     assert_eq!(server.seen().len(), 1);
+    let named = json!({ "path": "rpc", "parameters": { "method": "photos.search" } });
+    assert!(!answer(&rest, &key, call("get_json", named)).await.1);
+}
+
+/// Without an ID there is no answer, and the gateway would spend the approval for nothing.
+#[tokio::test]
+async fn a_tool_call_without_an_id_is_refused_before_anything_is_sent() {
+    let server = TestServer::start(vec![]).await;
+    let connector = connector(sample(&server.base));
+    let mut request = call("create_ticket", json!({ "title": "t" }));
+    request.as_object_mut().unwrap().remove("id");
+    let read = call("list_tickets", json!({}));
+    for payload in [request.clone(), json!([read, request])] {
+        let refused = runtime()
+            .prepare(&connector, &secret("k"), Access::Agent, &payload)
+            .await
+            .err()
+            .expect("refused");
+        assert_eq!(refused["error"]["code"], -32600);
+    }
+    assert!(server.seen().is_empty());
 }

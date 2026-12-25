@@ -323,6 +323,14 @@ async fn handle_peer_mcp_proxy_inner(
         );
     };
     let oauth_api_opt = state.host.mcp_oauth_api();
+    // Held until the answer: a draft that is checked below is the one that is sent.
+    let _changes = match &oauth_api_opt {
+        Some(api) => {
+            api.hold_connector_changes(&connector_id, &envelope.payload)
+                .await
+        }
+        None => None,
+    };
 
     // D5 enforcement on executing peer (A1-P1-7):
     // - Permanent email deletion -> hard 403

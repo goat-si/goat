@@ -37,6 +37,7 @@ use crate::store::{FileSecretStore, SecretStore, StoreError};
 use crate::vault::VaultError;
 use crate::vault::records::{RECORD_SUFFIX, VaultCore};
 
+mod connector_secrets;
 mod injected_key;
 mod older_version;
 use injected_key::take_keychain_master_key_from_env;
@@ -675,12 +676,6 @@ impl McpOAuthTokenStore {
         let sealed = self.seal_with(connector_aad_for(slot_key), plaintext.to_vec())?;
         self.secrets
             .set(&format!("{CONNECTOR_PREFIX}{slot_key}"), &sealed)
-    }
-
-    /// Deletes a sealed connector vault secret. One that is not there is already deleted.
-    pub fn remove_sealed_connector_secret(&self, slot_key: &str) -> Result<(), StoreError> {
-        self.secrets
-            .remove(&format!("{CONNECTOR_PREFIX}{slot_key}"))
     }
 
     /// Opens a sealed connector vault secret (`sealed-<slot_key>`).

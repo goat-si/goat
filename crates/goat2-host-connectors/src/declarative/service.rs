@@ -372,20 +372,6 @@ impl ConnectorService {
             .map_err(|e| e.to_string())
     }
 
-    /// The stored names of a declarative connector's secrets, to delete them with it.
-    pub fn declarative_vault_keys(&self, id: &str) -> Vec<String> {
-        match self.registry.get(id) {
-            Some(record) if record.tier == ConnectorTier::Tier2Declarative => self
-                .packages
-                .read(id)
-                .ok()
-                .flatten()
-                .map(|connector| connector.vault_keys())
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        }
-    }
-
     /// Removes the record of a declarative connector first, then its package and saved state.
     pub fn remove_declarative(&self, id: &str) -> Result<bool, RegistryError> {
         let _one_at_a_time = self.install_lock.lock().unwrap_or_else(|e| e.into_inner());

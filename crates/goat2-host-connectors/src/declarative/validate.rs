@@ -199,6 +199,39 @@ pub fn is_entra_tenant(tenant: &str) -> bool {
         || (tenant.len() == 36 && uuid::Uuid::try_parse(tenant).is_ok())
 }
 
+/// Names servers read as "treat this request as another method or address". A GET with one of them is no longer a read,
+/// so they are refused in headers, query parameters and bodies. Servers differ in how they spell a name, so only its
+/// letters and digits count.
+pub(super) fn is_request_override(name: &str) -> bool {
+    let plain: String = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    ["methodoverride", "httpmethod", "overridemethod"]
+        .iter()
+        .any(|word| plain.contains(word))
+        || matches!(
+            plain.as_str(),
+            "xmethod" | "xoriginalurl" | "xoriginaluri" | "xoriginalmethod" | "xrewriteurl"
+        )
+        // "_method" and what a server turns into it, but not a parameter that is simply called "method".
+        || (plain == "method" && !name.eq_ignore_ascii_case("method"))
+}
+
+/// The first key anywhere in a JSON body that [is_request_override] refuses.
+fn override_key(value: &Value) -> Option<&str> {
+    match value {
+        Value::Array(items) => items.iter().find_map(override_key),
+        Value::Object(map) => map.iter().find_map(|(key, value)| {
+            is_request_override(key)
+                .then_some(key.as_str())
+                .or_else(|| override_key(value))
+        }),
+        _ => None,
+    }
+}
+
 fn check_header(name: &str, value: Option<&str>) -> Result<(), Refusal> {
     let lower = name.to_ascii_lowercase();
     let token = (1..=64).contains(&name.len())
@@ -221,7 +254,7 @@ fn check_header(name: &str, value: Option<&str>) -> Result<(), Refusal> {
     ) || ["x-goat-", "x-forwarded-", "proxy-"]
         .iter()
         .any(|p| lower.starts_with(p));
-    if !token || reserved {
+    if !token || reserved || is_request_override(name) {
         return Err(schema(
             "header_not_allowed",
             format!("The header '{name}' cannot be set."),
@@ -545,6 +578,12 @@ fn validate_request(tool: &ToolDefinition) -> Result<(), Refusal> {
                 format!("the query parameter '{key}' is not valid."),
             ));
         }
+        if is_request_override(key) {
+            return Err(at(
+                "request_override",
+                format!("'{key}' can turn the request into another one."),
+            ));
+        }
         if goat2_secret_redaction::is_secret_name(key) {
             return Err(at(
                 "credential_in_query",
@@ -580,6 +619,12 @@ fn validate_request(tool: &ToolDefinition) -> Result<(), Refusal> {
             return Err(at("invalid_body", "GET has no body.".to_owned()));
         }
         Some(BodySpec::Json(body)) => {
+            if let Some(key) = override_key(body) {
+                return Err(at(
+                    "request_override",
+                    format!("'{key}' can turn the request into another one."),
+                ));
+            }
             let inputs = template::body_inputs(body).map_err(bad_template)?;
             for name in &inputs.whole {
                 known(name)?;

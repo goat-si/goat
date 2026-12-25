@@ -476,6 +476,7 @@ impl McpOAuthBroker {
         }
         let parsed_body: Value = serde_json::from_slice(&dispatch.body_bytes)
             .map_err(|_| "Stored Draft-to-Send payload is not valid JSON.".to_owned())?;
+        let _changes = self.hold_connector_changes(server, &parsed_body).await;
         if let Some(svc) = self.connectors_service() {
             let Some(rec) = svc.registry.get(server) else {
                 return Err(format!("Connector '{server}' is no longer installed."));
@@ -977,6 +978,8 @@ async fn handle_gateway(
     // right before the request is sent upstream.
     let mut dispatch_receipts: Vec<super::gateway_tiers::DispatchReceipt> = Vec::new();
 
+    let mut held_changes = Vec::new();
+
     if let Some(ref payload) = parsed_json {
         let items: Vec<&Value> = match payload {
             Value::Array(arr) if !arr.is_empty() => arr.iter().collect(),
@@ -1200,6 +1203,9 @@ async fn handle_gateway(
                 }
             }
         }
+        // From here to the answer no other change runs through this declarative connector: the draft that is checked
+        // below is the one that is sent.
+        held_changes.extend(broker.hold_connector_changes(&server, payload).await);
         // D5 Gmail Draft->Send enforcement even at Full Access:
         // 1. P1-1: Refuse mixed JSON-RPC batches combining Draft->Send with other tool calls.
         // 2. P1-2: Resolve live draft contents host-side whenever `draftId` is referenced (fail-closed).
@@ -1923,7 +1929,7 @@ impl Upstream<'_> {
     async fn dispatch(&self, prepared: Prepared) -> Result<reqwest::Response, Response> {
         let server = &self.grant.server;
         let (client, req) = match prepared {
-            Prepared::Http(client, req) => (client, req),
+            Prepared::Http(client, req) => (client, *req),
             Prepared::Declarative(calls) => {
                 return Ok(as_upstream_response(calls.dispatch().await));
             }
@@ -1981,7 +1987,7 @@ impl Upstream<'_> {
             req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
         }
         let req = req.build().map_err(|_| unsafe_upstream())?;
-        Ok(Prepared::Http(client, req))
+        Ok(Prepared::Http(client, Box::new(req)))
     }
 }
 

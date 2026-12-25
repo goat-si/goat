@@ -79,7 +79,7 @@ pub(super) async fn post_import(
     let response = match reviewed {
         None => match svc.preview_package(&bytes, &taken).await {
             Ok(preview) => {
-                let access = bots_with_access(&s, &preview.id);
+                let access = bots_with_access(&s, &preview.definition.id);
                 json_response(
                     StatusCode::OK,
                     json!({ "preview": preview, "botsWithAccess": access }),
@@ -95,14 +95,19 @@ pub(super) async fn post_import(
     finish(&s, &headers, response)
 }
 
-/// Bots whose access to this ID is left from an earlier connector and would apply to the new one.
+/// Bots that could use the connector as soon as it is installed: through access left from an earlier connector with this
+/// ID, or because they may use every connector.
 fn bots_with_access(s: &ConnectorsHttpState, id: &str) -> Vec<Value> {
     s.host
         .bots()
         .into_iter()
         .filter(|bot| bot.archived_at.is_none())
         .filter_map(|bot| {
-            let access = bot.connectors.as_ref()?.connectors.get(id)?.access;
+            let bindings = bot.connectors.as_ref()?;
+            let access = bindings
+                .connectors
+                .get(id)
+                .map_or(bindings.default_access, |own| own.access);
             (access != ConnectorAccessLevel::Off)
                 .then(|| json!({ "botId": bot.bot_id, "name": bot.name, "access": access }))
         })

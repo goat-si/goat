@@ -105,6 +105,17 @@ impl DeclarativeRuntime {
                 "Too many calls in one request. Nothing was sent.",
             ));
         }
+        // Without an ID nobody could be told what happened, and an approval would be spent on nothing.
+        if requests.iter().any(|r| {
+            r.get("method").and_then(Value::as_str) == Some("tools/call")
+                && r.get("id").is_none_or(Value::is_null)
+        }) {
+            return Err(json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32600, "message": "A tool call needs an id. Nothing was sent." },
+            }));
+        }
         let changes = requests
             .iter()
             .filter_map(|r| called_tool(connector, r))
@@ -204,13 +215,6 @@ impl DeclarativeRuntime {
 }
 
 impl PreparedCalls {
-    /// Whether [Self::dispatch] sends anything to the service.
-    pub fn sends(&self) -> bool {
-        self.items
-            .iter()
-            .any(|item| matches!(item, Item::Call { .. }))
-    }
-
     /// Sends the calls one after the other, each at most once.
     pub async fn dispatch(self) -> Exchange {
         let mut answers = Vec::with_capacity(self.items.len());
@@ -243,6 +247,17 @@ impl PreparedCalls {
         } else {
             Exchange::Answer(finish(answers, self.batch))
         }
+    }
+}
+
+impl Connector {
+    /// Whether a JSON-RPC request or batch calls a tool that is not a read.
+    pub fn changes_something(&self, payload: &Value) -> bool {
+        let changes =
+            |r: &Value| called_tool(self, r).is_some_and(|tool| tool.effect != ToolEffect::Read);
+        payload
+            .as_array()
+            .map_or_else(|| changes(payload), |items| items.iter().any(changes))
     }
 }
 
@@ -364,6 +379,11 @@ fn build_url(
     if let Some(Value::Object(extra)) = request.query_from.as_ref().and_then(|name| args.get(name))
     {
         for (key, value) in extra {
+            if super::validate::is_request_override(key) {
+                return Err(format!(
+                    "The query parameter '{key}' can turn a read into a change, so it is not sent."
+                ));
+            }
             let value = match value {
                 Value::String(text) => text.clone(),
                 Value::Number(_) | Value::Bool(_) => value.to_string(),

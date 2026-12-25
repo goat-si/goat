@@ -18,7 +18,8 @@ async fn an_import_is_shown_first_and_installs_only_what_was_shown() {
         "a preview changes nothing"
     );
     assert_eq!(preview.host, "1.1.1.1");
-    assert_eq!(preview.tools.len(), 3);
+    // The person sees the definition itself: nothing the requests hold is left out.
+    assert_eq!(json!(preview.definition), json!(definition(sample(PUBLIC))));
     assert_eq!(preview.passed_gates.len(), 6);
 
     let mut other = sample(PUBLIC);
@@ -137,10 +138,12 @@ async fn a_reused_id_inherits_nothing() {
         .unwrap();
     service.record_declarative_surface(&first, None).unwrap();
     let key = service.vault_key("acme-tickets", "api_key").unwrap();
-    assert!(
-        !key.contains("acme"),
-        "the name of a secret has no part that another ID could also have: {key}"
-    );
+    let prefix = crate::declarative::store::vault_prefix("acme-tickets");
+    assert!(key.starts_with(&prefix), "{key}");
+    for other in ["acme", "acme-tickets-2"] {
+        let other = crate::declarative::store::vault_prefix(other);
+        assert!(!key.starts_with(&other) && !other.starts_with(&prefix));
+    }
     service
         .standing_grants
         .add_grant("default", "acme-tickets", "create_ticket", "x", None, 0)
@@ -159,10 +162,6 @@ async fn a_reused_id_inherits_nothing() {
         tool_name: "list_tickets".into(),
     };
     service.bot_read_only_allows.add(allow, None, None).unwrap();
-    assert_eq!(
-        service.declarative_vault_keys("acme-tickets"),
-        [key.clone()]
-    );
 
     assert!(service.remove_declarative("acme-tickets").unwrap());
     assert!(service.standing_grants.list_grants().is_empty());

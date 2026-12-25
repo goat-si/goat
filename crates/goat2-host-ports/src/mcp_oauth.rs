@@ -84,12 +84,18 @@ pub trait McpOAuthApi: Send + Sync + 'static {
     ) -> Result<(), McpOAuthErrorCode> {
         Err(McpOAuthErrorCode::Store)
     }
-    /// Deletes the saved secrets of a removed connector.
-    fn remove_sealed_connector_secrets(
-        &self,
-        _slot_keys: &[String],
-    ) -> Result<(), McpOAuthErrorCode> {
+    /// Deletes every saved secret of a removed declarative connector.
+    fn remove_connector_install_secrets(&self, _server: &str) -> Result<(), McpOAuthErrorCode> {
         Err(McpOAuthErrorCode::Store)
+    }
+    /// Keeps other changes through a declarative connector waiting while the guard lives, so an approved draft is
+    /// checked and sent without an edit in between. `None` when there is nothing to hold.
+    async fn hold_connector_changes(
+        &self,
+        _server: &str,
+        _payload: &serde_json::Value,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        None
     }
     /// Checks a connector after an install or a saved secret and records its tools, which connects it once a person
     /// agreed to them. The error says what is still missing.
