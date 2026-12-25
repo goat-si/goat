@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -49,6 +50,8 @@ import androidx.compose.ui.unit.times
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.richcontent.selection.SelectionBlock
+import si.goat.mobile.features.richcontent.selection.asSelectionBlock
 import kotlin.math.roundToInt
 
 private val MarkerGap = 8.dp
@@ -101,7 +104,7 @@ internal fun RichListLayout(
                     }
                 } else {
                     Text(
-                        text = if (list.ordered) "${list.start + index}." else bulletForDepth(depth),
+                        text = AnnotatedString(if (list.ordered) "${list.start + index}." else bulletForDepth(depth)).asSelectionBlock(SelectionBlock.LIST_MARKER),
                         style = markerStyle.copy(textAlign = if (list.ordered) TextAlign.End else TextAlign.Start),
                         maxLines = 1,
                         softWrap = false,

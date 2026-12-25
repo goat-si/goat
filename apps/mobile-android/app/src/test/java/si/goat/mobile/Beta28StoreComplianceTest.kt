@@ -57,7 +57,6 @@ import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.detail.ThreadControlCoordinator
 import si.goat.mobile.features.threads.detail.ThreadFeedActions
-import si.goat.mobile.features.threads.detail.ThreadMessageActionSheetHost
 import si.goat.mobile.features.threads.detail.ThreadMessageActionTarget
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
@@ -249,11 +248,11 @@ class Beta28StoreComplianceTest {
                 onRetryPending = {}, onCancelPending = {}, onEditPending = {}, onFork = null, onOpenThread = null,
                 controlCoordinator = ThreadControlCoordinator("env::one", "env", PreviewGoatCoreClient(), scope) {},
             )
-            screen({ ThreadMessageActionSheetHost(ThreadMessageActionTarget("a", item, isUser, "Hi", null), actions, { _, _ -> }, {}) }, verify)
+            screen({ MessageMenuOf(ThreadMessageActionTarget("a", item, isUser, "Hi", null), actions, { _, _ -> }) }, verify)
         }
         try {
             menu(isUser = true) {
-                assertTrue("${texts()}", has("Copy"))
+                assertTrue("${texts()}", has("복사"))
                 assertFalse("One's own message", has(REPORT))
             }
             menu(isUser = false) {

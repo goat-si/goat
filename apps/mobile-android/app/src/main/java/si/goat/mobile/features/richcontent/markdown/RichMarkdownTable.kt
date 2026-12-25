@@ -38,6 +38,7 @@ import si.goat.mobile.features.richcontent.RichContentSharing
 import si.goat.mobile.features.richcontent.code.CodeBlockFrame
 import si.goat.mobile.features.richcontent.code.CodeBlockHeaderButton
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
+import si.goat.mobile.features.richcontent.selection.SelectionBlock
 import si.goat.mobile.navigation.open
 
 @Composable
@@ -131,6 +132,7 @@ private fun TableGrid(table: RichBlock.Table, style: TextStyle) {
                                 modifier = Modifier.fillMaxWidth(),
                                 tableCell = true,
                                 inline = table.inlineRows.getOrNull(rowIndex)?.getOrNull(column),
+                                block = if (column == 0) SelectionBlock.FIRST_CELL else SelectionBlock.NEXT_CELL,
                             )
                         }
                     }

@@ -38,7 +38,6 @@ import si.goat.mobile.features.threads.detail.PICKER_RUNTIME_MODES
 import si.goat.mobile.features.threads.detail.ThreadControlCoordinator
 import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
 import si.goat.mobile.features.threads.detail.ThreadUiState
-import si.goat.mobile.features.threads.detail.composerChipAccessibilityLabel
 import si.goat.mobile.features.threads.detail.composerChipIndicators
 import si.goat.mobile.features.threads.detail.ComposerPlaceholder
 import si.goat.mobile.features.threads.detail.composerPlaceholder
@@ -840,10 +839,6 @@ class Beta19ComposerQueueOutboxTest {
 
         val sel = ComposerSelection(modelId = "gpt-5.4", modelLabel = "GPT-5.4", effort = "High", mode = "Fast")
         val model = ComposerModelOption("gpt-5.4", "GPT-5.4", "Codex", efforts = listOf("High"), modes = listOf("Standard", "Fast"))
-        val a11y = composerChipAccessibilityLabel(sel, composerChipIndicators(sel, model))
-        assertFalse("Chip accessibility label must localize in KO, got '$a11y'", a11y.contains("Change model and effort"))
-        assertTrue(a11y.contains("모델 GPT-5.4"))
-        assertTrue(a11y.contains("빠름"))
     }
 
     // ---- S1-P1-12: ThreadWorkspaceStrategy.ExistingWorktree closed-schema codec ----

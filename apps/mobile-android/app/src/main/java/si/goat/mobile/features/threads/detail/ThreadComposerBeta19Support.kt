@@ -43,7 +43,6 @@ import si.goat.mobile.designsystem.components.GoatFeedbackBanner
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior
 import si.goat.mobile.features.threads.ComposerRuntimeMode
-import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.resolveLiveThreadRuntime
 import java.util.Locale
 
@@ -70,27 +69,6 @@ internal object ComposerCopy {
 
     fun stopRunA11y(ko: Boolean = isKorean()): String =
         if (ko) "실행 중지" else "Stop run"
-
-    fun chipAccessibilityLabel(
-        selection: ComposerSelection,
-        indicators: ComposerChipIndicators,
-        ko: Boolean = isKorean(),
-        accountName: String? = null,
-    ): String {
-        val parts = buildList {
-            add((if (ko) "모델 " else "Model ") + selection.modelLabel)
-            accountName?.let(::add)
-            when (indicators.speedBolts) {
-                1 -> add(if (ko) "빠름" else "Fast")
-                2 -> add(if (ko) "초고속" else "Ultrafast")
-            }
-            if (indicators.persistent) add(if (ko) "지속 모드" else "Persistent")
-            indicators.effortLabel?.let { add((if (ko) "추론 " else "Effort ") + it) }
-            indicators.modeLabel?.let { add((if (ko) "모드 " else "Mode ") + it) }
-        }
-        val suffix = if (ko) ". 모델 및 추론 강도 변경" else ". Change model and effort"
-        return parts.joinToString(", ") + suffix
-    }
 
     fun queueCountSummary(count: Int, ko: Boolean = isKorean()): String =
         if (ko) "대기열 ${count}개" else "$count queued"

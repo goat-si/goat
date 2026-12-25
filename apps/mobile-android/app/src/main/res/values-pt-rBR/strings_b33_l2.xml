@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_quote_reply">Responder citando</string>
+    <string name="b33_select_text">Selecionar texto</string>
+    <string name="b33_copy_markdown">Copiar Markdown</string>
+    <string name="b33_fork_here">Bifurcar a partir daqui</string>
+    <string name="b33_compact_fork">Compactar e bifurcar</string>
+    <string name="b33_cancel_queued">Cancelar envio na fila</string>
+    <string name="b33_model_button">%1$s. %2$s</string>
+    <string name="b33_model_name">Modelo %1$s</string>
+    <string name="b33_model_effort">Nível de raciocínio %1$s</string>
+    <string name="b33_model_mode">Modo %1$s</string>
+    <string name="b33_model_fast">Rápido</string>
+    <string name="b33_model_ultrafast">Ultrarrápido</string>
+    <string name="b33_model_persistent">Persistente</string>
+    <string name="b33_model_change">Trocar modelo e nível de raciocínio</string>
+</resources>

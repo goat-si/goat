@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_quote_reply">引用して返信</string>
+    <string name="b33_select_text">テキストを選択</string>
+    <string name="b33_copy_markdown">Markdown をコピー</string>
+    <string name="b33_fork_here">ここからフォーク</string>
+    <string name="b33_compact_fork">圧縮してフォーク</string>
+    <string name="b33_cancel_queued">送信待ちを取り消す</string>
+    <string name="b33_model_button">%1$s。%2$s</string>
+    <string name="b33_model_name">モデル %1$s</string>
+    <string name="b33_model_effort">推論レベル %1$s</string>
+    <string name="b33_model_mode">モード %1$s</string>
+    <string name="b33_model_fast">高速</string>
+    <string name="b33_model_ultrafast">超高速</string>
+    <string name="b33_model_persistent">継続モード</string>
+    <string name="b33_model_change">モデルと推論レベルを変更</string>
+</resources>

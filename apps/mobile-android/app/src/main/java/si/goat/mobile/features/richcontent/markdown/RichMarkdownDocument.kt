@@ -2,7 +2,6 @@ package si.goat.mobile.features.richcontent.markdown
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -38,11 +37,12 @@ import si.goat.mobile.features.richcontent.media.MarkdownParagraphSegment
 import si.goat.mobile.features.richcontent.media.RichMarkdownImage
 import si.goat.mobile.features.richcontent.media.ThreadInlineMarkdownVideoCard
 import si.goat.mobile.features.richcontent.media.isMarkdownVideoSource
+import si.goat.mobile.features.richcontent.selection.MessageSelectionContainer
 import si.goat.mobile.navigation.open
 
 /**
  * True when an ancestor (such as [RichMarkdownDocument] or [si.goat.mobile.features.threads.detail.ThreadAssistantReader])
- * already owns a [SelectionContainer], preventing per-paragraph / per-cell nested SelectionContainer explosion.
+ * already owns a [MessageSelectionContainer], preventing per-paragraph / per-cell nested SelectionContainer explosion.
  */
 internal val LocalInsideSelectionContainer = staticCompositionLocalOf { false }
 
@@ -114,7 +114,8 @@ fun RichMarkdownDocument(
         if (alreadySelectable) {
             renderBlocks(modifier)
         } else {
-            SelectionContainer(modifier) {
+            // A reply that is still written is not quoted, as its menu has it.
+            MessageSelectionContainer(modifier, canQuote = !streaming) {
                 renderBlocks(Modifier)
             }
         }

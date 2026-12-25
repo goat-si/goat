@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_quote_reply">Ответить с цитатой</string>
+    <string name="b33_select_text">Выбрать текст</string>
+    <string name="b33_copy_markdown">Копировать Markdown</string>
+    <string name="b33_fork_here">Ответвить отсюда</string>
+    <string name="b33_compact_fork">Сжать и ответвить</string>
+    <string name="b33_cancel_queued">Отменить отправку</string>
+    <string name="b33_model_button">%1$s. %2$s</string>
+    <string name="b33_model_name">Модель %1$s</string>
+    <string name="b33_model_effort">Уровень рассуждения %1$s</string>
+    <string name="b33_model_mode">Режим %1$s</string>
+    <string name="b33_model_fast">Быстрый</string>
+    <string name="b33_model_ultrafast">Сверхбыстрый</string>
+    <string name="b33_model_persistent">Продолжительный</string>
+    <string name="b33_model_change">Сменить модель и уровень рассуждения</string>
+</resources>

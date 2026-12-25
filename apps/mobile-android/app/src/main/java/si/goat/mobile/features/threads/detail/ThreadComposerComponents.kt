@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -49,7 +50,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import si.goat.mobile.R
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.ComposerPromptSuggestion
@@ -520,83 +525,123 @@ internal fun ComposerCompactModelTrigger(
 ) {
     val colors = GoatTheme.colors
     val indicators = composerChipIndicators(selection, model)
-    val accountName = model?.accountIn(selection)?.accountNameIfShared()
-    val description = composerChipAccessibilityLabel(selection, indicators, accountName)
+    val name = if (selection.modelId.isBlank() && selection.modelLabel == ComposerSelection().modelLabel) null
+    else selection.modelLabel.ifBlank { model?.label ?: selection.modelId }
+    val description = composerModelButtonDescription(name, indicators, model?.accountIn(selection)?.accountNameIfShared())
     val tint = if (enabled) colors.foreground else colors.foregroundTertiary
+    val button = modifier
+        .height(GoatLayout.MinTouchTarget)
+        .widthIn(min = GoatLayout.MinTouchTarget)
+        .clip(RoundedCornerShape(12.dp))
+        .semantics(mergeDescendants = true) { contentDescription = description }
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+    val mark: @Composable () -> Unit = {
+        repeat(indicators.speedBolts) { Icon(Icons.Rounded.Bolt, contentDescription = null, tint = tint, modifier = Modifier.size(13.dp)) }
+        ProviderAccountGlyph(model, selection, size = 18.dp, tint = tint)
+    }
+    val persistent: @Composable () -> Unit = {
+        if (indicators.persistent) Icon(Icons.Rounded.AllInclusive, contentDescription = null, tint = colors.foregroundMuted, modifier = Modifier.size(14.dp))
+    }
+    val chevron: @Composable () -> Unit = {
+        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = colors.foregroundMuted, modifier = Modifier.size(16.dp))
+    }
+    if (expanded) {
+        ComposerModelPhrase(name ?: stringResource(R.string.b23_task_choose_model), indicators.effortLabel, tint, mark, persistent, chevron, button)
+        return
+    }
     Row(
-        modifier = modifier
-            .height(GoatLayout.MinTouchTarget)
-            .widthIn(min = GoatLayout.MinTouchTarget)
-            .clip(RoundedCornerShape(12.dp))
-            .semantics(mergeDescendants = true) { contentDescription = description }
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 8.dp),
+        modifier = button.padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
     ) {
-        repeat(indicators.speedBolts) {
-            Icon(
-                imageVector = Icons.Rounded.Bolt,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(13.dp),
-            )
-        }
-        ProviderAccountGlyph(model, selection, size = 18.dp, tint = tint)
-        if (expanded) {
-            val isUnset = selection.modelId.isBlank() && selection.modelLabel == ComposerSelection().modelLabel
-            ComposerModelPhrase(
-                name = if (isUnset) stringResource(R.string.b23_task_choose_model) else selection.modelLabel.ifBlank { model?.label ?: selection.modelId },
-                effort = indicators.effortLabel,
-                color = tint,
-                modifier = Modifier.weight(1f, fill = false).padding(start = 3.dp),
-            )
-        }
-        if (indicators.persistent) {
-            Icon(
-                imageVector = Icons.Rounded.AllInclusive,
-                contentDescription = null,
-                tint = colors.foregroundMuted,
-                modifier = Modifier.size(14.dp),
-            )
-        }
-        Icon(
-            imageVector = Icons.Rounded.KeyboardArrowDown,
-            contentDescription = null,
-            tint = colors.foregroundMuted,
-            modifier = Modifier.size(16.dp),
-        )
+        mark()
+        persistent()
+        chevron()
     }
 }
 
-/** The model and its effort on one line. When they do not fit the model shortens. An effort that would leave it too little is left out. */
+/**
+ * The tall button on one line: [mark], the model, its effort, [persistent] and [chevron]. The model shortens when they do not all fit, but
+ * not below [READABLE_NAME_EMS]. Before that the effort is left out, and in a very narrow window (split screen, a cover display) then the
+ * chevron, the infinity glyph and the provider's mark. TalkBack reads all of it either way.
+ */
 @Composable
-private fun ComposerModelPhrase(name: String, effort: String?, color: Color, modifier: Modifier = Modifier) {
+private fun ComposerModelPhrase(
+    name: String,
+    effort: String?,
+    color: Color,
+    mark: @Composable () -> Unit,
+    persistent: @Composable () -> Unit,
+    chevron: @Composable () -> Unit,
+    modifier: Modifier,
+) {
+    val nameStyle = MaterialTheme.typography.labelLarge
+    val parts = Arrangement.spacedBy(3.dp)
     Layout(
         content = {
-            Text(name, style = MaterialTheme.typography.labelLarge, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(name, style = nameStyle, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = parts) { mark() }
+            Row { persistent() }
+            Row { chevron() }
             if (effort != null) {
                 Text(effort, style = MaterialTheme.typography.labelMedium, color = GoatTheme.colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         },
         modifier = modifier,
     ) { measurables, constraints ->
-        val room = minOf(constraints.maxWidth, ModelPhraseMaxWidth.roundToPx())
-        val effortP = measurables.getOrNull(1)?.let {
-            val left = room - measurables[0].maxIntrinsicWidth(Constraints.Infinity) - 4.dp.roundToPx()
-            if (it.maxIntrinsicWidth(Constraints.Infinity) <= maxOf(left, room * 3 / 5)) it.measure(Constraints(maxWidth = room)) else null
+        val gap = 3.dp.roundToPx()
+        val nameWidth = measurables[0].maxIntrinsicWidth(Constraints.Infinity)
+        val readable = minOf(nameWidth, (nameStyle.fontSize.toPx() * READABLE_NAME_EMS).roundToInt())
+        val (markP, persistentP, chevronP) = measurables.subList(1, 4).map { it.measure(Constraints()) }
+        // Only what has a width takes a gap. The name stands a little further from the mark than the rest from each other.
+        fun taken(part: Placeable, space: Int = gap) = if (part.width > 0) part.width + space else 0
+        val full = if (constraints.hasBoundedWidth) constraints.maxWidth else Constraints.Infinity
+        var side = 8.dp.roundToPx()
+        val shown = mutableListOf(markP, persistentP, chevronP)
+        fun room(): Int {
+            val left = if (full == Constraints.Infinity) full else full - 2 * side - shown.sumOf { taken(it, if (it === markP) 2 * gap else gap) }
+            return minOf(left, ModelPhraseMaxWidth.roundToPx())
         }
-        val gap = if (effortP != null) 4.dp.roundToPx() else 0
-        val nameP = measurables[0].measure(Constraints(maxWidth = (room - gap - (effortP?.width ?: 0)).coerceAtLeast(0)))
-        val baseline = maxOf(nameP[FirstBaseline], effortP?.get(FirstBaseline) ?: 0)
-        val nameY = baseline - nameP[FirstBaseline]
-        val effortY = baseline - (effortP?.get(FirstBaseline) ?: 0)
-        layout(nameP.width + gap + (effortP?.width ?: 0), maxOf(nameY + nameP.height, effortY + (effortP?.height ?: 0))) {
-            nameP.placeRelative(0, nameY)
-            effortP?.placeRelative(nameP.width + gap, effortY)
+        for (part in listOf(chevronP, persistentP, markP)) if (room() < readable) shown -= part
+        if (room() < readable) side = 2.dp.roundToPx()
+        val space = room().coerceAtLeast(0)
+
+        val between = 4.dp.roundToPx()
+        val effortP = measurables.getOrNull(4)?.let {
+            val width = it.maxIntrinsicWidth(Constraints.Infinity)
+            val fits = width <= maxOf(space - nameWidth - between, space * 3 / 5) && space - between - width >= readable
+            if (fits) it.measure(Constraints(maxWidth = space)) else null
+        }
+        val nameP = measurables[0].measure(Constraints(maxWidth = (space - (effortP?.let { it.width + between } ?: 0)).coerceAtLeast(0)))
+        val content = nameP.width + (effortP?.let { it.width + between } ?: 0) + shown.sumOf { taken(it, if (it === markP) 2 * gap else gap) }
+        val width = constraints.constrainWidth(content + 2 * side)
+        val height = constraints.constrainHeight(maxOf(nameP.height, markP.height, chevronP.height))
+        layout(width, height) {
+            var x = (width - content) / 2
+            fun place(part: Placeable, before: Int = 0, after: Int = 0) {
+                if (part !in shown || part.width == 0) return
+                part.placeRelative(x + before, (height - part.height) / 2)
+                x += before + part.width + after
+            }
+            place(markP, after = 2 * gap)
+            val nameY = (height - nameP.height) / 2
+            nameP.placeRelative(x, nameY)
+            x += nameP.width
+            effortP?.let {
+                it.placeRelative(x + between, nameY + nameP[FirstBaseline] - it[FirstBaseline])
+                x += between + it.width
+            }
+            place(persistentP, before = gap)
+            place(chevronP, before = gap)
         }
     }
 }
+
+/**
+ * As much of a model name as tells it from the others, about "Gemi…", in heights of its letters. Android enlarges small text more than
+ * large sizes, so a width in sp would not grow with the letters.
+ */
+private const val READABLE_NAME_EMS = 3.4f
 
 /** Keeps the button short on a tablet. */
 private val ModelPhraseMaxWidth = 232.dp
@@ -657,11 +702,24 @@ internal fun composerChipIndicators(
     )
 }
 
-internal fun composerChipAccessibilityLabel(
-    selection: ComposerSelection,
-    indicators: ComposerChipIndicators,
-    accountName: String? = null,
-): String = ComposerCopy.chipAccessibilityLabel(selection, indicators, accountName = accountName)
+/** What TalkBack reads for the model button: the model, the account when its provider has several, the speed, the effort and the mode. */
+@Composable
+private fun composerModelButtonDescription(name: String?, indicators: ComposerChipIndicators, accountName: String?): String {
+    if (name == null) return stringResource(R.string.b23_task_choose_model)
+    val parts = listOfNotNull(
+        stringResource(R.string.b33_model_name, name),
+        accountName,
+        when (indicators.speedBolts) {
+            1 -> stringResource(R.string.b33_model_fast)
+            2 -> stringResource(R.string.b33_model_ultrafast)
+            else -> null
+        },
+        if (indicators.persistent) stringResource(R.string.b33_model_persistent) else null,
+        indicators.effortLabel?.let { stringResource(R.string.b33_model_effort, it) },
+        indicators.modeLabel?.let { stringResource(R.string.b33_model_mode, it) },
+    )
+    return stringResource(R.string.b33_model_button, parts.joinToString(", "), stringResource(R.string.b33_model_change))
+}
 
 /** Real provider marks from packages/provider-icons (ICON-PROVIDER-01), or a neutral glyph. */
 internal enum class ComposerProviderGlyph { ANTHROPIC, OPENAI, NEUTRAL }
