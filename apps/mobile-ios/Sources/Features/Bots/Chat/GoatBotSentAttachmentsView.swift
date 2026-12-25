@@ -23,6 +23,11 @@ extension GoatBotFullViewModel {
         return GoatBotSentAttachmentLoader(picked: Dictionary(picked.map { ($0.id, $0.localURI) }, uniquingKeysWith: { first, _ in first }), host: host)
     }
 
+    var sentAttachmentHostOffline: Bool {
+        guard let chatThreadRef, let client = liveVoiceClient as? any GoatCoreClientProtocol else { return false }
+        return SentAttachmentAccess.isOffline(client, for: chatThreadRef)
+    }
+
     /// Mints the page's address on the machine that made it, reusing one that has not expired.
     func loadHtmlRender(_ attachmentID: String, cache: ThreadFeedAttachmentURLCache = .shared) async throws -> GoatMcpAppAssetURL {
         guard let chatThreadRef, let client = liveVoiceClient as? any GoatCoreMcpAppClient else {
@@ -61,6 +66,7 @@ struct GoatBotSentAttachmentsView: View {
     var body: some View {
         let view = ThreadMessageAttachmentsView(attachments: attachments, threadRef: viewModel.chatThreadRef)
             .environment(\.sentAttachmentLoader, viewModel.sentAttachmentLoader)
+            .environment(\.sentAttachmentHostOffline, viewModel.sentAttachmentHostOffline)
         if isOnPhone { view.environment(nil as GoatNavigator?) } else { view }
     }
 }

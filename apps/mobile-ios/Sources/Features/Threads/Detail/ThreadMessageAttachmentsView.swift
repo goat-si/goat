@@ -58,6 +58,7 @@ public struct ThreadMessageAttachmentEntry: Identifiable, Sendable, Equatable, H
 public struct ThreadMessageAttachmentsView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.sentAttachmentLoader) private var sentAttachmentLoader
+    @Environment(\.sentAttachmentHostOffline) private var hostOffline
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     @Environment(\.goatActiveThreadRef) private var environmentThreadRef: GoatThreadRef?
 
@@ -378,12 +379,12 @@ public struct ThreadMessageAttachmentsView: View {
                         .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .goatTabularDigits()
-                        .lineLimit(1)
+                        .lineLimit(status == nil ? 1 : 2)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if entry.tapRoute != nil {
+            if entry.tapRoute != nil || showsOffline {
                 // Room for the save button, which SentAttachmentActions lays over the card.
                 Color.clear.frame(width: SentAttachmentSaveButton.size - 12, height: 1)
             }
@@ -411,6 +412,10 @@ public struct ThreadMessageAttachmentsView: View {
             .id(SentAttachmentTileIdentity(thread: thread, attachment: entry.attachment, hasLoader: true))
             .padding(.vertical, 4)
             .accessibilityValue(entry.accessibilityValue ?? "")
+        } else if showsOffline {
+            SentOfflineFileCard(name: entry.title) { fileCardFace(entry, status: $0) }
+                .padding(.vertical, 4)
+                .accessibilityValue(entry.accessibilityValue ?? "")
         } else {
             fileCardFace(entry, status: nil)
                 .padding(.vertical, 4)
@@ -418,6 +423,10 @@ public struct ThreadMessageAttachmentsView: View {
                 .accessibilityLabel(entry.accessibilityLabel)
                 .accessibilityValue(entry.accessibilityValue ?? "")
         }
+    }
+
+    private var showsOffline: Bool {
+        sentAttachmentLoader == nil && hostOffline && navigator != nil && resolvedThreadRef != nil
     }
 
     // MARK: - Unknown Attachment Row

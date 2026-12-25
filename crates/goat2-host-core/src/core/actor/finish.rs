@@ -228,7 +228,7 @@ impl Actor {
         // Files the run attached go with its answer, in one line.
         let mut files = Vec::new();
         self.host.runtime_update(&self.id, |rt| {
-            files = std::mem::take(&mut rt.reply_files);
+            files = rt.reply_files.take(&run.run_id);
         });
         if let Some(line) = goat2_host_kit::reply_files::finish(
             run.held_reply.take().map(|line| *line),

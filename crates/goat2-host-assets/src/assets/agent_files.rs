@@ -310,6 +310,46 @@ fn is_private_home_entry(rest: &[std::ffi::OsString]) -> bool {
             && !names.iter().map(String::as_str).take(3).eq(icloud))
 }
 
+/// [open_below], and in the home folder only a document of the person. Checked on the path as given
+/// and again on the opened file's real one: a file system may take other spellings of a name (a
+/// Windows short name, a trailing dot, Unicode case folding).
+fn open_checked(
+    root: &HeldRoot,
+    rest: &[std::ffi::OsString],
+    target: &Path,
+) -> Result<File, AdmitError> {
+    let Some(except) = &root.home_except else {
+        return open_below(root, rest);
+    };
+    if is_private_home_entry(rest) || except.iter().any(|dir| inside(target, dir)) {
+        return Err(AdmitError::Outside);
+    }
+    let file = open_below(root, rest)?;
+    let real = real_of(target).ok_or(AdmitError::Unreadable)?;
+    let private = below(&real, &root.real).is_none_or(|rest| is_private_home_entry(&rest))
+        || except
+            .iter()
+            .any(|dir| real.ancestors().any(|folder| same_folder(folder, dir)));
+    if private {
+        return Err(AdmitError::Outside);
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn same_folder(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_folder(a: &Path, b: &Path) -> bool {
+    below(a, b).is_some_and(|rest| rest.is_empty())
+}
+
 fn components_eq(a: &OsStr, b: &OsStr) -> bool {
     if cfg!(any(target_os = "macos", windows)) {
         a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
@@ -590,12 +630,7 @@ pub fn admit(raw: &str, roots: &Roots, max_bytes: Option<u64>) -> Result<Admitte
     if root.thread_folder && rest.first().is_some_and(|first| is_host_owned_entry(first)) {
         return Err(AdmitError::HostFile);
     }
-    if root.home_except.as_ref().is_some_and(|except| {
-        is_private_home_entry(&rest) || except.iter().any(|dir| inside(&canonical_target, dir))
-    }) {
-        return Err(AdmitError::Outside);
-    }
-    let mut file = open_below(root, &rest)?;
+    let mut file = open_checked(root, &rest, &canonical_target)?;
     let meta = file.metadata().map_err(|_| AdmitError::Unreadable)?;
     if !meta.is_file() {
         return Err(AdmitError::NotAFile);
@@ -704,12 +739,7 @@ pub fn admit_or_passthrough_local(
     if root.thread_folder && rest.first().is_some_and(|first| is_host_owned_entry(first)) {
         return Err(AdmitError::HostFile);
     }
-    if root.home_except.as_ref().is_some_and(|except| {
-        is_private_home_entry(&rest) || except.iter().any(|dir| inside(&canonical_target, dir))
-    }) {
-        return Err(AdmitError::Outside);
-    }
-    let mut file = open_below(root, &rest)?;
+    let mut file = open_checked(root, &rest, &canonical_target)?;
     let meta = file.metadata().map_err(|_| AdmitError::Unreadable)?;
     if !meta.is_file() {
         return Err(AdmitError::NotAFile);

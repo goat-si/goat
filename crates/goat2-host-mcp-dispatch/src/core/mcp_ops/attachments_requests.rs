@@ -429,7 +429,8 @@ impl McpSurface {
                 file.name = name;
             }
         }
-        let key = mcp_command_key(caller, "attachment.deliver", &args.client_request_id);
+        let request = format!("{}:{}", caller.run_id, args.client_request_id);
+        let key = mcp_command_key(caller, "attachment.deliver", &request);
         let _guard = match crate::mcp::agent_attachments::guard(self, &format!("deliver:{key}")) {
             Ok(guard) => guard,
             Err(refusal) => return refusal,
@@ -453,7 +454,7 @@ impl McpSurface {
         };
         let waiting = self
             .runtime_of(&thread)
-            .map_or(0, |rt| rt.reply_files.len());
+            .map_or(0, |rt| rt.reply_files.count(&caller.run_id));
         if waiting + stored.len() > REPLY_FILES_MAX {
             return err(
                 ErrorCode::InvalidRequest,
@@ -478,7 +479,7 @@ impl McpSurface {
             .iter()
             .map(|file| json!({"attachmentId": file.id, "name": file.name, "sizeBytes": file.size_bytes}))
             .collect();
-        self.runtime_update(&thread, |rt| rt.reply_files.extend(files));
+        self.runtime_update(&thread, |rt| rt.reply_files.add(&caller.run_id, files));
         SurfaceResult::ok(json!({ "files": delivered }))
     }
 

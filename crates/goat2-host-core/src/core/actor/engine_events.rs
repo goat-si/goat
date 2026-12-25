@@ -4,7 +4,7 @@ use super::*;
 
 impl Actor {
     /// The engine went on after the held message, so it was not the answer: stored as it is.
-    fn release_held_reply(&mut self, turn_id: &str) {
+    pub(super) fn release_held_reply(&mut self, turn_id: &str) {
         if let Phase::Running(run) = &mut self.phase
             && run.turn_id == turn_id
             && let Some(line) = run.held_reply.take()
@@ -32,13 +32,17 @@ impl Actor {
     pub(super) async fn on_engine_inner(&mut self, event: EngineEvent) {
         self.watch_engine_event(&event);
         self.note_account_event(&event);
-        if let EngineEvent::TextDelta { turn_id, .. }
-        | EngineEvent::ContentDelta { turn_id, .. }
-        | EngineEvent::ItemStarted { turn_id, .. }
-        | EngineEvent::ItemCompleted { turn_id, .. }
-        | EngineEvent::RequestOpened { turn_id, .. } = &event
-        {
-            self.release_held_reply(turn_id);
+        // The late end or output of a tool call from before the answer does not make it a note.
+        match &event {
+            EngineEvent::TextDelta { turn_id, .. }
+            | EngineEvent::ItemStarted { turn_id, .. }
+            | EngineEvent::RequestOpened { turn_id, .. } => self.release_held_reply(turn_id),
+            EngineEvent::ItemCompleted { turn_id, item, .. }
+                if matches!(item.body, TurnItemBody::AssistantMessage { .. }) =>
+            {
+                self.release_held_reply(turn_id);
+            }
+            _ => {}
         }
         match event {
             // Recorded by [Self::note_account_event].
@@ -303,7 +307,7 @@ impl Actor {
                     && self
                         .host
                         .runtime_of(&self.id)
-                        .is_some_and(|rt| !rt.reply_files.is_empty());
+                        .is_some_and(|rt| rt.reply_files.count(&run_id) > 0);
                 let line = Box::new(ItemCompleted::new(run_id, item, locator));
                 if files_wait && let Phase::Running(run) = &mut self.phase {
                     // Its text stays live until the line is stored.

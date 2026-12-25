@@ -15,6 +15,7 @@
 //   --serial <id>                 Android device (default: the only one adb lists)
 //   --open-thread <key|live>      open a seeded thread (including limit, board or persistence) or the live turn after pairing
 //   --open-bot | --open-settings | --route <path>   open another screen after pairing (one target)
+//   --bot-files <folder>          the bot attaches copies of the folder's files to a second reply (real attachment.deliver)
 //   --live-turn                   start one streaming turn after pairing (Replay (dev) unless --live-model)
 //   --live-model <instance:model> e.g. codex:gpt-6-luna (keeps that provider on; its own sign-in is used)
 //   --no-seed  --no-accept  --keep (keep the scratch run)  --keep-device (do not shut down a simulator it booted)
@@ -50,6 +51,7 @@ import {
   LIVE_TURN_PROMPT,
   mockScreenshotPng,
   replayScript,
+  SEED_BOT_FILES_PROMPT,
   SEED_BOT_PROMPT,
   SEED_GALLERY,
   SEED_PROJECT_TITLE,
@@ -90,6 +92,8 @@ export interface Options {
   readonly keep: boolean;
   readonly keepDevice: boolean;
   readonly hostBin?: string;
+  /** Absolute paths of the files the bot attaches to its second seeded reply. */
+  readonly botFiles: ReadonlyArray<string>;
   /** The scratch host's Pen implementation (GOAT_PEN_IMPL); rust stages goat2-dev-pen-rust (coordinator item C-1). */
   readonly pen: PenImplName;
   readonly penBin?: string;
@@ -111,6 +115,7 @@ export function parseArgs(argv: ReadonlyArray<string>, home: string = os.homedir
   let keep = false;
   let keepDevice = false;
   let hostBin: string | undefined;
+  let botFiles: string[] = [];
   let pen: PenImplName = "go";
   let penBin: string | undefined;
   let name = "latest";
@@ -149,6 +154,12 @@ export function parseArgs(argv: ReadonlyArray<string>, home: string = os.homedir
       case "--keep": keep = true; break;
       case "--keep-device": keepDevice = true; break;
       case "--host-bin": hostBin = value(); break;
+      case "--bot-files": {
+        const folder = path.resolve(value());
+        botFiles = fs.readdirSync(folder).filter((name) => !name.startsWith(".")).sort().map((name) => path.join(folder, name));
+        if (botFiles.length === 0 || botFiles.length > 8) throw new Error("--bot-files needs a folder of 1 to 8 files");
+        break;
+      }
       case "--pen": {
         const p = value();
         if (p !== "go" && p !== "rust") throw new Error("--pen must be go or rust");
@@ -194,6 +205,7 @@ export function parseArgs(argv: ReadonlyArray<string>, home: string = os.homedir
     keep,
     keepDevice,
     ...(hostBin === undefined ? {} : { hostBin }),
+    botFiles,
     pen,
     ...(penBin === undefined ? {} : { penBin }),
     runDir: path.join(home, ".cache", "goat2", "scratch", "mobile-paired-e2e", name),
@@ -651,7 +663,7 @@ async function main(argv: ReadonlyArray<string>) {
     const cli = (...a: string[]) => JSON.parse(run([path.join(bin, "goat2"), "--json", "--data-dir", dataDir, ...a], { env: cliEnv }) || "{}");
 
     const replayFile = path.join(o.runDir, "replay.json");
-    fs.writeFileSync(replayFile, JSON.stringify(replayScript()));
+    fs.writeFileSync(replayFile, JSON.stringify(replayScript(undefined, o.botFiles)));
     const seedLimit = o.target?.kind === "thread" && o.target.key === "limit";
     const seedPersistence = o.target?.kind === "thread" && o.target.key === "persistence";
     const fixtureCodex = seedLimit || seedPersistence;
@@ -771,6 +783,16 @@ async function main(argv: ReadonlyArray<string>) {
         if (failed) throw new Error("seeded thread " + failed.title + " failed");
         return states.every((c) => c?.status === "idle") ? true : undefined;
       }, 500);
+      if (o.botFiles.length > 0) {
+        const bot = botThreadId;
+        const before = cards.get(bot)?.appliedSeq ?? 0;
+        await ws.command({ type: "send_input", threadId: bot, text: SEED_BOT_FILES_PROMPT, mode: "followup", expectedPoolOwner });
+        await waitUntil("the bot to send its files", o.timeoutMs, () => {
+          const card = cards.get(bot);
+          if (card?.status === "failed" || card?.status === "needs_you") throw new Error("the bot could not send its files; see host.log");
+          return card?.status === "idle" && card.appliedSeq > before + 2 ? true : undefined;
+        }, 500);
+      }
       if (o.target?.kind === "thread" && o.target.key === "board") boardProof = await seedBoard(ws, threads);
       log("seeded " + threads.length + " threads and a GOAT Bot conversation on Replay (dev)");
       if (fixtureCodex) {

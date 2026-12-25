@@ -306,6 +306,32 @@ final class LiveTF2MediaAndArtifactsTests: XCTestCase {
         XCTAssertEqual(machine["nodeId"] as? String, "node-studio")
     }
 
+    /// A card on a disconnected computer did nothing when tapped, because "offline" looked the same as "not allowed".
+    func testOnlyADisconnectedPairedComputerCountsAsOfflineForItsFiles() async throws {
+        let (client, _, socket) = try await makeConnectedLiveClient()
+        let thread = GoatThreadRef(environmentId: "env-mac", threadId: "env-mac::thr_1")
+        XCTAssertNotNil(SentAttachmentAccess.loader(client, for: thread))
+        XCTAssertFalse(SentAttachmentAccess.isOffline(client, for: thread))
+
+        client.lock.withLock { client.socketIDByEnv["env-mac"] = nil }
+        XCTAssertNil(SentAttachmentAccess.loader(client, for: thread))
+        XCTAssertTrue(SentAttachmentAccess.isOffline(client, for: thread))
+        XCTAssertFalse(SentAttachmentAccess.isOffline(client, for: GoatThreadRef(environmentId: "env-other", threadId: "thr_1")))
+
+        client.lock.withLock { _ = client.revokedEnvIDs.insert("env-mac") }
+        XCTAssertFalse(SentAttachmentAccess.isOffline(client, for: thread))
+
+        client.lock.withLock {
+            client.revokedEnvIDs.remove("env-mac")
+            client.socketIDByEnv["env-mac"] = socket
+        }
+        XCTAssertNotNil(SentAttachmentAccess.loader(client, for: thread))
+
+        let (readOnly, _, _) = try await makeConnectedLiveClient(scopesJSON: #"["orchestration:read"]"#)
+        XCTAssertNil(SentAttachmentAccess.loader(readOnly, for: thread))
+        XCTAssertFalse(SentAttachmentAccess.isOffline(readOnly, for: thread))
+    }
+
     func testDecodeMessageAttachmentsHandlesHostWireVariants() {
         let raw: [[String: Any]] = [
             [

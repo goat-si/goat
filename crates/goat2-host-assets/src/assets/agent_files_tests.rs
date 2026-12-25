@@ -22,6 +22,59 @@ fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
+/// A full-access agent hands over a document of the person, and nothing else in the home folder.
+#[test]
+fn the_home_folder_gives_documents_and_no_private_data() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = real_of(temp.path()).unwrap();
+    let data = home.join("goat-hosts");
+    let policy = BoundaryPolicy {
+        home: Some(&home),
+        data_dirs: std::slice::from_ref(&data),
+        managed_worktrees: &[],
+        temp_roots: &[],
+    };
+    let make = |path: &str| {
+        let file = home.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, b"x").unwrap();
+        s(&file)
+    };
+    let candidate = |path: &Path| RootCandidate {
+        path: path.to_path_buf(),
+        kind: RootKind::Home,
+    };
+    let hwp = make("Downloads/3. 팀 서약서_작성본.hwp");
+    let icloud = make("Library/Mobile Documents/com~apple~CloudDocs/a.pdf");
+    let mut refused = vec![
+        make(".config/app/a.txt"),
+        make("Documents/.drafts/a.txt"),
+        make("Library/Application Support/a.db"),
+        make("AppData/Roaming/a.db"),
+        make("goat-hosts/threads/t/blobs/a.pdf"),
+    ];
+    // macOS opens the same folder by names that differ in more than ASCII case.
+    if cfg!(target_os = "macos") {
+        refused.push(s(&home.join("goat-ho\u{17f}ts/threads/t/blobs/a.pdf")));
+        refused.push(s(&home.join("GOAT-HOSTS/threads/t/blobs/a.pdf")));
+    }
+    let roots = Roots::hold(&[candidate(&home)], &policy);
+    assert_eq!(
+        admit(&hwp, &roots, None).unwrap().mime_type,
+        "application/x-hwp"
+    );
+    assert!(admit(&icloud, &roots, None).is_ok());
+    for path in refused {
+        let error = admit(&path, &roots, None).err();
+        assert!(
+            matches!(error, Some(AdmitError::Outside)),
+            "{path}: {error:?}"
+        );
+    }
+    // Only the home folder itself is a home root.
+    assert!(Roots::hold(&[candidate(&home.join("Downloads"))], &policy).is_empty());
+}
+
 #[test]
 fn workspace_save_rejects_escape_links_git_and_unapproved_overwrite() {
     let temp = tempfile::tempdir().unwrap();

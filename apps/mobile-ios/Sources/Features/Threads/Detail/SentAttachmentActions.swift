@@ -44,19 +44,22 @@ final class SentAttachmentFile: Identifiable, Sendable {
 
 /// What a file card says instead of its type and size.
 enum SentFileStatus: Equatable {
-    case loading, failed
+    case loading, failed, offline
     /// The computer no longer has the file, so trying again cannot help.
     case gone
 
     init(_ error: any Error) {
-        let words = (error as? GoatCoreError)?.englishDescription ?? error.localizedDescription
-        self = words.localizedCaseInsensitiveContains("not found") ? .gone : .failed
+        guard case .rpcFailure(let words) = error as? GoatCoreError else { self = .failed; return }
+        // The host's words for attachment_not_found (execute_8_9_14.rs), and its answer to a URL whose file went away.
+        let gone = ["attachment is no longer available", "attachment_not_found", "(HTTP 404)", "(HTTP 410)"]
+        self = gone.contains { words.localizedCaseInsensitiveContains($0) } ? .gone : .failed
     }
 
     var label: String {
         switch self {
         case .loading: AttachmentViewerL10n.pick("Downloading…", "내려받는 중…")
         case .failed: AttachmentViewerL10n.pick("Could not download. Try again.", "내려받지 못했어요. 다시 시도하세요.")
+        case .offline: AttachmentViewerL10n.pick("Your computer is offline. Try again when it reconnects.", "컴퓨터가 오프라인이에요. 다시 연결되면 시도하세요.")
         case .gone: AttachmentViewerL10n.pick("This file is no longer on the computer.", "이 파일은 컴퓨터에 더 이상 없어요.")
         }
     }
@@ -84,6 +87,22 @@ struct SentAttachmentSaveButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(AttachmentViewerL10n.pick("Save or share", "저장 또는 공유")), \(name)")
+    }
+}
+
+/// A file card while its computer is not connected. Reconnecting puts the working card back in its place.
+struct SentOfflineFileCard<Label: View>: View {
+    let name: String
+    @ViewBuilder let label: (SentFileStatus?) -> Label
+    @State private var status: SentFileStatus?
+
+    var body: some View {
+        Button { status = .offline } label: { label(status) }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open " + name)
+            .overlay(alignment: .trailing) {
+                SentAttachmentSaveButton(name: name, status: status) { status = .offline }
+            }
     }
 }
 

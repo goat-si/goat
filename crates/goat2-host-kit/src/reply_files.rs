@@ -14,6 +14,41 @@ use goat2_contracts::{
 /// Most files one reply carries.
 pub const REPLY_FILES_MAX: usize = 32;
 
+/// The files waiting for one run's answer. They never join another run: files of a run that ended
+/// without taking them (a start that was declined, a log that failed) are dropped.
+#[derive(Debug, Clone, Default)]
+pub struct ReplyFiles {
+    run: Option<RunId>,
+    files: Vec<ChatAttachment>,
+}
+
+impl ReplyFiles {
+    pub fn count(&self, run: &RunId) -> usize {
+        if self.run.as_ref() == Some(run) {
+            self.files.len()
+        } else {
+            0
+        }
+    }
+
+    pub fn add(&mut self, run: &RunId, files: Vec<ChatAttachment>) {
+        if self.run.as_ref() != Some(run) {
+            self.files.clear();
+            self.run = Some(run.clone());
+        }
+        self.files.extend(files);
+    }
+
+    pub fn take(&mut self, run: &RunId) -> Vec<ChatAttachment> {
+        let waiting = std::mem::take(self);
+        if waiting.run.as_ref() == Some(run) {
+            waiting.files
+        } else {
+            Vec::new()
+        }
+    }
+}
+
 /// Whether this finished item may be the run's answer to the person, so the files can go with it.
 /// A note between tool calls, a partial answer, and a message that is never shown (NO_REPLY) cannot.
 pub fn may_carry_files(item: &TurnItem) -> bool {
@@ -117,6 +152,19 @@ mod tests {
         ] {
             assert!(!may_carry_files(&message(phase, text)), "{text}");
         }
+    }
+
+    #[test]
+    fn files_of_a_run_that_never_answered_do_not_join_the_next() {
+        let (a, b) = (RunId::from("a"), RunId::from("b"));
+        let mut waiting = ReplyFiles::default();
+        waiting.add(&a, vec![file("payroll.xlsx")]);
+        assert_eq!((waiting.count(&a), waiting.count(&b)), (1, 0));
+        assert_eq!(waiting.take(&b), vec![]);
+        waiting.add(&a, vec![file("payroll.xlsx")]);
+        waiting.add(&b, vec![file("b.pdf")]);
+        assert_eq!(waiting.take(&b), vec![file("b.pdf")]);
+        assert_eq!(waiting.count(&b), 0);
     }
 
     #[test]

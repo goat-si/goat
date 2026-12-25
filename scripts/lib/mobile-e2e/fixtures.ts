@@ -115,6 +115,7 @@ export const SEED_THREADS: ReadonlyArray<SeedThread> = [
 
 export const SEED_BOT_NAME = "GOAT Bot";
 export const SEED_BOT_PROMPT = "[seed:bot] What is running right now, and what finished since this morning?";
+export const SEED_BOT_FILES_PROMPT = "[seed:files] Send me the finished documents.";
 export const LIVE_TURN_PROMPT = "[live] Walk through the pairing flow once more and stream your reasoning.";
 
 const tool = (id: string, title: string, kind: string, rawInput: unknown, output: string): ReplayStep => ({
@@ -122,7 +123,7 @@ const tool = (id: string, title: string, kind: string, rawInput: unknown, output
 });
 
 /** The Replay (dev) script answering every seed prompt and the live turn. */
-export function replayScript(screenshot: Buffer = mockScreenshotPng()): ReplayScript {
+export function replayScript(screenshot: Buffer = mockScreenshotPng(), botFiles: ReadonlyArray<string> = []): ReplayScript {
   return {
     turns: [
       {
@@ -207,6 +208,10 @@ export function replayScript(screenshot: Buffer = mockScreenshotPng()): ReplaySc
       {
         match: "[seed:gallery]",
         steps: [{ text: "The four pairing screens in order:\n\n" + SEED_GALLERY.map((image) => "![" + image.alt + "](" + image.path + ")").join("\n\n") }],
+      },
+      {
+        match: "[seed:files]",
+        steps: [{ deliver: botFiles }, { text: "The documents are ready. Tap a file to open it." }],
       },
       {
         match: "[seed:bot]",

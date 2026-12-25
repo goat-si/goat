@@ -22,6 +22,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.media.HostMediaPayload
 import si.goat.mobile.features.richcontent.RichContentSharing
 import java.io.File
 
@@ -77,6 +79,25 @@ class AttachmentFileViewerTest {
         assertTrue("Fresh share folder should remain readable", fresh.exists())
 
         cacheRoot.deleteRecursively()
+    }
+
+    @Test
+    fun aLoadedFileKeepsTheNameOfItsMessage() {
+        val served = HostCallResult.Success(HostMediaPayload("att_3d64", "application/pdf", byteArrayOf(1)))
+        val shown = (served.named("3. 팀 서약서.pdf") as HostCallResult.Success).value
+        assertEquals("3. 팀 서약서.pdf" to "application/pdf", shown.name to shown.mimeType)
+        assertEquals("att_3d64", (served.named(" ") as HostCallResult.Success).value.name)
+    }
+
+    /** Android keeps one provider per class name: with two of one class, another app cannot read a shared file. */
+    @Test
+    fun everyFileProviderHasItsOwnClass() {
+        val manifest = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder()
+            .parse(File("src/main/AndroidManifest.xml"))
+        val providers = manifest.getElementsByTagName("provider")
+        val names = (0 until providers.length).map { providers.item(it).attributes.getNamedItem("android:name").nodeValue }
+        assertTrue(names.size >= 2)
+        assertEquals(names.distinct(), names)
     }
 
     /** Word and Hancom Office take their own types only, so a generic type found no app for a docx. */

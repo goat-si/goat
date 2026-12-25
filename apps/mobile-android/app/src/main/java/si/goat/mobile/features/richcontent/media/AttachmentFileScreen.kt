@@ -87,7 +87,7 @@ fun AttachmentFileScreen(
                 environmentId = route.ref.environmentId,
                 threadId = route.ref.threadId,
                 attachmentId = route.attachmentId,
-            )
+            ).named(route.fileName)
         },
         markdownScope = markdownScope,
         canPasteInlineFromSource = { false },

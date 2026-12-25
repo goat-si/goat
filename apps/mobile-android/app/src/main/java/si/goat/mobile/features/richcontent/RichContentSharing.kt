@@ -93,11 +93,11 @@ object RichContentSharing {
             index >= SHARE_KEEP_COUNT - 1 || nowMs - folder.lastModified() > SHARE_KEEP_MS
         }
 
-    /** RN keeps letters, digits, dot, underscore and dash, at most 100 characters (ArtifactsBrowser.tsx:113). */
+    /** Keeps letters, digits, spaces, dot, underscore and dash, at most 100 characters. */
     fun safeFileName(name: String): String {
         val dot = name.lastIndexOf('.')
         val (stem, extension) = if (dot > 0) name.substring(0, dot) to name.substring(dot) else name to ""
-        val cleaned = stem.replace(Regex("[^\\p{L}\\p{N}._-]+"), "_").take(100).ifEmpty { "file" }
+        val cleaned = stem.replace(Regex("[^\\p{L}\\p{M}\\p{N}._ -]+"), "_").take(100).ifEmpty { "file" }
         return cleaned + extension.replace(Regex("[^\\p{L}\\p{N}.]+"), "")
     }
 
