@@ -651,7 +651,7 @@ class LiveGoatCoreClient private constructor(
     override fun willResignActive() { if (!bridgeLifecycleOwnedByDriver) runCatching { bridge.willResignActive(clockMs()) } }
 
     override fun didEnterBackground() {
-        visible = false; runtime.markBackgrounded(); runtime.reportVisibility(false); runtime.reconnect.setForeground(false)
+        visible = false; runtime.markBackgrounded(); runtime.reportVisibility(false); runtime.setForeground(false)
         if (quiescedInBackground.compareAndSet(false, true)) {
             runCatching {
                 bridge.setActiveSurface(NativeClientSurface.Background, clockMs())
@@ -666,7 +666,7 @@ class LiveGoatCoreClient private constructor(
     }
 
     override fun didBecomeActive() {
-        visible = true; quiescedInBackground.set(false); runtime.reportVisibility(true); runtime.reconnect.setForeground(true)
+        visible = true; quiescedInBackground.set(false); runtime.reportVisibility(true); runtime.setForeground(true)
         runCatching {
             if (!bridgeLifecycleOwnedByDriver) bridge.resumeWrites(clockMs())
             bridge.setActiveSurface(lastForegroundSurface, clockMs())
@@ -678,8 +678,9 @@ class LiveGoatCoreClient private constructor(
 
     /** Wi-Fi to 5G and back: a connection of the old network still looks fine, so the connected ones are asked for an answer. */
     fun onNetworkAvailable() {
+        runtime.fastRecovery.onNetworkChanged()
         runtime.retryOfflineHostsImmediately(reason = "network", supersedePending = false)
-        if (visible) runtime.probeConnectedSockets()
+        if (visible) runtime.fastRecovery.probeAll()
     }
 
     override fun onUiHidden() {

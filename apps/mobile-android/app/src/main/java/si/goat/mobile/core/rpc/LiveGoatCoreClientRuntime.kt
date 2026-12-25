@@ -25,10 +25,12 @@ import si.goat.mobile.core.ffi.RustRootCardsPageQuery
 import si.goat.mobile.core.ffi.RustShellCardsPage
 import si.goat.mobile.core.ffi.RustShellSummaryCounts
 import si.goat.mobile.core.ffi.UniFFINativeClientBridge
+import si.goat.mobile.core.ffi.UniFFIPenSocketProxy
 import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.core.transport.LiveFastRecovery
 import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
 import si.goat.mobile.core.transport.LiveHostLinkCheck
 import si.goat.mobile.core.transport.LiveOutboxRetryTimer
@@ -111,6 +113,8 @@ internal class LiveGoatCoreClientRuntime(
     /** "closed 4404" or "closed 4429" of the last dial: the native supervisor keeps only "transport_closed" of it. */
     internal val closeCauseByEnv = ConcurrentHashMap<String, String>()
     internal val lastInboundFrameMsByEnv = ConcurrentHashMap<String, Long>()
+    /** The last answer to a question that only asked whether the computer is there. */
+    internal val lastAnswerMsByEnv = ConcurrentHashMap<String, Long>()
     internal val activeTransportPathByEnv = ConcurrentHashMap<String, String>()
     internal val pageSubCounter = AtomicLong(1L)
     internal val zombieProbeCounter = AtomicLong(1L)
@@ -124,8 +128,6 @@ internal class LiveGoatCoreClientRuntime(
     internal val threadScreens = ThreadsOnScreen()
     /** Threads whose inherited history is too large for one frame of their computer. */
     internal val withoutInherited = ConcurrentHashMap.newKeySet<String>()
-    /** Sockets that were asked for an answer and still have time to give it. */
-    internal val probingSockets = HashMap<String, LiveGoatCoreClientRuntimeRouting.SocketProbe>()
     @Volatile internal var onInboundBinaryFrame: ((environmentId: String, payload: ByteArray) -> Boolean)? = null
 
     internal val reconnect: LiveGoatCoreClientReconnect = LiveGoatCoreClientReconnect(
@@ -149,7 +151,12 @@ internal class LiveGoatCoreClientRuntime(
         onStalledPendingSocket = { envId, nowMs -> LiveGoatCoreClientRuntimeSocketLifecycle.evictStalledPendingSocket(this, envId, nowMs) },
         onHubFailoverChanged = { state -> LiveGoatCoreClientRuntimeSocketLifecycle.onHubFailoverChanged(this, state) },
         isRelayed = ::isConnected,
+        dialTimeoutFor = { fastRecovery.dialTimeoutMs(it) },
+        pongTimeoutFor = { fastRecovery.probeTimeoutMs(it) },
     )
+
+    internal val fastRecovery = LiveFastRecovery(this)
+    internal val threadRetry = LiveThreadRetry(this)
 
     internal val linkCheck = LiveHostLinkCheck(this)
     /** Reads the saved computers again when launch could not. */
@@ -202,12 +209,17 @@ internal class LiveGoatCoreClientRuntime(
         bridge.setInboundFrameListener { envId, socketId, wireJson ->
             if (isCurrentOrPendingSocket(envId, socketId)) {
                 val rawJson = rpcCoordinator.withScreenSubscriptionId(wireJson)
-                lastInboundFrameMsByEnv[envId] = clockMs()
-                linkCheck.onInboundText(rawJson)
+                // A ping comes by itself, so it says nothing about the way to the computer. An answer to a question about the
+                // connection says that it works, and nothing about whether a page is on its way.
+                if (fastRecovery.onInboundText(rawJson)) lastAnswerMsByEnv[envId] = clockMs()
+                else if (UniFFIPenSocketProxy.buildPongReplyIfPing(rawJson) == null) lastInboundFrameMsByEnv[envId] = clockMs()
                 if (!cardRestart.accepts(envId, rawJson)) return@setInboundFrameListener
                 val frameType = frames.handleInboundFrame(envId, socketId, rawJson)
                 if (frameType == "push_seal_key") onPushSealKey?.invoke(envId, socketId, rawJson) else if (frameType == "phone_hello") firstCards.afterHello(envId)
-                if (frameType != null) remoteThreads.onFrame(envId, frameType, rawJson)
+                if (frameType != null) {
+                    remoteThreads.onFrame(envId, frameType, rawJson)
+                    threadRetry.onFrame(frameType, rawJson)
+                }
                 if (frameType == null || frameType == "phone_alert" || frameType == "notification_dismissed") {
                     onAlertFrame?.invoke(envId, rawJson)
                 }
@@ -288,9 +300,16 @@ internal class LiveGoatCoreClientRuntime(
     ): Pair<String?, JSONObject?> = LiveGoatCoreClientRuntimeRouting.resolveTransportAndMachine(
         this, targetEnvironmentId, remoteMachineNodeId, remoteMachineName,
     )
-    fun probeConnectedSocketsOnForeground(probeTimeoutMs: Long = DEFAULT_ZOMBIE_PROBE_TIMEOUT_MS) =
-        LiveGoatCoreClientRuntimeRouting.probeConnectedSocketsOnForeground(this, probeTimeoutMs)
-    fun probeConnectedSockets() = LiveGoatCoreClientRuntimeRouting.probeConnectedSockets(this, DEFAULT_ZOMBIE_PROBE_TIMEOUT_MS)
+    fun setForeground(active: Boolean) {
+        fastRecovery.setForeground(active)
+        reconnect.setForeground(active)
+        threadRetry.setForeground(active)
+    }
+    fun probeConnectedSocketsOnForeground() {
+        if (!wasBackgrounded) return
+        wasBackgrounded = false
+        fastRecovery.probeAll()
+    }
     fun loadNextCardPage(environmentId: String? = null, projectKey: String? = null): Boolean =
         LiveGoatCoreClientRuntimeRouting.loadNextCardPage(this, environmentId, projectKey)
     fun touchThreadFlow(scopedId: String) = LiveGoatCoreClientRuntimeRouting.touchThreadFlow(this, scopedId)
@@ -687,7 +706,6 @@ internal class LiveGoatCoreClientRuntime(
         private const val MAX_DRAIN_BATCHES_PER_PASS: Int = 64
         private const val RUST_V3_HYDRATE_PAGE_LIMIT: Int = 256
         private const val MAX_V3_HYDRATE_PAGES_PER_MACHINE: Int = 64
-        const val DEFAULT_ZOMBIE_PROBE_TIMEOUT_MS: Long = 5_000L
         /** A bot chat on a Hub no connected computer has listed. The thread registry cannot reach it. */
         const val BOT_THREAD_SCOPE: String = "bot-thread:"
         const val MAX_CACHED_THREAD_FLOWS: Int = 16

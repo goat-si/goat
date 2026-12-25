@@ -410,6 +410,7 @@ internal class LiveGoatCoreClientSurfaces :
 
     // GoatRichContentHost
     override fun observeEnvironmentLink(environmentId: String) = richContent.observeEnvironmentLink(environmentId)
+    override fun observeConnection(environmentId: String) = richContent.observeConnection(environmentId)
     override suspend fun openArtifactCache(environmentId: String) = richContent.openArtifactCache(environmentId)
     override suspend fun listArtifacts(environmentId: String) = richContent.listArtifacts(environmentId)
     override suspend fun getArtifact(environmentId: String, artifactId: String) = richContent.getArtifact(environmentId, artifactId)

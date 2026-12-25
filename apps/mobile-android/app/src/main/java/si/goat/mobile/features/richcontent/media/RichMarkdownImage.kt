@@ -135,7 +135,9 @@ fun RichMarkdownImage(
     var busyAction by remember { mutableStateOf<MediaActionId?>(null) }
     var actionError by remember { mutableStateOf<MediaActionError?>(null) }
 
-    LaunchedEffect(cacheKey, decodeTarget, retryRevision) {
+    val reloads = rememberConnectionReloads(scope, cacheKey, isLoaded = decoded != null && decoded !is DecodedMedia.Failed)
+
+    LaunchedEffect(cacheKey, decodeTarget, retryRevision, reloads.count) {
         if (retryRevision == 0) {
             val hit = lookupUnifiedDecodedMedia(cacheKey, decodeTarget)
             if (hit != null) {
@@ -146,7 +148,7 @@ fun RichMarkdownImage(
         }
         loading = true
         val directHost = scope.host as? DirectDiskRichMediaHost
-        decoded = loadAndDecodeCachedMedia(
+        decoded = reloads.track { loadAndDecodeCachedMedia(
             cacheKey = cacheKey,
             fallbackName = fallbackLabel,
             fallbackMimeType = defaultMimeType,
@@ -157,7 +159,7 @@ fun RichMarkdownImage(
                 { sink -> host.fetchThreadImageToFile(scope.environmentId, threadId, image.source, sink) }
             },
             load = { scope.host.loadThreadImage(scope.environmentId, threadId, image.source) },
-        )
+        ) }
         loading = false
     }
 

@@ -216,7 +216,9 @@ internal class LiveThreadOpenLoader(
             // Frames on another connection say nothing about an answer on this one.
             clockMs() - lastFrame <= RECEIVING_WINDOW_MS && transport?.let { rt.attachedSockets[it]?.socketId } == socket
         }
-        return withContext(patience) { rt.performCanonicalRpc(transport, LiveGoatCoreClient.METHOD_READ_PAGE, params, null, PAGE_TIMEOUT_MS) }
+        return rt.fastRecovery.watching(transport, isArrived = { it is CoreValueResult.Success }) {
+            withContext(patience) { rt.performCanonicalRpc(transport, LiveGoatCoreClient.METHOD_READ_PAGE, params, null, PAGE_TIMEOUT_MS) }
+        }
     }
 
     /** Like [readPage], and gives up when the connection is replaced: no answer comes over the old one, and nobody says so. */
@@ -249,17 +251,20 @@ internal class LiveThreadOpenLoader(
         pages.saveNewest(scoped.environmentId, scoped.threadId, page.maxSeq.takeIf { it > 0L } ?: sync.latestSeq(key), raw, clockMs())
         sync.older.savedFreshPage(key)
         ThreadOpenStore.confirmed(key, clockMs())
+        runtime?.threadRetry?.forget(key)
         return Outcome(isFresh = true, olderBefore = page.oldestSeq?.takeIf { page.hasMore && it > 1L && !keptOlder })
     }
 
     private fun fail(scoped: HostScopedThreadId, failure: CoreValueResult.Failure) {
         val connected = sync.isMachineConnected(scoped.environmentId)
-        ThreadOpenStore.failed(scoped.compositeId, problemOf(failure, connected), failure.message)
+        val problem = problemOf(failure, connected)
+        ThreadOpenStore.failed(scoped.compositeId, problem, failure.message)
         sync.updateThread(scoped.compositeId) { current ->
             val isEmpty = !current.hasLoadedHistory && current.items.isEmpty()
             // Only the connection says whether the computer is offline. A slow answer does not.
             current.copy(isOffline = !connected, loadError = if (isEmpty && connected) failure.message else current.loadError)
         }
+        runtime?.threadRetry?.failed(scoped, problem)
     }
 
     private suspend fun fillOlder(scoped: HostScopedThreadId, before: Long) {

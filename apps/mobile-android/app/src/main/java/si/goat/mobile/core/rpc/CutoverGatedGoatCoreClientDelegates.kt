@@ -138,6 +138,7 @@ import si.goat.mobile.features.threads.ThreadsTerminalClient
 import si.goat.mobile.features.threads.ThreadsTerminalSummary
 import si.goat.mobile.core.auth.Wave12GCloudCoreCalls
 import si.goat.mobile.features.bots.chat.GoatBotLibraryFile
+import si.goat.mobile.features.bots.chat.GoatBotLink
 import si.goat.mobile.features.threads.WorkspaceRestoreMode
 import si.goat.mobile.features.threads.resolveThreadControlOperationsClient
 
@@ -399,6 +400,8 @@ internal class CutoverGatedGoatCoreClientDelegates(
         override suspend fun readBotFilePreview(file: GoatBotLibraryFile) = gatedM4c { svc(it).readBotFilePreview(file) }
         override fun observeUpdates(): Flow<Unit> = combine(cutoverState, resolvedClientFlow) { s, c -> s to c }
             .flatMapLatest { (s, c) -> if (isAllowed(s) && c != null) svc(c).observeUpdates() else flowOf() }
+        override fun observeLink(): Flow<GoatBotLink> = combine(cutoverState, resolvedClientFlow) { s, c -> s to c }
+            .flatMapLatest { (s, c) -> if (isAllowed(s) && c != null) svc(c).observeLink() else flowOf() }
         override suspend fun refreshFromLocalState() = gatedM4c { svc(it).refreshFromLocalState() }
     }
 
@@ -600,6 +603,8 @@ internal class CutoverGatedGoatCoreClientDelegates(
         linkFlows.computeIfAbsent(environmentId) { envId ->
             gatedFlow(EnvironmentLinkPhase.DISCONNECTED, SharingStarted.WhileSubscribed(5_000L)) { it.observeEnvironmentLink(envId) }
         }
+    override fun observeConnection(environmentId: String): Flow<Long> = combine(cutoverState, resolvedClientFlow) { s, c -> s to c }
+        .flatMapLatest { (s, c) -> if (isAllowed(s) && c != null) c.observeConnection(environmentId) else flowOf(0L) }
     override suspend fun openArtifactCache(environmentId: String) = gatedHost { it.openArtifactCache(environmentId) }
     override suspend fun listArtifacts(environmentId: String) = gatedHost { it.listArtifacts(environmentId) }
     override suspend fun getArtifact(environmentId: String, artifactId: String) = gatedHost { it.getArtifact(environmentId, artifactId) }

@@ -140,6 +140,8 @@ class Beta24ThreadOpenScreenTest {
         assertShown(if (ko) "연결 느림 · 저장된 메시지 표시 중" else "Slow connection · Showing saved messages")
         assertShown(if (ko) "연결 느림" else "Slow connection")
         assertNothingSays("ffline", "오프라인")
+        val retry = requireNotNull(byTag("thread_open_retry")) { "A slow thread can be asked for again" }
+        assertTrue("${retry.size}", retry.size.height >= 48 * density && retry.size.width >= 48 * density)
     }
 
     @Test
@@ -291,6 +293,7 @@ class Beta24ThreadOpenScreenTest {
             Shown(controller.get().window.decorView, shownClient).apply {
                 idle(waitMs)
                 if (name?.startsWith("2-") == true || name?.startsWith("4-slow-cold") == true) awaitTag("thread_open_skeleton")
+                draw() // What just came has no size before this.
                 if (name != null) save("$name-${if (dark) "dark" else "light"}")
                 check()
             }
@@ -353,10 +356,11 @@ class Beta24ThreadOpenScreenTest {
             idle(200)
         }
 
+        fun draw(): Bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888).also { root.draw(Canvas(it)) }
+
         fun save(name: String) {
             val dir = System.getenv("AND_B24_RENDER_DIR") ?: return
-            val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
-            root.draw(Canvas(bitmap))
+            val bitmap = draw()
             File(dir).mkdirs()
             File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
