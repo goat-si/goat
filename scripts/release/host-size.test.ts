@@ -110,10 +110,16 @@ NodeTest.test("every release leg checks its host, nightly strictly, and older co
   NodeAssert.match(read(".github/workflows/ci.yml"), /node scripts\/release\/host-size\.ts diff --base /);
 });
 
-NodeTest.test("the host package is built for size and stripped, and nothing else changes", () => {
-  const cargo = read("Cargo.toml");
-  const section = (name: string) => cargo.split(/\n(?=\[)/).find((part) => part.startsWith("[" + name + "]\n"))?.replace(/^#.*\n?/gm, "") ?? "";
-  NodeAssert.deepEqual(section("profile.release.package.goat2-host").trim().split("\n").slice(1), ['opt-level = "s"', 'strip = "symbols"']);
-  NodeAssert.deepEqual(section("profile.release").trim().split("\n").slice(1), ['lto = "thin"', 'strip = "symbols"']);
-  NodeAssert.doesNotMatch(section("profile.dev"), /opt-level/);
+NodeTest.test("only the host package and the MCP tool dispatch are built for size, and the CLI stays at the default level", () => {
+  const sections = read("Cargo.toml").split(/\n(?=\[)/).map((part) => part.replace(/^#.*\n?/gm, "").trim().split("\n"));
+  const section = (name: string) => sections.find(([head]) => head === "[" + name + "]")?.slice(1);
+  const prefix = "[profile.release.package.";
+  const packages = sections.filter(([head]) => head?.startsWith(prefix)).map(([head, ...keys]) => [head?.slice(prefix.length, -1), keys]);
+  NodeAssert.deepEqual(Object.fromEntries(packages), {
+    "goat2-host": ['opt-level = "s"', 'strip = "symbols"', "codegen-units = 1"],
+    "goat2-host-mcp-dispatch": ['opt-level = "s"', "codegen-units = 1"],
+    "goat2-host-cli": ["codegen-units = 1"],
+  });
+  NodeAssert.deepEqual(section("profile.release"), ['lto = "thin"', 'strip = "symbols"']);
+  NodeAssert.doesNotMatch((section("profile.dev") ?? []).join("\n"), /opt-level/);
 });
