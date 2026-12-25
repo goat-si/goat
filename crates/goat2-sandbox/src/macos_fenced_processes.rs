@@ -7,9 +7,10 @@
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use crate::macos_vault_fence::FENCE_MARKER;
+use crate::macos_vault_fence::{FENCE_MARKER, kept_free_marker};
 
 /// A name that no fence denies. Other sandboxes deny both.
 const OTHER_NAME: &CStr = c"si.goat.vault-fence.other";
@@ -19,8 +20,8 @@ const TRIES: usize = 20;
 /// How often one file is asked about. See [FencedProcess::may].
 const ROUNDS: usize = 3;
 
-/// Parents followed for one process.
-const MAX_DEPTH: usize = 256;
+/// The same for a file that macOS denies to this process too, where only the file itself says that it was there.
+const ROUNDS_BY_FILE: usize = 12;
 
 // From <sandbox/private.h>, unchanged since macOS 10.7.
 const FILTER_PATH: c_int = 1;
@@ -60,6 +61,19 @@ fn check() -> Result<Check, Unanswered> {
     Ok(unsafe { std::mem::transmute::<*mut c_void, Check>(found) })
 }
 
+/// Whether the fence or sandbox of a process keeps it from looking up a service.
+fn denies(check: Check, pid: libc::pid_t, service: &CStr) -> bool {
+    // SAFETY: both strings end with a zero byte and outlive the call, and this filter takes one string.
+    unsafe {
+        check(
+            pid,
+            c"mach-lookup".as_ptr(),
+            FILTER_GLOBAL_NAME | NO_REPORT,
+            service.as_ptr(),
+        ) != 0
+    }
+}
+
 /// All processes of this user that run behind the fence of a GOAT, of this host or another one.
 pub fn fenced_processes() -> Result<Vec<FencedProcess>, Unanswered> {
     let check = check()?;
@@ -71,23 +85,12 @@ pub fn fenced_processes() -> Result<Vec<FencedProcess>, Unanswered> {
         let mut found = Vec::new();
         let mut ended = BTreeSet::new();
         for pid in processes_of_this_user()? {
-            let denies = |name: &CStr| {
-                // SAFETY: both strings end with a zero byte and outlive the call, and this filter takes one string.
-                unsafe {
-                    check(
-                        pid,
-                        c"mach-lookup".as_ptr(),
-                        FILTER_GLOBAL_NAME | NO_REPORT,
-                        name.as_ptr(),
-                    ) != 0
-                }
-            };
-            if !denies(&marker) {
+            if !denies(check, pid, &marker) {
                 continue;
             }
-            if !denies(OTHER_NAME) {
+            if !denies(check, pid, OTHER_NAME) {
                 found.push(FencedProcess { pid, check });
-            } else if parent_of(pid).is_none() {
+            } else if !is_alive(pid) {
                 // Everything is denied to one that has ended.
                 ended.insert(pid);
             }
@@ -128,8 +131,8 @@ fn processes_of_this_user() -> Result<Vec<libc::pid_t>, Unanswered> {
     Err(Unanswered)
 }
 
-/// The process that started this one, while it still runs. None for one that ended and that nobody has looked after.
-fn parent_of(pid: libc::pid_t) -> Option<libc::pid_t> {
+/// Whether the process still runs. One that ended and that nobody has looked after does not.
+fn is_alive(pid: libc::pid_t) -> bool {
     // SAFETY: the structure is plain numbers, for which zeros are valid.
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as c_int;
@@ -143,9 +146,7 @@ fn parent_of(pid: libc::pid_t) -> Option<libc::pid_t> {
             size,
         )
     };
-    (written == size && info.pbi_status != libc::SZOMB)
-        .then(|| libc::pid_t::try_from(info.pbi_ppid).ok())
-        .flatten()
+    written == size && info.pbi_status != libc::SZOMB
 }
 
 impl FencedProcess {
@@ -153,13 +154,18 @@ impl FencedProcess {
         self.pid
     }
 
-    /// Whether this process started it, or something that this process started did. One whose parent has ended is not.
-    pub fn is_from_here(&self) -> bool {
-        // SAFETY: infallible query.
-        let own = unsafe { libc::getpid() };
-        std::iter::successors(Some(self.pid), |pid| parent_of(*pid))
-            .take(MAX_DEPTH)
-            .any(|pid| pid == own)
+    /// Whether it still runs. Everything is denied to one that has ended, so an answer about it counts only when this says yes
+    /// afterwards. Its children go on without it.
+    pub fn is_there(&self) -> bool {
+        CString::new(FENCE_MARKER).is_ok_and(|marker| {
+            denies(self.check, self.pid, &marker) && !denies(self.check, self.pid, OTHER_NAME)
+        })
+    }
+
+    /// Whether its fence lets it make something at `path`, a resolved name at which nothing is.
+    pub fn may_make(&self, path: &Path) -> bool {
+        CString::new(kept_free_marker(path))
+            .map_or(true, |marker| !denies(self.check, self.pid, &marker))
     }
 
     /// Whether its fence lets it write to what is at `path`. A link is not followed.
@@ -172,10 +178,12 @@ impl FencedProcess {
         self.may(c"file-write-unlink", path)
     }
 
-    /// The kernel says "denied" as well when nothing is at `path`, so this process, which no fence holds back, asks for
-    /// itself before and after. More than one round, because the other process could take the name away for a moment.
+    /// The kernel says "denied" as well when nothing is at `path`. So this process, which no fence holds back, asks for itself
+    /// before and after. macOS denies some files to every program, such as those in other apps and the name `~/Library`. Then
+    /// the same file has to be there before and after. More than one round, because the other process could take the name away
+    /// for a moment.
     fn may(&self, operation: &CStr, path: &Path) -> bool {
-        let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        let Ok(name) = CString::new(path.as_os_str().as_bytes()) else {
             return true;
         };
         let denied = |pid: libc::pid_t| {
@@ -185,12 +193,28 @@ impl FencedProcess {
                     pid,
                     operation.as_ptr(),
                     FILTER_PATH | NOFOLLOW | NO_REPORT,
-                    path.as_ptr(),
+                    name.as_ptr(),
                 ) != 0
             }
         };
+        let file = || {
+            let meta = path.symlink_metadata().ok()?;
+            Some((meta.dev(), meta.ino()))
+        };
         // SAFETY: infallible query.
         let own = unsafe { libc::getpid() };
-        (0..ROUNDS).any(|_| denied(own) || !denied(self.pid) || denied(own))
+        let is_denied_to_all = denied(own);
+        let rounds = if is_denied_to_all {
+            ROUNDS_BY_FILE
+        } else {
+            ROUNDS
+        };
+        !(0..rounds).all(|_| {
+            let before = file();
+            let is_kept = (is_denied_to_all || !denied(own))
+                && denied(self.pid)
+                && (is_denied_to_all || !denied(own));
+            is_kept && before.is_some() && before == file()
+        })
     }
 }

@@ -509,6 +509,38 @@ XDG_DOWNLOAD_DIR="$HOME/Geladen""#,
     assert_eq!(config.join("git").is_dir(), is_made);
 }
 
+/// As on Linux, where an agent could make what is missing.
+#[test]
+fn what_could_not_be_protected_while_it_is_missing_is_made_before_a_start() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut host = Host::new();
+    host.env.missing_names_stay_open = true;
+    let starts = |host: &Host| host.fence().decide(FenceScope::Startup).request().map(drop);
+    starts(&host).unwrap();
+    assert!(host.home.join(".config/git").is_dir());
+    if cfg!(not(target_os = "macos")) {
+        let named = std::fs::read_to_string(host.home.join(".config/user-dirs.dirs")).unwrap();
+        assert_eq!(named, "XDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\n");
+    }
+    let made = host.home.join("Downloads/goat-downloads");
+    assert!(made.is_dir());
+
+    // The person's own folder that lets nobody in now could let an agent in later.
+    std::fs::remove_dir(&made).unwrap();
+    let mode = |mode| {
+        let folder = host.home.join("Downloads");
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o500);
+    let refused = starts(&host);
+    mode(0o700);
+    assert!(refused.is_err());
+    assert!(!super::super::reach::can_appear(Path::new(
+        "/not-mounted/goat-downloads"
+    )));
+}
+
 /// An agent can keep GOAT from finding its own installation, for example with the permissions of a folder above it.
 #[test]
 fn files_are_refused_while_the_fence_cannot_say_what_it_protects() {

@@ -205,9 +205,18 @@ fn a_count_that_git_refuses_is_left_to_git() {
     command.env("GIT_CONFIG_COUNT", "one");
     keep_git_from_starting_others(&mut command);
     assert_eq!(value_of(&command, "GIT_CONFIG_COUNT").unwrap(), "one");
-    command.env("GIT_CONFIG_COUNT", "");
-    keep_git_from_starting_others(&mut command);
-    assert_eq!(value_of(&command, "GIT_CONFIG_COUNT").unwrap(), "1");
+    for (text, number) in [
+        ("", Some(0)),
+        ("-0", Some(0)),
+        ("\u{b}0", Some(0)),
+        (" +2", Some(2)),
+        ("-1", None),
+        (" ", None),
+        ("1 ", None),
+        ("+-1", None),
+    ] {
+        assert_eq!(number_for_git(text), number, "{text:?}");
+    }
 }
 
 /// The real git, with a repository whose settings name a program.

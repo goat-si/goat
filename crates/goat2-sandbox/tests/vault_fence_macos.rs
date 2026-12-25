@@ -576,6 +576,18 @@ const LEAVE_BEHIND: &str = r#"/usr/bin/perl -e '
     use POSIX; exit if fork; POSIX::setsid(); if (my $p = fork) { print $p; exit }
     close STDIN; close STDOUT; close STDERR; sleep 60'"#;
 
+/// The number of the process that `script` leaves behind the fence.
+fn left_running(fixture: &Fixture, script: &str) -> i32 {
+    let output = fixture.run(&fixture.policy(&[1]), script);
+    let said = String::from_utf8_lossy(&output.stdout);
+    said.trim().parse().unwrap_or_else(|_| panic!("{said:?}"))
+}
+
+fn kill(pid: i32) {
+    // SAFETY: a process that a test of this file started.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+}
+
 #[test]
 fn a_program_that_an_agent_leaves_running_is_found_with_what_it_may_change() {
     let fixture = Fixture::new();
@@ -583,19 +595,11 @@ fn a_program_that_an_agent_leaves_running_is_found_with_what_it_may_change() {
         let all = goat2_sandbox::fenced_processes().unwrap();
         all.into_iter().find(|process| process.pid() == pid)
     };
-    let number = |text: &[u8]| -> i32 {
-        let text = String::from_utf8_lossy(text);
-        text.trim().parse().unwrap_or_else(|_| panic!("{text:?}"))
-    };
-    let end = |pid: i32| {
-        // SAFETY: a process that this test started.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
-    };
-
-    let pid = number(&fixture.run(&fixture.policy(&[1]), LEAVE_BEHIND).stdout);
+    let pid = left_running(&fixture, LEAVE_BEHIND);
     let left = find(pid);
     let project = fixture.data.join("worktrees/w1");
-    std::os::unix::fs::symlink(project.join("file"), project.join("link")).unwrap();
+    // The link is the agent's own, although what it leads to is not.
+    symlink(fixture.data.join("settings.json"), project.join("link")).unwrap();
     let answers = left.map(|left| {
         let may = |path: PathBuf| (left.may_write(&path), left.may_replace(&path));
         [
@@ -605,11 +609,20 @@ fn a_program_that_an_agent_leaves_running_is_found_with_what_it_may_change() {
             may(fixture.install.join("goat2-host")),
             // The kernel alone would say "denied" here.
             may(project.join("missing")),
+            // Agents may not make a startup file, and anything else.
+            (
+                left.may_make(&fixture.home.canonicalize().unwrap().join(".zshrc")),
+                left.may_make(&fixture.home.canonicalize().unwrap().join(".other")),
+            ),
         ]
     });
-    end(pid);
+    kill(pid);
+
     let (open, closed) = ((true, true), (false, false));
-    assert_eq!(answers, Some([open, open, closed, closed, open]));
+    assert_eq!(
+        answers,
+        Some([open, open, closed, closed, open, (false, true)])
+    );
 
     let deadline = Instant::now() + Duration::from_secs(10);
     while find(pid).is_some() {
@@ -620,9 +633,27 @@ fn a_program_that_an_agent_leaves_running_is_found_with_what_it_may_change() {
         std::thread::sleep(Duration::from_millis(10));
     }
 
+    // Everything is denied to it now, and that is no answer.
+    let left = left.unwrap();
+    assert!(!left.may_write(&project.join("file")) && !left.is_there());
+
     // The same program without a fence is none of them.
-    let pid = number(unfenced(LEAVE_BEHIND).as_bytes());
+    let pid: i32 = unfenced(LEAVE_BEHIND).trim().parse().unwrap();
     let found = find(pid);
-    end(pid);
+    kill(pid);
     assert!(found.is_none());
+}
+
+/// macOS denies `~/Library` and files in other apps to everybody. That is no sign that something is missing.
+#[test]
+fn what_macos_denies_to_every_program_does_not_count_as_open() {
+    let fixture = Fixture::new();
+    let pid = left_running(&fixture, LEAVE_BEHIND);
+    let left = goat2_sandbox::fenced_processes().unwrap();
+    let left = left.into_iter().find(|process| process.pid() == pid);
+    // The system lets nobody take the name of the temporary folder away.
+    let temporary = std::env::temp_dir().canonicalize().unwrap();
+    let may = left.map(|left| left.may_replace(&temporary));
+    kill(pid);
+    assert_eq!(may, Some(false));
 }

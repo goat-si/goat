@@ -2087,4 +2087,8 @@ fn the_log_of_a_detached_command_is_a_file_and_no_link_or_pipe() {
     assert!(made.unwrap().success());
     // Without a reader, opening it would wait for one.
     assert!(start(&pipe).starts_with("cannot open"));
+    let mut options = std::fs::OpenOptions::new();
+    std::os::unix::fs::OpenOptionsExt::custom_flags(options.read(true), libc::O_NONBLOCK);
+    let _reader = options.open(&pipe).unwrap();
+    assert!(start(&pipe).contains("not a file"));
 }

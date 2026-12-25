@@ -6,6 +6,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 use crate::error::SandboxError;
 use crate::macos::{escape_sbpl_string, push_with_macos_firmlinks};
 use crate::vault_fence::{FenceMount, FencePlan};
@@ -64,6 +66,17 @@ const OWN_PROCESSES_ONLY: &[&str] = &[
 /// The name of a service that does not exist. Only a fence profile denies its lookup, which is how the host finds what still
 /// runs behind one (`macos_fenced_processes`).
 pub(crate) const FENCE_MARKER: &str = "si.goat.vault-fence.marker";
+
+/// A name of the same kind for one path at which a fence lets nobody make anything. The kernel answers for files that are there
+/// only, and this tells the host about the others.
+pub(crate) fn kept_free_marker(path: &Path) -> String {
+    let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
+    let digest: String = digest[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("si.goat.vault-fence.kept.{digest}")
+}
 
 /// Compile the Seatbelt profile for a plan.
 pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxError> {
@@ -161,6 +174,10 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
         out.push_str(&format!(
             "(deny mach-lookup (global-name-prefix \"{starter}\"))\n"
         ));
+    }
+    for path in &plan.startup {
+        let marker = kept_free_marker(path);
+        out.push_str(&format!("(deny mach-lookup (global-name \"{marker}\"))\n"));
     }
     for operation in DENIED_STARTS.iter().chain(DENIED_INPUT) {
         out.push_str(&format!("(deny {operation})\n"));

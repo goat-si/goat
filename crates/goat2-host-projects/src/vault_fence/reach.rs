@@ -112,7 +112,7 @@ impl Disk {
     }
 
     /// Whether nothing is at `path`, not even a link.
-    fn is_free(&self, path: &Path) -> bool {
+    pub(super) fn is_free(&self, path: &Path) -> bool {
         let error = self.see(path).err();
         error.is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
     }
@@ -327,6 +327,16 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
         let _ = path;
         None
     }
+}
+
+/// Whether this user can make something at `path`, at which nothing is.
+#[cfg(unix)]
+pub(super) fn can_appear(path: &Path) -> bool {
+    let above = path
+        .ancestors()
+        .skip(1)
+        .find(|above| above.symlink_metadata().is_ok());
+    above.is_none_or(|above| Disk::default().is_changeable(&resolved(above)))
 }
 
 /// The real path, also of something that does not exist yet.

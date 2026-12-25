@@ -26,7 +26,7 @@ impl Background for Nowhere {
 
 /// The processes of this user. On Linux nothing tells GOAT yet which of them are behind its fence.
 #[cfg(not(target_os = "macos"))]
-pub(super) type OnThisMachine = Nowhere;
+pub(super) use self::Nowhere as OnThisMachine;
 
 #[cfg(target_os = "macos")]
 pub(super) use macos::OnThisMachine;
@@ -37,11 +37,13 @@ mod macos {
 
     use goat2_sandbox::{FencedProcess, Unanswered, fenced_processes};
 
-    use super::super::reach::Disk;
+    use super::super::reach::{Disk, resolved};
     use super::Background;
 
+    /// Looks at the processes before the answer is that one of them could.
+    const TRIES: usize = 20;
+
     /// The processes of this user that run behind the fence of a GOAT, of this host or another one.
-    #[derive(Default)]
     pub(in super::super) struct OnThisMachine;
 
     fn all() -> Result<Vec<FencedProcess>, Unanswered> {
@@ -54,44 +56,35 @@ mod macos {
         }
 
         fn lets_change(&self, paths: &[PathBuf]) -> bool {
-            let Ok(all) = all() else {
-                return true;
-            };
-            let disk = Disk::default();
-            (all.iter()).any(|process| paths.iter().any(|path| could(process, path, &disk)))
+            // One that ends while it is asked about may have left a child, so then look for that too.
+            for _ in 0..TRIES {
+                let Ok(all) = all() else {
+                    return true;
+                };
+                let disk = Disk::default();
+                let mut are_all_there = true;
+                for process in &all {
+                    if paths.iter().any(|path| could(process, path, &disk)) {
+                        return true;
+                    }
+                    are_all_there &= process.is_there();
+                }
+                if are_all_there {
+                    return false;
+                }
+            }
+            true
         }
-    }
-
-    /// Whether macOS lets nobody take this name away, as with `~/Library` and the temporary folder. Only the system can set
-    /// such a mark. The kernel denies it to every process then, which would look as if nothing were there.
-    fn is_held_by_system(path: &Path) -> bool {
-        use std::os::macos::fs::MetadataExt;
-        /// SF_IMMUTABLE, SF_RESTRICTED and SF_NOUNLINK from <sys/stat.h>.
-        const HELD: u32 = 0x0002_0000 | 0x0008_0000 | 0x0010_0000;
-        path.symlink_metadata()
-            .is_ok_and(|meta| meta.st_flags() & HELD != 0)
     }
 
     /// The question of [super::super::reach::Fixed::lets_change], answered by the fence that the process really has.
     fn could(process: &FencedProcess, path: &Path, disk: &Disk) -> bool {
         let Ok(found) = disk.look_up(path) else {
-            // The kernel says nothing about a name at which nothing is. The list knows what this host started, and nobody
-            // knows the others.
-            return !process.is_from_here();
+            return !disk.is_free(path) || process.may_make(&resolved(path));
         };
-        let replaced = |step: &PathBuf| {
-            disk.can_be_replaced(step) && !is_held_by_system(step) && process.may_replace(step)
-        };
+        let replaced = |step: &PathBuf| disk.can_be_replaced(step) && process.may_replace(step);
         found.steps.iter().any(replaced)
             || (disk.is_changeable(&found.real)
                 && (process.may_write(&found.real) || disk.has_second_name(&found.real)))
-    }
-
-    #[test]
-    fn folders_that_macos_holds_in_place_are_known() {
-        let made = tempfile::tempdir().unwrap();
-        assert!(!is_held_by_system(made.path()));
-        assert!(!is_held_by_system(&made.path().join("missing")));
-        assert!(is_held_by_system(Path::new("/usr")));
     }
 }

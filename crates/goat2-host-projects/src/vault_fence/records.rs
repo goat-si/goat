@@ -286,11 +286,9 @@ impl Records {
         }
         self.make_tmux_folders();
         make_open_host_folders();
-        // Only a folder that exists can be protected there.
-        #[cfg(target_os = "linux")]
-        for folder in [self.env.git_folder(), self.env.browser_downloads()] {
-            let made = folder.map_or(Ok(()), |folder| make_missing(&folder, 0o755));
-            made.map_err(|error| {
+        #[cfg(unix)]
+        if self.env.missing_names_stay_open {
+            make_read_only_places(&self.env).map_err(|error| {
                 FenceStartError::refused("startup_folder_unusable", error.to_string())
             })?;
         }
@@ -404,6 +402,42 @@ impl Records {
                 tracing::warn!(%error, ?folder, "the folder for tmux sockets was not made");
             }
         }
+    }
+}
+
+/// Make what agents only read and what is missing, because on Linux only what exists can be protected.
+#[cfg(unix)]
+fn make_read_only_places(env: &HostEnv) -> io::Result<()> {
+    // Without this file a browser uses the folder that is named here. An agent could write another one into it.
+    if let Some(file) = env.user_folders_file() {
+        if let Some(folder) = file.parent() {
+            make_missing(folder, 0o700)?;
+        }
+        let made = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file);
+        match made {
+            Ok(mut made) => {
+                io::Write::write_all(&mut made, b"XDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\n")?
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if let Some(folder) = env.git_folder() {
+        make_missing(&folder, 0o755)?;
+    }
+    let Some(folder) = env.browser_downloads() else {
+        return Ok(());
+    };
+    match make_missing(&folder, 0o755) {
+        // On a disk that is not there, or in a folder of somebody else. An agent cannot make it either.
+        Err(error) if !super::reach::can_appear(&folder) => {
+            tracing::warn!(%error, "the folder for downloads of agents was not made");
+            Ok(())
+        }
+        made => made,
     }
 }
 

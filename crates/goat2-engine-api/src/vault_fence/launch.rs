@@ -245,18 +245,30 @@ fn look_in_first(command: &mut std::process::Command, closed: &[PathBuf]) {
     }
 }
 
+/// What `strtoul`, with which Git reads it, makes of the number of settings in the environment.
+fn number_for_git(text: &str) -> Option<usize> {
+    if text.is_empty() {
+        return Some(0);
+    }
+    let text = text.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
+    let (is_negative, digits) = match text.strip_prefix('-') {
+        Some(digits) => (true, digits),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let number = digits.parse().ok()?;
+    (!is_negative || number == 0).then_some(number)
+}
+
 /// Git runs the program that a repository names here on every `git status`, and agents can write to the repository. A setting in the
 /// environment counts more. The hooks and filters of a project are left alone, because people see and expect those.
 fn keep_git_from_starting_others(command: &mut std::process::Command) {
     let count = value_of(command, "GIT_CONFIG_COUNT").unwrap_or_default();
-    // Git reads it like this. With anything else it starts nothing and says why, so that is left as it is.
-    let count = match count.to_str().map(str::trim_ascii_start) {
-        Some("") => 0,
-        Some(count) => match count.parse::<usize>() {
-            Ok(count) => count,
-            Err(_) => return,
-        },
-        None => return,
+    // With a number that Git does not take it starts nothing and says why, so that is left as it is.
+    let Some(count) = count.to_str().and_then(number_for_git) else {
+        return;
     };
     command
         .env(format!("GIT_CONFIG_KEY_{count}"), "core.fsmonitor")

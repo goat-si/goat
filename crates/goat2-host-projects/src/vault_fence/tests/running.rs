@@ -546,3 +546,33 @@ async fn a_program_reads_the_folder_that_goat_made_for_it_and_no_other_program_d
     let other = other.wait_with_output().await.unwrap();
     assert!(!other.status.success() && other.stdout.is_empty());
 }
+
+/// Each process of this program lives for a moment and leaves another one. Whoever asks about one that has ended hears that it
+/// may do nothing.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "starts the real launcher: run cargo build -p goat2-sandbox first"]
+fn a_program_that_never_stays_the_same_process_counts_too() {
+    use super::super::background::OnThisMachine;
+
+    let host = Host::new();
+    let fence = VaultFence::new(host.with_the_real_launcher());
+    let (open, stop) = (host.home.join("work/file"), host.home.join("work/stop"));
+    file(&open, "x");
+    let script = r#"/usr/bin/perl -e 'use POSIX; exit if fork; POSIX::setsid();
+        close STDIN; close STDOUT; close STDERR; my $end = time + 60;
+        while (time < $end && !-e $ARGV[0]) { exit if fork; select(undef, undef, undef, 0.002) }' "$0""#;
+    let command = FencedCommand::new(request(&fence), "/bin/sh")
+        .args(["-c", script])
+        .args([stop.to_str().unwrap()]);
+    let child = command.spawn_std().unwrap().confirm_blocking().unwrap();
+    child.wait_with_output().unwrap();
+    let answers: Vec<bool> = (0..200)
+        .map(|_| OnThisMachine.lets_change(std::slice::from_ref(&open)))
+        .collect();
+    let is_found = OnThisMachine.is_running();
+    file(&stop, "");
+    assert!(is_found);
+    let missed = answers.iter().filter(|could| !**could).count();
+    assert_eq!(missed, 0, "of {}", answers.len());
+}
