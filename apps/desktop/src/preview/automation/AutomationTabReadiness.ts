@@ -199,8 +199,8 @@ export async function finalizeAgentTabOpen(input: {
     input.settleOpen(failed);
     return failed;
   };
-  // A page that committed stays open even when its load fails later: what arrived can be read. A profile tab is still
-  // on about:blank here, and its own load below says how it ended.
+  // A page that loaded stays open when a later load of its own fails. A profile tab is still on about:blank here, and
+  // its own load below says how it ended.
   const committed = input.profile !== undefined || navStatus()?.kind === "Success";
   const failedFirst = committed ? null : abortFailedLoad();
   if (failedFirst) return failedFirst;

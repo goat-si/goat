@@ -75,9 +75,12 @@ export function toAutomationNavState(
 /** net::ERR_BLOCKED_BY_CLIENT, what Chromium calls a request its embedder cancelled. */
 const BLOCKED_BY_CLIENT = -20;
 
-/** Why a new tab's page did not load, or null. A renderer that is gone is not a failed load: it has its own recovery. */
+/**
+ * Why a new tab's page did not load, or null. A page that was cut off after it arrived is there to read, and a renderer
+ * that is gone has its own recovery.
+ */
 export function failedOpenReason(status: DesktopPreviewNavStatus | undefined): FailedOpenReason | null {
-  if (status?.kind !== "LoadFailed" || isRendererGone(status)) return null;
+  if (status?.kind !== "LoadFailed" || status.committed === true || isRendererGone(status)) return null;
   return status.code === BLOCKED_BY_CLIENT ? "navigation_blocked" : "navigation_failed";
 }
 

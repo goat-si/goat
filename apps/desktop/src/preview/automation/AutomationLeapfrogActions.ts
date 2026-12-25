@@ -109,7 +109,9 @@ export async function landAgentTabInProfile(input: {
     return null;
   } catch (error) {
     // Read before the tab closes, which drops its state.
-    const failed = failedOpenReason(input.tabs.state(input.runtimeTabId)?.navStatus);
+    const status = input.tabs.state(input.runtimeTabId)?.navStatus;
+    if (status?.kind === "LoadFailed" && status.committed === true) return null;
+    const failed = failedOpenReason(status);
     input.close();
     if (error instanceof DispatchExpiredError) {
       return refusal("expired", "The page could not be loaded in the profile tab before the deadline; the tab was closed.");

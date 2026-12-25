@@ -281,6 +281,8 @@ fn background_unavailable_never_sends_a_refused_menu_back_to_the_menu() {
     // The circle ends there: a command still refused in front is most likely off.
     assert!(step.contains("still refused"), "{step}");
     assert!(step.contains("switched off"), "{step}");
+    // Many Windows apps have no classic menu at all, which is not a disabled item.
+    assert!(step.contains("no such menu"), "{step}");
     assert_eq!(guidance.next_call, Some("await app.observe()"));
     assert_eq!(guidance.playbook, Some("multi-window-appkit"));
     assert_eq!(guidance.recovery_action, RecoveryAction::UseDifferentTool);

@@ -509,7 +509,7 @@ pub(super) fn page_request(
                             refused(
                                 "upload_path_not_allowed",
                                 "This file is outside the folders this thread may upload from: its project folder, its scratch folder and its agent download folder. The home folder itself and personal folders such as Downloads, Desktop and Documents never count as a project folder, even when the thread was opened there. Nothing was sent.",
-                                "Ask the person to open the thread on the project folder that holds the file, or to upload the file themselves.",
+                                "If the file is in one of these folders and its path goes through a link (such as /tmp on macOS), pass its real path. Otherwise ask the person to open the thread on the project folder that holds the file, or to upload the file themselves.",
                             ),
                             false,
                         ));

@@ -734,6 +734,8 @@ async fn a_missing_dialog_is_not_a_missing_browser() {
         "{message}"
     );
     let step = told["nextStep"].as_str().unwrap();
+    // Not every browser accepts an alert by itself, so the step asks what the page shows.
+    assert!(step.starts_with("Observe the tab"), "{step}");
     assert!(step.contains("recentAlerts"), "{step}");
     assert!(!step.contains("GOAT desktop app"), "{step}");
     // A browser that is really away keeps its advice.
@@ -4015,7 +4017,12 @@ async fn tab_upload_enforces_authorized_roots_and_o_nofollow_before_dispatch() {
     assert_eq!(told["code"], "upload_path_not_allowed");
     assert_eq!(told["effectStarted"], false);
     let text = told.to_string();
-    for part in ["home folder", "project folder", "Ask the person"] {
+    for part in [
+        "home folder",
+        "project folder",
+        "ask the person",
+        "real path",
+    ] {
         assert!(text.contains(part), "{part:?} is missing from {text}");
     }
     // It names no folder of this computer and offers no way around the rule.
@@ -4024,7 +4031,6 @@ async fn tab_upload_enforces_authorized_roots_and_o_nofollow_before_dispatch() {
         outside.path().to_str().unwrap(),
         "copy",
         "Copy",
-        "link",
     ] {
         assert!(!text.contains(part), "{part:?} must not be in {text}");
     }

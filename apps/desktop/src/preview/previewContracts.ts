@@ -33,6 +33,8 @@ export type DesktopPreviewNavStatus =
       title: string;
       code: number;
       description: string;
+      /** The page had arrived before its load broke off, so what is there can be read. */
+      committed?: true;
     };
 
 export type DesktopPreviewColorScheme = "system" | "light" | "dark";
@@ -283,6 +285,7 @@ export interface PreviewAutomationLoadError {
   readonly url: string;
   readonly code: number;
   readonly description: string;
+  readonly committed?: true;
 }
 
 export interface DesktopPreviewScreenshotArtifact {

@@ -39,7 +39,7 @@ pub struct Placed {
     pub frame: Rect,
     /// The top-level window. Points, the cursor and the masks over secret fields are measured from it.
     pub window: Option<Rect>,
-    /// The nearest sheet around the element. It can reach beyond the window, so it alone says what is visible.
+    /// The nearest sheet around the element. It can reach beyond the window, so its controls are visible there too.
     pub sheet: Option<Rect>,
 }
 /// Local representation of v1 `ComputerUseOverlayPoint`.
@@ -268,8 +268,8 @@ mod tests {
         assert!(p["second"].window.is_none());
         assert!(p["child"].window.is_none());
     }
-    /// A sheet can be wider than the window it hangs from, so its controls are visible beyond that window, and a
-    /// row scrolled out of the sheet is not visible although the window still reaches there.
+    /// A sheet can be wider than the window it hangs from, so its controls are visible beyond that window. An open
+    /// list of the sheet can in turn reach beyond the sheet, over the window.
     #[test]
     fn a_control_of_an_attached_sheet_is_visible_where_the_sheet_is() {
         use crate::cua::desktop::guards::has_visible_click_bounds;
@@ -280,12 +280,15 @@ mod tests {
             {"role":"AXSheet","element_index":2,"parent_index":0,"frame":at(65, 130, 880, 400),"element_token":"sheet"},
             {"role":"AXGroup","element_index":3,"parent_index":2,"frame":at(65, 130, 880, 400)},
             {"role":"AXButton","element_index":4,"parent_index":3,"frame":at(850, 490, 80, 24),"element_token":"save"},
-            {"role":"AXRow","element_index":5,"parent_index":3,"frame":at(300, 600, 200, 20),"element_token":"scrolled row"},
+            {"role":"AXPopover","element_index":5,"parent_index":3,"frame":at(300, 540, 200, 200)},
+            {"role":"AXRow","element_index":6,"parent_index":5,"frame":at(300, 600, 200, 20),"element_token":"open list row"},
+            {"role":"AXRow","element_index":7,"parent_index":3,"frame":at(300, 900, 200, 20),"element_token":"scrolled row"},
         ])));
         let visible =
             |token: &str| has_visible_click_bounds(placed.get(token).copied(), None, None);
         assert!(visible("save"));
         assert!(visible("sheet"));
+        assert!(visible("open list row"));
         assert!(!visible("scrolled row"));
         assert!(!visible("beside window"));
         // Points and the cursor are still measured against the window the picture shows.

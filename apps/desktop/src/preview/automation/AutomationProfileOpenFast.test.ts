@@ -87,6 +87,18 @@ test("the fast landing keeps the profile and readiness guarantees", async () => 
   unready.ports.destroy();
 });
 
+test("a profile tab keeps a page that was cut off while it loaded", async (t) => {
+  const failLoad = (setNav: (navStatus: DesktopPreviewTabState["navStatus"]) => void) => {
+    setNav({ kind: "LoadFailed", url: "https://example.com/", title: "", code: -354, description: "", committed: true });
+    return new Error("load failed");
+  };
+  const h = profileHarness({ partitionFor: (id) => resolvePartitionScope("env1", "incognito", true, id).partition, failLoad });
+  t.after(() => h.ports.destroy());
+  const opened = await h.ports.portFor(THREAD).openAgentTab({ requestId: EPOCH + ".cut:1", url: "https://example.com/", profile: { incognito: true } });
+  assert.ok(!("kind" in opened), JSON.stringify(opened));
+  assert.ok(!h.calls.includes("close"));
+});
+
 test("a profile tab says why its page did not load", async (t) => {
   const url = "http://localhost:3999/";
   const failed = (code: number) => (setNav: (navStatus: DesktopPreviewTabState["navStatus"]) => void) => {
