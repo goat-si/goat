@@ -1,7 +1,9 @@
 package si.goat.mobile.features.prs.sheets
 
 import si.goat.mobile.navigation.GoatBeforeRemove
+import si.goat.mobile.designsystem.components.GoatDiscardDialog
 import si.goat.mobile.designsystem.components.GoatSegmentedControl
+import si.goat.mobile.designsystem.components.rememberDiscardGuard
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -61,6 +63,8 @@ import si.goat.mobile.designsystem.l10n.appCopy
  * Port of `apps/mobile/src/features/pull-requests/PullRequestSheetContent.tsx:10-68` (Android branch:
  * inline sheet header, scrollable body with the submit footer inside the scroll container so partial-height
  * sheets keep the submit button reachable above the IME, and dismiss disabled while busy).
+ *
+ * [dirty]: the form holds words that closing would throw away, so every way out asks first.
  */
 @Composable
 internal fun PullRequestSheetContent(
@@ -68,6 +72,7 @@ internal fun PullRequestSheetContent(
     subtitle: String,
     onClose: () -> Unit,
     busy: Boolean = false,
+    dirty: Boolean = false,
     fullScreen: Boolean = false,
     modifier: Modifier = Modifier,
     footer: (@Composable () -> Unit)? = null,
@@ -75,8 +80,10 @@ internal fun PullRequestSheetContent(
 ) {
     // Block hardware/predictive back while an async submission is in flight (RN gestureEnabled = !busy),
     // and the sheet's scrim tap and drag dismissal through the navigator's beforeRemove guard (N7-307).
-    BackHandler(enabled = busy) {}
-    GoatBeforeRemove { busy }
+    val discard = rememberDiscardGuard(isDirty = dirty, onClose = onClose)
+    BackHandler(enabled = busy || dirty) { if (!busy) discard.close() }
+    GoatBeforeRemove { busy || discard.holds() }
+    GoatDiscardDialog(discard)
 
     val colors = GoatTheme.colors
     val containerModifier = if (fullScreen) {
@@ -95,7 +102,7 @@ internal fun PullRequestSheetContent(
         PullRequestSheetHeader(
             title = title,
             subtitle = subtitle,
-            onClose = { if (!busy) onClose() },
+            onClose = { if (!busy) discard.close() },
         )
         Column(
             modifier = Modifier

@@ -108,6 +108,10 @@ fn flush_wal_before_backup(path: &Path) {
     }
 }
 
+/// The longest the copy before a rebuild may take. The host waits for it at start, and the index is made again from the
+/// threads with or without it.
+const BACKUP_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 fn backup_before_rebuild(path: &Path) {
     if !path.is_file() {
         return;
@@ -115,7 +119,9 @@ fn backup_before_rebuild(path: &Path) {
     let mut backup_os = path.as_os_str().to_owned();
     backup_os.push(".pre-rebuild.bak");
     let backup_path = std::path::PathBuf::from(backup_os);
-    let _ = crate::fsutil::clone_file_backup(path, &backup_path);
+    let until = std::time::Instant::now() + BACKUP_LIMIT;
+    let _ =
+        crate::fsutil::clone_file_backup(path, &backup_path, || std::time::Instant::now() < until);
 }
 
 fn remove_files(path: &Path) -> std::io::Result<()> {

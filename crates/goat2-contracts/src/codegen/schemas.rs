@@ -519,6 +519,9 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ConnectorApprovalDecisionRequest>(&mut files, "ConnectorApprovalDecisionRequest");
     schema_file::<ConnectorToolTierUpdateRequest>(&mut files, "ConnectorToolTierUpdateRequest");
     schema_file::<ConnectorDefaultWriteTierRequest>(&mut files, "ConnectorDefaultWriteTierRequest");
+    schema_file::<GoogleAiTransferPolicyState>(&mut files, "GoogleAiTransferPolicyState");
+    schema_file::<GoogleAiTransferConsentRequest>(&mut files, "GoogleAiTransferConsentRequest");
+    schema_file::<GoogleAiTransferPaidKeyRequest>(&mut files, "GoogleAiTransferPaidKeyRequest");
     schema_file::<BotReadOnlyAllowRecord>(&mut files, "BotReadOnlyAllowRecord");
     schema_file::<ApprovalOrigin>(&mut files, "ApprovalOrigin");
     schema_file::<BoardEvent>(&mut files, "BoardEvent");

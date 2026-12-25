@@ -166,7 +166,8 @@ class WaveWireAndroid5Test {
             direct = emptyList(),
             routeKind = ConnectionRouteKind.PEN_RELAY,
         )
-        val runtime = LiveGoatCoreClientRuntime(
+        lateinit var runtime: LiveGoatCoreClientRuntime
+        runtime = LiveGoatCoreClientRuntime(
             penChannel = PenChannel.RELEASE,
             bridge = bridge,
             workspaceFlow = MutableStateFlow(testWorkspace()),
@@ -177,6 +178,9 @@ class WaveWireAndroid5Test {
             allHostsProvider = { listOf(host) },
             ioDispatcher = dispatcher,
             clockMs = { 1_766_200_000_000L },
+            // The wait before a dial comes from a seed all tests share and can be 0 ms, and this clock stands still: a dial that opens
+            // nothing would be tried again without end.
+            reconnectHostCallback = { runtime.pendingSockets[it.environmentId] = "sock-2" },
         )
 
         // Initial connect on sock-1.

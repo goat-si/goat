@@ -207,6 +207,7 @@ fn cut_event(event: &mut LogEvent, keep: Keep) -> bool {
         | LogEvent::RunStarted(_)
         | LogEvent::RunAccepted(_)
         | LogEvent::SessionCleared(_)
+        | LogEvent::GoogleWorkspaceData(_)
         | LogEvent::Checkpoint(_) => return false,
     }
     true

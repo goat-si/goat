@@ -53,6 +53,7 @@ public final class LibraryTabModel {
     /// nil while not loaded (no session yet), as RN `Goat2PhoneCapabilitiesState.loaded == false`.
     public private(set) var capabilities: [String]?
     public private(set) var capabilitiesMachineID: String?
+    private var memoryRoots: [String: String] = [:]
     private var localChoice: (sharedID: String?, revision: UInt64, machineID: String)?
     private let store: any LibraryMachineStore
     private var projectGeneration: UInt64 = 0
@@ -188,6 +189,14 @@ public final class LibraryTabModel {
         return .addEnvironment
     }
 
+    /// Keeps the memory folder a computer reported, so its path stays right while that computer is away.
+    public func noteMemoryRoot(_ path: String?, machineID: String) {
+        guard let path, memoryRoots[machineID] != path else { return }
+        memoryRoots[machineID] = path
+    }
+
+    func memoryRoot(of machine: MachineSummary?) -> String? { machine.flatMap { memoryRoots[$0.id] } }
+
     /// RN path label (`LibraryTabScreen.tsx:258-272`).
     public func pathLabel(
         segment: LibrarySegment,
@@ -196,7 +205,7 @@ public final class LibraryTabModel {
     ) -> String {
         let machineLabel = machine?.name ?? GoatL10n.sourceText("No machine", locale: locale)
         switch segment {
-        case .memory: return "~/.goat2/memory · \(machineLabel)"
+        case .memory: return "\(memoryRoot(of: machine) ?? HostMemoryCopy.defaultRoot) · \(machineLabel)"
         case .artifacts:
             let artifacts = MobileFeatureL10n.string(.libraryArtifacts, locale: locale)
             return "\(artifacts) · \(machineLabel)"

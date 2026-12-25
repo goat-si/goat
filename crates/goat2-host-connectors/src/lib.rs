@@ -7,6 +7,7 @@ pub mod auto_review;
 mod card_text;
 pub mod catalog;
 pub mod declarative;
+pub mod google_ai_transfer;
 pub mod google_ledger;
 pub mod google_purge;
 pub mod google_scope;
@@ -115,6 +116,8 @@ pub struct ConnectorService {
     pub tool_tiers: tool_policy::ToolTierStore,
     /// Per-bot read-only "always allow" records, kept apart from standing grants.
     pub bot_read_only_allows: tool_policy::BotReadOnlyAllowStore,
+    /// Consent and paid-key records of the Google Workspace AI-transfer policy.
+    pub transfer_consents: google_ai_transfer::TransferConsentStore,
     /// Which threads received Google Workspace data, for a disconnect.
     pub google_access: google_ledger::GoogleAccessLedger,
     /// Confirmed disconnects of Google Workspace connectors that have not finished.
@@ -150,6 +153,8 @@ impl ConnectorService {
         let tool_tiers = tool_policy::ToolTierStore::open(data_dir).map_err(|e| e.to_string())?;
         let bot_read_only_allows =
             tool_policy::BotReadOnlyAllowStore::open(data_dir).map_err(|e| e.to_string())?;
+        let transfer_consents =
+            google_ai_transfer::TransferConsentStore::open(data_dir).map_err(|e| e.to_string())?;
         let google_access = google_ledger::GoogleAccessLedger::open(data_dir)?;
         let google_purges = google_purge::PurgeJournals::open(data_dir)?;
         Ok(Arc::new(Self {
@@ -171,6 +176,7 @@ impl ConnectorService {
             pending_draft_dispatches: std::sync::Mutex::new(BTreeMap::new()),
             tool_tiers,
             bot_read_only_allows,
+            transfer_consents,
             auto_review_classifier: std::sync::OnceLock::new(),
         }))
     }
@@ -206,6 +212,9 @@ impl ConnectorService {
             bot_read_only_allows: self.bot_read_only_allows.list(),
             connector_tools: self.connector_tools(),
             default_write_tier: self.tool_tiers.default_write_tier(),
+            google_ai_transfer: None,
+            google_ai_transfer_per_bot: None,
+            google_ai_transfer_per_provider: None,
             // The sign-in store is not known here: the caller fills it in.
             needs_reauth_or_disconnect_purge: Vec::new(),
             // Neither are the host's guards or the client: only the caller can open it.

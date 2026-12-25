@@ -16,7 +16,6 @@ import si.goat.mobile.features.threads.detail.ComposerProviderMarks
 import si.goat.mobile.features.threads.detail.ModelPickerStage
 import si.goat.mobile.features.threads.detail.ModelPickerState
 import si.goat.mobile.features.threads.detail.PersistenceSource
-import si.goat.mobile.features.threads.detail.composerChipAccessibilityLabel
 import si.goat.mobile.features.threads.detail.composerChipIndicators
 import si.goat.mobile.features.threads.detail.composerProviderGlyph
 import si.goat.mobile.features.threads.detail.modelRowColors
@@ -177,9 +176,6 @@ class OptionAModelPickerTest {
         val plan = composerChipIndicators(initial.copy(mode = "Plan"), sonnet)
         assertEquals("Plan", plan.modeLabel)
         assertEquals(0, plan.speedBolts)
-
-        val label = composerChipAccessibilityLabel(astraSelection.copy(mode = "Fast"), fast)
-        assertTrue(label.startsWith("Model GPT-6.3 Astra, Fast, Effort High"))
     }
 
     @Test

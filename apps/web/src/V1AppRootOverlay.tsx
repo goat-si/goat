@@ -2,7 +2,7 @@
 // Mounts ToastProvider + AnchoredToastProvider + ConfirmDialogHost once inside a sibling [data-v1] boundary so v1 CSS
 // never leaks onto Paper surfaces, while wrapping children in a non-DOM context provider so sub-screens see
 // useHasAppRootToastProvider() === true on render 1 with zero fallback-provider remount flicker.
-import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useSyncExternalStore, type ReactNode } from "react";
 import { toastManager } from "./components/ui/toast";
 import { AppAnchoredToastProvider, AppToastProvider } from "./popup/AppToasts.tsx";
 import { registerSettingsScopeToast } from "./settings/settingsScopeToast.ts";
@@ -76,19 +76,22 @@ export function useHasAppRootToastProvider(): boolean {
   return fromContext || fromMount;
 }
 
+/** Counts the root overlay while its element is on the page. */
+function countRootToastProvider(overlay: HTMLDivElement | null) {
+  if (!overlay) return undefined;
+  mountedRootToastProviders += 1;
+  notifyRootOverlayListeners();
+  return () => {
+    mountedRootToastProviders = Math.max(0, mountedRootToastProviders - 1);
+    notifyRootOverlayListeners();
+  };
+}
+
 /** Mounts ToastProvider + AnchoredToastProvider + ConfirmDialogHost once for the whole app lifetime. */
 export function V1AppRootOverlay({ children }: { readonly children?: ReactNode }) {
-  useEffect(() => {
-    mountedRootToastProviders += 1;
-    notifyRootOverlayListeners();
-    return () => {
-      mountedRootToastProviders = Math.max(0, mountedRootToastProviders - 1);
-      notifyRootOverlayListeners();
-    };
-  }, []);
   return (
     <AppRootToastContext.Provider value={true}>
-      <V1Boundary data-app-overlays="" style={{ display: "contents" }}>
+      <V1Boundary ref={countRootToastProvider} data-app-overlays="" style={{ display: "contents" }}>
         <AppToastProvider>
           <AppAnchoredToastProvider>
             <ConfirmDialogHost />

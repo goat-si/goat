@@ -408,7 +408,7 @@ class Wave20RDirectAndStubUniFfiTest {
         assertEquals(listOf(19, 11, 8), listOf(collapsed.collapsedCount, collapsed.collapsedOnlineCount, collapsed.collapsedOfflineCount))
         assertEquals(7L, ok(usage.usageParseOmittedMachinesJson("""{"omittedMachines":7}""")))
         assertTrue(rejected(usage.usageParseOmittedMachinesJson("""{"omittedMachines":true}""")) is RustUsageOmittedError.InvalidInput)
-        assertEquals("조회하지 않은 머신: 7대", usage.usageFormatOmittedMachinesNotice(7L, "ko_KR"))
+        assertEquals("조회하지 않은 기기: 7대", usage.usageFormatOmittedMachinesNotice(7L, "ko_KR"))
 
         val single = ok(usage.usageParseScopedFleetPayload("hub-env", "Studio", FLEET, "2026-12-16", "2026-12-22", NOW_MS))
         assertEquals(RustFleetLedgerStatus.READY, single.status)

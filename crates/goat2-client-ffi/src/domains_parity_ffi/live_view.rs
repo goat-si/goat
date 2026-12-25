@@ -137,16 +137,6 @@ impl LiveViewStoreHandle {
             .map_err(Into::into)
     }
 
-    pub fn build_acquire_control_request(
-        &self,
-        session_id: String,
-    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
-        self.cell
-            .read(|store| store.build_acquire_control_request(&session_id))?
-            .map(Into::into)
-            .map_err(Into::into)
-    }
-
     pub fn apply_control_lease(
         &self,
         session_id: String,
@@ -157,19 +147,6 @@ impl LiveViewStoreHandle {
                 |store| store.apply_control_lease(&session_id, lease.into()),
                 meta,
             )?
-            .map_err(Into::into)
-    }
-
-    pub fn build_release_control_request(
-        &self,
-        session_id: String,
-    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
-        self.cell
-            .mutate(
-                |store| store.build_release_control_request(&session_id),
-                meta,
-            )?
-            .map(Into::into)
             .map_err(Into::into)
     }
 
@@ -215,6 +192,32 @@ impl LiveViewStoreHandle {
 
     pub fn listener_failures(&self) -> u64 {
         self.cell.listener_failures()
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl LiveViewStoreHandle {
+    pub fn build_acquire_control_request(
+        &self,
+        session_id: String,
+    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
+        self.cell
+            .read(|store| store.build_acquire_control_request(&session_id))?
+            .map(Into::into)
+            .map_err(Into::into)
+    }
+
+    pub fn build_release_control_request(
+        &self,
+        session_id: String,
+    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
+        self.cell
+            .mutate(
+                |store| store.build_release_control_request(&session_id),
+                meta,
+            )?
+            .map(Into::into)
+            .map_err(Into::into)
     }
 }
 

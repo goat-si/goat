@@ -12,6 +12,7 @@ pub mod claim_run;
 pub mod collab;
 mod contact_sheet;
 pub mod control_media;
+pub mod cua_event_lines;
 pub mod engines;
 pub mod goat_port;
 pub mod headless_browser;

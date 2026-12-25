@@ -300,6 +300,18 @@ internal class FakeNativeClientBridge : NativeClientBridge {
 
     override fun sendRawTextFrame(socketId: String, payloadJson: String) {
         sentRawTextFrames.add(socketId to payloadJson)
+        if (answersLinkQuestions) answerLinkQuestion(socketId, payloadJson)
+    }
+
+    /** A computer that is there answers whoever asks. Without this, every connection of a test looks dead after some seconds. */
+    @Volatile var answersLinkQuestions = true
+    /** It goes away in the end, or a test that leaves its phone connected would never come to rest. */
+    private val linkAnswersLeft = java.util.concurrent.atomic.AtomicInteger(200)
+
+    private fun answerLinkQuestion(socketId: String, payloadJson: String) {
+        val (subId, environmentId) = LINK_QUESTION.find(payloadJson)?.destructured ?: return
+        if (linkAnswersLeft.getAndDecrement() <= 0) return
+        registeredInboundFrameListener?.invoke(environmentId, socketId, """{"type":"host_status","subId":"$subId"}""")
     }
 
     val ingestedRawFrames: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
@@ -543,3 +555,5 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         registeredSocketOpenPathListener = listener
     }
 }
+
+private val LINK_QUESTION = Regex("\"subId\":\"((?:link-check|keepalive)-(.+)-\\d+)\"")

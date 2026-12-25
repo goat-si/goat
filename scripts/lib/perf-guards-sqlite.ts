@@ -385,9 +385,13 @@ export function bodyReachesPredicate(
 // Guard 1 & 2: SQLite WAL pragmas (real setter writes, per opening fn) & LENGTH(CAST(... AS BLOB))
 // ---------------------------------------------------------------------------
 
-// Matches unquoted and quoted WAL mode assignments in SQL and rusqlite pragma_update calls.
+/** Sets WAL for the stores that call `Journal::apply`. The calls are the open sites, so this file is not one. */
+const SQLITE_JOURNAL_HELPER = "crates/goat2-host-kit/src/sqlite_journal.rs";
+
+// Matches unquoted and quoted WAL mode assignments in SQL and rusqlite pragma_update calls, and stores that open
+// through the shared helper (`journal.apply(&conn, "NORMAL")`).
 const SQLITE_WAL_PRAGMA_RE =
-  /PRAGMA\s+(?:main\.)?journal_mode\s*=\s*['"]?WAL['"]?\b|pragma_update(?:_and_check)?\s*\(\s*[^,;]+,\s*["']journal_mode["']\s*,\s*["']WAL["']/iu;
+  /\.apply\s*\(\s*&?\w+\s*,\s*["'](?:OFF|NORMAL|FULL|EXTRA)["']\s*,?\s*\)|PRAGMA\s+(?:main\.)?journal_mode\s*=\s*['"]?WAL['"]?\b|pragma_update(?:_and_check)?\s*\(\s*[^,;]+,\s*["']journal_mode["']\s*,\s*["']WAL["']/iu;
 
 // Matches ONLY actual SQLite pragma WRITES (SQL assignment or rusqlite pragma_update*),
 // never reads (`pragma_query_value`) or diagnostic error strings.
@@ -589,11 +593,11 @@ export function analyzeSqliteGuards(
 
   if (file.endsWith(".rs")) {
     if (!isProductionRust(file)) return findings;
-    if (!/journal_mode|length\s*\(/iu.test(text)) return findings;
+    if (!/journal|length\s*\(/iu.test(text)) return findings;
     const maskedWithStrings = maskEmbeddedSqlCommentsInRust(rustProductionMask(text, true));
     const maskedNoStrings = rustProductionMask(text, false);
 
-    if (SQLITE_WAL_PRAGMA_RE.test(maskedWithStrings)) {
+    if (file !== SQLITE_JOURNAL_HELPER && SQLITE_WAL_PRAGMA_RE.test(maskedWithStrings)) {
       const fns = extractRustFunctions(maskedNoStrings, maskedWithStrings);
       const byName = new Map<string, RustFnBlock[]>();
       if (context?.siblingRustFns !== undefined) {

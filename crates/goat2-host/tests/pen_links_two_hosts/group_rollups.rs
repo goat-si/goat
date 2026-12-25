@@ -37,6 +37,7 @@ fn created(owner: Option<&str>) -> ThreadCreated {
             cwd: "/tmp".into(),
         },
         bot_work_kind: None,
+        google_workspace_connectors: None,
     }
 }
 

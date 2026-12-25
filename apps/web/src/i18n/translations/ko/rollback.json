@@ -16,7 +16,7 @@
   "rollback.checkpoints.reason.diskPressure": "호스트 디스크 공간 부족",
   "rollback.checkpoints.reason.missingFile": "작업 폴더 또는 체크포인트 파일 없음",
   "rollback.checkpoints.reason.permissionDenied": "폴더 접근 권한 차단됨",
-  "rollback.checkpoints.reason.remoteUnreachable": "원격 머신에 연결할 수 없음",
+  "rollback.checkpoints.reason.remoteUnreachable": "원격 기기에 연결할 수 없음",
   "rollback.checkpoints.reason.runInProgress": "실행이 아직 진행 중",
   "rollback.checkpoints.reason.timeout": "요청 시간 초과",
   "rollback.dialog.cancel": "취소",

@@ -1252,6 +1252,7 @@ async fn peer_search_serves_authorized_members_local_only_and_prevents_fanout_lo
         .await
         .unwrap();
     let req = PeerSearchRequest {
+        for_person: true,
         query: "test".into(),
         project_ids: None,
         include_archived: false,
@@ -1303,6 +1304,7 @@ async fn peer_search_serves_authorized_members_local_only_and_prevents_fanout_lo
             "reqId": "fed-1",
             "clientRequestId": "fed-k1",
             "query": "test",
+            "forPerson": true,
             "limit": 20
         }),
     )
@@ -1364,6 +1366,7 @@ async fn peer_search_resolves_a_scoped_root_on_its_own_cards() {
             .await
             .unwrap();
         let req = PeerSearchRequest {
+        for_person: true,
             query: "test".into(),
             limit: 20,
             scope: Some(ThreadSearchScope::Thread),
@@ -1480,17 +1483,23 @@ async fn pen_peer_search_client_roundtrips_over_mesh_search_endpoint() {
     let pen_holder = Arc::new(std::sync::Mutex::new(Some(pen_links.clone())));
     let peer_client = Arc::new(PenPeerSearchClient::new(pen_holder));
 
-    let results = search_with_peers(
-        local_index,
-        Some(peer_client),
-        SearchRequest {
-            query: "test".into(),
-            limit: 10,
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
+    let search = |for_person| {
+        search_with_peers(
+            local_index.clone(),
+            Some(peer_client.clone()),
+            SearchRequest {
+                query: "test".into(),
+                for_person,
+                limit: 10,
+                ..Default::default()
+            },
+        )
+    };
+    // This host counts every chat as holding Google Workspace data. An agent's search leaves such
+    // chats out, a person's does not.
+    let for_agent = search(false).await.unwrap();
+    assert!(for_agent.matches.is_empty() && for_agent.total == 0);
+    let results = search(true).await.unwrap();
 
     assert!(results.index_complete);
     assert_eq!(results.total, 1);

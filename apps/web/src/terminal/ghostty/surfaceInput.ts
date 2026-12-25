@@ -656,7 +656,7 @@ export abstract class SurfaceInput {
     }
     this.preedit.textContent = text;
     this.stylePreedit();
-    this.preedit.hidden = false;
+    this.preedit.hidden = this.paintPreedit();
   };
 
   private readonly onCompositionEnd = (event: CompositionEvent) => {
@@ -728,10 +728,14 @@ export abstract class SurfaceInput {
     this.compositionEndToSuppress = null;
   }
 
+  /** Draws the composition, or the row without it, into the grid. False when the grid cannot show it now. */
+  protected abstract paintPreedit(): boolean;
+
   private hidePreedit(): void {
     if (this.preedit.hidden && !this.preedit.textContent) return;
     this.preedit.hidden = true;
     this.preedit.textContent = "";
+    this.paintPreedit();
   }
 
   /** Places the composition on the cursor cell, in the terminal's font and colors. */

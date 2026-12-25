@@ -514,7 +514,7 @@ fn children(
     host: &Host,
     bot_thread: &ThreadId,
 ) -> goat2_host_ports::bot::brief_select::BriefChildren<ThreadCard> {
-    goat2_host_ports::bot::brief_select::select(
+    let mut kids = goat2_host_ports::bot::brief_select::select(
         host.store().cards().into_iter().filter(|c| {
             c.kind == ThreadKind::Worker
                 && c.parent
@@ -524,7 +524,15 @@ fn children(
         |c| c.updated_at.clone(),
         |c| !matches!(c.status, ThreadStatus::Idle | ThreadStatus::Failed),
         JOURNAL_ENTRIES,
-    )
+    );
+    // A worker whose result the bot was not given stays without words here too.
+    for card in kids.recent.iter_mut().chain(&mut kids.open) {
+        if host.holds_more_workspace_data(&card.id, bot_thread) {
+            card.title = "Work with Google Workspace data".to_owned();
+            card.latest_answer_excerpt.clear();
+        }
+    }
+    kids
 }
 
 /// v1 journalFor over the bot's worker threads, newest first, whatever their status (open work

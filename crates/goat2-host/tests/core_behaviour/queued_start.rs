@@ -12,6 +12,7 @@ async fn stop(t: &T, id: &ThreadId, key: &str) {
             req_id: format!("r-{key}"),
             client_request_id: key.into(),
             thread_id: id.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();

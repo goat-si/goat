@@ -7,7 +7,7 @@ import {
 import { toolOutputSettle } from "../shared/toolOutput.ts";
 import { resolveGoatMcpShippedToolId } from "../shared/goatMcpToolPresentation.ts";
 import { goatCallTarget } from "@goat2/contracts/agentSurface/callArguments";
-import { resolveAgentSurfaceEntry } from "@goat2/contracts/agentSurface/resolve";
+import { resolveAgentSurfaceName } from "@goat2/contracts/agentSurface/names";
 import type {
   ComputerUseAppRef,
   ComputerUseRun,
@@ -166,7 +166,7 @@ export function hasComputerUseHistory(item: OrchestrationV2TurnItem | undefined)
         : item.input;
     const target = goatCallTarget(input).path;
     if (typeof target !== "string") return false;
-    const path = resolveAgentSurfaceEntry(target)?.path ?? target;
+    const path = resolveAgentSurfaceName(target)?.path ?? target;
     return (
       path.startsWith("preview.") || path.startsWith("screen.") || path === "surface.screen_run"
     );

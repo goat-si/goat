@@ -54,7 +54,7 @@ final class HostMarksAndRowSlotsTests: XCTestCase {
             for color in colors.map(GoatHexColor.init(hex:)) {
                 for shape in [GoatMarkTheme.Shape.highlighter, .plate, .band, .pill, .underline] {
                     var marks = GoatMarkTheme(shape: shape, intensity: .high)
-                    marks.tones = Dictionary(uniqueKeysWithValues: InlineMark.Tone.allCases.map { ($0, color) })
+                    for tone in InlineMark.Tone.allCases { marks.tones[tone] = color }
                     let palette = base.drawingMarks(marks)
                     for rank in 1...3 {
                         let look = try XCTUnwrap(palette.look(of: InlineMark(rank: rank, tone: .danger)))

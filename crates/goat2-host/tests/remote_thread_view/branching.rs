@@ -38,6 +38,7 @@ fn create_in(host: &TestHost, id: &str, cwd: &Path, workspace: Option<Value>) ->
                 engine: card.engine,
                 follow_up_mode: goat2_contracts::FollowUpMode::Followup,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();

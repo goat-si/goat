@@ -13,7 +13,7 @@
 // dropped from every later list too, the drawer adopts only live terminals it does not already hold
 // (adoptDrawerTerminalIds), and a finished terminal keeps its host watch only while a place holds it (keep): a shell that
 // exited on its own in the drawer layout or a tab stays readable there, as in v1.
-import { useLayoutEffect, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { resolveTerminalSessionLabel } from "../terminal/terminalLabels";
 import type { HostClient } from "../host/client.ts";
 import { recordLastExecutionMachine } from "../lastExecutionMachine.ts";
@@ -81,6 +81,16 @@ export class ThreadTerminals {
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
+  };
+
+  /** Subscribes and keeps the registry running for as long. The listener comes first, so it hears what the start reads. */
+  hold = (listener: () => void) => {
+    const unsubscribe = this.subscribe(listener);
+    const release = this.acquire();
+    return () => {
+      unsubscribe();
+      release();
+    };
   };
 
   acquire(): () => void {
@@ -392,8 +402,7 @@ export function threadTerminals(client: HostClient, threadId: string): ThreadTer
 /** Uses the thread's terminal registry while mounted (no host or no thread: none). */
 export function useThreadTerminals(client: HostClient | null, threadId: string | null) {
   const registry = client === null || threadId === null ? null : threadTerminals(client, threadId);
-  useLayoutEffect(() => registry?.acquire(), [registry]);
-  const state = useSyncExternalStore(registry?.subscribe ?? noSubscribe, registry?.getState ?? initialState);
+  const state = useSyncExternalStore(registry?.hold ?? noSubscribe, registry?.getState ?? initialState);
   return { registry, state };
 }
 

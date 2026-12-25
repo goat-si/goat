@@ -1,0 +1,10 @@
+{
+  "policy": "free_gemini_blocked",
+  "providerId": "antigravity",
+  "providerInstanceId": "antigravity-work",
+  "planTier": "gemini-api-key",
+  "fingerprint": "77e0",
+  "reason": "gemini_api_key_unverified_billing",
+  "canAttestPaidGeminiKey": true,
+  "paidGeminiKeyAttested": false
+}

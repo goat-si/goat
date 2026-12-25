@@ -63,7 +63,7 @@ const INTENTIONALLY_UNGATED = new Set(["voice/liveVoiceOrb.css", "voice/liveVoic
 const repoRoot = resolve(webSrc, "../../..");
 const SCRIPT_LOOPS: Readonly<Record<string, string>> = {
   "apps/web/src/pierre-tree-theme.ts": "animation-play-state: var(--goat-tree-loading-state, running)",
-  "apps/web/src/lib/liveVisual/liveVisualShell.ts": "html[data-goat-paused='true'] *",
+  "apps/web/src/lib/liveVisual/liveVisualShellDocument.ts": "html[data-goat-paused='true'] *",
   "packages/provider-icons/src/ProviderChip.tsx": "data-goat-ambient-motion",
 };
 const SCRIPT_ROOTS = ["apps/web/src", "packages/provider-icons/src", "packages/bot-face/src"];

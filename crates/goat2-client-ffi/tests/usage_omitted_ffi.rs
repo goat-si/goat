@@ -78,7 +78,7 @@ fn ffi_r20e_peer_collapse_omitted_machines_and_fleet_aggregation() {
     ));
     assert_eq!(
         usage_format_omitted_machines_notice(7, Some("ko_KR".to_owned())),
-        "조회하지 않은 머신: 7대"
+        "조회하지 않은 기기: 7대"
     );
 
     let bucket = sample_bucket(20_000, 1.25);

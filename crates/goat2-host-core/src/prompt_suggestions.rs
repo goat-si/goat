@@ -134,6 +134,10 @@ async fn fallback(host: Host, id: ThreadId, run: RunId) {
     if host.pressure().level == crate::pressure::Level::Critical || skip(&host) {
         return;
     }
+    let model = crate::git_text::text_generation_route(&host.inner.providers, &host.inner.settings);
+    if !model.is_some_and(|model| host.may_send_thread_to(&id, &model)) {
+        return;
+    }
     let generator = crate::git_text::EngineGitTextGenerator::new(
         Arc::clone(&host.inner.providers),
         Arc::clone(&host.inner.settings),

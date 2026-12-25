@@ -462,7 +462,9 @@ class Beta25BotActiveTurnReentryTest {
         chat.pullRefresh()
         pc.emit(JSONObject().put("type", "thread_reset").put("threadId", THREAD))
         assertEquals(listOf("Hello"), chat.texts())
-        pc.answer("read_page", page(message(1, "u7", "user_message", "Anew")))
+        // The question was about the log that is gone, so it is asked once more.
+        pc.pages = page(message(1, "u7", "user_message", "Anew"))
+        pc.answer("read_page", page(message(1, "u1", "user_message", "Hello")))
         assertEquals(listOf("Anew"), chat.texts())
     }
 

@@ -38,8 +38,8 @@ struct GoatBotStepsMarkView: View {
             if expandable {
                 Button {
                     onWillToggleDisclosure?()
-                    // Perform the disclosure layout change in a single non-animated pass inside LazyVStack
-                    // so collapsing tall step stretches never triggers iOS 18/26 blank-viewport culling.
+                    // Perform the disclosure layout change in a single non-animated pass, so
+                    // the keeper sees one change of height and not one for each frame.
                     var transaction = Transaction()
                     transaction.disablesAnimations = true
                     withTransaction(transaction) {

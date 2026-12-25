@@ -147,7 +147,35 @@ pub enum Osc7501Event {
     Update(ProgramStateRecord),
     PromptMarker133A,
     CapabilityQuery,
+    /// OSC 7577 ([ResumeReport]).
+    Resume(ResumeReport),
     Rejected(OscParseRejectReason),
+}
+
+/// A program told the terminal how to start it again, or took that back (OSC 7577). The command stays in the output:
+/// only herdr-core can check the report's signature, and only it starts the program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResumeReport {
+    pub pid: u32,
+    pub announced: bool,
+}
+
+/// "pid=..:time=..:argv=..[:cwd=..]:mac=.." or with "clear=1" in place of argv. The signature is last.
+fn parse_resume(payload: &[u8]) -> Option<ResumeReport> {
+    let (body, mac) = std::str::from_utf8(payload).ok()?.rsplit_once(":mac=")?;
+    let signed = mac.len() == 64 && mac.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let field = |name: &str| {
+        body.split(':')
+            .find_map(|field| field.strip_prefix(name)?.strip_prefix('='))
+    };
+    field("time")?.parse::<u64>().ok()?;
+    let pid = field("pid")?.parse().ok()?;
+    let announced = match (field("argv"), field("clear")) {
+        (Some(argv), None) if !argv.is_empty() => true,
+        (None, Some("1")) => false,
+        _ => return None,
+    };
+    signed.then_some(ResumeReport { pid, announced })
 }
 
 fn is_bidi_char(c: char) -> bool {
@@ -231,6 +259,7 @@ pub fn check_json_nesting_depth(bytes: &[u8], max_depth: usize) -> bool {
 enum OscMode {
     Detecting,
     Osc7501,
+    Osc7577,
     Osc133,
     Overflow7501,
     IgnoreOther,
@@ -250,7 +279,8 @@ enum ParserState {
     },
 }
 
-/// Streaming byte parser for `OSC 7501` program-state notifications and `OSC 133;A` prompt markers.
+/// Streaming byte parser for `OSC 7501` program-state notifications, `OSC 7577` resume reports and `OSC 133;A`
+/// prompt markers.
 #[derive(Debug)]
 pub struct Osc7501Parser {
     state: ParserState,
@@ -397,6 +427,9 @@ impl Osc7501Parser {
                                 if buf.as_slice() == b"7501;" {
                                     *mode = OscMode::Osc7501;
                                     buf.clear();
+                                } else if buf.as_slice() == b"7577;" {
+                                    *mode = OscMode::Osc7577;
+                                    buf.clear();
                                 } else if buf.as_slice() == b"133;" {
                                     *mode = OscMode::Osc133;
                                     buf.clear();
@@ -405,7 +438,7 @@ impl Osc7501Parser {
                                     buf.clear();
                                     buf.shrink_to(0);
                                 }
-                            } else if buf.len() > 4 || !looks_like_7501_or_133_prefix(buf) {
+                            } else if buf.len() > 4 || !looks_like_known_prefix(buf) {
                                 *mode = OscMode::IgnoreOther;
                                 buf.clear();
                                 buf.shrink_to(0);
@@ -422,8 +455,10 @@ fn looks_like_7501_prefix(buf: &[u8]) -> bool {
     b"7501;".starts_with(buf)
 }
 
-fn looks_like_7501_or_133_prefix(buf: &[u8]) -> bool {
-    b"7501;".starts_with(buf) || b"133;".starts_with(buf)
+fn looks_like_known_prefix(buf: &[u8]) -> bool {
+    [&b"7501;"[..], b"7577;", b"133;"]
+        .iter()
+        .any(|known| known.starts_with(buf))
 }
 
 fn finish_osc(mode: OscMode, exceeded: bool, data: &[u8], out: &mut Vec<Osc7501Event>) {
@@ -441,6 +476,11 @@ fn finish_osc(mode: OscMode, exceeded: bool, data: &[u8], out: &mut Vec<Osc7501E
                 return;
             }
             out.push(parse_7501_payload(data));
+        }
+        OscMode::Osc7577 => {
+            if !exceeded && let Some(report) = parse_resume(data) {
+                out.push(Osc7501Event::Resume(report));
+            }
         }
         OscMode::Osc133 => {
             if !exceeded && is_prompt_marker_133a(data) {
@@ -613,6 +653,8 @@ pub struct ProgramStateStore {
     children: HashMap<String, RecordSlot>,
     child_lru: VecDeque<String>,
     native_agent: Option<NativeAgentStatus>,
+    /// The last word on OSC 7577 in the output this host has followed. None before one.
+    resume: Option<ResumeReport>,
 }
 
 impl ProgramStateStore {
@@ -673,6 +715,17 @@ impl ProgramStateStore {
                 self.root.expire();
                 for slot in self.children.values_mut() {
                     slot.expire();
+                }
+                // Back at the shell: the program is gone.
+                if let Some(resume) = &mut self.resume {
+                    resume.announced = false;
+                }
+            }
+            Osc7501Event::Resume(report) => {
+                // A program that ends late does not take back what the next one announced.
+                let foreign = |last: ResumeReport| last.announced && last.pid != report.pid;
+                if report.announced || !self.resume.is_some_and(foreign) {
+                    self.resume = Some(report);
                 }
             }
             Osc7501Event::CapabilityQuery | Osc7501Event::Rejected(_) => {}
@@ -809,6 +862,13 @@ impl ProgramStateStore {
 
     pub fn reset_parser(&mut self) {
         self.parser.reset();
+        // What was printed while nobody followed the output is not known.
+        self.resume = None;
+    }
+
+    /// Whether a program here told the terminal how to start it again. None when this host has not seen a word on it.
+    pub fn resume_announced(&self) -> Option<bool> {
+        self.resume.map(|report| report.announced)
     }
 }
 

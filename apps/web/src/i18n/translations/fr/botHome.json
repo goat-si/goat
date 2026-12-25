@@ -137,6 +137,7 @@
   "botHome.proactive.none": "aucune",
   "botHome.proactive.openLink": "Ouvrir le lien",
   "botHome.proactive.openPr": "Ouvrir la PR",
+  "botHome.proactive.openRule": "Réglages de la surveillance",
   "botHome.proactive.openSettings": "Réglages proactifs",
   "botHome.proactive.openThread": "Ouvrir le fil",
   "botHome.proactive.pause4h": "Pause 4 h",

@@ -29,6 +29,8 @@ enum LiveVoiceRtcEvent: Equatable, Sendable {
     case offer(String)
     case connected
     case level(Double)
+    /// True while the system has the microphone, for a phone call for example.
+    case interrupted(Bool)
     /// This phone's web view has no WebRTC. Said before any microphone or offer.
     case unsupported
     case failed(LiveVoiceErrorCause?)
@@ -60,6 +62,8 @@ enum LiveVoiceRtcEvent: Equatable, Sendable {
             self = .provider(event)
         } else if let rms = message["rms"] as? Double, rms.isFinite {
             self = .level(min(1, max(0, rms)))
+        } else if let isInterrupted = message["interrupted"] as? Bool {
+            self = .interrupted(isInterrupted)
         } else {
             return nil
         }
@@ -102,7 +106,7 @@ enum LiveVoiceRtcPage {
       'conversation.item.input_audio_transcription.completed','input_audio_buffer.speech_started','input_audio_buffer.speech_stopped',
       'response.created','response.done','output_audio_buffer.cleared','response.function_call_arguments.done']);
     let peer, channel, stream, context, analyser = null, samples = null, meter = null;
-    let stopped = false, muted = true, speaker = true, cut = false;
+    let stopped = false, muted = true, speaker = true, cut = false, check = null;
     const audio = document.querySelector('audio');
     function stopMeter(emitZero) {
       if (meter === null) return;
@@ -125,13 +129,28 @@ enum LiveVoiceRtcPage {
       if (stream) stream.getAudioTracks().forEach(t => { t.enabled = !muted; });
       syncMeter();
     }
+    function sayInterrupted() {
+      if (!stopped && stream) notify({interrupted:stream.getAudioTracks().some(t => t.muted)});
+    }
+    // An interruption also stops the meter and the replies.
+    function resumeSound() {
+      if (context && context.state !== 'running') context.resume().catch(() => {});
+      if (audio.srcObject && audio.paused) audio.play().catch(() => {});
+    }
+    // The microphone gets a moment to start, then the page says if it did.
+    function wake() {
+      resumeSound();
+      clearTimeout(check);
+      check = setTimeout(sayInterrupted, 1500);
+    }
     function stop() {
       stopped = true;
+      clearTimeout(check);
       document.removeEventListener('visibilitychange', syncMeter);
       stopMeter(false);
       analyser = null;
       samples = null;
-      if (stream) stream.getTracks().forEach(t => { t.onended = null; t.stop(); });
+      if (stream) stream.getTracks().forEach(t => { t.onended = t.onmute = t.onunmute = null; t.stop(); });
       if (channel) { channel.onmessage = null; channel.close(); }
       if (peer) peer.close();
       if (context) context.close();
@@ -148,6 +167,7 @@ enum LiveVoiceRtcPage {
       if (typeof m.speaker === 'boolean') speaker = m.speaker;
       if (typeof m.cut === 'boolean') cut = m.cut;
       apply();
+      if (m.mute === false) wake();
       if (typeof m.channel === 'string' && channel && channel.readyState === 'open') channel.send(m.channel);
       if (typeof m.answer === 'string' && peer) peer.setRemoteDescription({type:'answer',sdp:m.answer}).catch(() => failed());
     };
@@ -182,13 +202,20 @@ enum LiveVoiceRtcPage {
       peer.ontrack = e => { audio.srcObject = e.streams[0] || new MediaStream([e.track]); audio.play().catch(() => failed()); };
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation:true }, video:false });
       if (stopped) return stop();
-      stream.getAudioTracks().forEach(t => { t.enabled = !muted; t.onended = () => failed(); peer.addTrack(t,stream); });
+      stream.getAudioTracks().forEach(t => {
+        t.enabled = !muted;
+        t.onended = () => failed();
+        t.onmute = sayInterrupted;
+        t.onunmute = () => { resumeSound(); sayInterrupted(); };
+        peer.addTrack(t,stream);
+      });
       await peer.setLocalDescription(await peer.createOffer());
       await gathered();
       if (stopped) return;
       const sdp = peer.localDescription.sdp;
       if (!sdp || sdp.length > 65536) return failed();
       notify({offer:sdp});
+      if (stream.getAudioTracks().some(t => t.muted)) sayInterrupted();
       context = new AudioContext();
       analyser = context.createAnalyser();
       context.createMediaStreamSource(stream).connect(analyser);

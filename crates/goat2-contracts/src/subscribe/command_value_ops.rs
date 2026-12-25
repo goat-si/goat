@@ -235,6 +235,19 @@ macro_rules! command_value_ops {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
             pub webhook_delivery_id: Option<String>,
+            /// Result of `test_gate_script`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::GateScriptTest")]
+            pub gate_script_test: Option<Box<crate::GateScriptTest>>,
+            /// Result of `pause_thread_automations`: the routines it paused.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub paused_scheduled_task_ids: Option<Vec<String>>,
             /// Result of `list_app_event_catalog`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]

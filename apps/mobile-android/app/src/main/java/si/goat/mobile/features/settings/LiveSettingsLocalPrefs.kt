@@ -93,6 +93,12 @@ internal class SettingsLocalPrefsStore(
         persistLocked(prefs)
     }
 
+    /** Removes a choice that now lives elsewhere. */
+    fun removeChoice(id: String) = synchronized(lock) {
+        val prefs = resolvePrefsLocked()
+        if (choices.remove(id) != null) persistLocked(prefs)
+    }
+
     fun putStep(id: String, value: Int) = synchronized(lock) {
         val prefs = resolvePrefsLocked()
         steps[id] = value
@@ -165,6 +171,9 @@ internal suspend fun LiveSettingsSuiteService.applyHostNotificationsPatchImpl(
     }
     val hostSettings = ensureLiveHostSettings(targetEnv)
         ?: return M4CResult.Failure(M4CServiceError.Offline("The computer did not return notification settings."))
+    if (settingsStore is UnavailableSettingsStore) {
+        return M4CResult.Failure(M4CServiceError.Offline("Native settings are unavailable."))
+    }
     val merged = RustWave2SettingsAdapter.previewMergedNotificationsJson(
         currentHostNotificationsJson(targetEnv),
         patch,

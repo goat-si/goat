@@ -12,8 +12,8 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 /**
  * Keeps an open thread of a relayed machine alive across that machine's reboot. The hub gives up on the thread's
  * subscription after a few seconds and answers remote_unreachable; the phone then subscribes again from its cursor
- * after 1 s, 2 s, 4 s ... up to 30 s, and at once when the machine is linked again. Twin of React Native's
- * packages/goat2-client/src/remoteThreadRecovery.ts. Any other error that ends the subscription of a thread is met the same way.
+ * after 1 s, 2 s, 4 s and then every 8 s, and at once when the machine is linked again. Twin of React Native's
+ * packages/goat2-client/src/remoteThreadRecovery.ts, which goes up to 30 s. Any other error that ends the subscription of a thread is met the same way.
  */
 internal class LiveRemoteThreadRecovery(private val rt: LiveGoatCoreClientRuntime) {
     private class Waiting(var attempts: Int = 0, var timer: Job? = null)
@@ -133,7 +133,7 @@ internal class LiveRemoteThreadRecovery(private val rt: LiveGoatCoreClientRuntim
         const val OWNER_STREAM_LAGGED = "owner_stream_lagged"
         const val INHERITED = "inherited history"
         const val BASE_PAUSE_MS = 1_000L
-        const val MAX_PAUSE_MS = 30_000L
-        const val MAX_SHIFT = 5
+        const val MAX_PAUSE_MS = 8_000L
+        const val MAX_SHIFT = 3
     }
 }

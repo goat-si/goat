@@ -796,6 +796,10 @@ async fn a_side_chat_waits_while_its_main_thread_is_cleared() {
         ..created("side")
     };
     store.create(&id("side"), side).unwrap();
+    // The side chat reads the mail in the main thread, so its AI needs an agreement.
+    use crate::core::actor::google_transfer_tests::{consent, sign_in};
+    sign_in(&f.host, "apiKey");
+    consent(&f.host, "gmail", true);
     assert!(!f.host.purge_fences(&id("side")));
     // Its run is past the fence and waits for the engine when the disconnect begins.
     f.engine.hold_starts(true);

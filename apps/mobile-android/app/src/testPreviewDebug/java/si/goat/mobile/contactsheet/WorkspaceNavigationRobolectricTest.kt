@@ -64,16 +64,10 @@ class WorkspaceNavigationRobolectricTest {
      * Robolectric keeps a recreated activity's old window in WindowManagerGlobal, where the driver would
      * click it. Remove every window except [keep].
      */
-    private fun removeWindowsExcept(keep: View?) {
-        val globalClass = Class.forName("android.view.WindowManagerGlobal")
-        val global = globalClass.getMethod("getInstance").invoke(null)
-        val remove = globalClass.getMethod("removeView", View::class.java, Boolean::class.javaPrimitiveType)
-        ui.rootViews().filter { it !== keep }.forEach { remove.invoke(global, it, true) }
-    }
 
     @After
     fun closeWindows() {
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
     }
 
     private fun launch(link: String? = null) = Robolectric.buildActivity(
@@ -102,7 +96,7 @@ class WorkspaceNavigationRobolectricTest {
         aTabsOwnBackRunsBeforeTheReturnToBotsAndAHiddenTabsNever()
         aPushedCardClearsTheStatusBarOnce()
         backKeepsACardWhoseScreenBlocksRemoval()
-        WorkspaceShellScenarios(ui, ::launch, ::removeWindowsExcept).runAll()
+        WorkspaceShellScenarios(ui, ::launch) { keep -> removeWindowsExceptShared(ui, keep) }.runAll()
     }
 
     /**
@@ -148,7 +142,7 @@ class WorkspaceNavigationRobolectricTest {
         assertEquals(WorkspaceTab.BOTS, selected)
         assertEquals("the hidden Library pane's handler never ran", 0, libraryBacks)
         controller.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
     }
 
     /**
@@ -187,7 +181,7 @@ class WorkspaceNavigationRobolectricTest {
         ui.settle()
         assertEquals(statusBar.toFloat(), ui.topOf("Card with its own inset"), 0.5f)
         controller.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
     }
 
     private fun composeViews(view: View): List<View> = when (view) {
@@ -224,7 +218,7 @@ class WorkspaceNavigationRobolectricTest {
         ui.settle()
         assertEquals(emptyList<GoatRouteName>(), navigator.stack.map { it.route.name })
         controller.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
     }
 
     private fun aSheetHidesEverythingUnderItFromAccessibilityAndOnlyTheSheetFollowsTheGesture() {
@@ -266,7 +260,7 @@ class WorkspaceNavigationRobolectricTest {
         assertEquals(listOf(GoatRouteName.PullRequests), navigator.stack.map { it.route.name })
         assertTrue(ui.describeClickables().contains("Page button"))
         controller.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
     }
 
     private fun backReachesThePageBeforeThePopAndHomeLastWhateverTheCompositionOrder() {
@@ -306,7 +300,7 @@ class WorkspaceNavigationRobolectricTest {
         ui.settle()
         assertEquals(1, homeBacks)
         controller.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
     }
 
     private fun afterRecreationBackClosesTheDiffBeforeThePullRequestsPage() {
@@ -317,7 +311,7 @@ class WorkspaceNavigationRobolectricTest {
         ui.click("Activity")
         ui.assertShows("All activity")
         controller.recreate()
-        removeWindowsExcept(keep = controller.get().window.decorView)
+        removeWindowsExceptShared(ui, keep = controller.get().window.decorView)
         ui.settle()
         // The pull request keeps its selected tab across recreation: the demo client survives it and the card's
         // holders live in its stack entry.
@@ -326,7 +320,7 @@ class WorkspaceNavigationRobolectricTest {
         ui.settle()
         ui.assertShows("Open Files")
         controller.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
     }
 
     private fun aSheetRouteOpensAtItsDetentAndBackOrTheScrimClosesIt() {
@@ -355,7 +349,7 @@ class WorkspaceNavigationRobolectricTest {
         assertTrue(navigator.stack.isEmpty())
         ui.assertShows("Workspace body")
         controller.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
     }
 
     private fun anOpenThreadSurvivesRecreationAndBackReturnsToTheList() {
@@ -365,14 +359,14 @@ class WorkspaceNavigationRobolectricTest {
         ui.assertShows("Thread actions")
         // Rotation and a system dark-mode switch recreate the activity (pass-2 U1-37).
         controller.recreate()
-        removeWindowsExcept(keep = controller.get().window.decorView)
+        removeWindowsExceptShared(ui, keep = controller.get().window.decorView)
         ui.settle()
         ui.assertShows("Thread actions")
         controller.get().onBackPressedDispatcher.onBackPressed()
         ui.settle()
         ui.assertShows("Show more (2)")
         controller.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
     }
 
     private fun aCancelledBackGestureKeepsThePageAndACompletedOnePopsIt() {
@@ -393,7 +387,7 @@ class WorkspaceNavigationRobolectricTest {
         ui.settle()
         ui.assertShows("Show more (2)")
         controller.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
     }
 
     private fun backFromThePullRequestReturnsToTheListThenTheTab() {
@@ -414,6 +408,6 @@ class WorkspaceNavigationRobolectricTest {
         back()
         ui.assertShows("Load older threads")
         controller.pause().stop().destroy()
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
     }
 }

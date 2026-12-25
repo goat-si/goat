@@ -213,6 +213,8 @@ pub(crate) struct Member {
     /// Distances from the centre. An odd number of them is the right half of a mirrored outline, from the top to the
     /// bottom.
     pub(crate) outline: Numbers,
+    /// How far eyes and mouth stand higher in a state.
+    pub(crate) rise: ByState<f64>,
 }
 
 #[derive(Debug)]

@@ -173,6 +173,7 @@ impl Phone {
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(60),
             secret_requests: None,
             cursor_batch_hook: None,
+            upload_roots: Default::default(),
         };
         self.engine.call(ctx, method, args).await
     }

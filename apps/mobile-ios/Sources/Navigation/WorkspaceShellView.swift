@@ -211,11 +211,11 @@ private struct WorkspaceDockBar<Dock: View>: ViewModifier {
         let observed = content.background {
             Color.clear
                 #if canImport(UIKit)
-                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-                    keyboard.handle(.willShow)
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+                    handleShow(.willShow, note)
                 }
-                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
-                    keyboard.handle(.didShow)
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { note in
+                    handleShow(.didShow, note)
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
                     keyboard.handle(.didHide)
@@ -249,5 +249,32 @@ private struct WorkspaceDockBar<Dock: View>: ViewModifier {
             }
         }
     }
+
+    #if canImport(UIKit)
+    /// UIKit sends the screen the keyboard is on as the notification's object, with its bounds already turned.
+    private func handleShow(_ event: WorkspaceKeyboardState.Event, _ note: Notification) {
+        keyboard.handle(
+            event,
+            endFrame: note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+            screen: (note.object as? UIScreen)?.bounds,
+            isTyping: UIResponder.workspaceFocused() is any UIKeyInput
+        )
+    }
+    #endif
 }
+
+#if canImport(UIKit)
+private extension UIResponder {
+    private static weak var workspaceReported: UIResponder?
+
+    static func workspaceFocused() -> UIResponder? {
+        workspaceReported = nil
+        // An action sent to nil goes to the first responder.
+        UIApplication.shared.sendAction(#selector(workspaceReportFocus), to: nil, from: nil, for: nil)
+        return workspaceReported
+    }
+
+    @objc func workspaceReportFocus() { UIResponder.workspaceReported = self }
+}
+#endif
 

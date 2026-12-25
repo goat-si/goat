@@ -164,7 +164,7 @@ extension BotL10n {
 
     static func chatSuggestionMachine(_ l: Locale) -> String {
         text(
-            l, en: "Machine", de: "Computer", es: "Equipo", fr: "Ordinateur", ja: "コンピューター", ko: "컴퓨터", ptBR: "Computador",
+            l, en: "Machine", de: "Computer", es: "Equipo", fr: "Ordinateur", ja: "コンピューター", ko: "기기", ptBR: "Computador",
             ru: "Компьютер", zh: "电脑"
         )
     }

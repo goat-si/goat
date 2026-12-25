@@ -2,7 +2,7 @@ import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
 
-/// P14C-02: Queue, the device and browser previews, and a side chat open on the machine the thread resolved to, also
+/// P14C-02: The device and browser previews, and a side chat open on the machine the thread resolved to, also
 /// when the route that opened the thread named none (RN ThreadDetailScreen.tsx:333-361,1658-1665).
 @MainActor
 final class ThreadResolvedMachineRoutesTests: XCTestCase {
@@ -17,12 +17,9 @@ final class ThreadResolvedMachineRoutesTests: XCTestCase {
 
     private func opened(_ nav: GoatNavigator) -> GoatRoute? { nav.presentations.last?.root ?? nav.path.last }
 
-    func testQueueAndPreviewsOpenOnTheResolvedMachine() {
-        let nav = navigator([.threadQueue, .threadDevicePreview, .threadBrowserPreview])
+    func testPreviewsOpenOnTheResolvedMachine() {
+        let nav = navigator([.threadDevicePreview, .threadBrowserPreview])
         let floating = ThreadChromeDestinations.routed(through: nav, thread: unnamed).floating
-        floating.openQueue?("mac-studio")
-        XCTAssertEqual(opened(nav), .threadQueue(resolved))
-        nav.dismissPresentation()
         floating.openDevicePreview?("mac-studio")
         XCTAssertEqual(opened(nav), .threadDevicePreview(resolved))
         nav.dismissPresentation()

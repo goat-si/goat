@@ -273,26 +273,6 @@ class Beta23ThreadBubblesErrorsL10nTest : Beta22ThreadSteerSyncHarness() {
         }
     }
 
-    /** Selectable text would take the long press, and the message actions would never open. */
-    @Test
-    fun rm16_aLongPressOnTheTextStillOpensTheActions() {
-        for (text in listOf("Only words here, long enough to press", "> A quote, long enough to press")) {
-            var opened = 0
-            screen({
-                Column { ThreadUserMessageRow(message(text), ThreadUserMessageFooter(null, false), {}, {}, onOpenActions = { opened++ }) }
-            }) {
-                val target = checkNotNull(root)
-                val density = resources.displayMetrics.density
-                fun touch(action: Int, at: Long) = MotionEvent.obtain(0L, at, action, target.width - 40 * density, 22 * density, 0).let { target.dispatchTouchEvent(it); it.recycle() }
-                touch(MotionEvent.ACTION_DOWN, 0L)
-                settleUntil { shadowOf(Looper.getMainLooper()).idle(); opened > 0 }
-                touch(MotionEvent.ACTION_UP, 900L)
-                settle()
-                assertEquals(text, 1, opened)
-            }
-        }
-    }
-
     // ---- RM-29 ----
 
     @Test

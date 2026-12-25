@@ -26,6 +26,7 @@ import ai.trygoat.bridge.BridgeApplication
 import ai.trygoat.bridge.BridgeRuntime
 import ai.trygoat.bridge.BuildConfig
 import ai.trygoat.bridge.R
+import ai.trygoat.bridge.access.AgentPresenceOverlay
 import ai.trygoat.bridge.access.DeviceControlAccessibilityService
 import ai.trygoat.bridge.access.SensitivePackageGuard
 import ai.trygoat.bridge.control.Origin
@@ -122,6 +123,8 @@ class MainActivity : ComponentActivity(), BridgeActions {
             codeError = codeError,
             exitCause = exit?.first,
             apps = apps,
+            screenCovered = runtime.isScreenCovered.takeIf { AgentPresenceOverlay.COVER_SUPPORTED && runtime.isScreenControlOn },
+            volumePause = runtime.pausesWithVolumeKey,
         )
     }
 
@@ -254,6 +257,16 @@ class MainActivity : ComponentActivity(), BridgeActions {
     override fun dismissExitCause() {
         exit?.let { preferences.edit().putLong("exitSeenUntil", it.second).apply() }
         exit = null
+        refresh()
+    }
+
+    override fun setScreenCovered(covered: Boolean) {
+        runtime.coverScreen(covered)
+        refresh()
+    }
+
+    override fun setVolumePause(on: Boolean) {
+        runtime.pausesWithVolumeKey = on
         refresh()
     }
 

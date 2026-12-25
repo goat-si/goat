@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
+use goat2_host_kit::sqlite_journal::Journal;
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -315,17 +316,18 @@ impl ExternalMailboxStore {
         conn.pragma_update(None, "foreign_keys", "ON")
             .map_err(|e| MailboxError::Internal(format!("mailbox foreign_keys: {e}")))?;
         if db_path.is_some() {
+            let journal = Journal::prepare(&conn, "external-mailbox")
+                .map_err(|e| MailboxError::Internal(format!("mailbox journal: {e}")))?;
             // Must be configured before journal_mode = WAL or table creation on a brand-new DB.
             configure_auto_vacuum(&conn)
                 .map_err(|e| MailboxError::Internal(format!("mailbox auto_vacuum pragma: {e}")))?;
-            conn.pragma_update(None, "journal_mode", "WAL")
-                .map_err(|e| MailboxError::Internal(format!("mailbox WAL pragma: {e}")))?;
+            journal
+                .apply(&conn, "NORMAL")
+                .map_err(|e| MailboxError::Internal(format!("mailbox journal pragma: {e}")))?;
             conn.pragma_update(None, "journal_size_limit", MAILBOX_JOURNAL_SIZE_LIMIT_BYTES)
                 .map_err(|e| {
                     MailboxError::Internal(format!("mailbox journal_size_limit pragma: {e}"))
                 })?;
-            conn.pragma_update(None, "synchronous", "NORMAL")
-                .map_err(|e| MailboxError::Internal(format!("mailbox sync pragma: {e}")))?;
         }
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|e| MailboxError::Internal(format!("mailbox schema init: {e}")))?;

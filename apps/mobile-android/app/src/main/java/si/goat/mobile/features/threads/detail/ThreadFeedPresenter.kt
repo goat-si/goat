@@ -25,8 +25,10 @@ object ThreadFeedPresenter {
         ThreadFeedLifecycle.IDLE,
     )
 
-    fun rows(source: ThreadFeedSource, disclosure: ThreadFeedDisclosure): List<ThreadFeedRow> {
-        val grouped = groupAdjacentActivities(source.entries)
+    fun rows(source: ThreadFeedSource, disclosure: ThreadFeedDisclosure): List<ThreadFeedRow> = rows(source, disclosure, ThreadWorkGroupNames())
+
+    internal fun rows(source: ThreadFeedSource, disclosure: ThreadFeedDisclosure, names: ThreadWorkGroupNames): List<ThreadFeedRow> {
+        val grouped = groupAdjacentActivities(source.entries).named(names)
         val crossThreads = CrossThreadFeed.of(source.entries)
         val turnThreadTargetsByRun = crossThreads.targetsByRun
         val coveredTargetIdsByRun = turnThreadTargetsByRun.mapValues { (_, list) ->
@@ -268,6 +270,14 @@ object ThreadFeedPresenter {
             val canRead = row.message.lifecycle == ThreadFeedLifecycle.COMPLETED &&
                 row.message.runId !in failedRuns && responseText.length >= 800
             row.copy(canRead = canRead, responseText = responseText)
+        }
+    }
+
+    private fun List<ThreadFeedGroupedEntry>.named(names: ThreadWorkGroupNames): List<ThreadFeedGroupedEntry> {
+        names.begin()
+        return map { entry ->
+            if (entry !is ThreadFeedGroupedEntry.Group) entry
+            else entry.copy(group = entry.group.copy(id = names.nameOf(entry.group.activities.map { it.id })))
         }
     }
 

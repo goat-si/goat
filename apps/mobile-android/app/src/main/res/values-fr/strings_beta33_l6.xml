@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_l6_discard_title">Abandonner les modifications ?</string>
+    <string name="b33_l6_discard_message">Ce que vous avez saisi ici n\'est pas enregistré et sera perdu.</string>
+    <string name="b33_l6_discard_keep">Continuer la modification</string>
+    <string name="b33_l6_discard">Abandonner</string>
+</resources>

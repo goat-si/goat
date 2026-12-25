@@ -48,6 +48,10 @@ internal object ThreadReplayGapFiller {
         val isClosed = if (!isOwned) fillByRange(runtime, scopedThreadId, gap) else fillOnce(scopedThreadId, isOpen = { open()?.replayGap != null }) {
             loadNextPart(runtime, scoped, maxBytes = if (isSlow) SMALL_PART_BYTES else null).also { if (!it) isSlow = true }
         }
+        // The Rust client widens a gap that is being filled, so with it all of them are closed now.
+        if (isClosed == true) {
+            if (isOwned) runtime.outboxSync.closeFilledGaps(scoped.compositeId) else runtime.outboxSync.closeGap(scoped.compositeId, gap.fromSeq - 1, gap.toSeq + 1)
+        }
         if (isClosed != false) return
         if (isOwned && runtime.resolveAttachedSocket(runtime.resolveTransportAndMachine(scoped.environmentId.ifBlank { null }).first) == null) return
         val left = if (isOwned) open()?.replayGap?.let { ThreadReplayGap(it.fromSeq, it.toSeq) } ?: return else gap

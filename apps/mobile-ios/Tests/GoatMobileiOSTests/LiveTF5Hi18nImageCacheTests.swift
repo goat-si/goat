@@ -68,7 +68,7 @@ final class LiveTF5Hi18nImageCacheTests: XCTestCase {
         XCTAssertEqual(WorkspaceTab.inbox.title, "받은함")
         XCTAssertEqual(WorkspaceTab.library.title, "라이브러리")
         XCTAssertEqual(WorkspaceTab.bots.museComposerPlaceholder, "GOAT에게 메시지 보내기")
-        XCTAssertEqual(WorkspaceTab.threads.museComposerPlaceholder, "새 스레드")
+        XCTAssertEqual(WorkspaceTab.threads.museComposerPlaceholder, "새 대화")
         XCTAssertNil(WorkspaceTab.inbox.museComposerPlaceholder)
         XCTAssertNil(WorkspaceTab.library.museComposerPlaceholder)
 

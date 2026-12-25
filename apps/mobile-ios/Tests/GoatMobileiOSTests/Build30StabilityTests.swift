@@ -274,6 +274,8 @@ final class Build30StabilityTests: XCTestCase {
         XCTAssertEqual(moment(90).expiredProposalIDs, ["p"])
         XCTAssertEqual(moment(90), moment(120))
         XCTAssertNotEqual(moment(90), moment(86_400), "the next day")
+        XCTAssertEqual(moment(90).part(for: items[0]).expiredProposalIDs, ["p"])
+        XCTAssertEqual(moment(90).part(for: items[1]), moment(0).part(for: items[1]), "another row does not change with it")
     }
 
     // MARK: The record of a bot

@@ -34,7 +34,7 @@ extension Build25BotsVoiceTests {
         let sent = try await submitted(model)
         XCTAssertNil(sent.model)
         XCTAssertNil(sent.imagePath)
-        XCTAssertNil(sent.colorHex, "Never chosen")
+        XCTAssertEqual(sent.colorHex, model.colorHex, "The colour on screen")
     }
 
     func testCreateWaitsForThePhotoAndALatePhotoForAnotherComputerIsDropped() async {

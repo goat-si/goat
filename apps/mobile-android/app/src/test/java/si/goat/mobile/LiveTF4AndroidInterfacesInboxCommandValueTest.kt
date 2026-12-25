@@ -634,6 +634,7 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
         runCurrent()
 
         // Background then foreground with NO reply from zombie socket
+        bridge.answersLinkQuestions = false
         live.didEnterBackground()
         now += 60_000L
         bridge.openedManagedSockets.clear()

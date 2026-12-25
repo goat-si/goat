@@ -532,6 +532,14 @@
       ]
     },
     {
+      "tsPath": "packages/goat2-client/src/leafDirectives.ts",
+      "rustPath": "crates/goat2-client-core/src/internal_delivery/assistant_reply.rs",
+      "goldenFixture": "crates/goat2-contracts/tests/fixtures/leaf-directives.json",
+      "intentionalDiffs": [
+        "The Rust rule itself lives in goat2-contracts, where the host uses it too; this file applies it to a reply."
+      ]
+    },
+    {
       "tsPath": "packages/goat2-client/src/shared/codexArtifactTemplates.ts",
       "rustPath": "crates/goat2-client-markdown/src/codex_directives.rs",
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",

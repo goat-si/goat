@@ -391,6 +391,11 @@ pub fn started_item(item: &ThreadItem, ctx: &ItemContext<'_>) -> Option<TurnItem
     project(item, ctx, false)
 }
 
+/// Whether Codex says a message is not the turn's answer.
+pub(crate) fn is_working_note(phase: &str) -> bool {
+    matches!(phase, "commentary" | "partial_answer")
+}
+
 // v1: apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts:2932-3251,4223-4266,4301-4844
 fn project(item: &ThreadItem, ctx: &ItemContext<'_>, completed: bool) -> Option<TurnItem> {
     let id = item.id()?;
@@ -407,7 +412,7 @@ fn project(item: &ThreadItem, ctx: &ItemContext<'_>, completed: bool) -> Option<
             delivery,
             questions,
             ..
-        } if completed => {
+        } if completed || phase.as_deref().is_some_and(is_working_note) => {
             let delivery = match delivery.as_deref() {
                 Some("async") => Some(goat2_contracts::AssistantDelivery::Async),
                 _ => None,
@@ -439,7 +444,7 @@ fn project(item: &ThreadItem, ctx: &ItemContext<'_>, completed: bool) -> Option<
                 message_id: MessageId::from(id),
                 text: rendered_text,
                 attachments: None,
-                streaming: false,
+                streaming: !completed,
             }
         }
         ThreadItem::Reasoning {
@@ -760,5 +765,38 @@ mod async_delivery_tests {
             }
             other => panic!("expected AssistantMessage, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_message_that_starts_as_commentary_is_a_running_item_and_an_answer_is_not() {
+        let tid = ThreadId::new("thr_phase");
+        let started = |phase: Option<&str>| {
+            let item = ThreadItem::AgentMessage {
+                id: "msg-1".into(),
+                text: String::new(),
+                phase: phase.map(str::to_owned),
+                delivery: None,
+                questions: None,
+            };
+            started_item(&item, &test_ctx(&tid)).map(|item| item.body)
+        };
+        for (name, phase) in [
+            ("commentary", AssistantMessagePhase::Commentary),
+            ("partial_answer", AssistantMessagePhase::PartialAnswer),
+        ] {
+            match started(Some(name)) {
+                Some(TurnItemBody::AssistantMessage {
+                    phase: found,
+                    streaming,
+                    ..
+                }) => {
+                    assert_eq!(found, Some(phase));
+                    assert!(streaming);
+                }
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+        assert!(started(Some("final_answer")).is_none());
+        assert!(started(None).is_none());
     }
 }

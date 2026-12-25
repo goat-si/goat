@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_l6_discard_title">Änderungen verwerfen?</string>
+    <string name="b33_l6_discard_message">Was du hier eingegeben hast, ist nicht gespeichert und geht verloren.</string>
+    <string name="b33_l6_discard_keep">Weiter bearbeiten</string>
+    <string name="b33_l6_discard">Verwerfen</string>
+</resources>

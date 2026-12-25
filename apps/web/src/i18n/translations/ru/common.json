@@ -21,6 +21,8 @@
   "common.channelsHostUnexpectedReply": "Хост вернул неожиданный ответ по каналу.",
   "common.channelsHubConnectedMany": "Подключено каналов: {count}",
   "common.channelsHubConnectedOne": "{platform} подключён",
+  "common.channelsHubConnectedShortMany": "Подключено: {count}",
+  "common.channelsHubConnectedShortOne": "Подключено: 1",
   "common.channelsHubConnecting": "Подключение",
   "common.channelsHubError": "Ошибка канала",
   "common.channelsHubNotSetUp": "Не настроено",

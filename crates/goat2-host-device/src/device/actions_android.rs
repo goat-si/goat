@@ -520,10 +520,20 @@ pub(crate) async fn apps_on_screen(serial: &str) -> Option<Vec<String>> {
     );
     shown_apps(&all?, &visible?)
 }
-fn shown_apps(all: &str, visible: &str) -> Option<Vec<String>> {
+pub(crate) fn shown_apps(all: &str, visible: &str) -> Option<Vec<String>> {
     let front = parse_foreground_app(all)?.id;
     let apps: Vec<String> = parse_visible_apps(visible).map(str::to_owned).collect();
     apps.contains(&front).then_some(apps)
+}
+/// Whether `dumpsys window` says the lock screen shows. Android versions name it differently.
+pub(crate) fn keyguard_shown(all: &str) -> bool {
+    [
+        "mDreamingLockscreen=true",
+        "isKeyguardShowing=true",
+        "mKeyguardShowing=true",
+    ]
+    .iter()
+    .any(|sign| all.contains(sign))
 }
 pub(crate) fn parse_android_detail(
     night: Option<&str>,

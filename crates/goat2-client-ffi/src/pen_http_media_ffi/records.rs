@@ -39,7 +39,6 @@ pub fn default_pen_http_media_config(channel: PenChannel) -> PenHttpMediaConfig 
 }
 
 /// The checked-in relay list of `channel` (`pen/internal/relays`), so a Rust request needs no Go call to learn it.
-#[uniffi::export]
 pub fn pen_http_compiled_relays(channel: PenChannel) -> Vec<String> {
     std::panic::catch_unwind(|| compiled_relays(channel.into())).unwrap_or_default()
 }

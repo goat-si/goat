@@ -12,7 +12,7 @@
   "threadMenu.markUnread": "읽지 않음으로 표시",
   "threadMenu.markUnreadCount": "읽지 않음으로 표시 ({count})",
   "threadMenu.never": "안 함",
-  "threadMenu.newOnBranch": "{branch}에서 새 스레드",
+  "threadMenu.newOnBranch": "{branch}에서 새 대화",
   "threadMenu.path": "경로",
   "threadMenu.pin": "스레드 고정",
   "threadMenu.projectSettings": "프로젝트 설정",

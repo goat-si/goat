@@ -9,4 +9,8 @@ export type FleetAlert = { kind: FleetAlertKind, tone: FleetAlertTone, machine: 
  * For an identity alert: the machine this host has bound to the device id the refused node claimed, taken from
  * this host's own machine list (never from the refused peer); absent when that id is unbound (R-D). Absent-only.
  */
-holder?: MachineRef, };
+holder?: MachineRef,
+/**
+ * The settings page of the app where a person deals with it (`/settings/machines`). Absent-only.
+ */
+settingsDeepLink?: string, };

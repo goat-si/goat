@@ -7,6 +7,7 @@ pub mod history;
 pub mod merge;
 pub mod merge_receipt;
 pub mod merge_summary;
+pub mod portable_input;
 pub mod source;
 
 pub type ForkResult<T> = Result<T, Box<CommandError>>;
