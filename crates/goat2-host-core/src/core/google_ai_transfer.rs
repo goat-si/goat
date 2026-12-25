@@ -123,13 +123,8 @@ impl Host {
         Ok(())
     }
 
-    /// Whether a connector call's arguments may go to the background model that reviews it.
-    pub(crate) fn may_review_call(
-        &self,
-        id: &ThreadId,
-        server: &str,
-        receiver: &ModelSelection,
-    ) -> bool {
+    /// Whether a connector call's arguments, or what its server asks a model, may go to this background model.
+    pub fn may_review_call(&self, id: &ThreadId, server: &str, receiver: &ModelSelection) -> bool {
         goat2_thread_store::off_async_workers(|| {
             let Ok(mut data) = self.workspace_data_of(id) else {
                 return false;

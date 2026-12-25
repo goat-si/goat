@@ -2806,6 +2806,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "futures-util",
+ "goat2-acp-mcp-bridge",
  "goat2-contracts",
  "goat2-engine-acp",
  "goat2-engine-api",

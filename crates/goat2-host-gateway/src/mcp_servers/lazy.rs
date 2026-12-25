@@ -42,6 +42,12 @@ pub struct LazyStdioLaunch {
     pub cwd: String,
 }
 
+/// Whether the engine keeps the tools of MCP servers out of the prompt itself and searches them. A short list would only
+/// add a step there.
+pub fn defers_mcp_tools(driver_kind: &str) -> bool {
+    matches!(driver_kind, "claudeAgent" | "grok" | "mhc")
+}
+
 /// Rewrites every opted-in stdio server in `servers` to the lazy-stdio proxy; returns how many were wrapped.
 /// HTTP servers and servers not named in `opted_in` keep their launch unchanged.
 pub fn wrap_lazy_stdio(
@@ -77,9 +83,12 @@ pub fn wrap_lazy_stdio(
             server.name.clone(),
             "--events-spool".to_owned(),
             spool_file.to_owned(),
-            "--".to_owned(),
-            std::mem::replace(command, bridge.to_owned()),
         ];
+        if !defers_mcp_tools(&launch.driver_kind) {
+            new_args.push("--short-lists".to_owned());
+        }
+        new_args.push("--".to_owned());
+        new_args.push(std::mem::replace(command, bridge.to_owned()));
         new_args.append(args);
         *args = new_args;
         wrapped += 1;
@@ -274,7 +283,10 @@ mod tests {
         assert_eq!(&args[5..7], ["--server-name", "lazy"]);
         assert_eq!(args[7], "--events-spool");
         assert!(args[8].ends_with("mcp-events.jsonl"));
-        assert_eq!(&args[9..], ["--", "node", "server.js", "--flag"]);
+        assert_eq!(
+            &args[9..],
+            ["--short-lists", "--", "node", "server.js", "--flag"]
+        );
         assert_eq!(env["API_TOKEN"], "token-value-1234");
         assert!(
             !args.iter().any(|a| a.contains("token-value")),
@@ -285,6 +297,38 @@ mod tests {
             servers[2].transport,
             ExternalMcpTransport::Http { .. }
         ));
+    }
+
+    #[test]
+    fn engines_that_search_tools_themselves_get_full_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        for (driver, short) in [
+            ("codex", true),
+            ("cursor", true),
+            ("claudeAgent", false),
+            ("grok", false),
+            ("mhc", false),
+        ] {
+            let mut servers = vec![ResolvedExternalMcpServer {
+                name: "lazy".to_owned(),
+                provider_name: "lazy_goat".to_owned(),
+                transport: ExternalMcpTransport::Stdio {
+                    command: "node".to_owned(),
+                    args: vec![],
+                    env: BTreeMap::new(),
+                },
+            }];
+            let launch = LazyStdioLaunch {
+                driver_kind: driver.to_owned(),
+                ..launch(dir.path())
+            };
+            assert_eq!(
+                wrap_lazy_stdio(&mut servers, &["lazy".to_owned()], &launch),
+                1
+            );
+            let (_, args, _) = args_of(&servers[0]);
+            assert_eq!(args.iter().any(|a| a == "--short-lists"), short, "{driver}");
+        }
     }
 
     #[test]
