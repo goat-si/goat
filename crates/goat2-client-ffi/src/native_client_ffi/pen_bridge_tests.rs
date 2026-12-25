@@ -420,6 +420,10 @@ fn internal_pen_bridge_on_open_auto_negotiates_zstd_on_non_speech_and_skips_spee
         "offer must include pinned zstd dict token: {offer:?}"
     );
     assert!(
+        offer.iter().any(|t| t == goat2_contracts::CLIENT_PING_CAP),
+        "a host takes one offer only, so it must include client-ping/1: {offer:?}"
+    );
+    assert!(
         !offer.iter().any(|t| t.contains("schema-binary")),
         "default include_schema_binary=false must NOT offer schema-binary: {offer:?}"
     );
@@ -452,6 +456,12 @@ fn internal_pen_bridge_on_open_auto_negotiates_zstd_on_non_speech_and_skips_spee
             .iter()
             .any(|t| t == goat2_contracts::CLIENT_WS_ZSTD_CAP),
         "gsb1 offer must keep client_ws.zstd/1: {gsb1_offer:?}"
+    );
+    assert!(
+        gsb1_offer
+            .iter()
+            .any(|t| t == goat2_contracts::CLIENT_PING_CAP),
+        "gsb1 offer must include client-ping/1: {gsb1_offer:?}"
     );
     assert!(
         gsb1_offer.iter().any(|t| t.contains("schema-binary")),

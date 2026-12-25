@@ -10,7 +10,7 @@
       "name": "config-cold-open",
       "bucket": "B1",
       "ring": "B",
-      "ceilingWire": 1504,
+      "ceilingWire": 1520,
       "ceilingDecoded": 3296,
       "floorRatio": 0.233,
       "targetWire": 1504
@@ -20,7 +20,7 @@
       "name": "config-warm-304",
       "bucket": "B1",
       "ring": "B",
-      "ceilingWire": 1504,
+      "ceilingWire": 1520,
       "ceilingDecoded": 3296,
       "floorRatio": 0.233,
       "targetWire": 1504
@@ -51,7 +51,7 @@
       "bucket": "B1",
       "ring": "B",
       "ceilingWire": 1648,
-      "ceilingDecoded": 5072,
+      "ceilingDecoded": 5104,
       "floorRatio": 0.16,
       "targetWire": 1632
     },

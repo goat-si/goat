@@ -84,6 +84,8 @@ fn payload(environment: &str) -> SealedPushPayload {
         title: Some("Title".into()),
         subtitle: None,
         body: Some("Body".into()),
+        detail: None,
+        body_cut: false,
         badge_count: Some(1),
         ts_ms: NOW,
         ttl_sec: 60,

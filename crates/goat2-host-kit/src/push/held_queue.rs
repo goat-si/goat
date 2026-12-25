@@ -34,11 +34,9 @@ struct HeldEntry<T> {
 pub enum HoldPushOutcome<T> {
     /// Event was stored or deduplicated in place.
     Held,
-    /// Queue was full of `NeedsYou` items; the oldest `NeedsYou` was evicted to be sent immediately
-    /// while the incoming `NeedsYou` was stored (guaranteeing zero silent `NeedsYou` drops).
+    /// The queue was full: this one (the least urgent, then the oldest; it may be the incoming one) is sent
+    /// immediately. Nothing is dropped.
     FlushNow(T),
-    /// Queue was full of equal-or-higher priority events; the lower-priority incoming event was dropped.
-    DroppedOverflow,
 }
 
 fn kind_priority(kind: PushKind) -> u8 {
@@ -91,54 +89,21 @@ impl<T> HeldQueue<T> {
             existing.flush_at = existing.flush_at.min(flush_at);
             return HoldPushOutcome::Held;
         }
-        if self.entries.len() >= HELD_EVENT_MAX {
-            let incoming_prio = kind_priority(key.kind);
-            if key.kind == PushKind::NeedsYou {
-                if let Some(idx) = self
-                    .entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, e)| e.key.kind != PushKind::NeedsYou)
-                    .min_by_key(|(_, e)| (kind_priority(e.key.kind), e.flush_at))
-                    .map(|(idx, _)| idx)
-                {
-                    self.entries.remove(idx);
-                } else {
-                    // All 32 held entries are NeedsYou: flush the oldest immediately rather than
-                    // silently dropping an approval/question ask.
-                    let oldest_idx = self
-                        .entries
-                        .iter()
-                        .enumerate()
-                        .min_by_key(|(_, e)| e.flush_at)
-                        .map(|(idx, _)| idx)
-                        .unwrap_or(0);
-                    let evicted = self.entries.remove(oldest_idx);
-                    self.entries.push(HeldEntry {
-                        key,
-                        payload,
-                        flush_at,
-                    });
-                    return HoldPushOutcome::FlushNow(evicted.payload);
-                }
-            } else if let Some(idx) = self
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| kind_priority(e.key.kind) < incoming_prio)
-                .min_by_key(|(_, e)| (kind_priority(e.key.kind), e.flush_at))
-                .map(|(idx, _)| idx)
-            {
-                self.entries.remove(idx);
-            } else {
-                return HoldPushOutcome::DroppedOverflow;
-            }
-        }
         self.entries.push(HeldEntry {
             key,
             payload,
             flush_at,
         });
+        if self.entries.len() > HELD_EVENT_MAX
+            && let Some(first) = self
+                .entries
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, e)| (kind_priority(e.key.kind), e.flush_at))
+                .map(|(i, _)| i)
+        {
+            return HoldPushOutcome::FlushNow(self.entries.remove(first).payload);
+        }
         HoldPushOutcome::Held
     }
 
@@ -151,18 +116,16 @@ impl<T> HeldQueue<T> {
         before - self.entries.len()
     }
 
-    /// Cancels held non-`NeedsYou` notifications for `thread_id` when the person reads the thread.
-    /// Unresolved `NeedsYou` asks are NEVER cancelled by `mark_read` alone.
-    pub fn cancel_thread_read(&mut self, thread_id: &str) -> usize {
-        let before = self.entries.len();
-        self.entries
-            .retain(|e| !(e.key.thread_id == thread_id && e.key.kind != PushKind::NeedsYou));
-        before - self.entries.len()
-    }
-
     /// Earliest deadline across held items, if any.
     pub fn next_deadline(&self) -> Option<Instant> {
         self.entries.iter().map(|e| e.flush_at).min()
+    }
+
+    /// Cancels the entries a predicate names.
+    pub fn cancel_if(&mut self, cancel: impl Fn(&T) -> bool) -> usize {
+        let before = self.entries.len();
+        self.entries.retain(|e| !cancel(&e.payload));
+        before - self.entries.len()
     }
 
     /// Drains all entries whose `flush_at <= now` (highest priority first, then earliest deadline).
@@ -239,33 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn mark_read_cancels_replies_and_completions_but_keeps_needs_you() {
-        let mut q = HeldQueue::new();
-        let t0 = Instant::now();
-        q.push(
-            key("t1", None, PushKind::BotReply),
-            "reply",
-            t0,
-            Duration::from_secs(30),
-        );
-        q.push(
-            key("t1", None, PushKind::TurnCompleted),
-            "done",
-            t0,
-            Duration::from_secs(30),
-        );
-        q.push(
-            key("t1", Some("r1"), PushKind::NeedsYou),
-            "ask",
-            t0,
-            Duration::from_secs(30),
-        );
-        assert_eq!(q.cancel_thread_read("t1"), 2);
-        assert_eq!(q.drain_all(), vec!["ask"]);
-    }
-
-    #[test]
-    fn overflow_never_evicts_needs_you_and_flushes_oldest_when_all_needs_you() {
+    fn overflow_sends_the_least_urgent_at_once_and_drops_nothing() {
         let mut q = HeldQueue::new();
         let t0 = Instant::now();
         for i in 0..HELD_EVENT_MAX {
@@ -279,7 +216,7 @@ mod tests {
                 HoldPushOutcome::Held
             );
         }
-        // Lower-priority events are dropped rather than evicting any NeedsYou.
+        // A less urgent event goes out at once; every ask stays.
         assert_eq!(
             q.push(
                 key("low", None, PushKind::TurnCompleted),
@@ -287,11 +224,11 @@ mod tests {
                 t0 + Duration::from_secs(1),
                 Duration::from_secs(30),
             ),
-            HoldPushOutcome::DroppedOverflow
+            HoldPushOutcome::FlushNow("done".into())
         );
         assert_eq!(q.len(), HELD_EVENT_MAX);
 
-        // Another NeedsYou flushes the oldest NeedsYou immediately instead of dropping.
+        // Another ask sends the oldest one.
         assert_eq!(
             q.push(
                 key("t-new", Some("r-new"), PushKind::NeedsYou),

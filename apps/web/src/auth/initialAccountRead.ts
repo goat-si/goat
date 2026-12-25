@@ -7,6 +7,7 @@ const LOCAL_WAIT_MS = 500;
 
 let finalFor: string | null = null;
 let answeredFor: string | null = null;
+let enteredFor: string | null = null;
 let localWait: ReturnType<typeof setTimeout> | null = null;
 
 function stopLocalWait(): void {
@@ -29,14 +30,20 @@ export function initialReadAnswered(host: string, final: boolean): boolean {
   return true;
 }
 
-/** Whether the app still waits; null: no host yet. A withdrawn choice for local use brings the whole wait back. */
+/** Someone who chose local use and is in already starts a sign-in, which takes the choice back: they stay in. */
+export function initialReadEntered(host: string): void {
+  if (answeredFor === host) enteredFor = host;
+}
+
+/** Whether the app still waits; null: no host yet. A choice for local use withdrawn otherwise brings the whole wait back. */
 export function initialReadPending(host: string | null, chosenLocal: boolean): boolean {
   if (host === null) return finalFor === null;
-  return finalFor !== host && !(chosenLocal && answeredFor === host);
+  return finalFor !== host && enteredFor !== host && !(chosenLocal && answeredFor === host);
 }
 
 export function resetInitialRead(): void {
   stopLocalWait();
   finalFor = null;
   answeredFor = null;
+  enteredFor = null;
 }

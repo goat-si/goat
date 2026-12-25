@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Phone alerts. The first block is crates/goat2-contracts/tests/fixtures/phone_alert_content_v1.json. -->
+    <string name="phone_alert_status_approval">Нужно одобрение</string>
+    <string name="phone_alert_status_question">Вопрос</string>
+    <string name="phone_alert_status_decision">Нужен выбор</string>
+    <string name="phone_alert_status_signin">Нужен вход</string>
+    <string name="phone_alert_status_secret">Нужен ввод</string>
+    <string name="phone_alert_status_needs_you">Нужно ваше участие</string>
+    <string name="phone_alert_status_failed">Ошибка</string>
+    <string name="phone_alert_status_stalled">Нет прогресса</string>
+    <string name="phone_alert_cause_usage_limit">Достигнут лимит использования.</string>
+    <string name="phone_alert_cause_auth">Срок входа истёк. Войдите снова.</string>
+    <string name="phone_alert_cause_network">Соединение прервалось, работа остановлена.</string>
+    <string name="phone_alert_cause_crashed">Задача неожиданно остановилась.</string>
+    <string name="phone_alert_cause_stalled">Уже некоторое время нет прогресса.</string>
+    <string name="phone_alert_finished_fallback">Готово. Откройте GOAT, чтобы увидеть результат.</string>
+    <string name="phone_alert_hidden_finished">Новый результат</string>
+    <string name="phone_alert_hidden_reply">Новый ответ</string>
+    <string name="phone_alert_hidden_request">Нужно ваше участие</string>
+    <string name="phone_alert_hidden_failed">Задача остановилась</string>
+    <string name="phone_alert_hidden_unopened">Новое уведомление</string>
+    <string name="phone_alert_preview_notice">Уведомления теперь показывают текст ответа.</string>
+    <string name="phone_alert_preview_notice_hide">Скрыть содержимое</string>
+    <string name="phone_alert_channel_needs_you">Запросы на одобрение, вопросы и выбор, ожидающие вас.</string>
+    <string name="phone_alert_channel_bot_replies">Ответы ваших ботов.</string>
+    <string name="phone_alert_channel_turn_updates">Завершённые и остановленные задачи.</string>
+</resources>

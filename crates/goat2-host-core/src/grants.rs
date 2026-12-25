@@ -342,6 +342,7 @@ impl Host {
                 prompt: Some(summary.to_owned()),
                 reason: Some(reason.clone()),
                 options: Some(options),
+                exact: false,
             },
         };
         let opened = RequestOpened {

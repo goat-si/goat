@@ -5,9 +5,9 @@
 //! (pen-push/2). When sealing is not possible the host sends the kind alone, without ids (pen-push/1), never pen-push/2.
 
 use super::{
+    content::ShownAlert,
     credentials::PushCredentials,
     doorbell::{DoorbellEvent, OutputGate, Timeouts},
-    preview::redact_alert_preview,
     seal_store::{SealStore, SealedBatch},
     sign::{
         NotifyOptions, NotifyRouting, PushKind, PushSigner, build_notify_with_routing,
@@ -15,8 +15,7 @@ use super::{
     },
 };
 use goat2_contracts::sealed_push::{
-    MAX_SEALED_PUSH_BODY_BYTES, MAX_SEALED_PUSH_TITLE_BYTES, SEALED_PUSH_TTL_SEC,
-    SEALED_PUSH_VERSION, SealedPushOp, SealedPushPayload, bot_structural_key,
+    SEALED_PUSH_TTL_SEC, SEALED_PUSH_VERSION, SealedPushOp, SealedPushPayload, bot_structural_key,
     request_structural_key, thread_structural_key, valid_push_device_id,
 };
 use goat2_host_kit::push::config::PushRelayConfig;
@@ -37,6 +36,16 @@ pub(super) struct Sent {
     pub(super) ok: bool,
     /// Every registered device took it and there was at least one.
     pub(super) everywhere: bool,
+    /// Something that passes stood in the way (no connection, a busy relay, a rate-limited device): worth another try.
+    pub(super) again: bool,
+}
+
+impl Sent {
+    pub(super) const UNREACHED: Self = Self {
+        ok: false,
+        everywhere: false,
+        again: true,
+    };
 }
 
 /// What sending one event needs.
@@ -117,24 +126,6 @@ async fn counts(response: reqwest::Response) -> Option<Counts> {
     })
 }
 
-/// Preview text for a lock screen: no secrets, no control characters, at most max bytes.
-fn preview_text(raw: &str, max: usize) -> Option<String> {
-    let clean = goat2_secret_redaction::redact_text(raw);
-    let line = clean
-        .split(|c: char| c.is_whitespace() || c.is_control())
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    if line.len() <= max {
-        return (!line.is_empty()).then_some(line);
-    }
-    let mut end = max - '…'.len_utf8();
-    while !line.is_char_boundary(end) {
-        end -= 1;
-    }
-    Some(format!("{}…", line[..end].trim_end()))
-}
-
 impl Sender<'_> {
     fn sealing(&self) -> Option<&Arc<SealStore>> {
         self.seal
@@ -209,7 +200,7 @@ impl Sender<'_> {
         let badge = to.with_ids.then(|| self.gate.badge_hint(ev.kind)).flatten();
         for attempt in 1..=ATTEMPTS {
             if !self.allowed(ev).await {
-                break;
+                return Sent::default();
             }
             // A dismiss retry gets a new event id: the relay may have marked a device seen without queueing it.
             if attempt > 1 && ev.kind == PushKind::Dismiss {
@@ -235,19 +226,21 @@ impl Sender<'_> {
                     if ev.kind != PushKind::Dismiss || none_missed {
                         return Sent {
                             ok: true,
-                            everywhere: none_missed && counts.is_some_and(|c| c.reached > 0),
+                            everywhere: none_missed
+                                && counts.as_ref().is_some_and(|c| c.reached > 0),
+                            again: counts.is_some_and(|c| c.missed > 0),
                         };
                     }
                     self.backoff(attempt)
                 }
-                (Reply::Refused(_), _) => break,
+                (Reply::Refused(_), _) => return Sent::default(),
                 (Reply::Failed, delay) => delay.unwrap_or_else(|| self.backoff(attempt)),
             };
             if attempt < ATTEMPTS {
                 tokio::time::sleep(delay).await;
             }
         }
-        Sent::default()
+        Sent::UNREACHED
     }
 
     /// Every attempt seals again: a sequence number belongs to one ciphertext, whatever changed since the last one.
@@ -280,7 +273,7 @@ impl Sender<'_> {
         let badge = self.gate.badge_hint(ev.kind);
         for attempt in 1..=ATTEMPTS {
             if !self.allowed(ev).await {
-                break;
+                return Sent::default();
             }
             if attempt > 1 && clear {
                 event_id = random_event_id();
@@ -320,14 +313,14 @@ impl Sender<'_> {
                 (Reply::Refused(400 | 404 | 405 | 413), _) => {
                     return self.refused(store, ev, &event_id).await;
                 }
-                (Reply::Refused(_), _) => break,
+                (Reply::Refused(_), _) => return Sent::default(),
                 (Reply::Failed, delay) => delay.unwrap_or_else(|| self.backoff(attempt)),
             };
             if attempt < ATTEMPTS {
                 tokio::time::sleep(delay).await;
             }
         }
-        Sent::default()
+        Sent::UNREACHED
     }
 
     /// Keeps what the relay's answer says: that it takes sealed pushes, and which registrations are gone.
@@ -367,6 +360,7 @@ impl Sender<'_> {
             parts.push(Sent {
                 ok: ev.kind != PushKind::Dismiss || counts.missed == 0,
                 everywhere: counts.missed == 0,
+                again: counts.missed > 0,
             });
         }
         if !ev.is_request_clear() {
@@ -394,6 +388,7 @@ impl Sender<'_> {
             return Sent {
                 ok: true,
                 everywhere: false,
+                again: false,
             };
         }
         let every = |f: fn(&Sent) -> bool| parts.iter().all(f);
@@ -405,6 +400,7 @@ impl Sender<'_> {
                 parts.iter().any(|s| s.ok)
             },
             everywhere: every(|s| s.everywhere),
+            again: parts.iter().any(|s| s.again),
         }
     }
 
@@ -441,20 +437,18 @@ impl Sender<'_> {
         let alert = ev.kind != PushKind::Dismiss;
         // Read now, not when the alert was admitted: turning previews off applies to a retry too.
         let hide = self.gate.notification_settings().hide_previews;
-        let title = (alert && !hide)
-            .then(|| self.gate.thread_title(&ev.thread_id))
-            .flatten();
-        let body = alert
-            .then(|| redact_alert_preview(ev.preview.as_deref(), hide))
-            .flatten();
+        let shown = if alert {
+            ev.content.shown(self.gate.alert_names(&ev.thread_id), hide)
+        } else {
+            ShownAlert::default()
+        };
         Payload {
             kind: ev.kind,
             event_id: event_id.to_owned(),
             thread_id: ev.thread_id.as_str().to_owned(),
             bot_id: ev.bot_id.clone(),
             request_id: ev.request_id.clone(),
-            title: title.and_then(|t| preview_text(&t, MAX_SEALED_PUSH_TITLE_BYTES)),
-            body: body.and_then(|b| preview_text(&b, MAX_SEALED_PUSH_BODY_BYTES)),
+            shown,
             badge,
             ts_ms: now_ms(),
         }
@@ -468,8 +462,7 @@ struct Payload {
     thread_id: String,
     bot_id: Option<String>,
     request_id: Option<String>,
-    title: Option<String>,
-    body: Option<String>,
+    shown: ShownAlert,
     badge: Option<u32>,
     ts_ms: i64,
 }
@@ -502,9 +495,11 @@ impl Payload {
                 .request_id
                 .clone()
                 .filter(|id| id.len() <= MAX_REQUEST_ID_BYTES),
-            title: self.title.clone(),
-            subtitle: None,
-            body: self.body.clone(),
+            title: self.shown.title.clone(),
+            subtitle: self.shown.subtitle.clone(),
+            body: self.shown.body.clone(),
+            detail: self.shown.detail.clone(),
+            body_cut: self.shown.body_cut,
             badge_count: self.badge,
             ts_ms: self.ts_ms,
             ttl_sec: SEALED_PUSH_TTL_SEC,

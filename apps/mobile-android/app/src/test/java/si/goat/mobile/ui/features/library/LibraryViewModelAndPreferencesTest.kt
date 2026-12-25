@@ -22,13 +22,13 @@ import si.goat.mobile.features.library.memory.LibraryViewModel
 class LibraryViewModelAndPreferencesTest {
 
     @Test
-    fun notificationPrivacyDefaultsToSafeGenericAndUpdatesCleanly() = runTest(UnconfinedTestDispatcher()) {
+    fun notificationPrivacyDefaultsToFullAndUpdatesCleanly() = runTest(UnconfinedTestDispatcher()) {
         val unbound = UnboundGoatCoreClient()
         assertEquals(
-            NotificationPrivacyMode.SAFE_GENERIC,
+            NotificationPrivacyMode.FULL,
             unbound.preferences.value.notificationPrivacy,
         )
-        assertEquals("safe_generic", unbound.preferences.value.notificationPrivacy.wireName)
+        assertEquals("full", unbound.preferences.value.notificationPrivacy.wireName)
 
         val cutoverFlow = MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.NoLegacyData)
         val vm = LibraryViewModel(
@@ -41,12 +41,12 @@ class LibraryViewModelAndPreferencesTest {
         // Appearance and notification privacy update even on Unbound client
         vm.setThemeMode(AppThemeMode.DARK)
         vm.setDynamicColor(true)
-        vm.setNotificationPrivacy(NotificationPrivacyMode.FULL)
+        vm.setNotificationPrivacy(NotificationPrivacyMode.SAFE_GENERIC)
 
         assertEquals(AppThemeMode.DARK, vm.uiState.value.preferences.themeMode)
         assertTrue(vm.uiState.value.preferences.dynamicColorEnabled)
         assertEquals(
-            NotificationPrivacyMode.FULL,
+            NotificationPrivacyMode.SAFE_GENERIC,
             vm.uiState.value.preferences.notificationPrivacy,
         )
     }

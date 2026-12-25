@@ -144,12 +144,16 @@ final class SealedPushProvisioner: @unchecked Sendable {
     }
 
     func setPrivacy(_ mode: NotificationPrivacyMode) {
-        storage?.privacy = switch mode {
-        case .safeGeneric: .generic
-        case .senderAndTitle: .title
-        case .fullPreview: .full
-        }
+        storage?.privacy = mode.sealed
     }
+
+    /// The newest key a paired computer gave this phone.
+    func key(pairedAs: String) -> SealedPushKey? {
+        storage?.keys.all()?.filter { $0.pairedAs == pairedAs }.max { $0.epoch < $1.epoch }
+    }
+
+    /// Where the app and the extension count alerts for a quiet burst.
+    var sharedDefaults: UserDefaults { storage.flatMap { UserDefaults(suiteName: $0.defaultsSuite) } ?? defaults }
 
     /// The clear the app was woken for.
     func openClear(_ userInfo: [AnyHashable: Any]) -> SealedPushClear? {

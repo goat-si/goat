@@ -22,10 +22,11 @@ function setup(cards: readonly ThreadCard[], state: Partial<UiState> = { hostRea
   const client = {
     getSnapshot: () => ({ state: { cards: byId } }),
     markReadMany: () => batch,
+    readAttended: () => true,
     command: (body: CommandBody, _id?: string, options?: { timeoutMs?: number }) =>
       new Promise<CommandResult>((answer) => { sent.push({ body, timeoutMs: options?.timeoutMs, answer }); }),
   } as unknown as Parameters<typeof markThreadsRead>[0]["client"];
-  const mark = (ids: readonly string[]) => markThreadsRead({ client, visits, readPositions: store.get().readPositions, setUi: store.set }, ids);
+  const mark = (ids: readonly string[], attended?: boolean) => markThreadsRead({ client, visits, readPositions: store.get().readPositions, setUi: store.set }, ids, attended);
   return { store, sent, byId, mark, updates: () => updates };
 }
 
@@ -54,6 +55,16 @@ describe("markThreadsRead", () => {
     expect([...(await done)]).toEqual(["b"]);
     expect(t.store.get().readPositions).toEqual({ a: at(5), c: at(5) });
     expect(t.updates()).toBe(2);
+  });
+
+  it("says so when no person made the read", async () => {
+    for (const batch of [true, false]) {
+      const t = setup(["a", "b"].map((id) => card(id)), { hostReadState: true }, batch);
+      void t.mark(["a", "b"], false);
+      expect(t.sent.map(({ body }) => (body as { attended?: boolean }).attended)).toEqual(batch ? [false] : [false, false]);
+      void t.mark(["a"]);
+      expect("attended" in t.sent.at(-1)!.body).toBe(false);
+    }
   });
 
   it("rolls everything back when the connection is gone", async () => {

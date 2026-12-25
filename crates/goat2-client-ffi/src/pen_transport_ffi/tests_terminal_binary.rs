@@ -293,9 +293,16 @@ fn terminal_binary_grant_enforces_schema_binary_mutual_exclusion_and_malformed_c
     // 1. Combined offer with SchemaBinary + T1: if a buggy host grants BOTH, fail closed atomically!
     let mut neg = SocketNegotiationState::default();
     let mut term = TerminalBinaryNegotiation::default();
-    let _ =
-        record_transport_capabilities_offer(&mut neg, &mut term, "r-sb".into(), false, true, true)
-            .unwrap();
+    let _ = record_transport_capabilities_offer(
+        &mut neg,
+        &mut term,
+        "r-sb".into(),
+        false,
+        true,
+        true,
+        false,
+    )
+    .unwrap();
     observe_socket_text_grant(
         &mut neg,
         &mut term,
@@ -323,6 +330,7 @@ fn terminal_binary_grant_enforces_schema_binary_mutual_exclusion_and_malformed_c
         false,
         true,
         true,
+        false,
     )
     .unwrap();
     observe_socket_text_grant(
@@ -348,6 +356,7 @@ fn terminal_binary_grant_enforces_schema_binary_mutual_exclusion_and_malformed_c
         false,
         false,
         true,
+        false,
     )
     .unwrap();
     observe_socket_text_grant(
@@ -479,6 +488,7 @@ fn cgate_r1_regressions_in_flight_offer_rejection_half_sb_atomicity_and_settled_
         false,
         true,
         true,
+        false,
     )
     .unwrap();
     observe_socket_text_grant(
@@ -504,6 +514,7 @@ fn cgate_r1_regressions_in_flight_offer_rejection_half_sb_atomicity_and_settled_
         false,
         false,
         true,
+        false,
     )
     .unwrap();
     observe_socket_text_grant(
@@ -528,6 +539,7 @@ fn cgate_r1_regressions_in_flight_offer_rejection_half_sb_atomicity_and_settled_
             true,
             false,
             false,
+            false
         ),
         Err(PenTransportError::InvalidArgument { .. })
     ));

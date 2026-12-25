@@ -2,7 +2,7 @@
 // verified owner keeps its rail, pins and layout under a key that outlives host restarts and app updates
 // (host/hostIdentity.ts hostUiScope) and changes with a sign-out or another account.
 import type { HostClient } from "../host/client.ts";
-import { hostUiScopes } from "../host/hostIdentity.ts";
+import { hostUiScopes, localUseScope } from "../host/hostIdentity.ts";
 import { UiStore, type UiState } from "./uiState.ts";
 
 const UI_KEY_PREFIX = "goat2.ui.v3.";
@@ -24,7 +24,8 @@ export function sessionUiStore(client: HostClient, initial: Partial<UiState>, sc
   const scope = hostUiScopes.get(client);
   if (!scope) return new UiStore(initial, null);
   const key = UI_KEY_PREFIX + scope;
-  adoptEarlierUi(key, client.storageScope ?? null);
+  // The earlier keys are an account's: signed-out use takes nothing from them.
+  if (scope !== localUseScope()) adoptEarlierUi(key, client.storageScope ?? null);
   return new UiStore(initial, key);
 }
 

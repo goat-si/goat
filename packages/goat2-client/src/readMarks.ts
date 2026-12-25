@@ -16,10 +16,10 @@ const NO_RESULT: ReadMarkError = {
 
 /** One batch of at most MARK_READ_MANY_MAX marks: each mark's error (null: marked), or "refused" (send single marks). */
 export async function sendReadMarkBatch(
-  client: ReadMarkClient, marks: readonly ReadMark[], machine?: Machine, timeoutMs?: number,
+  client: ReadMarkClient, marks: readonly ReadMark[], machine?: Machine, timeoutMs?: number, unattended?: boolean,
 ): Promise<ReadonlyArray<ReadMarkError | null> | "refused"> {
   const entries = marks.map(({ threadId, seq }) => ({ threadId, seq }));
-  const body = { type: "mark_read_many", entries, ...(machine ? { machine } : {}) } as CommandBody;
+  const body = { type: "mark_read_many", entries, ...(machine ? { machine } : {}), ...(unattended ? { attended: false } : {}) } as CommandBody;
   const r = await (timeoutMs === undefined ? client.command(body) : client.command(body, undefined, { timeoutMs }));
   if (!r.ok) {
     const error = r.error ?? NO_RESULT;
@@ -37,21 +37,21 @@ export async function sendReadMarkBatch(
 
 /**
  * Marks threads of the connected host read; each mark's error, or null when it was marked. Everything is sent now, in
- * batches where the host takes them: a mark held back here would be lost when the page closes.
+ * batches where the host takes them (unattended: no person was there, for a host with readAttended): a mark held back here would be lost when the page closes.
  */
 export async function sendReadMarks(
-  client: ReadMarkClient, marks: readonly ReadMark[], options: { readonly batch: boolean; readonly timeoutMs: number },
+  client: ReadMarkClient, marks: readonly ReadMark[], options: { readonly batch: boolean; readonly timeoutMs: number; readonly unattended?: boolean },
 ): Promise<ReadonlyArray<ReadMarkError | null>> {
-  const { batch, timeoutMs } = options;
+  const { batch, timeoutMs, unattended } = options;
   const singles = (some: readonly ReadMark[]) => Promise.all(some.map(async ({ threadId, seq }) => {
-    const r = await client.command({ type: "mark_read", threadId, seq } as CommandBody, undefined, { timeoutMs });
+    const r = await client.command({ type: "mark_read", threadId, seq, ...(unattended ? { attended: false } : {}) } as CommandBody, undefined, { timeoutMs });
     return r.ok ? null : r.error ?? NO_RESULT;
   }));
   if (!batch || marks.length < 2) return singles(marks);
   const chunks: ReadMark[][] = [];
   for (let at = 0; at < marks.length; at += MARK_READ_MANY_MAX) chunks.push(marks.slice(at, at + MARK_READ_MANY_MAX));
   const answers = await Promise.all(chunks.map(async (chunk) => {
-    const answer = await sendReadMarkBatch(client, chunk, undefined, timeoutMs);
+    const answer = await sendReadMarkBatch(client, chunk, undefined, timeoutMs, unattended);
     return answer === "refused" ? singles(chunk) : answer;
   }));
   return answers.flat();

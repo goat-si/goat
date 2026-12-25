@@ -476,6 +476,7 @@ async fn approval_cards_omit_and_refuse_session_grant_when_disallowed() {
                 warning: None,
             },
         ]),
+        exact: false,
     };
     assert!(h.engine.emit(
         &thread_opts,
@@ -770,6 +771,7 @@ async fn approval_cards_fail_closed_without_explicit_session_option_and_allow_wh
         prompt: Some("Grant Accessibility permission".into()),
         reason: None,
         options: None,
+        exact: false,
     };
     assert!(h.engine.emit(
         &thread_no_opts,
@@ -824,6 +826,7 @@ async fn approval_cards_fail_closed_without_explicit_session_option_and_allow_wh
                 warning: None,
             },
         ]),
+        exact: false,
     };
     assert!(h.engine.emit(
         &thread_allow,

@@ -103,9 +103,9 @@ object GoatPushMessageHandler {
         else onReadable(context, data, fallbackEventId)
     }
 
-    /** [title] is the thread's name and [mark] the alert's place among its key's pushes; only a sealed push has them. */
+    /** [sealed] has the words of a sealed push and [mark] is its place among its key's pushes. */
     internal fun onReadable(
-        context: Context, rawData: Map<String, String>, fallbackEventId: String? = null, title: String? = null, mark: SealedPushMark? = null,
+        context: Context, rawData: Map<String, String>, fallbackEventId: String? = null, sealed: SealedPushPayload? = null, mark: SealedPushMark? = null,
     ) {
         val data = rawData.withPairedMachine((context.applicationContext as? GoatNativeApplication)?.coreClient)
         val resolved = GoatDeepLink.resolvePushNotification(data) ?: return
@@ -134,11 +134,12 @@ object GoatPushMessageHandler {
                 resolved.machineLabel?.let { put("machineLabel", it) }
                 resolved.explicitUrl?.let { put("deepLink", it) }
                 resolved.preview?.let { put("preview", it) }
+                sealed?.let { put("title", it.title).put("subtitle", it.subtitle).put("detail", it.detail).put("bodyCut", it.bodyCut) }
             }
-        val privacy = (context.applicationContext as? GoatNativeApplication)
-            ?.coreClient?.preferences?.value?.notificationPrivacy
+        // Straight from the saved choice: a push can start the app, and the client has not read it yet then.
+        val privacy = (context.applicationContext as? GoatNativeApplication)?.preferencesStore?.load()?.notificationPrivacy
             ?: NotificationPrivacyMode.SAFE_GENERIC
-        PhoneAlertPoster(context = context.applicationContext, foreground = isAppInForeground, pushRegistered = { false }, mark = mark) { _, _ -> title }
+        PhoneAlertPoster(context = context.applicationContext, foreground = isAppInForeground, mark = mark)
             .onFrame(envId, frame.toString(), privacy)
     }
 

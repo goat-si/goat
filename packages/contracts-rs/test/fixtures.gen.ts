@@ -3408,6 +3408,28 @@ export const client_frame__mark_read_many = {
   "type": "mark_read_many"
 } satisfies ClientFrame;
 
+export const client_frame__mark_read_many_unattended = {
+  "attended": false,
+  "clientRequestId": "c",
+  "entries": [
+    {
+      "seq": 3,
+      "threadId": "t1"
+    }
+  ],
+  "reqId": "r",
+  "type": "mark_read_many"
+} satisfies ClientFrame;
+
+export const client_frame__mark_read_unattended = {
+  "attended": false,
+  "clientRequestId": "c",
+  "reqId": "r",
+  "seq": 3,
+  "threadId": "t",
+  "type": "mark_read"
+} satisfies ClientFrame;
+
 export const client_frame__mcp_app_request_call_tool = {
   "clientRequestId": "c",
   "itemId": "i",
@@ -10796,6 +10818,20 @@ export const host_frame__phone_alert = {
   "viaPush": false
 } satisfies HostFrame;
 
+export const host_frame__phone_alert_approval = {
+  "bodyCut": true,
+  "detail": "approval",
+  "eventId": "evt_00000000000000000000000000000004",
+  "kind": "needs_you",
+  "preview": "rm -rf ~/old_build/tmp_files",
+  "requestId": "req_00000000000000000000000000000001",
+  "subtitle": "Release",
+  "threadId": "thr_00000000000000000000000000000001",
+  "title": "Fix the build",
+  "type": "phone_alert",
+  "viaPush": false
+} satisfies HostFrame;
+
 export const host_frame__phone_alert_preview = {
   "botId": "main",
   "eventId": "evt_00000000000000000000000000000003",
@@ -11491,7 +11527,8 @@ export const host_frame__settings = {
       "awayAfterSecs": 60,
       "heldEscalationSecs": 30,
       "muteExemptNeedsYou": true,
-      "phoneOnlyWhenAway": true,
+      "phoneDelivery": "always",
+      "phoneOnlyWhenAway": false,
       "turnCompleteMode": "unfocused"
     },
     "proactiveBot": {
@@ -12402,7 +12439,8 @@ export const host_settings_file__example = {
       "awayAfterSecs": 60,
       "heldEscalationSecs": 30,
       "muteExemptNeedsYou": true,
-      "phoneOnlyWhenAway": true,
+      "phoneDelivery": "always",
+      "phoneOnlyWhenAway": false,
       "turnCompleteMode": "unfocused"
     },
     "proactiveBot": {
@@ -12560,7 +12598,8 @@ export const host_settings_file__future_values = {
       "awayAfterSecs": 60,
       "heldEscalationSecs": 30,
       "muteExemptNeedsYou": true,
-      "phoneOnlyWhenAway": true,
+      "phoneDelivery": "always",
+      "phoneOnlyWhenAway": false,
       "turnCompleteMode": "unfocused"
     },
     "proactiveBot": {

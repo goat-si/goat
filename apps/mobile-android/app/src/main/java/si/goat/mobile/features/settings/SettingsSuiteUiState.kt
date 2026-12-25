@@ -70,7 +70,7 @@ data class SettingsSuiteUiState(
     val channelPlatformFilter: SettingsChannelPlatform? = null,
     val archivedEnvironmentId: String? = null,
     /** This device's lock-screen preview choice (AppPreferences.notificationPrivacy, R13-01). */
-    val lockScreenPreview: NotificationPrivacyMode = NotificationPrivacyMode.SAFE_GENERIC,
+    val lockScreenPreview: NotificationPrivacyMode = NotificationPrivacyMode.FULL,
     val agentScopePending: SettingsAgentAlertScope? = null,
     val agentScopeSaving: Boolean = false,
     val agentScopeError: SettingsAgentScopeError? = null,

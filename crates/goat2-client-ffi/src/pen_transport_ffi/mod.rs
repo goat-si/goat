@@ -29,7 +29,6 @@ use goat2_mobile_transport::pen::identity::{
 use goat2_mobile_transport::pen::noise::PqMode;
 use goat2_mobile_transport::pen::pathrace::forget_paths;
 use goat2_mobile_transport::pen::wire::ChannelTag;
-use goat2_mobile_transport::svc::tunnel_v2::retire_process_tunnels;
 use std::sync::Arc;
 use std::time::Duration;
 use zeroize::Zeroizing;
@@ -43,6 +42,7 @@ mod codec;
 pub(crate) mod device_stream_binary;
 mod device_stream_codec;
 mod lifecycle;
+mod link_health;
 mod manager;
 mod progress;
 mod terminal_binary;
@@ -52,6 +52,8 @@ mod tests;
 mod tests_device_stream_binary;
 #[cfg(test)]
 mod tests_dispatch;
+#[cfg(test)]
+mod tests_link_health;
 #[cfg(test)]
 mod tests_progress;
 #[cfg(test)]
@@ -65,6 +67,7 @@ pub use device_stream_binary::{
     pen_is_device_stream_binary_frame, pen_is_device_stream_route, pen_is_live_voice_v2_route,
     pen_normalize_device_stream_ws_path, pen_validate_live_voice_pcm16,
 };
+pub use link_health::{FfiPenSocketLinkHealth, FfiStaleTunnelReport, pen_retire_stale_tunnels};
 use manager::{ManagerInner, guard_ffi};
 pub use progress::{PenCompression, PenInboundProgress};
 
@@ -565,11 +568,12 @@ pub fn pen_forget_paths() {
 }
 
 /// After a transport change or a return from the background: no open relay tunnel of the process (WebSocket and HTTP
-/// services alike) takes a new session; each ends with its last one (Go `mobile.RetireTunnels`). Needs no service.
+/// services alike) takes a new session; each ends with its last one (Go `mobile.RetireTunnels`). In the foreground every
+/// link also has to answer within 10 s, so a dead one ends with its sessions. Needs no service.
 /// Returns how many tunnel sets were reached.
 #[uniffi::export]
 pub fn pen_retire_tunnels() -> u32 {
-    std::panic::catch_unwind(retire_process_tunnels)
+    std::panic::catch_unwind(link_health::retire_tunnels)
         .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
         .unwrap_or(0)
 }
@@ -660,7 +664,7 @@ impl PenTransportManager {
         socket_id: String,
         req_id: String,
     ) -> Result<(), PenTransportError> {
-        self.offer_transport_capabilities_inner(socket_id, req_id, false, false, true)
+        self.offer_transport_capabilities_inner(socket_id, req_id, false, false, true, false)
     }
 
     /// Sends one combined `transport_negotiate` offer (`client_ws.zstd/1`, SchemaBinary, and/or
@@ -680,6 +684,7 @@ impl PenTransportManager {
             include_zstd,
             include_schema_binary,
             include_terminal_binary,
+            false,
         )
     }
 

@@ -76,24 +76,19 @@ class Wave12F5NotificationPrivacyTest {
     private fun SettingsSuiteViewModel.notificationsPage(): SettingsPage = uiState.value.page(SettingsRoute.NOTIFICATIONS)!!
 
     @Test
-    fun onlyAnExplicitFullChoiceShowsMessageContentOnTheLockScreen() {
-        // RN lockScreenPreviewOf and sanitizePreferences: unset, unknown or still-loading values are "safe_generic".
-        assertEquals(NotificationPrivacyMode.SAFE_GENERIC, NotificationPrivacyMode.fromStored(null))
-        assertEquals(NotificationPrivacyMode.SAFE_GENERIC, NotificationPrivacyMode.fromStored("safe_generic"))
-        assertEquals(NotificationPrivacyMode.SAFE_GENERIC, NotificationPrivacyMode.fromStored("FULL"))
-        assertEquals(NotificationPrivacyMode.SAFE_GENERIC, NotificationPrivacyMode.fromStored("anything"))
-        // The older Android modes are not an opt-in to RN's "full".
-        assertEquals(NotificationPrivacyMode.SAFE_GENERIC, NotificationPrivacyMode.fromStored("thread_title_only"))
-        assertEquals(NotificationPrivacyMode.SAFE_GENERIC, NotificationPrivacyMode.fromStored("full_preview"))
-        assertEquals(NotificationPrivacyMode.SAFE_GENERIC, NotificationPrivacyMode.fromStored("FULL_PREVIEW"))
+    fun contentShowsUnlessThePersonHidItOrTheStoredValueIsUnknown() {
+        assertEquals(NotificationPrivacyMode.FULL, NotificationPrivacyMode.fromStored(null))
         assertEquals(NotificationPrivacyMode.FULL, NotificationPrivacyMode.fromStored("full"))
+        for (hidden in listOf("safe_generic", "FULL", "anything")) {
+            assertEquals(NotificationPrivacyMode.SAFE_GENERIC, NotificationPrivacyMode.fromStored(hidden))
+        }
         assertEquals(listOf("safe_generic", "full"), NotificationPrivacyMode.entries.map { it.wireName })
-        assertEquals(NotificationPrivacyMode.SAFE_GENERIC, InMemoryLockScreenPreviewStore().current)
-        assertEquals(NotificationPrivacyMode.SAFE_GENERIC, si.goat.mobile.core.auth.AppPreferences().notificationPrivacy)
+        assertEquals(NotificationPrivacyMode.FULL, InMemoryLockScreenPreviewStore().current)
+        assertEquals(NotificationPrivacyMode.FULL, si.goat.mobile.core.auth.AppPreferences().notificationPrivacy)
     }
 
     @Test
-    fun theLockScreenSwitchIsOnByDefaultAndWritesThisDevicesPreferenceOnly() = runTest(dispatcher) {
+    fun theLockScreenSwitchIsOffByDefaultAndWritesThisDevicesPreferenceOnly() = runTest(dispatcher) {
         val service = Recording()
         val store = InMemoryLockScreenPreviewStore()
         val vm = SettingsSuiteViewModel(service, lockScreenStore = store)
@@ -102,10 +97,10 @@ class Wave12F5NotificationPrivacyTest {
         val hide = vm.notificationsPage().control(SettingsControlIds.NOTIFICATIONS_HIDE_LOCK_SCREEN) as SettingsControl.Toggle
         assertEquals("Hide message content on lock screen", hide.label)
         assertEquals(
-            "Alerts on this device show only GOAT and the kind of update. Turn off to show thread names and message previews.",
+            "When on, alerts on this device show only what kind of alert it is. When off, they show the conversation's name and text.",
             hide.subtitle,
         )
-        assertTrue(hide.checked)
+        assertFalse(hide.checked)
         // Right under "Bot alerts on this device", in the GOAT Bot section.
         val goatBot = vm.notificationsPage().sections.first { it.title == "GOAT Bot" }.controls.map { it.id }
         assertEquals(listOf(SettingsControlIds.NOTIFICATIONS_BOT_ALERTS, SettingsControlIds.NOTIFICATIONS_HIDE_LOCK_SCREEN), goatBot.take(2))
@@ -271,10 +266,10 @@ class Wave12F5NotificationPrivacyTest {
         val vm = SettingsSuiteViewModel(Recording(), lockScreenStore = client.settingsLockScreenStore())
         vm.load()
         advanceUntilIdle()
-        assertTrue((vm.notificationsPage().control(SettingsControlIds.NOTIFICATIONS_HIDE_LOCK_SCREEN) as SettingsControl.Toggle).checked)
-        client.setNotificationPrivacy(NotificationPrivacyMode.FULL)
-        advanceUntilIdle()
         assertFalse((vm.notificationsPage().control(SettingsControlIds.NOTIFICATIONS_HIDE_LOCK_SCREEN) as SettingsControl.Toggle).checked)
+        client.setNotificationPrivacy(NotificationPrivacyMode.SAFE_GENERIC)
+        advanceUntilIdle()
+        assertTrue((vm.notificationsPage().control(SettingsControlIds.NOTIFICATIONS_HIDE_LOCK_SCREEN) as SettingsControl.Toggle).checked)
     }
 
     /** Pass-13 N14-203: the computer's delivery controls are disabled on a read-only pairing and while a save runs. */
@@ -291,7 +286,7 @@ class Wave12F5NotificationPrivacyTest {
             is SettingsControl.Choice -> control.enabled
             else -> error("unexpected " + control)
         }
-        val writable = SettingsSuiteFixtures.snapshot()
+        val writable = SettingsSuiteFixtures.snapshot().let { it.copy(notifications = it.notifications.copy(onlyWhenAway = true)) }
         val loaded = si.goat.mobile.features.settings.SettingsSuiteUiState(
             loadState = si.goat.mobile.features.settings.SettingsSuiteLoadState.Loaded(writable),
         )
@@ -309,7 +304,7 @@ class Wave12F5NotificationPrivacyTest {
     /** Pass-13 N14-204: no "Quiet window" subheader, and section titles are not repeated inside their cards. */
     @Test
     fun deliveryChoicesCarryNoRepeatedLabel() {
-        val snapshot = SettingsSuiteFixtures.snapshot().let { it.copy(notifications = it.notifications.copy(quietHoursEnabled = true)) }
+        val snapshot = SettingsSuiteFixtures.snapshot().let { it.copy(notifications = it.notifications.copy(quietHoursEnabled = true, onlyWhenAway = true)) }
         val page = si.goat.mobile.features.settings.SettingsSuiteUiState(
             loadState = si.goat.mobile.features.settings.SettingsSuiteLoadState.Loaded(snapshot),
         ).page(SettingsRoute.NOTIFICATIONS)!!
@@ -417,15 +412,15 @@ class Wave12F5NotificationPrivacyTest {
                 "zh" to "在锁定屏幕上隐藏消息内容",
             ),
             "notifications_lock_screen_hide_detail" to mapOf(
-                "en" to "Alerts on this device show only GOAT and the kind of update. Turn off to show thread names and message previews.",
-                "de" to "Hinweise auf diesem Gerät zeigen nur GOAT und die Art der Neuigkeit. Ausschalten, um Thread-Namen und Nachrichtenvorschauen zu sehen.",
-                "es" to "Las alertas de este dispositivo solo muestran GOAT y el tipo de novedad. Desactívalo para ver nombres de hilos y vistas previas de mensajes.",
-                "fr" to "Les alertes de cet appareil n’affichent que GOAT et le type de mise à jour. Désactivez pour voir les noms des fils et les aperçus des messages.",
-                "ja" to "このデバイスの通知には GOAT と更新の種類だけが表示されます。オフにするとスレッド名とメッセージのプレビューが表示されます。",
-                "ko" to "이 기기의 알림에는 GOAT와 알림 종류만 표시됩니다. 끄면 스레드 이름과 메시지 미리보기가 표시됩니다.",
-                "pt-BR" to "Os alertas deste dispositivo mostram só GOAT e o tipo de novidade. Desative para ver nomes de conversas e prévias de mensagens.",
-                "ru" to "Уведомления на этом устройстве показывают только GOAT и тип события. Выключите, чтобы видеть названия тредов и превью сообщений.",
-                "zh" to "此设备上的提醒只显示 GOAT 和更新类型。关闭后会显示会话名称和消息预览。",
+                "en" to "When on, alerts on this device show only what kind of alert it is. When off, they show the conversation's name and text.",
+                "de" to "Wenn aktiviert, zeigen Hinweise auf diesem Gerät nur ihre Art. Wenn deaktiviert, zeigen sie Namen und Text der Unterhaltung.",
+                "es" to "Si está activado, los avisos de este dispositivo solo muestran de qué tipo son. Si está desactivado, muestran el nombre y el texto de la conversación.",
+                "fr" to "Si cette option est activée, les alertes de cet appareil n’affichent que leur type. Sinon, elles affichent le nom et le texte de la conversation.",
+                "ja" to "オンにすると、このデバイスの通知には種類だけが表示されます。オフにすると、会話の名前と内容が表示されます。",
+                "ko" to "켜면 이 기기의 알림에 알림 종류만 표시됩니다. 끄면 대화 이름과 내용이 표시됩니다.",
+                "pt-BR" to "Quando ativado, os alertas deste dispositivo mostram só o tipo. Quando desativado, mostram o nome e o texto da conversa.",
+                "ru" to "Если включено, уведомления на этом устройстве показывают только свой тип. Если выключено — название и текст беседы.",
+                "zh" to "开启后，此设备的通知只显示通知类型。关闭后，会显示对话名称和内容。",
             ),
             "notifications_agent_alerts_title" to mapOf(
                 "en" to "Alerts from agents",
@@ -502,16 +497,6 @@ class Wave12F5NotificationPrivacyTest {
                 "en" to "Needs your attention", "de" to "Braucht deine Aufmerksamkeit", "es" to "Requiere tu atención",
                 "fr" to "Requiert votre attention", "ja" to "対応が必要です", "ko" to "확인이 필요합니다",
                 "pt-BR" to "Precisa da sua atenção", "ru" to "Требуется ваше внимание", "zh" to "需要你处理",
-            ),
-            "notifications_generic_turn_finished" to mapOf(
-                "en" to "Turn finished", "de" to "Durchlauf fertig", "es" to "Turno terminado",
-                "fr" to "Tour terminé", "ja" to "ターンが完了しました", "ko" to "작업이 끝났습니다",
-                "pt-BR" to "Turno concluído", "ru" to "Ход завершён", "zh" to "任务已完成",
-            ),
-            "notifications_generic_turn_failed" to mapOf(
-                "en" to "Turn failed", "de" to "Durchlauf fehlgeschlagen", "es" to "El turno falló",
-                "fr" to "Le tour a échoué", "ja" to "ターンが失敗しました", "ko" to "작업이 실패했습니다",
-                "pt-BR" to "O turno falhou", "ru" to "Ход завершился ошибкой", "zh" to "任务失败",
             ),
             "settings_host_setting_not_saved" to mapOf(
                 "en" to "The computer did not save the setting.", "de" to "Der Computer hat die Einstellung nicht gespeichert.",

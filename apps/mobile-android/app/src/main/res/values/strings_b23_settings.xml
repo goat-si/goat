@@ -1108,7 +1108,8 @@
     <string name="b23_set_preview_scale">Messages, labels, and headings scale with this size.</string>
     <string name="b23_set_quiet_hours_desc">Mute non-urgent alerts during your scheduled quiet window.</string>
     <string name="b23_set_needs_you_desc">Still alert for approvals, questions, and sign-in codes.</string>
-    <string name="b23_set_only_away_desc">Avoid buzzing your phone while you are actively using GOAT on desktop.</string>
+    <string name="b23_set_only_away_desc">Your phone gets alerts even while your computer is on or in use.</string>
+    <string name="b23_set_only_away_on_desc">Alerts wait while you use your computer and arrive when you step away.</string>
     <string name="b23_set_hide_previews">Hide notification previews</string>
     <string name="b23_set_hide_previews_desc">Hide message snippets in push and desktop notifications, showing a generic update instead.</string>
     <string name="b23_set_themes_light">Themes (Light)</string>

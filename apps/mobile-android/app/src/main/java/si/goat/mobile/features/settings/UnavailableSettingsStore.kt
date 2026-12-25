@@ -20,7 +20,7 @@ internal class UnavailableSettingsStore : RustSettingsSuiteStoreBinding {
         return RustSettingsSnapshotEnvelope(schemaVersion(), id, 0L, obj.toString())
     }
     private fun defaultNotifications() = JSONObject().put("turnCompleteMode", "unfocused")
-        .put("phoneOnlyWhenAway", true).put("awayAfterSecs", 60).put("heldEscalationSecs", 30).put("muteExemptNeedsYou", true)
+        .put("phoneOnlyWhenAway", false).put("awayAfterSecs", 60).put("heldEscalationSecs", 30).put("muteExemptNeedsYou", true)
     override fun buildRotateWebhookToken(reqId: String, clientRequestId: String, scheduledTaskId: String): RustSettingsFrameEnvelope = unavailable()
     override fun buildListWebhookDeliveries(reqId: String, clientRequestId: String, scheduledTaskId: String, deliveryId: String?): RustSettingsFrameEnvelope = unavailable()
     override fun buildReplayWebhookDelivery(reqId: String, clientRequestId: String, scheduledTaskId: String, deliveryId: String): RustSettingsFrameEnvelope = unavailable()

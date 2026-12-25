@@ -333,6 +333,7 @@ pub(super) fn extra_write_standing_or_open(
             prompt: Some(policy.summary.clone()),
             reason: Some(reason.clone()),
             options: Some(options),
+            exact: false,
         },
     };
     let opened = RequestOpened {

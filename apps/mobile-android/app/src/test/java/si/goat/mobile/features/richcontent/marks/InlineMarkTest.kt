@@ -17,7 +17,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.push.alertPreviewLine
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.designsystem.theme.GoatMarkTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -347,7 +346,6 @@ class InlineMarkTest {
 
     @Test fun previewsSpeechAndCopyReadCleanText() {
         val source = ":mark[careful]{rank=1} now"
-        assertEquals("careful now", alertPreviewLine(source))
         assertEquals("careful now", ThreadRemoteReportsParser.previewText(source))
         assertEquals("careful now", ThreadSpokenText.of(source, "code"))
         assertEquals("careful now", ThreadMessageActionsResolver.plainTextForCopy(source))

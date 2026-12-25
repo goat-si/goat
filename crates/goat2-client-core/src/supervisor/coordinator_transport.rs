@@ -22,6 +22,7 @@ impl ConnectionSupervisor {
         candidates: Vec<RouteCandidate>,
         now_ms: u64,
     ) -> Result<Vec<String>, SupervisorError> {
+        self.ticked_at_ms = None;
         self.observe_time(now_ms);
         let Some(host) = self.catalog.get(environment_id).cloned() else {
             return Err(SupervisorError::MachineNotFound {
@@ -72,6 +73,7 @@ impl ConnectionSupervisor {
 
     /// Explicitly disconnect `environment_id` and cancel/close all fenced sockets.
     pub fn request_disconnect(&mut self, environment_id: &str) -> Result<(), SupervisorError> {
+        self.ticked_at_ms = None;
         if self.catalog.get(environment_id).is_none() {
             return Err(SupervisorError::MachineNotFound {
                 environment_id: environment_id.to_owned(),
@@ -94,6 +96,7 @@ impl ConnectionSupervisor {
 
     /// Mark a host revoked, canceling/closing all sockets and forbidding future automatic redials.
     pub fn revoke_host(&mut self, environment_id: &str) -> Result<(), SupervisorError> {
+        self.ticked_at_ms = None;
         if self.catalog.get(environment_id).is_none() {
             return Err(SupervisorError::MachineNotFound {
                 environment_id: environment_id.to_owned(),
@@ -122,7 +125,10 @@ impl ConnectionSupervisor {
         measured_rtt_ms: Option<u64>,
         now_ms: u64,
     ) -> SocketEventDisposition {
+        self.ticked_at_ms = None;
         self.observe_time(now_ms);
+        self.router
+            .set_suspect(environment_id, self.governor.is_suspect(environment_id));
         let host = self.catalog.get(environment_id).cloned();
         let host_enabled = host.as_ref().is_some_and(|h| h.enabled);
         let route_allowed = host.as_ref().is_some_and(|h| {
@@ -231,6 +237,9 @@ impl ConnectionSupervisor {
                     now_ms,
                     &mut effects,
                 );
+                if let Some(rtt_ms) = measured_rtt_ms {
+                    self.governor.record_rtt(environment_id, rtt_ms, now_ms);
+                }
                 self.absorb_effects(effects);
                 self.events.push(SupervisorEvent::RouteWinnerSelected {
                     environment_id: environment_id.to_owned(),
@@ -272,7 +281,10 @@ impl ConnectionSupervisor {
         reason: String,
         now_ms: u64,
     ) -> SocketEventDisposition {
+        self.ticked_at_ms = None;
         self.observe_time(now_ms);
+        let suspect = self.governor.is_suspect(environment_id);
+        self.router.set_suspect(environment_id, suspect);
         let Some((was_active, failed_route_id)) =
             self.router
                 .on_socket_terminated(environment_id, socket_id, now_ms)
@@ -291,8 +303,13 @@ impl ConnectionSupervisor {
             if self.router.active_socket_id(environment_id).is_some()
                 || self.router.has_racing_sockets(environment_id)
             {
+                if suspect {
+                    self.on_racer_failed(environment_id, socket_id, close_code, now_ms);
+                }
                 return SocketEventDisposition::Applied;
             }
+        } else if suspect && self.hand_over_to_racer(environment_id, socket_id, now_ms) {
+            return SocketEventDisposition::Applied;
         } else {
             // Active socket dropped: cancel & unfence any in-flight upgrade/resume racer BEFORE
             // allocating a fast-failover leg or entering Backoff/CircuitOpen.
@@ -349,10 +366,15 @@ impl ConnectionSupervisor {
     /// backoff retries, and circuit breaker half-open probes.
     pub fn tick(&mut self, now_ms: u64) {
         self.observe_time(now_ms);
+        // First, because what this tick changes can be due at once (a retry without jitter) and clears the mark again.
+        self.ticked_at_ms = Some(now_ms);
         let mut effects = GovernorEffects::default();
-        let due_redials = self.governor.tick(now_ms, &mut effects);
+        let racing = self.router.racing_hosts();
+        let due_redials = self.governor.tick(now_ms, &racing, &mut effects);
         self.absorb_effects(effects);
         self.schedule_ranked_eligible_hosts(due_redials, now_ms);
+        self.replace_marked_dials(now_ms);
+        self.start_replacements(now_ms);
         self.tick_hub_failover_and_interest(now_ms);
     }
 
@@ -367,7 +389,7 @@ impl ConnectionSupervisor {
         }
     }
 
-    fn release_governor_socket(&mut self, environment_id: &str, socket_id: &str) {
+    pub(crate) fn release_governor_socket(&mut self, environment_id: &str, socket_id: &str) {
         if let Some(event) = self.governor.release_socket(environment_id, socket_id) {
             self.events.push(event);
         }
@@ -486,7 +508,7 @@ impl ConnectionSupervisor {
         Ok(ids)
     }
 
-    fn emit_dial_legs(
+    pub(crate) fn emit_dial_legs(
         &mut self,
         environment_id: &str,
         legs: Vec<PlannedRaceLeg>,
@@ -562,6 +584,9 @@ impl ConnectionSupervisor {
     }
 
     pub(crate) fn absorb_effects(&mut self, effects: GovernorEffects) {
+        if !effects.commands.is_empty() || !effects.events.is_empty() {
+            self.ticked_at_ms = None;
+        }
         for cmd in effects.commands {
             if let SupervisorCommand::CloseSocket {
                 environment_id,

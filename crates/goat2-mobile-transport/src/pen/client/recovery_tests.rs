@@ -1,6 +1,6 @@
 use super::dial::decode_address_answer;
 use super::magicdns::{DnsAnswer, query_dns_once};
-use super::outer::{LinkRx, ack_gate, dial_outer_ws_with_write_timeout, outer_ping_interval};
+use super::outer::{LinkRx, ack_gate, dial_outer_ws_with_write_timeout};
 use super::*;
 use crate::frame::{
     DecodeLimits, Frame as SbFrame, StreamId, decode as decode_sb, encode as encode_sb,
@@ -266,9 +266,9 @@ async fn truncated_udp_retries_the_same_question_over_tcp() {
 #[tokio::test(start_paused = true)]
 async fn staggered_links_ping_on_the_same_grid() {
     let anchor = tokio::time::Instant::now();
-    let mut first = outer_ping_interval(anchor);
+    let mut first = crate::liveness::grid_interval(anchor, PING_INTERVAL);
     tokio::time::advance(PING_INTERVAL / 3).await;
-    let mut second = outer_ping_interval(anchor);
+    let mut second = crate::liveness::grid_interval(anchor, PING_INTERVAL);
     for period in 1..=10 {
         let expected = anchor + PING_INTERVAL * period;
         assert_eq!(first.tick().await, expected);
@@ -375,6 +375,7 @@ async fn a_stalled_confirmation_is_bounded_and_cancelable() {
             relay_limit: None,
             dial_gate: None,
             is_direct: true,
+            stats: None,
         };
         let cancel = Notify::new();
         let flag = AtomicBool::new(false);
@@ -546,6 +547,7 @@ async fn splice_pen_stream_credit_does_not_deadlock_when_outbound_data_fills() {
         relay_limit: None,
         dial_gate: None,
         is_direct: true,
+        stats: None,
     };
     let session = NoiseSession {
         send: CipherState::new([11; 32], 0, 65536),
@@ -748,6 +750,7 @@ async fn splice_pen_stream_propagates_outer_writer_timeout_code_4408() {
         relay_limit: None,
         dial_gate: None,
         is_direct: true,
+        stats: None,
     };
     let session = NoiseSession {
         send: CipherState::new([3; 32], 0, 65536),
@@ -786,4 +789,59 @@ fn granted_vt_frames_are_acknowledged_once_per_window() {
         }
     }
     assert_eq!(acks, [3, 7]);
+}
+
+/// The outer socket of a direct path: the same check as a relay link, and its end carries 4408.
+#[tokio::test(start_paused = true)]
+async fn a_check_ends_a_dead_direct_socket_with_4408() {
+    use crate::liveness::{Liveness, LivenessMode, PROBE_ANSWER_MIN};
+    let liveness = Liveness::new(Arc::new(crate::svc::SystemSvcClock::new()));
+    liveness.set_mode(LivenessMode::Foreground);
+    let (near, _far) = tokio::io::duplex(1 << 20);
+    let ws = WebSocketStream::from_raw_socket(
+        near,
+        tokio_tungstenite::tungstenite::protocol::Role::Client,
+        None,
+    )
+    .await;
+    let began = tokio::time::Instant::now();
+    let mut link =
+        super::outer::start_outer_link(ws, true, Duration::from_secs(10), &liveness, began);
+    crate::liveness::tests::pass(Duration::from_secs(1)).await;
+    assert_eq!(liveness.probe(PROBE_ANSWER_MIN), 1);
+    let err = link.recv_binary().await.expect_err("dead");
+    assert_eq!(err.close_code(), Some(close_code::TIMEOUT));
+    assert_eq!(began.elapsed(), Duration::from_millis(4_500));
+}
+
+#[tokio::test]
+async fn a_direct_dial_gives_up_before_its_tcp_connection_only() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/v1/client/n", listener.local_addr().unwrap());
+    let gone = super::outer::dial_direct_ws(&url, relay_connector().expect("tls"), async {}).await;
+    assert!(
+        matches!(gone, Err(PenClientError::Timeout)),
+        "no connection yet"
+    );
+    drop(gone);
+
+    let (up_tx, up_rx) = tokio::sync::oneshot::channel::<()>();
+    let serve = async {
+        // The first dial may have left a connection behind.
+        loop {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut byte = [0u8; 1];
+            if tcp.peek(&mut byte).await.unwrap_or(0) == 0 {
+                continue;
+            }
+            let _ = up_tx.send(());
+            tokio::task::yield_now().await;
+            return tokio_tungstenite::accept_async(tcp).await.unwrap();
+        }
+    };
+    let dial = super::outer::dial_direct_ws(&url, relay_connector().expect("tls"), async {
+        let _ = up_rx.await;
+    });
+    let (_ws, link) = tokio::join!(serve, dial);
+    assert!(link.is_ok(), "connected in time: the dial goes on");
 }
