@@ -16,6 +16,9 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.features.bots.GoatBotRosterClient
 import si.goat.mobile.features.bots.parseBotModelSelectionJson
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.pairing.pairing.PullRequestRouting
+import si.goat.mobile.features.prs.EarlierPullRequestRouting
+import si.goat.mobile.features.settings.account.PR_ROUTING_CONTROL_PREFIX
 import si.goat.mobile.features.settings.bot.BotChannelOutcome
 import si.goat.mobile.features.settings.bot.BotConnectorBindings
 import si.goat.mobile.features.settings.bot.BotProfileDraft
@@ -132,6 +135,36 @@ internal fun LiveSettingsSuiteService.botPageEnvironmentImpl(targetEnvId: String
     val home = chosenHomeEnvId ?: targetEnvId ?: hosts.firstOrNull { it.isOnline || runtime.isConnected(it.id) }?.id ?: hosts.firstOrNull()?.id
     home?.let(::syncLiveBotSettings)
     return home
+}
+
+/** True for a change made to the bots that the GOAT Bot page shows, so it belongs to [botPageEnvironmentImpl]. */
+internal val SettingsMutation.isAboutBotPageBots: Boolean
+    get() = when (this) {
+        is SettingsMutation.SelectBotModel, is SettingsMutation.AddBackupModel, is SettingsMutation.RemoveBackupModel, is SettingsMutation.UpdateBotProfile -> true
+        is SettingsMutation.Choose -> id == SettingsControlIds.GOAT_BOT_MODEL_PICKER
+        is SettingsMutation.Toggle -> id.startsWith(SettingsControlIds.GOAT_BOT_MEMORY_ISOLATE_PREFIX)
+        is SettingsMutation.Act -> BOT_PAGE_ACTIONS.any(id::startsWith)
+        is SettingsMutation.RunConfirmed ->
+            confirmation is SettingsConfirmation.AllowBackupModel || confirmation is SettingsConfirmation.ArchiveBot || confirmation is SettingsConfirmation.ResetBotMemory
+        else -> false
+    }
+
+private val BOT_PAGE_ACTIONS = listOf(
+    SettingsControlIds.GOAT_BOT_BACKUP_ADD_PREFIX, SettingsControlIds.GOAT_BOT_BACKUP_REMOVE_PREFIX,
+    SettingsControlIds.GOAT_BOT_RESET_SESSION_PREFIX, SettingsControlIds.GOAT_BOT_RESTORE_BOT_PREFIX,
+)
+
+internal suspend fun LiveSettingsSuiteService.applyPullRequestRoutingImpl(environmentId: String, index: Int): M4CResult<SettingsSuiteSnapshot> {
+    val routing = PullRequestRouting.entries.getOrNull(index) ?: return loadSnapshot()
+    return runtime.pullRequestRouting.set(environmentId, routing).toM4cFailureOrNull() ?: M4CResult.Success(buildSnapshotImpl())
+}
+
+/** The routing choices that Settings kept until Beta .33 and no pull request call read. */
+internal fun LiveSettingsSuiteService.earlierPullRequestRoutingImpl() = object : EarlierPullRequestRouting {
+    override fun choice(environmentId: String): PullRequestRouting? =
+        localPrefsStore.snapshot().second[PR_ROUTING_CONTROL_PREFIX + environmentId]?.let(PullRequestRouting.entries::getOrNull)
+
+    override fun forget(environmentId: String) = localPrefsStore.removeChoice(PR_ROUTING_CONTROL_PREFIX + environmentId)
 }
 
 /**

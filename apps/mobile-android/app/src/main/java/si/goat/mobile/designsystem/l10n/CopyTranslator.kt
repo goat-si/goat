@@ -93,8 +93,8 @@ class CopyTranslator(source: List<String>, target: List<String>) : (String) -> S
         private val WORD = Regex("[A-Za-z']+")
         private const val NUMBER = "(\\d[\\d.,'\u00A0\u202F]*[KMB+]?)"
 
-        private val SOURCES = listOf(R.array.b25_pr_source, R.array.b29_copy_source, R.array.b30_picker_source)
-        private val TEXTS = listOf(R.array.b25_pr_text, R.array.b29_copy_text, R.array.b30_picker_text)
+        private val SOURCES = listOf(R.array.b25_pr_source, R.array.b29_copy_source, R.array.b30_picker_source, R.array.b33_l7_start_source)
+        private val TEXTS = listOf(R.array.b25_pr_text, R.array.b29_copy_text, R.array.b30_picker_text, R.array.b33_l7_start_text)
 
         @Volatile private var cached: Pair<String, CopyTranslator>? = null
         @Volatile private var cachedThreads: Pair<String, CopyTranslator>? = null

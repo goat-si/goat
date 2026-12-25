@@ -192,7 +192,7 @@ class Beta14SupervisorAndMarkdownTest : Beta14SupervisorFixtures() {
     }
 
     @Test
-    fun fiveConsecutiveFailuresTrip60SecondCircuitBreaker() = runTest {
+    fun fiveConsecutiveFailuresTripTheCircuitBreaker() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()
         val store = InMemorySecretStore()
@@ -212,29 +212,29 @@ class Beta14SupervisorAndMarkdownTest : Beta14SupervisorFixtures() {
             bridge.emitCloseDetail("env-cb", pendingSock, 1006, "network_error", null)
             runCurrent()
             if (idx < 4) {
-                // Failures 1..4 use backoff <= 30s and redial.
+                // Failures 1..4 use backoff <= 2.4s and redial.
                 val before = bridge.openedManagedSockets.size
-                advanceTimeBy(30_000L)
+                advanceTimeBy(2_500L)
                 runCurrent()
-                assertEquals("Failure ${idx + 1} must redial within 30s", before + 1, bridge.openedManagedSockets.size)
+                assertEquals("Failure ${idx + 1} must redial within 2.5s", before + 1, bridge.openedManagedSockets.size)
             }
         }
 
         val opensAtCircuitTrip = bridge.openedManagedSockets.size
-        // Failure #5 tripped the 60s circuit breaker: advancing 59s must NOT dial!
-        advanceTimeBy(59_000L)
+        // Failure #5 tripped the 8s circuit breaker: advancing 7s must NOT dial!
+        advanceTimeBy(7_000L)
         runCurrent()
         assertEquals(
-            "5th failure must hold 60s circuit breaker cooldown without dialing at 59s",
+            "5th failure must hold the 8s circuit breaker cooldown without dialing at 7s",
             opensAtCircuitTrip,
             bridge.openedManagedSockets.size,
         )
 
-        // Crossing 60s fires half-open probe dial!
+        // Crossing 8s fires half-open probe dial!
         advanceTimeBy(1_500L)
         runCurrent()
         assertEquals(
-            "Circuit breaker must emit half-open probe dial once 60s cooldown expires",
+            "Circuit breaker must emit half-open probe dial once the 8s cooldown expires",
             opensAtCircuitTrip + 1,
             bridge.openedManagedSockets.size,
         )
@@ -242,7 +242,7 @@ class Beta14SupervisorAndMarkdownTest : Beta14SupervisorFixtures() {
     }
 
     @Test
-    fun quiet45sKeepalivePingAnd10sPongTimeoutRecyclesSocket() = runTest {
+    fun quiet8sKeepalivePingAnd3sPongTimeoutRecyclesSocket() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()
         val store = InMemorySecretStore()
@@ -267,31 +267,32 @@ class Beta14SupervisorAndMarkdownTest : Beta14SupervisorFixtures() {
             ),
         )
         runCurrent()
+        bridge.answersLinkQuestions = false
         val framesBeforeSilence = bridge.sentRawTextFrames.size
 
-        // 44s of silence: NO keepalive ping yet!
-        advanceTimeBy(44_000L)
+        // 7s of silence: NO keepalive ping yet!
+        advanceTimeBy(7_000L)
         runCurrent()
-        assertEquals("Keepalive must stay silent before 45s", framesBeforeSilence, bridge.sentRawTextFrames.size)
+        assertEquals("Keepalive must stay silent before 8s", framesBeforeSilence, bridge.sentRawTextFrames.size)
         assertTrue(client.workspace.value.connectionState is CoreConnectionState.Connected)
 
-        // At 45s of silence: quiet keepalive ping MUST be sent!
+        // At 8s of silence: quiet keepalive ping MUST be sent!
         advanceTimeBy(1_500L)
         runCurrent()
         assertTrue(
-            "Quiet 45s keepalive must transmit a probe frame",
+            "Quiet 8s keepalive must transmit a probe frame",
             bridge.sentRawTextFrames.size > framesBeforeSilence,
         )
         assertTrue(
-            "Socket must remain connected while awaiting 10s pong",
+            "Socket must remain connected while awaiting the answer",
             client.workspace.value.connectionState is CoreConnectionState.Connected,
         )
 
-        // 10s without inbound pong -> socket MUST recycle (close + reconnect)!
-        advanceTimeBy(10_500L)
+        // 3s without an answer -> socket MUST recycle (close + reconnect)!
+        advanceTimeBy(3_500L)
         runCurrent()
         assertTrue(
-            "Missing pong after 10s must close the stale socket",
+            "Missing pong after 3s must close the stale socket",
             bridge.closedSocketIds.any { it.first == sock1 },
         )
         assertTrue(

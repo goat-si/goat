@@ -20,7 +20,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import si.goat.mobile.BuildConfig
-import si.goat.mobile.app.GoatNativeApplication
 import si.goat.mobile.app.MainActivity
 import si.goat.mobile.R
 import si.goat.mobile.core.auth.CoreActionResult
@@ -47,9 +46,9 @@ object NotificationQuickActionBuilder {
 
     /**
      * Builds inline notification actions for [alertKind]:
-     * - `needs_you` with a valid [requestId]: `[Reply (RemoteInput), Approve, Deny]`
-     * - `bot_reply` or `needs_you` without [requestId]: `[Reply (RemoteInput)]`
-     * - other alert kinds: empty list.
+     * - an approval: `[Approve, Deny]`
+     * - a question that takes words of one's own, or a bot reply without a request in a thread that waits for no secret: `[Reply (RemoteInput)]`
+     * - everything else, a secret or an unknown request above all: empty list, so a tap opens the request in the app.
      */
     fun buildActions(
         context: Context,
@@ -59,6 +58,7 @@ object NotificationQuickActionBuilder {
         alertKind: String,
         notificationTag: String?,
         notificationId: Int = 0,
+        requestKind: NotificationRequestKind? = notificationRequestKind(context, environmentId, requestId),
     ): List<Notification.Action> {
         val env = validOpaqueId(environmentId) ?: return emptyList()
         val tid = validOpaqueId(threadId) ?: return emptyList()
@@ -67,18 +67,49 @@ object NotificationQuickActionBuilder {
         if (kind != "needs_you" && kind != "bot_reply") return emptyList()
 
         val keyBase = "${notificationTag ?: "$env/$tid"}/$kind"
-        val actions = ArrayList<Notification.Action>(3)
+        val actions = ArrayList<Notification.Action>(2)
+        // A request id that is there but unusable is an unknown request, not a chat message.
+        val takesReply = if (requestId == null) kind == "bot_reply" && !threadAwaitsPrivateInput(notificationClient(context), env, tid) else req != null && requestKind == NotificationRequestKind.QUESTION
+        if (takesReply) actions.add(replyAction(context, env, tid, req, kind, notificationTag, notificationId, keyBase))
 
+        if (req != null && requestKind == NotificationRequestKind.APPROVAL) {
+            for ((actionName, suffix, label) in listOf(
+                Triple(NotificationReplyActionReceiver.ACTION_QUICK_APPROVE, "approve", R.string.b33_notification_approve),
+                Triple(NotificationReplyActionReceiver.ACTION_QUICK_DENY, "deny", R.string.b33_notification_deny),
+            )) {
+                val intent = buildReceiverIntent(
+                    context, actionName, env, tid, req, NotificationRequestKind.APPROVAL, kind, notificationTag, notificationId,
+                )
+                val pi = PendingIntent.getBroadcast(
+                    context,
+                    notificationPendingIntentRequestCode("$keyBase:$suffix", tid, req),
+                    intent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+                val builder = Notification.Action.Builder(null, context.getString(label), pi)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) builder.setAuthenticationRequired(true)
+                actions.add(builder.build())
+            }
+        }
+
+        return actions
+    }
+
+    private fun replyAction(
+        context: Context, env: String, tid: String, req: String?, kind: String, notificationTag: String?, notificationId: Int, keyBase: String,
+    ): Notification.Action {
         val replyIntent = buildReceiverIntent(
             context = context,
             action = NotificationReplyActionReceiver.ACTION_DIRECT_REPLY,
             environmentId = env,
             threadId = tid,
             requestId = req,
+            requestKind = NotificationRequestKind.QUESTION.takeIf { req != null },
             alertKind = kind,
             notificationTag = notificationTag,
             notificationId = notificationId,
         )
+        val label = context.getString(R.string.b33_notification_reply)
         val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         } else {
@@ -91,43 +122,23 @@ object NotificationQuickActionBuilder {
             replyFlags,
         )
         val remoteInput = RemoteInput.Builder(NotificationReplyActionReceiver.KEY_DIRECT_REPLY_TEXT)
-            .setLabel("Reply")
+            .setLabel(label)
             .build()
         val replyBuilder = Notification.Action.Builder(
             null,
-            "Reply",
+            label,
             replyPendingIntent,
         ).addRemoteInput(remoteInput)
             .setAllowGeneratedReplies(false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             replyBuilder.setAuthenticationRequired(true)
         }
-        actions.add(replyBuilder.build())
-
-        if (kind == "needs_you" && req != null) {
-            for ((actionName, suffix, label) in listOf(
-                Triple(NotificationReplyActionReceiver.ACTION_QUICK_APPROVE, "approve", "Approve"),
-                Triple(NotificationReplyActionReceiver.ACTION_QUICK_DENY, "deny", "Deny"),
-            )) {
-                val intent = buildReceiverIntent(context, actionName, env, tid, req, kind, notificationTag, notificationId)
-                val pi = PendingIntent.getBroadcast(
-                    context,
-                    notificationPendingIntentRequestCode("$keyBase:$suffix", tid, req),
-                    intent,
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                )
-                val builder = Notification.Action.Builder(null, label, pi)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) builder.setAuthenticationRequired(true)
-                actions.add(builder.build())
-            }
-        }
-
-        return actions
+        return replyBuilder.build()
     }
 
     /**
-     * Posts an actionable thread-ask/decision notification with inline `RemoteInput` Reply and
-     * Approve/Deny actions, lock-screen safe public version, and synchronized launcher badge count.
+     * Posts a thread-ask/decision notification with the buttons its request takes ([buildActions]),
+     * a lock-screen safe public version, and a synchronized launcher badge count.
      */
     fun postActionableAlert(
         context: Context,
@@ -140,6 +151,7 @@ object NotificationQuickActionBuilder {
         body: String,
         privacy: NotificationPrivacyMode = NotificationPrivacyMode.SAFE_GENERIC,
         badgeCount: Int = 1,
+        requestKind: NotificationRequestKind? = notificationRequestKind(context, environmentId, requestId),
     ): Boolean {
         val env = validOpaqueId(environmentId) ?: return false
         val tid = validOpaqueId(threadId) ?: return false
@@ -218,10 +230,11 @@ object NotificationQuickActionBuilder {
             context = context,
             environmentId = env,
             threadId = rawTid,
-            requestId = req,
+            requestId = requestId,
             alertKind = kind,
             notificationTag = tag,
             notificationId = 0,
+            requestKind = requestKind,
         )
         for (action in actions) {
             builder.addAction(action)
@@ -240,6 +253,7 @@ object NotificationQuickActionBuilder {
         environmentId: String,
         threadId: String,
         requestId: String?,
+        requestKind: NotificationRequestKind?,
         alertKind: String,
         notificationTag: String?,
         notificationId: Int,
@@ -250,6 +264,7 @@ object NotificationQuickActionBuilder {
         putExtra(NotificationReplyActionReceiver.EXTRA_ALERT_KIND, alertKind)
         putExtra(NotificationReplyActionReceiver.EXTRA_NOTIFICATION_ID, notificationId)
         requestId?.let { putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_ID, it) }
+        requestKind?.let { putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_KIND, it.wire) }
         notificationTag?.let { putExtra(NotificationReplyActionReceiver.EXTRA_NOTIFICATION_TAG, it) }
     }
 }
@@ -267,7 +282,8 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
 
         val envId = NotificationQuickActionBuilder.validOpaqueId(intent.getStringExtra(EXTRA_ENVIRONMENT_ID)) ?: return
         val threadId = NotificationQuickActionBuilder.validOpaqueId(intent.getStringExtra(EXTRA_THREAD_ID)) ?: return
-        val requestId = intent.getStringExtra(EXTRA_REQUEST_ID)?.let(NotificationQuickActionBuilder::validOpaqueId)
+        val rawRequestId = intent.getStringExtra(EXTRA_REQUEST_ID)
+        val requestId = rawRequestId?.let(NotificationQuickActionBuilder::validOpaqueId)
         val alertKind = intent.getStringExtra(EXTRA_ALERT_KIND)?.trim()?.lowercase().orEmpty()
         val notificationTag = intent.getStringExtra(EXTRA_NOTIFICATION_TAG)?.takeIf { it.isNotBlank() }
         val notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, 0)
@@ -280,7 +296,17 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
             null
         }
 
-        val client = resolveClient(context) ?: run {
+        val client = notificationClient(context)
+        // Also for a notification that an older version of the app left in the shade: it carries no kind, so its text goes nowhere.
+        val requestKind = NotificationRequestKind.fromWire(intent.getStringExtra(EXTRA_REQUEST_KIND))
+        // A request id that is there but unusable names a request nobody can check, so it is not a chat message either.
+        if ((rawRequestId != null && requestId == null) || !takesAnswer(client, action, envId, threadId, requestId, requestKind, alertKind)) {
+            postFailureRecoveryNotification(
+                context, envId, threadId, requestId, notificationTag, notificationId, R.string.b33_notification_answer_in_app,
+            )
+            return
+        }
+        if (client == null) {
             postFailureRecoveryNotification(context, envId, threadId, requestId, notificationTag, notificationId)
             return
         }
@@ -332,6 +358,16 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
                 runCatching { pendingResult.finish() }
             }
         }
+    }
+
+    /** Whether the button fits the request, as the notification was made and as the inbox lists it now. */
+    private fun takesAnswer(
+        client: GoatCoreClient?, action: String, envId: String, threadId: String, requestId: String?, kind: NotificationRequestKind?, alertKind: String,
+    ): Boolean {
+        if (requestId == null) return action == ACTION_DIRECT_REPLY && alertKind == "bot_reply" && !threadAwaitsPrivateInput(client, envId, threadId)
+        val needed = if (action == ACTION_DIRECT_REPLY) NotificationRequestKind.QUESTION else NotificationRequestKind.APPROVAL
+        val listed = listedNotificationRequest(client, envId, requestId)
+        return kind == needed && (listed == null || listed.notificationRequestKind() == needed)
     }
 
     private suspend fun dispatchAction(
@@ -403,6 +439,7 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
         requestId: String?,
         tag: String?,
         id: Int,
+        text: Int = R.string.b33_notification_failed,
     ) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         if (tag.isNullOrBlank() && id == 0) return
@@ -430,7 +467,7 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             PhoneAlertPoster.ensureNotificationChannels(context)
         }
-        val failureText = "Could not send response. Tap to open GOAT."
+        val failureText = context.getString(text)
         @Suppress("DEPRECATION")
         fun newBuilder(): Notification.Builder =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -450,11 +487,6 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
             .onFailure { runCatching { manager.cancel(tag, id) } }
     }
 
-    private fun resolveClient(context: Context): GoatCoreClient? {
-        clientOverrideForTests?.let { return it() }
-        return (context.applicationContext as? GoatNativeApplication)?.coreClient
-    }
-
     companion object {
         const val ACTION_DIRECT_REPLY: String = "si.goat.mobile.action.NOTIFICATION_DIRECT_REPLY"
         const val ACTION_QUICK_APPROVE: String = "si.goat.mobile.action.NOTIFICATION_QUICK_APPROVE"
@@ -465,6 +497,7 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
         const val EXTRA_ENVIRONMENT_ID: String = "goat.extra.environment_id"
         const val EXTRA_THREAD_ID: String = "goat.extra.thread_id"
         const val EXTRA_REQUEST_ID: String = "goat.extra.request_id"
+        const val EXTRA_REQUEST_KIND: String = "goat.extra.request_kind"
         const val EXTRA_NOTIFICATION_TAG: String = "goat.extra.notification_tag"
         const val EXTRA_NOTIFICATION_ID: String = "goat.extra.notification_id"
         const val EXTRA_ALERT_KIND: String = "goat.extra.alert_kind"

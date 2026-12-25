@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_quote_reply">引用回复</string>
+    <string name="b33_select_text">选择文本</string>
+    <string name="b33_copy_markdown">复制 Markdown</string>
+    <string name="b33_fork_here">从此处分叉</string>
+    <string name="b33_compact_fork">压缩并分叉</string>
+    <string name="b33_model_button">%1$s。%2$s</string>
+    <string name="b33_model_name">模型 %1$s</string>
+    <string name="b33_model_effort">推理强度 %1$s</string>
+    <string name="b33_model_mode">模式 %1$s</string>
+    <string name="b33_model_fast">快速</string>
+    <string name="b33_model_ultrafast">极速</string>
+    <string name="b33_model_change">更换模型和推理强度</string>
+</resources>

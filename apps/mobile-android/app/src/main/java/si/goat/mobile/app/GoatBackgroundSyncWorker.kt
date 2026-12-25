@@ -1,22 +1,14 @@
 package si.goat.mobile.app
 
 import android.Manifest
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.app.Service
 import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.pm.ServiceInfo
 import android.os.Build
-import android.os.IBinder
 import androidx.core.content.ContextCompat
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -30,7 +22,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.push.PhoneAlertPoster
 import si.goat.mobile.features.usage.widget.AgentActivityWidgetProvider
@@ -230,183 +221,5 @@ object GoatBackgroundSyncScheduler {
             appContext.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
         }.getOrNull() ?: return
         runCatching { scheduler.cancel(JOB_ID_PERIODIC_SYNC) }
-    }
-}
-
-/**
- * Android 14+ (`foregroundServiceType="microphone"`) foreground service that keeps an active
- * Live Voice V2 session alive across background transitions (`U-P0-9`).
- *
- * Refuses to enter foreground without `RECORD_AUDIO` permission so Android 14+ never throws
- * `SecurityException`, uses `VISIBILITY_PRIVATE` with generic lock-screen text, and shuts down
- * cleanly on [ACTION_STOP].
- */
-class LiveVoiceForegroundService : Service() {
-
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            running.set(false)
-            stopForegroundCompat()
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        if (!hasRecordAudioPermission(this)) {
-            running.set(false)
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        val sessionLabel = intent?.getStringExtra(EXTRA_SESSION_LABEL)?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?: "Live Voice session active"
-        val notification = buildNotification(this, sessionLabel)
-        val started = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
-            true
-        }.getOrDefault(false)
-        if (!started) {
-            running.set(false)
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        running.set(true)
-        return START_NOT_STICKY
-    }
-
-    override fun onDestroy() {
-        running.set(false)
-        stopForegroundCompat()
-        super.onDestroy()
-    }
-
-    private fun stopForegroundCompat() {
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-            } else {
-                @Suppress("DEPRECATION")
-                stopForeground(true)
-            }
-        }
-    }
-
-    companion object {
-        const val CHANNEL_LIVE_VOICE: String = "live_voice_session"
-        const val NOTIFICATION_ID: Int = 0x60A7_0901
-        const val ACTION_START: String = "si.goat.mobile.action.LIVE_VOICE_FGS_START"
-        const val ACTION_STOP: String = "si.goat.mobile.action.LIVE_VOICE_FGS_STOP"
-        const val EXTRA_SESSION_LABEL: String = "sessionLabel"
-        private const val REQUEST_CODE_OPEN: Int = 0x60A7_0902
-        private const val REQUEST_CODE_STOP: Int = 0x60A7_0903
-
-        private val running = AtomicBoolean(false)
-
-        val isRunning: Boolean
-            get() = running.get()
-
-        fun hasRecordAudioPermission(context: Context): Boolean =
-            runCatching {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                    PackageManager.PERMISSION_GRANTED
-            }.getOrDefault(false)
-
-        fun start(context: Context, sessionLabel: String? = null): Boolean {
-            if (!hasRecordAudioPermission(context)) return false
-            val appContext = context.applicationContext
-            val intent = Intent(appContext, LiveVoiceForegroundService::class.java).apply {
-                action = ACTION_START
-                sessionLabel?.trim()?.takeIf(String::isNotEmpty)?.let { putExtra(EXTRA_SESSION_LABEL, it) }
-            }
-            return runCatching {
-                ContextCompat.startForegroundService(appContext, intent)
-                true
-            }.getOrDefault(false)
-        }
-
-        fun stop(context: Context) {
-            val appContext = context.applicationContext
-            running.set(false)
-            runCatching {
-                appContext.stopService(Intent(appContext, LiveVoiceForegroundService::class.java))
-            }
-        }
-
-        internal fun ensureChannel(context: Context) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-            val manager = context.getSystemService(NotificationManager::class.java) ?: return
-            val channel = NotificationChannel(
-                CHANNEL_LIVE_VOICE,
-                "Live Voice",
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = "Active microphone audio session for GOAT Live Voice."
-                setShowBadge(false)
-            }
-            manager.createNotificationChannel(channel)
-        }
-
-        internal fun buildNotification(context: Context, sessionLabel: String): Notification {
-            ensureChannel(context)
-            val openIntent = Intent(context, MainActivity::class.java).apply {
-                action = Intent.ACTION_MAIN
-                addCategory(Intent.CATEGORY_LAUNCHER)
-                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            }
-            val openPending = PendingIntent.getActivity(
-                context,
-                REQUEST_CODE_OPEN,
-                openIntent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            val stopIntent = Intent(context, LiveVoiceForegroundService::class.java).apply {
-                action = ACTION_STOP
-            }
-            val stopPending = PendingIntent.getService(
-                context,
-                REQUEST_CODE_STOP,
-                stopIntent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            fun baseBuilder(): Notification.Builder =
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    Notification.Builder(context, CHANNEL_LIVE_VOICE)
-                } else {
-                    @Suppress("DEPRECATION")
-                    Notification.Builder(context)
-                }
-            val publicVersion = baseBuilder()
-                .setSmallIcon(R.drawable.ic_goat_bots)
-                .setContentTitle("GOAT")
-                .setContentText("Live Voice session active")
-                .setOngoing(true)
-                .build()
-            return baseBuilder()
-                .setSmallIcon(R.drawable.ic_goat_bots)
-                .setContentTitle("GOAT Live Voice")
-                .setContentText(sessionLabel)
-                .setCategory(Notification.CATEGORY_CALL)
-                .setVisibility(Notification.VISIBILITY_PRIVATE)
-                .setPublicVersion(publicVersion)
-                .setOngoing(true)
-                .setOnlyAlertOnce(true)
-                .setContentIntent(openPending)
-                .addAction(
-                    Notification.Action.Builder(
-                        null,
-                        context.getString(R.string.composer_stop),
-                        stopPending,
-                    ).build(),
-                )
-                .build()
-        }
     }
 }

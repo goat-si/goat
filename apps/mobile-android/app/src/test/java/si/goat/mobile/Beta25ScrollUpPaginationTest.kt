@@ -38,6 +38,7 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.rpc.InheritedHistoryStore
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.ThreadHistoryGap
 import si.goat.mobile.core.storage.CutoverPairedMachineRecord
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
 import si.goat.mobile.core.storage.SecureSecretStore
@@ -412,21 +413,22 @@ class Beta25ScrollUpPaginationTest : Beta22ThreadSteerSyncHarness() {
     }
 
     @Test
-    fun c7_aGapBeforeTheRowsIsLeftToTheOlderPages() = open { bridge, client ->
+    fun c7_aNewestPageAfterAGapKeepsTheRowsAboveIt() = open { bridge, client ->
         Gap(bridge, client)
         bridge.emitChange(NativeClientChange(revision = ++revision, kind = NativeChangeKind.RESYNC_REQUESTED, environmentId = HUB, threadId = raw))
         runCurrent()
         bridge.answer(bridge.newestReads().last(), page(1_871..1_900))
         busy(bridge, seconds = 70)
-        assertEquals("Nothing is put far below the rows", (1_900 downTo 1_871).map { "Line $it" }, client.texts())
-        assertTrue(bridge.reads().none { it.before() == 1_251L })
-        assertEquals(1_871L, client.now().oldestSeq)
+        val shown = (1_900 downTo 1_871) + (1_300 downTo 1_251) + (1_000 downTo 901)
+        assertEquals("What was loaded stays (iOS ThreadHistoryGap)", shown.map { "Line $it" }, client.texts())
+        assertEquals("Both places are marked", 2, client.now().gaps.size)
+        assertEquals("Older pages go on above them", 901L, client.now().oldestSeq)
     }
 
-    // ---- C8: an older page for a window that is gone ----
+    // ---- C8: an older page that comes after a newer window ----
 
     @Test
-    fun c8_anOlderPageOfTheLastWindowIsNotPutUnderTheNewOne() = open { bridge, client ->
+    fun c8_anOlderPageStillBelongsAboveTheRowsItWasAskedFor() = open { bridge, client ->
         loaded(bridge)
         older(client)
         val late = bridge.reads().last()
@@ -436,8 +438,9 @@ class Beta25ScrollUpPaginationTest : Beta22ThreadSteerSyncHarness() {
         runCurrent()
         bridge.answer(late, page(801..900))
         runCurrent()
-        assertEquals("Lines 901 to 1970 would be missing without a sign", (2_000 downTo 1_971).map { "Line $it" }, client.texts())
-        assertEquals("They come from the new place", 1_971L, bridge.reads().last().before())
+        assertEquals("Both stay", ((2_000 downTo 1_971) + (1_000 downTo 801)).map { "Line $it" }, client.texts())
+        assertEquals("What is missing in between is marked", listOf(ThreadHistoryGap(1_000L, 1_971L)), client.now().gaps)
+        assertEquals("And asked for", 1, bridge.reads().count { it.before() == 1_971L })
     }
 
     // ---- C9: a log that starts over ----

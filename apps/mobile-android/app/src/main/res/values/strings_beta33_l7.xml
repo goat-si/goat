@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The folder browser of a new thread (NewTaskFolderBrowserSheet.kt). -->
+    <string name="b33_l7_folder_title">Folders on %1$s</string>
+    <string name="b33_l7_folder_search">Folder name or path</string>
+    <string name="b33_l7_folder_path">Full folder path</string>
+    <string name="b33_l7_folder_start">Start here · %1$s</string>
+    <string name="b33_l7_folder_home">Home folder</string>
+    <string name="b33_l7_folder_parent">Parent folder</string>
+    <string name="b33_l7_folder_new">New folder</string>
+    <string name="b33_l7_folder_new_message">The new folder is made in %1$s.</string>
+    <string name="b33_l7_folder_name">Folder name</string>
+    <string name="b33_l7_folder_empty">No folders to show in %1$s</string>
+    <string name="b33_l7_folder_no_match">No folder matches “%1$s”</string>
+    <string name="b33_l7_folder_truncated">Not all folders are listed. Type a name to find the others.</string>
+    <string name="b33_l7_folder_not_listed">This phone cannot list or check the folders on %1$s. Enter the full path of a folder that exists there.</string>
+    <string name="b33_l7_folder_retry">Try again</string>
+    <string name="b33_l7_folder_missing">“%1$s” does not exist on %2$s.</string>
+    <string name="b33_l7_folder_unreadable">“%1$s” could not be opened on %2$s.</string>
+    <string name="b33_l7_folder_no_answer">%1$s did not answer. Check its connection and try again.</string>
+    <string name="b33_l7_folder_full_path">Enter the full path, starting with / or a drive letter such as C:\\.</string>
+    <string name="b33_l7_folder_bad_name">This name cannot be used for a folder.</string>
+    <string name="b33_l7_folder_name_taken">“%1$s” already exists here.</string>
+    <string name="b33_l7_folder_not_created">“%1$s” could not be created.</string>
+    <!-- What a start answers when its folder cannot be used (LiveNewTaskStartFolder.kt), and below it the same lines in this language. -->
+    <string-array name="b33_l7_start_source" translatable="false">
+        <item>The folder {0} does not exist on this computer. Choose another folder.</item>
+        <item>The folder {0} could not be opened on this computer. Choose another folder.</item>
+        <item>GOAT cannot look up {0} on a computer reached through another one. Choose the folder by its full path.</item>
+    </string-array>
+    <string-array name="b33_l7_start_text">
+        <item>The folder {0} does not exist on this computer. Choose another folder.</item>
+        <item>The folder {0} could not be opened on this computer. Choose another folder.</item>
+        <item>GOAT cannot look up {0} on a computer reached through another one. Choose the folder by its full path.</item>
+    </string-array>
+</resources>

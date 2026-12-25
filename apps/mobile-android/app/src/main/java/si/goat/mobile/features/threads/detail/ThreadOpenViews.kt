@@ -162,7 +162,7 @@ internal fun ThreadOpenNoticeRow(notice: ThreadOpenNotice, modifier: Modifier = 
                 Icon(noticeIcon(state), null, tint = if (state == ThreadLinkState.SIGN_IN) colors.danger else colors.foregroundMuted, modifier = Modifier.size(14.dp))
                 Text(shown, style = GoatType.Caption, color = colors.foregroundMuted)
             }
-            if (state == ThreadLinkState.STALE) {
+            if (state == ThreadLinkState.STALE || state == ThreadLinkState.SLOW) {
                 val label = stringResource(R.string.b24o_say_retry)
                 TextButton(
                     onClick = notice.onRetry,

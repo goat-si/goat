@@ -533,7 +533,10 @@ data class LiveVoiceV2UiSnapshot(
     val sessionState: LiveVoiceV2SessionState = LiveVoiceV2SessionState.IDLE,
     val sessionId: String? = null,
     val targetRef: String? = null,
+    /** Nothing the person says is heard. They muted the call, or another app has the audio. */
     val isMuted: Boolean = false,
+    /** Their own choice. Only this one outlives the other app. */
+    val isMutedByPerson: Boolean = false,
     /** Replies are not played while true. Captions keep arriving. */
     val isSpeakerMuted: Boolean = false,
     val inputLevel: Float = 0f,
