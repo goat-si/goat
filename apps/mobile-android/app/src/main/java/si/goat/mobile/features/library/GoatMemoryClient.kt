@@ -1,7 +1,13 @@
 package si.goat.mobile.features.library
 
 /** RN features/library/hostMemoryClient.ts:8-61. */
-data class MemoryStatus(val fileCount: Int, val conflictCount: Int, val syncEnabled: Boolean)
+data class MemoryStatus(
+    val fileCount: Int,
+    val conflictCount: Int,
+    val syncEnabled: Boolean,
+    /** Where the computer keeps its memory (status_and_dream.rs `memoryRootPath`). Null for a computer that does not say. */
+    val rootPath: String? = null,
+)
 data class MemoryFile(
     val path: String, val bytes: Long, val hasConflict: Boolean = false,
     val title: String? = null, val subtitle: String? = null, val summary: String? = null,

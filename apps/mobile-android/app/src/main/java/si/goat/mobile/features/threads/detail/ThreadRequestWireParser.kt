@@ -277,7 +277,7 @@ object ThreadRequestWireParser {
         val summary = obj.optNonNullString("summary").trim()
             .ifEmpty { obj.optNonNullString("context").trim() }
             .ifEmpty { obj.optJSONObject("failure")?.optNonNullString("message")?.trim().orEmpty() }
-            .ifEmpty { "Usage limit reached." }
+            .ifEmpty { USAGE_LIMIT_SUMMARY }
         val resetAt = obj.optNonNullString("resetAt").trim()
             .ifEmpty { obj.optNonNullString("usageLimitResetAt").trim() }
             .ifEmpty { null }

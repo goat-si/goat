@@ -65,7 +65,8 @@ internal fun libraryText(english: String): String {
         "Memories saved on {machine} in ~/.goat2/memory will appear here." -> R.string.library_rn_32f5b805bc37a878
         "Memory" -> R.string.library_rn_2f890e1e55af5ae5
         "Memory file was not found." -> R.string.library_rn_830837a9da9b58cb
-        "Memory files in ~/.goat2/memory become available once this machine reconnects." -> R.string.library_rn_f938f53ce737dbd1
+        "Memory files in {path} become available once this machine reconnects." -> R.string.library_rn_f938f53ce737dbd1
+        "Memory files become available once this machine reconnects." -> R.string.b33_memory_offline
         "Memory is managed on {machine}" -> R.string.library_rn_d1c7b6e7d2c93bbb
         "Memory is not available for this machine." -> R.string.library_rn_a5d6d6aff21f8d40
         "Memory lives on your machine" -> R.string.library_rn_b5efd270578af6bd

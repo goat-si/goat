@@ -200,13 +200,14 @@ class Beta24ThreadOpenScreenTest {
     }) {
         assertShown(if (ko) "최신 상태 확인 중…" else "Checking the latest status…")
         assertShown("cargo test")
-        val buttons = listOf("Allow once", "Allow session", "Decline").map(::button)
+        val labels = if (ko) listOf("한 번 허용", "이 세션에서 허용", "거절") else listOf("Allow once", "Allow session", "Decline")
+        val buttons = labels.map(::button)
         assertNothingSays("Decline with feedback", "피드백과 함께 거절")
         assertTrue("$buttons", buttons.all { it.config.getOrNull(SemanticsProperties.Disabled) != null })
         ThreadOpenStore.confirmed(key, System.currentTimeMillis())
         idle(300)
         assertNothingSays("Checking the latest", "최신 상태 확인")
-        assertNull("Confirmed, it can be answered", button("Allow once").config.getOrNull(SemanticsProperties.Disabled))
+        assertNull("Confirmed, it can be answered", button(labels.first()).config.getOrNull(SemanticsProperties.Disabled))
     }
 
     // ---- What must never happen ----

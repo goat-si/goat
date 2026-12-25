@@ -68,7 +68,7 @@ class Beta27BotRecipientSendTest {
         val sent = mutableListOf<String>()
         var resets = 0
         var refusesUploads = false
-        val tab = CompletableDeferred<GoatBotFullSnapshot>()
+        var tab = CompletableDeferred<GoatBotFullSnapshot>()
 
         override suspend fun sendMessage(text: String) = real.sendMessage(text).also { sent += "own: $text" }
         override suspend fun resetSession() = real.resetSession().also { resets++ }
@@ -86,6 +86,15 @@ class Beta27BotRecipientSendTest {
 
     private fun toOps(text: String, thread: String = "thr_a") = GoatBotSendContext(thread, buildBotSendContextRecords(ops, text))
 
+    /** Since beta .33 the words wait in the chat they were written in, and the chat that opened instead has none. */
+    private fun TestScope.assertWaitsInItsOwnChat(service: Chat, vm: GoatBotFullViewModel, text: String) {
+        assertEquals("The other chat does not get it", "", vm.uiState.value.composerText)
+        assertNull(vm.uiState.value.composerTarget)
+        service.tab = CompletableDeferred(chat)
+        vm.selectChatTab("tab-a", "thr_a"); advanceUntilIdle()
+        assertEquals(text, vm.uiState.value.composerText)
+    }
+
     private fun TestScope.opened(service: GoatBotFullService) = GoatBotFullViewModel(service = service, clock = { 0L }).also { it.load(); advanceUntilIdle() }
 
     @Test
@@ -99,12 +108,13 @@ class Beta27BotRecipientSendTest {
         vm.send(toOps("Roll back")); runCurrent()
         service.tab.complete(chat.copy(activeThreadId = "thr_b")); advanceUntilIdle()
         assertEquals(emptyList<String>(), service.sent)
-        assertEquals("Roll back", vm.uiState.value.composerText)
+        assertWaitsInItsOwnChat(service, vm, "Roll back")
         assertEquals(ops, vm.uiState.value.composerTarget)
+        assertEquals(emptyList<String>(), service.sent)
     }
 
     @Test
-    fun aMessageWhoseChatChangedWhileItWaitedStaysInTheBox() = runTest(dispatcher) {
+    fun aMessageWhoseChatChangedWhileItWaitedStaysInItsOwnChat() = runTest(dispatcher) {
         val service = Chat()
         val vm = opened(service)
         vm.updateComposer("Roll back")
@@ -113,8 +123,8 @@ class Beta27BotRecipientSendTest {
         vm.send(); runCurrent()
         service.tab.complete(chat.copy(activeThreadId = "thr_b")); advanceUntilIdle()
         assertEquals(emptyList<String>(), service.sent)
-        assertEquals("Roll back", vm.uiState.value.composerText)
         assertTrue(vm.uiState.value.actionErrorMessage.orEmpty().startsWith("The chat changed"))
+        assertWaitsInItsOwnChat(service, vm, "Roll back")
     }
 
     @Test

@@ -627,7 +627,7 @@ internal class LiveGoatCoreClientFrames(
     }
 
     private fun handleMemoryStatusFrame(environmentId: String, root: JSONObject) {
-        val s = root.optJSONObject("status") ?: root; memoryStatusByEnv[environmentId] = MemoryStatus(s.optInt("fileCount", 0).coerceAtLeast(0), s.optInt("conflictCount", 0).coerceAtLeast(0), s.optBoolean("syncEnabled", false))
+        val s = root.optJSONObject("status") ?: root; memoryStatusByEnv[environmentId] = MemoryStatus(s.optInt("fileCount", 0).coerceAtLeast(0), s.optInt("conflictCount", 0).coerceAtLeast(0), s.optBoolean("syncEnabled", false), s.optNonNullString("memoryRootPath").trim().ifEmpty { null })
     }
 
     private fun resolveFrameScopeEnv(transportEnvId: String, root: JSONObject, routedMachineNodeId: String? = null): String {

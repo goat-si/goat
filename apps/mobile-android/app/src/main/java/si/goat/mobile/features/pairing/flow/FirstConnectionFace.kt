@@ -1,6 +1,7 @@
 package si.goat.mobile.features.pairing.flow
 
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,6 +27,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -33,7 +35,9 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import si.goat.mobile.R
 import si.goat.mobile.core.push.PhoneAlertQuestion
+import si.goat.mobile.designsystem.components.GoatSecondaryButton
 import si.goat.mobile.designsystem.components.rememberSystemReduceMotionEnabled
 import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -41,6 +45,7 @@ import si.goat.mobile.features.bots.face.BotFaceCues
 import si.goat.mobile.features.bots.face.BotFacePlace
 import si.goat.mobile.features.bots.face.BotFaceState
 import si.goat.mobile.features.bots.tab.BotDrawnFace
+import si.goat.mobile.features.demo.LocalDemoModeEntry
 import si.goat.mobile.features.pairing.pairing.PenPairingView
 
 /** The space above the first part of the page (PairingRouteScreen). */
@@ -170,6 +175,23 @@ internal fun FirstConnectionHero(state: PairingRouteUiState, isUsingPage: Boolea
             Modifier.padding(top = size.titleGap).semantics { heading() },
             style = PairingText.title,
             color = GoatTheme.colors.foreground,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/**
+ * The way into the demo, for someone who has no computer at hand. It stays below the ways to connect and goes away while the phone
+ * pairs. Nothing is here when the app has no demo.
+ */
+@Composable
+internal fun FirstConnectionDemoAction(state: PairingRouteUiState) {
+    val explore = LocalDemoModeEntry.current ?: return
+    if (state.isFirstConnection != true || !state.isAtRest) return
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        GoatSecondaryButton(stringResource(R.string.demo_explore), explore, Modifier.testTag("explore-demo"))
+        Text(
+            stringResource(R.string.demo_explore_detail), style = PairingText.xs, color = GoatTheme.colors.foregroundMuted,
             textAlign = TextAlign.Center,
         )
     }

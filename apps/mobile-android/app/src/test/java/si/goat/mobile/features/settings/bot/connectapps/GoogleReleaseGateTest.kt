@@ -119,6 +119,31 @@ class GoogleReleaseGateTest {
         assertTrue("Its page offers no new sign-in", app.unavailable)
     }
 
+    /** What this app ships: no sheet for the deletion, so a Google app is listed only for someone who has something to leave. */
+    @Test
+    fun theAppAsItShipsListsOnlyTheGoogleAppsInUse() {
+        fun shipped(vararg connectors: JSONObject, change: JSONObject.() -> Unit = {}) =
+            ConnectAppsProjection.project(LiveSettingsSuiteParsers.parseConnectorsSnapshot(Wire.snapshot(*connectors, change = change), null).apps, ConnectAppsLocal())
+        fun ConnectAppsView.shows(id: String) = sections(ConnectAppsFilter()) { "" }.any { section -> section.apps.any { it.id == id } }
+        val fresh = shipped()
+        assertTrue("Not in the list, its topics or its search", google.none { fresh.shows(it) } && fresh.sections(ConnectAppsFilter(query = "google")) { "" }.isEmpty())
+        assertTrue("Other apps stay", fresh.shows("notion") && fresh.shows("slack"))
+        assertTrue("A newer computer changes nothing", google.none { shipped { googleOpen() }.shows(it) })
+        val neverUsed = shipped(Wire.connector("gmail", "needs_auth"))
+        assertFalse("Set up on the computer, never signed in", neverUsed.shows("gmail"))
+        assertTrue("The connectors page still knows that it is shut", neverUsed.app("gmail")!!.let { it.unavailable && it.sharesGoogleData })
+        val connected = shipped(Wire.connector("gmail", "connected"))
+        assertEquals(listOf("gmail"), google.filter { connected.shows(it) })
+        assertEquals(ConnectAppAction.MANAGE, connected.app("gmail")?.action)
+        val signedOut = JSONArray().put(Wire.account("default", "default", needsSignIn = true))
+        for ((why, app) in mapOf(
+            "signed out" to Wire.connector("gmail", "connected") { put("accounts", signedOut) },
+            "turned off" to Wire.connector("gmail", "connected") { put("enabled", false) },
+            "asks again" to Wire.connector("gmail", "needs_reconsent"),
+        )) assertTrue(why, shipped(app).shows("gmail"))
+        assertTrue("A request can be refused", shipped { put("pendingApprovals", JSONArray().put(approval)) }.shows("gmail"))
+    }
+
     @Test
     fun bothTogetherOpenThem() {
         val open = view(Wire.snapshot(*installed("needs_auth")) { googleOpen() })
@@ -185,8 +210,7 @@ class GoogleReleaseGateTest {
             assertFalse("A Google app offers a button: ${ui.texts()}", ui.canClick("Gmail, Set up") || ui.canClick("Gmail, Connect"))
             ui.capture("shipped-apps-$width-${if (dark) "dark" else "light"}")
             ui.type("Search apps", "Google")
-            assertTrue("${ui.texts()}", ui.has("Not available yet"))
-            assertFalse("Cut at $width dp", ui.isCut("Not available yet"))
+            assertFalse("An app nobody can connect is not offered: ${ui.texts()}", ui.has("Gmail") || ui.has("Not available yet"))
             ui.capture("shipped-google-$width-${if (dark) "dark" else "light"}")
         }
     }

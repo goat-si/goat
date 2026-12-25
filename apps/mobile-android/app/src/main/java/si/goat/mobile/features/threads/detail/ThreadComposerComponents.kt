@@ -519,7 +519,7 @@ internal fun ComposerCompactModelTrigger(
     expanded: Boolean = false,
 ) {
     val colors = GoatTheme.colors
-    val indicators = composerChipIndicators(selection, model)
+    val indicators = composerChipIndicators(selection, model).let { shown -> shown.copy(effortLabel = shown.effortLabel?.let { effortLevelText(it) }) }
     val accountName = model?.accountIn(selection)?.accountNameIfShared()
     val description = composerChipAccessibilityLabel(selection, indicators, accountName)
     val tint = if (enabled) colors.foreground else colors.foregroundTertiary

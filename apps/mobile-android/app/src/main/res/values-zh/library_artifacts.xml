@@ -53,7 +53,7 @@
     <string name="library_rn_32f5b805bc37a878" formatted="false">保存在 {machine} 的 ~/.goat2/memory 中的记忆将显示在此处。</string>
     <string name="library_rn_2f890e1e55af5ae5" formatted="false">记忆</string>
     <string name="library_rn_830837a9da9b58cb" formatted="false">未找到记忆文件。</string>
-    <string name="library_rn_f938f53ce737dbd1" formatted="false">此机器重新连接后，~/.goat2/memory 中的记忆文件将可用。</string>
+    <string name="library_rn_f938f53ce737dbd1" formatted="false">此机器重新连接后，{path} 中的记忆文件将可用。</string>
     <string name="library_rn_d1c7b6e7d2c93bbb" formatted="false">记忆在 {machine} 上管理</string>
     <string name="library_rn_a5d6d6aff21f8d40" formatted="false">此设备无法使用记忆。</string>
     <string name="library_rn_b5efd270578af6bd" formatted="false">记忆保存在您的设备上</string>
