@@ -289,7 +289,7 @@ internal class HostStorageCleanupController(
         val ops = extendedOps ?: return
         if (machineNodeId.trim().isEmpty()) return
         runOp("open_machine:$machineNodeId") {
-            applyActionResult(ops.openMachine(environmentId, machineNodeId, machineName), "Opened $machineName.", "$machineName 머신을 열었습니다.")
+            applyActionResult(ops.openMachine(environmentId, machineNodeId, machineName), "Opened $machineName.", "$machineName 기기를 열었습니다.")
         }
     }
 

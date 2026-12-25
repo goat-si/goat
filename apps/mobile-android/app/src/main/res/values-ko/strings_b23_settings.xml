@@ -127,7 +127,7 @@
     <string name="b23_stor_cleanup_started">스토리지 정리를 시작했습니다.</string>
     <string name="b23_stor_worktree_removed">워크트리를 제거했습니다.</string>
     <string name="b23_stor_clone_cancelled">프로젝트 복제를 취소했습니다.</string>
-    <string name="b23_stor_machine_opened">%1$s 머신을 열었습니다.</string>
+    <string name="b23_stor_machine_opened">%1$s 기기를 열었습니다.</string>
     <string name="b23_stor_err_import_malformed">Dev 설정 가져오기 응답을 파싱하지 못했습니다.</string>
     <string name="b23_stor_dev_imported">GOAT 2 (Dev) 설정을 가져왔습니다.</string>
     <string name="b23_stor_err_invalid_path">유효하지 않은 프로젝트 경로입니다.</string>
@@ -327,7 +327,7 @@
     <string name="b23_mach_host_controls">호스트 제어</string>
     <string name="b23_mach_environment">환경</string>
     <string name="b23_mach_remove_named">%1$s 항목을 삭제하시겠습니까?</string>
-    <string name="b23_mach_remove_body">이 기기에 저장된 연결이 삭제됩니다. 해당 기기의 파일에는 영향이 없습니다.</string>
+    <string name="b23_mach_remove_body">이 휴대폰에 저장된 연결이 삭제됩니다. 해당 기기의 파일에는 영향이 없습니다.</string>
     <string name="b23_mach_collapse_connection">연결 작업 접기</string>
     <string name="b23_mach_expand_connection">연결 작업 펼치기</string>
     <string name="b23_mach_label">이름</string>
@@ -497,9 +497,9 @@
     <string name="b23_acct_relay_active">관리형 E2EE 릴레이 활성</string>
     <string name="b23_acct_local_direct">로컬 및 Tailscale 직접 연결</string>
     <string name="b23_acct_billing_paid">구독, 결제 수단, 영수증 관리는 데스크톱 또는 웹의 GOAT Cloud 계정 설정에서 진행할 수 있습니다.</string>
-    <string name="b23_acct_billing_free">로컬 및 페어링된 머신 사용은 무료입니다. 플랜 업그레이드와 결제는 GOAT Desktop 또는 웹에서 관리됩니다.</string>
+    <string name="b23_acct_billing_free">로컬 및 페어링된 기기 사용은 무료입니다. 플랜 업그레이드와 결제는 GOAT Desktop 또는 웹에서 관리됩니다.</string>
     <string name="b23_acct_billing_waitlist">클라우드 릴레이 접근 권한을 대기 중입니다. 로컬 및 Tailscale 페어링은 즉시 사용할 수 있습니다.</string>
-    <string name="b23_acct_runs_paired">연결된 머신에서 실행 중인 에이전트 작업 %1$s건</string>
+    <string name="b23_acct_runs_paired">연결된 기기에서 실행 중인 에이전트 작업 %1$s건</string>
     <string name="b23_acct_relay_hold">계정 삭제 보류로 인해 다시 로그인할 때까지 클라우드 릴레이가 중단되어 있습니다.</string>
     <string name="b23_acct_plan_billing">플랜 및 결제</string>
     <string name="b23_acct_relay_entitlement">릴레이 권한</string>
@@ -897,9 +897,9 @@
     <string name="b23_set_managed_keep_awake">에이전트 작업 중 절전 방지는 GOAT Desktop에서 관리합니다.</string>
     <string name="b23_set_managed_server_updates">서버 자동 업데이트는 GOAT Desktop에서 관리합니다.</string>
     <string name="b23_set_managed_auto_worker">자동 워커 설정은 GOAT Desktop에서 관리합니다.</string>
-    <string name="b23_set_managed_default_workspace">새 스레드의 기본 워크스페이스는 GOAT 데스크톱 또는 웹에서 관리합니다.</string>
+    <string name="b23_set_managed_default_workspace">새 대화의 기본 워크스페이스는 GOAT 데스크톱 또는 웹에서 관리합니다.</string>
     <string name="b23_set_managed_submodules">워크트리 서브모듈 동작은 GOAT 데스크톱 또는 웹에서 관리합니다.</string>
-    <string name="b23_set_managed_default_permissions">새 스레드의 기본 권한은 GOAT 데스크톱 또는 웹에서 관리합니다.</string>
+    <string name="b23_set_managed_default_permissions">새 대화의 기본 권한은 GOAT 데스크톱 또는 웹에서 관리합니다.</string>
     <string name="b23_set_managed_streaming">응답 스트리밍은 GOAT 데스크톱 또는 웹에서 관리합니다.</string>
     <string name="b23_set_no_paired_machine">연결된 페어링 기기가 없습니다.</string>
     <string name="b23_set_no_notification_settings">컴퓨터가 알림 설정을 반환하지 않았습니다.</string>
