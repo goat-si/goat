@@ -72,6 +72,12 @@ Baseline `origin/goat2` 8d09bebbef (2026-12-25).
 - Someone who chose local use and is in stays in when they start a sign-in while the first read is open. Nobody else gets in.
 - A Git action forgets only the kept text it really sent (forgetSentGitDialogText).
 
+## Seen in the pictures of #7380
+- The boot screen counts from the start of this wait (BootScreen.tsx). Boot screens within a second of each other are one
+  wait. The first start keeps the page's clock, so it still takes over from index.html without a jump.
+- The quiet account line moves the window as the top bar does, in the main window and the popout, and keeps clear of the
+  traffic lights at every zoom and of the captions of Windows and Linux.
+
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|

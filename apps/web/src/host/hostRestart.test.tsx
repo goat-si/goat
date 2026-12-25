@@ -483,6 +483,28 @@ describe("while nobody has said whose account it is", () => {
     expect(notice(app)).not.toBeNull();
   });
 
+  it("counts the boot screen's time from this wait, not from the page load, through further restarts in it", async () => {
+    host.start();
+    const m = await renderer();
+    const app = await editor(m);
+    await app.pass(60_000);
+    const restart = async (after: number) => { host.stop(); host.account = "starting"; host.start(); await app.pass(after); };
+    /** How long the screen says it has been waiting, in ms. The late text comes at 15000. */
+    const waited = () => -Number.parseInt(app.container.querySelector<HTMLElement>("[data-boot-shell]")!.style.getPropertyValue("--goat-boot-t"), 10);
+    await restart(1_500);
+    expect(waited()).toBeLessThan(1_500);
+    await app.pass(8_500);
+    await restart(1_000);
+    expect(waited()).toBeGreaterThanOrEqual(9_000);
+    expect(waited()).toBeLessThan(12_000);
+    host.account = "owner";
+    await app.pass(15_000);
+    expect(app.container.querySelector("[data-boot-shell]")).toBeNull();
+    await app.pass(60_000);
+    await restart(1_500);
+    expect(waited()).toBeLessThan(1_500);
+  });
+
   it("opens at the same time however often the person tries again on the boot screen", async () => {
     const { app } = await unanswered();
     const click = () => act(async () => { app.container.querySelector<HTMLButtonElement>("[data-boot-retry]")!.click(); });

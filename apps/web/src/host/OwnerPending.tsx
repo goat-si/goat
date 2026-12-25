@@ -1,9 +1,10 @@
 // A desktop window whose host restarted, until the host says whose account it is. First the boot screen, for as long as
 // a window waits for its first account answer anyway. Then the app opens under a client nobody is confirmed for, as it
 // does when an account cannot be read: the person can work, a quiet line says so, and nothing of the last owner shows.
-import { useEffect, type ReactNode } from "react";
+import { useEffect, type CSSProperties, type ReactNode } from "react";
 import { refreshCloudAccountStatus, useCloudAccountStore, useInitialAccountPending } from "../auth/cloudAccountClient.ts";
 import { useWebT } from "../i18n/index.ts";
+import { isMacDesktop, resolveMacTitlebarControlsLeft, useMacWindowChromeState } from "../lib/windowControlsOverlay.ts";
 import { visibleInterval } from "../lib/visibleInterval.ts";
 import { BootScreen } from "../shell/BootScreen.tsx";
 import { desktopHostEndpoint } from "./desktopHostEndpoint.ts";
@@ -44,6 +45,8 @@ export function AskForAccount({ ownerPending }: { readonly ownerPending: boolean
 export function OwnerPendingNotice() {
   const t = useWebT();
   const localUse = useCloudAccountStore((account) => account.skippedLocal === true);
+  const mac = useMacWindowChromeState();
   if (!useHostContext().ownerPending) return null;
-  return <p role="status" data-owner-pending="">{t(localUse ? "app.localUsePending" : "app.accountPending")}</p>;
+  const lights = isMacDesktop() && !mac.fullscreen ? resolveMacTitlebarControlsLeft({ metrics: mac, zoomFactor: mac.zoomFactor }) : 0;
+  return <p role="status" data-owner-pending="" style={{ "--owner-pending-left": lights + "px" } as CSSProperties}>{t(localUse ? "app.localUsePending" : "app.accountPending")}</p>;
 }
