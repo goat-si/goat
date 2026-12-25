@@ -199,6 +199,8 @@ private fun GoatDockTabStrip(
             labels = items.map { it.label },
             style = GoatType.DockLabel.copy(fontWeight = FontWeight.Medium),
             width = itemWidth - DockLabelInset * 2,
+            // The pill is round, so a name at the edge would lose its corner.
+            shrunkInset = 6.dp,
         )
 
         Box(

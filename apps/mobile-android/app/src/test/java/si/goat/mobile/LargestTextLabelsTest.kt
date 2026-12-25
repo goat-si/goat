@@ -1,9 +1,11 @@
 package si.goat.mobile
 
+import android.content.res.Configuration
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -29,7 +31,7 @@ class LargestTextLabelsTest {
         var fitted = style
         var share = 0f
         val screen = Beta25TestScreen {
-            CompositionLocalProvider(LocalDensity provides Density(3.375f, fontScale)) {
+            CompositionLocalProvider(LocalDensity provides Density(LocalContext.current.createConfigurationContext(Configuration().apply { this.fontScale = fontScale; densityDpi = 540 }))) {
                 fitted = fittingLabelStyle(listOf("Bots", "Threads", "Notifications"), style, 66.dp)
                 share = rememberTextMeasurer().measure("Notifications", fitted, maxLines = 1, softWrap = false).size.width / (66 * 3.375f)
                 Box(Modifier.width(66.dp))
