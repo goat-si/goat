@@ -155,6 +155,7 @@
   "pullRequestPanel.issueRefreshList": "Actualiser les tickets",
   "pullRequestPanel.issueReopen": "Rouvrir le ticket",
   "pullRequestPanel.issueRepository": "Dépôt",
+  "pullRequestPanel.issueRepositoryUnavailable": "Ce dépôt n’est pas disponible pour le moment. Vous pourrez continuer dès qu’il sera de nouveau dans la liste, ou en choisir un autre.",
   "pullRequestPanel.issueSave": "Enregistrer les modifications",
   "pullRequestPanel.issueSearchCandidates": "Rechercher des étiquettes et responsables",
   "pullRequestPanel.issueTextTruncated": "Texte raccourci.",
