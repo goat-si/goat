@@ -28,6 +28,7 @@ import {
   LockIcon,
   MessagesSquareIcon,
   PackageIcon,
+  PinIcon,
   RotateCcwIcon,
   SettingsIcon,
   ShieldAlertIcon,
@@ -45,10 +46,11 @@ import {
   SKILL_SOURCE_LABELS,
   type SkillSourceKind,
 } from "./composerCatalogTypes.ts";
-import { v1PortalRoot } from "../popup/base-ui/portalRoot.ts";
+import { v1PortalRoot } from "../lib/base-ui/portalRoot.ts";
 import { useWebT } from "../i18n/index.ts";
 import { buildNativeAppIconRef, NativeAppLogo } from "../assets/NativeAppLogo.tsx";
 import type { ComposerTriggerKind } from "./composerTriggerEngine.ts";
+import { PINNED_SKILLS_MAX, togglePinnedSkill, useLastPinChange, usePinnedSkills } from "./pinnedSkills.ts";
 import type {
   ComposerTriggerItem,
   ProviderSkillSourceKind,
@@ -120,7 +122,7 @@ function menuAriaLabel(
 
 function localizedGroupLabel(category: string, t: ReturnType<typeof useWebT>): string {
   const keys = {
-    "Issues": "pullRequestPanel.issues", "Pull requests": "composer.pr.groupHeader", "Skills": "composer.groupSkills", "Commands": "composer.groupCommands",
+    "Pinned": "composer.groupPinned", "Issues": "pullRequestPanel.issues", "Pull requests": "composer.pr.groupHeader", "Skills": "composer.groupSkills", "Commands": "composer.groupCommands",
     "Global & Workspace": "composer.groupGlobalWorkspace", "Built-in": "composer.groupBuiltIn",
     "Other harnesses": "composer.groupOtherHarnesses", "Global skills": "settings.skillsMcp.globalSkillsTitle",
     "Provider skills": "composer.groupProviderSkills", "Built-in skills": "composer.groupBuiltinSkills",
@@ -329,13 +331,15 @@ interface TriggerMenuRowProps {
   readonly isHighlighted: boolean;
   readonly setSize: number;
   readonly triggerKind: ComposerTriggerKind | null;
+  /** A skill row's pin; null for the other rows. */
+  readonly pin: "pinned" | "free" | "full" | null;
   readonly onHighlightIndex: (index: number) => void;
   readonly onSelect: (item: ComposerTriggerItem) => void;
 }
 
 // One row, memoized: moving the highlight renders the two rows it leaves and enters.
 const TriggerMenuRow = memo(function TriggerMenuRow(props: TriggerMenuRowProps) {
-  const { item, flatIndex, optionId, isHighlighted, setSize, triggerKind, onHighlightIndex, onSelect } = props;
+  const { item, flatIndex, optionId, isHighlighted, setSize, triggerKind, pin, onHighlightIndex, onSelect } = props;
   const t = useWebT();
   if (item.kind === "skill-harness-group") {
     const ChevronIcon = item.expanded ? ChevronDownIcon : ChevronRightIcon;
@@ -422,13 +426,15 @@ const TriggerMenuRow = memo(function TriggerMenuRow(props: TriggerMenuRowProps) 
       aria-posinset={flatIndex + 1}
       data-composer-item-id={item.id}
       data-composer-item-kind={item.kind}
+      aria-keyshortcuts={pin === null ? undefined : "Alt+P"}
+      aria-description={pin === null ? undefined : t("composer.pinShortcut", { shortcut: "Alt+P" })}
       data-skill-zone={item.kind === "skill" ? item.zone : undefined}
       data-trigger-option-index={flatIndex}
       data-highlighted={isHighlighted ? "true" : undefined}
       data-window-nested={isNestedWindow ? "true" : undefined}
       data-composer-cua-notice={item.kind === "cua-notice" ? "true" : undefined}
       className={cn(
-        "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs outline-none",
+        "group/row flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs outline-none",
         isNestedWindow && "ps-6",
         isOtherZoneSkill && "opacity-80",
         isHighlighted
@@ -493,6 +499,25 @@ const TriggerMenuRow = memo(function TriggerMenuRow(props: TriggerMenuRowProps) 
           showSkillSuffix={triggerKind === "skill"}
         />
       ) : null}
+      {item.kind === "skill" && pin !== null ? (
+        // For the pointer only: a listbox holds options and nothing else, so the keyboard and screen readers have Alt+P.
+        <span
+          aria-hidden="true"
+          data-skill-pin={item.id}
+          data-pin-state={pin}
+          className={cn(
+            "-my-1 -me-1 inline-flex size-6 shrink-0 items-center justify-center rounded-md",
+            pin === "pinned" ? "text-foreground" : "text-muted-foreground opacity-0 group-hover/row:opacity-100 group-data-highlighted/row:opacity-100 pointer-coarse:opacity-100",
+            pin === "full" ? "cursor-default" : "hover:bg-foreground/[0.08]",
+          )}
+          onClick={(event) => {
+            event.stopPropagation();
+            togglePinnedSkill(item);
+          }}
+        >
+          <PinIcon className={cn("size-3.5", pin === "pinned" && "[&_path]:fill-current")} />
+        </span>
+      ) : null}
       {item.kind === "bot" && item.main ? (
         <span className="ms-auto shrink-0 text-xs text-muted-foreground" data-bot-role="main">
           {t("botSidebar.roleMain")}
@@ -551,6 +576,12 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
   } = props;
   const t = useWebT();
   const menuId = useId();
+  const pins = usePinnedSkills();
+  const pinChange = useLastPinChange();
+  // Only what was pinned since this menu opened is news.
+  const [openedAt, setOpenedAt] = useState({ open, change: pinChange });
+  if (openedAt.open !== open) setOpenedAt({ open, change: pinChange });
+  const pinNews = open && pinChange !== null && pinChange !== openedAt.change ? pinChange : null;
   const listboxId = `${menuId}-listbox`;
   const retryOptionId = `${menuId}-retry`;
   const hasRetryAction = Boolean(errorText && onRetrySearch);
@@ -772,6 +803,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                     isHighlighted={flatIndex === highlightedIndex}
                     setSize={items.length}
                     triggerKind={triggerKind}
+                    pin={item.kind !== "skill" ? null : pins.some((p) => p.id === item.id) ? "pinned" : pins.length < PINNED_SKILLS_MAX ? "free" : "full"}
                     onHighlightIndex={highlightRow}
                     onSelect={selectRow}
                   />
@@ -792,6 +824,11 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
         )}
         </div>
       ) : null}
+      <div aria-live="polite" data-skill-pin-status="" className={pinNews?.result === "full" ? "border-t border-border/60 px-3 py-2 text-xs text-muted-foreground" : "sr-only"}>
+        {pinNews === null ? null
+          : pinNews.result === "full" ? t("composer.pinFull", { count: PINNED_SKILLS_MAX })
+          : t(pinNews.result === "pinned" ? "composer.skillPinned" : "composer.skillUnpinned", { name: pinNews.label })}
+      </div>
       {errorText ? (
         <div
           id={showListbox ? undefined : listboxId}

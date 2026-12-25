@@ -7,3 +7,5 @@ pub use goat2_host_engines::providers::*;
 // Providers tests that build a whole `Host`, split out of `providers/mod.rs` when it moved.
 #[cfg(test)]
 mod host_tests;
+#[cfg(test)]
+mod session_catalog_restart_tests;

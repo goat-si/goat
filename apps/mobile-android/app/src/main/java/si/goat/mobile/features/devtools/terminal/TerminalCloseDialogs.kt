@@ -47,3 +47,17 @@ private fun CloseDialog(title: String, body: String, onConfirm: () -> Unit, onDi
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.bot_roster_cancel), color = colors.foreground) } },
     )
 }
+
+/** Asks before the shell of a terminal is replaced. */
+@Composable
+internal fun TerminalRestartDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    val colors = GoatTheme.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.card,
+        title = { Text(stringResource(R.string.b25_a4_restart_title), color = colors.foreground) },
+        text = { Text(stringResource(R.string.b25_a4_restart_body), color = colors.foregroundMuted) },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(stringResource(R.string.b25_a4_restart), color = colors.danger) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.bot_roster_cancel), color = colors.foreground) } },
+    )
+}

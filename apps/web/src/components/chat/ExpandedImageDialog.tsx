@@ -32,7 +32,7 @@ import { OpenMediaLink } from "../media/OpenMediaLink.tsx";
 import { downloadMedia, readMediaPng } from "../media/mediaContent.ts";
 import { isContextMenuOpen } from "../../contextMenuFallback.ts";
 import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls.ts";
-import { v1PortalRoot } from "../../popup/base-ui/portalRoot.ts";
+import { v1PortalRoot } from "../../lib/base-ui/portalRoot.ts";
 import { sanitizeMediaUrl } from "../../timeline/assetUrl.ts";
 import { installTimelineThreadScope } from "../../timeline/hostItems.ts";
 import { useTimelineThreadId, useTimelineWorkspaceRoot } from "../../timeline/threadContext.ts";

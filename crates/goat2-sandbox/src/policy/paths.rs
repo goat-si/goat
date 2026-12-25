@@ -74,6 +74,12 @@ pub(crate) fn is_windows_drive_absolute(raw: &str) -> bool {
         && (bytes[2] == b'\\' || bytes[2] == b'/')
 }
 
+/// The drive path in "raw", without the prefix `\\?\${B} that Windows gives resolved paths.
+pub(crate) fn windows_drive_path(raw: &str) -> Option<&str> {
+    let plain = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+    is_windows_drive_absolute(plain).then_some(plain)
+}
+
 /// Checks whether a string represents a Unix absolute path (leading `/`).
 pub(crate) fn is_unix_absolute(raw: &str) -> bool {
     raw.starts_with('/')
@@ -120,12 +126,22 @@ pub(super) fn validate_policy_path(
     crate::windows_paths::validate_windows_file_link_target(field, raw)?;
 
     let is_unix = is_unix_absolute(raw);
-    let is_win = is_windows_drive_absolute(raw);
-    if !is_unix && !is_win {
+    let drive_path = windows_drive_path(raw);
+    if !is_unix && drive_path.is_none() {
         return Err(SandboxError::InvalidPath {
             field,
             path: raw.to_string(),
             reason: "path must be absolute",
+        });
+    }
+    // Behind the prefix Windows takes names as they are. Without it they would mean another file.
+    if let Some(plain) = drive_path.filter(|plain| plain.len() < raw.len())
+        && (plain.contains('/') || plain.split('\\').any(|name| name.ends_with(['.', ' '])))
+    {
+        return Err(SandboxError::InvalidPath {
+            field,
+            path: raw.to_string(),
+            reason: "a path with the prefix \\\\?\\ needs backslashes and no name that ends with a dot or a blank",
         });
     }
 
@@ -139,7 +155,7 @@ pub(super) fn validate_policy_path(
             reason: "path must not contain parent-directory traversal (`..`)",
         });
     }
-    let remainder = if is_win { &raw[3..] } else { &raw[1..] };
+    let remainder = drive_path.map_or(&raw[1..], |plain| &plain[3..]);
     if remainder.split(['/', '\\']).any(|seg| seg == "..") {
         return Err(SandboxError::InvalidPath {
             field,

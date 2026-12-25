@@ -18,6 +18,7 @@ import type { FakeOnePassword } from "./onePasswordScene.ts";
 import type { CommandValue, OrchestrationRequest, ThreadGroup } from "@goat2/contracts-rs";
 import { applyGroupChange, orderedGroups } from "./threadGroups.ts";
 import { FakeCloudAgents, withLocalWork } from "../fakeCloudAgents.ts";
+import { FakeExternalJobs, withExternalJobs, type FakeJob } from "../fakeExternalJobs.ts";
 import { seedDemoCodexHooksEntries } from "./codexHooks.ts";
 import type { CodexHooksListEntry, CodexHooksStatus } from "@goat2/contracts-rs";
 
@@ -338,6 +339,14 @@ export abstract class FakeHostScenes extends FakeHostState {
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
     return scene;
   }
+  /** Tests and the demo preset "external-jobs": jobs that an outside agent started (host_status.externalJobs). */
+  serveExternalJobs(jobs?: ReadonlyArray<FakeJob>): FakeExternalJobs {
+    this.externalJobs = new FakeExternalJobs({
+      world: this.world, emit: (frame) => this.emit(frame), onFrame: (listener) => this.frameCbs.add(listener), stop: (thread) => { this.stopRun(thread); this.touch(thread, { status: "idle" }); }, read: (thread) => this.touch(thread, { unread: false }),
+    }, jobs ?? withExternalJobs(this.world, new Date(this.opts.now())));
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+    return this.externalJobs;
+  }
   /** Serve subscribe_fleet_usage (host_status.fleetUsage) with these machines, as goat2-host does (P3-2 scene). */
   serveFleetUsage(machines: FleetMachineUsage[]) {
     this.fleetUsageMachines = machines;
@@ -567,6 +576,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.artifacts !== null ? { artifacts: true, remoteArtifacts: true, artifactLibrary: true, remoteArtifactLibrary: true } : {}),
       ...(this.fleetUsageMachines !== null ? { fleetUsage: true } : {}),
       ...(this.cloudAgents !== null ? { cloudAgents: true } : {}),
+      ...(this.externalJobs !== null ? { externalJobs: true, launchPages: true, crossMachineLaunchPages: true, descendantPages: true } : {}),
       ...(this.threadGroups !== null ? { threadGroups: true } : {}),
       ...(this.remoteUsageLedgers !== null ? { remoteUsageLedger: true } : {}),
       multiFolderThreads: true,

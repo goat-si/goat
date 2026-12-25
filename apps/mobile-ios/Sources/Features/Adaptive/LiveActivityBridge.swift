@@ -48,10 +48,16 @@ public final class GoatMainTimerScheduler: GoatTimerScheduling {
 public protocol LiveActivityDriving: AnyObject {
     var isSupported: Bool { get }
     func currentActivityIDs() -> [String]
+    /// What a card shows, which may be from an earlier run of the app.
+    func currentContent(_ id: String) -> AgentActivityContent?
     func dismissEnded() async
     func start(_ content: AgentActivityContent, staleDate: Date) -> String?
     func update(_ id: String, content: AgentActivityContent, staleDate: Date) async
     func end(_ id: String, policy: LiveActivityDismissalPolicy) async
+}
+
+extension LiveActivityDriving {
+    public func currentContent(_ id: String) -> AgentActivityContent? { nil }
 }
 
 @MainActor
@@ -168,6 +174,24 @@ public final class GoatLiveActivityBridge: LiveActivityPublishing {
         }.value
     }
 
+    /// Keeps the card and takes its buttons away, when nothing newer is known.
+    func markOutOfDate() async {
+        cancelPendingTimer()
+        pendingSnapshot = nil
+        generation += 1
+        let target = generation
+        await enqueue { [self] in
+            guard !self.disposed, target == self.generation, self.driver.isSupported, self.isEnabled() else { return }
+            for id in self.driver.currentActivityIDs() {
+                guard let shown = self.driver.currentContent(id) else { continue }
+                await self.driver.update(id, content: shown.staleProjection(), staleDate: self.now())
+            }
+            self.lastFlushedSignature = nil
+            self.lastFlushedUrgentKey = nil
+            self.lastSubmittedUrgentKey = nil
+        }.value
+    }
+
     public func flush() async {
         cancelPendingTimer()
         let next = pendingSnapshot
@@ -276,9 +300,13 @@ public final class GoatLiveActivityBridge: LiveActivityPublishing {
     private nonisolated static func urgentTransitionKey(_ snapshot: AgentActivityContent) -> String {
         var parts = [snapshot.activeCount <= 0 ? "zero" : "active"]
         for row in snapshot.activities where isImmediateFlushPhase(row.phase) {
-            parts.append("\(row.environmentID)\u{0}\(row.threadID)\u{0}\(row.phase.rawValue)\u{0}\(row.status)")
+            parts.append("\(row.environmentID)\u{0}\(row.threadID)\u{0}\(row.phase.rawValue)\u{0}\(row.status)\u{0}\(actionKey(row))")
         }
         return parts.joined(separator: "\n")
+    }
+
+    private nonisolated static func actionKey(_ row: AgentActivityRow) -> String {
+        [row.approval?.itemID, row.approval?.text, row.runID].map { $0 ?? "" }.joined(separator: "\u{2}")
     }
 
     private nonisolated static func signature(_ snapshot: AgentActivityContent) -> String {
@@ -294,6 +322,7 @@ public final class GoatLiveActivityBridge: LiveActivityPublishing {
                     row.phase.rawValue,
                     row.status,
                     row.deepLink,
+                    actionKey(row),
                 ].joined(separator: "\u{1}")
             )
         }

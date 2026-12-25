@@ -13,6 +13,7 @@ mod files;
 mod prs;
 mod prs_types;
 mod terminal;
+mod terminal_ergonomics;
 mod terminal_types;
 #[cfg(test)]
 mod tests;
@@ -43,6 +44,7 @@ pub use prs_types::{
     FfiPrSummary,
 };
 pub use terminal::TerminalStoreHandle;
+pub use terminal_ergonomics::{FfiTerminalBarKey, terminal_key_bar, terminal_pinch_font_size};
 pub use terminal_types::{
     FfiTerminalChange, FfiTerminalChangeBatch, FfiTerminalCursor, FfiTerminalDimensions,
     FfiTerminalMetadata, FfiTerminalMetadataPatch, FfiTerminalResizeCommit,

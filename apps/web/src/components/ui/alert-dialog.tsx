@@ -1,4 +1,4 @@
-import { AlertDialog as AlertDialogPrimitive } from "~/popup/base-ui/alert-dialog.ts";
+import { AlertDialog as AlertDialogPrimitive } from "~/lib/base-ui/alert-dialog.ts";
 import { useRender } from "@base-ui/react/use-render";
 
 import { cn } from "~/lib/utils";

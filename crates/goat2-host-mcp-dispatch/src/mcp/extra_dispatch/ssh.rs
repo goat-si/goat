@@ -46,6 +46,12 @@ pub(super) async fn handle_ssh_thread_launch(
         client_request_id: args.client_request_id,
         bot_work_kind: args.bot_work_kind,
         attachments: None,
+        parent_thread_id: None,
+        job_id: None,
+        job_key: None,
+        session_key: None,
+        job_title: None,
+        agent: None,
     };
     if let Err(err) = crate::mcp::remote_dispatch::precheck_thread_launch(caller, &launch_args) {
         return err;

@@ -1,4 +1,4 @@
-import { Popover as PopoverPrimitive } from "~/popup/base-ui/popover.ts";
+import { Popover as PopoverPrimitive } from "~/lib/base-ui/popover.ts";
 
 import { cn } from "~/lib/utils";
 

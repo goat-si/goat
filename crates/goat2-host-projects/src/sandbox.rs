@@ -614,6 +614,10 @@ pub fn validate_platform_plan(policy: &SandboxPolicy) -> Result<(), HostSandboxE
     }
     #[cfg(windows)]
     {
+        // The launcher enforces a host list, with a container and its own proxy.
+        if matches!(policy.network, NetworkPolicy::Allowlist { .. }) {
+            return Ok(goat2_sandbox::check_windows_launch(policy)?);
+        }
         let _ = goat2_sandbox::build_windows_plan(policy)?;
         Err(HostSandboxError::Policy(SandboxError::PlatformUnsupported(
             "Windows filesystem/network sandbox enforcement is not yet implemented; leave GOAT2_SANDBOX_MODE=off",
@@ -827,6 +831,26 @@ pub(crate) fn create_unlinked_policy_file(
     Ok(goat2_engine_api::process::sealed_payload_file(payload)?)
 }
 
+/// Keep what cmd.exe and PowerShell need to start when the environment is scrubbed.
+#[cfg(windows)]
+pub(crate) fn allow_windows_runtime_env(policy: &mut SandboxPolicy) {
+    let keys = &mut policy.env.allow_keys;
+    for required in [
+        "SystemRoot",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "SystemDrive",
+        "OS",
+        "PROCESSOR_ARCHITECTURE",
+        "NUMBER_OF_PROCESSORS",
+    ] {
+        if !keys.iter().any(|key| key.eq_ignore_ascii_case(required)) {
+            keys.push(required.to_owned());
+        }
+    }
+}
+
 /// Prepare a sandboxed [`std::process::Command`] executing `program` with `args` under `policy`.
 ///
 /// Spawn it through `.command_mut()` without changing stdin or stdout, then (Unix) call
@@ -913,26 +937,7 @@ where
         let _ = launcher_bin;
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let mut effective_policy = policy.clone();
-        // Preserve essential Windows runtime keys when scrubbing so cmd.exe/PowerShell start cleanly.
-        for req in [
-            "SystemRoot",
-            "WINDIR",
-            "COMSPEC",
-            "PATHEXT",
-            "SystemDrive",
-            "OS",
-            "PROCESSOR_ARCHITECTURE",
-            "NUMBER_OF_PROCESSORS",
-        ] {
-            if !effective_policy
-                .env
-                .allow_keys
-                .iter()
-                .any(|k| k.eq_ignore_ascii_case(req))
-            {
-                effective_policy.env.allow_keys.push(req.to_owned());
-            }
-        }
+        allow_windows_runtime_env(&mut effective_policy);
         for (k, v) in env_overrides {
             if !goat2_sandbox::is_dangerous_windows_env_key(k) {
                 effective_policy.env.set.insert(k.clone(), v.clone());

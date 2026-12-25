@@ -979,7 +979,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           interactionMode={interactionMode} showInteractionModeToggle={planModeEnabled}
           onToggleInteractionMode={() => { if (!openingThread) changeInteractionMode(interactionMode === "plan" ? "default" : "plan"); }}
           dropTargetKey={draftKey !== null ? `thread:${draftKey}` : sideChatOf ? `side:${sideChatOf.id}` : "thread:new"}
-          editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={threadOnRemote} workspaceCwd={providerCwd}
+          editorRef={canDropThreadContext ? inputRef : undefined} pinnedSkills={triggers.pinnedSkills} folderDropRemote={threadOnRemote} workspaceCwd={providerCwd}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
           contextStrip={!card && !openingThread && sideChatOf === undefined ? <NewThreadToolbar supportsAdditionalFolders={supportsAdditionalFolders} trailing={<NewChatOpenTerminal onStart={startForTerminal} />} /> : undefined}

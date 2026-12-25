@@ -122,6 +122,11 @@ impl ConnectorService {
                     "Draft '{did}' returned no verifiable email fields; refusing unverified send."
                 )));
             }
+            if draft_obj.get("isDraft") == Some(&Value::Bool(false)) {
+                return Err(DraftEmailBuildError::UnverifiableDraft(format!(
+                    "'{did}' is not a draft; refusing to send it."
+                )));
+            }
             let canonical_bytes = serde_json::to_vec(draft_obj).unwrap_or_default();
             (draft_obj, Some(sha256_hex(&canonical_bytes)))
         } else {
@@ -232,6 +237,29 @@ impl ConnectorService {
             }
         }
 
+        // A provider that says there are attachments, or that always lists them, must have handed them over: an approval
+        // may not cover files nobody was shown.
+        let outlook_draft =
+            draft_id.is_some() && connector_id == crate::declarative::builtin::OUTLOOK;
+        let unread = lookup("hasAttachments") == Some(&Value::Bool(true)) && attachments.is_empty();
+        if unread || (outlook_draft && lookup("attachments").and_then(Value::as_array).is_none()) {
+            return Err(DraftEmailBuildError::UnverifiableAttachment(
+                "The attachments of this draft could not be read; refusing unverified send."
+                    .to_owned(),
+            ));
+        }
+
+        // Outlook changes this value with every edit. Without it an edit that is taken back later would go unnoticed.
+        if outlook_draft
+            && lookup("changeKey")
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty)
+        {
+            return Err(DraftEmailBuildError::UnverifiableDraft(
+                "The version of this draft could not be read; refusing unverified send.".to_owned(),
+            ));
+        }
+
         let body_text_full = lookup("plaintextBody")
             .or_else(|| lookup("body"))
             .or_else(|| lookup("bodyText"))
@@ -253,6 +281,20 @@ impl ConnectorService {
             .or_else(|| lookup("fromLabel"))
             .and_then(extract_address)
             .unwrap_or_else(|| account_id.to_owned());
+        // The mailbox decides whose draft is sent, so it is part of what is approved.
+        let outlook = crate::policy::is_outlook_source(connector_id, None, None);
+        let from_label = match args.get("mailbox").and_then(Value::as_str) {
+            Some(mailbox) if outlook => format!("{from_label} (shared mailbox {mailbox})"),
+            _ => from_label,
+        };
+        let is_html = lookup("bodyType")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("html"));
+        let (body_text_full, body_html_full) = if is_html && body_html_full.is_empty() {
+            (String::new(), body_text_full)
+        } else {
+            (body_text_full, body_html_full)
+        };
 
         Ok(EffectiveEmailPayload {
             account_id: account_id.to_owned(),
@@ -324,12 +366,7 @@ impl ConnectorService {
         make_dispatch: impl FnOnce(&str, &str, i64) -> PendingDraftSendDispatch,
     ) -> ConnectorApprovalPreview {
         let effective_hash = payload.effective_payload_hash();
-        let preview_src = if !payload.body_text_full.is_empty() {
-            payload.body_text_full.as_str()
-        } else {
-            payload.body_html_full.as_str()
-        };
-        let body_preview: String = preview_src.chars().take(600).collect();
+        let body_preview = crate::card_text::body_preview(payload);
         let approval_id = format!("cap_{}", uuid::Uuid::new_v4().simple());
         let expires_at_ms = now_ms.saturating_add(APPROVAL_TTL_MS);
         let dispatch = make_dispatch(&approval_id, &effective_hash, expires_at_ms);
@@ -369,12 +406,7 @@ impl ConnectorService {
         now_ms: i64,
     ) -> ConnectorApprovalPreview {
         let effective_hash = payload.effective_payload_hash();
-        let preview_src = if !payload.body_text_full.is_empty() {
-            payload.body_text_full.as_str()
-        } else {
-            payload.body_html_full.as_str()
-        };
-        let body_preview: String = preview_src.chars().take(600).collect();
+        let body_preview = crate::card_text::body_preview(payload);
         let preview = ConnectorApprovalPreview::DraftToSend {
             approval_id: format!("cap_{}", uuid::Uuid::new_v4().simple()),
             approval_hash: effective_hash.clone(),

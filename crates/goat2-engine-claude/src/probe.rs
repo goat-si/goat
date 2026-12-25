@@ -32,6 +32,7 @@ use crate::util;
 
 mod auth_status;
 mod child;
+mod closed_network;
 mod control;
 mod rotation;
 mod select;

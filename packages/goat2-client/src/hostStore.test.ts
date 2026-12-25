@@ -14,6 +14,34 @@ const run = (s: HostState, ...frames: HostFrame[]): HostState => frames.reduce((
 const ev = (l: LogLine): HostFrame => ({ type: "thread_event", subId: "s1", threadId: "t", line: l });
 
 describe("hostStore apply", () => {
+  it("keeps the last settled turn current from lines, checkpoints and catch-up", () => {
+    const settled = (s: HostState) => s.threads.t?.lastSettledTurnId;
+    const started = (seq: number, runId: string) => line(seq, { type: "run.started", runId, inputIds: [], generation: 1, engineRef: null });
+    const finished = (seq: number, runId: string) => line(seq, { type: "run.finished", runId, outcome: "completed" });
+    const checkpoint = (seq: number, fold: object) => line(seq, { type: "checkpoint", card: card("t", 1), fold });
+    const caughtUp = (seq: number, extra: object = {}): HostFrame =>
+      ({ type: "thread_caught_up", subId: "s1", threadId: "t", cursor: { epoch: "e", seq }, ...extra }) as HostFrame;
+
+    let s = run(withSub(), ev(started(1, "r1")));
+    expect(settled(s)).toBeUndefined();
+    s = run(s, ev(finished(2, "r1")), caughtUp(2, { lastSettledTurnId: "r1" }), ev(started(3, "r2")));
+    expect(settled(s)).toBe("r1");
+    // A late end of an older run is not the newest settled turn.
+    s = run(s, ev(finished(4, "r2")), ev(started(5, "r3")), ev(finished(6, "r1")));
+    expect(settled(s)).toBe("r2");
+    // An older host sends neither field: its lines still say what settled, and an old checkpoint takes nothing back.
+    s = run(s, ev(checkpoint(7, {})), caughtUp(7));
+    expect(settled(s)).toBe("r2");
+    s = run(s, { type: "thread_reset", subId: "s1", threadId: "t", reason: "too_far_behind" } as HostFrame);
+    expect(settled(s)).toBeUndefined();
+    s = run(s, ev(checkpoint(8, { lastSettledTurnId: "r3" })));
+    expect(settled(s)).toBe("r3");
+
+    // A batch gives the same answer as the single frames.
+    const batch = { type: "thread_event_batch", subId: "s1", threadId: "t", lines: [checkpoint(8, { lastSettledTurnId: "r3" }), started(9, "r4"), finished(10, "r4"), started(11, "r5"), finished(12, "r3")] } as HostFrame;
+    expect(settled(run(withSub(), batch))).toBe("r4");
+  });
+
   it("closes a truncated prefix without losing a later sparse branch gap", () => {
     const thread = {
       ...emptyThread("t", "s1"),

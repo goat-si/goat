@@ -1,5 +1,5 @@
 // The palette mounts this frame at startup. Its search controls load with the open palette.
-import { Dialog as CommandDialogPrimitive } from "~/popup/base-ui/dialog.ts";
+import { Dialog as CommandDialogPrimitive } from "~/lib/base-ui/dialog.ts";
 import { useRef } from "react";
 import type * as React from "react";
 import { cn } from "~/lib/utils";

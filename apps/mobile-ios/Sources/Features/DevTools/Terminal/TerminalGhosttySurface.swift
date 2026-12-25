@@ -17,6 +17,8 @@ struct TerminalGhosttySurface: UIViewRepresentable {
     let onInput: (String) -> Void
     let onQueryReply: (String) -> Void
     let onResize: (TerminalDimensions) -> Void
+    var onFontSizeChange: ((Double) -> Void)? = nil
+    var onPinchPreview: (Double?) -> Void = { _ in }
     let onError: (String) -> Void
     var linkActions: ((URL) async -> [TerminalLinkAction])? = nil
     var onLifecycleEvent: (@MainActor (LiveTerminalLifecycleEvent) -> Void)? = nil
@@ -61,6 +63,8 @@ struct TerminalGhosttySurface: UIViewRepresentable {
         view.onInput = { payload in if let data = payload["data"] as? String { onInput(data) } }
         view.onQueryReply = onQueryReply
         view.linkActions = linkActions
+        view.onFontSizeChange = onFontSizeChange.map { change in { change(Double($0)) } }
+        view.onPinchPreview = { size in onPinchPreview(size.map(Double.init)) }
         view.onResize = { payload in
             guard let cols = payload["cols"] as? Int, let rows = payload["rows"] as? Int else { return }
             onResize(TerminalDimensions(cols: cols, rows: rows))
@@ -82,6 +86,9 @@ struct TerminalGhosttySurface: UIViewRepresentable {
         view.linkActions = nil
         coordinator.onCompositionHandler?(nil)
         view.onInput = nil
+        view.endPinch()
+        view.onFontSizeChange = nil
+        view.onPinchPreview = nil
         view.onResize = nil
         view.onCapture = nil
     }

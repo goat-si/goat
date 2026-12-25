@@ -283,10 +283,19 @@ print(json.dumps(response), flush=True)
 /// is armed (AGENTS.md: fake child, short deadline).
 #[cfg(unix)]
 fn install_fake_cli(path: &std::path::Path, script: &str) {
+    install_fake_cli_in(path, script, path.parent().unwrap());
+}
+
+/// [install_fake_cli] for a script that reads its Claude home on every run.
+#[cfg(unix)]
+fn install_fake_cli_in(path: &std::path::Path, script: &str, home: &std::path::Path) {
     crate::test_script::write_script(path, script);
     let until = Instant::now() + Duration::from_secs(10);
     loop {
-        let run = std::process::Command::new(path).arg("--version").output();
+        let run = std::process::Command::new(path)
+            .arg("--version")
+            .env("CLAUDE_CONFIG_DIR", home)
+            .output();
         if run.as_ref().is_ok_and(|out| out.status.success()) {
             return;
         }
@@ -852,5 +861,7 @@ mod run_output;
 #[cfg(unix)]
 mod parallel;
 
+#[cfg(unix)]
+mod closed_network;
 #[cfg(unix)]
 mod rotation;

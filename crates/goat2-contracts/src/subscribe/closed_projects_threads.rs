@@ -272,6 +272,24 @@ closed_frame!(closed_pool_primary_set, (String, String, Option<String>), {
     #[serde(default, deserialize_with = "crate::pool_brain::read_optional_machine_id")] primary: Option<String>
 }, |r: Raw| (r.req_id, r.client_request_id, r.primary));
 closed_frame!(closed_subscribe_thread_groups, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_subscribe_external_jobs, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_external_job_list, (String, crate::ExternalJobListState, Option<String>, Option<u32>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, state: crate::ExternalJobListState,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] cursor: Option<String>, #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] limit: Option<u32>
+}, |r: Raw| (r.req_id, r.state, r.cursor, r.limit));
+closed_frame!(closed_external_job_detail, (String, crate::ExternalJobId, Option<String>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, job_id: crate::ExternalJobId,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] completed_cursor: Option<String>
+}, |r: Raw| (r.req_id, r.job_id, r.completed_cursor));
+closed_frame!(closed_external_job_mark_read, (String, String, crate::ExternalJobId), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, job_id: crate::ExternalJobId
+}, |r: Raw| (r.req_id, r.client_request_id, r.job_id));
+closed_frame!(closed_external_job_stop_running, (String, String, crate::ExternalJobId), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, job_id: crate::ExternalJobId
+}, |r: Raw| (r.req_id, r.client_request_id, r.job_id));
+closed_frame!(closed_external_job_archive, (String, String, crate::ExternalJobId, bool), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, job_id: crate::ExternalJobId, archived: bool
+}, |r: Raw| (r.req_id, r.client_request_id, r.job_id, r.archived));
 closed_frame!(closed_orchestration_change, (String, String, crate::OrchestrationRequest), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     request: crate::OrchestrationRequest

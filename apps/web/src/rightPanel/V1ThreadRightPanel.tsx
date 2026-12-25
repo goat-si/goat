@@ -41,7 +41,7 @@ import { Button } from "../components/ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
-import { V1DialogPortalContainer, v1SheetPortalRoot } from "../popup/base-ui/portalRoot";
+import { V1DialogPortalContainer, v1SheetPortalRoot } from "../lib/base-ui/portalRoot";
 import {
   type RightPanelLauncherSurface,
 } from "../components/rightPanelSurfaceAvailability";
@@ -142,6 +142,9 @@ function UnavailableSurface({ surface }: { surface: Extract<RightPanelSurface, {
 export interface V1ThreadRightPanelProps {
   readonly back?: { readonly label: string; readonly onClick: () => void };
   readonly threadId: string | null;
+  /** An open external job (no thread) keeps its tabs under its own key, and names the thread each pull request came from. */
+  readonly panelKey?: string | undefined;
+  readonly pullRequestSource?: ((at: { readonly host?: string | undefined; readonly repository: string; readonly number: number }) => { readonly threadId: string; readonly cwd: string | null } | null) | undefined;
   /** The thread's workspace folder; v1 offers terminal and files only with an active project. */
   readonly cwd: string | null;
   /** The row the panel shares with the chat column (v1 workspaceLayoutElement): caps the panel's width. */
@@ -199,7 +202,7 @@ const sideChatThreadId = (surface: RightPanelSurface): string | null =>
 const NO_CARDS: Readonly<Record<string, ThreadCard>> = {};
 
 export function V1ThreadRightPanel(props: V1ThreadRightPanelProps) {
-  const panel = useThreadRightPanel(props.threadId, props.fullPane === true);
+  const panel = useThreadRightPanel(props.panelKey ?? props.threadId, props.fullPane === true);
   const panelKey = scopedThreadKey(panel.ref);
   // ratchet-allow react-effect-hooks -- tracks the currently viewed thread so Goat2BrowserHost auto-reveals agent tabs only for the active thread
   useEffect(() => retainViewedRightPanelThread(panelKey), [panelKey]);
@@ -291,6 +294,7 @@ function PresentRightPanel(
   };
   const handleAddTerminalContext = useTerminalContextInserter(props.threadId);
   const activeSurface = state.surfaces.find((surface) => surface.id === state.activeSurfaceId) ?? null;
+  const pullRequestSource = activeSurface?.kind === "pull-request" ? props.pullRequestSource?.(activeSurface) : undefined;
   // v1 ChatView feeds the tab frame its preview sessions and desktop overlays; GOAT 2's come from the local registry.
   const browser = useGoat2ThreadBrowser(ref);
   const previewSessions: Record<string, PreviewSessionSnapshot> = {};
@@ -623,8 +627,8 @@ function PresentRightPanel(
     <V1PullRequestDetailSurface
       key={`${scopedThreadKey(ref)}:${activeSurface.id}:${props.cwd ?? ""}`}
       surfaceId={activeSurface.id}
-      threadId={props.threadId}
-      cwd={props.cwd}
+      threadId={pullRequestSource?.threadId ?? props.threadId}
+      cwd={pullRequestSource?.cwd ?? props.cwd}
       reference={{
         host: activeSurface.host ?? "github.com",
         repository: activeSurface.repository,

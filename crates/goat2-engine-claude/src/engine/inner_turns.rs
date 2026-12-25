@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// A background wake: Claude's own turn after background work finished (v1 wake turns,
+/// ClaudeAdapterV2.ts:2543-2610), buffered while no GOAT turn runs.
+#[derive(Debug)]
+pub(super) struct Wake {
+    /// The continuation key offered to the host.
+    pub(super) key: String,
+    /// Its frames so far, replayed into the GOAT turn that runs it.
+    pub(super) frames: Vec<Value>,
+}
+
 impl Inner {
     pub(super) fn item(
         &self,
@@ -423,11 +433,12 @@ impl Inner {
         };
         let root = protocol::parent_tool_use_id(message).is_none();
         match kind {
-            "command_lifecycle" => {
-                turn.prompt_uuid.is_some()
-                    && message.get("command_uuid").and_then(Value::as_str)
-                        == turn.prompt_uuid.as_deref()
-            }
+            "command_lifecycle" => message
+                .get("command_uuid")
+                .and_then(Value::as_str)
+                .is_some_and(|uuid| {
+                    turn.prompt_uuid.as_deref() == Some(uuid) || turn.empty.wrote(uuid)
+                }),
             "system" => message.get("subtype").and_then(Value::as_str) == Some("init"),
             "assistant" | "stream_event" | "user" | "result" => root,
             _ => false,
@@ -509,9 +520,9 @@ impl Inner {
         }
         let echoed = protocol::echoed_prompt_uuids(message);
         if !echoed.is_empty() {
-            return !echoed
-                .iter()
-                .any(|uuid| uuid == prompt || turn.steers.contains_key(uuid));
+            return !echoed.iter().any(|uuid| {
+                uuid == prompt || turn.empty.wrote(uuid) || turn.steers.contains_key(uuid)
+            });
         }
         message
             .get("origin")
@@ -540,6 +551,8 @@ impl Inner {
                 }
                 self.mark_steer(state, uuid, SteerPhase::Consumed)
             }
+            "completed" | "cancelled" | "discarded" | "refused"
+                if self.drop_follow_up(state, uuid) => {}
             // v1 (ClaudeAdapterV2.ts:8154-8168): Claude completed this turn's prompt without ever
             // starting a turn for it (a prompt uuid it had recorded before); the turn fails rather
             // than waiting for a result that never comes.
