@@ -1187,3 +1187,6 @@ async fn single_screen_exclusion_serializes_screen_lane_while_non_screen_caps_at
     }
     assert_eq!(s.concurrency_gate().active_screen(), 0);
 }
+
+#[path = "lane_tests.rs"]
+mod lane_tests;

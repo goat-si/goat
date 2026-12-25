@@ -95,6 +95,8 @@ pub enum SupervisorError {
     Stopped,
     #[error("computer use is halted by an emergency stop")]
     EmergencyStopped,
+    #[error("the host is running as many cells as it can; nothing ran")]
+    ScreenBusy,
     #[error(transparent)]
     Child(#[from] ChildError),
 }
@@ -111,6 +113,7 @@ pub struct CellResult {
     pub state_restored_to: Option<String>,
     pub needs_human: Option<Box<super::goat_port::CellNeedsHumanAbort>>,
     pub unknown_outcome: Option<(u32, String)>,
+    pub timing: super::lanes::CellTiming,
 }
 
 #[derive(Default)]
@@ -453,7 +456,9 @@ pub struct Supervisor {
     slots: Arc<Semaphore>,
     live_slots: Arc<Semaphore>,
     concurrency_gate: goat2_host_kit::exec_concurrency::ExecutionConcurrencyGate,
-    single_screen_exclusion: bool,
+    /// The surfaces cells take for their input. None: every cell may send at once.
+    lanes: Option<Arc<super::lanes::ScreenLanes>>,
+    screen_wait: Duration,
     idle_ready: Arc<Notify>,
     path: PathBuf,
     idle: Duration,
