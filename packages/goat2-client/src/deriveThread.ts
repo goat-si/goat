@@ -8,7 +8,7 @@ import { createQueueReplay, pendingQueuedInputs, queueRows } from "./queueFold.t
 import { projectThreadBranches } from "./branchTree.ts";
 
 export interface TranscriptUser { kind: "user"; key: string; inputId: string; text: string; at: string; clientRequestId: string; source: InputSource["kind"] }
-export interface TranscriptBot { kind: "bot"; key: string; text: string; at: string; streaming: boolean }
+export interface TranscriptBot { kind: "bot"; key: string; text: string; at: string; streaming: boolean; phase?: string }
 export interface WorkStep { key: string; verb: string; detail: string; extra?: string; status: TurnItem["status"] }
 export interface TranscriptWork { kind: "work"; key: string; runId: string; startedAt: string; finishedAt: string | null; outcome: string | null; steps: WorkStep[] }
 export interface TranscriptChild { kind: "child"; key: string; childThreadId: string; task: string; at: string; reported: { status: string; summary: string; at: string } | null }
@@ -284,7 +284,7 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
           break;
         }
         if (isKnownTurnItem(item) && item.type === "assistant_message") {
-          out.entries.push({ kind: "bot", key: line.runId + "/" + item.id, text: item.text, at: line.at, streaming: false });
+          out.entries.push({ kind: "bot", key: line.runId + "/" + item.id, text: item.text, at: line.at, streaming: false, ...(item.phase ? { phase: item.phase } : {}) });
         } else {
           const step = toolStep(item);
           const w = works.get(line.runId);

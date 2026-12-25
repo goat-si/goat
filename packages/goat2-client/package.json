@@ -388,6 +388,10 @@
       "types": "./src/shared/inlineMarkText.ts",
       "import": "./src/shared/inlineMarkText.ts"
     },
+    "./leaf-directives": {
+      "types": "./src/leafDirectives.ts",
+      "import": "./src/leafDirectives.ts"
+    },
     "./goat-bot-preview-text": {
       "types": "./src/shared/goatBotPreviewText.ts",
       "import": "./src/shared/goatBotPreviewText.ts"

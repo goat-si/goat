@@ -1249,3 +1249,77 @@ fn bot_work_kind_folds_and_survives_index_rebuild_replay_and_compaction() {
     let store = reopen(store, true);
     assert_eq!(kinds(&store), expected);
 }
+
+const LEAKED_DIRECTIVE: &str = "::browser-complete{title=\"Checked browser availability only\"}";
+
+fn phased(id: &str, phase: Option<&str>, text: &str) -> LogEvent {
+    let mut body = serde_json::json!({
+        "type": "assistant_message", "messageId": format!("m-{id}"), "text": text, "streaming": false,
+    });
+    if let Some(phase) = phase {
+        body["phase"] = phase.into();
+    }
+    item("r1", id, body)
+}
+
+/// Production run_56738d69, seq 11046: a bot's working notes replaced its last answer on the card.
+#[test]
+fn a_bots_working_notes_never_replace_the_answer_on_its_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("bot");
+    let mut bot = created("GOAT", "/w");
+    bot.kind = ThreadKind::Bot;
+    store.create_thread(Some(t.clone()), bot).unwrap();
+    store
+        .append(&t, vec![input("i1", "go"), started("r1", &["i1"])])
+        .unwrap();
+    let excerpt = |event| {
+        let out = store.append(&t, vec![event]).unwrap();
+        out.card.latest_answer_excerpt.clone()
+    };
+    assert_eq!(excerpt(phased("a1", None, "Three cafes.")), "Three cafes.");
+    for (id, phase, text) in [
+        ("c1", Some("commentary"), LEAKED_DIRECTIVE),
+        (
+            "c2",
+            Some("commentary"),
+            "Reading the readable journal for the remaining window.",
+        ),
+        ("c3", Some("partial_answer"), "Three ca"),
+        ("c4", None, LEAKED_DIRECTIVE),
+    ] {
+        assert_eq!(excerpt(phased(id, phase, text)), "Three cafes.", "{text}");
+    }
+    let mixed = format!("With parking.\n{LEAKED_DIRECTIVE}");
+    assert_eq!(
+        excerpt(phased("a2", Some("final_answer"), &mixed)),
+        "With parking."
+    );
+    assert_eq!(
+        excerpt(notified(&format!("{LEAKED_DIRECTIVE}\nSent."))),
+        "Sent."
+    );
+    let (card, _) = replay(dir.path(), "bot");
+    assert_eq!(card.latest_answer_excerpt, "Sent.");
+}
+
+#[test]
+fn a_coding_threads_card_still_follows_its_commentary() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("work", "/w"))
+        .unwrap();
+    store
+        .append(&t, vec![input("i1", "go"), started("r1", &["i1"])])
+        .unwrap();
+    let out = store
+        .append(
+            &t,
+            vec![phased("c1", Some("commentary"), "Reading the log.")],
+        )
+        .unwrap();
+    assert_eq!(out.card.latest_answer_excerpt, "Reading the log.");
+}

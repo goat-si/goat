@@ -52,6 +52,7 @@ internal object ThreadLogNotes {
     fun record(rawThreadId: String?, lines: List<JSONObject>, isPage: Boolean = false) {
         val key = rawThreadId?.trim()?.ifEmpty { null } ?: return
         if (lines.isEmpty()) return
+        BotAnsweredRuns.record(key, lines)
         val changed = synchronized(this) {
             val notes = threads.getOrPut(key) { Notes() }
             var changed = false
@@ -155,6 +156,7 @@ internal object ThreadLogNotes {
     fun childReports(rawThreadId: String): List<LoggedChildReport> = synchronized(this) { threads[rawThreadId]?.reports?.values?.toList().orEmpty() }
 
     fun forget(rawThreadId: String) {
+        BotAnsweredRuns.forget(rawThreadId)
         synchronized(this) { threads.remove(rawThreadId) }
         _version.update { it + 1 }
     }
