@@ -66,6 +66,7 @@
   "settings.storage.manualCleanupTitle": "手动清理",
   "settings.storage.manualCleanupUnavailable": "此主机暂不支持手动清理。",
   "settings.storage.remotePreviewPending": "等待确认的工作树需要在 {environment} 上确认。",
+  "settings.storage.retention.notSaved": "保存后才会开启",
   "settings.storage.unavailable": "此主机暂不支持存储设置。",
   "settings.storage.worktreeCleanupFailed": "工作树清理设置保存失败。",
   "settings.storage.worktreeLocationUnavailable": "此主机暂不支持设置工作树位置。",
