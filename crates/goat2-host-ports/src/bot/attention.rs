@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use goat2_contracts::{
     LogEvent, LogLine, MarkReadManyResult, ReadMark, ReadMarkFailure, ThreadCard, ThreadId,
@@ -325,6 +325,10 @@ pub fn noted_with(
     }
 }
 
+fn held(attention: &Mutex<Attention>) -> MutexGuard<'_, Attention> {
+    attention.lock().expect("attention")
+}
+
 /// The card as the UI sees it: `unread` and `woke_at` derived from persisted UI state.
 pub fn serve_with(
     data_dir: &Path,
@@ -334,7 +338,7 @@ pub fn serve_with(
 ) -> ThreadCard {
     // Before the attention lock, which every append takes: the store's lock is held through its writes.
     let stored = read_mark(store, &card.id);
-    let mut a = attention.lock().expect("attention");
+    let mut a = held(attention);
     load_at(data_dir, &mut a);
     let own = a.read.get(&card.id).copied().unwrap_or(0);
     let read = own.max(stored);
@@ -343,7 +347,7 @@ pub fn serve_with(
     {
         drop(a);
         rollups.note_read(&card.id, own);
-        a = attention.lock().expect("attention");
+        a = held(attention);
     }
     card.woke_at = active_woke_at(&card, read, a.wakes.get(&card.id));
     if read >= card.applied_seq || card.applied_seq <= 1 {
@@ -359,7 +363,7 @@ pub fn serve_with(
             let generation = a.generations.get(&card.id).copied().unwrap_or(0);
             drop(a);
             let scanned = scan_news(store, &card.id);
-            let mut a = attention.lock().expect("attention");
+            let mut a = held(attention);
             a.scanning.remove(&card.id);
             if a.generations.get(&card.id).copied().unwrap_or(0) != generation {
                 card.unread = false;
