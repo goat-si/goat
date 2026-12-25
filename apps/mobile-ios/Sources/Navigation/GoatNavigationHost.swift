@@ -63,7 +63,7 @@ struct GoatPresentationModifier: ViewModifier {
             .sheet(item: layer { $0.isModal && $0 != .fullScreenModal }) { layer in
                 GoatPresentedLayerView(navigator: navigator, level: level)
                     .goatSheetPresentation(layer.root.presentation, sizing: GoatSheetSizing.sizing(for: layer.root.name))
-                    .interactiveDismissDisabled(navigator.presentationHoldsGuardedRoute)
+                    .background { if navigator.presentationHoldsGuardedRoute { GoatSheetLock() } }
             }
             .fullScreenCover(item: layer { $0 == .fullScreenModal }) { _ in
                 GoatPresentedLayerView(navigator: navigator, level: level)
@@ -73,10 +73,16 @@ struct GoatPresentationModifier: ViewModifier {
             .sheet(item: layer { $0.isModal }) { layer in
                 GoatPresentedLayerView(navigator: navigator, level: level)
                     .goatSheetPresentation(layer.root.presentation, sizing: GoatSheetSizing.sizing(for: layer.root.name))
-                    .interactiveDismissDisabled(navigator.presentationHoldsGuardedRoute)
+                    .background { if navigator.presentationHoldsGuardedRoute { GoatSheetLock() } }
             }
         #endif
     }
+}
+
+/// Holds the sheet it stands in. `interactiveDismissDisabled(false)` around a sheet would also undo the lock a page sets for itself, so the
+/// host says nothing while it has no reason to hold the sheet.
+private struct GoatSheetLock: View {
+    var body: some View { Color.clear.interactiveDismissDisabled() }
 }
 
 /// One presented layer: its own stack, with the next layer presented from it.

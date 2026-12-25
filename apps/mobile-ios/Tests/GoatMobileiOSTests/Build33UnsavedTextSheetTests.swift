@@ -24,7 +24,7 @@ final class Build33UnsavedTextSheetTests: XCTestCase {
     }
 
     /// The app's own route host with the app's own sheets.
-    private func present(_ route: GoatRoute) async throws -> (GoatNavigator, PullRequestCoordinatorStore) {
+    private func present(_ route: GoatRoute, guarding held: GoatRouteName? = nil) async throws -> (GoatNavigator, PullRequestCoordinatorStore) {
         let client = PreviewGoatCoreClient()
         let coordinator = PullRequestCoordinatorStore(client: client, preferences: PullRequestPreferencesStore(
             storage: MemoryPullRequestStorage(), settingsPreferences: SettingsPreferences(storage: MemoryPreferenceStorage())
@@ -35,6 +35,7 @@ final class Build33UnsavedTextSheetTests: XCTestCase {
             guard case .gitCommit(let ref) = route else { return nil }
             return AnyView(GitCommitSheetView(thread: ref, client: client))
         }
+        navigator.removalGuard = { $0.name == held }
         XCTAssertTrue(navigator.navigate(route))
         hasScene = UIApplication.shared.connectedScenes.contains { $0 is UIWindowScene }
         let hosted = hasScene
@@ -46,7 +47,7 @@ final class Build33UnsavedTextSheetTests: XCTestCase {
         return (navigator, coordinator)
     }
 
-    private var editor: (UIView & UITextInput)? {
+    private var editor: (any UIView & UITextInput)? {
         guard let root = page else { return nil }
         return HostedScreen.views(in: root).compactMap { $0 as? any (UIView & UITextInput) }.first { view in
             (view as? UITextView)?.isEditable ?? (view as? UITextField)?.isEnabled ?? false
@@ -72,6 +73,15 @@ final class Build33UnsavedTextSheetTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(HostedScreen.button(label, in: root), label).accessibilityActivate())
     }
 
+    /// An alert's buttons take no accessibility activation, so this runs what the button does.
+    private func choose(_ title: String) throws {
+        let alert = try XCTUnwrap(screen?.presented as? UIAlertController)
+        let action = try XCTUnwrap(alert.actions.first { $0.title == title }, title)
+        typealias Handler = @convention(block) (UIAlertAction) -> Void
+        let handler = unsafeBitCast(try XCTUnwrap(action.value(forKey: "handler")) as AnyObject, to: Handler.self)
+        alert.dismiss(animated: false) { handler(action) }
+    }
+
     /// Types, and expects the sheet to hold on to the text until the person agrees to lose it.
     private func checkTextIsKept(in navigator: GoatNavigator, closeLabel: String, file: StaticString = #filePath, line: UInt = #line) async throws {
         let hosted = try XCTUnwrap(screen)
@@ -94,7 +104,7 @@ final class Build33UnsavedTextSheetTests: XCTestCase {
         XCTAssertTrue(asks, "Close asks first", file: file, line: line)
         XCTAssertEqual(navigator.presentations.count, 1, "the sheet is still open", file: file, line: line)
         guard asks else { return }
-        try await tap("Keep editing")
+        try choose("Keep editing")
         let isBack = await hosted.wait { hosted.presented === sheet }
         XCTAssertTrue(isBack, file: file, line: line)
         XCTAssertEqual(navigator.presentations.count, 1, file: file, line: line)
@@ -102,7 +112,7 @@ final class Build33UnsavedTextSheetTests: XCTestCase {
 
         try await tap(closeLabel)
         _ = await hosted.wait { hosted.presented is UIAlertController }
-        try await tap("Discard changes")
+        try choose("Discard changes")
         let isClosed = await hosted.wait { navigator.presentations.isEmpty }
         XCTAssertTrue(isClosed, "Discard closes it", file: file, line: line)
     }
@@ -150,6 +160,19 @@ final class Build33UnsavedTextSheetTests: XCTestCase {
         navigator.goBack()
         navigator.path = [.thread(.existing(thread))]
         XCTAssertFalse(navigator.shows(.gitCommit(thread)), "so the sheet does not go back a second time")
+    }
+
+    /// A page that must stay for another reason, such as a running checkout, still holds its sheet.
+    func testTheNavigatorsGuardStillHoldsASheet() async throws {
+        let (navigator, _) = try await present(Self.comment(), guarding: .pullRequestInlineComment)
+        if hasScene, let hosted = screen {
+            let sheet = try XCTUnwrap(hosted.presented)
+            let isHeld = await hosted.wait(seconds: 3) { sheet.isModalInPresentation }
+            XCTAssertTrue(isHeld)
+        }
+        navigator.dismissPresentation()
+        XCTAssertEqual(navigator.presentations.count, 1)
+        navigator.removalGuard = nil
     }
 
     // MARK: - P2-6: text that returns while the field is in use
