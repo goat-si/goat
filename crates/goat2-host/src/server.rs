@@ -730,11 +730,9 @@ async fn start_inner(
     .merge(host.mcp_oauth_gateway_router());
     // Before the main server answers, so that a failure here leaves nothing running.
     let agent_listener = goat2_host_kit::agent_listener::AgentListener::start(
-        crate::diagnostics::otlp::http::traced(for_agents.clone()).layer(
-            axum::middleware::from_fn_with_state(
-                host.clone(),
-                agent_callers::refuse_outside_programs,
-            ),
+        goat2_host_control_runtime::control::agent_callers::only_agents(
+            crate::diagnostics::otlp::http::traced(for_agents.clone()),
+            host.clone(),
         ),
     )?;
     host.set_agent_mcp_url(agent_listener.mcp_url.clone());
@@ -906,13 +904,34 @@ async fn start_inner(
     })
 }
 
-mod agent_callers;
 mod open_files;
 mod start_support;
-mod vault_fence_accounts;
 pub use open_files::*;
 pub(crate) use start_support::*;
-pub use vault_fence_accounts::vault_fence_accounts;
+
+/// Reads the provider accounts for the Vault fence, when it asks. Neither of their crates knows the other.
+pub fn vault_fence_accounts(
+    cfg: &HostConfig,
+    data_dir: &std::path::Path,
+) -> vault_fence::AskChosen {
+    use goat2_contracts::EngineDriver::{Antigravity, ClaudeAgent, Codex, Fx, Grok};
+    use goat2_host_engines::providers::fence_choices::{chosen, host_programs};
+    let (programs, data_dir) = (
+        host_programs([
+            ("GOAT2_CODEX_BIN", Codex, cfg.codex_bin.clone()),
+            ("GOAT2_CLAUDE_BIN", ClaudeAgent, cfg.claude_bin.clone()),
+            ("GOAT2_GROK_BIN", Grok, cfg.grok_bin.clone()),
+            ("GOAT2_FX_BIN", Fx, cfg.fx_bin.clone()),
+            (
+                "GOAT2_ANTIGRAVITY_BIN",
+                Antigravity,
+                cfg.antigravity_bin.clone(),
+            ),
+        ]),
+        data_dir.to_path_buf(),
+    );
+    Arc::new(move || chosen(&data_dir, &programs))
+}
 
 #[cfg(all(test, unix))]
 mod tests;

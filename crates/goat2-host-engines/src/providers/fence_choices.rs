@@ -40,6 +40,23 @@ pub struct HostProgram {
     pub program: PathBuf,
 }
 
+/// Those of `named` that are set, and the one that the driver of Cursor reads itself.
+pub fn host_programs<const N: usize>(
+    named: [(&'static str, EngineDriver, Option<PathBuf>); N],
+) -> Vec<HostProgram> {
+    use crate::engine::sdk::{CURSOR_PROGRAM, cursor_program};
+    let cursor = (CURSOR_PROGRAM, EngineDriver::Cursor, cursor_program());
+    (named.into_iter().chain([cursor]))
+        .filter_map(|(variable, driver, program)| {
+            Some(HostProgram {
+                variable,
+                driver: driver.driver_kind(),
+                program: program?,
+            })
+        })
+        .collect()
+}
+
 /// Variables that make a program load other files, besides those of the system's loader and `NODE_OPTIONS`.
 const LOADS_FILES: &[&str] = &[
     "BASH_ENV",

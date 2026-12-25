@@ -188,3 +188,29 @@ fn accounts_are_protected_and_their_secrets_stay_where_they_are() {
         assert!(!text.contains("canary"), "{text}");
     }
 }
+
+#[test]
+fn every_program_of_the_host_config_is_among_the_choices() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path(), dir.path().join("GOAT2_GROK_BIN"));
+    for (variable, program) in [
+        ("GOAT2_CODEX_BIN", &mut cfg.codex_bin),
+        ("GOAT2_CLAUDE_BIN", &mut cfg.claude_bin),
+        ("GOAT2_FX_BIN", &mut cfg.fx_bin),
+        ("GOAT2_ANTIGRAVITY_BIN", &mut cfg.antigravity_bin),
+    ] {
+        *program = Some(dir.path().join(variable));
+    }
+    let chosen = goat2_host::server::vault_fence_accounts(&cfg, dir.path())();
+    let own = (chosen.programs.iter()).filter(|choice| choice.path.starts_with(dir.path()));
+    let own: Vec<_> = own
+        .map(|choice| {
+            let variable = choice.path.file_name().unwrap().to_str().unwrap();
+            assert!(choice.source.contains(variable), "{}", choice.source);
+            variable
+        })
+        .collect();
+    let expected =
+        ["CODEX", "CLAUDE", "GROK", "FX", "ANTIGRAVITY"].map(|name| format!("GOAT2_{name}_BIN"));
+    assert_eq!(own, expected);
+}
