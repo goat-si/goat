@@ -44,6 +44,8 @@ The build machine has no Android SDK and no JDK 17. A private check stood in for
 - `check-native-mobile-ratchets.ts --android`: 0 / 0 / 0. `check-discipline.ts`: 0 findings.
 - Independent review (claude-opus-5-6, high, reading only). Round 1 of 9080772dd5: FAIL, no P0, one P1 (signing out removed computers without asking), three P2, four P3.
   The P1, the P2 items in the app and the P3 items on tests and wording are fixed. The Codex one is host work, see below.
+  Round 2 of 2fcb6bddf1: PASS, no P0, P1 or P2, two P3, both listed under the risks. Only this file changed after that.
+- Looked at headless renders of the report sheet (light, dark, 360 x 640 dp, English, Korean, German) and of both new dialogs.
 - NOT RUN: Gradle (`testPreviewDebugUnitTest` and the other variants), lint, a device or emulator, a signed build, the app with the real bindings, and CI.
 
 ## Remaining Risks & Next Steps
@@ -55,5 +57,7 @@ The build machine has no Android SDK and no JDK 17. A private check stood in for
 - **Open, host: a Codex question marked secret.** The Codex schema has `isSecret` on `requestUserInput`, and `UserInputQuestion` in `crates/goat2-engine-codex/src/protocol/server.rs` does not read it, so the phone sees an ordinary
   question and offers Reply. The flag has to reach the phone first.
 - A push of kind `goat-bot-attention` without a request id is read as a bot reply (`GoatDeepLink.alertKindFor`) and has Reply. No sender of it was found in the repository.
+  A bot reply push with an unusable request id loses the id before the alert is built (`resolvePushNotification`) and has Reply too. The host sends none.
+- After a cold start the inbox is empty, so a bot reply has Reply even while its thread waits for a secret. The host would have to say so in the alert.
 - `NewTaskProjectScreen.kt` still labels its button "Change hub", and it now adds a computer. The file belongs to another slice.
 - The contact address is a personal mailbox, as on the website.
