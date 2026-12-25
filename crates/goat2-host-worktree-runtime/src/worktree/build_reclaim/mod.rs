@@ -15,13 +15,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 use goat2_contracts::{BUILD_OUTPUT_ROWS_MAX, BuildOutputCleanup, BuildOutputRow};
 use goat2_host_core::core::Host;
-use goat2_host_core::diagnostics::reclaim::holders;
+use goat2_host_core::diagnostics::reclaim::{holder_within, holders};
 use goat2_host_core::store::{ColdHold, StopOnDrop, cold_tick_held_by};
 use serde::{Deserialize, Serialize};
 
-use self::plan::{Item, Policy, Why};
+use self::plan::{Item, Planner, Policy, Why};
 use self::producers::{MANIFESTS, Output, Tool};
-use self::remove::{Kept, Removal};
+use self::remove::{Kept, Removal, Removed};
 use super::cleanup_core::{activity_at, rules};
 use super::git::{Git, GitOptions};
 use super::inventory::{
@@ -46,8 +46,14 @@ const LOOK_EVERY: Duration = Duration::from_secs(10 * 60);
 const PASS_EVERY: Duration = Duration::from_secs(60 * 60);
 /// Reading sizes takes at most this long in one pass; the rest is read by later passes.
 const MEASURE_FOR: Duration = Duration::from_secs(60);
-/// A request starts no removal after this (its answer waits for the one begun).
+/// And at most this long for one output.
+const MEASURE_ONE_FOR: Duration = Duration::from_secs(15);
+/// How long a size counts while nothing in the output changed.
+const SIZE_FOR: Duration = Duration::from_secs(6 * 60 * 60);
+/// A request starts no removal after this.
 const REQUEST_FOR: Duration = Duration::from_secs(40);
+/// Its answer comes within this, also while a large removal is still under way.
+const ANSWER_WITHIN: Duration = Duration::from_secs(50);
 const AUTOMATIC_FOR: Duration = Duration::from_secs(10 * 60);
 /// Less than this is not worth a rebuild (tests build less).
 const AT_LEAST: u64 = if cfg!(test) { 1 } else { 64 } * 1024 * 1024;
@@ -59,7 +65,10 @@ const SIZES_FILE: &str = "build-output-reclaim.json";
 struct Size {
     /// [producers::newest_change], in nanoseconds.
     changed: u64,
-    bytes: u64,
+    /// None: the walk took too long.
+    bytes: Option<u64>,
+    /// When it was read, in seconds.
+    at: u64,
 }
 
 type Sizes = BTreeMap<PathBuf, Size>;
@@ -121,6 +130,11 @@ fn disk_low(path: &Path) -> bool {
     low.iter().any(|folder| path.starts_with(folder))
 }
 
+async fn still_low(path: &Path) -> bool {
+    let path = path.to_path_buf();
+    blocking(move || disk_low(&path)).await.unwrap_or(false)
+}
+
 /// How a pass runs.
 #[derive(Debug, Clone, Copy)]
 struct Ask {
@@ -141,6 +155,9 @@ struct Found {
     /// The last thread activity the plan saw.
     last: Option<i64>,
     idle: Duration,
+    disk_low: bool,
+    /// Why it cannot go now, whatever its age.
+    held: Option<String>,
 }
 
 /// What this host and its neighbours say about who uses a worktree.
@@ -153,9 +170,21 @@ struct Users {
     cards: Vec<goat2_contracts::ThreadCard>,
 }
 
+/// File work off the async workers.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| Kept::Stopped.reason())
+}
+
 impl Users {
     async fn read(host: &Host) -> Result<Self, String> {
-        let ctx = host_context(host).map_err(|e| e.to_string())?;
+        let of = host.clone();
+        let ctx = blocking(move || host_context(&of))
+            .await?
+            .map_err(|e| e.to_string())?;
         Ok(Self {
             paths: ThreadPaths::resolve(&ctx.threads).await,
             live: host.live_thread_ids_for_cleanup(),
@@ -167,7 +196,7 @@ impl Users {
     }
 
     /// When a thread last did something there (epoch milliseconds, None without a thread), or why
-    /// the worktree counts as used.
+    /// the worktree counts as used. Reads folders: not for an async worker.
     fn last_use(&self, facts: &WorktreeFacts) -> Result<Option<i64>, String> {
         let entry = &facts.entry;
         if entry.main || !entry.managed || entry.missing || facts.holds_project {
@@ -247,7 +276,7 @@ async fn outputs(git: &Git, worktree: &Path) -> Vec<Output> {
         return Vec::new();
     }
     let at = worktree.to_path_buf();
-    let mut found = tokio::task::spawn_blocking(move || producers::find(&at, &names))
+    let mut found = blocking(move || producers::find(&at, &names))
         .await
         .unwrap_or_default();
     let mut roots: Vec<String> = found.iter().map(|output| output.root.clone()).collect();
@@ -257,9 +286,16 @@ async fn outputs(git: &Git, worktree: &Path) -> Vec<Output> {
     found
 }
 
-/// Reads when each output changed and how much it would free, from "sizes" where nothing changed.
-fn measure(found: &mut Vec<Found>, sizes: &mut Sizes, now: SystemTime) {
-    let deadline = Instant::now() + MEASURE_FOR;
+/// Reads when each output changed, what holds it, and how much it would free: from "sizes" while
+/// that is recent, else by walking it, the ones waiting longest first and none for long, so one
+/// huge folder cannot keep the others from being measured.
+fn measure(found: &mut Vec<Found>, sizes: &mut Sizes, now: SystemTime, deadline: Instant) {
+    let seconds = nanos(now) / 1_000_000_000;
+    let open = if found.is_empty() {
+        Some(Vec::new())
+    } else {
+        holders()
+    };
     let mut kept = Sizes::new();
     found.retain_mut(|item| {
         let Some(changed) = producers::newest_change(&item.output) else {
@@ -269,69 +305,100 @@ fn measure(found: &mut Vec<Found>, sizes: &mut Sizes, now: SystemTime) {
         item.idle = item
             .idle
             .min(now.duration_since(changed).unwrap_or_default());
-        let known = sizes
-            .get(&item.output.folder)
-            .filter(|size| size.changed == nanos(changed))
-            .map(|size| size.bytes);
-        item.bytes = known.or_else(|| remove::frees(&item.output, Some(deadline)).ok());
-        if let Some(bytes) = item.bytes {
-            let changed = nanos(changed);
-            kept.insert(item.output.folder.clone(), Size { changed, bytes });
+        item.disk_low = disk_low(&item.worktree);
+        item.held = match &open {
+            None => Some(Kept::UseUnknown.reason()),
+            Some(open) => holder_within(open, &item.worktree, &[]).map(|_| Kept::InUse.reason()),
+        };
+        if let Some(size) = sizes.get(&item.output.folder)
+            && size.changed == nanos(changed)
+        {
+            // A compiler cache can let go of its copy without a trace here: only good for a while.
+            if seconds.saturating_sub(size.at) < SIZE_FOR.as_secs() {
+                item.bytes = size.bytes;
+            }
+            kept.insert(item.output.folder.clone(), *size);
         }
         true
     });
+    let mut unknown: Vec<&mut Found> = found
+        .iter_mut()
+        .filter(|item| item.bytes.is_none())
+        .collect();
+    unknown.sort_by_key(|item| kept.get(&item.output.folder).map(|size| size.at));
+    for item in unknown {
+        let start = Instant::now();
+        if start >= deadline {
+            break;
+        }
+        let limit = deadline.min(start + MEASURE_ONE_FOR);
+        item.bytes = remove::frees(&item.output, Some(limit)).ok();
+        let size = Size {
+            changed: nanos(item.changed),
+            bytes: item.bytes,
+            at: seconds,
+        };
+        kept.insert(item.output.folder.clone(), size);
+    }
     *sizes = kept;
 }
 
-/// Everything idle worktrees hold, measured.
-async fn find(host: &Host, git: &Git, now: SystemTime) -> Result<Vec<Found>, String> {
+/// Everything idle worktrees hold, measured until "deadline".
+async fn find(
+    host: &Host,
+    git: &Git,
+    now: SystemTime,
+    deadline: Instant,
+) -> Result<Vec<Found>, String> {
     let users = Users::read(host).await?;
     let facts = scan_with(git, &users.ctx, None, false)
         .await
         .map_err(|e| e.to_string())?;
     let data_dir = host.options().data_dir.clone();
+    let idle = blocking(move || {
+        let unused = facts.into_iter().filter_map(|facts| {
+            let last = users.last_use(&facts).ok()?;
+            let worktree = std::fs::canonicalize(&facts.entry.path).ok()?;
+            Some((facts, worktree, last))
+        });
+        unused.collect::<Vec<_>>()
+    })
+    .await?;
     let mut found = Vec::new();
-    for facts in facts {
-        let Ok(last) = users.last_use(&facts) else {
-            continue;
-        };
+    for (facts, worktree, last) in idle {
         let repo_git = goat2_host_worktree::managed_repo::git_for_verified_root(
             git,
             &data_dir,
             &facts.entry.repository,
         );
-        let path = facts.entry.path.clone();
-        let real = tokio::task::spawn_blocking(move || std::fs::canonicalize(path)).await;
-        let Ok(Ok(worktree)) = real else { continue };
         let idle = last
             .and_then(|at| u64::try_from(at).ok())
             .map_or(Duration::MAX, |at| {
                 let at = SystemTime::UNIX_EPOCH + Duration::from_millis(at);
                 now.duration_since(at).unwrap_or_default()
             });
-        found.extend(
-            outputs(&repo_git, &worktree)
-                .await
-                .into_iter()
-                .map(|output| Found {
-                    facts: facts.clone(),
-                    worktree: worktree.clone(),
-                    output,
-                    changed: now,
-                    bytes: None,
-                    last,
-                    idle,
-                }),
-        );
+        for output in outputs(&repo_git, &worktree).await {
+            found.push(Found {
+                facts: facts.clone(),
+                worktree: worktree.clone(),
+                output,
+                changed: now,
+                bytes: None,
+                last,
+                idle,
+                disk_low: false,
+                held: None,
+            });
+        }
     }
-    let measured = tokio::task::spawn_blocking(move || {
+    blocking(move || {
         let file = data_dir.join(SIZES_FILE);
         // A missing or damaged file only costs another walk.
         let mut sizes: Sizes = std::fs::read(&file)
             .ok()
             .and_then(|raw| serde_json::from_slice(&raw).ok())
             .unwrap_or_default();
-        measure(&mut found, &mut sizes, now);
+        measure(&mut found, &mut sizes, now, deadline);
         let saved = serde_json::to_vec(&sizes)
             .map_err(std::io::Error::other)
             .and_then(|raw| goat2_host_kit::durable_fs::write_file_atomic(&file, &raw));
@@ -339,8 +406,8 @@ async fn find(host: &Host, git: &Git, now: SystemTime) -> Result<Vec<Found>, Str
             tracing::warn!(%error, "sizes of build output not saved");
         }
         found
-    });
-    measured.await.map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// Removes one output: its worktree's lease first, then everything the plan read is read again.
@@ -349,9 +416,10 @@ async fn remove(
     git: &Git,
     found: &Found,
     stop: Arc<AtomicBool>,
-) -> Result<u64, String> {
+) -> Result<Removed, String> {
     let entry = &found.facts.entry;
-    let Some(lease) = lease::try_lease(&entry.path) else {
+    let path = entry.path.clone();
+    let Some(lease) = blocking(move || lease::try_lease(&path)).await? else {
         return Err("its thread is running or has pending work".into());
     };
     let users = Users::read(host).await?;
@@ -359,13 +427,23 @@ async fn remove(
         .await
         .map_err(|e| e.to_string())?
         .ok_or("the worktree is gone")?;
-    if users.last_use(&facts)? != found.last {
+    if blocking(move || users.last_use(&facts)).await?? != found.last {
+        return Err(Kept::Changed.reason());
+    }
+    let repo_git = goat2_host_worktree::managed_repo::git_for_verified_root(
+        git,
+        &host.options().data_dir,
+        &entry.repository,
+    );
+    // Still the same parts of a folder git ignores, reached through real folders only.
+    if !outputs(&repo_git, &found.worktree)
+        .await
+        .contains(&found.output)
+    {
         return Err(Kept::Changed.reason());
     }
     let (worktree, output, planned) = (found.worktree.clone(), found.output.clone(), found.changed);
-    let removal = tokio::task::spawn_blocking(move || {
-        // Held until the files are gone, also when the caller went away.
-        let _lease = lease;
+    blocking(move || {
         Removal {
             worktree: &worktree,
             output: &output,
@@ -374,12 +452,25 @@ async fn remove(
             holders: &holders,
             stop: &|| stop.load(Ordering::SeqCst),
         }
-        .run()
-    });
-    match removal.await {
-        Ok(Ok(freed)) => Ok(freed),
-        Ok(Err(kept)) => Err(kept.reason()),
-        Err(_) => Err(Kept::Stopped.reason()),
+        // Held until the parts have private names, also when the caller went away: a run that
+        // waits for the worktree need not wait for the deletion.
+        .run(move || drop(lease))
+    })
+    .await?
+    .map_err(|kept| kept.reason())
+}
+
+/// What a removal would free now, for a dry run; None when that took too long to read.
+async fn would_free(found: &Found) -> Result<Option<u64>, String> {
+    let output = found.output.clone();
+    let limit = Instant::now() + MEASURE_ONE_FOR;
+    match blocking(move || remove::frees(&output, Some(limit))).await? {
+        Ok(bytes) if bytes < AT_LEAST && found.output.leftovers.is_empty() => {
+            Err(Kept::Small.reason())
+        }
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(Kept::TooSlow) => Ok(None),
+        Err(kept) => Err(kept.reason()),
     }
 }
 
@@ -397,46 +488,57 @@ async fn pass(host: &Host, ask: Ask, stop: Arc<AtomicBool>) -> Result<BuildOutpu
         .filter(|_| !ask.asked);
     let _one = Running::begin(&host.options().data_dir)
         .ok_or("a cleanup of build output is already running")?;
-    let deadline = Instant::now() + ask.work;
+    let started = Instant::now();
+    let deadline = started + ask.work;
     let git = Git::default();
-    let found = find(host, &git, clock(&host.options().data_dir)).await?;
-    let items: Vec<Item> = found
-        .iter()
-        .map(|item| Item {
+    let now = clock(&host.options().data_dir);
+    // At most half of the time goes to sizes, so there is always some to remove with.
+    let measured = started + MEASURE_FOR.min(ask.work / 2);
+    let found = find(host, &git, now, measured).await?;
+    let items = found.iter().map(|item| {
+        item.held.is_none().then_some(Item {
             idle: item.idle,
             bytes: item.bytes,
             seen: item.output.tool == Tool::Cargo,
-            disk_low: !ask.asked && disk_low(&item.worktree),
+            disk_low: !ask.asked && item.disk_low,
         })
-        .collect();
+    });
     let policy = Policy {
         after: Duration::from_secs(u64::from(hours) * 60 * 60),
         budget: budget.map(|gib| u64::from(gib).saturating_mul(GIB)),
     };
+    let mut planner = Planner::new(items.collect(), policy);
     let mut report = BuildOutputCleanup::default();
-    let mut waiting: Vec<Option<String>> = vec![Some("used too recently".into()); found.len()];
-    for (at, why) in plan::choose(&items, &policy) {
+    let mut waiting: Vec<Option<String>> = found
+        .iter()
+        .map(|item| {
+            let recent = || "used too recently".to_owned();
+            Some(item.held.clone().unwrap_or_else(recent))
+        })
+        .collect();
+    while let Some((at, why)) = planner.next() {
         let item = &found[at];
-        let small = item.bytes.is_some_and(|bytes| bytes < AT_LEAST);
-        let result = if small && item.output.leftovers.is_empty() {
-            Err(Kept::Small.reason())
-        } else if ask.dry_run {
-            Ok(item.bytes.unwrap_or(0))
-        } else if stop.load(Ordering::SeqCst) || Instant::now() >= deadline {
+        let out_of_time = stop.load(Ordering::SeqCst) || Instant::now() >= deadline;
+        let result = if out_of_time {
             report.remaining += 1;
             Err("not reached in this pass".into())
-        } else if why == Why::DiskLow && !disk_low(&item.worktree) {
+        } else if ask.dry_run {
+            would_free(item).await.map(|bytes| (bytes, None))
+        } else if why == Why::DiskLow && !still_low(&item.worktree).await {
             Err("the disk has space again".into())
         } else {
-            remove(host, &git, item, stop.clone()).await
+            let removed = remove(host, &git, item, stop.clone()).await;
+            removed.map(|done| (Some(done.freed), done.rest))
         };
         waiting[at] = match result {
-            Ok(bytes) => {
+            Ok((bytes, rest)) => {
                 report.removed += 1;
-                report.bytes_freed = report.bytes_freed.saturating_add(bytes);
-                report
-                    .rows
-                    .push(row(item, true, item.bytes.map(|_| bytes), why.reason()));
+                report.bytes_freed = report.bytes_freed.saturating_add(bytes.unwrap_or(0));
+                let reason = match rest {
+                    None => why.reason().to_owned(),
+                    Some(rest) => format!("{}; some of it later: {}", why.reason(), rest.reason()),
+                };
+                report.rows.push(row(item, true, bytes, &reason));
                 None
             }
             Err(reason) => Some(reason),
@@ -478,23 +580,36 @@ fn row(found: &Found, removed: bool, bytes: Option<u64>, reason: &str) -> BuildO
 /// A pass a person asked for ("goat2 storage reclaim --build-outputs"). It goes by the set time, or by
 /// the default one while the automatic cleanup is off, and never by size or space.
 pub async fn requested(host: &Host, dry_run: bool) -> Result<BuildOutputCleanup, String> {
-    let (_stop_on_drop, stop) = StopOnDrop::new();
     let ask = Ask {
         dry_run,
         asked: true,
         work: REQUEST_FOR,
     };
-    pass(host, ask, stop).await
+    let (answer, done) = tokio::sync::oneshot::channel();
+    let of = host.clone();
+    let task = tokio::spawn(async move {
+        // Dropped with this task, which the host ends at shutdown.
+        let (_stop_on_drop, stop) = StopOnDrop::new();
+        let result = Box::pin(pass(&of, ask, stop)).await;
+        // Nobody waits any more after [ANSWER_WITHIN]; the host log has the totals.
+        let _ = answer.send(result);
+    });
+    host.track(&task);
+    match tokio::time::timeout(ANSWER_WITHIN, done).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err(Kept::Stopped.reason()),
+        Err(_) => Err("a large removal is still under way: ask again in a minute".into()),
+    }
 }
 
 /// Starts the automatic cleanup. It ends with the host, and does not start where the storage
-/// cleanup's schedule is off or where open files cannot be read.
-pub(crate) fn start(host: &Host) {
+/// cleanup's schedule is off or where open files cannot be read. Answers whether it started.
+pub(crate) fn start(host: &Host) -> bool {
     let Some(sweep) = host.options().storage_cleanup_sweep else {
-        return;
+        return false;
     };
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
-        return;
+        return false;
     }
     let weak = host.downgrade();
     let every = LOOK_EVERY.min(sweep);
@@ -513,8 +628,7 @@ pub(crate) fn start(host: &Host) {
             }
             let due = last.is_none_or(|at| at.elapsed() >= PASS_EVERY.min(sweep));
             let folder = host.options().data_dir.join("worktrees");
-            let low = tokio::task::spawn_blocking(move || disk_low(&folder)).await;
-            if !due && !low.unwrap_or(false) {
+            if !due && !still_low(&folder).await {
                 continue;
             }
             last = Some(Instant::now());
@@ -531,4 +645,5 @@ pub(crate) fn start(host: &Host) {
         }
     });
     host.track(&task);
+    true
 }

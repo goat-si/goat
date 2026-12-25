@@ -282,6 +282,11 @@ async fn switched_off_nothing_runs_but_a_person_can_still_ask() {
     h.later(500);
     h.settings(|s| s.storage_cleanup.worktree_build_output_hours = None);
     assert_eq!(h.automatic().await, BuildOutputCleanup::default());
+    // Without a set time a person gets the default one.
+    h.later(23);
+    assert_eq!(h.run(true, true).await.removed, 0);
+    h.later(25);
+    assert_eq!(h.run(true, true).await.removed, 1);
     h.settings(|s| {
         s.storage_cleanup.worktree_build_output_hours = Some(24);
         s.worktree_cleanup = Some(goat2_contracts::storage_cleanup::WorktreeCleanup::Off);
@@ -315,15 +320,137 @@ async fn one_pass_at_a_time_and_sizes_are_kept_between_passes() {
         serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     let entry = sizes.as_object_mut().unwrap().values_mut().next().unwrap();
     assert_eq!(entry["bytes"].as_u64(), first.rows[0].bytes);
-    // The same output is not walked again; a changed one is.
+    // The same output is not walked again for a while; a changed one is.
     entry["bytes"] = json!(7);
     std::fs::write(&file, sizes.to_string()).unwrap();
     assert_eq!(h.run(true, true).await.rows[0].bytes, Some(7));
+    h.later(8);
+    assert!(h.run(true, true).await.rows[0].bytes > Some(MIB as u64));
+    std::fs::write(&file, sizes.to_string()).unwrap();
     std::fs::write(h.wt.join("target/debug/deps/more"), "x").unwrap();
     assert!(h.run(true, true).await.rows[0].bytes > Some(MIB as u64));
     // A damaged file only costs the walk.
     std::fs::write(&file, "{").unwrap();
     assert!(h.run(true, true).await.rows[0].bytes > Some(MIB as u64));
+    h.host.shutdown().await;
+}
+
+/// A size read while a compiler cache had the file as well is no reason to keep it for ever: when the
+/// cache lets go of its copy, nothing in the worktree shows it.
+#[tokio::test]
+async fn a_remembered_small_size_does_not_keep_the_output() {
+    let h = home().await;
+    h.finish_a_run().await;
+    let copy = h.f.data.join("cache-copy");
+    std::fs::hard_link(h.wt.join("target/debug/deps/app"), &copy).unwrap();
+    h.later(25);
+    let small = h.automatic().await;
+    assert_eq!((small.removed, small.kept), (0, 1), "{small:?}");
+    assert_eq!(small.rows[0].reason, "would free too little");
+    std::fs::remove_file(&copy).unwrap();
+    // Within the time the size is remembered for.
+    let dry = h.run(true, false).await;
+    assert_eq!(dry.removed, 1, "{dry:?}");
+    assert!(dry.bytes_freed >= 3 * MIB as u64, "{dry:?}");
+    let done = h.automatic().await;
+    assert_eq!((done.removed, done.bytes_freed), (1, dry.bytes_freed));
+    h.host.shutdown().await;
+}
+
+/// What a stopped host left under a private name goes with the next real pass, and only then.
+#[tokio::test]
+async fn leftovers_of_a_stopped_host_go_with_the_next_pass() {
+    let h = home().await;
+    h.finish_a_run().await;
+    let debug = h.wt.join("target/debug");
+    let left = debug.join(format!("{}dead", super::producers::ASIDE_PREFIX));
+    std::fs::rename(debug.join("deps"), &left).unwrap();
+    std::fs::remove_dir_all(debug.join(".fingerprint")).unwrap();
+    h.later(25);
+    assert_eq!(h.run(true, false).await.removed, 1);
+    assert!(left.exists(), "a dry run leaves it");
+    assert_eq!(h.automatic().await.removed, 1);
+    assert!(!left.exists());
+    h.host.shutdown().await;
+}
+
+/// Between the plan and the removal: everything the plan relied on is read again.
+#[tokio::test]
+async fn what_changed_since_the_plan_keeps_the_output() {
+    let h = home().await;
+    h.finish_a_run().await;
+    h.later(25);
+    let git = crate::worktree::git::Git::default();
+    let plan = async || {
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        let mut found = super::find(&h.host, &git, super::clock(&h.f.data), until)
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        found.remove(0)
+    };
+    let remove = async |found: &super::Found| {
+        super::remove(&h.host, &git, found, Arc::new(AtomicBool::new(false))).await
+    };
+    let found = plan().await;
+    h.session(true);
+    assert!(remove(&found).await.is_err(), "a session opened");
+    h.session(false);
+    sh(&h.wt, &["add", "-f", "target/debug/deps/app"]);
+    assert!(remove(&found).await.is_err(), "git tracks a file in it");
+    sh(&h.wt, &["rm", "-q", "--cached", "target/debug/deps/app"]);
+    std::fs::write(h.wt.join("target/debug/deps/new"), "x").unwrap();
+    assert!(remove(&found).await.is_err(), "a build wrote to it");
+    assert!(h.built());
+    // Another GOAT app's idle thread in this worktree.
+    let found = plan().await;
+    let card = h.f.data.parent().unwrap().join(".goat2-dev/threads/thr_x");
+    std::fs::create_dir_all(&card).unwrap();
+    std::fs::write(
+        card.join("card.json"),
+        json!({"v": 1, "card": {"workspace": {"worktreePath": h.wt}}}).to_string(),
+    )
+    .unwrap();
+    assert!(remove(&found).await.is_err(), "another app's thread");
+    assert!(h.built());
+    std::fs::remove_dir_all(h.f.data.parent().unwrap().join(".goat2-dev")).unwrap();
+    // The worktree is free again as soon as the removal is over.
+    remove(&found).await.unwrap();
+    assert!(!h.built());
+    assert!(crate::worktree::lease::try_lease(&h.wt).is_some());
+    h.host.shutdown().await;
+}
+
+/// Folders whose names are not ASCII, and what the pass never takes beside them.
+#[tokio::test]
+async fn a_project_in_a_named_folder_goes_and_other_output_stays() {
+    let h = home().await;
+    h.finish_a_run().await;
+    let app = h.wt.join("앱 하나");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("Cargo.toml"), "[package]\nname = \"b\"\n").unwrap();
+    std::fs::write(
+        h.wt.join(".gitignore"),
+        "target\nnode_modules\nbuild\ndist\n",
+    )
+    .unwrap();
+    sh(&h.wt, &["add", "."]);
+    build(&app);
+    let others = ["node_modules/x/a.js", "build/intermediates/a", "dist/a.js"];
+    for other in others {
+        let path = app.join(other);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, vec![0u8; 2 * MIB]).unwrap();
+    }
+    std::fs::write(app.join("build.gradle"), "").unwrap();
+    sh(&h.wt, &["add", "."]);
+    h.later(25);
+    let done = h.automatic().await;
+    assert_eq!(done.removed, 2, "{done:?}");
+    assert!(!app.join("target/debug/deps").exists());
+    for other in others {
+        assert!(app.join(other).exists(), "{other}");
+    }
     h.host.shutdown().await;
 }
 
@@ -348,9 +475,7 @@ async fn the_schedule_runs_by_itself_and_not_where_it_is_off() {
         if on {
             eventually_true("the schedule removes the output", || !output.exists()).await;
         } else {
-            // Nothing can come later: no task was started.
-            super::start(&host);
-            assert!(!f.data.join(SIZES_FILE).exists());
+            assert!(!super::start(&host), "no task is started");
             assert!(output.exists());
         }
         assert!(wt.join("Cargo.toml").exists());

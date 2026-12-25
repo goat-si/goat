@@ -207,7 +207,9 @@ fn read_goat2_home(home: &Path, out: &mut OtherHomeBindings) {
         };
         match serde_json::from_slice::<serde_json::Value>(&bytes) {
             Ok(value) => {
-                if let Some(path) = value
+                // The thread store writes {"v", "card", "fold"}; a bare card is an older file.
+                let card = value.get("card").unwrap_or(&value);
+                if let Some(path) = card
                     .get("workspace")
                     .and_then(|w| w.get("worktreePath"))
                     .and_then(serde_json::Value::as_str)
@@ -281,6 +283,23 @@ mod tests {
         std::fs::write(
             dev.join("worktrees/managed.json"),
             serde_json::json!({"version": 1, "records": [{"worktreePath": wt, "threadId": "t"}]})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            read(&own).reason(&wt).as_deref(),
+            Some("another GOAT app on this machine uses this worktree")
+        );
+    }
+
+    #[test]
+    fn a_card_as_the_thread_store_writes_it_binds_its_worktree() {
+        let (dir, own, wt) = home();
+        let thread = dir.path().join(".goat2-dev/threads/thr_1");
+        std::fs::create_dir_all(&thread).unwrap();
+        std::fs::write(
+            thread.join("card.json"),
+            serde_json::json!({"v": 1, "card": {"workspace": {"worktreePath": wt}}, "fold": {}})
                 .to_string(),
         )
         .unwrap();

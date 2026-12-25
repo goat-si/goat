@@ -28,6 +28,8 @@ pub enum Kept {
     Changed,
     /// Removing it would free too little for a rebuild.
     Small,
+    /// Too large to read in the time given.
+    TooSlow,
     /// Holds something a build may not have made.
     Holds(&'static str),
     Stopped,
@@ -42,6 +44,7 @@ impl Kept {
             Self::UseUnknown => "could not tell whether a program uses it".into(),
             Self::Changed => "changed since it was checked".into(),
             Self::Small => "would free too little".into(),
+            Self::TooSlow => "too large to check in time".into(),
             Self::Holds(what) => format!("holds {what}"),
             Self::Stopped => "the cleanup stopped".into(),
             Self::Failed(why) => format!("could not be removed ({why})"),
@@ -119,7 +122,7 @@ pub fn survey(root: &Path, deadline: Option<Instant>) -> Result<Survey, Kept> {
             if seen > MAX_ENTRIES
                 || (seen.is_multiple_of(512) && deadline.is_some_and(|at| Instant::now() >= at))
             {
-                return Err(Kept::Holds("more than could be checked in time"));
+                return Err(Kept::TooSlow);
             }
             let name = entry.file_name();
             let name = name.to_string_lossy();
@@ -168,7 +171,8 @@ impl Locks {
     fn take(folder: &Path) -> Result<Self, Kept> {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::OpenOptionsExt;
-        let mut held = Vec::new();
+        // Each is unlocked by [Drop] from here on, also when a later one is taken.
+        let mut held = Self(Vec::new());
         for name in CARGO_LOCKS {
             let path = folder.join(name);
             let file = fs::OpenOptions::new()
@@ -185,9 +189,9 @@ impl Locks {
             if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
                 return Err(Kept::Building);
             }
-            held.push((path, file));
+            held.0.push((path, file));
         }
-        Ok(Self(held))
+        Ok(held)
     }
 
     #[cfg(not(unix))]
@@ -266,7 +270,7 @@ impl Contents {
                 // Without its fingerprints gone, Cargo would trust output that is not there.
                 Err(why) if name == FINGERPRINT => return Err(why),
                 // Not a number when time ran out: some of it was not read.
-                Err(why) if deadline.is_some_and(|at| Instant::now() >= at) => return Err(why),
+                Err(Kept::TooSlow) => return Err(Kept::TooSlow),
                 Err(why) => kept = Some(why),
             }
         }
@@ -303,6 +307,14 @@ fn put_back(parts: &[Part]) {
     }
 }
 
+/// What a removal did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removed {
+    pub freed: u64,
+    /// Why some of it is still there under a private name; the next pass takes it.
+    pub rest: Option<Kept>,
+}
+
 impl Removal<'_> {
     fn unused(&self, own: &[PathBuf]) -> Result<(), Kept> {
         let holders = (self.holders)().ok_or(Kept::UseUnknown)?;
@@ -312,13 +324,17 @@ impl Removal<'_> {
         }
     }
 
-    /// Removes the parts and answers the bytes that freed.
-    pub fn run(&self) -> Result<u64, Kept> {
+    /// Moves the parts to private names while a build or a run would wait, calls "moved", and only
+    /// then deletes them: deleting can take minutes, and nothing finds them by name any more.
+    pub fn run(&self, moved: impl FnOnce()) -> Result<Removed, Kept> {
         let folder = &self.output.folder;
         let locks = Locks::take(folder)?;
         let own = locks.paths();
         self.unused(&own)?;
-        if newest_change(self.output) != Some(self.planned) {
+        // The way to it is still made of real folders.
+        if fs::canonicalize(folder).ok().as_ref() != Some(folder)
+            || newest_change(self.output) != Some(self.planned)
+        {
             return Err(Kept::Changed);
         }
         let Contents { parts, beside, all } = Contents::read(self.output, None)?;
@@ -339,18 +355,8 @@ impl Removal<'_> {
             return Err(why);
         }
         let mut freed = Survey::default();
-        for at in 0..parts.len() {
-            if (self.stop)() {
-                put_back(&parts[at..]);
-                return Err(Kept::Stopped);
-            }
-            if let Err(error) = safe_remove_dir_all(&parts[at].aside, Some(self.worktree)) {
-                // What is left of this one is a leftover for the next pass.
-                put_back(&parts[at + 1..]);
-                return Err(Kept::Failed(error.to_string()));
-            }
-            freed.add(&parts[at].survey);
-        }
+        // Second names in the profile folder: Cargo links them again. Still under its locks, so
+        // none of them can be a new build's.
         for (path, key, link) in beside {
             let same = fs::symlink_metadata(&path).is_ok_and(|meta| {
                 let (device, inode, _) = identity(&meta);
@@ -364,6 +370,21 @@ impl Removal<'_> {
             }
         }
         drop(locks);
-        Ok(freed.frees())
+        moved();
+        let mut rest = None;
+        for part in &parts {
+            if (self.stop)() {
+                rest = Some(Kept::Stopped);
+                break;
+            }
+            match safe_remove_dir_all(&part.aside, Some(self.worktree)) {
+                Ok(()) => freed.add(&part.survey),
+                Err(error) => rest = Some(Kept::Failed(error.to_string())),
+            }
+        }
+        Ok(Removed {
+            freed: freed.frees(),
+            rest,
+        })
     }
 }

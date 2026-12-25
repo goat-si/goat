@@ -200,6 +200,9 @@ Found while building:
 
 - A lock closed by the removal stayed held while the host was starting another process (the child has a copy of the
   descriptor until it runs its own program). The removal now unlocks by name.
+- Existing defect, fixed here because D4 relies on it: worktree/other_homes.rs looked for the workspace at the top of a
+  thread's card.json, but the store writes {"v", "card", "fold"}. Idle threads of another GOAT app on the machine never
+  protected their worktree, from this pass or from the removal of whole worktrees. Its test used the wrong shape.
 - Right after a build a helper of the compiler cache can still work in the worktree. The cleanup then keeps the output
   and the next pass takes it. No idle worktree with build output on the measured host was held by any process.
 
@@ -224,11 +227,29 @@ for 2 to 6 hours once the 50 GiB limit applies. None of the Cargo output there w
 Removed or broken on purpose, one at a time, each caught: the second look after the rename, unlocking by name, keeping
 database files, leaving out our own locks.
 
+## Code review round 1 (fresh Opus 5.6 high): GO-WITH-FIXES, 0 P0, 1 P1
+
+| Finding | Resolution |
+|---|---|
+| P1-1 a remembered small size keeps output for ever once a compiler cache lets go of its copy | sizes are good for 6 hours and never refuse; the removal and a dry run read again |
+| P2-1 renames made leftovers look new | the profile folder's own time no longer counts |
+| P2-2, P2-5 time spent on sizes | half of a pass at most, 15 s per output, longest waiting first; answer within 50 s; the CLI asks again |
+| P2-3 output that cannot go pushed others out | only what may go counts, planned again after each removal or refusal |
+| P2-4 a stop half way lost the freed bytes | reported, with what is left |
+| P2-6 a run waited for the deletion | lease and locks end once the parts have private names |
+| P2-7 file work on async workers | moved to blocking threads |
+| P2-8 missing or weak tests | added; the schedule test asks whether a task was started |
+| P3-2, P3-3, P3-4, P3-5, P3-6, P3-7 | git and path checks repeated under the lease; NUL-separated check-ignore; locks unlocked on failure; freed bytes in the row; earlier totals in the error; the request ends with the host |
+| P3-1, P3-8, P3-9 | see Open Gaps |
+
 ## Open Gaps
 
 - NOT RUN: macOS and Windows builds and tests, SwiftPM output made by a real build, a removal on live data.
 - The architect consultation of the internal loop was not used; the independent plan audit covers this plan.
 - Gradle output of idle worktrees stays until the worktree goes. SwiftPM output may stay when its index holds a database file.
+- P3-1: a process of the same user that hides its files (an SSH agent) is not seen, as in the existing reclaimer.
+- P3-8: a file linked between two listed build folders counts in neither row of the inventory.
+- P3-9: the breakdown's details are a second bounded walk, so the command can take twice its time limit.
 - Open files of other users (root, containers) cannot be read. Their Cargo builds still show through the lock files.
 - Existing, not changed here: whole-worktree removal uses `worktree/handles.rs`, which misses non-ASCII paths under a C locale (N2).
 - Sizes come from one Linux host. macOS was read in code only.

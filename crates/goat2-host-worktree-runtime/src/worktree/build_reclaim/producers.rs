@@ -168,15 +168,16 @@ pub fn find(worktree: &Path, manifests: &[String]) -> Vec<Output> {
     found
 }
 
-/// The newest change in the top levels of an output: its folder, its lock files, each part and what
-/// lies directly in a part. A build writes there. None when a part cannot be read.
+/// The newest change in the top levels of an output: its lock files, each part and what lies directly
+/// in a part. A build writes there. Not the folder that holds the parts: this cleanup itself renames
+/// in it, and what it left would look new. None when a part cannot be read.
 pub fn newest_change(output: &Output) -> Option<SystemTime> {
     let changed = |path: &Path| {
         fs::symlink_metadata(path)
             .and_then(|meta| meta.modified())
             .ok()
     };
-    let mut newest = changed(&output.folder)?;
+    let mut newest = SystemTime::UNIX_EPOCH;
     for lock in CARGO_LOCKS {
         if let Some(at) = changed(&output.folder.join(lock)) {
             newest = newest.max(at);

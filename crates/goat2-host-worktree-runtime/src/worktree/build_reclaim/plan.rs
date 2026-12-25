@@ -45,34 +45,60 @@ impl Why {
     }
 }
 
-/// The items that go, oldest first, by their place in "items".
-pub fn choose(items: &[Item], policy: &Policy) -> Vec<(usize, Why)> {
-    let mut order: Vec<usize> = (0..items.len()).collect();
-    order.sort_by(|a, b| items[*b].idle.cmp(&items[*a].idle).then(a.cmp(b)));
-    let floor = |item: &Item| if item.seen { MIN_IDLE } else { MIN_IDLE_UNSEEN };
-    let is_old = |item: &Item| item.idle >= policy.after.max(floor(item));
-    let mut left = items
-        .iter()
-        .filter(|item| !is_old(item))
-        .filter_map(|item| item.bytes)
-        .fold(0u64, u64::saturating_add);
-    let over = policy.budget.is_some_and(|budget| left > budget);
-    let goal = policy.budget.map_or(u64::MAX, |budget| budget / 5 * 4);
-    let mut chosen = Vec::new();
-    for at in order {
-        let item = &items[at];
-        if is_old(item) {
-            chosen.push((at, Why::Idle));
-        } else if item.idle >= floor(item) {
-            match item.bytes {
-                Some(bytes) if over && left > goal => {
-                    left = left.saturating_sub(bytes);
-                    chosen.push((at, Why::OverBudget));
-                }
-                _ if item.disk_low => chosen.push((at, Why::DiskLow)),
-                _ => {}
-            }
+/// Hands out the items that go, oldest first, one at a time: what a removal really did changes
+/// what the size limit still asks for.
+pub struct Planner {
+    policy: Policy,
+    left: Vec<Option<Item>>,
+    /// Over the limit, and not yet down to four fifths of it.
+    trimming: bool,
+}
+
+impl Planner {
+    pub fn new(items: Vec<Option<Item>>, policy: Policy) -> Self {
+        Self {
+            policy,
+            left: items,
+            trimming: false,
         }
     }
-    chosen
+
+    fn floor(item: &Item) -> Duration {
+        if item.seen { MIN_IDLE } else { MIN_IDLE_UNSEEN }
+    }
+
+    /// The place of the next item and why it goes. Whether it went or stayed, it is not offered
+    /// again and no longer counts: what cannot go must not push others out.
+    pub fn next(&mut self) -> Option<(usize, Why)> {
+        let mut waiting: Vec<(usize, Item)> = self
+            .left
+            .iter()
+            .enumerate()
+            .filter_map(|(at, item)| item.map(|item| (at, item)))
+            // Output that may not go yet counts nothing towards the limit either.
+            .filter(|(_, item)| item.idle >= Self::floor(item))
+            .collect();
+        waiting.sort_by(|(a, x), (b, y)| y.idle.cmp(&x.idle).then(a.cmp(b)));
+        let after = self.policy.after;
+        let is_old = |item: &Item| item.idle >= after.max(Self::floor(item));
+        if let Some(budget) = self.policy.budget {
+            let held = waiting
+                .iter()
+                .filter(|(_, item)| !is_old(item))
+                .filter_map(|(_, item)| item.bytes)
+                .fold(0u64, u64::saturating_add);
+            self.trimming = held > budget || (self.trimming && held > budget / 5 * 4);
+        }
+        let next = waiting.iter().find_map(|(at, item)| {
+            if is_old(item) {
+                Some((*at, Why::Idle))
+            } else if self.trimming && item.bytes.is_some() {
+                Some((*at, Why::OverBudget))
+            } else {
+                item.disk_low.then_some((*at, Why::DiskLow))
+            }
+        })?;
+        self.left[next.0] = None;
+        Some(next)
+    }
 }

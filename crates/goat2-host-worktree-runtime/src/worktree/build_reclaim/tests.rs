@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use goat2_host_core::diagnostics::reclaim::{Holder, holders};
 
-use super::plan::{Item, MIN_IDLE, Policy, Why, choose};
+use super::plan::{Item, MIN_IDLE, Planner, Policy, Why};
 use super::producers::{ASIDE_PREFIX, Output, Tool, find, newest_change};
-use super::remove::{Kept, Removal, survey};
+use super::remove::{Kept, Removal, Removed, survey};
 
 const TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n# made by cargo\n";
 const MIB: usize = 1024 * 1024;
@@ -82,7 +82,17 @@ fn remove_with(
         holders,
         stop,
     }
-    .run()
+    .run(|| {})
+    .map(|removed| {
+        assert_eq!(removed.rest, None);
+        removed.freed
+    })
+}
+
+/// Everything that goes, in order, when every removal works.
+fn choose(items: &[Item], policy: &Policy) -> Vec<(usize, Why)> {
+    let mut planner = Planner::new(items.iter().copied().map(Some).collect(), *policy);
+    std::iter::from_fn(|| planner.next()).collect()
 }
 
 fn remove(root: &Path, output: &Output) -> Result<u64, Kept> {
@@ -365,37 +375,85 @@ fn a_build_since_the_plan_keeps_it() {
         holders: &nobody,
         stop: &|| false,
     }
-    .run();
+    .run(|| {});
     assert_eq!(kept, Err(Kept::Changed));
     untouched(&t.root);
 }
 
 #[test]
-fn a_stop_puts_back_what_is_left_and_the_next_pass_clears_leftovers() {
+fn a_stop_half_way_says_what_it_freed_and_the_rest_is_due_at_once() {
     let t = tree();
+    put(&t.root.join("target/debug/.fingerprint/app-1/big"), 2 * MIB);
     let output = only(&t.root);
+    let planned = newest_change(&output).unwrap();
     // Stops once the first part (the fingerprints) is gone.
     let asked = Cell::new(0);
-    let stop = || {
-        asked.set(asked.get() + 1);
-        asked.get() > 2
+    let moved = Cell::new(false);
+    let removed = Removal {
+        worktree: &t.root,
+        output: &output,
+        planned,
+        at_least: MIB as u64,
+        holders: &nobody,
+        stop: &|| {
+            asked.set(asked.get() + 1);
+            asked.get() > 2
+        },
+    }
+    .run(|| {
+        // The lease ends here: nothing has its name any more, and a build may start.
+        assert!(!output.folder.join("deps").exists());
+        assert!(!output.folder.join(".fingerprint").exists());
+        assert_eq!(asides(&output), 3);
+        moved.set(true);
+    });
+    let Ok(Removed { freed, rest }) = removed else {
+        panic!("{removed:?}");
     };
-    let kept = remove_with(&t.root, &output, &nobody, &stop);
-    assert_eq!(kept, Err(Kept::Stopped));
-    assert!(!output.folder.join(".fingerprint").exists());
-    assert!(output.folder.join("deps/app-1").exists());
-    assert_eq!(asides(&output), 0);
-    // A host that died while a part was aside.
-    fs::rename(
-        output.folder.join("deps"),
-        output.folder.join(format!("{ASIDE_PREFIX}dead")),
-    )
-    .unwrap();
+    let two = 2 * MIB as u64;
+    assert!((two..two + MIB as u64 / 2).contains(&freed), "{freed}");
+    assert_eq!((rest, moved.get()), (Some(Kept::Stopped), true));
+    assert_eq!(asides(&output), 2);
+    // What is left does not look new, so the next pass takes it.
     let output = only(&t.root);
-    assert_eq!(output.leftovers.len(), 1);
+    assert_eq!((output.parts.len(), output.leftovers.len()), (0, 2));
+    assert!(newest_change(&output).unwrap() <= planned);
     remove(&t.root, &output).unwrap();
     assert_eq!(asides(&output), 0);
     assert!(t.root.join("target/debug/mine.txt").exists());
+    assert!(find(&t.root, &manifests(&["Cargo.toml"])).is_empty());
+}
+
+#[test]
+fn parts_that_went_back_do_not_look_new() {
+    let t = tree();
+    let output = only(&t.root);
+    let planned = newest_change(&output).unwrap();
+    let looks = Cell::new(0);
+    let late = || {
+        looks.set(looks.get() + 1);
+        let found = (looks.get() > 1).then(|| Holder {
+            pid: Some(1),
+            path: t.root.join("src/main.rs"),
+        });
+        Some(found.into_iter().collect())
+    };
+    let kept = remove_with(&t.root, &output, &late, &|| false);
+    assert_eq!(kept, Err(Kept::InUse));
+    assert_eq!(newest_change(&output), Some(planned));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_target_swapped_for_a_link_after_the_plan_is_not_touched() {
+    let t = tree();
+    let output = only(&t.root);
+    let outside = t.root.parent().unwrap().join("outside");
+    fs::rename(t.root.join("target"), &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, t.root.join("target")).unwrap();
+    assert_eq!(remove(&t.root, &output), Err(Kept::Changed));
+    assert!(outside.join("debug/deps/app-1").exists());
+    assert_eq!(asides(&output), 0);
 }
 
 #[cfg(unix)]
@@ -485,6 +543,9 @@ fn age_budget_and_a_low_disk_choose_the_oldest_first() {
         [(2, Why::OverBudget), (3, Why::OverBudget)]
     );
     assert_eq!(choose(&items, &policy(Some(90))), []);
+    // Output that may not go yet pushes nothing else out.
+    let items = [item(1, 100), item(3, 10)];
+    assert_eq!(choose(&items, &policy(Some(50))), []);
     // What goes for its age does not count against the others.
     let items = [item(30, 60), item(5, 40)];
     assert_eq!(choose(&items, &policy(Some(50))), [(0, Why::Idle)]);
@@ -510,4 +571,18 @@ fn unseen_builds_wait_a_day_and_unknown_sizes_only_age() {
     assert_eq!(choose(&[unknown], &policy(Some(1))), []);
     unknown.idle = Duration::from_secs(25 * 3600);
     assert_eq!(choose(&[unknown], &policy(Some(1))), [(0, Why::Idle)]);
+}
+
+#[test]
+fn output_that_cannot_go_no_longer_pushes_the_others_out() {
+    // 80 GB over a limit of 50, but the oldest is refused: 45 are left, which is within it.
+    let items = vec![Some(item(9, 35)), Some(item(5, 25)), Some(item(3, 20))];
+    let mut planner = Planner::new(items, policy(Some(50)));
+    assert_eq!(planner.next(), Some((0, Why::OverBudget)));
+    // Once over the limit it goes on to four fifths of it.
+    assert_eq!(planner.next(), Some((1, Why::OverBudget)));
+    assert_eq!(planner.next(), None);
+    // One known to be in use from the start is never offered nor counted.
+    let items = vec![None, Some(item(5, 25)), Some(item(3, 20))];
+    assert_eq!(Planner::new(items, policy(Some(50))).next(), None);
 }

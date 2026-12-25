@@ -16,6 +16,8 @@ use crate::cli::client::HostClient;
 const HOST_PASS_TIMEOUT: Duration = Duration::from_secs(180);
 /// Host passes asked at most (each one makes progress or the loop stops).
 const MAX_HOST_PASSES: usize = 100;
+/// Passes in a row that removed nothing but had output left: the first ones may only read sizes.
+const MAX_IDLE_PASSES: usize = 3;
 
 pub async fn execute(data_dir: &Path, dry_run: bool, yes: bool) -> CliOutcome {
     match Store::lock_held(data_dir) {
@@ -36,6 +38,7 @@ pub async fn execute(data_dir: &Path, dry_run: bool, yes: bool) -> CliOutcome {
     let look = !yes;
     let mut total: Option<BuildOutputCleanup> = None;
     let mut failed = None;
+    let mut idle = 0usize;
     for _ in 0..MAX_HOST_PASSES {
         let req_id = client.next_id("build-outputs");
         let frame = ClientFrame::CompactStorage {
@@ -50,7 +53,7 @@ pub async fn execute(data_dir: &Path, dry_run: bool, yes: bool) -> CliOutcome {
             .await;
         let pass = match answer {
             Err(err) => {
-                failed = Some(explain(err, look));
+                failed = Some(with_earlier(explain(err, look), total.as_ref()));
                 break;
             }
             Ok(value) => value
@@ -64,7 +67,8 @@ pub async fn execute(data_dir: &Path, dry_run: bool, yes: bool) -> CliOutcome {
             ));
             break;
         };
-        let again = !look && pass.remaining > 0 && pass.removed > 0;
+        idle = if pass.removed > 0 { 0 } else { idle + 1 };
+        let again = !look && pass.remaining > 0 && idle < MAX_IDLE_PASSES;
         total = Some(match total {
             None => *pass,
             Some(sum) => merge(sum, *pass),
@@ -97,6 +101,22 @@ fn explain(error: CliOutcome, look: bool) -> CliOutcome {
             )
         }
         _ => error,
+    }
+}
+
+/// A failure after passes that did remove something says so.
+fn with_earlier(error: CliOutcome, earlier: Option<&BuildOutputCleanup>) -> CliOutcome {
+    match (error, earlier) {
+        (CliOutcome::Error { code, message, .. }, Some(done)) if done.removed > 0 => {
+            CliOutcome::error(
+                code,
+                format!(
+                    "{message} (before that, {} build output(s) were removed and {} bytes freed)",
+                    done.removed, done.bytes_freed
+                ),
+            )
+        }
+        (error, _) => error,
     }
 }
 
@@ -281,6 +301,26 @@ mod tests {
             code(explain(error("not_available"), false)),
             "not_available"
         );
+    }
+
+    #[test]
+    fn a_late_failure_keeps_what_was_done() {
+        let error = || CliOutcome::error("timeout", "no answer");
+        let text = |outcome: CliOutcome| match outcome {
+            CliOutcome::Error { code, message, .. } => format!("{code}: {message}"),
+            other => panic!("{other:?}"),
+        };
+        let late = text(with_earlier(error(), Some(&cleanup(2, 700, 1))));
+        assert!(
+            late.starts_with("timeout: no answer") && late.contains("700 bytes"),
+            "{late}"
+        );
+        for earlier in [None, Some(cleanup(0, 0, 1))] {
+            assert_eq!(
+                text(with_earlier(error(), earlier.as_ref())),
+                "timeout: no answer"
+            );
+        }
     }
 
     #[tokio::test]
