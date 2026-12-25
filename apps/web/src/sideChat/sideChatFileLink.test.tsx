@@ -4,7 +4,8 @@
 // no mounted panel while it is a tab, so a write there is a click that does nothing.
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi, beforeAll } from "vitest";
+import { TIMELINE_PARTS } from "../components/chat/deferredTimelineParts.tsx";
 import { ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { LogLine, ThreadCard } from "@goat2/contracts-rs";
@@ -24,6 +25,9 @@ import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelSt
 import { rememberSavedArtifact } from "../artifacts/savedArtifacts.ts";
 import { V1I18n } from "../surfaces.ts";
 import { V1ThreadTimeline } from "../timeline/V1ThreadTimeline.tsx";
+
+// Loaded ahead, as the idle page does (markdownPrewarm.ts).
+beforeAll(async () => { await Promise.all(TIMELINE_PARTS.map((part) => part.preload())); });
 
 vi.mock("@legendapp/list/react", () => ({
   LegendList: (props: {

@@ -5,6 +5,7 @@ import type { FileDiffMetadata } from "@pierre/diffs";
 import { DiffWorkerPoolProvider } from "../DiffWorkerPoolProvider.tsx";
 import { DIFF_SURFACE_THEME_UNSAFE_CSS, resolveDiffThemeName } from "../../lib/diffRendering.ts";
 import { PREFERRED_HIGHLIGHTER } from "../../lib/syntaxHighlighting.ts";
+import "../../i18n/groups/mediaView.ts";
 
 export default function FileChangeInlineDiffCode(props: {
   readonly file: FileDiffMetadata;

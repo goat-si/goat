@@ -1,7 +1,6 @@
 // What the needs-you dock draws inside its drawer, one chunk (#7115): a page never opens with a request, since a request
 // counts only once its thread caught up with the host. The hook keeps every decision (what is active, whether the input
-// takes text, what a submit sends), and the drawer with its queue header, which names the request, is there at once; the
-// panel follows. When the chunk did not load, the drawer says so with a retry, so a request is never invisible.
+// takes text, what a submit sends), and the drawer with its queue header is there at once; the panel follows. When the chunk did not load, the drawer says so with a retry, so a request is never invisible.
 // markdownPrewarm.ts loads the chunk when the page is idle.
 import type { ComponentProps, ComponentType } from "react";
 import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
