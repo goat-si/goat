@@ -51,6 +51,7 @@ import {
 } from "./components/ui/select";
 import { Switch } from "./components/ui/switch";
 import { Textarea } from "./components/ui/textarea";
+import { confirmWithDialogFallback } from "./confirmDialog.ts";
 import { randomUUID } from "./lib/utils";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { McpOAuthRow, useCopyStatus } from "./McpOAuthRow";
@@ -592,6 +593,18 @@ function McpServerDialog({
   // Another machine: its command, arguments, URL and secret values are entered there (they can hold credentials).
   const ownMachineOnly = secretsStayOn !== undefined;
   const [error, setError] = useState<string | null>(null);
+  const [opened] = useState(() => JSON.stringify([draft, entriesByTransport]));
+
+  // What is entered here can hold credentials, so it is kept nowhere else: closing by Escape or a click outside asks.
+  const leave = async () => {
+    if (pending) return;
+    if (!removedElsewhere && JSON.stringify([draft, entriesByTransport]) !== opened && !(await confirmWithDialogFallback(t("settings.skillsMcp.dialog.discardConfirm"), {
+      variant: "destructive",
+      initialFocus: "cancel",
+      labels: { confirm: t("settings.skillsMcp.dialog.discard"), cancel: t("settings.skillsMcp.dialog.keepEditing") },
+    }))) return;
+    onClose();
+  };
 
   const change = (patch: Partial<McpDraft>) => {
     setError(null);
@@ -617,7 +630,7 @@ function McpServerDialog({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open) void leave();
       }}
     >
       <DialogPopup>

@@ -4,6 +4,8 @@ import type { Project, ProjectScript, ProjectScriptIcon } from "@goat2/contracts
 import { useWebT } from "../../i18n/index.ts";
 import { INK, MUTED, text } from "../../providers/ui.tsx";
 import { confirmDialog } from "../../surfaces.ts";
+import { KeptTextChanged } from "../../ui-state/KeptTextChanged.tsx";
+import { keptPlace, useKeptText } from "../../ui-state/keptText.ts";
 import {
   draftFromProjectScript,
   emptyScriptDraft,
@@ -56,6 +58,9 @@ function ScriptTypeGlyph({ icon }: { readonly icon: ProjectScriptIcon }) {
   }
 }
 
+const NEW_SCRIPT = "";
+type KeptScripts = Readonly<Record<string, { readonly draft: ScriptDraft; readonly base: string }>>;
+
 export function ProjectScriptsCard({
   project,
   allScriptIds,
@@ -70,26 +75,36 @@ export function ProjectScriptsCard({
   readonly onSaveRepositoryActions: (enabled: boolean) => Promise<void>;
 }) {
   const webT = useWebT();
-  const [editorMode, setEditorMode] = useState<"closed" | "add" | { readonly editId: string }>("closed");
-  const [draft, setDraft] = useState<ScriptDraft>(emptyScriptDraft);
+  // What was entered per script ("" is the new one), and what the script was then. The editor opens on it again.
+  const [kept, keep] = useKeptText<KeptScripts>(keptPlace("project-scripts", project.id));
+  const [target, setTarget] = useState<string | null>(() => Object.keys(kept ?? {}).at(-1) ?? null);
   const [validationError, setValidationError] = useState<string | null>(null);
 
-  const editingId = typeof editorMode === "object" ? editorMode.editId : null;
-
-  const openAdd = () => {
-    setDraft(emptyScriptDraft());
-    setValidationError(null);
-    setEditorMode("add");
+  const editingId = target === null || target === NEW_SCRIPT ? null : target;
+  const editorMode = target === null ? "closed" : "open";
+  const edited = editingId === null ? undefined : project.scripts.find((script) => script.id === editingId);
+  const start = edited ? draftFromProjectScript(edited) : emptyScriptDraft();
+  const base = JSON.stringify(start);
+  const keptScript = target === null ? undefined : kept?.[target];
+  const draft = keptScript?.draft ?? start;
+  const newer = !busy && edited !== undefined && keptScript !== undefined && keptScript.base !== base;
+  const setDraft = (change: (current: ScriptDraft) => ScriptDraft) => {
+    if (target === null) return;
+    keep((all) => ({ ...all, [target]: { draft: change(all?.[target]?.draft ?? start), base: all?.[target]?.base ?? base } }));
   };
+  const forget = (id: string) => keep((all) => {
+    const { [id]: _gone, ...rest } = all ?? {};
+    return Object.keys(rest).length > 0 ? rest : undefined;
+  });
 
-  const openEdit = (script: ProjectScript) => {
-    setDraft(draftFromProjectScript(script));
+  const openEditor = (id: string) => {
     setValidationError(null);
-    setEditorMode({ editId: script.id });
+    setTarget(id);
   };
 
   const closeEditor = () => {
-    setEditorMode("closed");
+    if (target !== null) forget(target);
+    setTarget(null);
     setValidationError(null);
   };
 
@@ -116,7 +131,9 @@ export function ProjectScriptsCard({
     if (!confirmed) return;
     const nextScripts = project.scripts.filter((item) => item.id !== script.id);
     const saved = await onSaveScripts(nextScripts, webT("settings.projects.scripts.removeFailed", { name: script.name }));
-    if (saved && editingId === script.id) closeEditor();
+    if (!saved) return;
+    forget(script.id);
+    if (editingId === script.id) setTarget(null);
   };
 
   const setupOwner = draft.runOnWorktreeCreate
@@ -139,7 +156,7 @@ export function ProjectScriptsCard({
             <button
               type="button"
               disabled={busy}
-              onClick={openAdd}
+              onClick={() => openEditor(NEW_SCRIPT)}
               style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
             >
               {webT("settings.projects.scripts.add")}
@@ -194,7 +211,7 @@ export function ProjectScriptsCard({
                       type="button"
                       aria-label={webT("settings.projects.scripts.editAria", { name: script.name })}
                       disabled={busy}
-                      onClick={() => openEdit(script)}
+                      onClick={() => openEditor(script.id)}
                       style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
                     >
                       {webT("settings.projects.scripts.edit")}
@@ -424,6 +441,7 @@ export function ProjectScriptsCard({
             </p>
           )}
 
+          {newer ? <KeptTextChanged onUseNew={() => { if (target !== null) forget(target); }} /> : null}
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
             <button
               type="button"
@@ -439,7 +457,7 @@ export function ProjectScriptsCard({
               onClick={() => void saveDraft()}
               style={{ ...PRIMARY_BUTTON, ...disabledStyle(busy) }}
             >
-              {editingId ? webT("settings.projects.scripts.save") : webT("settings.projects.scripts.add")}
+              {editingId ? webT(newer ? "common.keptTextReplace" : "settings.projects.scripts.save") : webT("settings.projects.scripts.add")}
             </button>
           </div>
         </div>

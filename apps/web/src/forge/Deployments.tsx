@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { keptPlace, useKeptText } from "../ui-state/keptText.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { Button } from "../components/ui/button";
 import { AlertDialog, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogPopup, AlertDialogTitle } from "../components/ui/alert-dialog";
@@ -28,7 +29,9 @@ function httpsUrl(value: string | null): string | undefined {
   }
 }
 
-export function Deployments({ load, review, disabled = false, uncertain, message }: {
+export function Deployments({ place = "", load, review, disabled = false, uncertain, message }: {
+  /** The pull request these are for: a comment in work waits for it. */
+  place?: string;
   load: () => Promise<Page>;
   review?: Review | undefined;
   disabled?: boolean;
@@ -40,7 +43,7 @@ export function Deployments({ load, review, disabled = false, uncertain, message
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
   const [selected, setSelected] = useState<{ runId: number; environmentId: number; name: string; state: "approved" | "rejected" } | null>(null);
-  const [comment, setComment] = useState("");
+  const [comment = "", setComment] = useKeptText<string>(keptPlace("deployment-review", place, selected?.runId, selected?.environmentId, selected?.state));
   const [submitted, setSubmitted] = useState(false);
   const refresh = () => {
     setLoading(true);
@@ -48,7 +51,6 @@ export function Deployments({ load, review, disabled = false, uncertain, message
     void load().then(setData, () => setError(true)).finally(() => setLoading(false));
   };
   const choose = (runId: number, environment: { id: number; name: string }, state: "approved" | "rejected") => {
-    setComment("");
     setSubmitted(false);
     setSelected({ runId, environmentId: environment.id, name: environment.name, state });
   };
@@ -88,11 +90,11 @@ export function Deployments({ load, review, disabled = false, uncertain, message
         </label>
         {uncertain ? <p role="alert" className="px-6 pb-4 text-xs text-warning-foreground">{uncertain}</p> : submitted && message ? <p role="alert" className="px-6 pb-4 text-xs text-destructive">{message}</p> : null}
         <AlertDialogFooter>
-          <Button variant="outline" disabled={disabled} onClick={() => setSelected(null)}>{t("settings.archived.cancel")}</Button>
+          <Button variant="outline" disabled={disabled} onClick={() => { setComment(undefined); setSelected(null); }}>{t("settings.archived.cancel")}</Button>
           <Button disabled={disabled || !!uncertain} onClick={() => {
             if (!selected || !review) return;
             setSubmitted(true);
-            void review(selected.runId, [selected.environmentId], selected.state, comment).then((ok) => { if (ok) { setSelected(null); refresh(); } });
+            void review(selected.runId, [selected.environmentId], selected.state, comment).then((ok) => { if (ok) { setComment(undefined); setSelected(null); refresh(); } });
           }}>{selected?.state === "approved" ? t("pullRequestPanel.deploymentsConfirmApprove") : t("pullRequestPanel.deploymentsConfirmReject")}</Button>
         </AlertDialogFooter>
       </AlertDialogPopup>

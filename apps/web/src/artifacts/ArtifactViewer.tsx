@@ -11,6 +11,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import { consumeEscape, escapeOwnedAbove, isNonBlockingOverlay, MODAL_SELECTOR } from "../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
+import { keptPlace, unlessChanged, useKeptText } from "../ui-state/keptText.ts";
 import { ArtifactFrame } from "./ArtifactFrame.tsx";
 import { deleteArtifact, getArtifact, markArtifactOpened, readArtifactText, renameArtifact, restoreArtifactVersion, saveArtifactToWorkspace, setArtifactStarred, setArtifactVersionPinned, updateArtifactText, useArtifactsFeed, type ArtifactDetail, type ArtifactRef } from "./api.ts";
 import { servesArtifactLibrary } from "../host/artifacts.ts";
@@ -24,6 +25,8 @@ import { clearArtifactPaletteTarget, setArtifactPaletteTarget, type ArtifactPale
 import { ArtifactCanvas } from "./ArtifactCanvas.tsx";
 import { artifactCodeLanguage, artifactLineCount, comparesVisually } from "./artifactPresentation.ts";
 import "./artifacts.css";
+
+interface ArtifactDraft { readonly text: string; /** The version it began from. */ readonly base: number }
 
 export type ArtifactViewerTab = "preview" | "code" | "diff";
 /** Preview width of an HTML artifact: the pane's own width, or a phone's (390 px) centered in it. */
@@ -137,7 +140,13 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const [selected, setSelected] = useState<number | null>(props.initialVersion ?? null);
   // Retry after the owning machine was out of reach: every read runs again.
   const [attempt, setAttempt] = useState(0);
-  const [tab, setTab] = useState<ArtifactViewerTab>("preview");
+  // An edit waits for its artifact while the viewer shows another one or is closed; it opens on it again. Until something
+  // is typed the opened text is only this viewer's.
+  const [keptDraft, keepDraftText] = useKeptText<ArtifactDraft>(keptPlace("artifact", artifact.machine?.nodeId, artifact.artifactId));
+  const [openedDraft, setOpenedDraft] = useState<ArtifactDraft | null>(null);
+  const draft = keptDraft ?? openedDraft;
+  const setDraft = (next: ArtifactDraft | null) => { keepDraftText(undefined); setOpenedDraft(next); };
+  const [tab, setTab] = useState<ArtifactViewerTab>(keptDraft ? "code" : "preview");
   const [viewport, setViewport] = useState<ArtifactViewport>("desktop");
   const [compareMode, setCompareMode] = useState<ArtifactCompareMode>("lines");
   const [base, setBase] = useState<number | null>(null);
@@ -149,7 +158,6 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const [deletedLocally, setDeletedLocally] = useState(false);
   const [busy, setBusy] = useState(false);
   const [starOverride, setStarOverride] = useState<boolean | null>(null);
-  const [draft, setDraft] = useState<{ readonly text: string; readonly base: number } | null>(null);
   const [conflict, setConflict] = useState(false);
   const [latestText, setLatestText] = useState<string | null>(null);
   const [latestBase, setLatestBase] = useState<number | null>(null);
@@ -177,17 +185,18 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const liveVersion = record?.latestVersion ?? null;
   // The artifact is named by its id and machineKey: a new object for the same artifact reads nothing again.
   const artifactRef = useLatestRef(artifact);
+  const keptDraftRef = useLatestRef(keptDraft);
 
   // oxlint-disable-next-line goat/react-effect-budget -- A feed update supersedes the optimistic star shown after a command.
   useEffect(() => { setStarOverride(null); }, [record?.starred, artifact.artifactId, machineKey]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Never carry a draft or delete confirmation into another artifact.
   useEffect(() => {
-    setDraft(null); setConflict(false); setLatestText(null); setLatestBase(null); setRenameDraft(null); setRenameError(null);
+    setOpenedDraft(null); if (keptDraftRef.current) setTab("code"); setConflict(false); setLatestText(null); setLatestBase(null); setRenameDraft(null); setRenameError(null);
     setDeletedLocally(false); setNotice(null); setWorkspacePath(null); setOverwrite(false); setMoreOpen(false);
     if (moreMenuRef.current) moreMenuRef.current.open = false;
     updateKey.current = null; deleteKey.current = null; workspaceKey.current = null;
-  }, [artifact.artifactId, machineKey]);
+  }, [artifact.artifactId, machineKey, keptDraftRef]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Dismiss the More <details> menu on outside pointerdown and IME-safe Escape with summary focus restoration.
   useEffect(() => {
@@ -351,7 +360,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
     setBusy(false);
     if (answer.ok) {
       setDetail((d) => d ? { artifact: answer.value.artifact, versions: [answer.value.version, ...d.versions] } : d);
-      setDraft(null); setConflict(false); setLatestText(null); setLatestBase(null); setSelected(null); updateKey.current = null;
+      keepDraftText(unlessChanged(keptDraft)); setOpenedDraft(null); setConflict(false); setLatestText(null); setLatestBase(null); setSelected(null); updateKey.current = null;
     } else if (answer.reason === "version_conflict") { setConflict(true); setLatestText(null); updateKey.current = null; }
     else setNotice(answer.message);
   };
@@ -373,7 +382,8 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   };
   const keepDraft = () => {
     if (latestBase === null) return;
-    setDraft((d) => d ? { ...d, base: latestBase } : d);
+    keepDraftText((d) => d && { ...d, base: latestBase });
+    setOpenedDraft((d) => d && { ...d, base: latestBase });
     setConflict(false); setLatestText(null); setLatestBase(null); updateKey.current = null;
   };
   const sourceAction = async (action: "copy" | "download") => {
@@ -478,7 +488,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
         </div>
         <pre>{latestText}</pre>
       </div> : null}
-      <textarea data-artifact-draft="" aria-label={webT("artifacts.actions.edit")} spellCheck={false} value={draft.text} onChange={(e) => { setDraft({ ...draft, text: e.target.value }); updateKey.current = null; }} />
+      <textarea data-artifact-draft="" aria-label={webT("artifacts.actions.edit")} spellCheck={false} value={draft.text} onChange={(e) => { keepDraftText({ ...draft, text: e.target.value }); updateKey.current = null; }} />
     </div>;
   } else if (!text) body = <div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.loading")}</div>;
   else if ("error" in text) body = <div className="artifact-viewer-empty" role="alert">{text.error}</div>;

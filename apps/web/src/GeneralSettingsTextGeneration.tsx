@@ -1,5 +1,5 @@
 import { HostErrorText } from "./i18n/HostErrorText";
-import { useState, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import { useWebT } from "./i18n/index.ts";
 import {
   SettingResetButton,
@@ -26,6 +26,8 @@ import {
 } from "./generalSettingsHost";
 import { ModelChip } from "./providers/ModelChip.tsx";
 import { RemoteProvidersScope } from "./providers/RemoteProvidersScope.tsx";
+import { KeptTextChanged } from "./ui-state/KeptTextChanged.tsx";
+import { keptPlace, useKeptEdit } from "./ui-state/keptText.ts";
 
 export interface GeneralSettingsModelPickerSlotProps {
   readonly selection: {
@@ -182,6 +184,12 @@ function SourceControlWritingRows({ host }: { readonly host: HostGeneralSettings
     custom: webT("settings.general.sourceControl.description.custom"),
   };
   const disabled = host.status !== "live";
+  const edit = useKeptEdit(keptPlace("commit-style-instructions", host.remoteMachine?.nodeId), disabled ? null : instructions);
+  const saveInstructions = async () => {
+    const next = edit.text.trim();
+    if (next === instructions) { edit.drop(); return; }
+    if ((await host.save("sourceControlCustomInstructions", { sourceControlCustomInstructions: next })).ok) edit.saved(edit.text);
+  };
   return <>
     <SettingsRow id="source-control-writing-style" title={webT("settings.general.sourceControl.title")} description={descriptions[style]} status={host.errors.sourceControlWritingStyle ? <span role="alert">{host.errors.sourceControlWritingStyle}</span> : null} control={
       <Select value={style} disabled={disabled || host.saving.sourceControlWritingStyle === true} onValueChange={(value) => {
@@ -193,10 +201,7 @@ function SourceControlWritingRows({ host }: { readonly host: HostGeneralSettings
         </SelectPopup>
       </Select>
     } />
-    {style === "custom" ? <div className="mt-3 max-w-2xl pb-3.5"><Textarea key={instructions} defaultValue={instructions} disabled={disabled || host.saving.sourceControlCustomInstructions === true} aria-label={webT("settings.general.sourceControl.customAria")} rows={4} placeholder={webT("settings.general.sourceControl.customPlaceholder")} onBlur={(event) => {
-      const next = event.currentTarget.value.trim();
-      if (next !== instructions) void host.save("sourceControlCustomInstructions", { sourceControlCustomInstructions: next });
-    }} />{host.errors.sourceControlCustomInstructions ? <span role="alert">{host.errors.sourceControlCustomInstructions}</span> : null}</div> : null}
+    {style === "custom" ? <div className="mt-3 max-w-2xl pb-3.5"><Textarea value={edit.text} onChange={(event) => edit.write(event.target.value)} disabled={disabled || host.saving.sourceControlCustomInstructions === true} aria-label={webT("settings.general.sourceControl.customAria")} rows={4} placeholder={webT("settings.general.sourceControl.customPlaceholder")} onBlur={() => { if (edit.edited && !edit.newer) void saveInstructions(); }} />{edit.newer ? <div className="mt-2"><KeptTextChanged disabled={host.saving.sourceControlCustomInstructions === true} onUseNew={edit.drop} onReplace={() => void saveInstructions()} /></div> : null}{host.errors.sourceControlCustomInstructions ? <span role="alert">{host.errors.sourceControlCustomInstructions}</span> : null}</div> : null}
     <SettingsRow id="follow-change-request-templates" title={webT("settings.general.sourceControl.templatesTitle")} description={webT("settings.general.sourceControl.templatesDescription")} status={host.errors.followChangeRequestTemplates ? <span role="alert">{host.errors.followChangeRequestTemplates}</span> : null} control={<Switch aria-label={webT("settings.general.sourceControl.templatesTitle")} checked={templates} disabled={disabled || host.saving.followChangeRequestTemplates === true} onCheckedChange={(checked) => void host.save("followChangeRequestTemplates", { followChangeRequestTemplates: Boolean(checked) })} />} />
   </>;
 }
@@ -211,15 +216,10 @@ function ThreadTitleInstructionsRow({ host }: { readonly host: HostGeneralSettin
   const hostError = host.errors.threadTitleInstructions ?? null;
   const saved = host.settings.threadTitleInstructions;
 
-  const [draft, setDraft] = useState(saved);
-  const [draftSource, setDraftSource] = useState(saved);
-  const [validationError, setValidationError] = useState<string | null>(null);
-
-  if (draftSource !== saved) {
-    setDraftSource(saved);
-    setDraft(saved);
-    setValidationError(null);
-  }
+  const edit = useKeptEdit(keptPlace("thread-title-instructions", host.remoteMachine?.nodeId), notLive ? null : saved);
+  const draft = edit.text;
+  const checkedDraft = edit.edited ? validateThreadTitleInstructions(draft) : null;
+  const validationError = checkedDraft && !checkedDraft.ok ? checkedDraft.error : null;
 
   const trimmedLength = draft.trim().length;
   const overLimit = trimmedLength > THREAD_TITLE_INSTRUCTIONS_MAX_UTF16;
@@ -229,15 +229,15 @@ function ThreadTitleInstructionsRow({ host }: { readonly host: HostGeneralSettin
     raw: string,
   ): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> => {
     const checked = validateThreadTitleInstructions(raw);
-    if (!checked.ok) {
-      setValidationError(checked.error);
-      return checked;
+    if (!checked.ok) return checked;
+    if (checked.value === saved) {
+      edit.drop();
+      return { ok: true };
     }
-    setValidationError(null);
-    if (checked.value === saved) return { ok: true };
     const outcome = await host.save("threadTitleInstructions", {
       threadTitleInstructions: checked.value,
     });
+    if (outcome.ok) edit.saved(raw);
     if (!outcome.ok && !outcome.toastFired) {
       toastManager.add({
         type: "error",
@@ -250,10 +250,7 @@ function ThreadTitleInstructionsRow({ host }: { readonly host: HostGeneralSettin
 
   const handleReset = () => {
     void commit("").then((outcome) => {
-      if (outcome.ok) {
-        setDraft("");
-        setValidationError(null);
-      }
+      if (outcome.ok) edit.drop();
     });
   };
 
@@ -294,17 +291,13 @@ function ThreadTitleInstructionsRow({ host }: { readonly host: HostGeneralSettin
           disabled={notLive || saving}
           value={draft}
           placeholder={webT("settings.general.textGeneration.titleInstructionsPlaceholder")}
-          onChange={(event) => {
-            const next = event.target.value;
-            setDraft(next);
-            const checked = validateThreadTitleInstructions(next);
-            setValidationError(checked.ok ? null : checked.error);
-          }}
+          onChange={(event) => edit.write(event.target.value)}
           onBlur={(event) => {
-            if (saving || notLive) return;
+            if (saving || notLive || edit.newer) return;
             void commit(event.target.value);
           }}
         />
+        {edit.newer ? <div className="mt-2"><KeptTextChanged disabled={saving} onUseNew={edit.drop} onReplace={() => void commit(draft)} /></div> : null}
         {trimmedLength > 0 ? (
           <div className="mt-1 flex justify-end text-xs text-muted-foreground tabular-nums">
             <span className={overLimit ? "text-destructive-foreground" : undefined}>

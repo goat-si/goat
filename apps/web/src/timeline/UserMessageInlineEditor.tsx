@@ -9,6 +9,7 @@ import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import { RotateCcwIcon } from "../components/solar";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { keptPlace, unlessChanged, useKeptText } from "../ui-state/keptText.ts";
 import { previewCheckpointRestore, type CheckpointPreview } from "../state/checkpointPlanRestore.ts";
 import { CheckpointRestorePreview } from "./CheckpointRestorePreview.tsx";
 import type { RewindBranchDialogRequest } from "./branchActions.ts";
@@ -42,7 +43,8 @@ export function UserMessageInlineEditor({
   const focusedRef = useRef(false);
   // The Edit button that opened the editor gets focus back on Cancel or Escape.
   const [returnFocus] = useState(() => (typeof document !== "undefined" && document.activeElement instanceof HTMLElement ? document.activeElement : null));
-  const [text, setText] = useState(request.messageText);
+  // Another thread, another page or a row scrolled far away ends this editor: Edit on the same message goes on with its text.
+  const [text = request.messageText, setText] = useKeptText<string>(keptPlace("message-edit", request.threadId, request.messageId));
   const [restoreFiles, setRestoreFiles] = useState(false);
   const [preview, setPreview] = useState<{ readonly turn: number; readonly value: CheckpointPreview | "loading" } | null>(null);
   const [stale, setStale] = useState(false);
@@ -97,7 +99,10 @@ export function UserMessageInlineEditor({
     void onConfirm({
       newText: text,
       ...(withFiles && turn !== null && plan !== null ? { restoreCheckpointTurn: turn, expectedPlanHash: plan.planHash } : {}),
-    }).then(afterOutcome);
+    }).then((outcome) => {
+      if (outcome && outcome.sent) setText(unlessChanged(text));
+      afterOutcome(outcome);
+    });
   };
 
   const restoreOnly = () => {
@@ -107,6 +112,7 @@ export function UserMessageInlineEditor({
 
   const cancel = () => {
     if (busy) return;
+    setText(undefined);
     onCancel();
     if (returnFocus?.isConnected) returnFocus.focus();
   };

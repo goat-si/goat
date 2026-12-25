@@ -24,6 +24,7 @@ import { accountRows, canPickAccount, capabilitiesOf, cloudTargetKey, defaultClo
 import { handoffPort } from "./handoffPort.ts";
 import { oneAtATime } from "./oneAtATime.ts";
 import { limitMessage, promptBlock, startAndShow, startRequest } from "./startCloudAgent.ts";
+import { keptPlace, useKeptText } from "../ui-state/keptText.ts";
 import "../i18n/groups/cloudAgents.ts";
 
 type Step = "idle" | "pushing" | "checking" | "starting" | "done";
@@ -45,7 +46,8 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   });
   const target = picked ?? (proposed.done ? proposed.value : null);
   const account = target ? findAccount(accounts, target) : null;
-  const [prompt, setPrompt] = useState(request.prompt);
+  // Kept with the text it began from: another text in the composer starts another task.
+  const [prompt = request.prompt, setPrompt] = useKeptText<string>(keptPlace("cloud-handoff", request.thread, checkout.cwd, request.prompt));
   const newBranch = () => handoffBranch(request.prompt || request.title, handoffId());
   const [branch, setBranch] = useState(newBranch);
   const [reads, setReads] = useState(0);
@@ -118,6 +120,7 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
       return setTrouble({ message: answer.outcome === "refused" ? answer.message : t("cloudAgents.start.unknown"), offer: "retry" });
     }
     handoffStarted(request, request.thread ? { thread: request.thread, session: answer.value.id, machine: target.machine, provider: target.providerId, at: answer.value.createdAt } : null);
+    setPrompt(undefined);
     setStep("done");
   };
 
@@ -261,7 +264,7 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
         </DialogPanel>
         <DialogFooter>
           {progress ? <span role="status" className="me-auto inline-flex items-center gap-1.5 text-muted-foreground text-xs"><Spinner aria-hidden="true" className="size-3" />{progress}</span> : null}
-          <Button variant="ghost" disabled={busy || switching} onClick={close}>{t("cloudAgents.handoff.cancel")}</Button>
+          <Button variant="ghost" disabled={busy || switching} onClick={() => { setPrompt(undefined); close(); }}>{t("cloudAgents.handoff.cancel")}</Button>
           {without ? <Button variant="outline" disabled={!ready} data-cloud-handoff-without="" onClick={() => void alone(async () => { setTrouble(null); await start(without, trouble?.offer === "another"); })}>{t("cloudAgents.handoff.without")}</Button> : null}
           <Button data-slot="dialog-action" data-cloud-handoff-push="" disabled={!ready || !reaches || !preview || (!pushed && block !== null)} onClick={() => void run(trouble?.offer ?? "retry")}>{label}</Button>
         </DialogFooter>

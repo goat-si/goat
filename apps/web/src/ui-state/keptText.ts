@@ -117,3 +117,33 @@ export function useKeptForm<T extends object>(place: string, start: T): KeptForm
     clear: () => keep(undefined),
   };
 }
+
+export interface KeptEdit {
+  /** What the field shows: the text in work, else what is saved. */
+  readonly text: string;
+  readonly edited: boolean;
+  /** Somebody saved another text since this one was begun. */
+  readonly newer: boolean;
+  readonly write: (text: string) => void;
+  /** Goes back to what is saved. */
+  readonly drop: () => void;
+  /** Call it when `text` was saved: it is no longer kept, and what was typed after it goes on from there. */
+  readonly saved: (text: string) => void;
+}
+
+/** The unsaved edit of one saved text. `saved` is null while the host has not said what is saved. */
+export function useKeptEdit(place: string, saved: string | null): KeptEdit {
+  const [kept, keep] = useKeptText<{ readonly text: string; readonly base: string }>(place);
+  const edit = kept !== undefined && kept.text !== saved ? kept : undefined;
+  return {
+    text: edit?.text ?? saved ?? "",
+    edited: edit !== undefined,
+    newer: edit !== undefined && saved !== null && edit.base !== saved,
+    write: (text) => keep((current) => {
+      const base = current !== undefined && current.text !== saved ? current.base : saved ?? "";
+      return text === base ? undefined : { text, base };
+    }),
+    drop: () => keep(undefined),
+    saved: (text) => keep((current) => (current === undefined || current.text === text ? undefined : { ...current, base: text })),
+  };
+}
