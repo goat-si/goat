@@ -86,7 +86,7 @@ export abstract class HostClientWorkspace extends HostClientThreads {
       }
       return;
     }
-    const subId = `workspace-${++this.subCounter}`;
+    const subId = this.nextSubId("workspace");
     watch.subId = subId;
     this.workspaceSubs.set(subId, watch);
     this.send({ type: "subscribe_workspace", subId, cwd: watch.cwd, directories: watch.directories, ...scope });
@@ -132,7 +132,7 @@ export abstract class HostClientWorkspace extends HostClientThreads {
       }
       return;
     }
-    const subId = `terminal-${++this.subCounter}`;
+    const subId = this.nextSubId("terminal");
     watch.subId = subId;
     this.terminalSubs.set(subId, watch);
     // resizeNotifications: the host says the shared grid (others' resizes too); an older host ignores it.

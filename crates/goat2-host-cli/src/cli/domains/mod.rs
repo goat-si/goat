@@ -8,6 +8,7 @@ pub mod cloud_cmd;
 pub mod config_cmd;
 mod console;
 pub mod decommission_cmd;
+pub mod dispatch_cmd;
 pub mod doctor_check;
 pub mod doctor_storage;
 pub mod history_cmd;

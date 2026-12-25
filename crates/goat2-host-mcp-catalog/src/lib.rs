@@ -620,6 +620,22 @@ mod tests {
     }
 
     #[test]
+    fn fork_and_merge_back_offer_only_the_source_points_they_serve() {
+        for path in ["thread.fork", "thread.merge_back"] {
+            let tool = entry(path).expect("in catalog");
+            let kinds: Vec<_> = tool["inputSchema"]["properties"]["sourcePoint"]["oneOf"]
+                .as_array()
+                .expect("source points")
+                .iter()
+                .map(|point| point["properties"]["type"]["const"].clone())
+                .collect();
+            assert_eq!(kinds, ["latest_stable", "run"], "{path}");
+            let guide = tool["guide"].as_str().expect("guide").to_lowercase();
+            assert!(!guide.contains("checkpoint"), "{path}: {guide}");
+        }
+    }
+
+    #[test]
     fn computer_use_catalog_allows_foreground_and_never_recommends_excluded_apps() {
         let req = entry("computer_use.request").expect("computer_use.request in catalog");
         let guide = req["guide"].as_str().expect("guide string");

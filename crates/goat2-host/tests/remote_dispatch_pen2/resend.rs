@@ -111,6 +111,12 @@ async fn remote_failed_start(
                     client_request_id: Some(key.into()),
                     bot_work_kind: None,
                     attachments: None,
+                    parent_thread_id: None,
+                    job_id: None,
+                    job_key: None,
+                    session_key: None,
+                    job_title: None,
+                    agent: None,
                 },
             )
             .await,
@@ -554,6 +560,12 @@ async fn a_local_coordinator_resends_and_archives_the_thread_it_launched() {
         client_request_id: Some(key.into()),
         bot_work_kind: None,
         attachments: None,
+        parent_thread_id: None,
+        job_id: None,
+        job_key: None,
+        session_key: None,
+        job_title: None,
+        agent: None,
     };
     a.fake.set_script(failing());
     let first = unwrap_ok(

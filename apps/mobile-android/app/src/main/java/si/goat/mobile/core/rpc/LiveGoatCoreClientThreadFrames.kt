@@ -38,7 +38,7 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
 internal val ALL_HOST_FRAME_WIRE_TYPES: List<String> = listOf(
-    "projects", "thread_groups", "providers", "inbox", "attention", "settings", "cards_reset", "card_changed",
+    "projects", "thread_groups", "external_jobs", "providers", "inbox", "attention", "settings", "cards_reset", "card_changed",
     "card_page", "cards_changed", "card_removed", "cards_caught_up", "mesh_hello", "phone_hello", "thread_reset",
     "thread_event", "thread_event_batch", "thread_usage", "prompt_suggestion", "thread_caught_up", "browser_tab_owner",
     "browser_tab_owners_caught_up", "agent_cursor", "item_started", "text_append", "page", "thread_find_matches",

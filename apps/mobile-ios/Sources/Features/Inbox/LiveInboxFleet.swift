@@ -45,14 +45,17 @@ struct InboxAnswerRef: Equatable {
 }
 
 extension InboxAnswerRef {
-    /// The id for an answer from a notification or a watch. Only the live client knows computers and threads.
+    /// The id for an answer from a notification, which names the request, or from a watch, which names the Inbox item. Only
+    /// the live client knows computers and threads.
     static func decisionID(
-        environmentID: String?, threadID: String?, requestID: String, for client: any GoatCoreClientProtocol
+        environmentID: String?, threadID: String?, requestID: String? = nil, itemID: String? = nil, for client: any GoatCoreClientProtocol
     ) async -> String {
-        guard await LiveGoatCoreClient.resolveLiveClient(from: client) != nil, let threadID, !threadID.isEmpty else { return requestID }
+        guard await LiveGoatCoreClient.resolveLiveClient(from: client) != nil, let threadID, !threadID.isEmpty else {
+            return requestID ?? itemID ?? ""
+        }
         return InboxAnswerRef(
             environmentID: HostScopedThreadID.environmentID(from: threadID) ?? environmentID,
-            threadID: HostScopedThreadID.rawThreadID(from: threadID), requestID: requestID
+            threadID: HostScopedThreadID.rawThreadID(from: threadID), itemID: itemID, requestID: requestID
         ).decisionID
     }
 }

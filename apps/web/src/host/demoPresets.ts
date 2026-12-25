@@ -48,8 +48,18 @@ const PRESETS = {
   },
   "identity-alerts": { group: "fleet", apply: (fake: FakeHost) => fake.raiseIdentityAlerts() },
   cloud: { group: "cloud", apply: (fake: FakeHost) => { fake.serveCloudAgents(); } },
+  "external-jobs": {
+    group: "jobs",
+    apply: (fake: FakeHost) => {
+      fake.serveExternalJobs();
+      fake.enableArtifacts().seed({
+        machine: null, artifactId: "xj-plan", title: "Billing move plan", kind: "markdown", projectId: "goat", threadId: "xj-done-0", createdAtMs: Date.parse("2026-12-24T00:00:00Z"),
+        texts: ["# Billing move plan\n\n1. Port the reads\n2. Port the writes\n3. Remove the old client\n"],
+      });
+    },
+  },
   models: { group: "models", apply: (fake: FakeHost) => fake.serveRichModelCatalog() },
-} as const satisfies Record<string, { readonly group: "phones" | "lan" | "fleet" | "models" | "secrets" | "cloud"; readonly apply: (fake: FakeHost) => void }>;
+} as const satisfies Record<string, { readonly group: "phones" | "lan" | "fleet" | "models" | "secrets" | "cloud" | "jobs"; readonly apply: (fake: FakeHost) => void }>;
 
 export type DemoPreset = keyof typeof PRESETS;
 export const DEMO_PRESET_NAMES = Object.keys(PRESETS) as ReadonlyArray<DemoPreset>;

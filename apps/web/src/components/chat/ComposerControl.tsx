@@ -1,5 +1,5 @@
 import { mergeProps } from "@base-ui/react/merge-props";
-import { Select as SelectPrimitive } from "~/popup/base-ui/select.ts";
+import { Select as SelectPrimitive } from "~/lib/base-ui/select.ts";
 import { useRender } from "@base-ui/react/use-render";
 import type { ComponentProps, ComponentType, SVGProps } from "react";
 import { ChevronDownIcon } from "~/components/solar";

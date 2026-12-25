@@ -1,10 +1,10 @@
 // Bridge (docs/PROVENANCE.md): lifted v1 ui primitives portal their popups to <body>; GOAT 2 scopes v1 CSS to
 // [data-v1], so a portal without an explicit container mounts into one [data-v1][data-v1-portal] root instead.
 import { createContext, useContext } from "react";
-import { popupRoot } from "../popupRoot.ts";
+import { popupRoot } from "./popupRoot.ts";
 
 /** The single [data-v1][data-v1-portal] element under document.body, created on first use (shared with GOAT 2's own
- * anchored popups, gap G33: src/popup/popupRoot.ts). */
+ * anchored popups, gap G33: popupRoot.ts beside this file). */
 export function v1PortalRoot(): HTMLElement {
   return popupRoot();
 }

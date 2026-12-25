@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { useWebT } from "../i18n/index.ts";
-import { v1PortalRoot } from "../popup/base-ui/portalRoot.ts";
+import { v1PortalRoot } from "../lib/base-ui/portalRoot.ts";
 import type { FleetHostControlMode } from "./fleetHelpers";
 import { fleetText as textStyle } from "./fleetType.ts";
 const INK = "var(--goat2-ink, #0D0D0D)";

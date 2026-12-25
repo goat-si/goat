@@ -89,13 +89,19 @@ fn validation_refuses_foreign_fields_unbounded_windows_and_unscoped_polling() {
         StoredSchedule::AppEvent { config, .. } => assert_eq!(config.emoji.unwrap(), ["eyes"]),
         _ => unreachable!(),
     }
-    // Polling is not offered yet (Stage 2): a polled GitHub trigger is refused.
+    // GitHub triggers run on webhooks only: a polled one is refused and names the way that works.
     let poll = AppEventSourceConfig {
         transport: Some(AppEventTransport::Poll),
         repositories: Some(vec!["acme/api".into()]),
         ..Default::default()
     };
-    assert!(validate_app_event_schedule(parts(AppEventProvider::Github, poll)).is_err());
+    let refused = validate_app_event_schedule(parts(AppEventProvider::Github, poll)).unwrap_err();
+    assert!(
+        format!("{refused:?}").contains(
+            "GitHub triggers do not support polling; use an instant (webhook) GitHub connection"
+        ),
+        "{refused:?}"
+    );
     let bad_repo = AppEventSourceConfig {
         repositories: Some(vec!["not a repo".into()]),
         ..Default::default()

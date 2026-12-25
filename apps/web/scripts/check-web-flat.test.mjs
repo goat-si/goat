@@ -74,7 +74,7 @@ test("the manifest names real files, once, under src/, and its stylesheets are l
   assert.deepEqual(findProblems(tree(CLEAN, { lifted: [] })), [MANIFEST + ": no seam list", MANIFEST + ": no css list"]);
 });
 
-test("a Base UI part that renders a Portal is imported only through its shim in src/popup/base-ui", () => {
+test("a Base UI part that renders a Portal is imported only through its shim in src/lib/base-ui", () => {
   const problems = findProblems(tree({
     ...CLEAN,
     "apps/web/src/c.tsx": [
@@ -91,15 +91,15 @@ test("a Base UI part that renders a Portal is imported only through its shim in 
       '  * as Root from "@base-ui/react";',
       "",
     ].join("\n"),
-    "apps/web/src/popup/base-ui/dialog.parts.ts": 'export * from "../../../node_modules/@base-ui/react/dialog/index.parts.mjs";\n',
-    "apps/web/src/popup/base-ui/dialog.ts": 'export * from "@base-ui/react/dialog";\n',
+    "apps/web/src/lib/base-ui/dialog.parts.ts": 'export * from "../../../node_modules/@base-ui/react/dialog/index.parts.mjs";\n',
+    "apps/web/src/lib/base-ui/dialog.ts": 'export * from "@base-ui/react/dialog";\n',
   }));
   assert.deepEqual(problems, [
-    "apps/web/src/c.tsx:1: imports @base-ui/react/dialog directly; import ~/popup/base-ui/dialog.ts, whose Portal mounts into the v1 portal root (add that shim if it is missing)",
-    "apps/web/src/c.tsx:2: imports @base-ui/react/menu directly; import ~/popup/base-ui/menu.ts, whose Portal mounts into the v1 portal root (add that shim if it is missing)",
+    "apps/web/src/c.tsx:1: imports @base-ui/react/dialog directly; import ~/lib/base-ui/dialog.ts, whose Portal mounts into the v1 portal root (add that shim if it is missing)",
+    "apps/web/src/c.tsx:2: imports @base-ui/react/menu directly; import ~/lib/base-ui/menu.ts, whose Portal mounts into the v1 portal root (add that shim if it is missing)",
     "apps/web/src/c.tsx:3: imports the @base-ui/react root, which bypasses the portal shims; import the part (@base-ui/react/<part>)",
-    "apps/web/src/c.tsx:4: reaches @base-ui/react/popover by file path outside apps/web/src/popup/base-ui/; import ~/popup/base-ui/popover.ts",
-    "apps/web/src/c.tsx:5: imports @base-ui/react/tooltip directly; import ~/popup/base-ui/tooltip.ts, whose Portal mounts into the v1 portal root (add that shim if it is missing)",
+    "apps/web/src/c.tsx:4: reaches @base-ui/react/popover by file path outside apps/web/src/lib/base-ui/; import ~/lib/base-ui/popover.ts",
+    "apps/web/src/c.tsx:5: imports @base-ui/react/tooltip directly; import ~/lib/base-ui/tooltip.ts, whose Portal mounts into the v1 portal root (add that shim if it is missing)",
     "apps/web/src/c.tsx:11: imports the @base-ui/react root, which bypasses the portal shims; import the part (@base-ui/react/<part>)",
   ]);
 });

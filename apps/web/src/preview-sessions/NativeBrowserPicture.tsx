@@ -6,7 +6,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { BrowserSurfaceSlot } from "../browser/BrowserSurfaceSlot";
 import { useBrowserSurfaceStore } from "../browser/browserSurfaceStore";
-import { v1SheetPortalRoot } from "../popup/base-ui/portalRoot";
+import { v1SheetPortalRoot } from "../lib/base-ui/portalRoot";
 import { BrowserAgentCursorOverlay } from "../browser/BrowserAgentCursorOverlay";
 import type { Goat2HostedBrowserTab } from "../browser/hostedBrowserTabs";
 import { FittedScreen } from "./PreviewSessionPicture";

@@ -76,8 +76,14 @@ fn the_frozen_v1_sample_thread_loads_and_folds_to_its_card_file() {
     assert_eq!(card.latest_run_outcome, Some(LatestRunOutcome::Completed));
     // A full replay tracks native agents from seq 1 (C5-8); the frozen card predates the field.
     assert_eq!(fold.native_agents_from, Some(1));
+    // The frozen card also predates the last settled turn; the replay derives it from run.finished.
+    assert_eq!(
+        fold.last_settled_turn_id,
+        Some(goat2_contracts::RunId::new("run-1"))
+    );
     let mut old_fold = fold.clone();
     old_fold.native_agents_from = None;
+    old_fold.last_settled_turn_id = None;
     assert_eq!(old_fold, file.fold);
 }
 

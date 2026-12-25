@@ -1,4 +1,4 @@
-import { XIcon as X } from "~/components/solar";
+import { XIcon as X } from "~/lib/solar";
 import type { MouseEvent, ReactNode } from "react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
