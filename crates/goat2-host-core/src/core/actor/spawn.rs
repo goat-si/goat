@@ -188,6 +188,7 @@ pub(super) fn new_actor(
         watch_updates_held: false,
         steering_watch_wake: false,
         urgent_wakes: Vec::new(),
+        fence_restarts: 0,
         tx,
         brief_due: None,
         deferred_bot_switch,

@@ -550,14 +550,8 @@ impl LiveFleetBackend {
     ) -> Result<ScriptOutput, String> {
         let mut cmd = self.runtime_command(target, script)?;
         cmd.kill_on_drop(true);
-        let output = async {
-            if target.is_local {
-                goat2_host_kit::fenced_start::output_behind_fence(&mut cmd).await
-            } else {
-                // Spawned under the spawn lock (macOS close-on-exec race, docs/lanes/goat2_spawn_cloexec.md).
-                goat2_engine_api::spawn_guard::tokio_output_in_tree(&mut cmd).await
-            }
-        };
+        // For another machine this is ssh, which runs what files of the person name ([crate::ssh::host_key]).
+        let output = goat2_host_kit::fenced_start::output_behind_fence(&mut cmd);
         let output = tokio::time::timeout(timeout, output)
             .await
             .map_err(|_| format!("the command timed out after {}s", timeout.as_secs()))?
@@ -621,11 +615,17 @@ impl LiveFleetBackend {
                     .remove(&key);
             }
         };
-        let child = match command.and_then(|mut cmd| {
+        let started = async {
+            let mut cmd = command?;
             cmd.kill_on_drop(false);
-            goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
-                .map_err(|e| format!("could not start the command: {e}"))
-        }) {
+            let started = if target.is_local {
+                goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+            } else {
+                goat2_host_kit::fenced_start::spawn_behind_fence(&mut cmd).await
+            };
+            started.map_err(|e| format!("could not start the command: {e}"))
+        };
+        let child = match started.await {
             Ok(child) => child,
             Err(err) => {
                 release();

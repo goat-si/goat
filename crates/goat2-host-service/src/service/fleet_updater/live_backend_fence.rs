@@ -5,7 +5,7 @@
 //! starts behind the fence meanwhile, and the fence hears that the program at this place is GOAT's. It never learns about another
 //! place this way, so it does not matter who asked for the update.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -36,6 +36,7 @@ impl FencedUpdate {
     pub(super) async fn begin(
         target: &FleetTarget,
         install: &RuntimeInstall,
+        home: Option<PathBuf>,
     ) -> Result<Option<Self>, String> {
         if !target.is_local {
             return Ok(None);
@@ -44,7 +45,7 @@ impl FencedUpdate {
             return Ok(None);
         };
         let (asked, install) = (fence.clone(), install.clone());
-        let around = off_the_runtime(move || Around::of(&*asked, &install)).await;
+        let around = off_the_runtime(move || Around::of(&*asked, &install, home.as_deref())).await;
         let around = around.map_err(|error| error.to_string())?;
         Ok(Some(Self {
             fence,
@@ -99,21 +100,16 @@ impl FencedUpdate {
 }
 
 impl Around {
-    fn of(fence: &dyn HostFence, install: &RuntimeInstall) -> std::io::Result<Self> {
+    fn of(
+        fence: &dyn HostFence,
+        install: &RuntimeInstall,
+        home: Option<&Path>,
+    ) -> std::io::Result<Self> {
         let programs = programs_of(install);
         for program in &programs {
             (fence.unfenced_start(Path::new(program), &[])).map_err(std::io::Error::other)?;
         }
-        if let InstallKind::SelfUpdating {
-            codex_home: Some(home),
-            ..
-        } = &install.kind
-            && fence.agent_writable(&Path::new(home).join("config.toml"))
-        {
-            return Err(std::io::Error::other(format!(
-                "Agents behind the Vault fence can change the settings in {home}, so GOAT does not update Codex there."
-            )));
-        }
+        check_settings(fence, &settings_of(install, home))?;
         let work = fence.private_folder()?;
         let word = (work.as_ref())
             .map(|folder| runtime_install::sh_quote(&folder.path().to_string_lossy()));
@@ -122,6 +118,58 @@ impl Around {
             installer: installer(&programs, word.as_deref()),
             work,
         })
+    }
+}
+
+/// Files that decide what an update of `install` installs or starts. npm needs none here, because it is told to read none.
+fn settings_of(install: &RuntimeInstall, home: Option<&Path>) -> Vec<PathBuf> {
+    let of_bun = |folder: &Path| {
+        ["package.json", "bun.lock", "bun.lockb", "bunfig.toml"].map(|name| folder.join(name))
+    };
+    match &install.kind {
+        InstallKind::BunGlobal { root, .. } => {
+            of_bun(&Path::new(root).join("install/global")).to_vec()
+        }
+        InstallKind::OpenCodexPackage { npm_prefix, .. } => {
+            let real = std::fs::canonicalize(&install.command).unwrap_or_default();
+            let global = (real.ancestors()).find(|dir| dir.ends_with("install/global"));
+            let of_bun = global.filter(|_| npm_prefix.is_none()).map(of_bun);
+            (of_bun.into_iter().flatten())
+                .chain(settings_of_ocx(home))
+                .collect()
+        }
+        InstallKind::OpenCodexDesktopHeadless => settings_of_ocx(home).collect(),
+        InstallKind::SelfUpdating { codex_home, .. } => {
+            let names: &[&str] = match install.runtime.as_str() {
+                "codex" => &[".codex/config.toml"],
+                "claude" => &[".claude/settings.json"],
+                "agy" => &[".gemini"],
+                "opencode" => &[".config/opencode", ".opencode"],
+                "cursor" => &[".cursor"],
+                other => return vec![home.unwrap_or(Path::new("/")).join(format!(".{other}"))],
+            };
+            match codex_home {
+                Some(own) => vec![Path::new(own).join("config.toml")],
+                None => (home.into_iter())
+                    .flat_map(|home| names.iter().map(|name| home.join(name)))
+                    .collect(),
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn settings_of_ocx(home: Option<&Path>) -> impl Iterator<Item = PathBuf> + use<> {
+    home.map(|home| home.join(".opencodex")).into_iter()
+}
+
+fn check_settings(fence: &dyn HostFence, settings: &[PathBuf]) -> std::io::Result<()> {
+    match settings.iter().find(|path| fence.agent_writable(path)) {
+        None => Ok(()),
+        Some(path) => Err(std::io::Error::other(format!(
+            "Agents behind the Vault fence can change {}, which decides what this would start without the Vault fence. So GOAT leaves it to you: run it in a terminal, or turn the Vault fence off first.",
+            path.display()
+        ))),
     }
 }
 
@@ -155,6 +203,10 @@ fn without_path_line(script: &str) -> Result<&str, String> {
 }
 
 impl LiveFleetBackend {
+    pub(super) fn home(&self) -> Option<PathBuf> {
+        (self.runtime_home.clone()).or_else(goat2_engine_api::home::home_dir)
+    }
+
     /// [Self::runtime_command] for a script that runs without the fence. On this machine its shell finds only programs that agents
     /// cannot change.
     pub(super) async fn unfenced_command(
@@ -182,7 +234,13 @@ impl LiveFleetBackend {
     ) -> Result<ScriptOutput, String> {
         let mut command = self.unfenced_command(target, script).await?;
         command.kill_on_drop(true);
-        let output = goat2_engine_api::spawn_guard::tokio_output_in_tree(&mut command);
+        let output = async {
+            if target.is_local {
+                goat2_engine_api::spawn_guard::tokio_output_in_tree(&mut command).await
+            } else {
+                goat2_host_kit::fenced_start::output_behind_fence(&mut command).await
+            }
+        };
         let output = tokio::time::timeout(timeout, output).await;
         output
             .map_err(|_| format!("the command timed out after {}s", timeout.as_secs()))?
@@ -191,23 +249,32 @@ impl LiveFleetBackend {
     }
 
     /// The first lines of a script in which `ocx` at `command` changes settings of the person, which no agent may do through it. They
-    /// are `path` without a fence and on another machine. Err when agents could have changed the program.
+    /// are `path` without a fence and on another machine. Err when agents could have changed the program or its settings. The folder has
+    /// to stay until the script ends.
     pub(super) async fn lines_for_ocx(
         &self,
         target: &FleetTarget,
         command: &str,
         path: String,
-    ) -> Result<String, String> {
+    ) -> Result<(String, Option<PrivateFolder>), String> {
         let Some(fence) = active().filter(|_| target.is_local) else {
-            return Ok(path);
+            return Ok((path, None));
         };
         let command = command.to_owned();
+        let settings: Vec<PathBuf> = settings_of_ocx(self.home().as_deref()).collect();
         let made = off_the_runtime(move || {
             let program = Path::new(&command);
             (fence.unfenced_start(program, &[])).map_err(std::io::Error::other)?;
-            Ok(installer(&[program], None))
+            check_settings(&*fence, &settings)?;
+            let work = fence.private_folder()?;
+            let word = (work.as_ref())
+                .map(|folder| runtime_install::sh_quote(&folder.path().to_string_lossy()));
+            Ok((installer(&[program], word.as_deref()), work))
         });
-        let made = made.await.map_err(|error| error.to_string())?;
-        Ok(made.map_or(path, |made| made.lines))
+        let (made, work) = made.await.map_err(|error| error.to_string())?;
+        Ok(match made {
+            Some(made) => (made.lines, work),
+            None => (path, None),
+        })
     }
 }

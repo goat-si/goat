@@ -5,7 +5,7 @@
 //! agents can put nothing, and reads none of these settings.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use goat2_engine_api::vault_fence::active;
 use goat2_engine_api::vault_fence::program::unchangeable_path;
@@ -15,31 +15,39 @@ use goat2_engine_api::vault_fence::program::unchangeable_path;
 pub struct Installer {
     /// The folders in which agents can put nothing. For the shell itself.
     pub path: OsString,
-    /// The first lines of its script. They set `PATH` again, with the folders of `programs` at the end.
+    /// The first lines of its script. They set `PATH` again, with `programs` before those folders.
     pub lines: String,
 }
 
 /// None without a fence that holds agents back. It reads files.
 ///
-/// `programs` are what the installer needs from elsewhere, such as npm. One that agents could have changed is left out. `work` is
-/// an empty folder of this install, as a word of the shell.
+/// `programs` are what the installer needs from elsewhere, such as npm. Each of them, and the interpreter of a script, gets a
+/// small script of its name in `work`. Its own folder is not on `PATH`, because agents can put other programs beside it. One that
+/// agents could have changed is left out. `work` is an empty folder of this install, as a word of the shell. Without it there are
+/// no programs.
 pub fn installer(programs: &[&Path], work: Option<&str>) -> Option<Installer> {
     let fence = active()?;
     let path = unchangeable_path()?;
-    let mut folders = path.to_string_lossy().into_owned();
-    for program in programs {
-        // The first of its name on PATH, as it was found when the fence went on.
-        let Ok(Some(start)) = fence.unfenced_start(program, &[]) else {
-            continue;
-        };
-        let script = (start.args.first()).map_or(start.program.clone(), PathBuf::from);
-        for file in [&start.program, &script] {
-            if let Some(folder) = file.parent().and_then(Path::to_str) {
-                folders = format!("{folders}:{folder}");
+    let folders = quoted(&path.to_string_lossy());
+    let mut lines = format!("PATH={folders}\nexport PATH\n");
+    if let Some(work) = work {
+        lines.push_str(&format!("mkdir -p {work}/bin || exit 1\n"));
+        for program in programs {
+            let Ok(Some(start)) = fence.unfenced_start(program, &[]) else {
+                continue;
+            };
+            let mut words = vec![start.program.clone().into_os_string()];
+            words.extend(start.args.iter().cloned());
+            // A script has its interpreter in front.
+            let interpreter = (words.len() > 1).then(|| (start.program.as_path(), &words[..1]));
+            let all = [Some((*program, &words[..])), interpreter];
+            for (name, words) in all.into_iter().flatten() {
+                // Without it the install stops at a missing program.
+                lines.push_str(&starter(work, name, words).unwrap_or_default());
             }
         }
+        lines.push_str(&format!("PATH={work}/bin:{folders}\n"));
     }
-    let mut lines = format!("PATH={}\nexport PATH\n", quoted(&folders));
     lines.push_str(
         "NPM_CONFIG_USERCONFIG=/dev/null\nNPM_CONFIG_GLOBALCONFIG=/dev/null\nNPM_CONFIG_SCRIPT_SHELL=/bin/sh\n\
          export NPM_CONFIG_USERCONFIG NPM_CONFIG_GLOBALCONFIG NPM_CONFIG_SCRIPT_SHELL\n",
@@ -57,6 +65,18 @@ pub fn installer(programs: &[&Path], work: Option<&str>) -> Option<Installer> {
         ));
     }
     Some(Installer { path, lines })
+}
+
+/// Lines that write a script with the file name of `name`, which starts `words`.
+fn starter(work: &str, name: &Path, words: &[OsString]) -> Option<String> {
+    let name = quoted(name.file_name()?.to_str()?);
+    let words: Option<Vec<String>> = (words.iter())
+        .map(|word| word.to_str().map(quoted))
+        .collect();
+    let text = quoted(&format!("exec {} \"$@\"", words?.join(" ")));
+    Some(format!(
+        "printf '%s\\n' '#!/bin/sh' {text} > {work}/bin/{name} && chmod 700 {work}/bin/{name} || exit 1\n"
+    ))
 }
 
 /// One word of a POSIX shell.

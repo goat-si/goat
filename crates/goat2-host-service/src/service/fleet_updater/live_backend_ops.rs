@@ -510,7 +510,7 @@ impl FleetBackend for LiveFleetBackend {
         } else {
             None
         };
-        let fenced = FencedUpdate::begin(target, &install).await?;
+        let fenced = FencedUpdate::begin(target, &install, self.home()).await?;
         let held = || fenced.as_ref().map(FencedUpdate::hold);
         let (label, mut out) = if windows {
             // Windows: a native program (node.exe with npm-cli.js, or the CLI's own updater),
@@ -752,7 +752,7 @@ impl FleetBackend for LiveFleetBackend {
             )
             .await
             .map_err(|e| format!("ocx capabilities on {}: {e}", where_label(target)))?;
-        let lines = (self.lines_for_ocx(target, &ocx.command, path).await)
+        let (lines, _work) = (self.lines_for_ocx(target, &ocx.command, path).await)
             .map_err(|e| format!("ocx sync on {}: {e}", where_label(target)))?;
         let script = crate::service::opencodex_child_sync::home_sync_script(
             &lines,
@@ -899,7 +899,8 @@ impl FleetBackend for LiveFleetBackend {
         let path = login_path
             .map(|p| format!("PATH={}; export PATH\n", runtime_install::sh_quote(&p)))
             .unwrap_or_default();
-        let lines = (self.lines_for_ocx(&this, &ocx.command, path).await).map_err(failed)?;
+        let (lines, work) =
+            (self.lines_for_ocx(&this, &ocx.command, path).await).map_err(failed)?;
         let script =
             format!("{lines}exec {command} sync --json --expect-link {link_id} </dev/null\n");
         let mut cmd = (self.unfenced_command(&this, &script).await).map_err(failed)?;
@@ -909,6 +910,7 @@ impl FleetBackend for LiveFleetBackend {
             .map_err(|e| failed(format!("could not start ocx sync: {e}")))?;
         let (done, result) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
+            let _work = work;
             let end = match child.wait_with_output().await {
                 Ok(output) => {
                     let out = ScriptOutput::from(output);

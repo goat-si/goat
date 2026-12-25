@@ -35,13 +35,15 @@ pub(super) fn npm_flags(package: &str) -> [String; 2] {
 /// empty), `$3` `stopped` when GOAT ended its last install of this CLI before npm did.
 /// Exit codes: 0 done, 90 a missing prerequisite (its name on the last line).
 pub fn script(recipe: &Recipe) -> String {
-    let mut out = super::super::fence_install::first_lines(Some("\"${1:?}\""))
-        + ("set -eu\nmissing() { printf 'GOAT2_MISSING\\t%s\\n' \"$1\"; exit 90; }\n");
+    let first = super::super::fence_install::first_lines(Some("\"${1:?}\""));
+    let is_fenced = !first.is_empty();
+    let mut out =
+        first + "set -eu\nmissing() { printf 'GOAT2_MISSING\\t%s\\n' \"$1\"; exit 90; }\n";
     match &recipe.method {
         Method::Npm {
             package,
             extra_args,
-        } => out.push_str(&npm_script(package, extra_args, recipe.binary)),
+        } => out.push_str(&npm_script(package, extra_args, recipe.binary, !is_fenced)),
         Method::VendorScript { url } => {
             out.push_str("command -v curl >/dev/null 2>&1 || missing curl\n");
             out.push_str("command -v bash >/dev/null 2>&1 || missing bash\n");
@@ -66,7 +68,13 @@ pub fn script(recipe: &Recipe) -> String {
     out
 }
 
-fn npm_script(package: &str, extra_args: &[&str], binary: &str) -> String {
+/// `may_repair` is false while the Vault fence is on. The repair starts whatever is there, which can be a program of an agent.
+fn npm_script(package: &str, extra_args: &[&str], binary: &str, may_repair: bool) -> String {
+    let repair = if may_repair {
+        r#"clear_leftovers "$into" "$@" || "#
+    } else {
+        ""
+    };
     let flags: String = npm_flags(package)
         .iter()
         .map(String::as_str)
@@ -137,7 +145,7 @@ install_into() {{
   npm install -g "$@"{flags} {spec} || code=$?
   [ "$code" -ne 0 ] || return 0
   go_on
-  clear_leftovers "$into" "$@" || return "$code"
+  {repair}return "$code"
   go_on
   echo 'Cleared what a stopped npm install left behind. Trying again.'
   npm install -g "$@"{flags} {spec} || return $?
@@ -174,7 +182,7 @@ pub fn remove_script(recipe: &Recipe) -> Option<String> {
     };
     Some(format!(
         "{}set -eu\ncommand -v npm >/dev/null 2>&1 || {{ printf 'GOAT2_MISSING\\tnpm\\n'; exit 90; }}\nnpm uninstall -g --prefix \"${{1:?}}\" {}\n",
-        super::super::fence_install::first_lines(None),
+        super::super::fence_install::lines_with_own_folder(),
         sh_quote(package)
     ))
 }

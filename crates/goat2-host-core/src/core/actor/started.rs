@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// After so many starts in a row the person hears about it.
+const MOST_FENCE_RESTARTS: u8 = 4;
+const FENCE_DOES_NOT_HOLD: &str = "This session was started several times, and its Vault fence did not hold each time. Send the message again, or turn the Vault fence off.";
+
 impl Actor {
     #[inline(never)]
     pub(super) fn on_started(&mut self, started: StartedPayload) -> BoxFuture<'_, ()> {
@@ -85,10 +89,19 @@ impl Actor {
                         .await
                 {
                     handle.session.shutdown().await;
+                    self.fence_restarts += 1;
+                    if self.fence_restarts >= MOST_FENCE_RESTARTS {
+                        self.fence_restarts = 0;
+                        self.fail_pending_goal_control(Reason::NotAvailable, FENCE_DOES_NOT_HOLD);
+                        self.fail_before_send(permit, FENCE_DOES_NOT_HOLD).await;
+                        return;
+                    }
                     drop(permit);
-                    self.maybe_start();
+                    self.not_before = Some(Instant::now() + std::time::Duration::from_secs(1));
+                    self.arm_tick();
                     return;
                 }
+                self.fence_restarts = 0;
                 // Provider start may finish after the policy changed, even if it had no L1
                 // memory. Do not admit a session built for an earlier capability generation.
                 let policy_fence = self.host.inner.secrets.memory().send_fence_read().await;

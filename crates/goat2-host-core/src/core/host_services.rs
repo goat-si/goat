@@ -135,6 +135,11 @@ impl Host {
         let _ = self.inner.mcp.mcp_url().set(url);
     }
 
+    /// Whether `token` belongs to a program outside GOAT that signed in to the MCP endpoint.
+    pub fn is_outside_program(&self, token: &str) -> bool {
+        self.secrets_state().client_tokens().verify(token).is_some()
+    }
+
     /// Set once, before any session starts.
     pub fn set_agent_mcp_url(&self, url: String) {
         self.inner.mcp.set_agent_mcp_url(url);

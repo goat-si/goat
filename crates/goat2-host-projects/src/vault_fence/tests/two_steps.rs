@@ -71,14 +71,14 @@ fn names_are_looked_for_on_the_path_from_the_login_shell_and_only_once() {
 fn a_script_that_needs_an_interpreter_by_name_waits_for_the_second_step() {
     let mut host = Host::new();
     let script = host.home.join("own/agent/cli.js");
-    file(&script, "#!/usr/bin/env node\n");
-    file(&host.home.join("bin/node"), "native");
+    file(&script, "#!/usr/bin/env goat-test-node\n");
+    file(&host.home.join("bin/goat-test-node"), "native");
     host.chosen.programs = vec![chosen(&script)];
     let fence = first_step(&host);
     assert!(fence.unfenced_start(&script, &[], None).is_err());
     second_step(&host, &fence, &["bin"]);
     let start = fence.unfenced_start(&script, &[], None).unwrap().unwrap();
-    assert_eq!(start.program, host.home.join("bin/node"));
+    assert_eq!(start.program, host.home.join("bin/goat-test-node"));
 }
 
 /// The login shell could have put something else there.

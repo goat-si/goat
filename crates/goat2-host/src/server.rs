@@ -730,7 +730,12 @@ async fn start_inner(
     .merge(host.mcp_oauth_gateway_router());
     // Before the main server answers, so that a failure here leaves nothing running.
     let agent_listener = goat2_host_kit::agent_listener::AgentListener::start(
-        crate::diagnostics::otlp::http::traced(for_agents.clone()),
+        crate::diagnostics::otlp::http::traced(for_agents.clone()).layer(
+            axum::middleware::from_fn_with_state(
+                host.clone(),
+                agent_callers::refuse_outside_programs,
+            ),
+        ),
     )?;
     host.set_agent_mcp_url(agent_listener.mcp_url.clone());
     let app = Router::new()
@@ -901,6 +906,7 @@ async fn start_inner(
     })
 }
 
+mod agent_callers;
 mod open_files;
 mod start_support;
 mod vault_fence_accounts;

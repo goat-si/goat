@@ -64,6 +64,8 @@ pub struct FencedCommand {
     /// The launcher with everything it gets.
     command: Command,
     keep_stdin: bool,
+    // Only read by the starts, which Windows does not have.
+    #[cfg_attr(not(unix), allow(dead_code))]
     form: Form,
     /// For the launcher, which knows it by its number.
     #[cfg(unix)]

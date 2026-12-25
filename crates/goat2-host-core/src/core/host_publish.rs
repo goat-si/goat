@@ -405,8 +405,14 @@ impl Host {
         id: &ThreadId,
         created: goat2_contracts::ThreadCreated,
     ) -> StoreResult<Appended> {
+        let makers = super::session_fence::makers_of(
+            created.parent.as_ref(),
+            created.launched_by.as_ref(),
+            created.side_chat_of.as_ref(),
+        );
         self.ordered(id, || {
             let appended = self.inner.store.create(id, created)?;
+            self.note_maker(id, &makers);
             self.publish(id, &appended);
             Ok(appended)
         })

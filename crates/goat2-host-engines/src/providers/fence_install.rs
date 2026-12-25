@@ -38,6 +38,17 @@ pub(super) fn first_lines(work: Option<&str>) -> String {
     installer(&[Path::new("npm")], work).map_or_else(String::new, |made| made.lines)
 }
 
+/// [first_lines] for a script that gets no folder of its own. It ends with the shell itself, never with `exec`.
+pub(super) fn lines_with_own_folder() -> String {
+    let lines = first_lines(Some("\"$goat_work\""));
+    if lines.is_empty() {
+        return lines;
+    }
+    format!(
+        "goat_work=$(/usr/bin/mktemp -d) || exit 1\ntrap '/bin/rm -rf \"$goat_work\"' EXIT\n{lines}"
+    )
+}
+
 /// An install that runs while the fence is on. Dropping it lets agents start again, whatever became of the install.
 pub(super) struct FencedInstall {
     fence: Arc<dyn HostFence>,

@@ -56,7 +56,8 @@ fn rule(path: &str) -> Option<Rule> {
         ) => Target,
         ("mailbox", "send") => Target,
         ("queue", "edit" | "promote_to_steer" | "resume") => Target,
-        ("queued_run", "start") => Target,
+        ("queued_run", "start") | ("goal", "resume") => Target,
+        ("pending_request", "respond") | ("decision", "answer") => Target,
         // The new thread asks for the fence itself when it starts (goat2_host_core::core::session_fence).
         ("thread", "start" | "launch") | ("task", "create") | ("thread_group", "spawn") => Allow,
         (
@@ -102,12 +103,19 @@ fn names_a_machine(args: &Value) -> bool {
         || names(target.and_then(|target| target.get("host")))
 }
 
-/// The thread that a call gives work to, when it is another one.
-fn target_of<'a>(caller: &Caller, args: &'a Value) -> Option<&'a str> {
-    ["threadId", "peerId", "continueFrom"]
-        .into_iter()
-        .find_map(|name| args.get(name)?.as_str())
-        .filter(|thread| *thread != caller.thread_id.as_str())
+/// The threads that a call gives work to, without the caller itself.
+fn targets_of(caller: &Caller, path: &str, args: &Value) -> Vec<String> {
+    let names = ["threadId", "peerId", "continueFrom", "targetThreadId"];
+    let mut targets: Vec<String> = (names.into_iter())
+        .filter_map(|name| args.get(name)?.as_str())
+        .map(str::to_owned)
+        .collect();
+    // An answer goes into the turn of the thread that asked.
+    let decision = args.get("id").filter(|_| path == "decision.answer");
+    let asked = decision.and_then(|id| goat2_host_ports::bot::decisions::parse_id(id.as_str()?));
+    targets.extend(asked.map(|(thread, _)| thread.to_string()));
+    targets.retain(|thread| thread != caller.thread_id.as_str());
+    targets
 }
 
 /// Err when the calling agent runs behind the fence and this call would do something for it outside.
@@ -157,14 +165,22 @@ async fn check_call(
         Some(Rule::Refuse(why)) => return refused(why),
         None => return refused("nobody has decided yet whether it is safe there"),
         Some(Rule::Allow | Rule::Target) => {
-            if let Some(thread) = target_of(caller, args)
-                && !host.thread_runs_fenced(thread).await
-            {
-                return refused(NOT_FENCED);
+            for thread in targets_of(caller, path, args) {
+                if !host.thread_runs_fenced(&thread).await {
+                    return refused(NOT_FENCED);
+                }
             }
         }
     }
+    if path == "pending_request.respond" && args.get("threadId").is_none_or(Value::is_null) {
+        return refused("threadId has to say whose question it is");
+    }
     // The link says that a fenced agent made the thread, which decides how it starts.
+    if path == "thread.launch" && args.get("linked").and_then(Value::as_bool) == Some(false) {
+        return refused(
+            "nobody would know that such an agent started the thread. Leave out linked",
+        );
+    }
     if path == "thread.organize" && args.get("action").and_then(Value::as_str) == Some("detach") {
         return refused("the thread would no longer be known as one that such an agent started");
     }

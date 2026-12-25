@@ -17,6 +17,8 @@ pub enum FenceOutcome {
 
 /// How far one start got.
 #[derive(Debug, Default)]
+// Windows has no launcher, so nothing starts there.
+#[cfg_attr(not(unix), allow(dead_code))]
 enum Slot {
     #[default]
     Unused,
@@ -49,6 +51,7 @@ pub struct FenceRequest {
 struct Start {
     slot: Mutex<Slot>,
     /// Keeps the watch of an unused request from being over.
+    #[cfg_attr(not(unix), allow(dead_code))]
     ticket: Mutex<Option<Ticket>>,
 }
 

@@ -68,7 +68,40 @@ impl StartedFence {
     }
 }
 
+/// The threads of this machine from which a new one gets its first text. A fork gets none, and one that an agent makes names it as
+/// its parent.
+pub(crate) fn makers_of(
+    parent: Option<&goat2_contracts::ParentRef>,
+    launched_by: Option<&goat2_contracts::LaunchLineage>,
+    side_chat_of: Option<&ThreadId>,
+) -> Vec<ThreadId> {
+    let launcher = launched_by.filter(|launcher| launcher.environment_id.is_none());
+    let launcher = launcher.map(|launcher| ThreadId::new(launcher.thread_id.as_str()));
+    let parent = parent.map(|parent| parent.thread_id.clone());
+    (parent.into_iter())
+        .chain(launcher)
+        .chain(side_chat_of.cloned())
+        .collect()
+}
+
 impl Host {
+    /// Whether `thread` may go on with `account` although no person chose that: not when its fence would be gone there.
+    pub async fn may_move_alone(&self, thread: &ThreadId, account: &str) -> bool {
+        if goat2_engine_api::vault_fence::active().is_none()
+            || !self.thread_runs_fenced(thread).await
+        {
+            return true;
+        }
+        let (host, account) = (self.clone(), account.to_owned());
+        let asked = tokio::task::spawn_blocking(move || {
+            let found = host.inner.providers.factory_for_start(&account);
+            found.is_ok_and(|(factory, target, _)| {
+                factory.vault_fence_support(&target) == VaultFenceSupport::Supported
+            })
+        });
+        asked.await.unwrap_or(false)
+    }
+
     /// Decide how the session of `spec` starts and tell its driver. None without the setting. An error is a reason for the
     /// person, and then it does not start.
     pub(crate) async fn fence_session(
@@ -136,7 +169,9 @@ impl Host {
             return true;
         };
         let deadline = tokio::time::Instant::now() + END_LIMIT;
-        let hold = loop {
+        // Nothing has to end when nothing runs behind it.
+        let mut hold = hold_for_install(&*fence, Duration::ZERO).await;
+        while hold.is_none() {
             let threads: Vec<ThreadId> = (self.sessions_table().lock())
                 .unwrap_or_else(PoisonError::into_inner)
                 .keys()
@@ -150,13 +185,12 @@ impl Host {
                 self.bg_processes().shutdown_all().await;
             };
             let _ = tokio::time::timeout_at(deadline, ends).await;
-            match hold_for_install(&*fence, Duration::from_secs(2)).await {
-                Some(hold) => break hold,
-                // One that was about to start may be there now.
-                None if tokio::time::Instant::now() < deadline => {}
-                None => return false,
+            hold = hold_for_install(&*fence, Duration::from_secs(2)).await;
+            // One that was about to start may be there now.
+            if hold.is_none() && tokio::time::Instant::now() >= deadline {
+                return false;
             }
-        };
+        }
         let (done, is_done) = oneshot::channel();
         // An earlier switch that is still held ends here.
         *SWITCH.lock().unwrap_or_else(PoisonError::into_inner) = Some(done);
@@ -216,23 +250,52 @@ impl Host {
         }
     }
 
+    /// Where it is written that an agent behind the fence made a thread. No agent can write there, and it goes with the thread.
+    fn maker_note(&self, thread: &ThreadId) -> PathBuf {
+        let threads = self.inner.opts.data_dir.join("threads");
+        threads
+            .join(thread.as_str())
+            .join("made-behind-vault-fence")
+    }
+
+    /// Write down that the new `thread` was made by one of `makers`, when that one runs behind the fence or was made there itself.
+    /// The maker can have another access mode, or be gone, when the thread starts.
+    pub(crate) fn note_maker(&self, thread: &ThreadId, makers: &[ThreadId]) {
+        let is_behind =
+            |maker: &ThreadId| is_fenced(maker.as_str()) || self.maker_note(maker).exists();
+        if installed().is_none() || !makers.iter().any(is_behind) {
+            return;
+        }
+        if let Err(error) = std::fs::write(self.maker_note(thread), b"") {
+            tracing::warn!(%thread, %error, "not written down that an agent behind the Vault fence made this thread");
+        }
+    }
+
     /// Whether an agent behind the fence made this thread, or one above it.
     fn was_started_by_fenced(&self, thread: &ThreadId) -> bool {
-        let above = |card: &ThreadCard| {
-            let parent = card.parent.as_ref().map(|parent| parent.thread_id.clone());
-            let launcher = (card.launched_by.as_ref())
-                .map(|launcher| ThreadId::new(launcher.thread_id.as_str()));
-            parent.or(launcher)
+        if self.maker_note(thread).exists() {
+            return true;
+        }
+        let above = |thread: &ThreadId| {
+            self.inner.store.card(thread).map_or_else(Vec::new, |card| {
+                makers_of(
+                    card.parent.as_ref(),
+                    card.launched_by.as_ref(),
+                    card.side_chat_of.as_ref(),
+                )
+            })
         };
-        let mut next = self.inner.store.card(thread).as_ref().and_then(above);
+        let mut next = above(thread);
         for _ in 0..MOST_ABOVE {
-            let Some(card) = next.as_ref().and_then(|id| self.inner.store.card(id)) else {
+            // One that is gone was behind the fence only if the note says so.
+            let Some(id) = next.pop() else {
                 return false;
             };
-            if self.card_runs_fenced(&card) {
+            let card = self.inner.store.card(&id);
+            if card.is_some_and(|card| self.card_runs_fenced(&card)) {
                 return true;
             }
-            next = above(&card);
+            next.extend(above(&id));
         }
         true
     }

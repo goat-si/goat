@@ -138,9 +138,24 @@ async fn a_thread_that_a_fenced_agent_made_runs_behind_the_fence_or_not_at_all()
         };
         children.push(create_thread(&host, None, child).unwrap().id);
     }
+    // A side chat names its thread in another place.
+    let mut engine = host.store().card(&parent).unwrap().engine;
+    engine.runtime_mode = RuntimeMode::Auto;
+    let side = NewThread {
+        kind: goat2_contracts::ThreadKind::User,
+        title: "side".into(),
+        bot_id: None,
+        parent: None,
+        launched_by: None,
+        bot_work_kind: None,
+        side_chat_of: Some(parent.clone()),
+        engine,
+        project_id: None,
+    };
+    children.push(create_thread(&host, None, side).unwrap().id);
     let fence = fence_in(home.path(), &host.options().data_dir);
     let _seen = vault_fence_for_this_thread(Some(fence));
-    for (child, key) in children.iter().zip(["full", "auto"]) {
+    for (child, key) in children.iter().zip(["full", "auto", "side"]) {
         let _ = host
             .command(ClientFrame::SendInput {
                 machine: None,
@@ -158,14 +173,10 @@ async fn a_thread_that_a_fenced_agent_made_runs_behind_the_fence_or_not_at_all()
             .await;
     }
     until("the first child", || fenced(&codex, &children[0]) == [true]).await;
-    until("the refusal", || {
-        let log = host.store().read_after(&children[1], 0).unwrap();
-        serde_json::to_string(&log.iter().map(|line| &line.event).collect::<Vec<_>>())
-            .unwrap()
-            .contains("an agent behind it started this thread")
-    })
-    .await;
-    assert!(fenced(&codex, &children[1]).is_empty());
+    for child in &children[1..] {
+        refused(&host, child).await;
+        assert!(fenced(&codex, child).is_empty());
+    }
 }
 
 async fn send(host: &Host, thread: &ThreadId, key: &str) {
@@ -229,4 +240,71 @@ async fn an_update_ends_the_sessions_and_nothing_starts_until_it_is_done() {
     assert!(host.end_fenced_sessions().await, "a session is left");
     assert!(!goat2_engine_api::vault_fence::is_fenced(id.as_str()));
     crate::core::session_fence::switch_is_done();
+}
+
+/// The thread says why it does not start.
+async fn refused(host: &Host, thread: &ThreadId) {
+    until("the refusal", || {
+        let log = host.store().read_after(thread, 0).unwrap();
+        serde_json::to_string(&log.iter().map(|line| &line.event).collect::<Vec<_>>())
+            .unwrap()
+            .contains("an agent behind it started this thread")
+    })
+    .await;
+}
+
+/// What its maker is when the thread starts does not matter.
+#[tokio::test]
+async fn a_thread_stays_known_as_made_behind_the_fence_when_its_maker_changes() {
+    use crate::core::commands::{NewThread, create_thread};
+    let (host, codex, _dir, home) = host().await;
+    let work = home.path().canonicalize().unwrap().join("work");
+    let cwd = work.display().to_string();
+    let fence = fence_in(home.path(), &host.options().data_dir);
+    let _seen = vault_fence_for_this_thread(Some(fence));
+    let (parent, _) = start_person_run(&host, &codex, "one", RuntimeMode::FullAccess, &cwd).await;
+    let mut engine = host.store().card(&parent).unwrap().engine;
+    engine.runtime_mode = RuntimeMode::Auto;
+    let child = NewThread {
+        kind: goat2_contracts::ThreadKind::User,
+        title: "child".into(),
+        bot_id: None,
+        parent: None,
+        launched_by: None,
+        bot_work_kind: None,
+        side_chat_of: Some(parent.clone()),
+        engine,
+        project_id: None,
+    };
+    let child = create_thread(&host, None, child).unwrap().id;
+    change_mode(&host, &parent, RuntimeMode::Auto).await;
+    next_turn(&host, &codex, &parent, "two").await;
+    assert_eq!(fenced(&codex, &parent), [true, false]);
+    send(&host, &child, "late").await;
+    refused(&host, &child).await;
+    assert!(fenced(&codex, &child).is_empty());
+}
+
+/// Nobody chose the account, so the thread must not lose its fence there.
+#[tokio::test]
+async fn a_thread_moves_by_itself_only_to_an_account_behind_the_fence() {
+    let (host, codex, _dir, home) = host().await;
+    let work = home.path().canonicalize().unwrap().join("work");
+    let cwd = work.display().to_string();
+    let (id, _) = start_person_run(&host, &codex, "one", RuntimeMode::FullAccess, &cwd).await;
+    let account = host.store().card(&id).unwrap().engine.provider_instance_id;
+    let account = account.as_str();
+    codex.finish_turn(&id, "done");
+    until("the end of the turn", || {
+        (host.runtime_of(&id)).is_some_and(|now| now.active_run.is_none())
+    })
+    .await;
+    assert!(
+        host.may_move_alone(&id, "missing").await,
+        "without a fence nothing changes"
+    );
+    let fence = fence_in(home.path(), &host.options().data_dir);
+    let _seen = vault_fence_for_this_thread(Some(fence));
+    assert!(host.may_move_alone(&id, account).await);
+    assert!(!host.may_move_alone(&id, "missing").await);
 }

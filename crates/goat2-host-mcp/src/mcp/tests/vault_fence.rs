@@ -86,6 +86,21 @@ async fn a_fenced_agent_gets_nothing_done_outside() {
             "thread.organize",
             json!({ "threadId": "open", "action": "detach" }),
         ),
+        ("thread.launch", json!({ "message": "x", "linked": false })),
+        ("goal.resume", json!({ "threadId": "open" })),
+        (
+            "thread.merge_back",
+            json!({ "targetThreadId": "open", "sourceThreadId": "fenced" }),
+        ),
+        (
+            "decision.answer",
+            json!({ "id": "decision:open:r1", "optionId": "a" }),
+        ),
+        (
+            "pending_request.respond",
+            json!({ "threadId": "open", "requestId": "r1" }),
+        ),
+        ("pending_request.respond", json!({ "requestId": "r1" })),
     ];
     let allowed = [
         ("process.run", json!({ "command": "ls", "host": "local" })),
@@ -101,6 +116,19 @@ async fn a_fenced_agent_gets_nothing_done_outside() {
             json!({ "task": "x", "continueFrom": "behind", "role": "review" }),
         ),
         ("thread_group.spawn", json!({ "tasks": [{ "task": "x" }] })),
+        ("thread.launch", json!({ "message": "x" })),
+        (
+            "thread.merge_back",
+            json!({ "targetThreadId": "fenced", "sourceThreadId": "open" }),
+        ),
+        (
+            "decision.answer",
+            json!({ "id": "decision:behind:r1", "optionId": "a" }),
+        ),
+        (
+            "pending_request.respond",
+            json!({ "threadId": "behind", "requestId": "r1" }),
+        ),
         (
             "thread.organize",
             json!({ "threadId": "open", "action": "archive" }),

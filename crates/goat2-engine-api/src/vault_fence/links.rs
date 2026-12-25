@@ -12,6 +12,7 @@ const MAX_ENTRIES: usize = 100_000;
 
 const TOO_MANY: &str = "its home folder holds too many files to look for links in it";
 const UNREADABLE: &str = "GOAT cannot read all of its home folder";
+#[cfg(unix)]
 const SECOND_NAME: &str =
     "a file in its home folder has a second name elsewhere, under which agents could change it";
 
