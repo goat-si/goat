@@ -237,6 +237,76 @@ final class Build33PadResizeTests: XCTestCase {
         if !isInApp { throw XCTSkip("No host app, so SwiftUI shows no files column") }
     }
 
+    /// Someone drags the edge of the window over every width in between. The list steps aside for the files on the way, which is no
+    /// choice of the person, so it is there again at the end.
+    func testDraggingTheWindowNarrowAndWideKeepsTheListAndTheFiles() async throws {
+        guard !UIApplication.shared.connectedScenes.isEmpty else { throw XCTSkip("No host app, so SwiftUI shows no files column") }
+        let (navigator, probe) = try await openShell()
+        try await openFile(navigator, probe)
+        for round in 1...3 {
+            await drag(from: Self.wide.width, to: 375)
+            let isNarrow = await wait { !navigator.usesColumns }
+            XCTAssertTrue(isNarrow, "round \(round)")
+            await settle()
+            await drag(from: 375, to: Self.wide.width)
+            let isBack = await wait { navigator.usesColumns && self.showsFiles() && self.shownLabels().contains("Library") }
+            await settle()
+            XCTAssertTrue(isBack && showsFiles() && shownLabels().contains("Library"), "round \(round): files \(showsFiles()), \(shownLabels())")
+            await expectOnScreen("file", probe, "round \(round)")
+        }
+    }
+
+    /// The files column goes before the columns fold. UIKit makes a sheet of one that is still open then.
+    func testNarrowingAWindowWithTheFilesOpenShowsNoSheet() async throws {
+        guard !UIApplication.shared.connectedScenes.isEmpty else { throw XCTSkip("No host app, so SwiftUI shows no files column") }
+        for size in [Self.wide, CGSize(width: 834, height: 1194)] {
+            let (navigator, probe) = try await openShell()
+            setWide(size)
+            try await openFile(navigator, probe)
+            setNarrow()
+            var hadSheet = false
+            let isFolded = await wait(every: 10) {
+                hadSheet = hadSheet || self.window?.rootViewController?.presentedViewController != nil
+                return self.splits().allSatisfy(\.isCollapsed)
+            }
+            await settle()
+            XCTAssertTrue(isFolded, "\(size.width) wide: one column")
+            XCTAssertFalse(hadSheet || window?.rootViewController?.presentedViewController != nil, "\(size.width) wide: the files are no sheet")
+            await expectOnScreen("file", probe, "\(size.width) wide")
+            window?.isHidden = true
+        }
+    }
+
+    private func openFile(_ navigator: GoatNavigator, _ probe: Probe) async throws {
+        let context = GoatFilesContext(GoatThreadRef(environmentId: "mac-studio", threadId: "thr-keychain"))
+        XCTAssertTrue(navigator.navigate(.threadFile(context, path: "README.md")))
+        await expectOnScreen("file", probe, "opened")
+        let hasFiles = await wait { self.showsFiles() }
+        XCTAssertTrue(hasFiles, "the files are beside the file")
+        await settle()
+    }
+
+    private func drag(from start: CGFloat, to end: CGFloat) async {
+        for step in stride(from: start, through: end, by: start < end ? 39 : -39) {
+            setWidth(step)
+            // discipline-allow: test-fixed-sleep the pace of a hand that drags the window
+            try? await Task.sleep(for: .milliseconds(16))
+        }
+        setWidth(end)
+    }
+
+    private func setWidth(_ width: CGFloat) {
+        window?.traitOverrides.horizontalSizeClass = width < 600 ? .compact : .regular
+        window?.frame = CGRect(origin: .zero, size: CGSize(width: width, height: 834))
+    }
+
+    private func splits() -> [UISplitViewController] {
+        func splits(_ controller: UIViewController) -> [UISplitViewController] {
+            ((controller as? UISplitViewController).map { [$0] } ?? []) + controller.children.flatMap(splits)
+        }
+        return window?.rootViewController.map(splits) ?? []
+    }
+
     /// The files column is a navigation stack of its own, on the right edge of the window.
     private func showsFiles() -> Bool {
         stacks().contains { stack in
@@ -387,11 +457,11 @@ final class Build33PadResizeTests: XCTestCase {
         window?.layoutIfNeeded()
     }
 
-    private func wait(seconds: Double = 8, until isDone: () -> Bool) async -> Bool {
+    private func wait(seconds: Double = 8, every pause: Int = 50, until isDone: () -> Bool) async -> Bool {
         let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
         while !isDone(), ContinuousClock.now < deadline {
             // discipline-allow: test-fixed-sleep polls the condition with a deadline
-            try? await Task.sleep(for: .milliseconds(50))
+            try? await Task.sleep(for: .milliseconds(pause))
             window?.layoutIfNeeded()
         }
         return isDone()

@@ -257,30 +257,35 @@ extension View {
     /// RN's files inspector is UIKit's inspector column (`createWorkspaceStackNavigator.ios.tsx:364-382,447-455`);
     /// SwiftUI's inspector is that column, sized by RN's rule (`lib/layout.ts:377-411`). Applied to the detail stack.
     /// A split view folded into one column has no place for it: opened there it is a sheet, and is missing once the columns are back.
-    func workspaceFilesInspector(_ workspace: WorkspaceViewModel, isFolded: Bool) -> some View {
-        modifier(WorkspaceFilesInspectorModifier(workspace: workspace, isFolded: isFolded))
+    /// `mark` lies behind the column for as long as UIKit has it.
+    func workspaceFilesInspector(_ workspace: WorkspaceViewModel, isFolded: Bool, mark: some View) -> some View {
+        modifier(WorkspaceFilesInspectorModifier(workspace: workspace, isFolded: isFolded, mark: mark))
     }
 }
 
-private struct WorkspaceFilesInspectorModifier: ViewModifier {
+private struct WorkspaceFilesInspectorModifier<Mark: View>: ViewModifier {
     let workspace: WorkspaceViewModel
     let isFolded: Bool
+    let mark: Mark
 
     func body(content: Content) -> some View {
         content.inspector(isPresented: shown) {
-            WorkspaceFilesInspectorColumn(workspace: workspace)
-                // A file picked in the column is pushed on the detail stack; the push resolves its destination
-                // through the inspector's context, so the column declares the route destinations too.
-                .goatRouteDestinations()
-                .inspectorColumnWidth(
-                    min: WorkspaceInspectorLayout.minWidth,
-                    ideal: workspace.inspectorLayout.idealWidth,
-                    max: workspace.inspectorLayout.maxWidth
-                )
-                // The drawn width feeds the sidebar rule (RN `nativeInspectorWidth`).
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
-                    workspace.inspectorColumnWidth = width
-                }
+            ZStack {
+                mark
+                WorkspaceFilesInspectorColumn(workspace: workspace)
+            }
+            // A file picked in the column is pushed on the detail stack; the push resolves its destination
+            // through the inspector's context, so the column declares the route destinations too.
+            .goatRouteDestinations()
+            .inspectorColumnWidth(
+                min: WorkspaceInspectorLayout.minWidth,
+                ideal: workspace.inspectorLayout.idealWidth,
+                max: workspace.inspectorLayout.maxWidth
+            )
+            // The drawn width feeds the sidebar rule (RN `nativeInspectorWidth`).
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
+                workspace.inspectorColumnWidth = width
+            }
         }
     }
 
