@@ -310,6 +310,18 @@ extension LiveGoatCoreClient {
         }
 
         let now = Date()
+        guard isConnected else {
+            // It waits in the outbox. Reported as sent, it would stay in the thread as "Sending…" even after it is deleted there.
+            notifyPendingOutboxChanged(environmentID: envID, threadID: rawThreadID, isNewThreadCreation: false)
+            let entry = OutboxMessageEntry(id: entryID, threadID: cacheScoped, text: trimmed, createdAt: now, waitReason: .offline)
+            return ComposerDispatchResult(
+                message: ThreadMessageItem(
+                    id: entryID, role: .user, authorLabel: "You", body: trimmed, timestampLabel: "", isStreaming: false,
+                    createdAt: now, updatedAt: now, localTime: .queued(entry)
+                ),
+                runState: .idle
+            )
+        }
         let message = ThreadMessageItem(
             id: resolvedMessageID,
             role: .user,
@@ -319,12 +331,10 @@ extension LiveGoatCoreClient {
             isStreaming: false,
             createdAt: now,
             updatedAt: now,
-            localTime: isConnected ? .now : .sending,
+            localTime: .now,
             attachments: optimisticAttachments
         )
-        let runState: ComposerRunState = isConnected
-            ? ComposerRunState(phase: .running, canSteer: true, canStop: true, queueCount: dispatchMode == .queue ? 1 : 0)
-            : .idle
+        let runState = ComposerRunState(phase: .running, canSteer: true, canStop: true, queueCount: dispatchMode == .queue ? 1 : 0)
         return ComposerDispatchResult(message: message, runState: runState)
     }
 

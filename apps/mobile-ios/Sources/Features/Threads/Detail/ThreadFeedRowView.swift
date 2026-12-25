@@ -368,11 +368,7 @@ public struct ThreadFeedRowView: View {
                 }
             }
         }
-        return {
-            Task { @MainActor in
-                await vm.cancelOutboxEntry(id: entryID)
-            }
-        }
+        return { vm.askToDeleteQueuedMessage(id: entryID) }
     }
 
     private func cancelQueuedAction(for message: ThreadMessageItem) -> (@MainActor @Sendable () -> Void)? {

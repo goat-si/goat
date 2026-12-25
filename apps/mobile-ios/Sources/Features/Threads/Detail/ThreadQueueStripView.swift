@@ -16,6 +16,12 @@ struct ThreadQueueStripView: View {
     }
 
     var body: some View {
+        strip.modifier(QueuedMessageDeleteQuestion(entry: $viewModel.queuedMessageToDelete) { entry in
+            Task { await viewModel.cancelOutboxEntry(id: entry.id) }
+        })
+    }
+
+    @ViewBuilder private var strip: some View {
         let hostQueued = viewModel.hostQueuedInputs
         let localOutbox = viewModel.outboxEntries
         let hold = viewModel.queueHoldState
@@ -222,7 +228,7 @@ struct ThreadQueueStripView: View {
                     }
                 }
                 iconButton("trash", label: ThreadQueueHoldL10n.remove(locale), disabled: busy, destructive: true) {
-                    Task { await viewModel.cancelOutboxEntry(id: entry.id) }
+                    viewModel.askToDeleteQueuedMessage(id: entry.id)
                 }
             }
         }

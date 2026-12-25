@@ -193,6 +193,8 @@ extension ThreadDetailViewModel {
         }
         // After the queue holds the files.
         if let optimistic { withdrawSentMessage(optimistic, waits: true) }
+        // A message that never left has the queue's own note. This one may have arrived.
+        guard entry.waitReason == .deliveryUncertain else { return }
         sendErrorMessage = GoatL10n.isKoreanLocale()
             ? "호스트의 응답이 없습니다. 연결되면 메시지를 다시 보냅니다."
             : "The host did not answer. The message is sent again once it is connected."
