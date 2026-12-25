@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { scrollToSettingsTarget } from "./settingsLayout";
 
+// discipline-allow: test-fixed-sleep the smooth scroll must be under way, or have had its time to follow, no fake child
 const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A page as the Shortcuts tab: a list above the section that grows after the search result was opened. */

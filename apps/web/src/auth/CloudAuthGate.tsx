@@ -794,8 +794,7 @@ function AuthGateSurface({
                   <button
                     type="button"
                     className="goat2-onb-btn-primary"
-                    data-auth-gate-continue=""
-                    autoFocus
+                    data-auth-gate-continue="" autoFocus
                     onClick={() => {
                       setDismissedAfterUnlock(true);
                       onUnlocked?.();
@@ -815,8 +814,7 @@ function AuthGateSurface({
                   </label>
                   <input
                     id="cloud-auth-invite-input"
-                    data-auth-gate-invite-input=""
-                    autoFocus
+                    data-auth-gate-invite-input="" autoFocus
                     type="text"
                     autoComplete="off"
                     spellCheck={false}

@@ -31,6 +31,7 @@ import { PullRequestListSkeleton, V1PullRequestsRow } from "./V1PullRequestsRow.
 import { COMPACT_LABEL_CLASS, V1PullRequestsToolbar } from "./V1PullRequestsToolbar.tsx";
 import { ForgeListViewSwitch } from "./ForgeListViewSwitch.tsx";
 import { PullsNotKnownYet } from "./PullsNotKnownYet.tsx";
+import { useForgeKnown } from "./useForgeKnown.ts";
 import { PullsDetailPaneControls } from "./PullsDetailPaneControls.tsx";
 import { IssueCreatedNotice, NewIssueButton, type CreatedIssue } from "./IssueWriteControls.tsx";
 import { issueExecutor, issueRepositoriesForPages } from "./issueWritePort.ts";
@@ -121,7 +122,8 @@ function ScopedPullRequestsScreen({
 }: V1PullRequestsScreenProps) {
   const webT = useWebT();
   const client = useOptionalHostClient();
-  const { port, enabled, reconnecting, known, version, listVersion } = useForgePort(client);
+  const { port, enabled, reconnecting, version, listVersion } = useForgePort(client);
+  const known = useForgeKnown(client);
   const workspaceProjects = dedupeWorkspaceProjects(projects);
   const projectScopeKey = workspaceProjects.map((p) => `${p.id}\0${p.workspaceRoot}`).join("|");
 

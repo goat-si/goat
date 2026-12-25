@@ -52,8 +52,7 @@ import { isQueueRevisionMismatch } from "@goat2/client/queue-rpc";
 import { useQueueCasControl } from "../composer/useQueueControl.ts";
 import { botChatOwnsFind, useThreadFindShortcut } from "../threads/threadFindShortcut.ts";
 import { PressureHoldBanner } from "../threads/PressureHoldBanner.tsx";
-import { ThreadReadError } from "../threads/ThreadReadError.tsx";
-import { localizeHostError } from "../i18n/hostErrors.ts";
+import { BotChatReadError } from "./BotChatReadError.tsx";
 import { cardActiveRun, pendingBackgroundWorkHoldsTurn, collapseV1CapabilityContextForDraft, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, hasActiveComputerUseStrip, WorkspaceRestoreBanner, stopParentBackgroundWork, ThreadComputerUseStrip, useComposerAttachmentUploads, useFollowUpBehavior, useV1ComposerTriggers, useV1ThreadComposerState, V1Boundary, V1BotMarkdown, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "../surfaces.ts";
 import { useAgents } from "../agents/useAgents.ts";
 import { usePersistentComposerStop } from "../threads/usePersistentComposerStop.ts";
@@ -673,11 +672,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       <BotTranscriptSkeleton />
     ) : chatKey && view ? (
       // Scoped strictly to the transcript lane: Paper bot-home shell (header, sidebar, composer) stays outside [data-v1].
-      <>
-      {view.subscriptionError ? (
-        <ThreadReadError onRetry={() => client.retryThreadView(chatKey)}>{webTForLocale("botChat.readFailed", { reason: localizeHostError(view.subscriptionError) }, locale)}</ThreadReadError>
-      ) : null}
-      <BotChatTranscriptLayer polish={polish} emptyState={emptyStateNode}>
+      <><BotChatReadError threadId={chatKey} error={view.subscriptionError} /><BotChatTranscriptLayer polish={polish} emptyState={emptyStateNode}>
       <V1Boundary
         data-bot-timeline={chatKey}
         data-transcript=""
@@ -726,8 +721,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
         />
         <BotHistoryPlaceholder view={view} connected={snap.connection === "open"} sending={outbox.length > 0 || pending.length > 0 || startingTurn} />
       </V1Boundary>
-      </BotChatTranscriptLayer>
-      </>
+      </BotChatTranscriptLayer></>
     ) : emptyStateNode ?? (
       fallbackTranscript()
     );

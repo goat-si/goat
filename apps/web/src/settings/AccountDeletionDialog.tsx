@@ -1,6 +1,6 @@
 // Dedicated C4 step-by-step Account Deletion Confirmation Dialog (App Store 5.1.1(v) & Play Policy).
 // Zero raw hex literals (semantic tokens only), full keyboard & ARIA support.
-import { useEffect, useEffectEvent, useId, useRef, useState, type CSSProperties } from "react";
+import { useId, useState, type CSSProperties } from "react";
 import { TriangleAlertIcon, XIcon } from "../solarEntry.ts";
 
 function TrashSvg() {
@@ -19,8 +19,7 @@ import {
   type DeleteAccountStep,
 } from "../auth/cloudAccountManage.ts";
 import { useWebT } from "../i18n/index.ts";
-import { isImeComposingEvent } from "../ui-state/ime.ts";
-import { attachModalFocusTrap } from "../ui-state/modalFocusTrap.ts";
+import { modalDialogRef } from "../ui-state/modalDialogRef.ts";
 import { INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import {
   INPUT_STYLE,
@@ -164,23 +163,6 @@ export function AccountDeletionDialog({
   const [typedEmail, setTypedEmail] = useState("");
   const [typedPhrase, setTypedPhrase] = useState("");
 
-  const dialog = useRef<HTMLDivElement | null>(null);
-  const onKey = useEffectEvent((event: KeyboardEvent) => {
-    if (event.key !== "Escape" || isImeComposingEvent(event)) return;
-    // The Settings page closes on an Escape nobody took.
-    event.preventDefault();
-    event.stopPropagation();
-    if (!busy) onClose();
-  });
-  // oxlint-disable-next-line goat/react-effect-budget -- Escape and the keyboard belong to the open dialog.
-  useEffect(() => {
-    if (!open) return;
-    const detach = dialog.current ? attachModalFocusTrap(dialog.current) : undefined;
-    const listen = (event: KeyboardEvent) => onKey(event);
-    window.addEventListener("keydown", listen, true);
-    return () => { window.removeEventListener("keydown", listen, true); detach?.(); };
-  }, [open]);
-
   if (!open) return null;
 
   const trimmedExpectedEmail = (email ?? "").trim();
@@ -209,7 +191,7 @@ export function AccountDeletionDialog({
       style={OVERLAY_STYLE}
     >
       <div
-        ref={dialog}
+        ref={modalDialogRef}
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
@@ -234,6 +216,7 @@ export function AccountDeletionDialog({
           <button
             type="button"
             data-account-delete-close=""
+            data-provider-action="cancel"
             aria-label={webT("settings.account.cancelAction")}
             disabled={busy}
             onClick={onClose}

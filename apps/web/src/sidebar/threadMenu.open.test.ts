@@ -161,7 +161,7 @@ describe("the sidebar menu of a thread on another machine", () => {
 });
 
 describe("Clear session asks first", () => {
-  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0)); // discipline-allow: test-fixed-sleep zero-delay yield so the answered question reaches its caller, no fake child
   const asked = () => { const state = readConfirmDialogState(); return state.status === "confirming" ? state : null; };
 
   it("names the lost context of an idle thread and sends nothing until it is confirmed", async () => {

@@ -17,6 +17,9 @@ import { WorkspaceStatusBannerFallback } from "./workspaceParts.tsx";
 let cleanup = async () => {};
 afterEach(() => cleanup());
 
+// discipline-allow: test-fixed-sleep a few frames so the fake host's state reaches React and the layout, no fake child
+const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
+
 async function mount(width: number) {
   const fake = new FakeHost(demoWorld());
   const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
@@ -33,11 +36,10 @@ async function mount(width: number) {
         sidebar={<div style={{ width: 236 }}>{button("search")}</div>} main={<div style={{ display: "flex", flex: 1, justifyContent: "space-between" }}>{button("back")}{button("tab")}</div>} />
     </HostProvider>,
   ));
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
+  await settle();
   const probe = (name: string) => host.querySelector<HTMLElement>("[data-probe='" + name + "']")!;
   /** What a real pointer hits in the middle of the control. */
   const hit = (name: string) => { const at = probe(name).getBoundingClientRect(); return document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2); };
-  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
   return { fake, host, probe, hit, settle };
 }
 

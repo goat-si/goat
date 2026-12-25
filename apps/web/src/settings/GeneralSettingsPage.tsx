@@ -1,7 +1,7 @@
 // Settings › General (App group): single-column 720px surface with segmented tabs for
 // General (#general), Notifications (#notifications), and Shortcuts (#shortcuts incl. Voice & Snapshots).
 // Duplicate in-page search bar removed (SettingsNav `/` search is canonical).
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { GeneralSettingsScreen, V1Boundary } from "../surfaces.ts";
 import {
   V1SettingsButton,
@@ -102,6 +102,11 @@ function tabFromHash(hash?: string): GeneralSettingsTab | null {
   return null;
 }
 
+/** The ref of a section below the shortcuts that the address names. */
+function openHere(section: HTMLElement | null): void {
+  if (section !== null) scrollToSettingsTarget(section.id, { highlight: false });
+}
+
 export function GeneralSettingsMain({
   tab,
   onSelectTab,
@@ -122,11 +127,7 @@ export function GeneralSettingsMain({
   };
 
   useSettingsV1Location(SETTINGS_GENERAL_PATH, hash);
-  const section = activeTab === "shortcuts" ? (hash ?? "").replace(/^#/, "") : "";
-  // oxlint-disable-next-line goat/react-effect-budget -- an address that names a section below the shortcuts opens there
-  useEffect(() => {
-    if (section === "voice" || section === "snapshots") scrollToSettingsTarget(section, { highlight: false });
-  }, [section]);
+  const section = (hash ?? "").replace(/^#/, "");
 
   return (
     <div
@@ -188,10 +189,10 @@ export function GeneralSettingsMain({
           <section id="keybindings" style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
             <ShortcutsSettingsMain hash={hash} />
           </section>
-          <section id="voice" style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+          <section id="voice" ref={section === "voice" ? openHere : undefined} style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
             <VoiceSettingsMain embedded />
           </section>
-          <section id="snapshots" style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+          <section id="snapshots" ref={section === "snapshots" ? openHere : undefined} style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
             <SnapShotSettingsMain embedded />
           </section>
         </div>
