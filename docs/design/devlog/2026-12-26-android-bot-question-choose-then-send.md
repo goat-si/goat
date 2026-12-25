@@ -80,7 +80,18 @@ change. `LiveRequestWireTest` used to expect a list for a single choice, which w
 
 ## Checked by hand
 
-On the `goat-dev` emulator with a scratch host, commit 36897c85088.
+On the `goat-dev` emulator with a scratch host and the unmodified app from c16bff2d14d. A scripted agent asked through the real
+`goat_ask` and repeated the answer it got.
+
+- A question with only a summary, answered on the thread card, in the bot chat and in the Inbox. Each time the log had
+  `text` "Canary" and `answers` {request id: "Canary"}, and the agent got "Answer: Canary".
+- An option with a value on the thread card. "Beta", then "Nightly" chosen, then sent. The log had `{"track": "nightly-0"}`.
+- A decision with an option in the Inbox. The tap alone logged nothing, the button logged `decided` with the id "wait". A
+  decision in own words on the thread card logged `text` only.
+- NOT RUN by hand: an answer that somebody else gave first, a choice made before the request arrives, a reply from a
+  notification, a failed send. Tests with the real client cover them.
+
+Earlier, on commit 36897c85088.
 
 - Unmodified app, live question in the bot chat. It stands once, in the panel above the composer. Choosing "Beta" and then
   "Nightly" sent nothing. After "Submit answer" the host had `{"track": "Nightly"}`, and the chat showed it as B.
