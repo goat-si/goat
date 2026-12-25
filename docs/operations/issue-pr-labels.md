@@ -59,7 +59,7 @@ workflows create a taxonomy label only when it is missing and never edit or dele
 
 ## Label events and CI
 
-`ci.yml`, `client-packages.yml`, `wire-budget.yml` and `pr-evidence.yml` listen to `labeled` and `unlabeled`
+`ci.yml` (which calls `wire-budget.yml`), `client-packages.yml` and `pr-evidence.yml` listen to `labeled` and `unlabeled`
 so that `ci:*` opt-ins and `ui-screenshot-waived` take effect, and a new run in a PR's concurrency group cancels
 the running one. Label changes made by the workflows use `GITHUB_TOKEN`, which by GitHub's rules starts no other
 workflow run, so the labeler never restarts CI. A label that a person or a personal token adds to an open PR

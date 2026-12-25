@@ -7,7 +7,7 @@ use goat2_contracts::RequestOutcome;
 use goat2_host_kit::armed_timer::{dir_has_extension, rearm, sleep_until_armed};
 use tokio::sync::broadcast::error::RecvError::{Closed, Lagged};
 
-use crate::api::CardUpdate::{Changed, Refreshed, Reset};
+use crate::api::CardUpdate::Reset;
 use crate::core::Host;
 use crate::core::actor::{Msg, Resolution};
 
@@ -70,10 +70,9 @@ pub fn start(host: &Host) {
                 () = sleep_until_armed(sweep_at), if sweep_at.is_some() => sweep_at = None,
                 () = timer.woken() => { armed = true; continue; } // an escalation body was written
                 update = cards.recv() => match update {
-                    Ok(Changed(c) | Refreshed(c)) => { armed |= c.open_asks > 0; continue; }
                     Ok(Reset(_)) | Err(Lagged(_)) => { armed = work(); continue; }
                     Err(Closed) => return,
-                    Ok(_) => continue,
+                    Ok(update) => { armed |= update.cards().iter().any(|c| c.open_asks > 0); continue; }
                 },
             }
             timer.pass();

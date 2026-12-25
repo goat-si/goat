@@ -2,9 +2,9 @@
 // taken from one card snapshot and shown with one UI store update: that update writes the whole UI state to localStorage
 // and makes the sidebar run its full list pass, so one update per thread froze the tab at 1,500 unread threads and more.
 // The host's answers are settled together too: one more update, and only when an answer changes something.
+import { sendReadMarks, type ReadMarkError } from "@goat2/client/read-marks";
 import type { HostClient } from "../host/client.ts";
 import { threadKeyParts } from "../host/threadIdentity.ts";
-import type { CommandResult } from "../host/wire.ts";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
 import { excerptKey, type ReadPosition, type ReadVisits } from "./readState.ts";
 import { clearThreadsManualUnread, getManualUnreadThreadIds, isThreadManuallyUnread, markThreadsUnread } from "./useReadBaselines.ts";
@@ -17,7 +17,7 @@ const READ_TIMEOUT_MS = 15_000;
 const READ_TIMEOUT_PER_READ_MS = 20;
 
 export interface ThreadReadPort {
-  readonly client: Pick<HostClient, "command" | "getSnapshot">;
+  readonly client: Pick<HostClient, "command" | "getSnapshot" | "markReadMany">;
   readonly visits: ReadVisits<ReadPosition>;
   /** The positions shown now: what a thread's first read goes back to when the host refuses it. */
   readonly readPositions: UiState["readPositions"];
@@ -26,8 +26,8 @@ export interface ThreadReadPort {
 
 /** Only the host saying it does not serve read state lets the local position stand; offline (the client's not_connected)
  * and any other failure is a failed read. */
-const isConfirmed = (result: CommandResult) =>
-  result.ok || (result.error?.code === "unavailable" && HOST_WITHOUT_READ_STATE.has(result.error.reason));
+const isConfirmed = (error: ReadMarkError | null | undefined) =>
+  error === null || (error?.code === "unavailable" && HOST_WITHOUT_READ_STATE.has(error.reason));
 
 /** The first-seen answers without `ids`; an empty patch when none of them has one. */
 function withoutFirstSeen(state: UiState, ids: Iterable<string>): Partial<UiState> {
@@ -54,7 +54,7 @@ function withPositions(state: UiState, next: ReadonlyMap<string, ReadPosition | 
 
 /**
  * Marks the threads with these store keys read and returns the keys that could not be marked. A thread of this machine is
- * marked once the host takes its mark_read; a refused one goes back to its last confirmed position (ReadVisits). A thread
+ * marked once the host takes it (in one mark_read_many where the host has that, else its own mark_read); a refused one goes back to its last confirmed position (ReadVisits). A thread
  * of another machine reads as read here at once, and useRemoteReadSync sends it to the machine that owns it.
  */
 export async function markThreadsRead({ client, visits, readPositions, setUi }: ThreadReadPort, keys: readonly string[]): Promise<ReadonlySet<string>> {
@@ -87,16 +87,16 @@ export async function markThreadsRead({ client, visits, readPositions, setUi }: 
   // All sent now, each with the position shown for it, so a message that arrives meanwhile stays unread. A read held back
   // here would be lost when the page closes: this device would keep showing it read, and nothing sends it again.
   const timeoutMs = READ_TIMEOUT_MS + READ_TIMEOUT_PER_READ_MS * (local.length - 1);
-  const results = await Promise.all(local.map(({ id, position }) =>
-    client.command({ type: "mark_read", threadId: id, seq: position.seq }, undefined, { timeoutMs })));
+  const marks = local.map(({ id, position }) => ({ threadId: id, seq: position.seq }));
+  const errors = await sendReadMarks(client, marks, { batch: client.markReadMany(), timeoutMs });
   const settled = new Map<string, ReadPosition | undefined>();
   const confirmed: string[] = [];
   const unreadAgain: string[] = [];
-  results.forEach((result, index) => {
+  errors.forEach((error, index) => {
     const read = local[index];
     if (!read) return;
     const { id, visit, position } = read;
-    const taken = isConfirmed(result);
+    const taken = isConfirmed(error);
     const next = visits.settle(id, visit, taken, position);
     // Marked unread by the person meanwhile: that stands, whatever the host answered.
     if (next.restore && !isThreadManuallyUnread(id)) settled.set(id, next.position);
@@ -106,7 +106,7 @@ export async function markThreadsRead({ client, visits, readPositions, setUi }: 
     if (manuallyUnread.has(id) && visits.isNewest(id, visit)) unreadAgain.push(id);
   });
   markThreadsUnread(unreadAgain);
-  const served = results.some((result) => result.ok);
+  const served = errors.some((error) => error === null);
   setUi((state) => ({
     ...(served && !state.hostReadState ? { hostReadState: true } : {}),
     ...withPositions(state, settled),

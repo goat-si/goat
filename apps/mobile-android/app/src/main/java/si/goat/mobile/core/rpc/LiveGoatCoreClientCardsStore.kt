@@ -275,12 +275,14 @@ internal class LiveGoatCoreClientCardsStore(
         return cursorStr
     }
 
-    fun markThreadVisitedLocally(scopedId: String, visitedAtEpochMs: Long) {
+    fun markThreadsVisitedLocally(scopedIds: List<String>, visitedAtEpochMs: Long) {
         synchronized(cardsLock) {
-            metadataByEnv.values.forEach { map ->
-                map[scopedId]?.let { map[scopedId] = it.copy(hasUnseenCompletion = false, wokeAtEpochMs = null, lastVisitedAtEpochMs = visitedAtEpochMs, canMarkUnread = true) }
+            for (scopedId in scopedIds) {
+                metadataByEnv.values.forEach { map ->
+                    map[scopedId]?.let { map[scopedId] = it.copy(hasUnseenCompletion = false, wokeAtEpochMs = null, lastVisitedAtEpochMs = visitedAtEpochMs, canMarkUnread = true) }
+                }
+                cardsByEnv.values.forEach { map -> map[scopedId]?.let { map[scopedId] = it.copy(unreadCount = 0) } }
             }
-            cardsByEnv.values.forEach { map -> map[scopedId]?.let { map[scopedId] = it.copy(unreadCount = 0) } }
             cardsDirty = true; metadataDirty = true
             catchupGuard.recordAllEnvironmentsMutated(cardsByEnv.keys)
         }

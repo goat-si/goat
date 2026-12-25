@@ -108,8 +108,16 @@ class ThreadReadRequest(
     val threadIds: List<String>,
     /** The coordinator whose whole group this reads. */
     val groupOwnerId: String? = null,
+    /** Answers [CoreActionResult.Rejected] with their ids when only some of the threads failed. */
     val send: suspend (visitedAtEpochMs: Long) -> CoreActionResult,
-)
+) {
+    /** The threads that [result] left unread. */
+    fun failedIds(result: CoreActionResult): Collection<String> = when (result) {
+        CoreActionResult.Accepted -> emptyList()
+        is CoreActionResult.Rejected -> result.failedThreadIds ?: threadIds
+        else -> threadIds
+    }
+}
 
 /** What the thread sheet, the job sheet and the rows that open them need from the paired computers. */
 interface LaunchedThreadsClient {

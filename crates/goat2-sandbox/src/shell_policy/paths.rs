@@ -66,6 +66,13 @@ pub(super) fn is_output_stream(target: &str) -> bool {
 /// Where an absolute path leads as things are now, walked like the system does, one name and one link at a time.
 /// Parts that do not exist yet stay as they are. None when any step on the way is not certain.
 pub(super) fn follow(path: &str) -> Option<String> {
+    file_names(path)?.pop()
+}
+
+/// The same with every file on the way: the path itself, then what each link in its place leads to. The last one is
+/// the file itself. Links of the folders above are followed in each.
+pub(super) fn file_names(path: &str) -> Option<Vec<String>> {
+    let mut files = Vec::new();
     // Text and no path type, so that it reads the same on every system.
     let mut at = String::new();
     let up = |at: &mut String| at.truncate(at.rfind('/').unwrap_or(0));
@@ -90,6 +97,9 @@ pub(super) fn follow(path: &str) -> Option<String> {
         }
         if depends_on_process(&at) {
             return None;
+        }
+        if rest.is_empty() {
+            files.push(at.clone());
         }
         match std::fs::read_link(&at) {
             Ok(target) => {
@@ -116,7 +126,11 @@ pub(super) fn follow(path: &str) -> Option<String> {
             Err(_) => return None,
         }
     }
-    Some(if at.is_empty() { "/".to_owned() } else { at })
+    let end = if at.is_empty() { "/".to_owned() } else { at };
+    if files.last() != Some(&end) {
+        files.push(end);
+    }
+    Some(files)
 }
 
 /// Whether the system says that a file is there and is no link.

@@ -370,6 +370,7 @@ pub(super) async fn host_status(
                         workspace_files_thread_scope: true,
                         remote_panels: true,
                         remote_mark_read: true,
+                        mark_read_many: true,
                         remote_thread_commands: true,
                         remote_delete_archive: true,
                         multi_folder_threads: true,
@@ -471,6 +472,9 @@ pub(super) async fn host_status(
                         // A phone or the hosted web reads another machine's artifacts from that
                         // machine itself (1-hop, phone_frame_policy), never through this host.
                         remote_artifacts: local && host.watch_artifacts().is_some(),
+                        // docs/design/artifacts-library.md: artifact_query and its companions.
+                        artifact_library: host.watch_artifacts().is_some(),
+                        remote_artifact_library: local && host.watch_artifacts().is_some(),
                         // P15-6: thread group frames (ws/thread_groups.rs); a phone by its scopes (phone_policy.rs).
                         thread_groups,
                         // Codex lifecycle hook discovery and trust review (ws/codex_hooks.rs).

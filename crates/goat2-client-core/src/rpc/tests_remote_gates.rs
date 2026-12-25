@@ -390,6 +390,7 @@ fn exhaustive_client_frame_contract_parity_across_all_344_variants() {
     }
     assert!(method_supports_remote_machine("send_input"));
     assert!(method_supports_remote_machine("open_machine"));
+    assert!(method_supports_remote_machine("delete_finished_threads"));
     assert!(!method_supports_remote_machine("list_bot_notes"));
     assert!(!method_supports_remote_machine("rewind_branch"));
     assert!(!method_supports_remote_machine("switch_branch"));
