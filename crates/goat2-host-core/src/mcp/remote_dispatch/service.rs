@@ -6,6 +6,11 @@ use super::*;
 use crate::api::{Reason, Refusal};
 
 impl RemoteDispatchService {
+    /// Installs the question asked before a thread's text goes to another machine.
+    pub(crate) fn set_workspace_data(&self, holds: HoldsWorkspaceData) {
+        let _ = self.workspace_data.set(holds);
+    }
+
     pub fn open(data_dir: Option<&Path>, default_dialer: Option<Arc<dyn PeerDialer>>) -> Arc<Self> {
         let state_path = data_dir.map(|d| d.join("remote-dispatch").join("state.json"));
         // An unparsable file is moved aside (state.json.unreadable-<unix secs>) so nothing is lost and the next
@@ -56,6 +61,7 @@ impl RemoteDispatchService {
             wake_admission: Mutex::new(HashMap::new()),
             #[cfg(any(test, feature = "test-support"))]
             pauses: Mutex::new(HashMap::new()),
+            workspace_data: Default::default(),
         })
     }
 

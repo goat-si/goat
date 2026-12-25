@@ -23,7 +23,12 @@ struct HostAutoReviewClassifier {
     providers: Arc<Providers>,
     settings: Arc<SettingsStore>,
     scratch: PathBuf,
+    may_review: MayReview,
 }
+
+/// Whether the arguments of a call (thread id, connector id) may go to this background model.
+pub type MayReview =
+    Arc<dyn Fn(&str, &str, &goat2_contracts::ModelSelection) -> bool + Send + Sync>;
 
 /// Gives `svc` the host's classifier (the background model of Settings > Models).
 pub fn install(
@@ -31,11 +36,13 @@ pub fn install(
     providers: &Arc<Providers>,
     settings: &Arc<SettingsStore>,
     data_dir: &Path,
+    may_review: MayReview,
 ) {
     svc.set_auto_review_classifier(Arc::new(HostAutoReviewClassifier {
         providers: providers.clone(),
         settings: settings.clone(),
         scratch: data_dir.join("connector-auto-review"),
+        may_review,
     }));
 }
 
@@ -46,7 +53,14 @@ impl AutoReviewClassifier for HostAutoReviewClassifier {
             self.settings.clone(),
             self.scratch.clone(),
         );
+        let may_review = self.may_review.clone();
         Box::pin(async move {
+            // Refused or unknown: the evaluator asks a person instead.
+            if !super::git_text_context::text_generation_route(&providers, &settings)
+                .is_some_and(|model| may_review(&req.thread_id, &req.connector_id, &model))
+            {
+                return Err("the background model may not see this call".to_owned());
+            }
             if !super::git_text_context::providers_ready(&providers, &settings) {
                 return Err("no background model is ready".to_owned());
             }

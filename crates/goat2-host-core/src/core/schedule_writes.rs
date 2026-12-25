@@ -322,6 +322,14 @@ impl Host {
         {
             return bind_across_projects_refusal();
         }
+        if args.prompt.is_some()
+            && let Some(author) = bind_to
+            && args.bind_to_current_thread != Some(true)
+            && existing.bound_thread_id.as_deref() != Some(author.as_str())
+            && let Some(refused) = self.routine_text_refusal(author)
+        {
+            return refused;
+        }
         let caller_project_id = project.unwrap_or_else(|| existing.project_id.clone());
 
         let effective_mode = if let Some(bound_id) = existing.bound_thread_id.as_deref() {

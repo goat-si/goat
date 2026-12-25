@@ -143,6 +143,11 @@ impl Host {
         result: serde_json::Value,
     ) {
         self.carry_private_output(target, caller);
+        // This input names no source, and no tool result screens it, so the check is here.
+        let result = match self.admit_into_thread(caller, [target]) {
+            Ok(()) => result.to_string(),
+            Err(_) => super::workspace_relay::WITHHELD.to_owned(),
+        };
         let input = super::actor::NewInput {
             mode: Some(goat2_contracts::InputMode::Followup),
             ..super::actor::NewInput::system(

@@ -128,12 +128,15 @@ pub(super) struct Context {
     pub earlier: Vec<Delivered>,
     /// Nothing was ever sent on the bot's own initiative.
     pub first: bool,
+    /// The person last wrote in Korean. Kept apart from `recent`, which can be left out.
+    pub korean: bool,
 }
 
 /// Preferences under the same rule the bot's session has: nothing when its memory is withheld.
 pub(super) fn preferences(host: &Host, bot: &BotProfile) -> String {
     if !goat2_host_core::bot::capabilities::personal_memory_access(host, &bot.session_thread_id)
         || !brief::notes_allowed(host, &bot.session_thread_id)
+        || host.may_hold_workspace_data(&bot.session_thread_id)
     {
         return String::new();
     }
@@ -475,6 +478,16 @@ pub(super) fn wrote_korean(recent: &[brief::Said]) -> bool {
 
 pub(super) fn recent_chat(host: &Host, thread: &ThreadId) -> Vec<brief::Said> {
     brief::tail(host, thread, &[])
+}
+
+/// [recent_chat] for the message writer: nothing from a chat that holds Google Workspace data.
+pub(super) fn quotable_chat(host: &Host, thread: &ThreadId) -> Vec<brief::Said> {
+    let said = recent_chat(host, thread);
+    if host.may_hold_workspace_data(thread) {
+        Vec::new()
+    } else {
+        said
+    }
 }
 
 #[cfg(test)]

@@ -811,7 +811,9 @@ fn blocked_by_review() -> ToolCallDecision {
     }
 }
 
-fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T, ToolPolicyError> {
+pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(
+    path: &Path,
+) -> Result<T, ToolPolicyError> {
     match fs::read(path) {
         // Fail closed: a damaged file must not silently drop a saved Blocked rule.
         Ok(bytes) => {
@@ -822,7 +824,7 @@ fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T,
     }
 }
 
-fn atomic_write<T: Serialize>(path: &Path, state: &T) -> Result<(), ToolPolicyError> {
+pub(crate) fn atomic_write<T: Serialize>(path: &Path, state: &T) -> Result<(), ToolPolicyError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| ToolPolicyError::Io(e.to_string()))?;
     }

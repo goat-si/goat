@@ -992,6 +992,7 @@ async fn an_upgrade_with_many_historical_threads_creates_no_board_and_wakes_noth
                         engine: card.engine.clone(),
                         follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                         bot_work_kind: None,
+                        google_workspace_connectors: None,
                     };
                     store.create(id, created).unwrap();
                 }

@@ -36,6 +36,10 @@ const ADDED_AFTER_FREEZE: &[(&str, &str)] = &[
         "branch.switched",
         include_str!("fixtures/log_line/branch_switched.json"),
     ),
+    (
+        "google_workspace.data",
+        include_str!("fixtures/log_line/google_workspace_data.json"),
+    ),
 ];
 
 #[test]

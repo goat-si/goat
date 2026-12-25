@@ -119,6 +119,15 @@ impl PhoneLivePort {
 
 #[async_trait::async_trait]
 impl LiveActionPort for PhoneLivePort {
+    fn may_send_to_vendor(&self, target: &str, receiver: &str) -> bool {
+        self.port.may_send_to_vendor(target, receiver)
+    }
+    fn may_send_page_text(&self, receiver: &str, linked: bool) -> bool {
+        self.port.may_send_page_text(receiver, linked)
+    }
+    fn transfer_changes(&self) -> (u64, usize) {
+        self.port.transfer_changes()
+    }
     async fn resolve(
         &self,
         principal: &LivePrincipal,

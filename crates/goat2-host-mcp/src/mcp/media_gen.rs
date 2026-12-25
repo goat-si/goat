@@ -319,6 +319,10 @@ pub async fn dispatch(
             .unwrap_or(RuntimeMode::ApprovalRequired),
         is_plan_mode: media_ctx.as_ref().is_some_and(|c| c.is_plan_mode),
         is_phone_caller: false,
+        may_receive: Some(goat2_host_media_gen::MediaReceiverCheck({
+            let (host, thread) = (service.host.clone(), caller.thread_id.clone());
+            std::sync::Arc::new(move |receiver| host.may_send_thread_to(&thread, receiver))
+        })),
     };
     let engine = MediaGenService::new(assets, data_dir);
 
@@ -393,7 +397,7 @@ fn map_error(err: MediaGenError) -> SurfaceResult {
         MediaGenError::IdempotencyConflict(_) => ErrorCode::Conflict,
         MediaGenError::QuotaExceeded(_) => ErrorCode::ResourceExhausted,
         MediaGenError::SafetyBlocked(_) => ErrorCode::FailedPrecondition,
-        MediaGenError::SsrfBlocked(_) => ErrorCode::PermissionDenied,
+        MediaGenError::SsrfBlocked(_) | MediaGenError::WorkspaceData => ErrorCode::PermissionDenied,
         MediaGenError::Timeout(_) => ErrorCode::Unavailable,
         MediaGenError::Cancelled(_) => ErrorCode::Cancelled,
         MediaGenError::CircuitOpen(_) | MediaGenError::Provider(_) | MediaGenError::Storage(_) => {

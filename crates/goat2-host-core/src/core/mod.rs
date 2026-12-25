@@ -22,6 +22,7 @@ mod facade_access;
 pub use facade_access::WeakHost;
 mod folder_status;
 pub(crate) mod fork;
+pub mod google_ai_transfer;
 pub(crate) mod handoff;
 mod host_adapters;
 mod host_background;
@@ -32,6 +33,8 @@ pub mod host_lifecycle;
 mod host_maintenance;
 pub mod host_mcp;
 pub mod host_mesh;
+pub mod workspace_relay;
+pub mod workspace_taint;
 pub use host_mesh::PenServiceTask;
 mod host_open;
 mod host_options;
@@ -208,6 +211,13 @@ pub struct Runtime {
     pub process_generation: u64,
     pub session_alive: bool,
     pub active_run: Option<RunId>,
+    /// The provider sign-in the live session's latest turn went to (Google Workspace AI transfer).
+    pub transfer_receiver: Option<google_ai_transfer::TransferReceiver>,
+    /// A Workspace call was refused because the live session's sign-in is no longer the current one.
+    /// The next turn starts a new session.
+    pub transfer_session_stale: bool,
+    /// Ids of inputs on their way whose child's words the host left out.
+    pub withheld_inputs: HashSet<String>,
     /// Active run tainted by an agent-answered live engine request (`answered_by.is_some()`).
     pub agent_answered_run: Option<RunId>,
     /// Native turn when the engine has acknowledged it; MCP can also run during start.

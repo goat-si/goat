@@ -297,6 +297,7 @@ async fn setup_two_hosts_seeded(config: PenLinksConfig, seed_run: bool) -> TwoHo
                     cwd: "/tmp".into(),
                 },
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();

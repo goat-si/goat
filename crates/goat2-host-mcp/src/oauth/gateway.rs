@@ -35,7 +35,7 @@ const MAX_GRANTS: usize = 4096;
 /// Largest request body passed upstream (16 MiB).
 const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 /// Largest upstream response body streamed back through the gateway (16 MiB).
-const MAX_GATEWAY_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const MAX_GATEWAY_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 /// Largest auxiliary host-initiated MCP response body (`tools/list`, `get_draft`, approved send: 1 MiB).
 pub(super) const MAX_MCP_AUX_RESPONSE_BYTES: usize = 1024 * 1024;
 
@@ -103,7 +103,7 @@ const FORWARD_REQUEST_HEADERS: [&str; 5] = [
     "last-event-id",
 ];
 /// Response headers passed back.
-const FORWARD_RESPONSE_HEADERS: [&str; 4] = [
+pub(super) const FORWARD_RESPONSE_HEADERS: [&str; 4] = [
     "content-type",
     "mcp-session-id",
     "mcp-protocol-version",
@@ -907,6 +907,15 @@ fn sign_in_required(server: &str, body: &[u8]) -> Response {
     )
 }
 
+fn access_not_recorded(server: &str, error: &str) -> Response {
+    tracing::warn!(%server, %error, "a connector request was refused: its access entry failed");
+    refusal(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "connector_access_not_recorded",
+        "GOAT could not record this connector request, so it was not sent. Try again.".into(),
+    )
+}
+
 /// The sign-in could not be renewed for now. It is kept, so this asks to try again and not to sign in.
 fn refresh_unavailable(server: &str) -> Response {
     refusal(
@@ -1104,6 +1113,22 @@ async fn handle_gateway(
         .connectors_service()
         .and_then(|svc| svc.registry.get(&server))
         .and_then(|r| r.catalog_preset_id);
+    // Before the approval tiers: auto review sends the arguments to a model.
+    let workspace = match super::gateway_transfer::WorkspaceCall::of(
+        &broker,
+        &grant,
+        catalog_preset_id.as_deref(),
+        &method,
+        parsed_json.as_ref(),
+    ) {
+        Ok(call) => call,
+        Err(resp) => return resp,
+    };
+    if let Some(call) = &workspace
+        && let Err(denied) = call.check()
+    {
+        return denied;
+    }
     // A thread that asks a Google Workspace or Microsoft 365 connector for content is marked before anything is sent
     // or resolved for it, so no later answer that repeats the content enters long-term memory.
     if goat2_host_ports::connectors::provenance::private_output::is_private_content_source(
@@ -1687,13 +1712,18 @@ async fn handle_gateway(
         Ok(req) => req,
         Err(resp) => return resp,
     };
+    // Refused before the thread is marked: a call that is not sent brings nothing.
+    if returns_data && broker.disconnect_unfinished(&server) {
+        return access_not_recorded(&server, "this connector is being disconnected");
+    }
+    // The call passed every other check: mark the thread before any data can come back.
+    if let Some(call) = &workspace
+        && let Err(denied) = call.admit()
+    {
+        return denied;
+    }
     if returns_data && let Err(error) = broker.record_google_access(&server, &grant.thread_id) {
-        tracing::warn!(%server, %error, "a connector request was refused: its access entry failed");
-        return refusal(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "connector_access_not_recorded",
-            "GOAT could not record this connector request, so it was not sent. Try again.".into(),
-        );
+        return access_not_recorded(&server, &error);
     }
     // Lane W2-B12: the one place approval receipts are consumed, all-or-nothing, right before
     // the prepared request leaves for the upstream server.
@@ -1830,6 +1860,12 @@ async fn handle_gateway(
                 ),
             );
         }
+        // The refresh took time, and the person may have answered differently meanwhile.
+        if let Some(call) = &workspace
+            && let Err(denied) = call.check()
+        {
+            return denied;
+        }
         match up.send(Some(&format!("Bearer {fresh}"))).await {
             Ok(resp) if resp.status() == reqwest::StatusCode::UNAUTHORIZED => {
                 let retry_challenge =
@@ -1941,6 +1977,10 @@ async fn handle_gateway(
             .any(|i| i.get("method").and_then(Value::as_str) == Some("tools/list")),
         _ => false,
     });
+    if let Some(call) = workspace {
+        let hidden = if lists_tools { blocked } else { Vec::new() };
+        return call.answer(resp, hidden).await;
+    }
     if lists_tools && !blocked.is_empty() {
         let event_stream = resp
             .headers()

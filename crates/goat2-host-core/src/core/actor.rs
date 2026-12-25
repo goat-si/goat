@@ -139,47 +139,6 @@ async fn await_start_with_stop_watch(
 
 pub use goat2_host_ports::core::switch_blocker;
 
-fn portable_fork_input(
-    store: &dyn crate::store::ThreadStore,
-    target: &ThreadId,
-    lineage: &goat2_contracts::ForkedFrom,
-) -> Result<Option<crate::engine::EngineInput>, String> {
-    let target_lines =
-        super::fork::source::read_source_lines(store, target).map_err(|err| err.message.clone())?;
-    let created = target_lines
-        .first()
-        .filter(|line| line.seq == 1)
-        .and_then(|line| match &line.event {
-            LogEvent::ThreadCreated(created) => Some(created),
-            _ => None,
-        })
-        .ok_or_else(|| "cannot read fork target creation".to_string())?;
-    if created.engine_ref.is_some()
-        || target_lines.iter().any(|line| {
-            matches!(
-                line.event,
-                LogEvent::RunAccepted(_) | LogEvent::SessionCleared(_)
-            )
-        })
-    {
-        return Ok(None);
-    }
-    let lines = super::fork::source::read_source_lines(store, &lineage.thread_id)
-        .map_err(|err| err.message.clone())?;
-    let text = super::fork::history::portable_context(store, lineage, &lines, None)
-        .map_err(|err| err.message.clone())?;
-    Ok(Some(crate::engine::EngineInput {
-        authored_text: None,
-        authored_range: None,
-        source_range: None,
-        native_skills: None,
-        kind: goat2_engine_api::EngineInputKind::Prompt,
-        input_id: InputId::new(new_id("fork_context")),
-        text,
-        attachments: Vec::new(),
-    }))
-}
-
 fn classify_engine_inputs(
     driver: &goat2_contracts::EngineDriver,
     queued: &[QueuedInput],
@@ -400,6 +359,8 @@ pub struct StartedSessionCapabilities {
     mcp_servers_epoch: Option<u64>,
     /// Redacted MCP server configuration fingerprint read with that epoch.
     mcp_servers_fingerprint: Option<u64>,
+    /// The sign-in's transfer fingerprint before the engine started.
+    transfer_fingerprint: Option<String>,
 }
 
 /// In-memory fingerprint of the redacted external MCP server settings snapshot. Secret bytes are
@@ -476,6 +437,8 @@ struct Session {
     screen_capable: bool,
     /// Provider instance id this session was launched with.
     provider_instance_id: String,
+    /// The sign-in's AI-transfer fingerprint at the start, to notice another account since.
+    transfer_fingerprint: Option<String>,
     /// Host-local MCP server mutation epoch this session's external server snapshot was built under.
     mcp_servers_epoch: Option<u64>,
     /// Redacted MCP server configuration fingerprint this session's snapshot was built from.
@@ -925,6 +888,9 @@ mod native_subagent_limit_tests;
 
 #[cfg(test)]
 mod fork_guard_tests;
+
+#[cfg(test)]
+pub(crate) mod google_transfer_tests;
 
 #[cfg(test)]
 mod external_mcp_session_tests;
