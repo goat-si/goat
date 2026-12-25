@@ -148,7 +148,10 @@ function goatCases(): Case[] {
       seed: "notch",
       sizePx: 96,
       state: "reading",
-      calls: [run(1), ["lookAt", -0.8, -0.6, 900], run(0.6), ["frame"], ["lookAt", 0.8, -0.6, 900], run(0.6), ["frame"], ["setState", "failed"], ["lookAt", -0.3, 0, 2500], run(2), ["frame"]],
+      calls: [
+        run(0.1, 10), ["frame"], run(0.9), ["lookAt", -0.8, -0.6, 900], run(0.6), ["lookAt", 0.8, -0.6, 900], run(0.6), ["frame"],
+        ["setState", "failed"], ["lookAt", -0.3, 0, 2500], run(2), ["frame"], ["setState", "idle"], run(0.3, 10), ["frame"],
+      ],
     },
     { ...goat, name: "goat two idle minutes", seed: "long-idle", calls: [["run", FRAME, 7200, 90]] },
     { ...goat, name: "goat two working minutes", seed: "long-working", sizePx: 40, state: "working", calls: [["run", SLOW_FRAME, 3600, 45]] },

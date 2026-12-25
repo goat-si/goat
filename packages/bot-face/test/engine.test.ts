@@ -9,7 +9,7 @@ import { MemberHead } from "../src/engine/member.ts";
 import { newPose } from "../src/engine/motion.ts";
 import type { FaceMove, FaceRigId, FaceState } from "../src/engine/types.ts";
 import { SHAPES } from "../src/shapes.ts";
-import { type Contour, contours, distanceInside } from "./raster.ts";
+import { contours, distanceInside } from "./raster.ts";
 
 const FRAME = 1000 / 60;
 const RIGS: readonly FaceRigId[] = ["goat", ...(Object.keys(SHAPES) as FaceRigId[])];
@@ -154,42 +154,6 @@ describe("eyes", () => {
         }
       }
     }
-  });
-
-  it.each(Object.keys(SHAPES) as (keyof typeof SHAPES)[])("keep the whole mouth, wherever a state looks: %s", (shape) => {
-    const heads = [0, 1].map(() => new MemberHead(FACE_RIG, FACE_RIG.member.shapes[shape])) as [MemberHead, MemberHead];
-    // The second head has no edge, so it draws the mouth as it was made.
-    heads[1].hold = () => true;
-    let most = 0;
-    for (const state of ["reading", "working", "waiting", "failed", "finished"] as const) {
-      const art = FACE_RIG.memberArt[state] ?? FACE_RIG.art[state];
-      for (let yaw = -22; yaw <= 22; yaw += 4) {
-        for (let pitch = -26; pitch <= 14; pitch += 4) {
-          const [drawn, made] = heads.map((head) => {
-            const out = head.picture();
-            head.draw(out, art, { ...newPose(), gazeYaw: yaw, headYaw: yaw * 0.8, gazePitch: pitch, headPitch: pitch * 0.8 });
-            out.finish();
-            return contours({ transform: [1, 0, 0, 1, 0, 0], layers: out.layers, lift: 0 }, ["body", "eyes"]);
-          }) as [Contour[], Contour[]];
-          const where = state + " " + yaw + " " + pitch;
-          const [body, left, right, mouth] = drawn;
-          expect(drawn.length, where).toBe(4);
-          // The face may have moved up. The top of the mouth is never at the edge below, so it tells how far.
-          const top = (line: Contour) => Math.min(...line.map(([, y]) => y));
-          const rise = top(made[3]!) - top(mouth!);
-          most = Math.max(most, rise);
-          expect(rise, where).toBeGreaterThan(-1e-6);
-          for (const [x, y] of made[3]!) expect(Math.abs(distanceInside(mouth!, [x, y - rise])), where).toBeLessThan(0.04);
-          for (const point of mouth!) expect(distanceInside(body!, point), where).toBeGreaterThan(RIM - 0.04);
-          // The eyes went with it, so the mouth has as much room to them as before.
-          const room = (eyes: readonly Contour[], line: Contour) => Math.min(...eyes.flatMap((eye) => line.map((point) => -distanceInside(eye, point))));
-          expect(room([left!, right!], mouth!), where).toBeGreaterThan(room([made[1]!, made[2]!], made[3]!) - 0.04);
-        }
-      }
-    }
-    // Only a face with too little room below ever moves, and the clover has to.
-    if (shape === "clover") expect(most).toBeGreaterThan(0.5);
-    if (shape === "squircle") expect(most).toBe(0);
   });
 
   it("are gone while the head shows its back", () => {

@@ -9,7 +9,7 @@ use crate::goat::directions;
 use crate::math::RAD;
 use crate::picture::FaceFrame;
 use crate::pose::FacePose;
-use crate::rig::{Art, Member, Rig};
+use crate::rig::{Art, ByState, Member, Rig};
 
 /// Outline points to each side of a direction that can be nearer to it than the rim is wide.
 const RIM_POINTS: usize = 6;
@@ -51,6 +51,11 @@ impl MemberHead {
         }
     }
 
+    /// How far eyes and mouth stand higher in each state.
+    pub(crate) fn rises(&self) -> ByState<f64> {
+        self.member.rise
+    }
+
     pub(crate) fn draw(&mut self, rig: &Rig, out: &mut FaceFrame, art: &Art, pose: &FacePose) {
         let depth = rig.member_depth;
         let face = &self.member.face;
@@ -81,7 +86,7 @@ impl MemberHead {
         out.near.opacity = 0.0;
         let place = Place {
             x: face.centre[0] + (face.ball.centre[0] - face.centre[0]) * cos_yaw,
-            y: face.centre[1] + (face.ball.centre[1] - face.centre[1]) * cos_pitch,
+            y: face.centre[1] + (face.ball.centre[1] - face.centre[1]) * cos_pitch - pose.rise,
             radius_y: face.ball.radii[1],
             limit: Some(&self.outline),
         };

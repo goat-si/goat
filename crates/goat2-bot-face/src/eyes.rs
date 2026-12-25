@@ -5,7 +5,7 @@ use crate::math::{RAD, clamp};
 use crate::member::Outline;
 use crate::picture::FaceLayer;
 use crate::pose::FacePose;
-use crate::rig::{Art, Eye, Face, Mouth, Numbers, Rig};
+use crate::rig::{Art, Eye, Face, Mouth, Rig};
 
 /// Eyes and mouth end this far inside the head, in face units, so a turning head keeps its colour all around them. At
 /// rest every one of them is further in than this.
@@ -16,9 +16,6 @@ const TRACE: f64 = 0.15;
 
 /// A sleeping mouth narrower than this share is shut.
 const MOUTH_SHUT: f64 = 0.02;
-
-/// How often the mouth is measured at most, to find how far the face has to move up.
-const RISES: usize = 3;
 
 /// Where the ellipsoid is drawn, and the head the eyes must stay inside.
 pub(crate) struct Place<'a> {
@@ -38,33 +35,15 @@ pub(crate) fn draw_eyes(
 ) {
     let (sin_yaw, cos_yaw) = (pose.gaze_yaw * RAD).sin_cos();
     let (sin_pitch, cos_pitch) = (pose.gaze_pitch * RAD).sin_cos();
-    let mut ball = TurnedBall {
+    let ball = TurnedBall {
         face,
         place,
         sin_yaw,
         cos_yaw,
         sin_pitch,
         cos_pitch,
-        rise: 0.0,
     };
     let [left, right] = face.eyes;
-    // The mouth belongs to the middle of the two eye centres.
-    let middle = [(left[0] + right[0]) / 2.0, left[1]];
-    let mouth = art.mouth.as_ref();
-    let mouth = mouth.and_then(|mouth| ball.mouth(mouth, middle, pose, rig.blink.mouth));
-    if let (Some(mouth), Some(_)) = (&mouth, ball.place.limit) {
-        // A face whose mouth the edge below would cut moves up as a whole, so its marks keep their distances. In a full
-        // turn the mouth slides behind the edge like the eyes.
-        let facing = clamp(3.0 * cos_yaw * cos_pitch - 1.5, 0.0, 1.0);
-        let mut short = facing;
-        for _ in 0..RISES {
-            if short <= 0.0 {
-                break;
-            }
-            short = ball.short(mouth);
-            ball.rise += short * facing;
-        }
-    }
     // -1 to 1: how far the eyes lead to the left or right while they are round.
     let lead = clamp(sin_yaw / (rig.follow.lead_yaw * RAD).sin(), -1.0, 1.0)
         * pose.round
@@ -72,11 +51,10 @@ pub(crate) fn draw_eyes(
     layer.opacity = art.opacity;
     ball.eye(layer, &art.left, left, pose, 1.0 + (-lead).max(0.0));
     ball.eye(layer, &art.right, right, pose, 1.0 + lead.max(0.0));
-    if let Some(mouth) = &mouth {
-        trace(layer, mouth.points.groups::<2>().len(), |i| {
-            let (x, y, seen, _) = ball.lay(mouth.at(i));
-            (x, y, seen)
-        });
+    if let Some(mouth) = &art.mouth {
+        // The mouth belongs to the middle of the two eye centres.
+        let middle = [(left[0] + right[0]) / 2.0, left[1]];
+        ball.mouth(layer, mouth, middle, pose, rig.blink.mouth);
     }
 }
 
@@ -87,28 +65,6 @@ struct TurnedBall<'a> {
     cos_yaw: f64,
     sin_pitch: f64,
     cos_pitch: f64,
-    /// How far the face is moved up.
-    rise: f64,
-}
-
-/// A mouth as wide and high as it is open.
-struct OpenMouth {
-    points: Numbers,
-    pivot: [f64; 2],
-    middle: [f64; 2],
-    wide: f64,
-    high: f64,
-}
-
-impl OpenMouth {
-    fn at(&self, i: usize) -> [f64; 2] {
-        let [x, y] = self.points.point(i);
-        let [px, py] = self.pivot;
-        [
-            self.middle[0] + px + (x - px) * self.wide,
-            self.middle[1] + py + (y - py) * self.high,
-        ]
-    }
 }
 
 impl TurnedBall<'_> {
@@ -126,50 +82,42 @@ impl TurnedBall<'_> {
                 x += ((round_x - px) * self.face.round_scale - x) * pose.round;
                 y += ((round_y - py) * self.face.round_scale - y) * pose.round;
             }
-            let (x, y, seen, _) = self.lay([
+            self.lay(
                 centre[0] + px + x * scale,
                 centre[1] + py + y * scale * pose.open,
-            ]);
-            (x, y, seen)
+            )
         });
     }
 
-    /// None for a mouth that is shut.
     fn mouth(
         &self,
+        layer: &mut FaceLayer,
         mouth: &Mouth,
         middle: [f64; 2],
         pose: &FacePose,
         closing: f64,
-    ) -> Option<OpenMouth> {
+    ) {
         if mouth.breath && pose.mouth < MOUTH_SHUT {
-            return None;
+            return;
         }
+        let [px, py] = mouth.pivot;
         let (wide, high) = if mouth.breath {
             (pose.mouth, pose.mouth)
         } else {
             (1.0, 1.0 - closing * (1.0 - pose.open))
         };
-        let lift = self.sin_pitch.min(0.0) * self.face.mouth_lift;
-        Some(OpenMouth {
-            points: mouth.points,
-            pivot: mouth.pivot,
-            middle: [middle[0], middle[1] + lift],
-            wide,
-            high,
-        })
-    }
-
-    /// How much further up the mouth would have to be for the rim to leave it whole.
-    fn short(&self, mouth: &OpenMouth) -> f64 {
-        (0..mouth.points.groups::<2>().len())
-            .map(|i| self.lay(mouth.at(i)).3)
-            .fold(0.0, f64::max)
+        let middle_y = middle[1] + self.sin_pitch.min(0.0) * self.face.mouth_lift;
+        trace(layer, mouth.points.groups::<2>().len(), |i| {
+            let [x, y] = mouth.points.point(i);
+            let x = middle[0] + px + (x - px) * wide;
+            let y = middle_y + py + (y - py) * high;
+            self.lay(x, y)
+        });
     }
 
     /// Puts a point of the flat art on the ball, turns it, and keeps it at the rim once it is behind. Says whether the
-    /// point can be seen, and how much further up a point in front would have to be for the rim to leave it.
-    fn lay(&self, [art_x, art_y]: [f64; 2]) -> (f64, f64, bool, f64) {
+    /// point can be seen.
+    fn lay(&self, art_x: f64, art_y: f64) -> (f64, f64, bool) {
         let ball = &self.face.ball;
         let mut x = (art_x - ball.centre[0]) / ball.radii[0];
         let mut y = (ball.centre[1] - art_y) / ball.radii[1];
@@ -195,13 +143,12 @@ impl TurnedBall<'_> {
             inside = false;
         }
         let x = self.place.x + ball.radii[0] * side;
-        let y = self.place.y - self.place.radius_y * height - self.rise;
-        let (held_x, held_y, free) = match self.place.limit {
+        let y = self.place.y - self.place.radius_y * height;
+        let (x, y, held) = match self.place.limit {
             Some(outline) => outline.hold(x, y),
             None => (x, y, true),
         };
-        let short = if inside { y - held_y } else { 0.0 };
-        (held_x, held_y, inside && free, short)
+        (x, y, inside && held)
     }
 }
 

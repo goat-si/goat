@@ -38,9 +38,12 @@ impl FaceEngine {
     /// CSS pixels, points or dp, never in device pixels.
     pub fn new(shape: &str, seed: &str, size_px: f64, state: FaceState) -> Self {
         let painter = Painter::new(shape);
-        let has_ears = matches!(painter.head, Head::Goat(_));
+        let (has_ears, rises) = match &painter.head {
+            Head::Goat(_) => (true, [0.0; 8]),
+            Head::Member(head) => (false, head.rises()),
+        };
         Self {
-            motion: FaceMotion::new(painter.rig, has_ears, seed, size_px, state),
+            motion: FaceMotion::new(painter.rig, has_ears, seed, size_px, state, rises),
             painter,
             drawn: None,
         }

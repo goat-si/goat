@@ -22,15 +22,27 @@ The rim cut a corner off the clover's mouth in most frames of reading and a thir
 some of a failure. Its face sits low, right above the notches beside the stem. The cat, the flower, the pebble and the ghost had the
 same fault for a few frames, by up to 0.35, 0.11, 0.12 and 0.09 units. The star and the other shapes had none.
 
-- The engine measures the mouth before it draws. If the edge below would cut it, the whole face moves up by as much as is missing,
-  up to three times. The mouth alone would have run into the clover's eyes.
-- Nothing moves where nothing was cut. The still pictures and the rig are the same as before.
-- What is left of a cut is at most 0.03 units, under a fifth of a pixel at 96 px.
-- When the clover looks to the side quickly, its face rises by about 0.4 units within a frame or two, on top of the look.
-- The check of the rim now skips outline points that are too far out, which pays for most of the measuring.
+The first version (`fd9c3b6fd6`) measured the mouth in every frame and moved the face up by as much as was missing. The mouth was
+whole, but the clover needs the rise only at the sides. At every look from one side to the other the face sank and sprang up
+again within about 80 ms, 17 to 18 times in 30 s of reading. So the rise no longer depends on the look:
 
-Test: "keep the whole mouth, wherever a state looks" in `packages/bot-face/test/engine.test.ts`. It fails on the engine before for
-the clover, the cat, the flower and the pebble. The golden file has a case of its own, "a mouth above a notch".
+- **A fixed rise per state.** The rig holds it for the clover: 0.7 units in reading, 0.4 in working, 0.75 in failed. These are the
+  heights its own looks need. The other states need none, and a higher face would take the eyes into the upper notches there.
+- **Changing the state.** The rise has a spring, like the look up and down. The eyes of the last state keep their height until the
+  lids have closed over them.
+- **The cat, the flower, the pebble and the ghost** were cut only when they looked down. Their mouth moves up with the look
+  (`mouthLift`), as on the star and the clover. The eyes stay where they were.
+- The engine measures nothing while it runs. The still pictures are the same as before.
+
+With the same seeds, the eyes of the 15 other shapes now move in every frame exactly as in the engine before `fd9c3b6fd6`. The
+clover's move the same way, higher by the fixed rise.
+
+Tests: `packages/bot-face/test/mouth.test.ts`. The mouth is whole over 30 s of five states with three seeds, which fails before
+`fd9c3b6fd6`. The face does not jump over 30 s of reading and working with four seeds, which fails on `fd9c3b6fd6`. The rise
+eases from state to state. The golden file has the clover while it rises and after it sank.
+
+A frame of the clover takes 12 to 14 microseconds in the TypeScript engine, against 23 to 26 in `fd9c3b6fd6` and 16 to 17 before it.
+The worker chunk is 24,606 bytes gzip. NOT RUN: the packaged app and a real phone.
 
 ## Second round: corners in GOAT's ears
 

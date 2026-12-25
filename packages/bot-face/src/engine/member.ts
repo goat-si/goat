@@ -64,7 +64,7 @@ export class MemberHead implements EyeLimit {
     out.body.close();
     out.near.opacity = 0;
     this.eyes.atX = centre[0] + (ball.centre[0] - centre[0]) * cosYaw;
-    this.eyes.atY = centre[1] + (ball.centre[1] - centre[1]) * cosPitch;
+    this.eyes.atY = centre[1] + (ball.centre[1] - centre[1]) * cosPitch - pose.rise;
     this.eyes.radiusY = ball.radii[1];
     this.eyes.draw(out.eyes, art, pose, this);
   }
