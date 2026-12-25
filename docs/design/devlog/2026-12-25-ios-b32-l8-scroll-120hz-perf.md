@@ -156,8 +156,25 @@ Two experiments on `1d0ca86e26`, each in three alternating pairs, load 40 to 190
 | short, very fast | 1067 / 1043 | 928 / 1223 |
 
 Groups save 2 to 18 %, and separate rows help in some passes and hurt in others. A step with one short row took 11 to 15 ms in all of them, and the limit
-is 8.3 ms. What was not tried is to use a row's views again for another row, or to draw rows without SwiftUI. Both change how the feed works, so they
-need a decision and numbers from an iPhone first.
+is 8.3 ms.
+
+What it costs to show one row by itself, outside of the feed and with all text prepared (simulator, app code with `-O`, load 26 to 54). The range of the
+medians of three runs with 36 rows each, in ms:
+
+| Row | New SwiftUI row | Reused SwiftUI row | New text view | Reused text view |
+|---|---|---|---|---|
+| short question | 5.8 to 6.4 | 5.9 to 7.6 | 2.8 to 3.1 | 1.2 to 1.5 |
+| short answer | 6.6 to 8.2 | 5.4 to 7.0 | 2.4 to 3.2 | 1.1 to 1.3 |
+| question in the mixed thread | 5.5 to 6.9 | 4.8 to 6.5 | 2.2 to 2.7 | 1.0 to 1.3 |
+| long answer in the mixed thread | 55 to 56 | 57 to 60 | 19 to 20 | 19 to 21 |
+
+- To use a SwiftUI row again saves little or nothing, so a list that reuses its cells would not be enough while the rows are SwiftUI.
+- One SwiftUI row takes most of a frame before the feed has done anything. Rows of plain text views leave room for the rest.
+- A long answer is too much for one frame in every form. It has to come in parts.
+- The text views are a lower bound. They show the bare text without its Markdown, bubble, buttons or time.
+
+So 120 Hz needs the usual messages drawn without SwiftUI, and long answers split into parts. That is a change of how messages are drawn, with a risk for
+the stability of Builds 27 to 31 and for selection, links and VoiceOver. It needs the owner's decision, and numbers from an iPhone first.
 
 ## Known limits
 
