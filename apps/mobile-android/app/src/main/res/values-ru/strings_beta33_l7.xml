@@ -9,10 +9,10 @@
     <string name="b33_l7_folder_new">Новая папка</string>
     <string name="b33_l7_folder_new_message">Новая папка будет создана в %1$s.</string>
     <string name="b33_l7_folder_name">Имя папки</string>
-    <string name="b33_l7_folder_empty">В %1$s нет папок</string>
+    <string name="b33_l7_folder_empty">В %1$s нет папок для показа</string>
     <string name="b33_l7_folder_no_match">Нет папок, соответствующих «%1$s»</string>
     <string name="b33_l7_folder_truncated">Показаны не все папки. Введите имя, чтобы найти остальные.</string>
-    <string name="b33_l7_folder_not_listed">Этот телефон не может показать папки на %1$s. Введите полный путь к папке. Он проверяется при запуске треда.</string>
+    <string name="b33_l7_folder_not_listed">Этот телефон не может показать или проверить папки на %1$s. Введите полный путь к папке, которая там существует.</string>
     <string name="b33_l7_folder_retry">Повторить</string>
     <string name="b33_l7_folder_missing">«%1$s» не существует на %2$s.</string>
     <string name="b33_l7_folder_unreadable">Не удалось открыть «%1$s» на %2$s.</string>

@@ -46,7 +46,8 @@ internal class FakeFolderHost(folders: Collection<String> = STUDIO_FOLDERS, priv
             .filter { it.startsWith(prefix, ignoreCase = true) && (isFolder || prefix.startsWith('.') || !it.startsWith('.')) }
             .sortedBy { it.lowercase(Locale.ROOT) }
         return CoreValueResult.Success(
-            HostDirectoryBrowseResult(parent, names.take(limit).map { HostDirectoryEntry(it, parent.trimEnd('/') + "/" + it) }, truncated = names.size > limit),
+            // Names that are no Unicode reach the phone as the same text (to_string_lossy).
+            HostDirectoryBrowseResult(parent, names.take(limit).map { it.replace(Regex("\\\\x.."), "\uFFFD") }.map { HostDirectoryEntry(it, parent.trimEnd('/') + "/" + it) }, truncated = names.size > limit),
         )
     }
 
@@ -160,6 +161,52 @@ class Beta33FolderBrowserTest {
         assertTrue(browser.state.value.isTruncated)
         type(browser, "zeb")
         assertEquals(listOf("zebra"), browser.names())
+    }
+
+    @Test
+    fun whatAPathLedToIsNoNameOfTheOpenFolder() = runTest {
+        val browser = browser()
+        type(browser, "~/Developer/")
+        assertEquals(listOf("new"), browser.names())
+        type(browser, "")
+        type(browser, "ne")
+        assertEquals(emptyList<String>(), browser.names())
+        type(browser, "~/Developer/")
+        browser.search("new")
+        assertEquals(emptyList<String>(), browser.names())
+    }
+
+    @Test
+    fun foldersThatReadTheSameAreListedOnce() = runTest {
+        val old = FakeFolderHost(listOf("/Users", home, "$home/\\xb0", "$home/\\xb1", "$home/app"))
+        val browser = browser(old)
+        assertEquals("a list with one key twice ends the app", listOf("app", "\uFFFD"), browser.names().sorted())
+        type(browser, "~/\\x")
+        assertEquals(browser.names().distinct(), browser.names())
+        assertEquals(1, browser.state.value.found.size)
+    }
+
+    /** After the system ended the app, or a change of language. */
+    @Test
+    fun theOpenFolderAndTheTextComeBack() = runTest {
+        fun restored(query: String) = NewTaskFolderBrowser(host, backgroundScope, start = projects, home = home, query = query).also { it.load() }
+        val named = restored("jaw")
+        runCurrent()
+        assertEquals(Triple(projects, "jaw", listOf("cli-jaw")), Triple(named.state.value.folder, named.state.value.query, named.names()))
+        val typed = restored("~/Dev")
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals("~/Dev" to listOf("Developer"), typed.state.value.query to typed.names())
+    }
+
+    @Test
+    fun aBareDriveIsItsRoot() = runTest {
+        val browser = browser()
+        type(browser, "C:")
+        assertEquals("C:\\", host.asked.last())
+        val relayed = browser(on = null)
+        type(relayed, "D:")
+        assertEquals("D:\\", relayed.chosen(this))
     }
 
     @Test

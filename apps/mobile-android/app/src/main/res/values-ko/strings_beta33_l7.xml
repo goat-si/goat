@@ -9,10 +9,10 @@
     <string name="b33_l7_folder_new">새 폴더</string>
     <string name="b33_l7_folder_new_message">%1$s 안에 새 폴더를 만들어요.</string>
     <string name="b33_l7_folder_name">폴더 이름</string>
-    <string name="b33_l7_folder_empty">%1$s에 폴더가 없어요</string>
+    <string name="b33_l7_folder_empty">%1$s에 표시할 폴더가 없어요</string>
     <string name="b33_l7_folder_no_match">“%1$s”와(과) 일치하는 폴더가 없어요</string>
     <string name="b33_l7_folder_truncated">일부 폴더만 표시돼요. 이름을 입력하면 나머지도 찾을 수 있어요.</string>
-    <string name="b33_l7_folder_not_listed">이 휴대폰에서는 %1$s의 폴더 목록을 볼 수 없어요. 폴더의 전체 경로를 입력하세요. 경로는 스레드를 시작할 때 확인해요.</string>
+    <string name="b33_l7_folder_not_listed">이 휴대폰에서는 %1$s의 폴더를 보거나 확인할 수 없어요. 그 컴퓨터에 있는 폴더의 전체 경로를 입력하세요.</string>
     <string name="b33_l7_folder_retry">다시 시도</string>
     <string name="b33_l7_folder_missing">“%1$s” 폴더가 %2$s에 없어요.</string>
     <string name="b33_l7_folder_unreadable">%2$s에서 “%1$s” 폴더를 열지 못했어요.</string>

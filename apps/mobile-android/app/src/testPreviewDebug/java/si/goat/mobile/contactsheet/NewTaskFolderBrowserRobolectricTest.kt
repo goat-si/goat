@@ -110,7 +110,7 @@ class NewTaskFolderBrowserRobolectricTest {
         ui.click("new")
         ui.assertShows("700_projects")
         shot("drill-$theme")
-        ui.click("Parent folder")
+        ui.click("Parent folder, ~/Developer")
         ui.assertShows("Start here · Developer")
 
         ui.typeInto("Folder name or path", "~/Developer/new/700_projects/CLI")
@@ -126,7 +126,7 @@ class NewTaskFolderBrowserRobolectricTest {
         ui.typeInto("Folder name or path", "~/Developer/new/700_projects/")
         waitFor("cli-jaw")
         ui.click("cli-jaw")
-        ui.assertShows("No folders in cli-jaw")
+        ui.assertShows("No folders to show in cli-jaw")
         shot("empty-$theme")
         ui.click("700_projects")
         ui.typeInto("Folder name or path", "CLI")

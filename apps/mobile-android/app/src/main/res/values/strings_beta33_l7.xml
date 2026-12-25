@@ -10,10 +10,10 @@
     <string name="b33_l7_folder_new">New folder</string>
     <string name="b33_l7_folder_new_message">The new folder is made in %1$s.</string>
     <string name="b33_l7_folder_name">Folder name</string>
-    <string name="b33_l7_folder_empty">No folders in %1$s</string>
+    <string name="b33_l7_folder_empty">No folders to show in %1$s</string>
     <string name="b33_l7_folder_no_match">No folder matches “%1$s”</string>
     <string name="b33_l7_folder_truncated">Not all folders are listed. Type a name to find the others.</string>
-    <string name="b33_l7_folder_not_listed">This phone cannot list the folders on %1$s. Enter the full path of a folder. It is checked when the thread starts.</string>
+    <string name="b33_l7_folder_not_listed">This phone cannot list or check the folders on %1$s. Enter the full path of a folder that exists there.</string>
     <string name="b33_l7_folder_retry">Try again</string>
     <string name="b33_l7_folder_missing">“%1$s” does not exist on %2$s.</string>
     <string name="b33_l7_folder_unreadable">“%1$s” could not be opened on %2$s.</string>

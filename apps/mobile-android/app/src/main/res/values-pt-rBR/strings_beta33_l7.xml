@@ -9,10 +9,10 @@
     <string name="b33_l7_folder_new">Nova pasta</string>
     <string name="b33_l7_folder_new_message">A nova pasta será criada em %1$s.</string>
     <string name="b33_l7_folder_name">Nome da pasta</string>
-    <string name="b33_l7_folder_empty">Nenhuma pasta em %1$s</string>
+    <string name="b33_l7_folder_empty">Nenhuma pasta para mostrar em %1$s</string>
     <string name="b33_l7_folder_no_match">Nenhuma pasta corresponde a “%1$s”</string>
     <string name="b33_l7_folder_truncated">Nem todas as pastas são exibidas. Digite um nome para encontrar as outras.</string>
-    <string name="b33_l7_folder_not_listed">Este celular não consegue listar as pastas de %1$s. Digite o caminho completo de uma pasta. Ele é verificado quando a conversa começa.</string>
+    <string name="b33_l7_folder_not_listed">Este celular não consegue listar nem verificar as pastas de %1$s. Digite o caminho completo de uma pasta que exista lá.</string>
     <string name="b33_l7_folder_retry">Tentar novamente</string>
     <string name="b33_l7_folder_missing">“%1$s” não existe em %2$s.</string>
     <string name="b33_l7_folder_unreadable">Não foi possível abrir “%1$s” em %2$s.</string>

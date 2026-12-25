@@ -119,15 +119,17 @@ internal class NewTaskFolderBrowser(
 
     fun load() {
         if (lister == null || _state.value.folder.isNotEmpty() || opening?.isActive == true) return
-        open(start)
-        if (_state.value.query.isNotBlank()) search(_state.value.query)
+        // A text that came back with the screen was not typed for another folder, so it stays.
+        open(start, typed = "")
     }
 
     fun retry() = open(_state.value.folder.ifEmpty { NO_PROJECT_ROOT })
 
-    fun open(path: String) {
+    fun open(path: String) = open(path, typed = _state.value.query)
+
+    /** [typed] is the text this answers. Any other one the person typed is kept. */
+    private fun open(path: String, typed: String) {
         val host = lister ?: return
-        val typed = _state.value.query
         lookup?.cancel()
         busy {
             when (val result = host.browse(browsePath(path))) {
@@ -141,25 +143,35 @@ internal class NewTaskFolderBrowser(
         val folder = canonicalFolder(answer.currentDir)
             ?: return _state.update { it.copy(problem = FolderProblem(FolderProblemKind.UNREADABLE, asked)) }
         _state.update {
-            // The person may have typed on while the computer answered.
-            val isUntouched = it.query == typed
             it.copy(
                 folder = folder,
                 home = if (asked == NO_PROJECT_ROOT) folder else it.home,
-                folders = answer.entries.sortedBy { entry -> entry.name.startsWith('.') },
+                folders = answer.folders().sortedBy { entry -> entry.name.startsWith('.') },
                 isTruncated = answer.truncated,
-                query = if (isUntouched) "" else it.query,
-                found = if (isUntouched) emptyList() else it.found,
-                foundFor = it.foundFor.takeUnless { isUntouched },
-                isSearching = !isUntouched && it.isSearching,
+                query = if (it.query == typed) "" else it.query,
+                found = emptyList(),
+                foundFor = null,
+                isSearching = false,
                 problem = null,
             )
         }
+        // The person typed on while the computer answered. That text is about the folder that is open now.
+        _state.value.query.takeIf { it.isNotEmpty() }?.let(::search)
     }
+
+    /** Names that are no Unicode can read the same, and the list shows each path once. */
+    private fun HostDirectoryBrowseResult.folders() = entries.distinctBy { it.fullPath }
 
     fun search(text: String) {
         lookup?.cancel()
-        _state.update { it.copy(query = text, problem = null, isSearching = false) }
+        _state.update {
+            // What a path led to says nothing about the names in the open folder, and the other way round.
+            val isSameKind = it.foundFor != null && isFolderPathQuery(it.foundFor) == isFolderPathQuery(text)
+            it.copy(
+                query = text, problem = null, isSearching = false,
+                found = if (isSameKind) it.found else emptyList(), foundFor = it.foundFor.takeIf { isSameKind },
+            )
+        }
         val current = _state.value
         val host = lister ?: return
         // The names of a folder with very many are not all here.
@@ -172,7 +184,7 @@ internal class NewTaskFolderBrowser(
             if (result is CoreValueResult.Failure && result.errorCode in LISTS_NO_FOLDERS) return@launch fail(result, text)
             _state.update {
                 when (result) {
-                    is CoreValueResult.Success -> it.copy(isSearching = false, found = result.value.entries, foundFor = text)
+                    is CoreValueResult.Success -> it.copy(isSearching = false, found = result.value.folders(), foundFor = text)
                     is CoreValueResult.Failure -> it.copy(
                         isSearching = false, found = emptyList(), foundFor = null,
                         problem = if (it.isPathQuery) problemOf(result, text.trim()) else null,
@@ -206,7 +218,7 @@ internal class NewTaskFolderBrowser(
         val host = lister
         if (host == null) {
             // Nobody can look "~" up here, and the host does not either.
-            return canonicalFolder(text)?.let(onChosen) ?: needsFullPath(text)
+            return canonicalFolder(withDriveRoot(text))?.let(onChosen) ?: needsFullPath(text)
         }
         val path = typedPath(text) ?: return needsFullPath(text)
         lookup?.cancel()
@@ -259,11 +271,13 @@ internal class NewTaskFolderBrowser(
 
     /** The typed text as a path the computer can look up: as it is, or below the open folder. */
     private fun typedPath(text: String): String? {
-        val clean = text.trim()
+        val clean = withDriveRoot(text.trim())
         if (normalizeStartFolderPath(clean) is FolderPathResult.Valid) return clean
         val folder = _state.value.folder.ifEmpty { return null }
         return browsePath(folder) + clean
     }
+
+    private fun withDriveRoot(text: String) = if (DRIVE.matches(text)) text + '\\' else text
 
     private fun needsFullPath(text: String) = _state.update { it.copy(problem = FolderProblem(FolderProblemKind.NEEDS_FULL_PATH, text)) }
 

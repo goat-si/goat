@@ -9,10 +9,10 @@
     <string name="b33_l7_folder_new">新規フォルダ</string>
     <string name="b33_l7_folder_new_message">%1$s に新しいフォルダを作成します。</string>
     <string name="b33_l7_folder_name">フォルダ名</string>
-    <string name="b33_l7_folder_empty">%1$s にフォルダはありません</string>
+    <string name="b33_l7_folder_empty">%1$s に表示できるフォルダはありません</string>
     <string name="b33_l7_folder_no_match">「%1$s」に一致するフォルダはありません</string>
     <string name="b33_l7_folder_truncated">一部のフォルダのみ表示しています。名前を入力すると残りも探せます。</string>
-    <string name="b33_l7_folder_not_listed">このスマートフォンでは %1$s のフォルダを一覧表示できません。フォルダのフルパスを入力してください。パスはスレッドの開始時に確認されます。</string>
+    <string name="b33_l7_folder_not_listed">このスマートフォンでは %1$s のフォルダを一覧表示したり確認したりできません。そこに存在するフォルダのフルパスを入力してください。</string>
     <string name="b33_l7_folder_retry">再試行</string>
     <string name="b33_l7_folder_missing">「%1$s」は %2$s に存在しません。</string>
     <string name="b33_l7_folder_unreadable">%2$s で「%1$s」を開けませんでした。</string>

@@ -262,11 +262,12 @@ private fun FolderList(state: FolderBrowserState, onOpen: (String) -> Unit) {
     LazyColumn(state = list, modifier = Modifier.fillMaxSize().testTag("folder-rows")) {
         if (parent != null) {
             item(key = "parent") {
+                val above = folderLabel(parent, state.home)
                 BrowserRow(
                     name = "..",
-                    detail = folderLabel(parent, state.home),
+                    detail = above,
                     icon = Icons.Rounded.ArrowUpward,
-                    label = stringResource(R.string.b33_l7_folder_parent),
+                    label = stringResource(R.string.b33_l7_folder_parent) + ", " + above,
                 ) { onOpen(parent) }
             }
         }

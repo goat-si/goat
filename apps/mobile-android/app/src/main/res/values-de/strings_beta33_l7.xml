@@ -9,10 +9,10 @@
     <string name="b33_l7_folder_new">Neuer Ordner</string>
     <string name="b33_l7_folder_new_message">Der neue Ordner wird in %1$s erstellt.</string>
     <string name="b33_l7_folder_name">Ordnername</string>
-    <string name="b33_l7_folder_empty">Keine Ordner in %1$s</string>
+    <string name="b33_l7_folder_empty">Keine Ordner zum Anzeigen in %1$s</string>
     <string name="b33_l7_folder_no_match">Kein Ordner passt zu „%1$s“</string>
     <string name="b33_l7_folder_truncated">Nicht alle Ordner werden angezeigt. Gib einen Namen ein, um die anderen zu finden.</string>
-    <string name="b33_l7_folder_not_listed">Dieses Smartphone kann die Ordner auf %1$s nicht auflisten. Gib den vollständigen Pfad eines Ordners ein. Er wird beim Start des Threads geprüft.</string>
+    <string name="b33_l7_folder_not_listed">Dieses Smartphone kann die Ordner auf %1$s weder auflisten noch prüfen. Gib den vollständigen Pfad eines Ordners ein, der dort vorhanden ist.</string>
     <string name="b33_l7_folder_retry">Erneut versuchen</string>
     <string name="b33_l7_folder_missing">„%1$s“ ist auf %2$s nicht vorhanden.</string>
     <string name="b33_l7_folder_unreadable">„%1$s“ konnte auf %2$s nicht geöffnet werden.</string>

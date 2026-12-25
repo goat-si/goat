@@ -9,10 +9,10 @@
     <string name="b33_l7_folder_new">Nueva carpeta</string>
     <string name="b33_l7_folder_new_message">La nueva carpeta se crea en %1$s.</string>
     <string name="b33_l7_folder_name">Nombre de la carpeta</string>
-    <string name="b33_l7_folder_empty">No hay carpetas en %1$s</string>
+    <string name="b33_l7_folder_empty">No hay carpetas que mostrar en %1$s</string>
     <string name="b33_l7_folder_no_match">Ninguna carpeta coincide con «%1$s»</string>
     <string name="b33_l7_folder_truncated">No se muestran todas las carpetas. Escribe un nombre para encontrar las demás.</string>
-    <string name="b33_l7_folder_not_listed">Este teléfono no puede mostrar las carpetas de %1$s. Escribe la ruta completa de una carpeta. Se comprueba al iniciar el hilo.</string>
+    <string name="b33_l7_folder_not_listed">Este teléfono no puede mostrar ni comprobar las carpetas de %1$s. Escribe la ruta completa de una carpeta que exista allí.</string>
     <string name="b33_l7_folder_retry">Reintentar</string>
     <string name="b33_l7_folder_missing">«%1$s» no existe en %2$s.</string>
     <string name="b33_l7_folder_unreadable">No se pudo abrir «%1$s» en %2$s.</string>

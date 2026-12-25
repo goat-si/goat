@@ -9,10 +9,10 @@
     <string name="b33_l7_folder_new">Nouveau dossier</string>
     <string name="b33_l7_folder_new_message">Le nouveau dossier est créé dans %1$s.</string>
     <string name="b33_l7_folder_name">Nom du dossier</string>
-    <string name="b33_l7_folder_empty">Aucun dossier dans %1$s</string>
+    <string name="b33_l7_folder_empty">Aucun dossier à afficher dans %1$s</string>
     <string name="b33_l7_folder_no_match">Aucun dossier ne correspond à « %1$s »</string>
     <string name="b33_l7_folder_truncated">Tous les dossiers ne sont pas affichés. Saisissez un nom pour trouver les autres.</string>
-    <string name="b33_l7_folder_not_listed">Ce téléphone ne peut pas afficher les dossiers de %1$s. Saisissez le chemin complet d’un dossier. Il est vérifié au démarrage du fil.</string>
+    <string name="b33_l7_folder_not_listed">Ce téléphone ne peut ni afficher ni vérifier les dossiers de %1$s. Saisissez le chemin complet d’un dossier qui y existe.</string>
     <string name="b33_l7_folder_retry">Réessayer</string>
     <string name="b33_l7_folder_missing">« %1$s » n’existe pas sur %2$s.</string>
     <string name="b33_l7_folder_unreadable">Impossible d’ouvrir « %1$s » sur %2$s.</string>

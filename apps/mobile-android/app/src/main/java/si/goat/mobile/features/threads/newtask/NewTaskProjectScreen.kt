@@ -211,8 +211,12 @@ fun NewTaskProjectScreen(
     }
 
     folderPromptEnvironment?.let { environmentId ->
-        // A computer that left the list meanwhile takes its folders along.
-        val machine = catalog.environment(environmentId) ?: return@let
+        val machine = catalog.environment(environmentId)
+        if (machine == null) {
+            // A computer that left the list takes its folders along, and they do not open by themselves when it returns.
+            if (catalog.attached && !catalog.isLoadingConnections) LaunchedEffect(environmentId) { folderPromptEnvironment = null }
+            return@let
+        }
         NewTaskFolderBrowserSheet(
             coreClient = coreClient,
             machine = machine,

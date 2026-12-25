@@ -9,10 +9,10 @@
     <string name="b33_l7_folder_new">新建文件夹</string>
     <string name="b33_l7_folder_new_message">将在 %1$s 中创建新文件夹。</string>
     <string name="b33_l7_folder_name">文件夹名称</string>
-    <string name="b33_l7_folder_empty">%1$s 中没有文件夹</string>
+    <string name="b33_l7_folder_empty">%1$s 中没有可显示的文件夹</string>
     <string name="b33_l7_folder_no_match">没有与“%1$s”匹配的文件夹</string>
     <string name="b33_l7_folder_truncated">仅列出了部分文件夹。输入名称可查找其他文件夹。</string>
-    <string name="b33_l7_folder_not_listed">此手机无法列出 %1$s 上的文件夹。请输入文件夹的完整路径，线程开始时会检查该路径。</string>
+    <string name="b33_l7_folder_not_listed">此手机无法列出或检查 %1$s 上的文件夹。请输入该电脑上已有文件夹的完整路径。</string>
     <string name="b33_l7_folder_retry">重试</string>
     <string name="b33_l7_folder_missing">%2$s 上不存在“%1$s”。</string>
     <string name="b33_l7_folder_unreadable">无法在 %2$s 上打开“%1$s”。</string>
