@@ -79,4 +79,17 @@ and a second tap on the jump button keeps its place.
 Red on `039284051d`: 16 of the first 24 tests in `Beta33BotHistoryTest`, `Beta33BotTranscriptScrollTest` and `Beta33ThreadHistoryGapTest`. One of the 16,
 `aReaderWhoFollowsTheEndAndThenScrollsUpGetsOlderMessages`, failed because of its own scroll helper and is only a guard.
 
-RESULTS_PENDING
+Green on `2dc9321e49`, JDK 17:
+
+- `:app:testPreviewDebugUnitTest` with the test classes compiled anew: 5,458 tests, 0 failures, 24 skipped. The task also runs
+  `testPreviewDebugComposeUnitTest`: 727 tests, 0 failures, 1 skipped.
+- `node scripts/check-discipline.ts`: 0 findings. `node scripts/check-native-mobile-ratchets.ts`: 4 of 4 pass.
+
+Three full runs before that ended or hung with a full heap in `rs6_reconnectReplaysRetainedHostAndThreadSubscriptionsWithLatestCursors` of
+`WaveWireAndroid5Test`. The wait before a reconnect comes from a seed counter that all tests of the process share. About one position in 300 gives
+0 ms, and that test has a clock that stands still and no dial, so it tried again without end. New tests move the position. The test has a dial now. On
+such a seed it dialled 200 times before, up to the limit of the proof, and once after.
+
+NOT RUN: an emulator or a phone, so there are no screenshots. The scroll tests run in Robolectric.
+NOT RUN: a real computer with a gap, a line that is too large, or a Hub that is not listed. The tests use a scripted computer.
+NOT RUN: iOS, Rust and web checks. Nothing there changes.
