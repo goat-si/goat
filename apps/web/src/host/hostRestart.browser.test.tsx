@@ -170,8 +170,8 @@ async function restartedClients(owner: string, removeItem?: () => void) {
   const { ownerStores } = await import("./secureSnapshot.ts");
   const { createOwnerHandover } = await import("./ownerHandover.ts");
   const client = (storageScope: string, verified: boolean) => {
-    const store = Object.assign(memoryStorage(), { removeItem: removeItem ?? (() => {}) });
-    const next = new HostClient(new OfflineTransport(), { outbox: store, cache: null, demo: null, storageScope });
+    const store = { getItem: () => null, setItem() {}, removeItem: removeItem ?? (() => {}) };
+    const next = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null, storageScope });
     if (verified) { hostOwnerScopes.set(next, owner); ownerStores.set(next, store); }
     return next;
   };

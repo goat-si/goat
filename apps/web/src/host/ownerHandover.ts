@@ -24,6 +24,28 @@ export function registerTypedCarrier(carrier: TypedCarrier): void {
   carriers.add(carrier);
 }
 
+/**
+ * For a store that keeps typed text in memory per host client (a dialog, a form) and has no owner scope of its own.
+ *
+ * `presentOwner(client)` names the account a client's host confirmed: an opaque id, the same after a host restart and
+ * another one after a sign-out. Null while nobody is confirmed, for a ?host= page and in the hosted browser.
+ *
+ * `onSameOwner(listener)` calls `listener(from, to)` when `to` is this window's new client and what the person typed
+ * under `from` is theirs there too: `from` had the same confirmed owner before a host restart, or nobody was confirmed
+ * under `from` and the rules above give its text to `to`. Move the text from `from` to `to` then. After a wait for the
+ * account both calls come, the earlier owner's client first, so joinTyped(there, moved) keeps the order. For another
+ * account, a sign-out or a refusal nothing is called: never show `from`'s text again. While `to` has no confirmed owner,
+ * the last owner's text waits, unseen, under its own client. It runs before React shows `to`. Returns an unsubscribe.
+ */
+export function presentOwner(client: HostClient): string | null {
+  return hostOwnerScopes.get(client) ?? null;
+}
+const sameOwner = new Set<(from: HostClient, to: HostClient) => void>();
+export function onSameOwner(listener: (from: HostClient, to: HostClient) => void): () => void {
+  sameOwner.add(listener);
+  return () => { sameOwner.delete(listener); };
+}
+
 /** Two texts for one place: neither is lost, the earlier one comes first. */
 export function joinTyped(earlier: string, typed: string): string {
   if (typed.trim() === "" || typed === earlier) return earlier;
@@ -31,6 +53,7 @@ export function joinTyped(earlier: string, typed: string): string {
 }
 
 interface Kept {
+  readonly client: HostClient;
   readonly owner: string;
   readonly entries: readonly OutboxEntry[];
   readonly storageScope: string;
@@ -49,8 +72,8 @@ export function createOwnerHandover(outboxKey: (storageScope: string) => string)
       const entries = client.outbox.list();
       const owner = hostOwnerScopes.get(client);
       const store = ownerStores.get(client);
-      typed = owner ? [] : [...carried, (to) => { to.adoptOutboxEntries(entries); }];
-      if (restarted && owner && store && client.storageScope) kept = { owner, entries, storageScope: client.storageScope, store };
+      typed = owner ? [] : [...carried, (to) => { to.adoptOutboxEntries(entries); }, (to) => { for (const moved of sameOwner) moved(client, to); }];
+      if (restarted && owner && store && client.storageScope) kept = { client, owner, entries, storageScope: client.storageScope, store };
     },
     /** `next` took over. */
     settle(next: HostClient, restarted: boolean) {
@@ -62,6 +85,7 @@ export function createOwnerHandover(outboxKey: (storageScope: string) => string)
       if (same && prior && owner) {
         priorOwnerStores.set(next, prior);
         next.adoptOutboxEntries(prior.entries);
+        for (const moved of sameOwner) moved(prior.client, next);
         try {
           if (next.storageScope !== prior.storageScope) prior.store.removeItem(outboxKey(prior.storageScope));
         } catch {

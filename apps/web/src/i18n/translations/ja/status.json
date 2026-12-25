@@ -7,7 +7,7 @@
   "status.diskFull.label": "ディスク容量不足",
   "status.fenced.detail": "このスレッドのログを保存できませんでした。GOAT が再試行しています。",
   "status.fenced.label": "スレッドが停止しました",
-  "status.hostDisconnected.detail": "GOAT ホストとの接続が失われました。自動で再接続しています。未送信のメッセージはここで安全に保持されます。",
+  "status.hostDisconnected.detail": "GOAT ホストとの接続が失われました。自動で再接続しています。未送信のメッセージは、このウィンドウを開いている間ここで待機します。",
   "status.hostDisconnected.detailWithCount": "GOAT ホストとの接続が切断されました ({count}回)。自動的に再接続しています。",
   "status.hostDisconnected.label": "ホストとの接続が切断されました",
   "status.offline.detail": "GOAT ホストに接続されていません。送信したメッセージは、接続されるまでここで待機します。",

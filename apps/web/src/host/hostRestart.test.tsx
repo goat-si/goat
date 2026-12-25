@@ -563,12 +563,13 @@ describe("while nobody has said whose account it is", () => {
     });
 
   /** An app that starts while Pen does not answer. Its last run left a draft. */
-  async function coldStart() {
+  async function coldStart(localUse = false) {
     host.start();
     const first = await editor(await renderer());
     first.type("from the last run");
     first.close();
     host.stop();
+    if (localUse) localStorage.setItem("goat2.authGate.skippedLocal", "1");
     host.account = "starting";
     host.start();
     const m = await renderer();
@@ -591,6 +592,21 @@ describe("while nobody has said whose account it is", () => {
     await app.pass(15_000);
     expect(app.field()?.value).toBe("from the last run\n\ntyped before the answer");
   });
+
+  it.each(["before this start", "in this window"])(
+    "gives it to the first confirmed account for someone who chose local use %s", async (when) => {
+      const { app, m } = await coldStart(when === "before this start");
+      if (when === "in this window") act(() => { m.account.skipCloudAuthGateLocally(); });
+      expect(localStorage.getItem("goat2.authGate.skippedLocal")).toBe("1");
+      expect(m.identity.hostAccountAnswered()).toBe(false);
+      app.type("typed in local use");
+      const session = app.client().rendererSession;
+      host.account = "owner";
+      await app.pass(15_000);
+      // The workspace opened again, under the account.
+      expect(app.client().rendererSession).not.toBe(session);
+      expect(app.field()?.value).toBe("from the last run\n\ntyped in local use");
+    });
 
   it("drops it when that account comes from a sign-in in this window, or after a signed-out answer", async () => {
     const signIn = await coldStart();
@@ -695,4 +711,58 @@ describe("thread popouts and a second window", () => {
     expect(popout.field()?.value).toBe("newer, typed in the main window");
     expect(localStorage.getItem(KEY)).toContain("newer, typed in the main window");
   });
+});
+
+describe("a store that keeps typed text per client (presentOwner, onSameOwner)", () => {
+  /** A form's text, kept and moved as another store would. */
+  async function form(m: Renderer) {
+    const { joinTyped, onSameOwner, presentOwner } = await import("./ownerHandover.ts");
+    const texts = new Map<object, string>();
+    const app = await editor(m);
+    onSameOwner((from, to) => {
+      texts.set(to, joinTyped(texts.get(to) ?? "", texts.get(from) ?? ""));
+      texts.delete(from);
+    });
+    return { app, texts, owner: () => presentOwner(app.client()), text: () => texts.get(app.client()) ?? "", type: (text: string) => { texts.set(app.client(), text); } };
+  }
+  const restart = (account: AccountAnswer) => { host.stop(); host.account = account; host.start(); };
+
+  it("moves the text to the same owner's next client, also after a wait and further restarts, the earlier text first", async () => {
+    host.start();
+    const m = await form(await renderer());
+    const owner = m.owner();
+    expect(owner).not.toBeNull();
+    m.type("earlier");
+    restart("owner");
+    await m.app.pass(2_000);
+    expect([m.owner(), m.text()]).toEqual([owner, "earlier"]);
+    restart("network-error");
+    await m.app.pass(2_000);
+    expect([m.owner(), m.text()]).toEqual([null, ""]);
+    m.type("meanwhile");
+    restart("network-error");
+    await m.app.pass(2_000);
+    expect(m.text()).toBe("meanwhile");
+    host.account = "owner";
+    await m.app.pass(15_000);
+    expect([m.owner(), m.text(), m.texts.size]).toEqual([owner, "earlier\n\nmeanwhile", 1]);
+  });
+
+  it.each<[string, AccountAnswer]>([["another account", "someone-else"], ["a signed-out host", null], ["a refused device", "refused"]])(
+    "moves nothing to %s, nor to the owner after it", async (_name, answer) => {
+      host.start();
+      const m = await form(await renderer());
+      const owner = m.owner();
+      m.type("earlier");
+      restart("network-error");
+      await m.app.pass(2_000);
+      m.type("meanwhile");
+      host.account = answer;
+      await m.app.pass(40_000);
+      expect(m.text()).toBe("");
+      restart("owner");
+      await m.app.pass(40_000);
+      expect(m.text()).toBe("");
+      if (answer !== "refused") expect(m.owner()).not.toBe(owner);
+    });
 });
