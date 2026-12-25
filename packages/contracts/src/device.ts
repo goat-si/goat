@@ -227,6 +227,10 @@ const deviceServiceStateFields = {
   blockSensitiveApps: Schema.optional(Schema.Boolean),
   /** Opt-in Android `FLAG_SECURE` privacy curtain for Phone Use; hosts that omit it have it off. */
   phoneSecureScreenCurtain: Schema.optional(Schema.Boolean),
+  /** Apps the person protects from agents, or allows, on top of the built-in list. Absent while there are none. */
+  protectedApps: Schema.optional(
+    Schema.Struct({ added: Schema.Array(Schema.String), excluded: Schema.Array(Schema.String) }),
+  ),
   hubBasePath: Schema.String,
   revision: Schema.Int,
 };

@@ -87,7 +87,7 @@ Commands:
   provider add <driver> --alias <name> [--login] [--host <host>]
   provider login <id|driver:alias> [--handoff browser|aside] [--host <host>]
   provider logout <id|driver:alias> [--host <host>]
-  provider use <driver> <id|alias> [--host <host>]
+  provider use <driver> <id|alias> [--move-threads] [--host <host>]
   provider pause <id|driver:alias> --on|--off [--host <host>]
   provider rename <id|driver:alias> <new-name> [--host <host>]
   provider order <driver> <id1,id2,...> [--host <host>]

@@ -789,7 +789,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     running, activeRunId, stopping: stopRequested, goalPending: goalControlPending,
     hasQueue: queued.length > 0 || thread.steering.length > 0, run, stop: requestStopFromComposer,
   });
-  const { pickModel, modelLocked, accountSwitch, renderRateLimit } = useThreadModelPick({ change: card ? (remoteLocked ? null : handleThreadModelChange) : openingThread ? null : setNewSelection, locked: persistence.choice?.enabled === true && (running || Boolean(card?.activeRunId)), selection: displayedSelection, entries: providerEntries, machine: usageMachine, running });
+  const { pickModel, modelLocked, accountSwitch, renderRateLimit } = useThreadModelPick({ change: card ? (remoteLocked ? null : handleThreadModelChange) : openingThread ? null : setNewSelection, locked: persistence.choice?.enabled === true && (running || Boolean(card?.activeRunId)), selection: displayedSelection, entries: providerEntries, threadId: card?.id ?? null, machine: usageMachine, running });
   // Build the shortcut scope inside the ref callback. Reading draftKey in the inline bind call
   // prevents React Compiler from caching the drop handler and live action across streamed deltas.
   const bindPersistencePane = (pane: HTMLDivElement | null) => persistenceActions.bind(

@@ -6670,6 +6670,19 @@ export const device_settings__opted_in = {
   "phoneSecureScreenCurtain": true
 } satisfies DeviceSettings;
 
+export const device_settings__protected_apps = {
+  "blockSensitiveApps": true,
+  "phoneSecureScreenCurtain": false,
+  "protectedApps": {
+    "added": [
+      "com.example.diary"
+    ],
+    "excluded": [
+      "com.kakaobank.channel"
+    ]
+  }
+} satisfies DeviceSettings;
+
 export const dictation_stealth_handoff_result__macos_stealth = {
   "markersApplied": [
     "org.nspasteboard.TransientType",

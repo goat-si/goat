@@ -1,4 +1,5 @@
 {
+  "providers.limit.moveAll": "{account} in allen {count} gestoppten Threads verwenden",
   "providers.limit.noAccount": "Kein anderes Konto verfügbar",
   "providers.limit.noAccountHint": "Deine anderen Konten sind am Limit, pausiert, abgemeldet oder bieten dieses Modell nicht an.",
   "providers.limit.otherProvider": "Anderes Modell wählen",

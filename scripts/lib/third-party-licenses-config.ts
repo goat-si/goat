@@ -257,6 +257,12 @@ async function readSpdxLicense(
   }
 }
 
+/** The licenses this repository has an SPDX text for. */
+export async function spdxTemplateIds(configDirectory: string): Promise<ReadonlySet<string>> {
+  const names = await NodeFSP.readdir(NodePath.dirname(spdxTemplatePath(configDirectory, "MIT")));
+  return new Set(names.filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -".json".length)));
+}
+
 async function downloadSpdxLicense(configDirectory: string, licenseId: string): Promise<void> {
   const url = `https://raw.githubusercontent.com/spdx/license-list-data/${SPDX_LICENSE_LIST_REVISION}/json/details/${encodeURIComponent(licenseId)}.json`;
   const response = await fetch(url);

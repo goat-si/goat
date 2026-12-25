@@ -15,6 +15,7 @@ export type SettingsKey =
   | keyof typeof ServerSettingsPatch.fields
   | "memoryOwnerSourceReadPolicy"
   | "memoryExternalSources"
+  | "protectedPhoneApps"
   | "defaultTheme"
   | "defaultThemeSetAt"
   | "defaultAppearance"
@@ -59,6 +60,9 @@ export const SETTINGS_ACCESS = {
   memoryExternalSources: person(
     "It lets memory read local folders on this machine; a person chooses them in Settings > Memory.",
   ),
+  // Phone Use: the apps a person adds to or takes out of the protected ones. Kept out of every settings
+  // patch; only a person's device configure request changes it.
+  protectedPhoneApps: person("It bounds which phone apps agents may see and use; a person decides."),
   memoryEnabled: path("memory.settings_update"),
   memoryModelSelection: path("memory.settings_update"),
   goatBotModelSelection: agent,
