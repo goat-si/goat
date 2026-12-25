@@ -5,6 +5,7 @@
 //! and zero production `.unwrap()`/`.expect()`.
 
 pub mod approvals;
+pub mod exchange;
 pub mod frames;
 pub mod frames_routines;
 mod message_delivery;
@@ -31,6 +32,11 @@ mod tests_outbox;
 mod tests_roster_view;
 
 pub use approvals::parse_approvals_from_page_json;
+pub use exchange::{
+    BotExchangeButton, BotExchangeCard, BotExchangeCardsInput, BotExchangeLine, BotExchangeMachine,
+    BotExchangeRow, BotExchangeRowsInput, BotExchangeSide, BotExchangeTone, BotExchangeWhy,
+    announces_bot_exchange, project_bot_exchange_cards, project_bot_exchange_rows,
+};
 pub use frames::{
     ApprovalRespondRequest, BotChatTabFrameRequest, BotChatTabOpRequest, BotClientFrameRequest,
     BotClientFrameSpec, BotWireExpectedPoolOwner, BotWireMachineRef, ClearSessionFrameRequest,

@@ -685,6 +685,16 @@
       ]
     },
     {
+      "tsPath": "packages/goat2-client/src/botExchange.ts",
+      "rustPath": "crates/goat2-client-core/src/domains/bot_session/exchange.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/bot-exchange.json",
+      "goldenSections": [
+        "announces",
+        "cards",
+        "rows"
+      ]
+    },
+    {
       "tsPath": "packages/goat2-client/src/testing/inboxFleet.ts",
       "rustPath": "crates/goat2-client-core/src/inbox_requests/fleet.rs",
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/inbox-requests.json",

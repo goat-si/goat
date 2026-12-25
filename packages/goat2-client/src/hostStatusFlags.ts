@@ -70,6 +70,8 @@ export interface HostStatusFlags {
   readonly softDeleteReceipts: boolean | null;
   /** host_status.botChatTabs (#4246): the host opens, closes and reopens bot chat tabs. */
   readonly botChatTabs: boolean;
+  /** host_status.botExchanges: the host serves bot_exchange_list, _read and _action, and writes bot_exchange.changed. */
+  readonly botExchanges: boolean;
   /** This host stores the execution setting and bot work machine. */
   readonly executionMachineDefaults: boolean;
   readonly remoteSecretAnswersSupported: boolean | null;
@@ -163,6 +165,7 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
     remoteDeleteArchiveSupported: nullable("remoteDeleteArchive"),
     softDeleteReceipts: event === "status" && typeof s?.softDeleteReceipts === "boolean" ? s.softDeleteReceipts : null,
     botChatTabs: on("botChatTabs"),
+    botExchanges: on("botExchanges"),
     executionMachineDefaults: on("executionMachineDefaults"),
     remoteSecretAnswersSupported: nullable("remoteSecretAnswers"),
     remoteAssetsSupported: nullable("remoteAssets"),
