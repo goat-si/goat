@@ -542,7 +542,7 @@ extension GoatBotFullViewModel {
     /// Resolves the `LiveVoiceV2Target` for the open bot chat matching RN `GoatBotComposer.tsx:397-412`,
     /// stripping any `envID::` scope prefix so `LiveVoiceV2TargetRefBuilder` always gets valid colon-free IDs.
     public var liveVoiceTarget: LiveVoiceV2Target? {
-        guard let bot, let chatID else { return nil }
+        guard offersLiveVoice, let bot, let chatID else { return nil }
         let parsedBot = HostScopedThreadID.parse(bot.id)
         let parsedChat = HostScopedThreadID.parse(chatID)
         let envID = (bot.machineID ?? parsedBot?.environmentID ?? parsedChat?.environmentID ?? requestedMachineID ?? "")

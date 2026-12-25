@@ -7,6 +7,11 @@ extension WorkspaceViewModel {
     func openPairingAfterDemo() { presentPairing(route: AddEnvironmentRoute(intent: .hub)) }
 }
 
+extension ThreadDetailViewModel {
+    /// Live voice and private keys go to a computer and a provider, so the demo does not offer them.
+    var isDemoMode: Bool { (client as? PreviewGoatCoreClient)?.demoMode != nil }
+}
+
 /// The pages of the demo: those with sample data made for it, and those that need none. Every control that opens another page
 /// asks the navigator first, so it is not shown. The design fixtures behind the other pages are not meant for readers.
 @MainActor

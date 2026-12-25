@@ -251,7 +251,7 @@ public struct ThreadComposerBarView: View {
                 selections: viewModel.composerConfig.optionSelections
             )
         )
-        context.offersSecret = true
+        context.offersSecret = !viewModel.isDemoMode
         return ComposerAttachmentMenuModel.items(context)
     }
 

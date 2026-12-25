@@ -250,6 +250,26 @@ final class DemoModeControllerTests: XCTestCase {
         XCTAssertFalse(ConnectAppsGoogle.googleDisconnectPurgeConfirmationUIImplemented)
     }
 
+    /// A call would promise that messages go to a voice provider, on a page without the demo label.
+    func testTheDemoOffersNoVoiceCall() async throws {
+        let client = DemoModeFixtures.makeClient()
+        XCTAssertTrue(ThreadDetailViewModel(threadID: "thr-demo-checkout", client: client).isDemoMode)
+        XCTAssertFalse(ThreadDetailViewModel(threadID: "thr-demo-checkout", client: PreviewGoatCoreClient()).isDemoMode)
+        for (isOffered, expectsVoice) in [(true, true), (false, false)] {
+            let entry = ThreadLiveVoiceEntryPolicy.resolve(
+                threadID: "thr-demo-checkout", machineID: "computer", loadedMachineID: nil, threadTitle: nil, draftText: "",
+                hasStagedAttachments: false, isEditingQueuedMessage: false, isThreadLoaded: true, isSending: false, isDictationBusy: false,
+                connection: ComposerConnectionState(phase: .connected), awaitingQuestionAnswer: false, isSessionActive: false, isOffered: isOffered
+            )
+            XCTAssertEqual(entry != .standardSend, expectsVoice)
+        }
+        let model = GoatBotFullViewModel(service: GoatBotRouteScreen.service(for: client))
+        await model.load()
+        XCTAssertNotNil(model.liveVoiceTarget, "the chat is open, so only the demo hides the call")
+        model.offersLiveVoice = false
+        XCTAssertNil(model.liveVoiceTarget)
+    }
+
     /// Nothing from the design fixtures or from a real setup is in what a reviewer reads.
     func testTheSampleDataHasNoInternalWords() async throws {
         let client = DemoModeFixtures.makeClient(), snapshot = try await client.loadWorkspaceSnapshot()

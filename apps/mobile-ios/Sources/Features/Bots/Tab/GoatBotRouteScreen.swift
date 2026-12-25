@@ -149,6 +149,7 @@ public struct GoatBotRouteScreen: View {
             await workspace?.refresh()
         }
         model.liveVoiceClient = workspace.client as? any GoatCoreLiveVoiceProviding
+        model.offersLiveVoice = !workspace.isDemoMode
         return model
     }
 

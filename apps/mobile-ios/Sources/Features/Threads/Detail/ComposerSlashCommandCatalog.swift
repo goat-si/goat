@@ -339,7 +339,7 @@ struct ComposerSlashMenu: View {
             cursorUTF16: cursorUTF16,
             skills: skillCatalog.skills
         )
-        context.offersSecret = viewModel.editingQueuedEntry == nil
+        context.offersSecret = viewModel.editingQueuedEntry == nil && !viewModel.isDemoMode
         return context
     }
 
