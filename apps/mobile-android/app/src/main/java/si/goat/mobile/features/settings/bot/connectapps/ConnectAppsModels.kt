@@ -96,6 +96,9 @@ internal data class ConnectAppsInput(
     val googleConnectionsOpen: Boolean
         get() = googleDisconnectPurgeConfirmationUIImplemented && googleDisconnectPurgeSupported && aiTransfer?.fingerprint != null
 
+    /** This app has no sheet for Google apps yet, so it does not offer the ones nobody uses. */
+    val googleAppsUnreleased: Boolean get() = !googleDisconnectPurgeConfirmationUIImplemented
+
     /** Leaving a Google app deletes data that cannot be brought back, and this app has no sheet that says so. The computer has to do it. */
     val googleDisconnectNeedsComputer: Boolean get() = googleDisconnectPurgeSupported && !googleDisconnectPurgeConfirmationUIImplemented
 }
@@ -176,6 +179,8 @@ internal data class ConnectApp(
     val surfaceHash: String = "",
     /** The account the next sign-in is for, when it is not simply the first one. */
     val signedOutAccountId: String? = null,
+    /** Known to both pages, so its rules hold, but not offered in the list: a Google app nobody uses while [ConnectAppsInput.googleAppsUnreleased]. */
+    val isUnlisted: Boolean = false,
 ) {
     val installed: Boolean get() = connectorId != null
 
@@ -193,5 +198,8 @@ internal data class ConnectAppsView(
     val recommendedIds: List<String> = emptyList(),
     val featuredIds: List<String> = emptyList(),
 ) {
+    /** What the list and its search show. */
+    val listed: List<ConnectApp> get() = apps.filterNot { it.isUnlisted }
+
     fun app(id: String?): ConnectApp? = apps.firstOrNull { it.id == id }
 }

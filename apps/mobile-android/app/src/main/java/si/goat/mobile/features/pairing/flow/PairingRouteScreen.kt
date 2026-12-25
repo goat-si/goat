@@ -2,6 +2,7 @@ package si.goat.mobile.features.pairing.flow
 
 import android.Manifest
 import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.mutableIntStateOf
 import si.goat.mobile.navigation.GoatBeforeRemove
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -112,6 +113,10 @@ fun PairingRouteScreen(
     val haptics = LocalGoatHaptics.current
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
+    var accountCalls by remember { mutableIntStateOf(0) }
+    fun callAccount(call: suspend () -> Unit) {
+        scope.launch { accountCalls++; try { call() } finally { accountCalls-- } }
+    }
     val currentOnClose by rememberUpdatedState(onClose)
     val cameraAvailable = remember { PairingPlatform.cameraAvailable(context) }
     val decoder = remember { LumaQrFrameDecoder() }
@@ -265,10 +270,10 @@ fun PairingRouteScreen(
             MobileAccountSignInCard(
                 session = account,
                 disabled = state.accountActionsDisabled,
-                onContinueWithGoogle = { scope.launch { host.beginAccountSignIn() } },
-                onContinueSignIn = { scope.launch { host.continueAccountSignIn() } },
+                onContinueWithGoogle = { callAccount { host.beginAccountSignIn() } },
+                onContinueSignIn = { callAccount { host.continueAccountSignIn() } },
                 onCancelSignIn = { scope.launch { host.cancelAccountSignIn() } },
-                onConnectMachine = { nodeId -> scope.launch { host.connectAccountMachine(nodeId) } },
+                onConnectMachine = { nodeId -> callAccount { host.connectAccountMachine(nodeId) } },
                 onSignOut = { scope.launch { host.signOutAccount() } },
             )
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -293,6 +298,7 @@ fun PairingRouteScreen(
                 }
                 NoAccountPairingNotes(hasAccount = state.hasAccount)
             }
+            if (accountCalls == 0) FirstConnectionOptions(state, account)
             PairedPenMachinesSection(
                 machines = state.listedPenMachines,
                 loading = state.penMachinesLoading,

@@ -3,6 +3,7 @@ package si.goat.mobile.features.bots.chat
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -10,13 +11,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import si.goat.mobile.features.threads.detail.FeedPlace
+import si.goat.mobile.features.threads.detail.FeedRowOnScreen
+import si.goat.mobile.features.threads.detail.ROWS_COMPOSE_SEARCHES
+import si.goat.mobile.features.threads.detail.feedPlaceAfter
 
 /** Pixels from the newest end that still count as reading it. */
 internal const val GOAT_BOT_END_SLOP_PX: Int = 24
 private const val EMPTY_VIEWPORT_GRACE_MS = 64L
+private const val STREAMING_KEY_PREFIX = "streaming-"
 
 /**
  * Decides whether the bot chat follows new messages (iOS GoatBotChatScrollAnchor.swift). It follows only while the person
@@ -32,9 +39,42 @@ internal class GoatBotScrollAnchor(private val list: LazyListState) {
     var followsNewest by mutableStateOf(Snapshot.withoutReadObservation { atNewestEnd })
         private set
 
+    private var keys: List<String> = emptyList()
+    private var goesToNewest = 0
+
+    /**
+     * Takes the keys of the changed rows, newest first, after composition and before layout. A long gap that fills moves the rows that are read
+     * further than Compose follows them, and it can fill right at the edge of the screen.
+     */
+    fun commit(next: List<String>) {
+        val before = keys
+        keys = next
+        if (before.isEmpty() || next.isEmpty() || before == next || followsNewest || goesToNewest > 0) return
+        val shown = list.layoutInfo.visibleItemsInfo.filter { it.offset + it.size > 0 }.map { FeedRowOnScreen(it.key, it.index, it.offset, it.size) }
+        val edge = shown.firstOrNull() ?: return
+        // The settled reply takes the place of the one that was written, see [takeOver].
+        if ((edge.key as? String)?.startsWith(STREAMING_KEY_PREFIX) == true) return
+        val target = feedPlaceAfter(before, next, FeedPlace(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset), shown) ?: return
+        val isFollowed = next[target.index] == edge.key && abs(target.index - edge.index) <= ROWS_COMPOSE_SEARCHES
+        if (target != FeedPlace.End && !isFollowed) list.requestScrollToItem(target.index, target.offset)
+    }
+
     suspend fun jumpToNewest() {
         followsNewest = true
         list.scrollToItem(0)
+    }
+
+    /** The button to the end. An animation can stop short of rows that came in on the way. */
+    suspend fun goToNewest() {
+        // A second tap ends the first animation while its own runs.
+        goesToNewest += 1
+        try {
+            list.animateScrollToItem(0)
+            if (!atNewestEnd) list.scrollToItem(0)
+            followsNewest = true
+        } finally {
+            goesToNewest -= 1
+        }
     }
 
     suspend fun jumpTo(index: Int) {
@@ -100,11 +140,14 @@ internal class GoatBotScrollAnchor(private val list: LazyListState) {
 internal fun GoatBotScrollAnchorEffects(
     anchor: GoatBotScrollAnchor,
     list: LazyListState,
+    /** The keys of the list, newest first. */
+    keys: List<String>,
     tailKey: String?,
     streamingKey: String?,
     replyIndex: Int,
     jumpHeld: Boolean,
 ) {
+    SideEffect { anchor.commit(keys) }
     LaunchedEffect(anchor) { anchor.trackReader() }
     LaunchedEffect(anchor) { anchor.recoverEmptyViewport() }
     LaunchedEffect(anchor, streamingKey) { streamingKey?.let { anchor.holdWhileGrowing(it) } }

@@ -240,7 +240,13 @@ class InboxQueueViewModel(
             if (answer == null && !question.optional) return null
             if (answer != null) result[question.id] = answer
         }
-        return result
+        // Nothing answered is nothing to send, when every question may be left out.
+        return result.takeUnless { item.questions.all { it.optional } && result.values.all { it.isBlank() } }
+    }
+
+    private fun InboxQuestionAnswer.isBlank(): Boolean = when (this) {
+        is InboxQuestionAnswer.Single -> value.isBlank()
+        is InboxQuestionAnswer.Multiple -> values.isEmpty()
     }
 
     /** Whether Submit opens the thread's side chat, because a typed answer is "/side ..." (RN useDecisionInbox.ts onSubmit). */

@@ -42,7 +42,7 @@ import si.goat.mobile.features.pairing.flow.UnrecognizedReason
 import si.goat.mobile.features.pairing.flow.formatPenChannelMismatch
 import si.goat.mobile.features.pairing.flow.formatRejectedPairingInput
 
-private class FakePairingHost(loaded: Boolean = true, environments: List<SavedEnvironment> = emptyList()) : PairingHost {
+private open class FakePairingHost(loaded: Boolean = true, environments: List<SavedEnvironment> = emptyList()) : PairingHost {
     val snapshot = MutableStateFlow(PairingConnectionsSnapshot(loaded = loaded, environments = environments, storedHubId = environments.firstOrNull()?.environmentId))
     override val connections: StateFlow<PairingConnectionsSnapshot> = snapshot
 
@@ -117,6 +117,8 @@ class PairingRouteViewModelTest {
     private val token = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8w"
     private val penLink = "goat2://pair?pen=$token"
     private val hub = SavedEnvironment("env-old", "Old Mac", "https://old.example", statusText = "Connected")
+    private val other = SavedEnvironment("env-other", "Mini", "https://mini.example", statusText = "Connected")
+    private val changeMachine = PairingRouteParams(intent = "change-hub")
 
     private fun TestScope.viewModel(host: PairingHost, params: PairingRouteParams = PairingRouteParams()) =
         PairingRouteViewModel(host, PenChannel.RELEASE, params, allowDevPrefill = false, scope = backgroundScope, cleanupScope = backgroundScope)
@@ -154,7 +156,7 @@ class PairingRouteViewModelTest {
     @Test
     fun changeHubAsksBeforeRemovingTheOldHubAndKeepsItWhenDeclined() = runTest {
         val host = FakePairingHost(environments = listOf(hub)).apply { dependentsNotice = "2 machines go with it." }
-        val vm = viewModel(host)
+        val vm = viewModel(host, changeMachine)
         assertEquals(ConnectHubIntent.CHANGE_HUB, vm.state.value.intent)
         vm.onQrScanned("https://new.example.com/#token=tok")
         runCurrent()
@@ -166,12 +168,80 @@ class PairingRouteViewModelTest {
     }
 
     @Test
-    fun changeHubRemovesTheOldHubWithoutAskingWhenNothingDependsOnIt() = runTest {
+    fun changeHubAsksBeforeRemovingTheOldHubAlsoWhenNothingDependsOnIt() = runTest {
         val host = FakePairingHost(environments = listOf(hub))
-        val vm = viewModel(host)
+        val vm = viewModel(host, changeMachine)
         vm.onQrScanned("https://new.example.com/#token=tok")
         runCurrent()
+        assertEquals(PairingDialog.RemoveOldHub("Old Mac", null), vm.state.value.dialog)
+        assertEquals("Nothing goes before the person says so", emptyList<String>(), host.removed)
+        vm.onConfirmRemoveOldHub(true)
+        runCurrent()
         assertEquals(listOf("env-old"), host.removed)
+        assertTrue(PairingEffect.Leave in vm.effects.drain())
+    }
+
+    @Test
+    fun dismissingTheQuestionKeepsTheOldHub() = runTest {
+        val host = FakePairingHost(environments = listOf(hub))
+        val vm = viewModel(host, changeMachine)
+        vm.onQrScanned("https://new.example.com/#token=tok")
+        runCurrent()
+        vm.onDialogDismiss()
+        runCurrent()
+        assertEquals(emptyList<String>(), host.removed)
+        assertTrue(PairingEffect.Leave in vm.effects.drain())
+    }
+
+    @Test
+    fun pairingWithoutAnIntentAddsAComputerAndKeepsTheSavedOnes() = runTest {
+        for (link in listOf("https://new.example.com/#token=tok", penLink)) {
+            val host = FakePairingHost(environments = listOf(hub, other)).apply {
+                machines = listOf(PenMachine(nodeId = "node-1", label = "New", environmentId = "env-new"))
+            }
+            val vm = viewModel(host)
+            assertEquals(ConnectHubIntent.ADD_SERVER, vm.state.value.intent)
+            assertEquals("Pair another machine", vm.state.value.copy.title)
+            vm.onQrScanned(link)
+            runCurrent()
+            host.penGate.complete(PenPairingOutcome.Finished(PenPairingView.Paired("device-1", machineNodeId = "node-1")))
+            runCurrent()
+            assertNull(link, vm.state.value.dialog)
+            assertEquals(link, emptyList<String>(), host.removed)
+        }
+    }
+
+    @Test
+    fun changeMachineReplacesTheComputerInUseNotTheFirstSavedOrTheNewOne() = runTest {
+        val host = object : FakePairingHost(environments = listOf(other, hub)) {
+            override suspend fun rememberHub(intent: ConnectHubIntent, environmentId: String): CoreActionResult {
+                // The new computer is in use from now on.
+                snapshot.value = snapshot.value.copy(environments = snapshot.value.environments + hub.copy(environmentId = environmentId, label = "New"), storedHubId = environmentId)
+                return super.rememberHub(intent, environmentId)
+            }
+        }
+        host.snapshot.value = host.snapshot.value.copy(storedHubId = "env-old")
+        val vm = viewModel(host, changeMachine)
+        vm.onQrScanned("https://new.example.com/#token=tok")
+        runCurrent()
+        assertEquals(PairingDialog.RemoveOldHub("Old Mac", null), vm.state.value.dialog)
+        vm.onConfirmRemoveOldHub(true)
+        runCurrent()
+        assertEquals(listOf("env-old"), host.removed)
+    }
+
+    @Test
+    fun aComputerThatCannotBeNamedIsNeverRemoved() = runTest {
+        val unknownHub = FakePairingHost(environments = listOf(other, hub)).apply { snapshot.value = snapshot.value.copy(storedHubId = null) }
+        val unknownTarget = FakePairingHost(environments = listOf(hub))
+        for ((host, params) in listOf(unknownHub to changeMachine, unknownTarget to changeMachine.copy(replaceEnvironmentId = "env-gone"))) {
+            val vm = viewModel(host, params)
+            vm.onQrScanned("https://new.example.com/#token=tok")
+            runCurrent()
+            assertNull(vm.state.value.dialog)
+            assertEquals(emptyList<String>(), host.removed)
+            assertTrue("The new computer stays connected", PairingEffect.Leave in vm.effects.drain())
+        }
     }
 
     @Test
@@ -370,7 +440,7 @@ class PairingRouteViewModelTest {
     @Test
     fun aHubThatCannotBeSavedKeepsTheOldHubAndStays() = runTest {
         val host = FakePairingHost(environments = listOf(hub)).apply { rememberResult = CoreActionResult.Unavailable("Storage is locked.") }
-        val vm = viewModel(host)
+        val vm = viewModel(host, changeMachine)
         vm.onQrScanned("https://new.example.com/#token=abc")
         runCurrent()
         assertEquals("Storage is locked.", vm.state.value.errorMessage)

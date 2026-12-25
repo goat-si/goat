@@ -78,7 +78,7 @@ final class ThreadProjectMoveTests: XCTestCase {
         await host.emit(["type": "cards_changed", "cards": [waits, queued, background]])
         XCTAssertNotNil(try reason("waits", Self.english), "a run that waits for another thread")
         XCTAssertNotNil(try reason("queued", Self.english))
-        XCTAssertNil(try reason("background", Self.english), "work in the background does not hold the thread")
+        XCTAssertNil(try reason("background", Self.english), "the card does not say whether it holds the thread, so the computer decides")
     }
 
     func testTheMenuOffersItOnlyWhereTheThreadCanMove() {

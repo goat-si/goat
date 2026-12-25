@@ -1,6 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="b28_report_action">举报 AI 回复</string>
-    <string name="b28_report_body">如果回复有害、冒犯或有误，请发送邮件到联系页面上的邮箱地址，并附上回复内容。此对话中的任何内容都不会自动发送。</string>
-    <string name="b28_report_open">打开联系页面</string>
 </resources>

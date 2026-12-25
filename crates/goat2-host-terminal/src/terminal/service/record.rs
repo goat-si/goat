@@ -36,6 +36,15 @@ pub struct TerminalInfo {
     pub is_mirror: bool,
 }
 
+/// What a terminal's programs do that its record does not say.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TerminalActivity {
+    /// The TCP ports they listen on, lowest first. None when they are not known.
+    pub ports: Option<Vec<u16>>,
+    /// A program told the terminal how to start it again (OSC 7577). None when this host has not seen a word on it.
+    pub resume_announced: Option<bool>,
+}
+
 /// The leader of a terminal's foreground process group. The core also reports its arguments. They are left out on
 /// purpose: a relayed CLI got them through the relay because they can hold a task or a credential.
 #[derive(Debug, Clone, PartialEq, Eq)]

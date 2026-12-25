@@ -1,5 +1,14 @@
 package si.goat.mobile.features.voice.live
 
+/** What a call was started with. A reconnect and Try again start it the same way. */
+internal data class LiveVoiceStartParams(
+    val targetRef: String,
+    val preferred: LiveV2Transport?,
+    val model: String?,
+    val voice: String?,
+    val locale: String?,
+)
+
 /**
  * What the computer said about one call: its captions, its work, and which reply may be heard. Frames come in order, and a gap
  * asks for a snapshot once (RN `liveV2.ts`). Not thread safe: the call's lock guards it.

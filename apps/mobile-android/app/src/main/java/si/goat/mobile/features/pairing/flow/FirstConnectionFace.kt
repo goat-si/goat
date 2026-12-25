@@ -1,7 +1,10 @@
 package si.goat.mobile.features.pairing.flow
 
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
@@ -24,8 +27,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -33,7 +39,9 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import si.goat.mobile.R
 import si.goat.mobile.core.push.PhoneAlertQuestion
+import si.goat.mobile.designsystem.components.GoatSecondaryButton
 import si.goat.mobile.designsystem.components.rememberSystemReduceMotionEnabled
 import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -41,7 +49,11 @@ import si.goat.mobile.features.bots.face.BotFaceCues
 import si.goat.mobile.features.bots.face.BotFacePlace
 import si.goat.mobile.features.bots.face.BotFaceState
 import si.goat.mobile.features.bots.tab.BotDrawnFace
+import si.goat.mobile.features.demo.LocalDemoModeEntry
+import si.goat.mobile.features.pairing.pairing.AccountSessionSnapshot
+import si.goat.mobile.features.pairing.pairing.AccountSessionStatus
 import si.goat.mobile.features.pairing.pairing.PenPairingView
+import si.goat.mobile.features.threads.openWebPage
 
 /** The space above the first part of the page (PairingRouteScreen). */
 private val PageTop = 8.dp
@@ -170,6 +182,34 @@ internal fun FirstConnectionHero(state: PairingRouteUiState, isUsingPage: Boolea
             Modifier.padding(top = size.titleGap).semantics { heading() },
             style = PairingText.title,
             color = GoatTheme.colors.foreground,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/** Opens on the apps for computers. Without the query the page offers an Android phone an APK of the app it already has. */
+private const val GOAT_DOWNLOAD_URL = "https://trygoat.ai/download/?os=mac"
+
+/**
+ * For someone who has no computer to connect yet: where to get GOAT for one, and the demo when the app has one. It stays below the
+ * ways to connect and goes away while the phone pairs or signs in, because leaving the page would end that.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun FirstConnectionOptions(state: PairingRouteUiState, account: AccountSessionSnapshot = AccountSessionSnapshot()) {
+    val explore = LocalDemoModeEntry.current
+    val context = LocalContext.current
+    val browser = LocalUriHandler.current
+    val isAccountBusy = account.busyMachineId != null || account.status == AccountSessionStatus.SIGNING_IN || account.status == AccountSessionStatus.AWAITING_APPROVAL
+    if (state.isFirstConnection != true || !state.isAtRest || isAccountBusy) return
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Side by side where both fit on one line.
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            GoatSecondaryButton(stringResource(R.string.b33_get_goat), { openWebPage(context, browser, GOAT_DOWNLOAD_URL) }, Modifier.testTag("get-goat"))
+            if (explore != null) GoatSecondaryButton(stringResource(R.string.demo_explore), explore, Modifier.testTag("explore-demo"))
+        }
+        if (explore != null) Text(
+            stringResource(R.string.demo_explore_detail), style = PairingText.xs, color = GoatTheme.colors.foregroundMuted,
             textAlign = TextAlign.Center,
         )
     }

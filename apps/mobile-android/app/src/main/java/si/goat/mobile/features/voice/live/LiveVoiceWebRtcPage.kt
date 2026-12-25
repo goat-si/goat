@@ -60,6 +60,9 @@ internal sealed interface LiveMediaEvent {
     data object Connected : LiveMediaEvent
     data class Level(val rms: Float) : LiveMediaEvent
 
+    /** The page has no working microphone now, and the call goes on. Unmute tries again. */
+    data object MicrophoneLost : LiveMediaEvent
+
     /** This phone's WebView has no WebRTC. Nothing was opened yet, so another transport may be used. */
     data object Unsupported : LiveMediaEvent
     data class Failed(val code: LiveV2ErrorCode = LiveV2ErrorCode.DISCONNECTED) : LiveMediaEvent
@@ -86,6 +89,7 @@ internal fun decodeLiveMediaEvent(raw: String?): LiveMediaEvent? {
             ?.takeIf { it.isNotBlank() && withinCodePoints(it, LIVE_V2_MAX_SDP) }
             ?.let(LiveMediaEvent::Offer)
         m.opt("connected") == true -> LiveMediaEvent.Connected
+        m.opt("microphone") == false -> LiveMediaEvent.MicrophoneLost
         m.opt("channel") == true -> LiveMediaEvent.ChannelOpen
         m.has("provider") -> m.optStringOrNull("provider")?.let(LiveMediaEvent::Provider)
         m.has("rms") -> (m.opt("rms") as? Number)?.toFloat()?.takeIf(Float::isFinite)
@@ -109,7 +113,7 @@ internal fun liveMediaHtml(readsProvider: Boolean): String =
 private const val LIVE_MEDIA_SCRIPT = """
 const notify = data => window.GoatLiveMedia.postMessage(JSON.stringify(data));
 const readsProvider = __READS_PROVIDER__, providerEvents = new Set(__PROVIDER_EVENTS__);
-let peer, channel, stream, meter = null, context, analyser = null, samples = null, stopped = false, muted = true, speaker = true, cut = false;
+let peer, channel, stream, sender = null, renewing = false, renewed = false, meter = null, context, analyser = null, samples = null, stopped = false, muted = true, speaker = true, cut = false;
 const audio = document.querySelector('audio');
 function stopMeter(emitZero) {
   if (meter === null) return;
@@ -132,6 +136,68 @@ function apply() {
   if (stream) stream.getAudioTracks().forEach(t => { t.enabled = !muted; });
   syncMeter();
 }
+// The level of the microphone in use.
+function listen() {
+  try {
+    if (!context) context = new AudioContext();
+    const source = context.createMediaStreamSource(stream);
+    samples = new Float32Array(512);
+    const reader = context.createAnalyser();
+    source.connect(reader);
+    analyser = reader;
+    syncMeter();
+  } catch { stopMeter(true); analyser = null; }
+}
+function own(track) {
+  track.enabled = !muted;
+  track.onended = lost;
+}
+const isLive = () => stream.getAudioTracks().some(t => t.readyState === 'live');
+// The phone ended the microphone. A muted call opens a new one with Unmute, an open call at once, but only one time.
+function lost() {
+  if (stopped || muted || renewing) return;
+  if (renewed) return silent();
+  renewed = true;
+  renew();
+}
+// The call goes on without a microphone and says so.
+function silent() {
+  muted = true;
+  apply();
+  notify({microphone:false});
+}
+async function renew() {
+  if (stopped || renewing || !sender || isLive()) return;
+  renewing = true;
+  let isRefused = false;
+  try {
+    const opened = await openMicrophone();
+    if (stopped) return opened.getTracks().forEach(t => t.stop());
+    stream = opened;
+    const track = opened.getAudioTracks()[0];
+    own(track);
+    await sender.replaceTrack(track);
+    if (!stopped) listen();
+  } catch {
+    // A microphone that the peer does not send must not pass for a working one.
+    stream.getTracks().forEach(t => t.stop());
+    isRefused = true;
+  }
+  renewing = false;
+  if (stopped || muted) return;
+  if (isRefused) silent();
+  // The new microphone can end before it is in use.
+  else if (!isLive()) lost();
+}
+// Enabling a track starts nothing that the phone has stopped.
+function wake() {
+  renewed = false;
+  if (context && context.state !== 'running') context.resume().catch(() => {});
+  if (audio.srcObject && audio.paused) audio.play().catch(() => {});
+  renew();
+}
+const openMicrophone = () => navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true},video:false});
+const microphoneError = e => e && (e.name === 'NotAllowedError' || e.name === 'NotReadableError') ? e.name : undefined;
 function stop() {
   stopped = true;
   stopMeter(false);
@@ -147,10 +213,12 @@ function goatLiveCommand(raw) {
   const m = JSON.parse(raw);
   if (m.stop) return stop();
   if (stopped) return;
+  const wasMuted = muted;
   if (typeof m.mute === 'boolean') muted = m.mute;
   if (typeof m.speaker === 'boolean') speaker = m.speaker;
   if (typeof m.cut === 'boolean') cut = m.cut;
   apply();
+  if (wasMuted && !muted) wake();
   if (typeof m.answer === 'string' && peer) peer.setRemoteDescription({type:'answer',sdp:m.answer}).catch(() => failed());
   if (typeof m.provider === 'string' && channel && channel.readyState === 'open') channel.send(m.provider);
 }
@@ -179,23 +247,14 @@ async function start() {
     if (['disconnected','failed','closed'].includes(peer.connectionState)) failed();
   };
   peer.ontrack = e => { audio.srcObject = e.streams[0] || new MediaStream([e.track]); audio.play().catch(() => failed()); };
-  const opened = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true},video:false});
-  stream = opened;
+  stream = await openMicrophone();
   if (stopped) return stop();
-  stream.getAudioTracks().forEach(t => { t.enabled = !muted; t.onended = () => failed(); peer.addTrack(t,stream); });
+  stream.getAudioTracks().forEach(t => { own(t); sender = peer.addTrack(t,stream); });
   const offer = await peer.createOffer();
   await peer.setLocalDescription(offer);
   if (stopped) return;
   notify({offer:offer.sdp});
-  try {
-    context = new AudioContext();
-    const source = context.createMediaStreamSource(stream);
-    samples = new Float32Array(512);
-    const reader = context.createAnalyser();
-    source.connect(reader);
-    analyser = reader;
-    syncMeter();
-  } catch { analyser = null; }
+  listen();
 }
-start().catch(e => failed(e && (e.name === 'NotAllowedError' || e.name === 'NotReadableError') ? e.name : undefined));
+start().catch(e => failed(microphoneError(e)));
 """

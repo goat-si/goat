@@ -35,6 +35,9 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
     /** The connections that are still being set up. Their request is held at the end of it. */
     private val opening = ConcurrentHashMap<String, String>()
 
+    /** A held request goes out, and a hub change asks again, one after the other. So the last request knows the current hub. */
+    private val sending = Any()
+
     /** The cards subscriptions a connection has ended. Their last frames can still be on the way. */
     private val ended = ConcurrentHashMap<String, MutableSet<String>>()
 
@@ -78,8 +81,11 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
 
     /** Keeps the request of this connection back until the hello, or until [HELLO_WAIT_MS] are over. */
     fun hold(environmentId: String, socketId: String) {
-        held[environmentId] = socketId
-        // The hello may have come between the look for it and this line.
+        synchronized(sending) {
+            held[environmentId] = socketId
+            finishConnection(environmentId, socketId)
+        }
+        // The hello can come while the connection is set up.
         if (hasHello(environmentId)) {
             release(environmentId, socketId)
             return
@@ -90,18 +96,25 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
         }
     }
 
+    /** Whether the request of this connection still waits, for the hello or for the end of the setup. */
     fun isHeld(environmentId: String): Boolean {
         val socketId = socketOf(environmentId) ?: return false
-        return held[environmentId] == socketId || opening[environmentId] == socketId && !hasHello(environmentId)
+        return opening[environmentId] == socketId || held[environmentId] == socketId
     }
 
     /** Sends the held request once. False when this connection holds none. */
-    private fun release(environmentId: String, socketId: String): Boolean {
+    private fun release(environmentId: String, socketId: String): Boolean = synchronized(sending) {
         if (!held.remove(environmentId, socketId) || socketOf(environmentId) != socketId) return false
         val includeRemote = LiveGoatCoreClientRuntimeSocketLifecycle.shouldIncludeRemoteForSocket(rt, environmentId)
-        endOpenRequest(environmentId)
         limitRosterWait(environmentId, socketId, isSent = send(environmentId, includeRemote))
-        return true
+        true
+    }
+
+    /** Asks again after a hub change. A request that is still held works out what it asks for when it goes out. */
+    fun replaceOpenRequest(environmentId: String, includeRemote: Boolean): Unit = synchronized(sending) {
+        if (isHeld(environmentId)) return
+        endOpenRequest(environmentId)
+        send(environmentId, includeRemote)
     }
 
     /** Asks a computer for its list, or for what changed since the saved cursor. */
@@ -126,6 +139,7 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
 
     /** A new connection knows nothing of the subscriptions of the old one, and can use their ids again. */
     fun startConnection(environmentId: String, socketId: String) {
+        if (opening[environmentId] == socketId) return
         forgetConnection(environmentId)
         opening[environmentId] = socketId
     }

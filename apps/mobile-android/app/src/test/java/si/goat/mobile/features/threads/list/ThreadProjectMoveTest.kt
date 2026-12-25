@@ -119,7 +119,7 @@ class ThreadProjectMoveTest {
         assertEquals(ThreadProjectMove.BLOCKED_RUNNING, reason("asks") { put("status", "needs_you") })
         assertEquals(ThreadProjectMove.BLOCKED_RUNNING, reason("queued") { put("status", "queued") })
         assertEquals("a run that waits for another thread", ThreadProjectMove.BLOCKED_RUNNING, reason("waits") { put("status", "waiting").put("activeRunId", "run-1") })
-        assertNull("work in the background does not hold the thread", reason("background") { put("activeBackgroundTasks", JSONArray().put(JSONObject().put("kind", "subagent").put("mode", "completion"))) })
+        assertNull("the card does not say whether it holds the thread, so the computer decides", reason("background") { put("activeBackgroundTasks", JSONArray().put(JSONObject().put("kind", "subagent").put("mode", "completion"))) })
     }
 
     @Test

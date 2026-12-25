@@ -247,7 +247,7 @@ internal class GoatBotHistoryRefreshController(
     fun pullRefresh() {
         if (readState().isRefreshing) return
         val generation = loadGeneration.incrementAndGet()
-        editState { it.copy(isRefreshing = true, actionErrorMessage = null) }
+        editState { it.copy(isRefreshing = true, actionErrorMessage = null, olderHistoryFailed = false) }
         // Known as the running load before its first update arrives.
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
@@ -275,33 +275,50 @@ internal class GoatBotHistoryRefreshController(
         job.start()
     }
 
+    /**
+     * Reads older pages until one shows something. Between two messages the bot can have worked for many pages, and the chat has no row for
+     * its tool calls.
+     */
     fun loadOlderHistory() {
         val state = readState()
         val snap = state.snapshot ?: return
         if (state.isLoadingOlderHistory || !snap.hasMoreHistory) return
-        editState { it.copy(isLoadingOlderHistory = true) }
+        editState { it.copy(isLoadingOlderHistory = true, olderHistoryFailed = false) }
         val generation = loadGeneration.get()
         scope.launch {
+            var isFailed = true
             try {
-                when (val result = service.loadOlderHistory()) {
-                    is M4CResult.Failure -> if (generation == loadGeneration.get()) {
-                        editState { it.copy(actionErrorMessage = result.error.message) }
-                    }
-                    is M4CResult.Success -> if (generation == loadGeneration.get()) {
-                        snapshotEpoch.incrementAndGet()
-                        editState { s -> reconcileBotFilesWithSnapshot(s.copy(loadState = GoatBotLoadState.Loaded(result.value)), s.snapshot, result.value, explicitReload = false) }
-                    }
-                }
+                isFailed = !loadUntilARowShows(snap.activeThreadId, firstShown(state), generation)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (err: Throwable) {
-                if (generation == loadGeneration.get()) {
-                    editState { it.copy(actionErrorMessage = err.message ?: "Could not load earlier messages.") }
-                }
+            } catch (_: Exception) {
+                // The row at the top of the chat offers to try again.
             } finally {
-                editState { it.copy(isLoadingOlderHistory = false) }
+                editState { it.copy(isLoadingOlderHistory = false, olderHistoryFailed = isFailed && generation == loadGeneration.get()) }
             }
         }
+    }
+
+    private fun firstShown(state: GoatBotFullUiState): String? = GoatBotCleanView.filterEntries(state.snapshot).firstOrNull()?.id
+
+    /** False when a page did not arrive. */
+    private suspend fun loadUntilARowShows(threadId: String?, first: String?, generation: Long): Boolean {
+        repeat(MAX_PAGES_WITHOUT_A_ROW) {
+            val loaded = when (val result = service.loadOlderHistory()) {
+                is M4CResult.Failure -> return false
+                is M4CResult.Success -> result.value
+            }
+            // Something newer was shown meanwhile. It has this page too, or belongs to another chat.
+            if (generation != loadGeneration.get() || loaded.activeThreadId != threadId) return true
+            snapshotEpoch.incrementAndGet()
+            editState { s -> reconcileBotFilesWithSnapshot(s.copy(loadState = GoatBotLoadState.Loaded(loaded)), s.snapshot, loaded, explicitReload = false) }
+            if (!loaded.hasMoreHistory || firstShown(readState()) != first) return true
+        }
+        return true
+    }
+
+    private companion object {
+        const val MAX_PAGES_WITHOUT_A_ROW = 12
     }
 }
 

@@ -37,6 +37,7 @@ import si.goat.mobile.features.settings.machines.HostLanConnectionsStore
 import si.goat.mobile.features.settings.machines.PhonePermissionStore
 import si.goat.mobile.features.settings.machines.WorktreeCleanupPatch
 import si.goat.mobile.features.settings.memory.SettingsMemoryCache
+import si.goat.mobile.features.settings.account.PR_ROUTING_CONTROL_PREFIX
 import si.goat.mobile.features.settings.memory.SettingsMemoryStatusStore
 import si.goat.mobile.features.settings.memory.SettingsMemoryWriter
 import si.goat.mobile.features.settings.memory.MemoryRemovedBackup
@@ -341,7 +342,7 @@ internal class LiveSettingsSuiteService(
     }
 
     override suspend fun apply(mutation: SettingsMutation): M4CResult<SettingsSuiteSnapshot> {
-        val envId = targetEnvironmentId()
+        val envId = targetEnvironmentId().let { if (mutation.isAboutBotPageBots) botPageEnvironmentImpl(it) else it }
         val connectId = (mutation as? SettingsMutation.Act)?.id?.takeIf { it.startsWith(SettingsControlIds.CHANNEL_CONNECT_PREFIX) }
         if (connectId != null) return connectChannelImpl(connectId.removePrefix(SettingsControlIds.CHANNEL_CONNECT_PREFIX))
         when (mutation) {
@@ -376,6 +377,7 @@ internal class LiveSettingsSuiteService(
                         return applyHostNotificationsPatchImpl(envId, JSONObject().put("heldEscalationSecs", secs))
                     }
                 }
+                if (mutation.id.startsWith(PR_ROUTING_CONTROL_PREFIX)) return applyPullRequestRoutingImpl(mutation.id.removePrefix(PR_ROUTING_CONTROL_PREFIX), mutation.index)
                 if (mutation.id == SettingsControlIds.GOAT_BOT_ALERTS) return applyBotAlertsImpl(envId, mutation.index)
                 desktopOnlyChooseMessageImpl(mutation.id)?.let { return desktopOnlyFailure(it) }
                 if (mutation.id.startsWith(SettingsControlIds.CONNECTOR_ACCESS_PREFIX)) {

@@ -137,6 +137,7 @@ fun PullRequestDetailRouteScreen(
             catalog.attached -> PullRequestEnvironmentFallbackResolver.resolveFallbackTarget(
                 target = target,
                 catalog = catalog,
+                mayAnswer = { coreClient.mayMovePullRequest(target.environmentId, it) },
                 prEnvironments = listOfNotNull(state.environment),
             )
             else -> null

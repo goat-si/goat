@@ -18,6 +18,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.Beta26Computer
 import si.goat.mobile.Beta26Computer.Companion.ENV
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
 
 /** The cards request of a connection waits for the hello, and what an ended request still sends changes nothing. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -112,6 +114,71 @@ class CardsHelloFirstTest {
         assertEquals(0, computer.requests().size)
         computer.hello { can("zero_idle_bootstrap/1") }
         assertEquals(1, computer.requests().size)
+    }
+
+    /** Sets the connection up again while the other computer is the hub, with [onTheWay] in the middle of it. */
+    private fun TestScope.setUpWhileMacminiIsTheHub(onTheWay: (Beta26Computer) -> Unit): Beta26Computer {
+        val computer = Beta26Computer.start(this, pairsMacmini = true, saysHello = false)
+        computer.connect(Beta26Computer.MINI)
+        computer.bridge.numbersSubscriptions = true
+        computer.makeHub(Beta26Computer.MINI)
+        computer.bridge.onTransportOffer = {
+            computer.bridge.onTransportOffer = null
+            onTheWay(computer)
+            assertEquals("nothing goes out before the setup is over", 0, computer.requests().size)
+        }
+        computer.client.runtime.onHostConnected(computer.client.runtime.attachedSockets.getValue(ENV))
+        assertNull(computer.bridge.onTransportOffer)
+        return computer
+    }
+
+    private fun Beta26Computer.makeHub(env: String) = LiveGoatCoreClientRuntimeSocketLifecycle.handoffHubRemoteCards(client.runtime, env)
+    private fun Beta26Computer.asksForLinkedComputers() = JSONObject(requests().single().paramsJson!!).getBoolean("includeRemote")
+
+    @Test
+    fun aNewHubThatSaysHelloDuringTheSetupIsAskedOnceForTheLinkedComputers() = runTest(UnconfinedTestDispatcher()) {
+        val computer = setUpWhileMacminiIsTheHub { it.makeHub(ENV); it.hello { can("zero_idle_bootstrap/1") } }
+        assertTrue(computer.asksForLinkedComputers())
+    }
+
+    @Test
+    fun aComputerThatBecomesTheHubAfterItsHelloDuringTheSetupIsAskedOnceForTheLinkedComputers() = runTest(UnconfinedTestDispatcher()) {
+        val computer = setUpWhileMacminiIsTheHub { it.hello { can("zero_idle_bootstrap/1") }; it.makeHub(ENV) }
+        assertTrue(computer.asksForLinkedComputers())
+    }
+
+    @Test
+    fun aHubChangeRightAfterANewConnectionTookOverAsksNothingEarly() = runTest(UnconfinedTestDispatcher()) {
+        val computer = Beta26Computer.start(this, pairsMacmini = true, saysHello = false)
+        computer.connect(Beta26Computer.MINI)
+        computer.makeHub(Beta26Computer.MINI)
+        val runtime = computer.client.runtime
+        runtime.pendingSockets[ENV] = "second"
+        computer.bridge.onSocketClosed = {
+            computer.bridge.onSocketClosed = null
+            computer.makeHub(ENV)
+        }
+        computer.bridge.emitChange(
+            NativeClientChange(
+                revision = 2L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = ENV, socketId = "second", attachmentEpoch = 2L, connected = true,
+            ),
+        )
+        runCurrent()
+        assertEquals("second", runtime.attachedSockets.getValue(ENV).socketId)
+        assertNull("the hub changed on the way", computer.bridge.onSocketClosed)
+        assertEquals(0, computer.requests().size)
+    }
+
+    @Test
+    fun aRefreshOfTheConnectionLeavesTheRequestThatWaits() = runTest(UnconfinedTestDispatcher()) {
+        val older = silentComputer()
+        val runtime = older.client.runtime
+        LiveGoatCoreClientRuntimeSocketLifecycle.onHostConnected(runtime, runtime.attachedSockets.getValue(ENV), replaceSubscriptions = true)
+        assertEquals(0, older.requests().size)
+        assertNull(older.roster().error)
+        advanceTimeBy(LiveCardsFirstRequest.HELLO_WAIT_MS)
+        runCurrent()
+        assertEquals(1, older.requests().size)
     }
 
     @Test

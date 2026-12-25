@@ -352,6 +352,14 @@ sealed interface GoatDeepLink {
         }
 
         /**
+         * The thread of a bot alert when it names one: a bot has several chats, and [GoatNavigator] opens the one with that
+         * thread. The bot alone would open its main chat.
+         */
+        private fun botDeepLink(env: String?, thread: String?, reqId: String?, bot: String?): String =
+            threadDeepLink(env, thread, reqId)
+                ?: if (bot != null) "${appScheme}://bot${buildQuery(listOf("botId" to bot, "rosterEnvironmentId" to env))}" else "${appScheme}://bot"
+
+        /**
          * Resolves a push payload via canonical Rust `normalize_push_payload_map` (`R-19D`),
          * failing closed on invalid/blocked payloads when native Rust `.so` is loaded.
          */
@@ -402,8 +410,7 @@ sealed interface GoatDeepLink {
                 }
                 is RustCanonicalPushRoute.Bot -> {
                     val bEnv = r.environmentId ?: r.machineId ?: env
-                    val u = if (r.botId != null) "${appScheme}://bot${buildQuery(listOf("botId" to r.botId, "rosterEnvironmentId" to bEnv))}"
-                    else threadDeepLink(bEnv, r.threadId ?: norm.threadId, norm.requestId) ?: "${appScheme}://bot"
+                    val u = botDeepLink(bEnv, r.threadId ?: norm.threadId, norm.requestId, r.botId)
                     RenderedRoute(u, bEnv, null, null, null, norm.requestId, r.botId ?: norm.botId, r.threadId ?: norm.threadId)
                 }
                 is RustCanonicalPushRoute.Decision -> {
@@ -480,7 +487,8 @@ sealed interface GoatDeepLink {
                     env != null && thr != null -> "${appScheme}://threads/${encodeUriPart(env)}/${encodeUriPart(thr)}/pull-requests"
                     else -> "${appScheme}://pull-requests"
                 }
-                "bot_reply", "goat-bot-attention" -> if (bot != null) "${appScheme}://bot${buildQuery(listOf("botId" to bot, "rosterEnvironmentId" to env))}" else threadDeepLink(env, thr, req) ?: "${appScheme}://bot"
+                // A task id is no chat, so only a real thread id names one here, as in push_normalizer.rs.
+                "bot_reply", "goat-bot-attention" -> botDeepLink(env, thr.takeIf { firstId(p, listOf("threadId", "thread_id")) != null }, req, bot)
                 "decision", "handoff" -> threadDeepLink(env, thr, req) ?: "${appScheme}://decisions${buildQuery(listOf("requestId" to req, "environmentId" to env, "threadId" to thr, "kind" to kind))}"
                 "needs_you" -> threadDeepLink(env, thr, req) ?: "${appScheme}://decisions${buildQuery(listOf("requestId" to req, "environmentId" to env, "threadId" to thr))}"
                 "turn_completed", "turn_failed" -> threadDeepLink(env, thr, req) ?: "${appScheme}://threads"

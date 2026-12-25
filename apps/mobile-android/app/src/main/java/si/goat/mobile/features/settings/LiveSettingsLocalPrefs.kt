@@ -93,6 +93,12 @@ internal class SettingsLocalPrefsStore(
         persistLocked(prefs)
     }
 
+    /** Removes a choice that now lives elsewhere. */
+    fun removeChoice(id: String) = synchronized(lock) {
+        val prefs = resolvePrefsLocked()
+        if (choices.remove(id) != null) persistLocked(prefs)
+    }
+
     fun putStep(id: String, value: Int) = synchronized(lock) {
         val prefs = resolvePrefsLocked()
         steps[id] = value

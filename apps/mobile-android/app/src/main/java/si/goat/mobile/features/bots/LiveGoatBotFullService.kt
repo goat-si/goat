@@ -6,6 +6,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flatMapLatest
@@ -27,6 +28,7 @@ import si.goat.mobile.features.bots.chat.GoatBotFullService
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotHomeWorkLogic
 import si.goat.mobile.features.bots.chat.GoatBotLibraryFile
+import si.goat.mobile.features.bots.chat.GoatBotLink
 import si.goat.mobile.features.bots.chat.GoatBotMemoryNote
 import si.goat.mobile.features.bots.chat.GoatBotPeekActivityItem
 import si.goat.mobile.features.bots.chat.GoatBotProactiveDraftChallenge
@@ -293,8 +295,13 @@ internal class LiveGoatBotFullService(
         return loadSnapshotInternal(forceReadPage = false)
     }
 
-    private suspend fun loadSnapshotInternal(forceReadPage: Boolean): M4CResult<GoatBotFullSnapshot> = coroutineScope {
+    private suspend fun loadSnapshotInternal(forceReadPage: Boolean): M4CResult<GoatBotFullSnapshot> {
         val route = resolveRoute()
+        val hasArrived = { loaded: M4CResult<GoatBotFullSnapshot> -> (loaded as? M4CResult.Success)?.value?.let { it.isOnline && !it.historyFailed } == true }
+        return runtime.fastRecovery.watching(route.transportEnvId, hasArrived) { loadSnapshotOver(route, forceReadPage) }
+    }
+
+    private suspend fun loadSnapshotOver(route: BotTargetRoute, forceReadPage: Boolean): M4CResult<GoatBotFullSnapshot> = coroutineScope {
         val transport = route.transportEnvId
         val connected = transport != null && runtime.isDirectlyConnected(transport)
         val directHubEnv = LiveGoatBotRouting.resolveDirectHubEnvironmentId(route, runtime)
@@ -774,6 +781,11 @@ internal class LiveGoatBotFullService(
         }
         merge(*base.toTypedArray())
     }
+
+    override fun observeLink(): Flow<GoatBotLink> =
+        combine(runtime.fastRecovery.isForeground, runtime.fastRecovery.connections) { isForeground, connections ->
+            GoatBotLink(isForeground, resolveRoute().transportEnvId?.let(connections::get) ?: 0L)
+        }.distinctUntilChanged()
 
     private suspend fun rpcThenSnapshot(envId: String?, method: String, params: JSONObject): M4CResult<GoatBotFullSnapshot> =
         when (val res = runtime.performCanonicalRpc(envId, method, params, freshCid())) {
