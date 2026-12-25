@@ -471,6 +471,9 @@ public struct LiveVoiceV2OverlayView: View {
                         Task { await controller.decideWork(requestID: requestID, approve: approve) }
                     }
                 )
+                if work.state == .needsConfirmation, let id = work.requestID, controller.unsentDecisionIDs.contains(id) {
+                    LiveVoiceUnsentDecisionNote()
+                }
             }
         }
     }

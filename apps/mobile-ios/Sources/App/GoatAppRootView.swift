@@ -11,6 +11,7 @@ private final class GoatAppRootContainer: ObservableObject {
     let workspaceViewModel: WorkspaceViewModel
     let draftLifecycleObserver: ComposerDraftLifecycleObserver
     let incomingShareViewModel: IncomingShareInboxViewModel
+    let scenePresence: ScenePresence
 
     init(
         client: any GoatCoreClientProtocol,
@@ -32,6 +33,7 @@ private final class GoatAppRootContainer: ObservableObject {
             hotShellStore: hotShellStore
         )
         self.draftLifecycleObserver = ComposerDraftLifecycleObserver(store: draftStore)
+        self.scenePresence = ScenePresence(client: client)
         self.incomingShareViewModel = incomingShareViewModel
             ?? IncomingShareDraftRouter.makeDefaultInboxViewModel(client: client, identity: identity)
     }
@@ -562,8 +564,7 @@ public struct GoatAppRootView: View {
             presentations: workspaceViewModel.navigator.presentations,
             bots: workspaceViewModel.bots
         )
-        ForegroundPresenceStore.shared.update(resolved.foregroundSnapshot)
-        (workspaceViewModel.client as? any LivePresenceAndPushClient)?.updateClientPresence(resolved.presence)
+        container.scenePresence.report(resolved)
     }
 
     private func syncIncomingShareSheetState() {

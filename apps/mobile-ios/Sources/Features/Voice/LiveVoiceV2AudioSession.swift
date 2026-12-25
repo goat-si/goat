@@ -61,7 +61,8 @@ public protocol LiveVoiceAudioSessionManaging: AnyObject, Sendable {
     /// Suspends active audio capture/playback on a system interruption while preserving
     /// interruption observers so a later `.interruptionEnded` event can still be delivered.
     func pauseForInterruption() async
-    func recoverFromConfigurationChange() async
+    /// Builds the engine again after the system stopped it. Throws when the call has no sound and no microphone afterwards.
+    func recoverFromConfigurationChange() async throws
     func deactivateAndTeardown(reason: LiveVoiceAudioTeardownReason) async
     func audioDiagnosticsSnapshot() async -> LiveVoiceAudioDiagnostics
 }
@@ -69,7 +70,7 @@ public protocol LiveVoiceAudioSessionManaging: AnyObject, Sendable {
 public extension LiveVoiceAudioSessionManaging {
     func activateForWebRTC(speakerEnabled: Bool, onEvent: @escaping @Sendable (LiveVoiceAudioEvent) -> Void) async throws {}
     func enqueueDownlinkPcm16(_ data: Data, sampleRateHz: Int) async {}
-    func recoverFromConfigurationChange() async {}
+    func recoverFromConfigurationChange() async throws {}
     func audioDiagnosticsSnapshot() async -> LiveVoiceAudioDiagnostics { .empty }
 }
 
@@ -114,13 +115,19 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
     private var playerNode: AVAudioPlayerNode?
     private var uplinkConverter: AVAudioConverter?
     private var isInputTapInstalled = false
+    /// The call runs on this engine. It stays true while a restart failed and there is none.
+    private var needsEngine = false
+    private let startEngine: (@Sendable (AVAudioEngine) throws -> Void)?
     #endif
 
+    /// `startEngine` replaces the start of the engine in tests. Nil starts it on live hardware only.
     public init(
         hardwareMode: LiveVoiceAudioHardwareMode = .platformDefault,
         maxPendingDownlinkBuffers: Int = LiveVoicePcmConstants.maxDownlinkPendingBuffers,
-        maxPendingDownlinkBytes: Int = LiveVoicePcmConstants.maxDownlinkPendingBytes
+        maxPendingDownlinkBytes: Int = LiveVoicePcmConstants.maxDownlinkPendingBytes,
+        startEngine: (@Sendable (AVAudioEngine) throws -> Void)? = nil
     ) {
+        self.startEngine = startEngine
         self.hardwareMode = hardwareMode
         self.downlinkGate = LiveVoiceDownlinkBufferGate(
             maxPendingBuffers: maxPendingDownlinkBuffers,
@@ -208,6 +215,7 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
                 #endif
 
                 #if canImport(AVFoundation)
+                needsEngine = withEngine
                 if withEngine {
                     let rate = stateLock.withLock { configuredDownlinkSampleRateHz }
                     try prepareAndStartAudioEngineOnQueue(sampleRateHz: rate)
@@ -366,14 +374,14 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
         }
     }
 
-    public func recoverFromConfigurationChange() async {
-        await onEngineQueue { [self] in
+    public func recoverFromConfigurationChange() async throws {
+        try await onEngineQueueThrowing { [self] in
             let snapshot = stateLock.withLock { () -> (Bool, Bool, Bool, Int) in
                 (isActivated, isPausedForInterruption, isSpeakerEnabled, configuredDownlinkSampleRateHz)
             }
             guard snapshot.0, !snapshot.1 else { return }
             #if canImport(AVFoundation)
-            guard audioEngine != nil else { return }
+            guard needsEngine else { return }
             #endif
 
             stateLock.withLock { isPerformingSelfConfig = true }
@@ -386,12 +394,13 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
             #endif
 
             #if canImport(AVFoundation)
-            if hardwareMode == .liveHardware {
-                teardownEngineOnlyOnQueue()
-                if (try? prepareAndStartAudioEngineOnQueue(sampleRateHz: snapshot.3)) != nil {
-                    installEngineConfigurationObserverOnQueue()
-                }
+            do {
+                try prepareAndStartAudioEngineOnQueue(sampleRateHz: snapshot.3)
+            } catch {
+                GoatCoreLog.warning("Live voice audio engine did not restart: \(error.localizedDescription)")
+                throw error
             }
+            installEngineConfigurationObserverOnQueue()
             #endif
         }
     }
@@ -529,11 +538,14 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
                 }
                 tapInstalled = true
             }
-
-            engine.prepare()
-            try engine.start()
         } else {
             engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
+        }
+        do {
+            if let startEngine { try startEngine(engine) } else if hardwareMode == .liveHardware { engine.prepare(); try engine.start() }
+        } catch {
+            if tapInstalled { engine.inputNode.removeTap(onBus: 0) }
+            throw error
         }
 
         audioEngine = engine
@@ -664,6 +676,7 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
         removeObserversSync()
 
         #if canImport(AVFoundation)
+        needsEngine = false
         teardownEngineOnlyOnQueue()
         #endif
 

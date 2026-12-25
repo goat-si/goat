@@ -708,8 +708,14 @@ public final class ThreadFeedAttachmentURLCache: @unchecked Sendable {
                 return nil
             }
             lruKeys.removeAll { $0 == key }
+            // The app's own server can have moved to another port while the app was suspended.
+            guard let url = LiveLoopbackAssetServer.shared.currentURL(for: entry.url, now: now) else {
+                entriesByKey.removeValue(forKey: key)
+                return nil
+            }
+            entriesByKey[key] = Entry(url: url, expiresAt: entry.expiresAt)
             lruKeys.append(key)
-            return GoatMcpAppAssetURL(url: entry.url, expiresAt: entry.expiresAt)
+            return GoatMcpAppAssetURL(url: url, expiresAt: entry.expiresAt)
         }
     }
 
