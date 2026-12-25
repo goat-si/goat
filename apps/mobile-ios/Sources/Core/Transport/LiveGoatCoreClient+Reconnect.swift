@@ -420,6 +420,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
     }
 
     public func handleSceneDidEnterBackground() {
+        LiveLoopbackAssetServer.shared.suspend()
         let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
         let state = roamingState
         let (cancelled, pendingTimers) = lock.withLock { () -> ((probes: [LiveReconnectRoamingState.ActiveProbe], watchdog: DispatchWorkItem?, failover: DispatchWorkItem?), [DispatchWorkItem]) in
@@ -445,6 +446,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
     }
 
     public func handleSceneDidBecomeActive() {
+        LiveLoopbackAssetServer.shared.resume()
         let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
         let resume = roamingState.markBecameActive(presenceWasHidden: !presenceAndPush.currentPresence().visible)
         if let sup = bridge as? any NativeSupervisorBridgeProtocol {

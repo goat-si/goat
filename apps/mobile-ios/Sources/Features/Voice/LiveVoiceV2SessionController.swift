@@ -68,7 +68,12 @@ public final class LiveVoiceV2SessionController {
     @ObservationIgnored private var activeOutputGeneration: String?
     @ObservationIgnored private var stoppedOutputGeneration: String?
     @ObservationIgnored private var resyncRequestedForSeq: UInt32?
-    @ObservationIgnored private var decidedRequestIDs: Set<String> = []
+    private var decidedRequestIDs: Set<String> = []
+    /// Answers the computer did not get. The person can give them again.
+    private(set) var unsentDecisionIDs: Set<String> = []
+    /// Restarts of the audio engine that failed in a row, and the next try.
+    @ObservationIgnored private var audioRestartFailures = 0
+    @ObservationIgnored private var audioRestartTask: Task<Void, Never>?
     @ObservationIgnored var hasAttemptedReconnectForSession = false
     @ObservationIgnored private(set) var isAudioPausedForInterruption = false
     @ObservationIgnored private var v1SessionID: String?
@@ -187,7 +192,7 @@ public final class LiveVoiceV2SessionController {
         activeTarget = target; activeOffer = offer; activeModel = model; activeVoice = voice; activeLocale = locale
         errorCause = nil; errorDetail = nil; isMutedByPerson = continuesCall && isMutedByPerson; interruptedAt = nil; isReplySilenced = continuesCall && isReplySilenced; isInBackground = isInBackground && continuesCall; isOutputCut = false; isAudioPausedForInterruption = false
         needsResync = false; lastSeq = 0; resyncRequestedForSeq = nil; activeOutputGeneration = nil; stoppedOutputGeneration = nil
-        decidedRequestIDs.removeAll(); answeredSegments.removeAll(); earlierSegments = []; hasAttemptedReconnectForSession = false; audioLevel = 0; if !continuesCall { elapsedSeconds = 0 }
+        decidedRequestIDs.removeAll(); unsentDecisionIDs.removeAll(); answeredSegments.removeAll(); earlierSegments = []; hasAttemptedReconnectForSession = false; audioLevel = 0; if !continuesCall { elapsedSeconds = 0 }
         audioLevels = Array(repeating: 0, count: VoiceInputMetering.waveformSampleCount)
         downlinkSampleRateHz = LiveVoicePcmConstants.defaultDownlinkSampleRateHz
         receivedAudioChunkCount = 0; receivedAudioByteCount = 0; droppedCutAudioChunkCount = 0
@@ -212,6 +217,7 @@ public final class LiveVoiceV2SessionController {
     private func activateAudio(onEvent: @escaping @Sendable (LiveVoiceAudioEvent) -> Void) async throws {
         if activeOffer?.transport.isWebRTC == true { try await audioManager.activateForWebRTC(speakerEnabled: isSpeakerEnabled, onEvent: onEvent) }
         else { try await audioManager.activateFullDuplex(speakerEnabled: isSpeakerEnabled, onEvent: onEvent) }
+        audioRestartFailures = 0
     }
 
     private func activateAudioForSession(token: UInt64, failureDetail: String, useFailSession: Bool) async -> Bool {
@@ -278,7 +284,11 @@ public final class LiveVoiceV2SessionController {
     public func decideWork(requestID: String, approve: Bool) async {
         guard phase.isActiveSession, !decidedRequestIDs.contains(requestID),
               workItems.contains(where: { $0.requestID == requestID && $0.state == .needsConfirmation }) else { return }
-        decidedRequestIDs.insert(requestID); await sendControl(.decide(requestID: requestID, approve: approve))
+        let session = activeSession?.sessionID
+        decidedRequestIDs.insert(requestID); unsentDecisionIDs.remove(requestID)
+        guard await !sendControl(.decide(requestID: requestID, approve: approve)), activeSession?.sessionID == session else { return }
+        decidedRequestIDs.remove(requestID); unsentDecisionIDs.insert(requestID)
+        GoatHaptics.shared.errorNotice()
     }
 
     public func cancelWork(jobID: String) async { guard phase.isActiveSession else { return }; await sendControl(.cancelJob(jobID: jobID)) }
@@ -303,6 +313,8 @@ public final class LiveVoiceV2SessionController {
         guard activeOffer?.transport.isWebRTC != true else { return }
         let token = operationToken
         if began {
+            // The engine starts again when the interruption ends.
+            audioRestartTask?.cancel(); audioRestartTask = nil
             isMutedByPerson = true; uplinkGate.setMuted(true); audioLevel = 0; replySpeaker.stop()
             if phase == .speaking { activeOutputGeneration = nil; await audioManager.cutAssistantPlayback(); phase = .listening }
             if phase.isActiveSession { isAudioPausedForInterruption = true; await audioManager.pauseForInterruption() }
@@ -364,7 +376,7 @@ public final class LiveVoiceV2SessionController {
     }
 
     private func stopUplinkPump() { uplinkGate.setEnabled(false, queue: nil); uplinkQueue?.finish(); uplinkQueue = nil; uplinkTask?.cancel(); uplinkTask = nil }
-    private func tearDownTransportTasks() { stopRtc(); answerTask?.cancel(); answerTask = nil; unanswered = []; isAnswering = false; replySpeaker.stop(); waitsForForeground = false; isInBackground = false; reconnectTask?.cancel(); reconnectTask = nil; stopUplinkPump(); stopAudioEventConsumer(); socketTask?.cancel(); socketTask = nil; elapsedTimerTask?.cancel(); elapsedTimerTask = nil }
+    private func tearDownTransportTasks() { stopRtc(); answerTask?.cancel(); answerTask = nil; unanswered = []; isAnswering = false; replySpeaker.stop(); waitsForForeground = false; isInBackground = false; audioRestartTask?.cancel(); audioRestartTask = nil; reconnectTask?.cancel(); reconnectTask = nil; stopUplinkPump(); stopAudioEventConsumer(); socketTask?.cancel(); socketTask = nil; elapsedTimerTask?.cancel(); elapsedTimerTask = nil }
 
     // MARK: - Internal Session Transport & Frame Reduction
 
@@ -380,7 +392,7 @@ public final class LiveVoiceV2SessionController {
             activeSession = started; binding = started.binding; activeSocket = socket
             downlinkSampleRateHz = LiveVoiceV2PcmAudioCodec.sanitizedSampleRateHz(started.media.pcmSampleRateHz ?? LiveVoicePcmConstants.defaultDownlinkSampleRateHz)
             rustTransport?.updateDownlinkSampleRateHz(downlinkSampleRateHz); rustTransport?.applySessionStarted(started)
-            lastSeq = 0; needsResync = false; resyncRequestedForSeq = nil; activeOutputGeneration = nil; stoppedOutputGeneration = nil; isOutputCut = false; decidedRequestIDs.removeAll()
+            lastSeq = 0; needsResync = false; resyncRequestedForSeq = nil; activeOutputGeneration = nil; stoppedOutputGeneration = nil; isOutputCut = false; decidedRequestIDs.removeAll(); unsentDecisionIDs.removeAll()
             if isReconnect { reconnectCount += 1 }
             if offer.transport.isWebRTC {
                 // The call is up when its sound is, which the page reports.
@@ -555,9 +567,26 @@ public final class LiveVoiceV2SessionController {
         case .routeChangedOldDeviceUnavailable: await setMuted(true)
         case .engineConfigurationChanged:
             guard phase.isActiveSession, !isAudioPausedForInterruption else { return }
-            await audioManager.recoverFromConfigurationChange()
+            do { try await audioManager.recoverFromConfigurationChange() } catch {
+                guard isCurrent(token), phase.isActiveSession else { return }
+                await audioDidNotRestart(token: token); return
+            }
+            audioRestartFailures = 0
             guard isCurrent(token), phase.isActiveSession else { return }
             await audioManager.setMuted(isMicrophoneClosed)
+        }
+    }
+
+    /// Without the engine the call is silent both ways. It gets two more tries, then it ends and says why, with Try Again.
+    /// A try is an event of its own, so an interruption that caused the failure is handled before it.
+    private func audioDidNotRestart(token: UInt64) async {
+        audioRestartFailures += 1
+        guard audioRestartFailures < 3 else { await failSession(cause: .micBusy, detail: "Audio could not restart.", token: token); return }
+        audioRestartTask?.cancel()
+        audioRestartTask = Task { @MainActor [weak self, reconnectDelayNanoseconds] in
+            try? await Task.sleep(nanoseconds: reconnectDelayNanoseconds)
+            guard !Task.isCancelled, let self, self.isCurrent(token) else { return }
+            self.audioEventContinuation?.yield(.engineConfigurationChanged)
         }
     }
 

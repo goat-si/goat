@@ -130,7 +130,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
     private var phoneWaiters: [String: [UUID: CheckedContinuation<Bool, Never>]] = [:]
     private var waiterTimeoutTasks: [UUID: Task<Void, Never>] = [:]
 
-    func clearEnvironment(_ environmentID: String) {
+    func clearEnvironment(_ environmentID: String, keepsVisuals: Bool = false) {
         botTurns.clear(environmentID: environmentID)
         botChats.clear(environmentID: environmentID)
         let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
@@ -153,7 +153,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         proactive.clearEnvironment(environmentID)
         runtimeStore.clearEnvironment(environmentID)
         sessionStore.setHostState(environmentID: environmentID, machineLabel: environmentID, isOnline: false)
-        LiveLoopbackAssetServer.shared.clearEnvironment(environmentID)
+        if !keepsVisuals { LiveLoopbackAssetServer.shared.clearEnvironment(environmentID) }
         LiveReviewCommentDraftStore.shared.clearEnvironment(environmentID)
         for task in tasks { task.cancel() }
         for waiter in waiters { waiter.resume(returning: false) }
@@ -161,7 +161,8 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
 
     func cancelHostStatusWaiters(for environmentID: String) {
         // The transport calls this on active socket loss. Never reuse an old grant or bot session.
-        clearEnvironment(environmentID)
+        // The visuals on screen are already here, and every suspension of the app loses the socket. They stay until they expire.
+        clearEnvironment(environmentID, keepsVisuals: true)
     }
 
     func cancelAllHostStatusWaiters() {
