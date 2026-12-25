@@ -81,6 +81,7 @@ const COMPILED_UNIT_TESTS = [
   "src/usage/usage.test.tsx",
   "src/useComposerAttachmentUploads.transport.test.tsx",
   "src/worktree/SetupRefusalCard.test.tsx",
+  "src/slot-features/bot-inspector/BotOverviewTasks.test.tsx",
   "src/state/queries.test.tsx",
 ];
 

@@ -440,7 +440,7 @@ async fn a_codex_call_outlives_its_sideband_and_ends_with_the_provider_process()
     let recorder = call.recorder.clone();
     let (mut frames, _) = recorder.lock().unwrap().subscribe();
     let (_attach, rx) = mpsc::channel(1);
-    let running = tokio::spawn(async move { call.drive(rx, LONG, None, None).await });
+    let running = tokio::spawn(async move { call.drive(rx, LONG, None, None, None).await });
     let mut failed = Some(failed);
     for _ in 0..2 {
         let frame = timeout(Duration::from_secs(3), frames.recv())
@@ -484,9 +484,12 @@ async fn a_close_that_is_not_about_the_sideband_ends_the_codex_call() {
             tx.try_send(event).unwrap();
         }
         let (_attach, rx) = mpsc::channel(1);
-        let reason = timeout(Duration::from_secs(3), call.drive(rx, LONG, None, None))
-            .await
-            .unwrap();
+        let reason = timeout(
+            Duration::from_secs(3),
+            call.drive(rx, LONG, None, None, None),
+        )
+        .await
+        .unwrap();
         assert_eq!(reason, LiveV2Code::Disconnected);
     }
 }

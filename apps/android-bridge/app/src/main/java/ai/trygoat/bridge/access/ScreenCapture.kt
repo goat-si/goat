@@ -4,8 +4,43 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import ai.trygoat.bridge.rpc.BridgeException
 import ai.trygoat.bridge.rpc.CapturedImage
+import ai.trygoat.bridge.rpc.ErrorCode
 import java.io.ByteArrayOutputStream
+
+/** Puts the windows of a screen into one picture of the size of the display. What is not an app or the keyboard stays black. */
+object WindowPicture {
+    suspend fun compose(read: ScreenRead, pictureOf: suspend (Int) -> Bitmap?): CapturedImage {
+        val display = Bitmap.createBitmap(read.size.width, read.size.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(display).apply { drawColor(Color.BLACK) }
+        try {
+            for (window in read.windows.asReversed()) {
+                if (window.kind != WindowKind.APPLICATION && window.kind != WindowKind.INPUT_METHOD) continue
+                if (window.bounds.isEmpty) continue
+                val picture = pictureOf(window.id)
+                // The areas to hide are known in places of the display. A picture with a shadow or another scale would move the text
+                // away from them, so it counts as no picture.
+                val fitting = picture?.takeIf { it.width == window.bounds.width && it.height == window.bounds.height }
+                if (fitting != null) {
+                    canvas.drawBitmap(fitting, window.bounds.left.toFloat(), window.bounds.top.toFloat(), null)
+                } else if (window.kind == WindowKind.INPUT_METHOD) {
+                    // Keyboards for passwords protect themselves. Without them the picture is still of use.
+                    val paint = Paint().apply { color = Color.BLACK }
+                    with(window.bounds) { canvas.drawRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat(), paint) }
+                }
+                picture?.recycle()
+                if (fitting == null && window.kind == WindowKind.APPLICATION) {
+                    throw BridgeException(ErrorCode.SCREENSHOT_FAILED, "Android gave no fitting picture of an app.")
+                }
+            }
+        } catch (error: Throwable) {
+            display.recycle()
+            throw error
+        }
+        return BitmapImage(display)
+    }
+}
 
 /** A picture of the display in memory. It is never written to a file. */
 class BitmapImage(private val bitmap: Bitmap) : CapturedImage {

@@ -19,8 +19,14 @@ pub use round_trip::{
     rpc_round_trip, rpc_round_trip_with_id, send_peer_rpc, send_peer_rpc_releasing,
 };
 
+/// Whether a thread of this machine may hold Google Workspace data.
+pub type HoldsWorkspaceData =
+    std::sync::Arc<dyn Fn(&goat2_contracts::ThreadId) -> bool + Send + Sync>;
+
 /// An authenticated, handshaked `/mesh/rpc` client socket bound to a single overall deadline.
 pub struct PeerRpcClient {
+    /// Unset: every thread counts as holding such data, so its text is not sent.
+    pub workspace_data: Option<HoldsWorkspaceData>,
     pub socket: WebSocketStream<PeerIo>,
     pub peer_node_id: String,
     pub peer_device_id: String,

@@ -350,6 +350,49 @@ async fn an_agent_reads_through_the_gateway_and_never_sees_the_key() {
     assert_eq!(r.service.lines(), ["GET /v1/me"]);
 }
 
+/// The policy of an account that may get no Google Workspace data.
+struct NoWorkspaceData;
+
+impl McpOAuthScope for NoWorkspaceData {
+    fn allows(&self, _: &str, _: &str) -> bool {
+        true
+    }
+    fn workspace_transfer(
+        &self,
+        _: &str,
+        _: &BTreeSet<String>,
+        _: bool,
+    ) -> Result<(), crate::oauth::TransferDenial> {
+        Err(crate::oauth::TransferDenial::unavailable())
+    }
+}
+
+/// A person can point the REST template at Google under any name. Its address decides.
+#[tokio::test]
+async fn a_rest_connector_that_reaches_google_workspace_is_checked_like_its_server() {
+    for (path, checked) in [("google/drive/v3", true), ("v1", false)] {
+        let r = rig().await;
+        r.install(REST, Some(format!("http://127.0.0.1:{}/{path}", r.port)))
+            .await;
+        r.save_secret(REST, "api_key", "canary-key-77310-zz");
+        r.agree(REST).await;
+        r.e.broker.set_scope(Arc::new(NoWorkspaceData));
+        let (status, body) = r
+            .post(REST, &call("get_json", json!({ "path": "files" })))
+            .await;
+        if checked {
+            assert_eq!(status, 503, "{body}");
+            assert_eq!(
+                body["error"],
+                goat2_contracts::GOOGLE_AI_TRANSFER_UNAVAILABLE
+            );
+            assert!(r.service.lines().is_empty(), "nothing was sent");
+        } else {
+            assert_eq!(status, 200, "{body}");
+        }
+    }
+}
+
 /// After a restart nothing has registered the key yet. Reading it does.
 #[tokio::test]
 async fn a_repeated_key_is_hidden_after_a_restart() {

@@ -30,7 +30,7 @@ describe("the machine a string names follows its platform", () => {
     ["win32", "en", "providers.state.notFound", "Not found on this PC"],
     ["linux", "en", "onboarding.j1.title", "Make this computer your Home"],
     ["win32", "ko", "onboarding.j1.title", "이 PC를 홈으로 설정하기"],
-    ["linux", "ko", "providers.cloud.claudeCloud.optIn", "봇이 긴 작업을 Claude 클라우드 머신에 넘겨서 이 컴퓨터가 잠자기 상태여도 계속 실행돼요. 같은 Claude 계정을 사용해요."],
+    ["linux", "ko", "providers.cloud.claudeCloud.optIn", "봇이 긴 작업을 Claude 클라우드에 넘겨서 이 컴퓨터가 잠자기 상태여도 계속 실행돼요. 같은 Claude 계정을 사용해요."],
     ["darwin", "ko", "onboarding.j1.title", "이 Mac을 홈으로 설정하기"],
     ["linux", "fr", "providers.state.notFound", "Introuvable sur cet ordinateur"],
     ["win32", "fr", "onboarding.j3.failed", "Ce PC n’a pas pu rejoindre : {message}"],

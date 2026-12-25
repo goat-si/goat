@@ -89,10 +89,15 @@ pub enum PhoneMethod {
     PhoneClipboard,
     PhoneListApps,
     PhoneAssert,
+    PhoneSyslog,
+    PhoneRecord,
+    PhoneDnd,
+    PhoneVoiceover,
+    PhoneFiles,
 }
 
 impl PhoneMethod {
-    pub const ALL: [PhoneMethod; 27] = [
+    pub const ALL: [PhoneMethod; 32] = [
         PhoneMethod::PhoneBind,
         PhoneMethod::PhoneDescribe,
         PhoneMethod::PhoneObserve,
@@ -120,6 +125,11 @@ impl PhoneMethod {
         PhoneMethod::PhoneClipboard,
         PhoneMethod::PhoneListApps,
         PhoneMethod::PhoneAssert,
+        PhoneMethod::PhoneSyslog,
+        PhoneMethod::PhoneRecord,
+        PhoneMethod::PhoneDnd,
+        PhoneMethod::PhoneVoiceover,
+        PhoneMethod::PhoneFiles,
     ];
 
     pub fn wire_name(self) -> &'static str {
@@ -151,6 +161,11 @@ impl PhoneMethod {
             PhoneMethod::PhoneClipboard => "phone_clipboard",
             PhoneMethod::PhoneListApps => "phone_list_apps",
             PhoneMethod::PhoneAssert => "phone_assert",
+            PhoneMethod::PhoneSyslog => "phone_syslog",
+            PhoneMethod::PhoneRecord => "phone_record",
+            PhoneMethod::PhoneDnd => "phone_dnd",
+            PhoneMethod::PhoneVoiceover => "phone_voiceover",
+            PhoneMethod::PhoneFiles => "phone_files",
         }
     }
 
@@ -184,6 +199,10 @@ impl PhoneMethod {
                 | PhoneMethod::PhoneRotate
                 | PhoneMethod::PhoneOpenUrl
                 | PhoneMethod::PhoneClipboard
+                | PhoneMethod::PhoneRecord
+                | PhoneMethod::PhoneDnd
+                | PhoneMethod::PhoneVoiceover
+                | PhoneMethod::PhoneFiles
         )
     }
 }
@@ -264,6 +283,8 @@ pub struct PhoneCallCtx {
     pub secret_requests: Option<std::sync::Arc<crate::secrets::SecretRequests>>,
     /// Optional per-step cursor hook for local `phone_batch` live mirroring (`None` on remote phones).
     pub cursor_batch_hook: Option<PhoneCursorBatchHook>,
+    /// The folders this cell may send files from. Empty: none.
+    pub upload_roots: std::sync::Arc<[std::path::PathBuf]>,
 }
 
 /// Why an agent behind the Vault fence uses no phone, here or on another machine. A phone runs without the fence, and a simulator
@@ -648,6 +669,9 @@ pub trait PhoneEngine: Send + Sync {
     ) -> Option<std::sync::Arc<dyn goat2_phone::CompanionDriverRegistrar>> {
         None
     }
+
+    /// Attaches what the host does with a phone beside its screen. Engines without phones ignore it.
+    fn attach_device_tools(&self, _tools: std::sync::Arc<dyn goat2_phone::PhoneDeviceTools>) {}
 
     /// The control epoch `thread_id` holds on a companion phone, when this engine would let that
     /// thread act on it right now; otherwise a refusal code.

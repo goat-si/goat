@@ -13,7 +13,7 @@
   "providers.addAccount.name": "계정 이름",
   "providers.addAccount.namePlaceholder": "업무용",
   "providers.addAccount.nameTaken": "같은 이름의 계정이 이미 있어요.",
-  "providers.addAccount.onMachine": "머신: {machine}",
+  "providers.addAccount.onMachine": "기기: {machine}",
   "providers.addAccount.privateHint": "브라우저가 다른 계정으로 로그인되어 있으면 링크를 복사해 시크릿 창에서 열어 주세요. 취소하면 아무것도 추가되지 않아요.",
   "providers.addAccount.readyTitle": "{account} 계정을 쓸 수 있어요",
   "providers.addAccount.signInTitle": "{account} 계정에 로그인",

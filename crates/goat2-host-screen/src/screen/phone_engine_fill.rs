@@ -77,6 +77,8 @@ impl Goat2PhoneEngine {
                     let reply_slot = &reply;
                     let secret_ref = &secret_ref;
                     async move {
+                        // An app can write what it is given into its log.
+                        self.filled_secrets.remember(value.expose());
                         let Ok(value) = typeable_secret(value.expose()) else {
                             *reply_slot.lock().unwrap_or_else(|p| p.into_inner()) =
                                 Some(Err(refusal("invalid_argument")));
@@ -214,6 +216,8 @@ impl Goat2PhoneEngine {
                     let username_ref_id = username_ref_id.clone();
                     let password_ref_id = password_ref_id.clone();
                     async move {
+                        self.filled_secrets
+                            .remember(login_secret.password.as_str());
                         let Ok(user_val) = typeable_secret(login_secret.username.as_str()) else {
                             *reply_slot.lock().unwrap_or_else(|p| p.into_inner()) =
                                 Some(Err(refusal("invalid_argument")));

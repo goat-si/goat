@@ -355,7 +355,7 @@ fn error_response(state: &MediaGenHttpState, headers: &HeaderMap, err: MediaGenE
         MediaGenError::IdempotencyConflict(_) => StatusCode::CONFLICT,
         MediaGenError::QuotaExceeded(_) => StatusCode::TOO_MANY_REQUESTS,
         MediaGenError::SafetyBlocked(_) => StatusCode::UNPROCESSABLE_ENTITY,
-        MediaGenError::SsrfBlocked(_) => StatusCode::FORBIDDEN,
+        MediaGenError::SsrfBlocked(_) | MediaGenError::WorkspaceData => StatusCode::FORBIDDEN,
         MediaGenError::Timeout(_) => StatusCode::GATEWAY_TIMEOUT,
         MediaGenError::Cancelled(_) => StatusCode::REQUEST_TIMEOUT,
         MediaGenError::CircuitOpen(_) => StatusCode::SERVICE_UNAVAILABLE,
@@ -394,6 +394,7 @@ async fn resolve_exec_ctx(
             is_plan_mode: false,
             is_phone_caller: state.is_phone_caller,
             fenced: None,
+            may_receive: None,
         });
     };
     let thread_id = ThreadId::new(raw_thread_id.to_owned());
@@ -410,6 +411,7 @@ async fn resolve_exec_ctx(
         is_plan_mode: ctx.is_plan_mode,
         is_phone_caller: state.is_phone_caller,
         fenced: None,
+        may_receive: None,
     })
 }
 

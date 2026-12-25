@@ -462,6 +462,13 @@ impl DeviceService {
         is_android_bridge_id(device_id)
     }
 
+    pub(super) fn android_bridge_session(
+        &self,
+        device_id: &str,
+    ) -> Option<Arc<AndroidBridgeSession>> {
+        self.android_bridges.session(device_id)
+    }
+
     /// Ends every connection (device support off, shutdown). The rows leave with the next publish.
     pub(super) fn close_android_bridges(&self) {
         let sessions: Vec<_> = self.android_bridges.sessions().values().cloned().collect();

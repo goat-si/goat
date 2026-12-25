@@ -692,6 +692,9 @@ fn reply_content(reply: &AndroidNotificationReply) -> [u8; 32] {
     hash.finalize().into()
 }
 
+#[path = "android_bridge_files.rs"]
+mod files;
+
 fn check_text(text: &BridgeText) -> Result<(), BridgeError> {
     let chars = text.as_str().chars().count();
     if chars == 0 || chars > MAX_TYPE_CHARS {

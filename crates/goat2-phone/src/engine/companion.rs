@@ -125,11 +125,24 @@ impl CommandEngine {
         Ok(epoch)
     }
 
-    pub(crate) async fn capture_screen_image(&self, device_id: &str) -> Option<Vec<u8>> {
+    /// The driver's picture, or the code of what kept it back.
+    pub(crate) async fn capture_screen_image(
+        &self,
+        device_id: &str,
+    ) -> Result<Option<Vec<u8>>, String> {
         let driver = {
             let state = self.state.lock().await;
             state.sessions.get(device_id).map(|s| Arc::clone(&s.driver))
-        }?;
-        driver.capture_screen_image(device_id).await.ok().flatten()
+        };
+        let Some(driver) = driver else {
+            return Ok(None);
+        };
+        driver
+            .capture_screen_image(device_id)
+            .await
+            .map_err(|err| match err {
+                PhoneError::PolicyDenied { code, .. } | PhoneError::Busy { code, .. } => code,
+                _ => "screenshot_failed".to_owned(),
+            })
     }
 }

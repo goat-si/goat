@@ -3,6 +3,7 @@
 //! Port of GOAT 1 `DeviceActions.ts` (`916b5ccc1b2`). Never uses `sh -c`; validates all
 //! identifiers and runs direct `Command::new(...).arg(...)` invocations.
 
+use goat2_engine_api::vault_fence::program::FoundProgram;
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
@@ -544,29 +545,8 @@ async fn run_direct_command_with(
     timeout: Duration,
     overrides: Vec<(std::ffi::OsString, std::ffi::OsString)>,
 ) -> Result<std::process::Output, String> {
-    // The overrides set PATH whenever an Android SDK is found. With a changed PATH std forks for a
-    // bare name such as `xcrun` or `adb`, so the name is resolved against the child's PATH first
-    // (goat2_engine_api::path_env::resolve_program).
-    let child_path = overrides
-        .iter()
-        .find(|(key, _)| key == "PATH")
-        .map(|(_, value)| value.clone())
-        .or_else(|| std::env::var_os("PATH"));
-    let resolved = goat2_engine_api::path_env::resolve_program(
-        std::path::Path::new(program),
-        child_path.as_deref(),
-        None,
-    )
-    .map_err(|err| format!("Failed to spawn {program}: {err}"))?;
-    let found = goat2_host_kit::fenced_start::find_tool(&resolved)
-        .await
-        .map_err(|err| format!("Failed to spawn {program}: {err}"))?;
-    let mut cmd = Command::new(&found.path);
-    use goat2_engine_api::spawn_guard::NoConsoleWindow;
-    cmd.no_console_window();
-    cmd.args(args)
-        .envs(overrides)
-        .stdout(Stdio::piped())
+    let (found, mut cmd) = direct_command(program, args, overrides).await?;
+    cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .stdin(if stdin_bytes.is_some() {
             Stdio::piped()
@@ -587,6 +567,72 @@ async fn run_direct_command_with(
         .await
         .map_err(|_| format!("{program} timed out after {} seconds", timeout.as_secs()))?
         .map_err(|err| format!("Failed awaiting {program}: {err}"))
+}
+
+/// `program` with the environment of this host's device tools, and how it starts. The caller sets its streams.
+async fn direct_command(
+    program: &str,
+    args: &[&str],
+    overrides: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+) -> Result<(FoundProgram, Command), String> {
+    // The overrides set PATH whenever an Android SDK is found. With a changed PATH std forks for a
+    // bare name such as `xcrun` or `adb`, so the name is resolved against the child's PATH first
+    // (goat2_engine_api::path_env::resolve_program).
+    let child_path = overrides
+        .iter()
+        .find(|(key, _)| key == "PATH")
+        .map(|(_, value)| value.clone())
+        .or_else(|| std::env::var_os("PATH"));
+    let resolved = goat2_engine_api::path_env::resolve_program(
+        std::path::Path::new(program),
+        child_path.as_deref(),
+        None,
+    )
+    .map_err(|err| format!("Failed to spawn {program}: {err}"))?;
+    let found = goat2_host_kit::fenced_start::find_tool(&resolved)
+        .await
+        .map_err(|err| format!("Failed to spawn {program}: {err}"))?;
+    let mut cmd = Command::new(&found.path);
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    cmd.no_console_window();
+    cmd.args(args).envs(overrides);
+    Ok((found, cmd))
+}
+
+#[cfg_attr(not(feature = "native-rust-ios"), allow(dead_code))]
+fn empty(mut stream: impl tokio::io::AsyncRead + Send + Unpin + 'static) {
+    tokio::spawn(async move { tokio::io::copy(&mut stream, &mut tokio::io::sink()).await });
+}
+
+/// Starts `program` and returns while it runs, with one of its streams to read. It ends with the
+/// returned child.
+#[cfg_attr(not(feature = "native-rust-ios"), allow(dead_code))]
+pub(crate) async fn direct_child(
+    program: &str,
+    args: &[&str],
+    read_stdout: bool,
+) -> Result<tokio::process::Child, String> {
+    let (found, mut cmd) = direct_command(program, args, device_host_env_overrides_os()).await?;
+    let (stdout, stderr) = if read_stdout {
+        (Stdio::piped(), Stdio::null())
+    } else {
+        (Stdio::null(), Stdio::piped())
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr)
+        .kill_on_drop(true);
+    let started = goat2_host_kit::fenced_start::spawn_found(found, &mut cmd, false).await;
+    let mut child = started.map_err(|err| format!("Failed to spawn {program}: {err}"))?;
+    // Behind the Vault fence both are pipes. The other one is emptied, so that the program never waits for a reader.
+    if read_stdout {
+        if let Some(stderr) = child.stderr.take() {
+            empty(stderr);
+        }
+    } else if let Some(stdout) = child.stdout.take() {
+        empty(stdout);
+    }
+    Ok(child)
 }
 
 #[cfg(all(test, unix))]

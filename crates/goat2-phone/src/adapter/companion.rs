@@ -59,13 +59,21 @@ impl Goat2PhoneAdapter {
         {
             return;
         }
-        if let Some(bytes) = self.engine.capture_screen_image(device_id).await
-            && let Some(obj) = detail.as_object_mut()
-        {
-            obj.insert(
-                "screenshotBase64".to_owned(),
-                Value::String(base64::engine::general_purpose::STANDARD.encode(bytes)),
-            );
+        let (key, value) = match self.engine.capture_screen_image(device_id).await {
+            Ok(Some(bytes)) => (
+                "screenshotBase64",
+                base64::engine::general_purpose::STANDARD.encode(bytes),
+            ),
+            Ok(None) => return,
+            // Only the reasons a caller can act on. The elements are there either way.
+            Err(code) => match code.as_str() {
+                "screen_covered" => ("screenshotUnavailable", code),
+                "screenshot_unsupported" => ("screenshotUnavailable", code),
+                _ => ("screenshotUnavailable", "screenshot_failed".to_owned()),
+            },
+        };
+        if let Some(obj) = detail.as_object_mut() {
+            obj.insert(key.to_owned(), Value::String(value));
         }
     }
 }

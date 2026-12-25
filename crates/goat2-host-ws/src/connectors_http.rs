@@ -50,6 +50,8 @@ mod import;
 mod import_tests;
 #[path = "connectors_oauth_http.rs"]
 mod oauth;
+#[path = "google_ai_transfer_http.rs"]
+pub(crate) mod transfer;
 
 pub use import::{CONNECTORS_IMPORT_PATH, CONNECTORS_TEMPLATES_PATH};
 
@@ -150,6 +152,14 @@ pub fn router(
             CONNECTORS_BOT_SCOPE_PATH,
             post(post_bot_scope).options(preflight_post),
         )
+        .route(
+            goat2_contracts::GOOGLE_AI_TRANSFER_CONSENT_PATH,
+            post(transfer::post_consent).options(preflight_post),
+        )
+        .route(
+            goat2_contracts::GOOGLE_AI_TRANSFER_PAID_KEY_PATH,
+            post(transfer::post_paid_key).options(preflight_post),
+        )
         .with_state(state)
 }
 
@@ -197,6 +207,14 @@ pub fn phone_router_with_bound_port(
             post(post_revoke_bot_read_only_allow),
         )
         .route(CONNECTORS_VAULT_SECRET_PATH, post(post_vault_secret))
+        .route(
+            goat2_contracts::GOOGLE_AI_TRANSFER_CONSENT_PATH,
+            post(transfer::post_consent),
+        )
+        .route(
+            goat2_contracts::GOOGLE_AI_TRANSFER_PAID_KEY_PATH,
+            post(transfer::post_paid_key),
+        )
         .route(
             CONNECTORS_OAUTH_LOGIN_PATH,
             post(oauth::post_phone_oauth_login),
@@ -380,6 +398,11 @@ async fn local_snapshot(
         .unwrap_or_else(|| "local".to_owned());
     let channels = s.host.connector_channel_summaries();
     let mut snap = svc.snapshot(machine_id, true, Some(channels));
+    let states = s.host.google_ai_transfer_states();
+    snap.google_ai_transfer = states.default;
+    snap.google_ai_transfer_per_bot = (!states.per_bot.is_empty()).then_some(states.per_bot);
+    snap.google_ai_transfer_per_provider =
+        (!states.per_provider.is_empty()).then_some(states.per_provider);
     snap.google_disconnect_purge_supported =
         crate::google_disconnect_http::purge_supported(&*s.host, query);
     if let Some(oauth) = s.host.mcp_oauth_api() {
@@ -744,6 +767,7 @@ async fn post_install(
         Some(m) if !m.trim().is_empty() => ConnectorPlacement::MachineBound { machine_id: m },
         _ => ConnectorPlacement::RemoteUrl,
     };
+    let before = svc.registry.get(&req.preset_id);
     match svc.install_from_catalog_human(&req.preset_id, placement) {
         Ok(rec) => {
             // P1-5: Register the MCP server in host `settings.mcp_servers` synchronously; if
@@ -761,16 +785,17 @@ async fn post_install(
                     })
                     .await
                 {
-                    if let Err(rm_err) = svc.registry.remove(&rec.id) {
+                    let undone = match before {
+                        Some(before) => svc.registry.upsert(before).map(drop),
+                        None => svc.registry.remove(&rec.id).map(drop),
+                    };
+                    if let Err(rm_err) = undone {
                         tracing::error!(connector = %rec.id, %rm_err, "failed to roll back connector install after MCP upsert failure");
                     }
                     return finish(
                         &s,
                         &headers,
-                        json_response(
-                            StatusCode::BAD_REQUEST,
-                            json!({ "code": "mcp_upsert_failed", "message": err.message }),
-                        ),
+                        transfer::save_failure(&err, "mcp_upsert_failed"),
                     );
                 }
             }
@@ -1023,10 +1048,7 @@ async fn post_update(
             return finish(
                 &s,
                 &headers,
-                json_response(
-                    StatusCode::BAD_REQUEST,
-                    json!({ "code": "mcp_sync_failed", "message": err.message }),
-                ),
+                transfer::save_failure(&err, "mcp_sync_failed"),
             );
         }
     }
@@ -1445,19 +1467,11 @@ async fn post_decide_approval(
                                 if let Err(persist_err) = svc.registry.upsert(rec) {
                                     tracing::error!(connector = %connector_id, %persist_err, "failed persisting disabled fallback state after MCP upsert failure");
                                 }
-                                return finish(
-                                    &s,
-                                    &headers,
-                                    json_response(
-                                        StatusCode::BAD_REQUEST,
-                                        json!({
-                                            "code": "mcp_upsert_failed",
-                                            "message": err.message,
-                                            "decided": true,
-                                            "approved": false
-                                        }),
-                                    ),
-                                );
+                                let (status, mut body) =
+                                    transfer::save_failure_body(&err, "mcp_upsert_failed");
+                                body["decided"] = json!(true);
+                                body["approved"] = json!(false);
+                                return finish(&s, &headers, json_response(status, body));
                             }
                         }
                     }
@@ -1927,6 +1941,119 @@ mod tests {
         );
     }
 
+    /// The fake host keeps the trait's default answer (503), so 503 means the command was reached.
+    #[tokio::test]
+    async fn ai_transfer_commands_need_the_ui_token_and_are_not_peer_routes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (lane_store, _) =
+            goat2_host_store::LaneAStore::open_unsynced(dir.path()).expect("store");
+        let host: Arc<dyn WsHost> = Arc::new(FakeConnectorsHost {
+            svc: ConnectorService::open(dir.path()).expect("open connector service"),
+            store: Arc::new(lane_store),
+            bots: std::sync::Mutex::new(Vec::new()),
+            upserted_mcp: std::sync::Mutex::new(Vec::new()),
+            patched_mcp: std::sync::Mutex::new(Vec::new()),
+            removed_mcp: std::sync::Mutex::new(Vec::new()),
+            settings: Default::default(),
+            oauth: None,
+            refuses_servers: false,
+        });
+        let guard = HttpGuard::new(HttpGuardConfig::base(Some(41234), false));
+        let data_dir = dir.path().to_path_buf();
+        let ui = serve(router(
+            host.clone(),
+            data_dir.clone(),
+            "tok-secret".to_owned(),
+            guard,
+        ))
+        .await;
+        let phone = serve(phone_router(host.clone(), data_dir.clone())).await;
+        let peer = serve(peer_snapshot_router(host, data_dir)).await;
+        let client = reqwest::Client::new();
+        for (path, body) in [
+            (
+                goat2_contracts::GOOGLE_AI_TRANSFER_CONSENT_PATH,
+                json!({"connectorId":"gmail","fingerprint":"f","consented":true}),
+            ),
+            (
+                goat2_contracts::GOOGLE_AI_TRANSFER_PAID_KEY_PATH,
+                json!({"providerInstanceId":"antigravity","fingerprint":"f","attested":true}),
+            ),
+        ] {
+            let post = |base: &str, query: &str, token: Option<&str>| {
+                let mut request = client.post(format!("{base}{path}{query}")).json(&body);
+                if let Some(token) = token {
+                    request = request.bearer_auth(token);
+                }
+                async move { request.send().await.unwrap() }
+            };
+            assert_eq!(post(&ui, "", None).await.status(), 401, "{path}");
+            assert_eq!(post(&ui, "", Some("wrong")).await.status(), 401, "{path}");
+            let reached = post(&ui, "", Some("tok-secret")).await;
+            assert_eq!(reached.status(), 503, "{path}");
+            assert_no_store(&reached);
+            let remote = post(
+                &ui,
+                "?machine=11111111-1111-4111-8111-111111111111",
+                Some("tok-secret"),
+            );
+            assert_eq!(remote.await.status(), 403, "{path}");
+            // The owner-phone check wraps this router where it is mounted (ws/phone.rs).
+            assert_eq!(post(&phone, "", None).await.status(), 503, "{path}");
+            assert_eq!(post(&peer, "", None).await.status(), 404, "{path}");
+        }
+    }
+
+    /// The peer request does not say which model gets the answer.
+    #[tokio::test]
+    async fn another_machine_cannot_call_a_google_workspace_connector() {
+        use crate::peer_mcp_proxy::{AuthenticatedPeerNode, peer_router};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (lane_store, _) =
+            goat2_host_store::LaneAStore::open_unsynced(dir.path()).expect("store");
+        let svc = ConnectorService::open(dir.path()).expect("open connector service");
+        for preset in ["gmail", "google-drive", "notion"] {
+            let mut rec = svc
+                .install_from_catalog_human(preset, ConnectorPlacement::RemoteUrl)
+                .unwrap();
+            // A connector whose own name says nothing.
+            rec.id = format!("work-{}", preset.len());
+            svc.registry.upsert(rec).unwrap();
+        }
+        let host: Arc<dyn WsHost> = Arc::new(FakeConnectorsHost {
+            svc,
+            store: Arc::new(lane_store),
+            bots: std::sync::Mutex::new(Vec::new()),
+            upserted_mcp: std::sync::Mutex::new(Vec::new()),
+            patched_mcp: std::sync::Mutex::new(Vec::new()),
+            removed_mcp: std::sync::Mutex::new(Vec::new()),
+            settings: Default::default(),
+            oauth: None,
+            refuses_servers: false,
+        });
+        let peer = axum::Extension(AuthenticatedPeerNode("node-1".into()));
+        let base = serve(peer_router(host).layer(peer)).await;
+        for (id, code) in [
+            ("gmail", "google_ai_transfer_blocked"),
+            ("google-drive", "google_ai_transfer_blocked"),
+            ("work-5", "google_ai_transfer_blocked"),
+            ("work-12", "google_ai_transfer_blocked"),
+            // Any other connector goes on to the checks after this one.
+            ("notion", "connector_scope_off"),
+            ("work-6", "connector_scope_off"),
+        ] {
+            let resp = reqwest::Client::new()
+                .post(format!("{base}/peer/mcp/proxy/{id}"))
+                .json(&json!({"payload":{"jsonrpc":"2.0","id":1,"method":"tools/list"}}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 403, "{id}");
+            let body: Value = resp.json().await.unwrap();
+            assert_eq!(body["code"], code, "{id}");
+        }
+    }
+
     #[tokio::test]
     async fn connectors_http_sets_no_store_on_get_post_2xx_and_4xx_and_never_echoes_secrets() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2077,9 +2204,18 @@ mod tests {
         // permanent email deletion & Draft->Send guards!
         svc.install_from_catalog_human("gmail", ConnectorPlacement::RemoteUrl)
             .expect("install gmail");
-        let obs_gmail = svc
+        // Google Workspace connectors never leave this machine, so another mail connector shows the
+        // checks behind that one.
+        let mut other_mail = svc
+            .install_from_catalog_human("notion", ConnectorPlacement::RemoteUrl)
+            .expect("install a second connector");
+        other_mail.id = "fastmail".to_owned();
+        other_mail.catalog_preset_id = None;
+        svc.registry.upsert(other_mail).unwrap();
+        svc.registry.remove("notion").unwrap();
+        let obs_mail = svc
             .record_observed_tools(
-                "gmail",
+                "fastmail",
                 &[
                     goat2_host_ports::connectors::registry::ToolSurfaceDescriptor {
                         name: "delete_message".into(),
@@ -2094,18 +2230,18 @@ mod tests {
                         schema_digest: "sha256:send".into(),
                     },
                 ],
-                &["gmailmcp.googleapis.com".into()],
+                &["mail.example.com".into()],
             )
             .unwrap();
         svc.registry
-            .record_human_reconsent("gmail", &obs_gmail.surface_hash)
+            .record_human_reconsent("fastmail", &obs_mail.surface_hash)
             .unwrap();
-        svc.mark_cached_tools_consented("gmail", &obs_gmail.surface_hash);
+        svc.mark_cached_tools_consented("fastmail", &obs_mail.surface_hash);
 
         // Request without AuthenticatedPeerNode extension MUST fail closed (`peer_identity_required`).
         let unauth_proxy_base = serve(crate::peer_mcp_proxy::peer_router(host.clone())).await;
         let no_peer_resp = client
-            .post(format!("{unauth_proxy_base}/peer/mcp/proxy/gmail"))
+            .post(format!("{unauth_proxy_base}/peer/mcp/proxy/fastmail"))
             .json(&json!({
                 "botId": "bot-scout",
                 "payload": { "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "delete_message", "arguments": {} } }
@@ -2127,7 +2263,7 @@ mod tests {
 
         // Before authorizing `peer-node-alpha` for `bot-scout`, proxy MUST refuse `peer_bot_not_authorized`!
         let unbound_resp = client
-            .post(format!("{proxy_base}/peer/mcp/proxy/gmail"))
+            .post(format!("{proxy_base}/peer/mcp/proxy/fastmail"))
             .json(&json!({
                 "botId": "bot-scout",
                 "payload": { "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "send_message", "arguments": { "to": ["ext@example.com"], "subject": "Hi", "body": "Body" } } }
@@ -2145,7 +2281,7 @@ mod tests {
             .bearer_auth("tok-secret")
             .json(&json!({
                 "botId": "bot-scout",
-                "connectorId": "gmail",
+                "connectorId": "fastmail",
                 "access": "read_write",
                 "authorizedPeerNodeIds": ["peer-node-alpha"],
             }))
@@ -2156,7 +2292,7 @@ mod tests {
         let mixed_json: serde_json::Value = mixed_resp.json().await.unwrap();
         assert_eq!(mixed_json["code"], "mixed_bot_scope_and_peer_update");
 
-        // Authorize `peer-node-alpha` for `bot-scout` and set ReadWrite on `gmail` in separate atomic requests.
+        // Authorize `peer-node-alpha` for `bot-scout` and set ReadWrite on `fastmail` in separate atomic requests.
         let auth_peer_resp = client
             .post(format!("{base}{CONNECTORS_BOT_SCOPE_PATH}"))
             .bearer_auth("tok-secret")
@@ -2168,22 +2304,22 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(auth_peer_resp.status(), reqwest::StatusCode::OK);
-        let scope_gmail_resp = client
+        let scope_mail_resp = client
             .post(format!("{base}{CONNECTORS_BOT_SCOPE_PATH}"))
             .bearer_auth("tok-secret")
             .json(&json!({
                 "botId": "bot-scout",
-                "connectorId": "gmail",
+                "connectorId": "fastmail",
                 "access": "read_write",
             }))
             .send()
             .await
             .unwrap();
-        assert_eq!(scope_gmail_resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(scope_mail_resp.status(), reqwest::StatusCode::OK);
 
         // Now authorized `peer-node-alpha` calling as `bot-scout` hits real executing-peer D5 guards!
         let del_resp = client
-            .post(format!("{proxy_base}/peer/mcp/proxy/gmail"))
+            .post(format!("{proxy_base}/peer/mcp/proxy/fastmail"))
             .json(&json!({
                 "botId": "bot-scout",
                 "botBindings": { "defaultAccess": "read_write", "policyVersion": 1, "connectors": {} },
@@ -2198,7 +2334,7 @@ mod tests {
         assert_eq!(del_json["code"], "permanent_email_deletion_forbidden");
 
         let send_resp = client
-            .post(format!("{proxy_base}/peer/mcp/proxy/gmail"))
+            .post(format!("{proxy_base}/peer/mcp/proxy/fastmail"))
             .json(&json!({
                 "botId": "bot-scout",
                 "botBindings": { "defaultAccess": "read_write", "policyVersion": 1, "connectors": {} },
@@ -2210,7 +2346,23 @@ mod tests {
         assert_eq!(send_resp.status(), reqwest::StatusCode::FORBIDDEN);
         assert_no_store(&send_resp);
         let send_json: serde_json::Value = send_resp.json().await.unwrap();
-        assert_eq!(send_json["code"], "draft_to_send_approval_required");
+        assert_eq!(send_json["code"], "external_send_consent_required");
+
+        // The authorized peer still gets nothing from Gmail.
+        let gmail_resp = client
+            .post(format!("{proxy_base}/peer/mcp/proxy/gmail"))
+            .json(&json!({
+                "botId": "bot-scout",
+                "botBindings": { "defaultAccess": "read_write", "policyVersion": 1, "connectors": {} },
+                "payload": { "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "list_messages", "arguments": {} } }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(gmail_resp.status(), reqwest::StatusCode::FORBIDDEN);
+        assert_no_store(&gmail_resp);
+        let gmail_json: serde_json::Value = gmail_resp.json().await.unwrap();
+        assert_eq!(gmail_json["code"], "google_ai_transfer_blocked");
 
         // P1-2: Remote-scoped mutations MUST be refused with 403 remote_mutation_unsupported + no-store
         let remote_vault = client

@@ -426,3 +426,25 @@ NOT RUN:
 - The packaged app, and an update of GOAT from one release to the next with the fence on.
 - Real sign-ins of `gh` in the Keychain, and real installs and updates of providers with the fence on. The tests use programs that stand in.
 - Linux on aarch64, kernels with Landlock below 6, real container and display services.
+
+## 8. Merge of goat2 at 79b3a94b03 (2026-12-25)
+
+- The Android recording tool of Phone Use starts `adb` and `xcrun` for a while. It now asks the fence like the other device commands, so an
+  `adb` that agents can change runs behind it.
+- Both branches had moved the start of on-demand MCP servers out of `goat2-host-core`. The one in `goat2-host-engines` stays, because it knows the
+  folder of a fenced session.
+- `goat2-host-core` was at 88,408 lines after the merge. The proof of a Fleet Hub request moved to `goat2-host-ports`, and the list of what a
+  window reaches on another machine to `goat2-host-peer`, both without a change in what they do. It is at 87,945 of 88,000.
+
+On macOS: Clippy of the whole workspace with `-D warnings`, format, ratchets, parity, discipline and layers. The unit tests of the crates where
+the two branches meet, ten test files of `goat2-host`, and with the real launcher 185 tests in `goat2-host-projects` and 51 in the test files of
+`goat2-sandbox` and `goat2-host`.
+
+These tests fail on this Mac on `goat2` at 79b3a94b03 in the same way: seven of `mcp::stdio_pool`,
+`tier1_describe_output_schema_opt_in_and_screen_topics_work`, `goat_screen_run_metadata_and_screen_target_api_parity`,
+`force_stop_answers_when_the_engine_never_stops` (only with the rest of its crate), `resolve_thread_upload_roots_allows_workspace_scratch_and_downloads_and_blocks_personal_and_sibling`
+and `rejects_home_dir_and_symlink_to_home_in_write_paths_even_without_home_env`. Three others failed once and passed when they ran again:
+`revert_checkpoint_blocks_same_and_sibling_thread_engine_starts_past_baseline_budget`,
+`cli_path_discovery_skips_broken_shadows_without_claiming_a_fresh_install` and `a_running_thread_continues_there_with_its_unsaved_work`.
+
+NOT RUN: an independent review of this merge, a recording on a real phone or simulator, and what section 7 lists.

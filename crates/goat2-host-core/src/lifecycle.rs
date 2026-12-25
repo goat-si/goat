@@ -24,59 +24,13 @@ use crate::core::Host;
 #[cfg(test)]
 use crate::server::HostJsonSnapshots;
 
-pub use goat2_host_service::app_host_lifecycle::{Lifecycle, Refused};
+use crate::screen::cua_event_lines::{CUA_EVENTS_HEARTBEAT, cua_event_lines};
+pub use goat2_host_service::app_host_lifecycle::{Lifecycle, Refused, stop_on_signals};
 
 #[derive(Clone)]
 struct App {
     host: Host,
     lifecycle: Arc<Lifecycle>,
-}
-
-/// SIGINT and SIGTERM: an explicit stop, marked under the lifecycle lock before `stop` hears of
-/// it, so a detach from then on is refused (409) instead of answered 200 by a host that is ending.
-/// The SIGTERM handler is installed before this returns. Call inside the Tokio runtime.
-pub fn stop_on_signals(
-    lifecycle: Arc<Lifecycle>,
-    stop: tokio::sync::mpsc::UnboundedSender<&'static str>,
-) {
-    // Both handlers are installed before this returns (a signal right after start is a stop,
-    // never the default termination that would leave engine groups running).
-    #[cfg(unix)]
-    if let Ok(mut interrupt) =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-    {
-        let lifecycle = lifecycle.clone();
-        let stop = stop.clone();
-        tokio::spawn(async move {
-            if interrupt.recv().await.is_some() {
-                lifecycle.request_stop();
-                let _ = stop.send("interrupt");
-            }
-        });
-    }
-    #[cfg(not(unix))]
-    if let Ok(mut interrupt) = tokio::signal::windows::ctrl_c() {
-        let lifecycle = lifecycle.clone();
-        let stop = stop.clone();
-        tokio::spawn(async move {
-            if interrupt.recv().await.is_some() {
-                lifecycle.request_stop();
-                let _ = stop.send("interrupt");
-            }
-        });
-    }
-    #[cfg(unix)]
-    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-    {
-        tokio::spawn(async move {
-            if term.recv().await.is_some() {
-                lifecycle.request_stop();
-                let _ = stop.send("terminate");
-            }
-        });
-    }
-    #[cfg(not(unix))]
-    let _ = (lifecycle, stop);
 }
 
 fn authorized(app: &App, headers: &HeaderMap) -> bool {
@@ -382,41 +336,6 @@ async fn cua_request_permissions(State(app): State<App>, headers: HeaderMap) -> 
         return StatusCode::UNAUTHORIZED.into_response();
     }
     axum::Json(app.host.request_computer_use_permissions().await).into_response()
-}
-
-/// An idle `/lifecycle/cua/events` stream writes an empty line this often. Node's fetch (undici)
-/// drops a response body that sends nothing for 300 s (`bodyTimeout`), which the desktop's safety
-/// bridge logged as "cua-safety: events stream dropped: TypeError: terminated" every 5 minutes,
-/// clearing its Esc stop and power hold until it reconnected. Readers skip empty lines.
-const CUA_EVENTS_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// The NDJSON lines of the CUA activity stream: the current state, each change, and an empty
-/// heartbeat line after `heartbeat` without a change. Ends when the watch closes.
-fn cua_event_lines(
-    initial: crate::screen::app_port::CuaActivityState,
-    rx: Option<tokio::sync::watch::Receiver<crate::screen::app_port::CuaActivityState>>,
-    heartbeat: std::time::Duration,
-) -> impl futures_util::Stream<Item = String> {
-    let line = |state: &crate::screen::app_port::CuaActivityState| {
-        format!(
-            "{}\n",
-            serde_json::to_string(state).unwrap_or_else(|_| "{}".to_owned())
-        )
-    };
-    futures_util::stream::unfold((Some(initial), rx), move |(pending, rx)| async move {
-        if let Some(state) = pending {
-            return Some((line(&state), (None, rx)));
-        }
-        let mut rx = rx?;
-        match tokio::time::timeout(heartbeat, rx.changed()).await {
-            Err(_) => Some(("\n".to_owned(), (None, Some(rx)))),
-            Ok(Err(_)) => None,
-            Ok(Ok(())) => {
-                let state = *rx.borrow_and_update();
-                Some((line(&state), (None, Some(rx))))
-            }
-        }
-    })
 }
 
 async fn cua_events(State(app): State<App>, headers: HeaderMap) -> Response {

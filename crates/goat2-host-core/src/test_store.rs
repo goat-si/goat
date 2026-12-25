@@ -34,6 +34,7 @@ pub fn created() -> ThreadCreated {
         request_hash: None,
         engine: card.engine,
         follow_up_mode: FollowUpMode::Steer,
+        google_workspace_connectors: None,
     }
 }
 

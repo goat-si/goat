@@ -206,6 +206,30 @@ fn every_event_type_is_written_and_reencodes_byte_for_byte() {
         branched.lines[0].v,
         goat2_contracts::limits::BRANCH_LINE_VERSION
     );
+    // This thread's creation line has no recorded set, so it stays unknown until its history was
+    // checked; then the set only grows, sorted.
+    let data = |connectors: &[&str], history_checked| {
+        let event = LogEvent::GoogleWorkspaceData(goat2_contracts::GoogleWorkspaceData {
+            connectors: connectors.iter().map(|c| (*c).to_owned()).collect(),
+            history_checked,
+        });
+        store.append(&p, vec![event]).unwrap();
+        store.fold(&p).unwrap().unwrap().google_workspace_connectors
+    };
+    assert_eq!(data(&["google-drive"], false), None);
+    assert_eq!(
+        data(&["google-drive"], true),
+        Some(vec!["google-drive".to_owned()])
+    );
+    assert_eq!(
+        data(&["gmail", "google-drive"], false),
+        Some(vec!["gmail".to_owned(), "google-drive".to_owned()])
+    );
+    // Lists sort and page by this time, and looking through an old thread is not activity in it.
+    assert_eq!(
+        store.card(&p).unwrap().unwrap().updated_at,
+        branched.card.updated_at
+    );
     let text = log_text(dir.path(), "p");
     let mut tags = std::collections::BTreeSet::new();
     for raw in text.lines().skip(1) {

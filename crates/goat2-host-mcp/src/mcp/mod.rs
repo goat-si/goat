@@ -491,9 +491,21 @@ impl Service {
         args: Value,
     ) -> SurfaceResult {
         let outside_client = grant.client.clone();
+        let (reader, asked) = (grant.clone(), args.clone());
         let mut result = crate::auth::ACTIVE_OUTSIDE_CLIENT
             .scope(outside_client, self.call_inner(breaker, grant, path, args))
             .await;
+        // Every answer passes here, replays and code cells' own calls included. The two containers
+        // return what their inner calls already had screened.
+        let path = entry(path).and_then(|e| e["path"].as_str()).unwrap_or(path);
+        if let SurfaceResult::Ok { value, .. } = &mut result
+            && !matches!(path, "surface.call" | "code.run")
+        {
+            let whole = std::mem::take(value);
+            *value = (self.host)
+                .screen_tool_result(&reader, path, &asked, whole)
+                .await;
+        }
         redact_surface_result_client_tokens(&mut result);
         remote_mcp_policy::redact_surface_result_remote_tokens(&mut result);
         result

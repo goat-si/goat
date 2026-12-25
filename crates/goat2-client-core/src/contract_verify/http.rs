@@ -170,6 +170,15 @@ pub fn validate_phone_http_route(method: &str, path: &str) -> ContractValidation
             [
                 "api",
                 "connectors",
+                "google-ai-transfer",
+                "consent" | "paid-gemini-key",
+            ],
+        )
+        | (
+            "POST",
+            [
+                "api",
+                "connectors",
                 "oauth",
                 "login" | "complete" | "revoke",
             ],

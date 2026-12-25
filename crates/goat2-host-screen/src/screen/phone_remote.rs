@@ -411,6 +411,12 @@ impl PhoneEngine for RoutingPhoneEngine {
             .and_then(|local| local.companion_registrar())
     }
 
+    fn attach_device_tools(&self, tools: Arc<dyn goat2_phone::PhoneDeviceTools>) {
+        if let Some(local) = self.local.as_ref() {
+            local.attach_device_tools(tools);
+        }
+    }
+
     async fn admit_companion_control(
         &self,
         device_id: &str,
@@ -456,6 +462,9 @@ pub fn remote_method(method: PhoneMethod) -> Result<RemotePhoneMethod, PhoneErro
         PhoneMethod::PhoneBatch => RemotePhoneMethod::Batch,
         PhoneMethod::PhoneListApps => RemotePhoneMethod::ListApps,
         PhoneMethod::PhoneAssert => RemotePhoneMethod::Assert,
+        PhoneMethod::PhoneSyslog => RemotePhoneMethod::Syslog,
+        PhoneMethod::PhoneDnd => RemotePhoneMethod::Dnd,
+        PhoneMethod::PhoneVoiceover => RemotePhoneMethod::Voiceover,
         PhoneMethod::PhoneFillSecret | PhoneMethod::PhoneFillLogin => {
             return Err(PhoneError::not_sent(
                 "secret_fill_remote_refused",
@@ -474,6 +483,13 @@ pub fn remote_method(method: PhoneMethod) -> Result<RemotePhoneMethod, PhoneErro
             return Err(PhoneError::not_sent(
                 "remote_phone_unsupported",
                 "This phone gesture action runs only on the phone's own machine. Nothing was sent.",
+            ));
+        }
+        // Both give out or take a file of the phone's own machine, which this one cannot open.
+        PhoneMethod::PhoneRecord | PhoneMethod::PhoneFiles => {
+            return Err(PhoneError::not_sent(
+                "remote_phone_unsupported",
+                "phone.record and phone.files work with files of the phone's own machine; run them there. Nothing was sent.",
             ));
         }
         PhoneMethod::PhoneOpenUrl | PhoneMethod::PhoneClipboard => {
@@ -507,6 +523,9 @@ fn cell_method(method: RemotePhoneMethod) -> PhoneMethod {
         RemotePhoneMethod::Batch => PhoneMethod::PhoneBatch,
         RemotePhoneMethod::ListApps => PhoneMethod::PhoneListApps,
         RemotePhoneMethod::Assert => PhoneMethod::PhoneAssert,
+        RemotePhoneMethod::Syslog => PhoneMethod::PhoneSyslog,
+        RemotePhoneMethod::Dnd => PhoneMethod::PhoneDnd,
+        RemotePhoneMethod::Voiceover => PhoneMethod::PhoneVoiceover,
     }
 }
 
@@ -529,7 +548,11 @@ fn transport_error(failure: RemotePhoneTransportError, method: RemotePhoneMethod
             if !failure.sent
                 && matches!(
                     method,
-                    RemotePhoneMethod::ListApps | RemotePhoneMethod::Assert
+                    RemotePhoneMethod::ListApps
+                        | RemotePhoneMethod::Assert
+                        | RemotePhoneMethod::Syslog
+                        | RemotePhoneMethod::Dnd
+                        | RemotePhoneMethod::Voiceover
                 ) =>
         {
             "The phone's machine runs an older GOAT 2 without this call, or does not let this machine use its phones; nothing was sent."

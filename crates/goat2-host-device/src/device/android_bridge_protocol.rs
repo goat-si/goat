@@ -126,6 +126,27 @@ pub enum BridgeCommand {
         text: BridgeText,
         operation_id: String,
     },
+    /// The files the person shared with this computer.
+    FileList {},
+    FileRead {
+        id: String,
+        offset: u64,
+    },
+    FileRemove {
+        id: String,
+    },
+    /// One part of a file for the phone. The first part describes the whole file.
+    FilePut {
+        transfer_id: String,
+        offset: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sha256: Option<String>,
+        data_base64: String,
+    },
     ControlState {
         action: ControlAction,
     },
@@ -142,6 +163,8 @@ impl BridgeCommand {
                 | Self::Press { .. }
                 | Self::OpenApp { .. }
                 | Self::NotificationReply { .. }
+                | Self::FileRemove { .. }
+                | Self::FilePut { .. }
         )
     }
 }
@@ -257,6 +280,10 @@ const REFUSED_CODES: &[&str] = &[
     "conversation_changed",
     "notification_not_found",
     "reply_unavailable",
+    "screenshot_unsupported",
+    "screen_covered",
+    "file_not_found",
+    "file_rejected",
 ];
 /// The phone's refusals that can follow a partly performed action.
 const FAILED_CODES: &[&str] = &[
@@ -264,6 +291,7 @@ const FAILED_CODES: &[&str] = &[
     "input_failed",
     "screenshot_failed",
     "reply_failed",
+    "file_save_failed",
     "internal",
 ];
 
@@ -300,6 +328,11 @@ pub struct HealthResult {
     pub accessibility_disconnect_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notification_disconnect_reason: Option<String>,
+    /// None from a companion app that does not say. Then a picture is asked for as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshot_supported: Option<bool>,
+    #[serde(default)]
+    pub screen_covered: bool,
 }
 
 /// Why the phone can not show its screen or its notifications, as it says it.

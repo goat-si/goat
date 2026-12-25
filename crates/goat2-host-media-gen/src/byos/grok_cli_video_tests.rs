@@ -12,8 +12,9 @@ use tokio::sync::Mutex;
 
 use crate::byos::probe::ByosRuntime;
 use crate::byos::{CliCommandOutput, CliCommandSpec};
+use crate::context::MediaExecutionContext;
 use crate::providers::ProviderEndpoints;
-use crate::service::{MediaExecutionContext, MediaGenService};
+use crate::service::MediaGenService;
 
 const SAMPLE_MP4: &[u8] = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2mp41";
 
@@ -156,6 +157,7 @@ fn make_service_with_grok_home(
                 engine,
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                 bot_work_kind: None,
+                google_workspace_connectors: None,
             },
         )
         .unwrap();
@@ -192,6 +194,7 @@ fn thread_ctx(workspace: &Path) -> MediaExecutionContext {
         is_plan_mode: false,
         is_phone_caller: false,
         fenced: None,
+        may_receive: None,
     }
 }
 
