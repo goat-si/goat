@@ -1,0 +1,35 @@
+{
+  "homeFound": true,
+  "threads": [
+    {
+      "id": "019b7d00-0000-7000-8000-00000000000a",
+      "title": "Plan the importer",
+      "projectKey": "/work/app",
+      "archived": false,
+      "updatedAt": "2026-01-02T03:04:08.000Z",
+      "sizeBytes": 1258
+    }
+  ],
+  "projects": [
+    {
+      "key": "/work/app",
+      "title": "app",
+      "folder": "/work/app",
+      "exists": true,
+      "projectId": null
+    }
+  ],
+  "next": {
+    "updatedAt": "2026-01-02T03:04:08.000Z",
+    "id": "019b7d00-0000-7000-8000-00000000000b"
+  },
+  "alreadyImported": 4,
+  "recentlyDeleted": 0,
+  "leftOut": {
+    "subagents": 3,
+    "automated": 2,
+    "otherApps": 1,
+    "inGoat": 1,
+    "unreadable": 0
+  }
+}

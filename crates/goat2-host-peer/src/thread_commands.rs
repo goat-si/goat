@@ -46,6 +46,8 @@ pub enum ThreadCommandKind {
     Offload,
     /// delete_finished_threads: `ui_thread_control.delete_finished/1`, with ManageThreads like a delete.
     DeleteFinished,
+    /// set_thread_project: `ui_thread_control.set_project/1`, with ManageThreads.
+    SetProject,
     /// Person merge and fresh memory receipt reads.
     MergeReceipts,
     /// approve_worktree_script: `ui_thread_control.worktree_scripts/1`; the owner also needs the
@@ -69,6 +71,7 @@ impl ThreadCommandKind {
             Self::RemoteVault => Some(crate::peer::MESH_CAP_REMOTE_VAULT),
             Self::Offload => Some(crate::peer::MESH_CAP_UI_OFFLOAD),
             Self::DeleteFinished => Some(crate::peer::MESH_CAP_UI_DELETE_FINISHED),
+            Self::SetProject => Some(crate::peer::MESH_CAP_UI_SET_PROJECT),
             _ => None,
         }
     }
@@ -81,6 +84,7 @@ pub fn requires_manage_threads(frame: &ClientFrame) -> bool {
         ClientFrame::DeleteThread { .. }
             | ClientFrame::ArchiveThread { .. }
             | ClientFrame::SetThreadParent { .. }
+            | ClientFrame::SetThreadProject { .. }
             | ClientFrame::RemoveWorktree { .. }
             | ClientFrame::OffloadThread { .. }
             | ClientFrame::DeleteFinishedThreads { .. }
@@ -162,6 +166,9 @@ macro_rules! forwarded {
             ClientFrame::OffloadThread { machine: $bind, .. } => $body(ThreadCommandKind::Offload),
             ClientFrame::DeleteFinishedThreads { machine: $bind, .. } => {
                 $body(ThreadCommandKind::DeleteFinished)
+            }
+            ClientFrame::SetThreadProject { machine: $bind, .. } => {
+                $body(ThreadCommandKind::SetProject)
             }
             ClientFrame::ApproveWorktreeScript { machine: $bind, .. } => {
                 $body(ThreadCommandKind::WorktreeScript)
@@ -312,6 +319,10 @@ mod tests {
             (
                 serde_json::json!({"type":"delete_finished_threads","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"threads":[{"threadId":"a","seq":3}],"includeUnsaved":true}),
                 ThreadCommandKind::DeleteFinished,
+            ),
+            (
+                serde_json::json!({"type":"set_thread_project","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"projectId":null}),
+                ThreadCommandKind::SetProject,
             ),
             (
                 serde_json::json!({"type":"offload_thread","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"sourceNodeId":"mbp-hub"}),

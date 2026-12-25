@@ -126,13 +126,29 @@ internal data class BotMachine(
     val label: String,
     val profiles: Map<String, LiveBotProfile> = emptyMap(),
     val operate: Boolean = false,
+    /** The computer said what this phone may do ([operate]). */
+    val permissionsKnown: Boolean = false,
     val ready: Boolean = false,
     val error: String? = null,
     val subscription: String? = null,
     val models: Map<String, BotCreationModel> = emptyMap(),
+    /** The computer sent its [models], which may be none. */
+    val modelsKnown: Boolean = false,
     val didReset: Boolean = false,
     val resetAfterReady: Boolean = false,
-)
+) {
+    private val hasBotModel: Boolean get() = models.isNotEmpty() || profiles.values.any { it.entry.isMain && it.modelJson != null }
+
+    /** Null when a bot can be added here. */
+    val createBlock: BotCreateBlock?
+        get() = when {
+            !ready || !permissionsKnown -> BotCreateBlock.NOT_KNOWN
+            !operate -> BotCreateBlock.NO_PERMISSION
+            hasBotModel -> null
+            modelsKnown -> BotCreateBlock.NO_MODEL
+            else -> BotCreateBlock.NOT_KNOWN
+        }
+}
 
 /** A paired phone receives its local profiles on subscribe_cards, never local list_bots.
  * See packages/client-runtime/src/goat2/botMethods.ts:783-800. */
@@ -356,12 +372,12 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
             } else {
                 scopes != null && (0 until scopes.length()).any { scopes.optString(it) == "orchestration:operate" }
             }
-            publish(id, current.copy(operate = operate), workspaceChanged = false)
+            publish(id, current.copy(operate = operate, permissionsKnown = true), workspaceChanged = false)
             return
         }
         if (!frame.isNull("machine")) return
         if (type == "providers") {
-            publish(id, current.copy(models = botModels(frame)), workspaceChanged = false)
+            publish(id, current.copy(models = botModels(frame), modelsKnown = true), workspaceChanged = false)
             return
         }
         val sub = frame.string("subId") ?: return

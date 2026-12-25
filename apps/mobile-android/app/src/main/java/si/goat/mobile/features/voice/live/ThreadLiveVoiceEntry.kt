@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.storage.SecureSecretStore
@@ -249,7 +251,7 @@ internal fun LiveVoiceTriggerButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val label = if (isActive) "Open live voice" else "Start live voice"
+    val label = stringResource(if (isActive) R.string.b34_voice_open else R.string.b34_voice_start)
     val interactive = enabled || isActive
     val fill = if (interactive) colors.primary else colors.foregroundMuted
     Box(

@@ -54,6 +54,8 @@ pub enum RemoteMachineSurface {
     McpEdit,
     /// Settings > Providers > Codex hooks (`UiSettings`, [crate::peer::MESH_CAP_UI_REMOTE_CODEX_HOOKS]).
     CodexHooks,
+    /// Import from Codex (`UiSettings`, [crate::peer::MESH_CAP_UI_REMOTE_CODEX_IMPORT]).
+    CodexImport,
     WatchPolicy,
     /// Remote live access in Settings (`update_settings.remoteLiveAccess`, [goat2_contracts::LIVE_ACCESS_CAPABILITY]).
     LiveAccess,
@@ -129,6 +131,9 @@ impl RemoteMachineSurface {
             Self::CodexHooks => format!(
                 "{label} runs an older GOAT 2; update it to manage its Codex hooks from this machine"
             ),
+            Self::CodexImport => {
+                format!("{label} runs an older GOAT 2; update it to import its Codex conversations")
+            }
             Self::ProviderAccounts => format!(
                 "{label} runs an older GOAT 2; update it to change its provider accounts from this machine"
             ),
@@ -165,6 +170,7 @@ impl RemoteMachineSurface {
                 client.supports_ui_remote_skills_mcp && client.supports_ui_remote_mcp_edit
             }
             Self::CodexHooks => client.supports_ui_remote_codex_hooks,
+            Self::CodexImport => client.supports_ui_remote_codex_import,
             Self::WatchPolicy => client.supports_ui_watch_policy,
             Self::LiveAccess => client.supports_live_access,
             Self::ProviderFlows => client.supports_ui_remote_provider_flows,

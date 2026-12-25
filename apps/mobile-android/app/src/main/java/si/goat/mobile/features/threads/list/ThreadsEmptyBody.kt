@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -280,7 +281,7 @@ private fun localizedCatalogEmptyTitle(state: ThreadsEmptyState): String = when 
 
 @Composable
 private fun localizedCatalogEmptyDetail(state: ThreadsEmptyState): String {
-    state.customErrorDetail?.let { return it }
+    state.customErrorDetail?.let { return appCopy().phrase(it) }
     return when (state.kind) {
         ThreadsEmptyStateKind.LOADING_ENVIRONMENTS -> stringResource(R.string.threads_empty_loading_envs_detail)
         ThreadsEmptyStateKind.CONNECT_YOUR_HUB -> stringResource(R.string.threads_empty_connect_hub_detail)

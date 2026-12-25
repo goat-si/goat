@@ -160,5 +160,6 @@
         <item>新消息</item>
         <item>正在启动</item>
         <item>正在启动 {0}</item>
+        <item>提供商未说明此上限何时重置。</item>
     </string-array>
 </resources>

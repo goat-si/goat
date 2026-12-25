@@ -100,8 +100,9 @@ pub trait ProjectThreads {
     /// Every thread of the project that is not deleted, archived ones included, newest first (v1: "a
     /// source deleted while its fork lives keeps the pages that fork shows", ProjectService.ts:600).
     fn thread_ids(&self, project_id: &ProjectId) -> Result<Vec<ThreadId>, String>;
-    /// Delete one thread durably; refused while it runs (PRD part5/projects.md section 4).
-    fn delete_thread(&self, thread_id: &ThreadId) -> Result<(), String>;
+    /// Delete one thread durably; refused while it runs (PRD part5/projects.md section 4). A thread
+    /// that moved out of `project_id` since it was listed is left alone.
+    fn delete_thread(&self, project_id: &ProjectId, thread_id: &ThreadId) -> Result<(), String>;
 }
 
 #[derive(Debug, Clone)]

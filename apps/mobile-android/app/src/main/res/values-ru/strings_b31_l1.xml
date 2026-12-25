@@ -160,5 +160,6 @@
         <item>Новые сообщения</item>
         <item>Запуск</item>
         <item>Запуск: {0}</item>
+        <item>Провайдер не сообщил, когда этот лимит сбросится.</item>
     </string-array>
 </resources>

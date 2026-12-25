@@ -1108,6 +1108,10 @@
         <item>“{0}” is deleted on its machine. Only its machine can restore it, from its Recently deleted list if it keeps one.</item>
         <item>{0} is reached only through {1}, so it goes too, with its drafts and unsent messages.</item>
         <item>{0} are reached only through {1}, so they go too, with their drafts and unsent messages.</item>
+        <item>No supported repository origin found.</item>
+        <item>repository origin unavailable</item>
+        <item>Host revoked this device. Pair again.</item>
+        <item>No paired host is connected.</item>
     </string-array>
     <string-array name="b29_copy_text">
         <item>* if billed at full API rate</item>
@@ -2197,5 +2201,9 @@
         <item>“{0}” is deleted on its machine. Only its machine can restore it, from its Recently deleted list if it keeps one.</item>
         <item>{0} is reached only through {1}, so it goes too, with its drafts and unsent messages.</item>
         <item>{0} are reached only through {1}, so they go too, with their drafts and unsent messages.</item>
+        <item>No supported repository origin found.</item>
+        <item>repository origin unavailable</item>
+        <item>Host revoked this device. Pair again.</item>
+        <item>No paired host is connected.</item>
     </string-array>
 </resources>

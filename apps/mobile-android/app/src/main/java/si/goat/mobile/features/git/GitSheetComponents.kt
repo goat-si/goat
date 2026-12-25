@@ -165,7 +165,7 @@ internal fun GitModalSheetHeader(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
-    closeLabel: String = "Close",
+    closeLabel: String = stringResource(R.string.action_close),
     showGrabber: Boolean = false,
     trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {

@@ -14,6 +14,8 @@ import si.goat.mobile.features.prs.data.PullRequestState
 data class PullRequestListEmptyState(
     val title: String,
     val detail: String,
+    /** The list could not be read, so asking again can help. */
+    val canRetry: Boolean = false,
 )
 
 /** Quick action row in a PR row's long-press context menu (`usePullRequestListActions.ts:169-216`). */
@@ -126,7 +128,7 @@ object PullRequestListActions {
             else ->
                 "Add an environment in Settings to browse its pull requests."
         }
-        return PullRequestListEmptyState(title = title, detail = detail)
+        return PullRequestListEmptyState(title = title, detail = detail, canRetry = emptyError != null)
     }
 
     fun actionLabel(action: PullRequestAction, terminology: ChangeRequestTerminology): String {

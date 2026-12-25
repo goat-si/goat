@@ -1,0 +1,9 @@
+{
+  "type": "import_codex_threads",
+  "reqId": "r",
+  "clientRequestId": "key",
+  "threadIds": [
+    "019b7d00-0000-7000-8000-00000000000a",
+    "019b7d00-0000-7000-8000-00000000000b"
+  ]
+}
