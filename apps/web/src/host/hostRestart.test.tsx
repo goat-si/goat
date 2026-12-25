@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // What a signed-in person typed or sent stays through a host restart (a new token and port each time) and a draft
 // also through an app quit, and none of it ever crosses to another account, a signed-out host or a refused device.
-import { act, type ReactNode } from "react";
+import { act, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openWindow, renderer, RestartableHost, type AccountAnswer, type Renderer } from "./hostRestart.test-utils.tsx";
 
@@ -383,6 +383,34 @@ describe("an open question's answer and the message set aside for it", () => {
     expect(localStorage.getItem("goat2:composer-drafts:v1")).not.toContain("the staging cache");
   });
 
+  it("join an answer typed while the account was not confirmed, and no window shows the earlier one before that", async () => {
+    host.start();
+    const app = await asked(await renderer());
+    await app.input("the message I was writing");
+    const answered = ask();
+    host.stop();
+    host.start();
+    await app.pass(2_000);
+    await app.input("the staging cache");
+    // The new endpoint is there at once: no moment without a host puts the message back first.
+    host.account = "network-error";
+    host.start();
+    await app.pass(2_000);
+    expect(app.asking()).toBe(true);
+    expect(app.field()?.value).toBe("");
+    await app.input("or the shared one");
+    host.account = "owner";
+    await app.pass(15_000);
+    expect(app.asking()).toBe(true);
+    expect(app.field()?.value).toBe("the staging cache\n\nor the shared one");
+    answered();
+    host.stop();
+    host.start();
+    await app.pass(2_000);
+    expect(app.asking()).toBe(false);
+    expect(app.field()?.value).toBe("the message I was writing");
+  });
+
   it("are not shown to another account", async () => {
     host.start();
     ask();
@@ -547,5 +575,72 @@ describe("while nobody has said whose account it is", () => {
     host.start();
     await app.pass(2_000);
     expect(app.field()?.value).toBe("");
+  });
+});
+describe("thread popouts and a second window", () => {
+  const REF = { threadId: THREAD, machineId: null };
+  /** The main window with a popout of the thread beside it, each its own renderer on one disk. */
+  async function twoWindows() {
+    host.start();
+    let closed: ((ref: typeof REF) => void) | undefined;
+    const open_: Array<typeof REF> = [REF];
+    const bridge = { open: vi.fn(), close: vi.fn(), dock: vi.fn(), list: async () => [...open_], onClosed: (listener: typeof closed) => { closed = listener; return () => { closed = undefined; }; } };
+    const mainModules = await renderer();
+    function Adoption() {
+      const client = mainModules.provider.useClient();
+      useEffect(() => mainModules.popouts.startThreadPopoutOutboxAdoption(client, bridge as never), [client]);
+      return null;
+    }
+    const main = await editor(mainModules, { children: <Adoption /> });
+    const popoutModules = await renderer();
+    const popout = await editor(popoutModules, { path: "/popout/thread/" + THREAD });
+    return { main, popout, closePopout: () => { popout.close(); open_.length = 0; act(() => closed?.(REF)); } };
+  }
+
+  it("lets the popout send its own message once after a restart, not the main window", async () => {
+    const { main, popout } = await twoWindows();
+    host.stop();
+    await main.pass();
+    await popout.send("from the popout");
+    await main.send("from the main window");
+    host.start();
+    await main.pass(3_000);
+    expect(host.inputs.map((input) => input.text).sort()).toEqual(["from the main window", "from the popout"]);
+    expect(main.waiting()).toEqual([]);
+    expect(popout.waiting()).toEqual([]);
+  });
+
+  it("hands the main window what a popout still had when it closed before its account was confirmed again", async () => {
+    const { main, popout, closePopout } = await twoWindows();
+    host.stop();
+    await main.pass();
+    await popout.send("from the popout");
+    host.account = "starting";
+    host.start();
+    await main.pass(1_000);
+    closePopout();
+    expect(host.inputs).toEqual([]);
+    host.account = "owner";
+    await main.pass(20_000);
+    expect(host.inputs.map((input) => input.text)).toEqual(["from the popout"]);
+    expect(JSON.stringify(localStorage)).not.toContain("from the popout");
+  });
+
+  it("keeps the newer text of one window and the other window's drafts through a restart", async () => {
+    const { main, popout } = await twoWindows();
+    const KEY = "goat2:composer-drafts:v1";
+    const written = () => act(() => { window.dispatchEvent(new Event("pagehide")); window.dispatchEvent(new StorageEvent("storage", { key: KEY, newValue: localStorage.getItem(KEY), storageArea: localStorage })); });
+    popout.type("typed in the popout");
+    written();
+    expect(main.field()?.value).toBe("typed in the popout");
+    host.stop();
+    host.start();
+    await main.pass(2_000);
+    expect(main.key()).toBe(popout.key());
+    main.type("newer, typed in the main window");
+    expect(main.field()?.value).toBe("newer, typed in the main window");
+    written();
+    expect(popout.field()?.value).toBe("newer, typed in the main window");
+    expect(localStorage.getItem(KEY)).toContain("newer, typed in the main window");
   });
 });

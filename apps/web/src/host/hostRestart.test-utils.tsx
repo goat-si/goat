@@ -46,7 +46,7 @@ export class RestartableHost {
       constructor() {
         host.sockets.add(this);
         this.fake = new FakeHost(host.world, { connect: "never", startDelayMs: 60_000 });
-        if (host.uploads) this.fake.enableComposerAttachments();
+        if (host.uploads) host.takeUploads(this.fake);
         this.fake.onFrame((frame: HostFrame) => { if (this.readyState === 1 && !this.muted) this.onmessage?.({ data: JSON.stringify(frame) }); });
         setTimeout(() => {
           if (this.readyState !== 0) return;
@@ -84,6 +84,14 @@ export class RestartableHost {
   }
 
   accountAsked(): void {}
+
+  /** The demo host takes uploads on the page's own origin only. */
+  private takeUploads(fake: FakeHost) {
+    fake.enableComposerAttachments();
+    vi.stubGlobal("XMLHttpRequest", class extends window.XMLHttpRequest {
+      override open(method: string, url: string | URL) { super.open(method, String(url).replace(/^http:\/\/127\.0\.0\.1:\d+/, window.location.origin), true); }
+    });
+  }
 
   /** The account store's fetch. */
   readonly accountFetch: typeof fetch = async () => {
