@@ -53,6 +53,9 @@ removes the saved one (AUDIT-PreLaunch-4, P1-1).
   with a test each. Round 2 at `23e5409931e`: 1 P1 (a live call sent words to a chat provider nobody agreed to), fixed with a test. Round 3 at
   `137050c6374`: PASS, 0 P0 and 0 P1. Its voice findings are fixed after it: no microphone for a phone that was locked during the check, the old session ends before a move is checked, and
   a provider set up during a call is named first.
+- At `e76236b7bff`: `swift build --build-tests` with 0 warnings, and the library builds for the iOS device SDK with 0 warnings. `swift test` without the three hanging link tests of
+  `Build26NewTaskListInboxTests`: 7,083 XCTest tests, 94 skipped, 0 failures. Of 904 Swift Testing tests one failed in that run,
+  `SettingsProviderDraftRaceTests.olderResponsePreservesNewInteractionDraft`, which waits two seconds for a stream and ran at a load average of 201. All 904 passed in three reruns.
 - `POST /v1/reports` was checked with an invalid category (400 `invalid_category`). No real report was sent to production.
 - `node scripts/check-native-mobile-ratchets.ts --ios` and `node scripts/check-discipline.ts`: 0 findings.
 
