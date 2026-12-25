@@ -396,6 +396,45 @@ fn every_spelling_of_a_guarded_path_and_program_counts() {
     }
 }
 
+/// Where the core utilities are one file, "/bin/rm" is a link itself and only its own name says what it does.
+#[cfg(unix)]
+#[test]
+fn a_link_counts_by_every_name_on_its_way() {
+    let folder = tempfile::tempdir().unwrap();
+    let at = |name: &str| folder.path().join(name);
+    std::fs::create_dir_all(at("bin")).unwrap();
+    std::fs::create_dir_all(at("lib/rm")).unwrap();
+    std::fs::write(at("lib/coreutils"), "").unwrap();
+    std::fs::write(at("lib/rm/other"), "").unwrap();
+    for (link, target) in [
+        ("bin/rm", "../lib/coreutils"),
+        ("bin/ls", "../lib/coreutils"),
+        ("tool", "bin/rm"),
+        ("again", "tool"),
+        ("list", "bin/ls"),
+        ("folder", "lib/rm"),
+    ] {
+        std::os::unix::fs::symlink(target, at(link)).unwrap();
+    }
+    let policy: ShellPolicy = serde_json::from_value(serde_json::json!({
+        "rules": [{"program": "rm", "decision": "deny"}],
+    }))
+    .unwrap();
+    let wrapped = format!("env {} x", at("tool").display());
+    for (script, wanted) in [
+        ("./bin/rm x", Deny),
+        ("./tool x", Deny),
+        ("./again x", Deny),
+        (wrapped.as_str(), Deny),
+        ("./list x", Allow),
+        // A folder on the way is no program.
+        ("./folder/other x", Allow),
+    ] {
+        let verdict = policy.judge_script(script, Some(folder.path()), Allow);
+        assert_eq!(verdict.decision, wanted, "{script:?}");
+    }
+}
+
 #[test]
 fn a_rule_whose_own_path_is_not_certain_matches_nothing_for_sure() {
     let policy: ShellPolicy = serde_json::from_value(serde_json::json!({

@@ -768,6 +768,30 @@ macro_rules! client_frame_providers_bots {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// mark_read for many threads of one machine at once (host_status markReadMany). The threads are
+            /// marked in one step and their cards go out together. A thread that is gone fails alone, in
+            /// value.markReadMany.failed. A repeated thread keeps its highest seq.
+            MarkReadMany {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                /// Machine that owns the threads; omitted for this host. This host answers remote_outdated,
+                /// with nothing sent, when that machine does not take the batch: send single mark_read then.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+                #[serde(deserialize_with = "crate::read_marks::bounded_read_marks")]
+                #[schemars(length(min = 1, max = 500))]
+                entries: Vec<crate::ReadMark>,
+            },
             /// Rereads detail every time, never cached; a readable subagent transcript may add reply-only subagentActivity.
             GetTurnItem {
                 #[serde(deserialize_with = "client_frame_id")]

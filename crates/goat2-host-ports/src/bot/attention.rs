@@ -5,9 +5,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use goat2_contracts::{LogEvent, LogLine, ThreadCard, ThreadId};
+use goat2_contracts::{
+    LogEvent, LogLine, MarkReadManyResult, ReadMark, ReadMarkFailure, ThreadCard, ThreadId,
+};
 use serde_json::{Map, Value};
 
+use crate::api::{CommandValue, Reason, command_error};
 use crate::store::ThreadStore;
 use crate::thread_rules as rules;
 
@@ -394,20 +397,95 @@ pub fn refresh_snapshots_with(attention: &Mutex<Attention>, threads: Vec<ThreadI
     a.pending_notify.notify_one();
 }
 
-/// Advance the read mark and clear wakes / expired snooze state for `mark_read`. Returns whether
-/// the stored read mark advanced.
-pub fn advance_read_mark(
+/// One mark per thread, in the order first named, each with the highest seq asked for.
+pub fn merge_read_marks(marks: Vec<ReadMark>) -> Vec<ReadMark> {
+    let mut at: HashMap<ThreadId, usize> = HashMap::with_capacity(marks.len());
+    let mut merged: Vec<ReadMark> = Vec::with_capacity(marks.len());
+    for mark in marks {
+        if let Some(&i) = at.get(&mark.thread_id) {
+            merged[i].seq = merged[i].seq.max(mark.seq);
+        } else {
+            at.insert(mark.thread_id.clone(), merged.len());
+            merged.push(mark);
+        }
+    }
+    merged
+}
+
+/// The `mark_read_many` answer: the threads that were gone, each with `mark_read`'s refusal.
+pub fn marked_value(missing: Vec<ThreadId>) -> CommandValue {
+    let refusal = command_error(Reason::ThreadNotFound, "thread not found");
+    let failed = missing
+        .into_iter()
+        .map(|thread_id| ReadMarkFailure {
+            thread_id,
+            code: refusal.code,
+            reason: refusal.reason.clone(),
+        })
+        .collect();
+    CommandValue {
+        mark_read_many: Some(Box::new(MarkReadManyResult { failed })),
+        ..Default::default()
+    }
+}
+
+/// Advances the marks of the threads this host has under one attention lock, so the writer wakes
+/// once for all of them. Returns each card with whether its stored mark advanced, and the threads
+/// that are gone.
+pub fn mark_found(
     data_dir: &Path,
     attention: &Mutex<Attention>,
-    thread: &ThreadId,
-    card: &ThreadCard,
-    last: u64,
-    seq: u64,
-) -> bool {
-    let mut a = attention.lock().expect("attention");
-    load_at(data_dir, &mut a);
+    store: &dyn ThreadStore,
+    marks: Vec<ReadMark>,
+) -> (Vec<(ThreadCard, bool)>, Vec<ThreadId>) {
+    let last = |card: &ThreadCard| store.last_seq(&card.id).unwrap_or(card.applied_seq);
+    mark_found_by(data_dir, attention, &|id| store.card(id), &last, marks)
+}
+
+/// [mark_found] with its two reads of the store passed in.
+fn mark_found_by(
+    data_dir: &Path,
+    attention: &Mutex<Attention>,
+    card_of: &dyn Fn(&ThreadId) -> Option<ThreadCard>,
+    last_seq: &dyn Fn(&ThreadCard) -> u64,
+    marks: Vec<ReadMark>,
+) -> (Vec<(ThreadCard, bool)>, Vec<ThreadId>) {
+    let (mut found, mut missing) = (Vec::with_capacity(marks.len()), Vec::new());
+    for mark in merge_read_marks(marks) {
+        match card_of(&mark.thread_id) {
+            Some(card) => {
+                let last = last_seq(&card);
+                found.push((card, mark.seq.min(last)));
+            }
+            None => missing.push(mark.thread_id),
+        }
+    }
+    let marked: Vec<_> = {
+        let mut a = attention.lock().expect("attention");
+        load_at(data_dir, &mut a);
+        let advance = |(card, seq): (ThreadCard, u64)| {
+            let advanced = advance_read_mark(&mut a, &card, seq);
+            (card, advanced)
+        };
+        found.into_iter().map(advance).collect()
+    };
+    // A thread deleted since it was read has already been forgotten: drop the mark made after that.
+    let (kept, gone): (Vec<_>, Vec<_>) = marked
+        .into_iter()
+        .partition(|(card, _)| card_of(&card.id).is_some());
+    for (card, _) in gone {
+        forget_with(data_dir, attention, &card.id);
+        missing.push(card.id);
+    }
+    (kept, missing)
+}
+
+/// Advance the read mark and clear wakes / expired snooze state for `mark_read`. Returns whether
+/// the stored read mark advanced.
+fn advance_read_mark(a: &mut Attention, card: &ThreadCard, seq: u64) -> bool {
+    let thread = &card.id;
     let mark = a.read.entry(thread.clone()).or_insert(0);
-    let next = (*mark).max(seq.min(last));
+    let next = (*mark).max(seq);
     let advanced = next != *mark;
     if advanced {
         *mark = next;
@@ -482,3 +560,7 @@ pub fn stored_marks(data_dir: &Path) -> HashMap<String, u64> {
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+#[path = "attention_tests.rs"]
+mod tests;

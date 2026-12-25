@@ -451,9 +451,12 @@ impl Feed {
                         .card_frame(&self.tx, &self.sub_id, served, &card);
                 }
             }
-            CardUpdate::Refreshed(card) => {
-                if self.seen.has(&card.id, card.card_seq) {
-                    let served = self.host.serve_card((*card).clone());
+            update @ (CardUpdate::Refreshed(_) | CardUpdate::RefreshedMany(_)) => {
+                for card in update.cards() {
+                    if !self.seen.has(&card.id, card.card_seq) {
+                        continue;
+                    }
+                    let served = self.host.serve_card((**card).clone());
                     let shown = self.shown.is_shown(None, &card.id);
                     if shown || card_is_urgent(&served) {
                         if !shown {
@@ -461,8 +464,7 @@ impl Feed {
                             self.owners_due.push(card.id.clone());
                             self.rows_soon();
                         }
-                        self.client
-                            .card_frame(&self.tx, &self.sub_id, served, &card);
+                        self.client.card_frame(&self.tx, &self.sub_id, served, card);
                     }
                 }
             }

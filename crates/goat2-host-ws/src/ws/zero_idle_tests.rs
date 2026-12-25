@@ -578,3 +578,25 @@ async fn only_threads_the_client_was_sent_are_told_as_removed() {
     let got = until_type(&mut ws, "card_removed").await;
     assert_eq!(got.last().unwrap().0["threadId"], "run1", "{got:?}");
 }
+
+#[tokio::test]
+async fn cards_refreshed_together_reach_a_client_that_was_sent_them() {
+    let (_dir, host, url) = push_host().await;
+    seed(&host);
+    let mut ws = connect(&url).await;
+    let first = subscribe(&mut ws, None, zero("z", 5)).await;
+    let sent = card_ids(&first);
+    let (a, b) = ("run0".to_owned(), "run2".to_owned());
+    assert!(sent.contains(&a) && sent.contains(&b) && !sent.contains(&"c0001".to_owned()));
+    // mark_read_many publishes all of its cards in one update
+    let store = host.store();
+    let card = |id: &str| Arc::new(store.card(&id.into()).unwrap());
+    host.cards
+        .send(CardUpdate::RefreshedMany(
+            vec![card(&a), card("c0001"), card(&b)].into(),
+        ))
+        .unwrap();
+    let mut got = card_ids(&until_type(&mut ws, "card_changed").await);
+    got.extend(card_ids(&until_type(&mut ws, "card_changed").await));
+    assert_eq!(got, [a, b]);
+}

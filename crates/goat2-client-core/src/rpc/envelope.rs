@@ -30,6 +30,10 @@ use thiserror::Error;
 const RESERVED_ENVELOPE_KEYS: &[&str] = &["type", "reqId", "clientRequestId", "subId"];
 const THREAD_ID_FIELDS: &[&str] = &["threadId", "targetThreadId", "parentThreadId", "sideChatOf"];
 
+fn is_unparsed_remote_id(id: &str) -> bool {
+    js_trim(id).starts_with(REMOTE_MACHINE_ID_PREFIX) || parse_remote_thread_id(id).is_some()
+}
+
 /// Validated, serialized Host WS routed RPC envelope ready to transmit over `transport_env_id`.
 ///
 /// `Debug` redacts `payload_json` so application payloads never leak into logs.
@@ -265,12 +269,18 @@ pub fn build_routed_rpc_envelope_with_gates(
                     reason: format!("params_json.{field} must be a string"),
                 });
             };
-            if js_trim(tid).starts_with(REMOTE_MACHINE_ID_PREFIX)
-                || parse_remote_thread_id(tid).is_some()
-            {
+            if is_unparsed_remote_id(tid) {
                 return Err(RoutedRpcError::UnparsedRemoteThreadId);
             }
         }
+    }
+    // mark_read_many names its threads in entries.
+    let entries = obj.get("entries").and_then(Value::as_array);
+    if entries.into_iter().flatten().any(|entry| {
+        let id = entry.get("threadId").and_then(Value::as_str);
+        id.is_some_and(is_unparsed_remote_id)
+    }) {
+        return Err(RoutedRpcError::UnparsedRemoteThreadId);
     }
 
     let cleaned_target_name =

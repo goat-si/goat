@@ -210,6 +210,20 @@ Matching v1 `.github/workflows/goat-nightly.yml:9-15`, stable promotion builds f
 2. **Manual dispatch (`workflow_dispatch`) — active once `goat2` is the default branch**:
    Per [GitHub Docs: Events that trigger workflows — `workflow_dispatch`](https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#workflow_dispatch), `workflow_dispatch` only triggers workflows present on the repository's default branch (`dev`). Inputs include `sha`, `channel`, `version`, `nightly_tag`, `publish`, and `highlights`.
 
+## Release Input Preflight
+
+The first step of `prepare` runs `scripts/release/release-input-preflight.sh`. Within seconds it names everything that is
+wrong with the tag or the dispatch inputs, all at once:
+
+- the tag or version does not fit its channel, or a nightly names a day that does not exist
+- `channel`, `stage`, `publish`, `sha` or `nightly_tag` has a wrong value
+- `stage: rc`, `nightly_tag` or `hotfix_override` is given for a nightly, or the override is under 8 characters. Earlier
+  runs ignored `stage` and the override there
+- the run would publish, but `GOAT2_RELEASES_PUBLISH` is not `true`, or stable releases are on hold
+- the commit is not on `goat2`. If GitHub does not answer within 3 seconds, the next step decides
+
+The gates below still run after it and are the final word.
+
 ## Required Release Gates
 
 Both `scripts/goat2-release.ts` (before tagging) and the hosted `ubuntu-24.04` `prepare` job (before scheduling any build runner) enforce gates fail-closed with no bypass flag:
@@ -233,6 +247,20 @@ Both `scripts/goat2-release.ts` (before tagging) and the hosted `ubuntu-24.04` `
    - Repository variable `GOAT2_STABLE_HOLD` is not `'true'`.
    - Zero open issues labeled `release-blocker` on `goat-si/goat` (PRs excluded).
 5. **No tag collision**: The target tag does not exist locally, on `origin`, or as a published release on `goat-si/goat2-releases`.
+
+## Host Binary Size
+
+`goat2-host` and `goat2` are built for size on every OS (`[profile.release.package.goat2-host]` in `Cargo.toml`). Dev and test
+builds and the crates below them are not. `scripts/release/host-size-budget.json` holds a ceiling in bytes for both
+binaries on each release target.
+
+- Each release leg compares its binaries with the ceilings. A nightly over one fails. A stable build only warns, because
+  it rebuilds a commit that a nightly already passed.
+- Ceilings only go down. After a nightly with smaller binaries, lower them from its server archive:
+  `node scripts/release/host-size.ts check --target linux-x64 --bin-dir <folder> --tighten` sets each to the size plus 3%.
+- To raise or remove one, add `Host-Size-Raise: <target>/<binary>: <reason>` to a commit message or the pull request
+  text, for example `Host-Size-Raise: linux-x64/goat2-host: speech engine linked in`. Repo Hygiene refuses it otherwise.
+  Keep the line in the squash commit message: the run after the merge reads only commits.
 
 ## Repository Variables, Secrets, and Hardening (`goat-si/goat`)
 

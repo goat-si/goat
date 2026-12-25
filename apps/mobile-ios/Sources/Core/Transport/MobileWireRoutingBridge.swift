@@ -108,6 +108,10 @@ enum MobileWireRoutingBridge {
         #endif
     }
 
+    private static func isUnparsedRemoteID(_ id: String) -> Bool {
+        parseRemoteThreadID(id) != nil || id.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("goat2-remote:")
+    }
+
     static func parseRemoteThreadID(_ threadID: String) -> (nodeID: String, rawThreadID: String)? {
         #if canImport(GoatClientCore)
         return GoatClientCore.wireParseRemoteThreadId(threadId: threadID).map { ($0.machineNodeId, $0.rawThreadId) }
@@ -451,10 +455,12 @@ enum MobileWireRoutingBridge {
         for field in ["threadId", "targetThreadId", "parentThreadId", "sideChatOf"] {
             if let val = obj[field], !(val is NSNull) {
                 guard let tid = val as? String else { throw MobileWireRoutedRpcError.invalidParamsJSON(reason: "params_json.\(field) must be a string") }
-                if parseRemoteThreadID(tid) != nil || tid.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("goat2-remote:") {
-                    throw MobileWireRoutedRpcError.unparsedRemoteThreadID
-                }
+                if isUnparsedRemoteID(tid) { throw MobileWireRoutedRpcError.unparsedRemoteThreadID }
             }
+        }
+        // mark_read_many names its threads in entries.
+        for entry in obj["entries"] as? [[String: Any]] ?? [] {
+            if let tid = entry["threadId"] as? String, isUnparsedRemoteID(tid) { throw MobileWireRoutedRpcError.unparsedRemoteThreadID }
         }
         let isRemote = (target != transport), support = classifyClientFrameMachineSupport(method)
         let headerKind = fallbackWireHeaderKind(for: method)
@@ -619,7 +625,7 @@ enum MobileWireRoutingBridge {
         "change_thread", "rename_thread", "regenerate_thread_title", "archive_thread", "delete_thread", "settle_thread",
         "unsettle_thread", "snooze_thread", "unsnooze_thread", "set_auto_settle", "pin_thread", "unpin_thread",
         "reorder_pinned_thread", "set_thread_parent", "fork_thread", "merge_back", "create_side_chat", "pre_compact_fork",
-        "retry_thread", "mark_read", "goal_control", "persistence_control", "create_asset_url", "stop_computer_use",
+        "retry_thread", "mark_read", "mark_read_many", "goal_control", "persistence_control", "create_asset_url", "stop_computer_use",
         "open_machine", "get_machine_new_thread_options", "set_machine_interest", "board_action", "list_bots", "query_usage",
         "subscribe_board", "unsubscribe_board", "subscribe_thread", "subscribe_terminal", "subscribe_workspace", "subscribe_pull_request",
         "subscribe_vcs_status", "subscribe_vcs_branch", "subscribe_preview_frames",

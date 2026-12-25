@@ -3260,6 +3260,26 @@ export const client_frame__mark_read = {
   "type": "mark_read"
 } satisfies ClientFrame;
 
+export const client_frame__mark_read_many = {
+  "clientRequestId": "c",
+  "entries": [
+    {
+      "seq": 3,
+      "threadId": "t1"
+    },
+    {
+      "seq": 9,
+      "threadId": "t2"
+    }
+  ],
+  "machine": {
+    "name": "peer-b",
+    "nodeId": "peer-b"
+  },
+  "reqId": "r",
+  "type": "mark_read_many"
+} satisfies ClientFrame;
+
 export const client_frame__mcp_app_request_call_tool = {
   "clientRequestId": "c",
   "itemId": "i",
@@ -8571,6 +8591,23 @@ export const host_frame__command_result_list_refs_not_repo = {
       "nextCursor": null,
       "refs": [],
       "totalCount": 0
+    }
+  }
+} satisfies HostFrame;
+
+export const host_frame__command_result_mark_read_many = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "markReadMany": {
+      "failed": [
+        {
+          "code": "not_found",
+          "reason": "thread_not_found",
+          "threadId": "gone"
+        }
+      ]
     }
   }
 } satisfies HostFrame;

@@ -381,6 +381,9 @@ impl ClientFrame {
             | Self::MarkGroupRead {
                 client_request_id, ..
             }
+            | Self::MarkReadMany {
+                client_request_id, ..
+            }
             | Self::GetTurnItem {
                 client_request_id, ..
             }

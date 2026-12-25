@@ -63,7 +63,6 @@ import type { GitStatusResult } from "./GitStatusResult.ts";
 import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
 import type { GoalControlResult } from "./GoalControlResult.ts";
 import type { Goat1ImportReport } from "./Goat1ImportReport.ts";
-import type { GroupReadResult } from "./GroupReadResult.ts";
 import type { HandoffTakeOverResult } from "./HandoffTakeOverResult.ts";
 import type { InputId } from "./InputId.ts";
 import type { IssueCommentPage } from "./IssueCommentPage.ts";
@@ -81,6 +80,7 @@ import type { MachineInvite } from "./MachineInvite.ts";
 import type { MachineJoinResult } from "./MachineJoinResult.ts";
 import type { MachineNewThreadOptions } from "./MachineNewThreadOptions.ts";
 import type { ManagedSecretEntry } from "./ManagedSecretEntry.ts";
+import type { MarkReadManyResult } from "./MarkReadManyResult.ts";
 import type { McpAppCallToolResult } from "./McpAppCallToolResult.ts";
 import type { McpAppReadResourceResult } from "./McpAppReadResourceResult.ts";
 import type { McpAppToolInfo } from "./McpAppToolInfo.ts";
@@ -837,6 +837,6 @@ threadOffload?: ThreadOffloadResult,
  */
 cloudAgent?: CloudAgentResult,
 /**
- * Result of `mark_group_read`.
+ * Result of mark_read_many.
  */
-groupRead?: GroupReadResult, };
+markReadMany?: MarkReadManyResult, };

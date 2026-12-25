@@ -167,7 +167,7 @@ type GroupRollupSummary = {
   `clientRequestId`.
 - The request is idempotent within one epoch. An offline or older machine answers `remote_unreachable` or
   `remote_outdated`.
-- There is no `mark_read_many`. Use `mark_group_read` for a group and `mark_read` for single threads.
+- For threads that are not one whole group, use `mark_read_many` (#7336) or `mark_read`. Both move the group counts too.
 
 ## Test plan
 
