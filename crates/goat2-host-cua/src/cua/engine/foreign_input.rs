@@ -68,7 +68,22 @@ impl ForeignInputs {
     /// Records a finished read of the window `bound` now shows.
     pub(super) fn note_read(&mut self, thread: &ThreadId, bound: &mut BoundWindow, read: SeenRead) {
         let now = self.count;
-        let key = (thread.clone(), bound.pid, bound.window_id);
+        match &read {
+            SeenRead::Tree => bound.tree_seen_at = Some(now),
+            SeenRead::PartOfTree => {
+                bound.tree_seen_at.get_or_insert(now);
+            }
+            SeenRead::Picture(Some(region)) => {
+                bound.pictures_seen_at.insert(region.clone(), now);
+            }
+            SeenRead::Picture(None) | SeenRead::Found(_) => {}
+        }
+        self.note_window(thread, bound.pid, bound.window_id, read);
+    }
+
+    fn note_window(&mut self, thread: &ThreadId, pid: u64, window: u64, read: SeenRead) {
+        let now = self.count;
+        let key = (thread.clone(), pid, window);
         if self.seen.len() >= MAX_READS && !self.seen.contains_key(&key) {
             // The longest unseen window goes first.
             let oldest = self
@@ -82,20 +97,11 @@ impl ForeignInputs {
         }
         let seen = self.seen.entry(key).or_default();
         match read {
-            SeenRead::Tree => {
-                seen.tree = Some(now);
-                bound.tree_seen_at = Some(now);
-            }
+            SeenRead::Tree => seen.tree = Some(now),
             SeenRead::PartOfTree => {
                 seen.tree.get_or_insert(now);
-                bound.tree_seen_at.get_or_insert(now);
             }
-            SeenRead::Picture(region) => {
-                seen.picture = Some(now);
-                if let Some(region) = region {
-                    bound.pictures_seen_at.insert(region, now);
-                }
-            }
+            SeenRead::Picture(_) => seen.picture = Some(now),
             SeenRead::Found(points) => seen.found = Some((now, points)),
         }
     }
@@ -119,12 +125,14 @@ impl ForeignInputs {
         let old = |seen: Option<u64>| seen.is_some_and(|at| at < others);
         let seen = self.seen.get(&(thread.clone(), bound.pid, bound.window_id));
         let stale = match relies_on(args) {
-            Reliance::Tree(point) => {
+            Reliance::Element => old(bound.tree_seen_at),
+            // The thread may have the point from an earlier binding of this window.
+            Reliance::WindowPoint(point) => {
                 let found = point.is_some_and(|point| {
                     seen.and_then(|seen| seen.found.as_ref())
                         .is_some_and(|(at, points)| *at >= others && points.contains(&point))
                 });
-                !found && old(bound.tree_seen_at)
+                !found && (old(bound.tree_seen_at) || old(seen.and_then(|seen| seen.tree)))
             }
             Reliance::Picture(region) => {
                 let latest = bound.latest_screenshot.as_ref();
@@ -147,8 +155,10 @@ impl ForeignInputs {
 
 /// What an input goes by.
 enum Reliance<'a> {
-    /// An element, or a point in the window's own coordinates, given here when there is just one.
-    Tree(Option<(f64, f64)>),
+    /// An element of the binding's last tree.
+    Element,
+    /// A point in the window's own coordinates, given here when there is just one.
+    WindowPoint(Option<(f64, f64)>),
     /// Pixels of this region's picture, or of the latest one.
     Picture(Option<&'a str>),
     /// Whatever has the focus or is selected.
@@ -157,7 +167,7 @@ enum Reliance<'a> {
 
 fn relies_on(args: &Map<String, Value>) -> Reliance<'_> {
     if args.contains_key("elementRef") {
-        return Reliance::Tree(None);
+        return Reliance::Element;
     }
     let record = |key: &str| args.get(key).and_then(Value::as_object);
     let in_window = |map: &Map<String, Value>| {
@@ -176,7 +186,7 @@ fn relies_on(args: &Map<String, Value>) -> Reliance<'_> {
     {
         let at = point.unwrap_or(args);
         let number = |key: &str| at.get(key).and_then(Value::as_f64);
-        return Reliance::Tree(number("x").zip(number("y")));
+        return Reliance::WindowPoint(number("x").zip(number("y")));
     }
     if point.is_some()
         || !ends.is_empty()
@@ -205,9 +215,14 @@ pub(super) fn found_points(reply: &Value) -> Vec<(f64, f64)> {
 
 impl Inner {
     /// Records a finished read of the window the call's binding shows now, which can be a sheet of
-    /// the window it named.
+    /// the window it named or the window under it, and for the window it named.
     pub(super) fn note_seen(&mut self, ctx: &AppCallCtx, read: SeenRead) {
         if let Some(bound) = CuaAppEngine::bound_key(ctx).and_then(|key| self.bound.get_mut(&key)) {
+            let asked = ctx.binding.map(|binding| binding.window_id);
+            if let Some(asked) = asked.filter(|asked| *asked != bound.window_id) {
+                self.foreign
+                    .note_window(&ctx.thread, bound.pid, asked, read.clone());
+            }
             self.foreign.note_read(&ctx.thread, bound, read);
         }
     }

@@ -278,3 +278,48 @@ fn a_persons_input_counts_and_another_apps_does_not() {
     inputs.note_input(42, InputSource::Person);
     assert!(inputs.check(&thread, &bound, "click", &found).is_err());
 }
+
+/// A window point comes from a tree the thread read, whichever binding it is sent through.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_window_point_of_an_old_tree_stays_old_after_binding_again() {
+    let (rig, _) = looked_rig().await;
+    other_thread_acts(&rig).await;
+    bind_again(&rig, rebound_ctx()).await;
+    rig.engine
+        .call(rebound_ctx(), AppMethod::Screenshot, json!({}))
+        .await
+        .expect("screenshot");
+    assert_stale(
+        "a window point",
+        rig.engine
+            .call(
+                rebound_ctx(),
+                AppMethod::Click,
+                json!({"x": 20, "y": 20, "coordinate_space": "window_points"}),
+            )
+            .await,
+    );
+}
+
+/// Observing a sheet can move the binding to its window. The look still counts for the sheet.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_look_that_moved_to_another_window_counts_for_the_window_it_was_asked_of() {
+    let (rig, _) = looked_rig().await;
+    let context = bound_ctx();
+    let key = CuaAppEngine::bound_key(&context).unwrap();
+    let mut inner = rig.engine.inner.lock().await;
+    let sheet = inner.bound[&key].clone();
+    inner.foreign = Default::default();
+    inner.bound.get_mut(&key).unwrap().window_id = 9;
+    inner.note_seen(&context, foreign_input::SeenRead::Tree);
+    inner
+        .foreign
+        .note_input(42, foreign_input::InputSource::Person);
+    let press = Map::from_iter([("key".to_owned(), json!("a"))]);
+    let checked = inner
+        .foreign
+        .check(&context.thread, &sheet, "press_key", &press);
+    assert!(checked.is_err(), "the sheet was seen before the person's input");
+}

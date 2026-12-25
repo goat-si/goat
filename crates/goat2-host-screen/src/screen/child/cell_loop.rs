@@ -417,8 +417,8 @@ impl CellState<'_> {
         // Input waits for its surface. A group of app calls does so once it is whole, and a halted
         // cell answers without it.
         if self.cell_halted_by.is_none()
-            && extract_batch_meta(&frame).is_none()
             && let Some(surface) = screen::lanes::input_surface(method_name, tab_target)
+            && (surface != screen::lanes::Surface::Desktop || extract_batch_meta(&frame).is_none())
             && !env.enter_lane(surface).await
         {
             let response = screen::lanes::busy_response(surface);

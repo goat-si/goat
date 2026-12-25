@@ -653,6 +653,7 @@ mod tests {
                 action: Some("open".into()),
                 action_count: Some(2u64.into()),
                 duration_ms: Some(150u64.into()),
+                waited_ms: None,
                 steps: Some(vec!["openTab".into(), "observe".into()]),
                 targets: Some(vec![ScreenTargetLabel {
                     kind: "tab".into(),

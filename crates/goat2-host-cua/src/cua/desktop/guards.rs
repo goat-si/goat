@@ -496,18 +496,28 @@ fn is_send_button(element: Option<&GuardElement>) -> bool {
         .any(|hint| combined.contains(hint))
 }
 
-/// The confirm button of an Open panel, or of a sheet that cannot be told from one. In a chat app it
-/// hands the chosen file to the conversation.
-fn is_open_panel_confirm(element: Option<&GuardElement>) -> bool {
+/// Whether this input confirms an Open panel, which in a chat app hands the chosen file to the
+/// conversation: its confirm button, or the open action of a file in it. A sheet the driver could
+/// not read is missing from its list, so the button counts everywhere but in a proven Save panel.
+fn confirms_open_panel(
+    method: &str,
+    args: &Map<String, Value>,
+    element: Option<&GuardElement>,
+) -> bool {
     use super::panels::PanelScope;
-    element.is_some_and(|e| {
-        e.identifier == "OKButton"
-            && bare_role(&e.role) == "button"
-            && matches!(
-                e.panel,
-                PanelScope::OpenPanel | PanelScope::OtherSheet | PanelScope::Unknown
-            )
-    })
+    let Some(e) = element else { return false };
+    if e.identifier == "OKButton" && bare_role(&e.role) == "button" {
+        return e.panel != PanelScope::SavePanel;
+    }
+    method == "click"
+        && args
+            .get("action")
+            .and_then(Value::as_str)
+            .is_some_and(|action| matches!(bare_role(action).as_str(), "open" | "confirm"))
+        && matches!(
+            e.panel,
+            PanelScope::OpenPanel | PanelScope::OtherSheet | PanelScope::Unknown
+        )
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -545,7 +555,7 @@ pub fn send_policy(
             SendPolicy::RefuseSend
         }
     };
-    if (is_send_button(element) || is_open_panel_confirm(element))
+    if (is_send_button(element) || confirms_open_panel(method, args, element))
         && (method == "click"
             || method == "right_click"
             || ((method == "press_key" || method == "hotkey") && button_key))

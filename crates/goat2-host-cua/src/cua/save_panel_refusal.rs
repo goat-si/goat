@@ -57,6 +57,18 @@ pub fn save_panel_sub_reason_text(sub_reason: &str) -> Option<(&'static str, &'s
             "Not every item selected in the Open panel could be read to check it; nothing was sent.",
             "Select fewer items or a single file, use Go to Folder (cmd+shift+g), or press Escape.",
         )),
+        "unreadable_goto_path" => Some((
+            "The path in Go to Folder could not be read to check it; nothing was sent.",
+            "Set the PathTextField with setValue, observe that it shows the path, and press Return.",
+        )),
+        "protected_folder" => Some((
+            "The Open/Save panel is in a folder that is protected from automated input; nothing was sent.",
+            "Go to another folder with Go to Folder (cmd+shift+g), or press Escape and ask the person.",
+        )),
+        "panel_double_click" | "panel_right_click" | "panel_drag" => Some((
+            "Double-clicks, right-clicks and drags are refused inside an Open/Save panel; nothing was sent.",
+            "Click the item once and then the panel's own button, or use Go to Folder (cmd+shift+g).",
+        )),
         "private_key_file" => Some((
             "The Open/Save panel refused a file that holds a private key; nothing was sent.",
             "Choose another file, or press Escape and ask the person to handle that file themselves.",
@@ -155,6 +167,11 @@ mod tests {
             "executable_extension",
             "unreadable_panel_selection",
             "private_key_file",
+            "unreadable_goto_path",
+            "protected_folder",
+            "panel_double_click",
+            "panel_right_click",
+            "panel_drag",
         ] {
             let guidance = save_panel_sub_reason_guidance(known).unwrap();
             assert_eq!(guidance.recovery_action, RecoveryAction::UseDifferentTool);

@@ -44,11 +44,19 @@ pub(super) fn static_detail_text(detail: &str) -> Option<(&'static str, &'static
         )),
         "chat_unaddressed_refused" => Some((
             "In chat apps, keys without a target go to whatever has focus, often the message field.",
-            "Pass an observed target element (number, handle, or { id }) to type() or press(). Return in a macOS Go to Folder sheet needs neither a target nor { send: true }, but only right after observe().",
+            if cfg!(target_os = "macos") {
+                "Pass an observed target element (number, handle, or { id }) to type() or press(). Return in a macOS Go to Folder sheet needs neither a target nor { send: true }, but only right after observe()."
+            } else {
+                "Pass an observed target element (number, handle, or { id }) to type() or press()."
+            },
         )),
         "chat_send_requires_flag" => Some((
             "This action can send a message in a chat app; nothing was sent.",
-            "If the person explicitly asked you to send it, call it again with { send: true }; otherwise leave the draft in place. In an Open panel this is the Open button, which attaches the chosen file; Cancel and Go to Folder need no flag.",
+            if cfg!(target_os = "macos") {
+                "If the person explicitly asked you to send it, call it again with { send: true }; otherwise leave the draft in place. In an Open panel this is the Open button, which attaches the chosen file; Cancel and Go to Folder need no flag."
+            } else {
+                "If the person explicitly asked you to send it, call it again with { send: true }; otherwise leave the draft in place."
+            },
         )),
         "wait_unsupported_key" => Some((
             "waitFor received an unsupported condition key; nothing was sent.",

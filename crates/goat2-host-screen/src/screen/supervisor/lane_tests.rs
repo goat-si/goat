@@ -142,3 +142,19 @@ async fn a_screen_cell_waits_a_bounded_time_for_a_slot() {
         1
     );
 }
+
+/// Only a group of app calls takes its surface later, as a whole. The same mark on another call must
+/// not let it past.
+#[tokio::test]
+async fn a_batch_mark_on_a_phone_call_does_not_skip_the_wait() {
+    use crate::screen::lanes::{CellLanes, SCREEN_WAIT, Surface};
+    let supervisor = Arc::new(
+        Supervisor::with_app_engine(path(), None).with_screen_wait(Duration::from_millis(200)),
+    );
+    let other = CellLanes::new(supervisor.lanes.clone().unwrap(), SCREEN_WAIT);
+    let deadline = tokio::time::Instant::now() + SCREEN_WAIT;
+    assert!(other.enter(Surface::Phone, deadline).await);
+    let code = "try { await screen.phone_tap({ x: 1, y: 1, batch: { index: 0, size: 2 } }) } catch (e) { return e.code }";
+    let answer = cell(&supervisor, "caller", "tap", code, false).await;
+    assert_eq!(answer.frame["value"], "screen_busy", "{}", answer.frame);
+}

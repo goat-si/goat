@@ -310,3 +310,49 @@ async fn open_in_a_chat_apps_open_panel_needs_the_send_flag() {
         }
     }
 }
+
+/// The driver leaves a sheet out of its list when it could not read the sheet's actions, and its buttons
+/// then hang off the window. Only a proven Save panel frees the confirm button.
+#[cfg(unix)]
+#[tokio::test]
+async fn open_needs_the_send_flag_when_its_panel_is_not_listed() {
+    for parent in [0, 40] {
+        let mut tree = go_to_folder_tree();
+        tree.truncate(4);
+        tree[2]["role"] = json!("AXGroup");
+        tree[2]["identifier"] = json!("");
+        tree[3]["parent_index"] = json!(parent);
+        let rig = PanelRig::start(tree).await;
+        let button = rig.observe(3).await;
+        let refused = rig
+            .call(AppMethod::Click, json!({"elementRef": button}))
+            .await
+            .expect_err("the button may hand a file to the chat");
+        assert_eq!(refused.code(), "permission_denied", "parent {parent}");
+        assert!(rig.sent("click").is_empty());
+    }
+}
+
+/// The open action of a file in the panel picks it as the Open button does.
+#[cfg(unix)]
+#[tokio::test]
+async fn opening_a_file_in_a_chat_apps_open_panel_needs_the_send_flag() {
+    for (sheet, action, guarded) in [
+        ("open-panel", "open", true),
+        ("save-panel", "open", false),
+        ("open-panel", "press", false),
+    ] {
+        let mut tree = go_to_folder_tree();
+        tree.truncate(4);
+        tree[2]["identifier"] = json!(sheet);
+        tree[3] = json!({"role": "AXImage", "label": "report.pdf", "actions": ["AXPress", "AXOpen"], "parent_index": 2});
+        let rig = PanelRig::start(tree).await;
+        let mut args = json!({"elementRef": rig.observe(3).await, "action": action});
+        let answer = rig.call(AppMethod::Click, args.clone()).await;
+        assert_eq!(answer.is_err(), guarded, "{sheet} {action}: {answer:?}");
+        if guarded {
+            args["send"] = json!(true);
+            rig.call(AppMethod::Click, args).await.expect("with send: true");
+        }
+    }
+}
