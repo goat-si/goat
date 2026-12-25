@@ -43,7 +43,7 @@ use goat2_pen_store::mesh_file::MeshFile;
 use serde_json::{Value, json};
 
 use super::Invocation;
-use super::common::{Flags, env_bool, open_state, sanitize as safe};
+use super::common::{Flags, env_bool, open_state, sanitize as safe, shown_email};
 use super::revoke::{CallError, call, str_of};
 use crate::channel::Channel;
 use crate::pq_flag::quote;
@@ -379,7 +379,7 @@ pub(super) fn multi_member_refusal(
     let offered = tok.mesh.as_ref().map_or("", |m| m.mesh_id.as_str());
     let head = format!(
         "this machine is in mesh {mesh_id} with {members} members, and {} is registered with mesh {offered} (an account holds one mesh); to join that mesh, goat2-pen leave first",
-        safe(&tok.account.email)
+        shown_email(&tok.account.email)
     );
     if let Some(a) = bound
         && a.sub != tok.account.sub
@@ -443,7 +443,7 @@ pub(super) fn bind_again_question(
     match cur {
         None => format!(
             "Mesh {mesh_id} is not bound to a Google account. Bind it to {} again?",
-            safe(email)
+            shown_email(email)
         ),
         Some(c) if c.sub == want.sub => format!(
             "Mesh {mesh_id} is bound to an older login key ({}). Bind it to the service's current key {}?",
@@ -452,7 +452,7 @@ pub(super) fn bind_again_question(
         Some(c) => format!(
             "Mesh {mesh_id} is bound to another Google account (sub {}). Bind it to {} instead?",
             safe(&c.sub),
-            safe(email)
+            shown_email(email)
         ),
     }
 }
@@ -500,7 +500,11 @@ impl LoginRun<'_> {
         let _ = self.out.flush();
         self.tok = self.lc.wait(&ctx, &self.id, &s).await?;
         self.signed_in = Instant::now();
-        let _ = writeln!(self.out, "signed in as {}", safe(&self.tok.account.email));
+        let _ = writeln!(
+            self.out,
+            "signed in as {}",
+            shown_email(&self.tok.account.email)
+        );
         let cur = MeshFile::load(&self.home).map_err(|e| e.to_string())?;
         let offered = self
             .tok
@@ -558,7 +562,7 @@ impl LoginRun<'_> {
     }
 
     fn email(&self) -> String {
-        safe(&self.tok.account.email)
+        shown_email(&self.tok.account.email)
     }
 
     /// `bindAgain`: offers to bind a member's mesh again when it is unbound, bound to an older login key or bound to

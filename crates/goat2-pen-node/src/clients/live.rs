@@ -25,6 +25,7 @@ use goat2_pen_proto::control::answers::TempWebSession;
 use goat2_pen_proto::wire::close_code;
 use tokio::sync::watch;
 
+use super::activity::{ClientActivity, PhoneClock};
 use super::slots::SlotOwner;
 use crate::sessions::Secure;
 
@@ -51,6 +52,8 @@ pub struct ClientLive {
     /// temporary web admission).
     pub epoch: u64,
     pub session: Arc<Secure>,
+    /// Whether its phone is still there.
+    pub activity: ClientActivity,
     claimed: AtomicU16,
     done: watch::Sender<bool>,
 }
@@ -71,8 +74,10 @@ impl ClientLive {
         kind: Kind,
         epoch: u64,
         session: Arc<Secure>,
+        clock: PhoneClock,
     ) -> Arc<Self> {
         Arc::new(ClientLive {
+            activity: ClientActivity::new(clock),
             epoch,
             number: AtomicU64::new(0),
             remote,
@@ -152,6 +157,9 @@ impl SlotOwner for Arc<ClientLive> {
     }
     fn closing(&self) -> bool {
         self.claimed().is_some() || self.session.cut().code().is_some()
+    }
+    fn silence(&self) -> (std::time::Duration, bool) {
+        self.activity.silence()
     }
 }
 

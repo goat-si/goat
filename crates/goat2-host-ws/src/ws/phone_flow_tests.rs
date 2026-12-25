@@ -211,3 +211,8 @@ async fn a_limit_of_zero_is_off() {
     assert!(seen.pings.is_empty());
     server.abort();
 }
+
+#[path = "phone_lane_tests.rs"]
+mod lanes;
+#[path = "phone_sockets_tests.rs"]
+mod sockets;

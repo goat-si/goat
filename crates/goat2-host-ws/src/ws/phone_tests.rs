@@ -1863,6 +1863,7 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
         gate: gate.subscribe(),
         mobile_live_view: MobileLiveView::Off,
         seal_target: None,
+        challenge: None,
         _guard: None,
         _temp_guard: None,
     };
@@ -1891,6 +1892,7 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
         gate: gate.subscribe(),
         mobile_live_view: MobileLiveView::Off,
         seal_target: None,
+        challenge: None,
         _guard: None,
         _temp_guard: None,
     };
