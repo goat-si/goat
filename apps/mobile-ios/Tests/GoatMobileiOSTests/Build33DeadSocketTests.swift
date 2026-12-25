@@ -172,6 +172,7 @@ final class Build33DeadSocketTests: XCTestCase {
         host.addTurns(1...2)
         let client = try await host.connect(), model = Build31BotHost.model(client)
         let dead = try XCTUnwrap(client.lock.withLock { client.socketIDByEnv["env-hub"] })
+        host.isAlive = false
         host.bridge.rpcResponder = nil
         let load = Task { await model.loadChat(generation: model.generation) }
         // 3.5 seconds without an answer, and 3 for the probe.

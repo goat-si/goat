@@ -219,4 +219,24 @@ final class Build33FastRecoveryTests: XCTestCase {
         await eventually("The return reads the chat") { model.rows.map(\.text) == ["Hello"] }
         model.cancelAllTasks()
     }
+
+    /// The computer works, only its page takes long. The chat keeps its connection.
+    func testASlowPageOfAWorkingComputerKeepsTheConnection() async throws {
+        let host = Build31BotHost()
+        host.addTurns(1...2)
+        let client = try await host.connect(), model = Build31BotHost.model(client)
+        client.connectionRecovery.updateIntervals { $0.stallDelay = 0.05; $0.slowProbeTimeout = 5 }
+        let socket = try XCTUnwrap(client.lock.withLock { client.socketIDByEnv["env-hub"] })
+        let answers = host.bridge.rpcResponder
+        host.bridge.rpcResponder = nil
+        let load = Task { await model.loadChat(generation: model.generation) }
+        await eventually("The computer is asked") { host.bridge.rawFramesSent.contains { $0.text.contains("probe-fg-") } }
+        await eventually("It answered") { !client.hasActiveForegroundProbeForTesting }
+        XCTAssertFalse(host.bridge.closedSockets.contains(socket))
+        host.bridge.rpcResponder = answers
+        load.cancel()
+        await load.value
+        model.cancelAllTasks()
+        client.handleSceneDidEnterBackground()
+    }
 }

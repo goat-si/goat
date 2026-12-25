@@ -28,6 +28,7 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
         var closedPairingHandles: [String] = []
         var rpcResponder: (@Sendable (_ method: String, _ paramsJSON: String) -> (ok: Bool, resultJSON: String?, error: String?))?
         var rpcStructuredResponder: (@Sendable (_ method: String, _ paramsJSON: String) -> (ok: Bool, resultJSON: String?, errorCode: String?, error: String?))?
+        var onRawText: (@Sendable (_ socketID: String, _ text: String) -> Void)?
         var pairHttpResponder: (@Sendable (_ method: String, _ path: String, _ body: String?) -> PenPairingHttpResponse)?
         var pairHttpByHandleResponder: (@Sendable (_ handleID: String, _ method: String, _ path: String, _ body: String?) throws -> PenPairingHttpResponse)?
         var pairOpenResponder: (@Sendable (_ request: PenPairingDialRequest, _ index: Int) throws -> PenPairingOpenedRecord)?
@@ -117,6 +118,11 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     var pairHttpResponder: (@Sendable (_ method: String, _ path: String, _ body: String?) -> PenPairingHttpResponse)? {
         get { lock.withLock { state.pairHttpResponder } }
         set { lock.withLock { state.pairHttpResponder = newValue } }
+    }
+    /// Sees every frame that is sent as it is, such as the question whether the host is still there.
+    var onRawText: (@Sendable (_ socketID: String, _ text: String) -> Void)? {
+        get { lock.withLock { state.onRawText } }
+        set { lock.withLock { state.onRawText = newValue } }
     }
     var pairHttpByHandleResponder: (@Sendable (_ handleID: String, _ method: String, _ path: String, _ body: String?) throws -> PenPairingHttpResponse)? {
         get { lock.withLock { state.pairHttpByHandleResponder } }
@@ -303,7 +309,11 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     }
 
     func sendRawText(socketID: String, text: String) throws {
-        lock.withLock { state.rawFramesSent.append((socketID, text)) }
+        let handler = lock.withLock { () -> (@Sendable (String, String) -> Void)? in
+            state.rawFramesSent.append((socketID, text))
+            return state.onRawText
+        }
+        handler?(socketID, text)
     }
 
     func sendRpcRequest(

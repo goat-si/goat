@@ -141,8 +141,8 @@ final class Build25SlowNetPresentationTests: XCTestCase {
             XCTAssertEqual(english.row?.text, row, "\(content) \(link)")
             XCTAssertEqual(korean.subtitle, koSubtitle, "\(content) \(link)")
             XCTAssertEqual(korean.row?.text, koRow, "\(content) \(link)")
-            // Build 33: a slow connection can be retried too.
-            XCTAssertEqual(english.row?.showsRetry ?? false, link == .stale || link == .slow)
+            // Build 33: the row of a slow connection can be retried too. Without messages there is no row.
+            XCTAssertEqual(english.row?.showsRetry ?? false, row != nil && (link == .stale || link == .slow))
         }
         XCTAssertEqual(shown(.skeleton, .slow, Self.en).body, .skeleton(caption: "Slow connection. Still loading."))
         XCTAssertEqual(shown(.skeleton, .slow, Self.ko).body, .skeleton(caption: "연결이 느립니다. 계속 불러오는 중입니다."))

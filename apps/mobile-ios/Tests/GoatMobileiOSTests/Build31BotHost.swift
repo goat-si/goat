@@ -7,13 +7,20 @@ import XCTest
 final class Build31BotHost: @unchecked Sendable {
     static let botID = "env-home::goat", chatID = "bot-chat"
     static let refusal = "this command is not allowed on a phone connection"
+    private static let status = #"{"type":"host_status","subId":"hs","poolOwner":{"v":1,"phase":"ready","clusterId":"cl-1","nodeId":"env-home","generation":"1","rosterRevision":"1","roster":{"main":"goat"}},"poolMain":{"nodeId":"env-home","botId":"goat"}}"#
 
     private let lock = NSLock()
     private var storedLines: [[String: Any]] = []
     private var storedCalls: [(method: String, params: [String: Any])] = []
     private var storedPageTaken: (@Sendable () -> Void)?
+    private var storedIsAlive = true
     let bridge = FakeNativeClientBridge()
 
+    /// A computer that works says so when the phone asks, however long a test takes on a busy Mac. False: its connection is dead.
+    var isAlive: Bool {
+        get { lock.withLock { storedIsAlive } }
+        set { lock.withLock { storedIsAlive = newValue } }
+    }
     var lines: [[String: Any]] {
         get { lock.withLock { storedLines } }
         set { lock.withLock { storedLines = newValue } }
@@ -94,6 +101,14 @@ final class Build31BotHost: @unchecked Sendable {
             )
         }
         bridge.rpcResponder = { [weak self] method, params in self?.answer(method, params) ?? (true, "{}", nil) }
+        bridge.onRawText = { [weak self] socketID, text in
+            guard text.contains("subscribe_host_status"), text.contains("probe-fg-") else { return }
+            // Not on the queue that asks, as from a real connection.
+            DispatchQueue.global().async {
+                guard let self, self.isAlive else { return }
+                self.bridge.emitInboundFrame(environmentID: "env-hub", socketID: socketID, rawJSON: Self.status)
+            }
+        }
         let client = LiveGoatCoreClient(
             bridge: bridge, identity: .preview, machineStore: store, reconnectBaseDelaySeconds: 60, reconnectMaxDelaySeconds: 60,
             botSettingsHostStatusWaitTimeoutNanoseconds: 50_000_000, enableNetworkMonitor: false
@@ -105,7 +120,7 @@ final class Build31BotHost: @unchecked Sendable {
         let socket = try XCTUnwrap(client.lock.withLock { client.socketIDByEnv["env-hub"] })
         bridge.emitInboundFrame(
             environmentID: "env-hub", socketID: socket,
-            rawJSON: #"{"type":"host_status","subId":"hs","poolOwner":{"v":1,"phase":"ready","clusterId":"cl-1","nodeId":"env-home","generation":"1","rosterRevision":"1","roster":{"main":"goat"}},"poolMain":{"nodeId":"env-home","botId":"goat"}}"#
+            rawJSON: Self.status
         )
         await client.waitForDrainIdle()
         client.frames.botSettings.replaceRemoteHubBotProfiles(
