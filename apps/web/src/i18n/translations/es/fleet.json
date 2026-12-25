@@ -405,7 +405,7 @@
   "fleet.security.machineNotFound": "Este host ya no conoce ese equipo.",
   "fleet.security.trust": "Confiar en este equipo",
   "fleet.security.trustExplanation": "Este equipo afirma ser {name}. Confía en él solo si has sustituido o reinstalado {name}.",
-  "fleet.security.trustQuestion": "¿Confiar en este equipo como «{name}»?\nUn equipo desconocido (nodo Pen {machineId}) afirma ser {name} (dispositivo {deviceId}). Si confías en ella, asumirá ese dispositivo: el equipo emparejado como {name} perderá aquí su conexión y sus hilos, y se rechazará cuando intente conectarse de nuevo.\nHazlo solo si has sustituido o reinstalado {name}.",
+  "fleet.security.trustQuestion": "¿Confiar en este equipo como «{name}»?\nUn equipo desconocido (nodo Pen {machineId}) afirma ser {name} (dispositivo {deviceId}). Si confías en él, asumirá ese dispositivo: el equipo emparejado como {name} perderá aquí su conexión y sus hilos, y se rechazará cuando intente conectarse de nuevo.\nHazlo solo si has sustituido o reinstalado {name}.",
   "fleet.sessions.allMachines": "Todos los equipos",
   "fleet.sessions.empty": "No hay sesiones activas en {name}",
   "fleet.sessions.loadMetric": "Carga {value}%",

@@ -24,7 +24,7 @@
   "app.errorBoundary.reload": "App neu laden",
   "app.errorBoundary.title": "Etwas ist schiefgelaufen",
   "app.errorBoundary.tryAgain": "Erneut versuchen",
-  "app.executionMachine.botDescription": "Der Bot beginnt seine Arbeit auf dieser Maschine, wenn du kein anderes angibst.",
+  "app.executionMachine.botDescription": "Der Bot beginnt seine Arbeit auf dieser Maschine, wenn du keine andere angibst.",
   "app.executionMachine.botTitle": "Standardgerät für die Arbeit",
   "app.executionMachine.choose": "Maschine auswählen",
   "app.executionMachine.default": "Standard",

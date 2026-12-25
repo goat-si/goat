@@ -54,7 +54,7 @@
   "botHome.modelDock.error.hostRefused": "Der Host hat das nicht angenommen.",
   "botHome.modelDock.fallback.approved": "Ersatzmodell",
   "botHome.modelDock.fallback.replyOverride": "Nur diese Antwort",
-  "botHome.modelDock.machineOffline.detail": "Dieser Bot antwortet auf dieser Maschine. Sende deine Nachricht, sobald es wieder da ist.",
+  "botHome.modelDock.machineOffline.detail": "Dieser Bot antwortet auf dieser Maschine. Sende deine Nachricht, sobald sie wieder da ist.",
   "botHome.modelDock.machineOffline.title": "{machine} ist offline",
   "botHome.modelDock.machineOffline.titleChecked": "{machine} ist offline · zuletzt geprüft {checked}",
   "botHome.modelDock.modelUnavailable.detail": "Der Bot behält sein Modell. Du kannst diese eine Antwort von einem anderen Modell erhalten.",

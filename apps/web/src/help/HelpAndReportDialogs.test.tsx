@@ -122,7 +122,7 @@ describe("ReportProblemDialog", () => {
     const container = renderIntoBody(
       <ReportProblemDialog open activeThreadId={null} build="Demo" />,
     );
-    expect(container.textContent).toContain("문제 제기하기");
+    expect(container.textContent).toContain("문제 신고");
     expect(container.textContent).toContain("GitHub 계정이 필요 없어요");
   });
 });

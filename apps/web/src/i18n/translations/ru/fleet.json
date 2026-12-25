@@ -32,7 +32,7 @@
   "fleet.add.newThreadShort": "Новый тред",
   "fleet.add.open": "Добавить машину",
   "fleet.add.pen.accountRequiresInvite": "Эта машина привязана к аккаунту. Вставьте код приглашения Pen 2 или войдите в тот же аккаунт на другом компьютере.",
-  "fleet.add.pen.alreadyInFleetHint": "Этот компьютер уже входит во флот. Машин в нём: {count}. Создайте код приглашения выше, чтобы добавить ещё один компьютер.",
+  "fleet.add.pen.alreadyInFleetHint": "Эта машина уже входит во флот. Машин в нём: {count}. Создайте код приглашения выше, чтобы добавить ещё одну машину.",
   "fleet.add.pen.generateInvite": "Создать код приглашения",
   "fleet.add.pen.generatingInvite": "Создание приглашения…",
   "fleet.add.pen.invalidTokenOnly": "Вставьте код приглашения Pen 2, начинающийся с goat2pen1_.",
