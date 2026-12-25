@@ -30,7 +30,7 @@ use tokio_tungstenite::Connector;
 
 mod outer;
 pub use outer::{OuterLink, failback_probe_url, probe_relay};
-use outer::{OuterWrite, dial_outer_ws};
+use outer::{OuterWrite, dial_direct_ws, dial_outer_ws};
 mod dial;
 pub use dial::{
     CachedHints, DialLegs, PenDialed, dial_pen_session, dial_pen_session_cached,
