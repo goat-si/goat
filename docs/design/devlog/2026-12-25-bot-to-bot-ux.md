@@ -476,14 +476,24 @@ Phase B, contracts and host, on Linux. The counts are from runs on 2026-12-25.
 | Visibility apart from counting | A run that took work of a conversation became internal | 11 ledger tests and 11 `board_bot_collab` tests pass |
 | Limit on plain `thread.send` | Fifth send, repeated `waitForReply`, workers of two bots, board work from a conversation | All pass. One older assertion said that such a send passes unchecked. It now holds the count, the missing internal mark and the boundary |
 | One result per request | No result, a second result after a wait, a remark in place of the answer, interim text | 8 of 8 `bot_exchange` tests pass, also in 15 repeated runs |
+| Origin of each run | A host wake, a worker and a restart each started at the first hop again | 11 of 11 `bot_exchange` tests, 12 ledger tests and 11 `board_bot_collab` tests pass |
 
 Tests that failed in long runs and what was found.
 
 - Two `headless_browser_host_tests` fail with and without the limit on this machine.
 - `auto_hub_idle_passes_send_no_heartbeats` also fails without the results slice, once in 8 runs.
-- `auto_hub_standby_is_off_until_a_person_turns_it_on_with_three_voters`, three `offload` tests and one stall monitor test
-  failed once each while other builds ran. The offload group then passed 24 of 24 runs with the change and 24 of 24 without
-  it, side by side. The cause is not known.
+- The `offload` tests also fail on `goat2` without this work. In full runs of the crate, one after the other, 1 of 5 runs
+  failed there and 1 of 5 failed here. The message is "Its work did not end in time".
+- `auto_hub_standby_is_off_until_a_person_turns_it_on_with_three_voters`, one stall monitor test and
+  `a_silent_session_gets_the_55s_fixed_line` failed once each in long runs and passed when they were repeated. The last one
+  waits a fixed half second.
+
+Built differently from the plan. The place of an input is stored in the ledger by the hook that sees every accepted
+input, and not in a new field of `input.accepted`. A stop between the two writes leaves the origin unknown, so hand-offs
+are refused.
+
+Not finished in this slice. Wakes from background commands, waits and pull request watches have no saved origin yet, so
+they cannot hand on. Messages from another machine have none either.
 
 NOT RUN: the whole `goat2-host` suite, ratchets after these slices, and everything on web, iOS and Android.
 
