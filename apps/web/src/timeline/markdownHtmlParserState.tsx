@@ -8,7 +8,7 @@ import {
 } from "@goat2/shared/markdownHtmlParser";
 import { webT } from "../i18n/index.ts";
 import { Button } from "../components/ui/button";
-import { isProvisionalMarkdown } from "../components/chat/markdownRenderer";
+import { isProvisionalMarkdown, provisionalMarkdown } from "../components/chat/markdownRenderer";
 
 export const useMarkdownHtmlParserState = (): MarkdownHtmlParserState =>
   useSyncExternalStore(subscribeMarkdownHtmlParser, markdownHtmlParserState, markdownHtmlParserState);
@@ -24,7 +24,7 @@ export function renderMarkdownWithParser(
 ): ReactElement {
   const element = render(text);
   if (parser !== "failed" || !isProvisionalMarkdown(element)) return element;
-  return (
+  return provisionalMarkdown(
     <div data-markdown-html-parser-failed="">
       <pre className="whitespace-pre-wrap break-words font-sans">{text}</pre>
       <p role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
@@ -33,6 +33,6 @@ export function renderMarkdownWithParser(
           {webT("app.errorBoundary.tryAgain")}
         </Button>
       </p>
-    </div>
+    </div>,
   );
 }

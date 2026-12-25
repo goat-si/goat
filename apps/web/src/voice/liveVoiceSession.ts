@@ -80,7 +80,7 @@ import {
   sendByokDataChannelJson,
   stopMediaStream,
   type ByokChannelHandle,
-  type LiveWebRtcOffer,
+  type WireEvents,
 } from "./liveVoiceByokChannel.ts";
 import { createHeldWorkNotifier, isOutsideLiveTextField, LIVE_VOICE_IDLE_SNAPSHOT, liveVoiceCallIdentity, liveVoiceInputOf, resolveLiveVoiceKey } from "./liveVoiceStateMachine.ts";
 import {
@@ -130,7 +130,7 @@ let activeSocket: WebSocket | null = null;
 let activePeer: RTCPeerConnection | null = null;
 let activeDataChannel: RTCDataChannel | null = null;
 let activeByok: ByokChannelHandle | null = null;
-let wireActiveEvents: LiveWebRtcOffer["wireEvents"] = null;
+let wireActiveEvents: WireEvents | null = null;
 let activeV2: LiveV2Channel | null = null;
 let activePcm: LivePcmPlayer | null = null;
 let activeCapture: VoiceCapture | null = null;
@@ -641,8 +641,8 @@ async function openWebRtc(gen: number, providerEvents: boolean): Promise<string 
   applyMicMute();
   activePeer = created.peer;
   activeDataChannel = created.dataChannel;
-  wireActiveEvents = created.wireEvents;
-  return created.sdpOffer;
+  wireActiveEvents = await created.wireEvents;
+  return gen === activeGeneration ? created.sdpOffer : undefined;
 }
 
 async function connectV1(gen: number, base: string, input: StartLiveVoiceInput, transport: LiveVoiceTransportKind, prefsVoice: string, bargeIn: boolean): Promise<void> {

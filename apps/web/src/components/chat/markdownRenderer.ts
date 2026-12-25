@@ -47,6 +47,11 @@ function remember(key: string, element: ReactElement) {
 // Elements drawn before the HTML parser arrived (@goat2/shared/markdownHtmlParser): never cached, drawn again after it.
 const provisional = new WeakSet<ReactElement>();
 export const isProvisionalMarkdown = (element: ReactElement): boolean => provisional.has(element);
+/** Marks what stands in for a message until it can be drawn, so that remember never keeps it. */
+export function provisionalMarkdown(element: ReactElement): ReactElement {
+  provisional.add(element);
+  return element;
+}
 
 /** Renders markdown as react-markdown does, with one processor per plugin set. */
 export function createMarkdownRenderer({

@@ -10,7 +10,19 @@ import type * as Panels from "./dockPanels.ts";
 type PanelName = keyof typeof Panels;
 type PanelProps<Name extends PanelName> = ComponentProps<(typeof Panels)[Name]>;
 
-function dockPanel<Name extends PanelName>(name: Name, failed: ComponentType<{ readonly retry: () => void }> = DeferredLoadFailedNotice) {
+/** One retry brings back every panel: an approval's buttons fail beside it without a notice of their own. */
+function PanelsLoadFailed({ retry }: { readonly retry: () => void }) {
+  return (
+    <DeferredLoadFailedNotice
+      retry={() => {
+        retry();
+        for (const panel of DOCK_PANELS) panel.preload().catch(() => undefined);
+      }}
+    />
+  );
+}
+
+function dockPanel<Name extends PanelName>(name: Name, failed: ComponentType<{ readonly retry: () => void }> = PanelsLoadFailed) {
   const options: DeferredSurfaceOptions<PanelProps<Name>> = { failed: failed as ComponentType<PanelProps<Name> & { readonly retry: () => void }> };
   return deferredSurface<PanelProps<Name>>(
     () => import("./dockPanels.ts").then((panels) => panels[name] as unknown as ComponentType<PanelProps<Name>>),

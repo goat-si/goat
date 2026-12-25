@@ -11,11 +11,12 @@ export interface LiveWebRtcOffer {
   readonly dataChannel: RTCDataChannel;
   readonly media: MediaStream | null;
   readonly sdpOffer: string;
-  /** Wires the events channel (liveVoiceByokEvents.ts); null on a route whose events the host reads. */
-  readonly wireEvents: WireEvents | null;
+  /** Wires the events channel (liveVoiceByokEvents.ts) once its code is there; null on a route whose events the host
+   * reads. Await it only after the session holds the peer and the microphone, so that hanging up releases them. */
+  readonly wireEvents: Promise<WireEvents> | null;
 }
 
-type WireEvents = typeof import("./liveVoiceByokEvents.ts").wireByokDataChannel;
+export type WireEvents = typeof import("./liveVoiceByokEvents.ts").wireByokDataChannel;
 
 export function stopMediaStream(stream: MediaStream | null): void {
   for (const track of stream?.getTracks() ?? []) {
@@ -45,8 +46,8 @@ export async function createLiveWebRtcOffer(options: {
   if (typeof RTCPeerConnection === "undefined") return null;
   const peer = new RTCPeerConnection();
   let media: MediaStream | null = null;
-  const events = options.providerEvents ? import("./liveVoiceByokEvents.ts") : null;
-  events?.catch(() => undefined); // reported where it is awaited, which also releases the microphone
+  const wireEvents = options.providerEvents ? import("./liveVoiceByokEvents.ts").then((m) => m.wireByokDataChannel) : null;
+  wireEvents?.catch(() => undefined); // reported where it is awaited
   try {
     const dataChannel = peer.createDataChannel("oai-events");
     peer.ontrack = (event) => {
@@ -66,7 +67,6 @@ export async function createLiveWebRtcOffer(options: {
     }
     const offer = await peer.createOffer();
     await peer.setLocalDescription(offer);
-    const wireEvents = events ? (await events).wireByokDataChannel : null;
     return { peer, dataChannel, media, sdpOffer: offer.sdp ?? "", wireEvents };
   } catch (err) {
     stopMediaStream(media);

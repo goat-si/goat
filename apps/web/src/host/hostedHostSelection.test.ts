@@ -11,7 +11,7 @@ vi.mock("../hosted/hostedChunks.ts", async (importOriginal) => ({
 vi.mock("./demoHost.ts", () => { throw new Error("the hosted origin must not load the demo host"); });
 
 import { __resetHostedAuthStoreForTests, getHostedAuthSnapshot } from "../hosted/hostedAuth.ts";
-import { isHostedWeb, setHostedHttpSource } from "../hosted/hostedHttp.ts";
+import { hostedHttp, isHostedWeb, setHostedHttpSource } from "../hosted/hostedHttp.ts";
 import { createHostFromLocation, loadHostFromLocation } from "./HostProvider.tsx";
 
 const hosted = (hash = "") => ({ hostname: "app.trygoat.ai", pathname: "/", search: "", hash }) as unknown as Location;
@@ -37,6 +37,9 @@ describe("a hosted origin's host", () => {
     const replaceState = vi.spyOn(window.history, "replaceState");
     const pending = loadHostFromLocation(hosted("#web_auth=" + "a".repeat(43)));
     expect(replaceState).toHaveBeenCalledWith(null, "", "/");
+    // Hosted from the first task on: a theme painted now must not ask this origin for the host's files.
+    expect(isHostedWeb()).toBe(true);
+    expect(hostedHttp()).toBeNull();
     // No marker from this tab: the code is refused at once, whatever loads later.
     expect(getHostedAuthSnapshot().status).toBe("unauthenticated");
     arrive();
@@ -49,5 +52,10 @@ describe("a hosted origin's host", () => {
   it("rejects when the session chunk does not load", async () => {
     chunk.load.mockRejectedValue(new Error("chunk missing"));
     await expect(loadHostFromLocation(hosted())).rejects.toThrow("chunk missing");
+    // The page tries again in place (main.tsx).
+    chunk.load.mockImplementation(() => import("../hosted/hostedSessionClient.ts"));
+    const host = await loadHostFromLocation(hosted());
+    expect(host.hostedSession).toBeDefined();
+    host.hostedSession?.dispose();
   });
 });

@@ -80,6 +80,21 @@ for (const scheme of ["light", "dark"] as const) {
     expect(errors).toEqual([]);
   });
 
+  test("an approval has its buttons again after a retry (" + scheme + ")", async ({ page }) => {
+    let offline = true;
+    await page.route(/\/dockPanels[-.]/, (route) => (offline ? route.abort() : route.continue()));
+    await open(page, "1NEM-1", scheme);
+    await askApproval(page, "t-billing", "pnpm test:browser");
+    const composer = page.locator("[data-goat2-composer]").first();
+    const failed = composer.locator("[data-deferred-load-failed]");
+    await expect(failed).toHaveCount(1, { timeout: 15_000 });
+    offline = false;
+    await failed.getByRole("button").click();
+    await expect(composer).toContainText("pnpm test:browser");
+    for (const name of ["Decline", "Approve"]) await expect(composer.getByRole("button", { name, exact: true })).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+
   test("thread details show the version control once it is there (" + scheme + ")", async ({ page }) => {
     const release = await hold(page, /\/V1GitActionsControl[-.]/);
     await open(page, "1NEM-1", scheme);

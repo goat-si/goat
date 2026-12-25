@@ -17,6 +17,7 @@ import { memoryStorage, localStorageOutbox } from "./outbox.ts";
 import { SwitchableTransport } from "./switchableTransport.ts";
 import { OfflineTransport, WebSocketTransport, type Transport } from "./transport.ts";
 import { bootstrapHostedAuthIfNeeded } from "../hosted/hostedAuth.ts";
+import { setHostedHttpSource } from "../hosted/hostedHttp.ts";
 import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
 import { loadHostedSessionClient } from "../hosted/hostedChunks.ts";
 import type { HostedSessionController } from "../hosted/hostedSessionClient.ts";
@@ -158,6 +159,8 @@ function fakeSceneFromLocation(loc: Location): string | null {
  * controller isolates each host's HostClient, memory outbox, and asset blobs across host switches.
  */
 async function loadHostedHost(loc: Location): Promise<HostContextValue> {
+  // Hosted from the first task on, with no connection yet: whatever asks meanwhile gets nothing, never this origin.
+  setHostedHttpSource(() => null);
   void bootstrapHostedAuthIfNeeded({ hostedOrigin: true, loc });
   const { createHostedSessionController } = await loadHostedSessionClient();
   const hostedSession = createHostedSessionController();

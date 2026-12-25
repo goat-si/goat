@@ -22,7 +22,35 @@ describe("markPureInitializers", () => {
   });
 });
 
+/** What an initializer does to something else when it runs: an assignment, or a change to an object it is given. */
+function changes(value: unknown): string[] {
+  if (Array.isArray(value)) return value.flatMap(changes);
+  if (typeof value !== "object" || value === null) return [];
+  const node = value as { readonly type?: string; readonly callee?: { readonly object?: { readonly name?: string }; readonly property?: { readonly name?: string } }; readonly arguments?: ReadonlyArray<{ readonly type: string }> };
+  if (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") return [];
+  const found = Object.values(node).flatMap(changes);
+  if (node.type === "AssignmentExpression" || node.type === "UpdateExpression") found.push(node.type);
+  const method = node.callee?.property?.name ?? "";
+  const given = node.arguments?.[0]?.type === "Identifier";
+  if (node.type === "CallExpression" && node.callee?.object?.name === "Object" && /^(?:assign|define)/.test(method) && given) found.push("Object." + method);
+  if (node.type === "CallExpression" && /^(?:set|push|unshift|splice)$/.test(method)) found.push(method);
+  return found;
+}
+
 describe("the contracts package", () => {
+  it("has no initializer that changes something else, but one that extends the private codec beside it", () => {
+    const found: string[] = [];
+    for (const file of readdirSync(CONTRACTS, { recursive: true, encoding: "utf8" })) {
+      if (!file.endsWith(".ts") || file.endsWith(".test.ts")) continue;
+      for (const node of parseAst(readFileSync(CONTRACTS + file, "utf8"), { lang: "ts" }).body) {
+        const declaration = node.type === "ExportNamedDeclaration" ? node.declaration : node;
+        if (declaration?.type === "VariableDeclaration") found.push(...changes(declaration).map((change) => file + ": " + change));
+      }
+    }
+    // ServerSettingsPatchCodec is read nowhere but in that call, so the two are kept or dropped together.
+    expect(found).toEqual(["settings.ts: Object.assign"]);
+  });
+
   it("has no top-level statement but the loops that fill its agent surface maps", () => {
     const statements: string[] = [];
     for (const file of readdirSync(CONTRACTS, { recursive: true, encoding: "utf8" })) {

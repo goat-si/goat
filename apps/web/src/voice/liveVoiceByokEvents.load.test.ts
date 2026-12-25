@@ -77,11 +77,15 @@ describe("the provider events chunk", () => {
     chunk.gate = new Promise((resolve) => { open = resolve; });
     const ended = call().catch(() => undefined);
     await flush();
+    expect(stopTrack).not.toHaveBeenCalled();
+    closePeer.mockClear();
     await stopLiveVoiceSession();
+    // At once: a chunk that stalls keeps neither the microphone nor the connection open.
+    expect(stopTrack).toHaveBeenCalled();
+    expect(closePeer).toHaveBeenCalledTimes(1);
     open();
     await ended;
     await flush();
-    expect(stopTrack).toHaveBeenCalled();
     expect(chunk.wired).toBe(0);
 
     await call();

@@ -397,6 +397,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // is recorded and writes the outcome on the card later. Each request watches the store for an outcome newer than the
   // card's last one and shows v1's failure or "Title kept" message (in the sidebar's message line).
   const titleWatch = useRef(new Map<string, () => void>());
+  const [endTitleWatches] = useState(() => (screen: HTMLElement | null) => (screen ? () => { for (const stop of [...titleWatch.current.values()]) stop(); } : undefined));
   const watchTitle = (threadId: string) => {
     titleWatch.current.get(threadId)?.();
     const before = client.getSnapshot().state.cards[threadId]?.lastTitleRegeneration?.requestId ?? null;
@@ -678,7 +679,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           />
         );
       })() : null}
-      main={<div style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", containerType: "inline-size", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
+      main={<div ref={endTitleWatches} style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", containerType: "inline-size", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
         {/* An open thread whose card has not arrived yet (cold start without a cache, hosted, or after cards_reset): its
             canvas says it is opening above its own composer until the cards catch up, never the new-thread hero; once
             caught up a thread id with no card is a new thread. */}

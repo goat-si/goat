@@ -4,8 +4,8 @@ import type { Plugin } from "vite";
 // module it keeps, every `const X = Schema.Struct(...)` is still a call that may do something, so one used constant
 // ships every schema beside it (#7115). This marks each top-level initializer that calls something as pure: the
 // bundler then drops the ones nothing reads and keeps the others as written. Statements (the loops that fill the agent
-// surface maps) stay, and with them what they read. vite-plugin-pure-contracts.test.ts fails when a contracts module
-// gains another kind of top-level statement.
+// surface maps) stay, and with them what they read. src/lib/pureContracts.test.ts fails when a contracts module gains
+// another top-level statement, or an initializer that assigns, or changes an object it did not make.
 const CONTRACTS_SOURCE = /[/\\]packages[/\\]contracts[/\\]src[/\\].*\.ts$/;
 
 interface Node {

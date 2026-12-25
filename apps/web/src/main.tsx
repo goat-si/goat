@@ -13,6 +13,8 @@ import { BootScreen } from "./shell/BootScreen.tsx";
 import { preloadHostedViews } from "./app/hostedGate.tsx";
 import { preloadWorkspaceRoute, preloadWorkspaceRoutes } from "./app/workspaceRoutes.tsx";
 import { preloadStartContent } from "./app/startContent.ts";
+import { DeferredLoadFailedNotice } from "./DeferredLoadFailed.tsx";
+import { getHostedAuthSnapshot } from "./hosted/hostedAuth.ts";
 import { preloadStartTerminals } from "./terminal/deferredThreadTerminals.tsx";
 import { OlderHostBanner } from "./desktop/OlderHostBanner.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
@@ -127,8 +129,7 @@ if (new URLSearchParams(location.search).has("v1fixture")) {
   // ?fake= scene's UI state (scenes.ts, SB-05): both load in parallel.
   const host = createHostFromLocation();
   // An empty ?fake= names no scene (as before SB-05), so it needs no scene chunk.
-  if (host && !scene) mount(host, {});
-  else void Promise.all([
+  const load = (): void => void Promise.all([
     host ?? loadHostFromLocation(),
     !scene
       ? {}
@@ -145,8 +146,17 @@ if (new URLSearchParams(location.search).has("v1fixture")) {
     ([loaded, sceneState]) => mount(loaded, sceneState),
     // A chunk did not load, or the address asks for a demo state it cannot have (an unknown `demo=` preset): the root
     // error screen says so (and reloads once for a stale chunk).
-    (error: unknown) => createRoot(rootEl).render(<RootErrorBoundary><Rethrow error={error} /></RootErrorBoundary>),
+    (error: unknown) => {
+      const root = createRoot(rootEl);
+      // A hosted sign-in has already left the address and lives in this page only: a reload would lose it, so the page
+      // tries again in place.
+      const signedIn = isHostedBrowserOrigin() && getHostedAuthSnapshot().status !== "unauthenticated";
+      const retry = signedIn && !scene ? () => { root.unmount(); load(); } : null;
+      root.render(<RootErrorBoundary>{retry ? <DeferredLoadFailedNotice retry={retry} /> : <Rethrow error={error} />}</RootErrorBoundary>);
+    },
   );
+  if (host && !scene) mount(host, {});
+  else load();
 }
 
 function Rethrow({ error }: { readonly error: unknown }): never {

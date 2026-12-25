@@ -9,6 +9,7 @@ import { loadMarkdownHtmlParser, markdownHtmlParserState, setMarkdownHtmlParserL
 import { searchableMessageSegments } from "@goat2/shared/threadFindText";
 import { CHAT_MARKDOWN_REHYPE_PLUGINS, CHAT_MARKDOWN_REMARK_PLUGINS } from "../lib/markdownPipeline.ts";
 import { renderMarkdownWithParser, useMarkdownHtmlParserState } from "./markdownHtmlParserState.tsx";
+import ChatMarkdown from "../components/ChatMarkdown";
 import { createMarkdownRenderer, isProvisionalMarkdown } from "../components/chat/markdownRenderer.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -103,6 +104,26 @@ describe("markdown that needs the HTML parser", () => {
     await act(async () => { second.arrive(); });
     expect(host.querySelector("details")).not.toBeNull();
     expect(host.querySelector("[role=alert]")).toBeNull();
+  });
+
+  it("draws a finished chat message again after a retry, and does not keep the notice for the next time", async () => {
+    const first = deferredLoad();
+    const second = deferredLoad();
+    const chunks = [first, second];
+    setMarkdownHtmlParserLoader(() => (chunks.shift() ?? second).load());
+    const text = "a <kbd>K</kbd> only this test shows";
+    const message = () => act(async () => { root.render(<ChatMarkdown text={text} cwd={undefined} />); });
+    await message();
+    await act(async () => { first.fail(); });
+    expect(host.querySelector("[role=alert] button")).not.toBeNull();
+    await act(async () => { host.querySelector<HTMLButtonElement>("[role=alert] button")?.click(); });
+    await act(async () => { second.arrive(); });
+    expect(host.querySelector("[role=alert]")).toBeNull();
+    expect(host.querySelector("kbd")?.textContent).toBe("K");
+    await act(async () => { root.render(null); });
+    await message();
+    expect(host.querySelector("[role=alert]")).toBeNull();
+    expect(host.querySelector("kbd")?.textContent).toBe("K");
   });
 
   it("counts text inside HTML for thread find once it is there", async () => {
