@@ -15,6 +15,29 @@ final class Build33AuditFixesTests: XCTestCase {
         if let pending = store.pending { store.finish(pending.id) }
     }
 
+    // MARK: - P1-8: a request that finishes late closes only the sheet it started in
+
+    func testAFinishedRequestClosesOnlyItsOwnSheet() {
+        let thread = GoatThreadRef(environmentId: "mac-studio", threadId: "t")
+        let target = GoatPullRequestTarget(environmentId: "mac-studio", projectId: "goat", repository: "goat-si/goat", number: 1, host: "github.com")
+        for page in [GoatRoute.gitCommit(thread), .pullRequestEdit(GoatPullRequestEditParams(target: target, field: .title))] {
+            let navigator = GoatNavigator(registry: GoatDestinationRegistry(), effects: .none, onUnregisteredRoute: { _ in })
+            navigator.path = [.thread(.existing(thread))]
+            navigator.presentations = [GoatPresentedLayer(root: page)]
+            let first = navigator.topSheet
+            navigator.goBack()
+            navigator.close(page, in: first)
+            XCTAssertEqual(navigator.path, [.thread(.existing(thread))], "the page below stays")
+
+            navigator.presentations = [GoatPresentedLayer(root: page)]
+            navigator.close(page, in: first)
+            XCTAssertEqual(navigator.presentations.count, 1, "the sheet was opened again, with new text")
+
+            navigator.close(page, in: navigator.topSheet)
+            XCTAssertTrue(navigator.presentations.isEmpty, "its own sheet closes")
+        }
+    }
+
     // MARK: - P1-1: a bot's notification opens the chat it came from
 
     private func open(_ link: GoatDeepLink) -> WorkspaceViewModel {

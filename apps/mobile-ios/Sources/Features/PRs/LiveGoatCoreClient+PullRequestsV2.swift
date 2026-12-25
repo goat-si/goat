@@ -166,8 +166,9 @@ extension LiveGoatCoreClient {
         return (panel, cwd, rawThreadID)
     }
 
-    /// For a write the host first asks the forge what is allowed and then writes (pr_writes.rs in goat2-host-forge), with 30 seconds for
-    /// each. A shorter limit here reports a failure for a comment that is then posted, and the next try posts it twice.
+    /// For a write the host first asks the forge what is allowed and then writes (pr_writes.rs in goat2-host-forge). A shorter limit here
+    /// reports a failure for a comment that is then posted, and the next try posts it twice. This covers two requests of 30 seconds. The
+    /// host lets one GitHub call take up to 120 seconds with its retries, so a very slow GitHub can still end after this limit.
     static let forgeWriteTimeoutMs: UInt64 = 75_000
     private static let forgeWriteMethods: Set<String> = [
         "pull_request_run_action", "pull_request_update", "pull_request_comment", "pull_request_update_comment",

@@ -281,7 +281,8 @@ public struct PullRequestReviewRouteScreenView: View {
         VStack(alignment: .leading, spacing: 0) {
             PRSheetTitleHeader(
                 title: isReviewing ? PRReviewRules.submitSheetTitle : "Add comment",
-                subtitle: isReviewing ? PRReviewRules.reviewSubtitle(number: params.target.number, headSHA: detail?.entry.headSha, repository: params.target.repository) : PullRequestNumberFormatting.targetSubtitle(number: params.target.number, repository: params.target.repository)
+                subtitle: isReviewing ? PRReviewRules.reviewSubtitle(number: params.target.number, headSHA: detail?.entry.headSha, repository: params.target.repository) : PullRequestNumberFormatting.targetSubtitle(number: params.target.number, repository: params.target.repository),
+                onCancel: closeSheet
             )
             ScrollView {
                 VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
@@ -347,7 +348,7 @@ public struct PullRequestReviewRouteScreenView: View {
     private func submit() async {
         guard !isSubmitting, canSubmit else { return }
         isSubmitting = true; errorMessage = nil; defer { isSubmitting = false }
-        let snapshot = draftState
+        let snapshot = draftState; let sheet = navigator?.topSheet
         do {
             if isReviewing, let verdict = effectiveVerdict, let headSha = detail?.entry.headSha {
                 let comments = snapshot.comments.map { PRReviewSubmissionComment(path: $0.path, oldPath: $0.oldPath, position: $0.position, body: $0.body) }
@@ -357,11 +358,15 @@ public struct PullRequestReviewRouteScreenView: View {
                 try await coordinator.client.postPullRequestComment(target: params.target, body: snapshot.comment)
                 coordinator.updateDraft(for: params.target) { if $0.comment == snapshot.comment { $0.comment = "" } }
             }
-            coordinator.bumpRefresh(for: params.target); closeSheet()
+            coordinator.bumpRefresh(for: params.target); close(in: sheet)
         } catch { errorMessage = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: PRReviewRules.submitFailureFallback) }
     }
 
-    private func closeSheet() { if let navigator, !navigator.presentations.isEmpty { navigator.dismissPresentation() } else { dismiss() } }
+    private func closeSheet() { close(in: navigator?.topSheet) }
+
+    private func close(in sheet: GoatPresentedLayer.ID?) {
+        if let navigator { navigator.close(.pullRequestReview(params), in: sheet) } else { dismiss() }
+    }
 }
 
 // MARK: - 2. Inline Comment Route Screen (`PullRequestInlineComment`)

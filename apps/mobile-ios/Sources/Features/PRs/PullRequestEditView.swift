@@ -278,6 +278,7 @@ public struct PullRequestEditView: View {
 
     private func save() async {
         guard canSave else { return }
+        let sheet = navigator?.topSheet
         isSaving = true
         errorMessage = nil
         defer { isSaving = false }
@@ -307,20 +308,16 @@ public struct PullRequestEditView: View {
                 )
             }
             coordinator.bumpRefresh(for: params.target)
-            closeSheet()
+            close(in: sheet)
         } catch {
             errorMessage = Self.formatError(error, fallback: GoatL10n.sourceText("The provider refused the change."))
         }
     }
 
-    private func closeSheet() {
-        if let navigator, !navigator.presentations.isEmpty {
-            // A save can finish after the sheet was closed. It must not close the page below.
-            guard navigator.shows(.pullRequestEdit(params)) else { return }
-            navigator.dismissPresentation()
-        } else {
-            dismiss()
-        }
+    private func closeSheet() { close(in: navigator?.topSheet) }
+
+    private func close(in sheet: GoatPresentedLayer.ID?) {
+        if let navigator { navigator.close(.pullRequestEdit(params), in: sheet) } else { dismiss() }
     }
 
     private static func formatError(_ error: any Error, fallback: String) -> String {

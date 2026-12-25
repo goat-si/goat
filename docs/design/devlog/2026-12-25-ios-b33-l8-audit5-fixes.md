@@ -27,9 +27,16 @@ Base 009d00126f. All seven were confirmed in the code and then by tests that fai
   the reset must not follow it there. A computer that is away is never replaced by another one.
 - **P1-8:** one small modifier, `GoatUnsavedTextGuard.swift`, with texts that were already in the catalog. The line comment sheet had no button to
   close it, only the swipe. With the swipe locked nobody could leave it, so it got a Cancel button like the PR edit sheet.
+- **P1-8, the host of all sheets:** the first version passed on the Mac and failed in real sheets. `GoatNavigationHost.swift` put
+  `interactiveDismissDisabled(false)` around every sheet, and that cancels a lock set by the page inside. The host now sets a lock only while the
+  navigator has a reason to hold the sheet (`GoatSheetLock`), and otherwise says nothing. The locks that the pairing
+  sheet and the PR review sheet already had work now too. The review sheet had no button to leave it while it sends, so it got Cancel. Its text is
+  a kept draft, so Cancel does not ask.
+- **P1-8, late answers:** a commit, a PR edit or a review closes only the sheet it was started in (`GoatNavigator.close`). A sheet that was
+  opened again in the meantime stays, with its new text.
 - **P2-5:** the audit asked for 35 s, and the first version had it. The review showed that one write is two calls on the host (`pr_writes.rs`), so
   35 s can still end before a comment that is then posted. It is 75 s now, for all writes that share the request function, issues included.
-  Reads keep 15 s. Cancel in the PR edit sheet stays usable while saving, as the wait can be long.
+  It does not cover the slowest case: the host lets one GitHub call take up to 120 s. Reads keep 15 s. Cancel in the PR edit sheet stays usable while saving, as the wait can be long.
 - **P2-6:** as on Android, unsent text goes in front of what was typed since. Several texts come back in the order they were sent. Enter or Tab
   belongs to the text before it, so neither is pressed when the text failed. The field no longer writes its old content over returned text.
 - **P2-7:** spaces stay in passwords and keys. The line break of a copied line still goes, and codes and user names are still trimmed. A plain secret
@@ -52,6 +59,11 @@ Left as they are: a bot's thread the phone cannot match to a bot opens as a thre
 host took just before a timeout can be sent twice, as on Android. The older inbox answer in `LiveGoatCoreClient+InboxActions.swift` still trims a
 plain secret, which no screen reaches today. `MAX_PEN_HTTP_TIMEOUT_MS` in `crates/goat2-client-core/src/contract_verify/mod.rs` still says 120 s,
 and no iOS code calls that check today.
+
+Second independent review, of f1c61863ad (Opus 5.6, high): PASS with 0 P0, 0 P1, 4 P2 and 3 P3. Fixed: no way out of the review sheet while it
+sends, a late commit that closed a sheet opened again, and iOS tests that passed over the swipe lock in silence (they now report a skip). Left as
+they are: a write that GitHub finishes after 75 s can still be reported as failed. "Discard changes" during a save closes the sheet, but the save
+can still arrive. The package's own test runner has no host app, so CI does not check the swipe itself.
 
 ## Verification Proofs
 

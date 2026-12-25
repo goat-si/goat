@@ -91,7 +91,7 @@ final class Build33UnsavedTextSheetTests: XCTestCase {
             try await tap(closeLabel)
             XCTAssertEqual(navigator.presentations.count, 1, "Close must not drop typed text", file: file, line: line)
             XCTAssertTrue(written.contains("Needs a test"), file: file, line: line)
-            return
+            throw XCTSkip("Close was checked. The swipe and the question need a host app with a scene.")
         }
         let sheet = try XCTUnwrap(hosted.presented)
         XCTAssertFalse(sheet.isModalInPresentation, "nothing typed yet, so a swipe closes it", file: file, line: line)
@@ -156,10 +156,21 @@ final class Build33UnsavedTextSheetTests: XCTestCase {
     func testACommitThatFinishesLateLeavesThePageBelow() async throws {
         let thread = GoatThreadRef(environmentId: "mac-studio", threadId: "thr-ios-scaffold")
         let (navigator, _) = try await present(.gitCommit(thread))
-        XCTAssertTrue(navigator.shows(.gitCommit(thread)))
+        let first = navigator.topSheet
         navigator.goBack()
         navigator.path = [.thread(.existing(thread))]
-        XCTAssertFalse(navigator.shows(.gitCommit(thread)), "so the sheet does not go back a second time")
+        navigator.close(.gitCommit(thread), in: first)
+        XCTAssertEqual(navigator.path, [.thread(.existing(thread))])
+    }
+
+    /// While a review or comment is sent the swipe is locked, so the sheet needs a button to leave it.
+    func testTheReviewSheetCanBeLeft() async throws {
+        for mode in [GoatPullRequestReviewParams.Mode.review, .comment] {
+            let (navigator, _) = try await present(.pullRequestReview(GoatPullRequestReviewParams(target: Self.target, mode: mode)))
+            try await tap("Cancel")
+            XCTAssertTrue(navigator.presentations.isEmpty, "\(mode)")
+            screen?.close()
+        }
     }
 
     /// A page that must stay for another reason, such as a running checkout, still holds its sheet.
@@ -173,6 +184,7 @@ final class Build33UnsavedTextSheetTests: XCTestCase {
         navigator.dismissPresentation()
         XCTAssertEqual(navigator.presentations.count, 1)
         navigator.removalGuard = nil
+        try XCTSkipUnless(hasScene, "The swipe lock needs a host app with a scene.")
     }
 
     // MARK: - P2-6: text that returns while the field is in use

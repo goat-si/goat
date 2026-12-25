@@ -221,12 +221,7 @@ public struct GitCommitSheetView: View {
                 tone: .primary,
                 isDisabled: !viewModel.canCommit
             ) {
-                Task {
-                    let succeeded = await viewModel.submitCommit(featureBranch: false)
-                    if succeeded {
-                        closeSheet()
-                    }
-                }
+                commit(featureBranch: false)
             }
 
             GitSheetActionButton(
@@ -235,12 +230,7 @@ public struct GitCommitSheetView: View {
                 tone: .text,
                 isDisabled: !viewModel.canCommitOnNewBranch
             ) {
-                Task {
-                    let succeeded = await viewModel.submitCommit(featureBranch: true)
-                    if succeeded {
-                        closeSheet()
-                    }
-                }
+                commit(featureBranch: true)
             }
         }
     }
@@ -254,13 +244,16 @@ public struct GitCommitSheetView: View {
         return (name.isEmpty ? path : name, directory.isEmpty ? nil : directory)
     }
 
-    /// A commit can finish after the sheet was closed. Going back then would close the page below.
-    private func closeSheet() {
-        if let navigator {
-            guard navigator.shows(.gitCommit(viewModel.thread)) else { return }
-            navigator.goBack()
-        } else {
-            dismiss()
+    private func commit(featureBranch: Bool) {
+        let sheet = navigator?.topSheet
+        Task {
+            if await viewModel.submitCommit(featureBranch: featureBranch) { close(in: sheet) }
         }
+    }
+
+    private func closeSheet() { close(in: navigator?.topSheet) }
+
+    private func close(in sheet: GoatPresentedLayer.ID?) {
+        if let navigator { navigator.close(.gitCommit(viewModel.thread), in: sheet) } else { dismiss() }
     }
 }
