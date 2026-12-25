@@ -2,7 +2,7 @@
 // (:78-290), `PullRequestChecksPopover.tsx` (:56-129), `pullRequestDetail.logic.ts` (:52-116),
 // and `PullRequestListRow.tsx` (:15-135) @ 916b5ccc1b2, typed against `@goat2/contracts-rs`.
 import { useState } from "react";
-import { webT, useWebT, getWebLocale, type WebTranslationKey } from "../i18n/index.ts";
+import { webT, useWebT, getWebLocale, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
 import type {
   PullRequestCheck,
@@ -560,17 +560,18 @@ export function deriveWorstPullRequestStatus(
   );
 }
 
-export function formatShortRelativeTime(iso: string | null | undefined): string {
+/** A component passes its locale: React Compiler keeps a text whose arguments did not change, also after a language change. */
+export function formatShortRelativeTime(iso: string | null | undefined, locale: WebLocale = getWebLocale()): string {
   if (!iso) return "";
   const parsed = Date.parse(iso);
   if (Number.isNaN(parsed)) return "";
   const deltaSeconds = Math.max(0, Math.floor((Date.now() - parsed) / 1000));
-  if (deltaSeconds < 60) return webT("providers.ago.justNow");
+  if (deltaSeconds < 60) return webT("providers.ago.justNow", undefined, locale);
   const minutes = Math.floor(deltaSeconds / 60);
-  if (minutes < 60) return webT("common.memoryTimeMinutesAgo", { count: minutes });
+  if (minutes < 60) return webT("common.memoryTimeMinutesAgo", { count: minutes }, locale);
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return webT("common.memoryTimeHoursAgo", { count: hours });
+  if (hours < 24) return webT("common.memoryTimeHoursAgo", { count: hours }, locale);
   const days = Math.floor(hours / 24);
-  if (days < 30) return webT("common.memoryTimeDaysAgo", { count: days });
-  return new Date(parsed).toLocaleDateString(getWebLocale());
+  if (days < 30) return webT("common.memoryTimeDaysAgo", { count: days }, locale);
+  return new Date(parsed).toLocaleDateString(locale);
 }

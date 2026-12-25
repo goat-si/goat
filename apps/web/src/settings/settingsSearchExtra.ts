@@ -647,7 +647,7 @@ export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
       targetId: "related-report-problem",
       titleKey: "help.report.dialogTitle",
       descriptionKey: "help.report.dialogSubtitle",
-      keywords: ["bug", "report", "issue", "feedback", "support", "문제 신고", "버그", "피드백"],
+      keywords: ["bug", "report", "issue", "feedback", "support", "문제 신고", "문제 제기", "버그", "피드백"],
     },
   ]),
   ...pageRows({ path: SETTINGS_GENERAL_PATH, pageLabelKey: "settings.section.general", sectionKey: "welcome.flow.dialog" }, [

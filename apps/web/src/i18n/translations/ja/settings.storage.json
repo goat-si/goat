@@ -29,7 +29,7 @@
   "settings.storage.compact.failed": "ストレージを圧縮できませんでした。",
   "settings.storage.compact.idle": "1週間触れられていないスレッドの履歴とツール出力を圧縮します。圧縮後も内容は同じように読めます。GOATはアイドル時にも自動でこれを行います。",
   "settings.storage.compact.leftAlone": "そのままにしたスレッド: {count} 件。",
-  "settings.storage.compact.notAuthorized": "ストレージの圧縮は、このコンピュータ上でのみ行えます。",
+  "settings.storage.compact.notAuthorized": "ストレージの圧縮は、このコンピューター上でのみ行えます。",
   "settings.storage.compact.nothing": "1週間アイドル状態のスレッドがないため、圧縮するものはありませんでした。",
   "settings.storage.compact.remaining": "まだ処理していないスレッド: {count} 件。もう一度圧縮すると続きを行います。",
   "settings.storage.compact.running": "アイドル状態のスレッドを圧縮しています…",

@@ -35,6 +35,28 @@ test("Korean application menu is built from desktop strings", () => {
   assert.equal(items[0]?.label, korean.file);
 });
 
+test("every entry of the application menu takes its label from the catalog, role entries too", () => {
+  const source = readFileSync(new URL("./window/DesktopApplicationMenu.ts", import.meta.url), "utf8");
+  const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const exports: Record<string, unknown> = {};
+  runInNewContext(js, { exports, require: (id: string) => id === "electron" ? { Menu: {}, webContents: {} } : { desktopText: t } });
+  interface Entry { readonly label?: string; readonly role?: string; readonly type?: string; readonly submenu?: readonly Entry[] }
+  const build = exports.buildApplicationMenuTemplate as (actions: object, translator: (id: string) => string) => readonly Entry[];
+  const keepOnTop = { state: () => ({ checked: false, enabled: true }), toggle() {} };
+  const unnamed: string[] = [];
+  const visit = (entry: Entry) => {
+    if (entry.type !== "separator" && !entry.label) unnamed.push(entry.role ?? "?");
+    entry.submenu?.forEach(visit);
+  };
+  for (const locale of ["de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"]) {
+    const catalog = webCatalog(locale);
+    for (const platform of ["darwin", "linux", "win32"]) {
+      build({ displayName: "GOAT 2", platform, startHost() {}, restartHost() {}, zoomMain() {}, runMainContentsCommand() {}, keepOnTop }, (id) => catalog["desktop." + id] ?? "").forEach(visit);
+    }
+  }
+  assert.deepEqual(unnamed, []);
+});
+
 test("Korean tray and quit dialog use received strings", () => {
   const renderTray = trayMenuTemplate as unknown as (menu: object, actions: object, platform: string, translator: typeof t) => Array<{ label?: string }>;
   const menu = renderTray({ needsYou: 2, running: 0, recentThreads: [] }, { inbox() {}, openThread() {}, openBot() {}, stopAllComputerUse() {}, openApp() {}, newThread() {}, quit() {} }, "linux", t);

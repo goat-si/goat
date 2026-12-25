@@ -60,7 +60,7 @@
   "onboarding.j2.standalone": "单独使用这台{machineEnd}",
   "onboarding.j2.subtitle": "从本地网络或你已登录的设备中选择主节点设备。",
   "onboarding.j2.tailnetSection": "你的 tailnet",
-  "onboarding.j2.tailnetSubtitle": "你的 tailnet 中另一台机器正在运行 GOAT。加入它即可一起使用两台机器，也可以单独使用这台{machineEnd}。",
+  "onboarding.j2.tailnetSubtitle": "你的 tailnet 中另一台设备正在运行 GOAT。加入它即可一起使用两台设备，也可以单独使用这台{machineEnd}。",
   "onboarding.j2.title": "作为另一台设备加入",
   "onboarding.j2.unreachableHint": "在那台电脑上打开“添加设备”，然后点重新扫描。",
   "onboarding.j2.unreachableSection": "暂时无法连接",

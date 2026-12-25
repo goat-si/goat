@@ -60,7 +60,7 @@
   "onboarding.j2.standalone": "Usar este {machineNoun} por separado",
   "onboarding.j2.subtitle": "Elige tu equipo Home en esta red local o entre tus equipos con sesión iniciada.",
   "onboarding.j2.tailnetSection": "En tu tailnet",
-  "onboarding.j2.tailnetSubtitle": "GOAT se ejecuta en otra máquina de tu tailnet. Únete para usar ambas máquinas juntas, o usa este {machineNoun} por separado.",
+  "onboarding.j2.tailnetSubtitle": "GOAT se ejecuta en otro equipo de tu tailnet. Únete para usar ambos equipos juntos, o usa este {machineNoun} por separado.",
   "onboarding.j2.title": "Unirse como otro equipo",
   "onboarding.j2.unreachableHint": "Abre Añadir un equipo en ese ordenador y luego pulsa Volver a escanear.",
   "onboarding.j2.unreachableSection": "Aún no accesible",

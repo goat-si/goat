@@ -21,7 +21,7 @@
   "externalJobs.open": "打开任务",
   "externalJobs.openThread": "打开线程",
   "externalJobs.origin": "{client} · MCP 任务",
-  "externalJobs.otherMachine": "另一台机器",
+  "externalJobs.otherMachine": "另一台设备",
   "externalJobs.outputs": "成果",
   "externalJobs.past": "过往外部任务 · {count}",
   "externalJobs.read.partly": "有 {count} 个线程未能标为已读。",

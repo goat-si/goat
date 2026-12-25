@@ -105,7 +105,7 @@
   "forge.publish.accountLine": "GitHub 账号：{account}。组织仓库使用此账号的权限。",
   "forge.publish.accountNotVerified": "未验证",
   "forge.publish.advanced": "高级",
-  "forge.publish.authNote": "发布会使用仓库所在机器上的 GitHub CLI 身份验证。",
+  "forge.publish.authNote": "发布会使用仓库所在设备上的 GitHub CLI 身份验证。",
   "forge.publish.auto": "自动",
   "forge.publish.back": "返回",
   "forge.publish.cancel": "取消",

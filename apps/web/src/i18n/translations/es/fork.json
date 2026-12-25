@@ -3,11 +3,11 @@
   "fork.created": "Hilo bifurcado",
   "fork.failed": "No se pudo bifurcar el hilo",
   "fork.forking": "Bifurcando el hilo…",
-  "fork.newWorktree": "Bifurcar hilo en un worktree nuevo",
+  "fork.newWorktree": "Bifurcar hilo en un árbol de trabajo nuevo",
   "fork.noResult": "El host no devolvió ninguna bifurcación.",
   "fork.open": "Abrir la bifurcación",
   "fork.outcomeUnknown": "No se sabe si el hilo se bifurcó",
-  "fork.sameWorktree": "Bifurcar hilo en el mismo worktree",
+  "fork.sameWorktree": "Bifurcar hilo en el mismo árbol de trabajo",
   "fork.stillForking": "Todavía bifurcando…",
   "fork.thread": "Bifurcar hilo"
 }

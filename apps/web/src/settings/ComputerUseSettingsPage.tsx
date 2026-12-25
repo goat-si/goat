@@ -21,7 +21,7 @@ import {
   promptGrantedPane,
 } from "../host/computerUsePermissionRequest.ts";
 import type { PermissionPromptOutcome } from "@goat2/client";
-import { useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
+import { useWebLocale, useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { HostErrorText } from "../i18n/HostErrorText.tsx";
 import { Chevron, FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
 import { syncHostAgentCursorSettings } from "../surfaces.ts";
@@ -250,13 +250,15 @@ export function ComputerUseSettingsMain({
   const serverEnabled = hostSettings?.computerUseEnabled ?? permissions?.enabled ?? true;
   const effectiveEnabled = pendingEnabled ?? serverEnabled;
 
+  const locale = useWebLocale();
   const helper = deriveComputerUseHelperStatus(permissions, {
+    locale,
     capability: remoteTarget ? true : permissionsCapability,
     enabled: effectiveEnabled,
     platform,
     permissionsError,
   });
-  const checkedAtLabel = formatCheckedAt(helper.checkedAt);
+  const checkedAtLabel = formatCheckedAt(helper.checkedAt, locale);
   const canRevealInFileManager =
     localHostMatchesDesktop &&
     typeof desktopBridge?.revealInFinder === "function" &&
