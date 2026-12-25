@@ -12,7 +12,8 @@ import {
   SECONDARY_BUTTON,
   StatusPill,
 } from "../projects/styles.tsx";
-import type { RoutineEntry, RoutinesMutationResult } from "./types.ts";
+import type { GateScriptTest } from "@goat2/contracts-rs";
+import type { GateScriptTestInput, RoutineEntry, RoutinesMutationResult } from "./types.ts";
 
 const FIELD_STYLE: CSSProperties = {
   display: "flex",
@@ -27,6 +28,15 @@ const COMMAND_STYLE: CSSProperties = {
   minHeight: 88,
   resize: "vertical",
   lineHeight: 1.5,
+};
+
+const OUTPUT_STYLE: CSSProperties = {
+  ...text(12, MUTED),
+  ...MONO_TEXT,
+  margin: 0,
+  maxHeight: 160,
+  overflow: "auto",
+  whiteSpace: "pre-wrap",
 };
 
 const ERROR_STYLE: CSSProperties = text(12, "var(--signal-danger, var(--goat2-danger, #D83A3A))");
@@ -188,6 +198,8 @@ export interface RoutineGateScriptSectionProps {
     id: string,
     input: { gateScript: string | null; gateTimeoutMs: number | null },
   ) => Promise<RoutinesMutationResult<RoutineEntry>>;
+  /** Runs the command as it stands in the editor, without running the routine. */
+  readonly onTest?: (id: string, input: GateScriptTestInput) => Promise<RoutinesMutationResult<GateScriptTest>>;
   readonly disabled?: boolean;
 }
 
@@ -203,7 +215,23 @@ export interface DraftGateScriptSectionProps {
 
 export type GateScriptSectionProps = RoutineGateScriptSectionProps | DraftGateScriptSectionProps;
 
-function RoutineGateScriptSection({ routineId, gateScript, gateTimeoutMs, onSave, disabled = false }: RoutineGateScriptSectionProps) {
+/** What a test decided, and what the agent would read. */
+function GateTestResult({ tested }: { readonly tested: GateScriptTest }) {
+  const t = useWebT();
+  const verdict = tested.outcome === "proceed"
+    ? t("settings.routines.gate.testProceed")
+    : tested.outcome === "skip"
+      ? t("settings.routines.gate.testSkip", { reason: tested.reason ?? "" })
+      : t("settings.routines.gate.testFailed", { reason: tested.reason ?? "" });
+  return (
+    <div role="status" data-gate-test={tested.outcome} style={FIELD_STYLE}>
+      <div style={tested.outcome === "failed" ? ERROR_STYLE : text(12, INK, 500)}>{verdict}</div>
+      {tested.output ? <pre style={OUTPUT_STYLE}>{tested.output}</pre> : null}
+    </div>
+  );
+}
+
+function RoutineGateScriptSection({ routineId, gateScript, gateTimeoutMs, onSave, onTest, disabled = false }: RoutineGateScriptSectionProps) {
   const t = useWebT();
   const imeForm = useImeSafeFormProps();
   const editorId = useId();
@@ -212,10 +240,11 @@ function RoutineGateScriptSection({ routineId, gateScript, gateTimeoutMs, onSave
   const [command, setCommand] = useState(gateScript ?? "");
   const [timeoutSeconds, setTimeoutSeconds] = useState(formatSeconds(gateTimeoutMs));
   const [expanded, setExpanded] = useState(false);
-  const [pending, setPending] = useState<"save" | "clear" | null>(null);
+  const [pending, setPending] = useState<"save" | "clear" | "test" | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [hostError, setHostError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [tested, setTested] = useState<GateScriptTest | null>(null);
   const pendingRef = useRef(false);
 
   const propSyncKey = `${routineId}\0${gateScript ?? ""}\0${gateTimeoutMs ?? ""}`;
@@ -229,6 +258,7 @@ function RoutineGateScriptSection({ routineId, gateScript, gateTimeoutMs, onSave
     setValidationError(null);
     setHostError(null);
     setNotice(null);
+    setTested(null);
   }
 
   const busy = disabled || pending !== null;
@@ -244,9 +274,8 @@ function RoutineGateScriptSection({ routineId, gateScript, gateTimeoutMs, onSave
     setExpanded((value) => !value);
   };
 
-  const save = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (busy || pendingRef.current) return;
+  /** What the editor holds, or null after saying what is wrong with it. */
+  const checkedInput = (): GateScriptTestInput | null => {
     const trimmed = command.trim();
     const timeout = parseGateTimeoutSecondsToMs(timeoutSeconds);
     const nextValidationError = !trimmed
@@ -257,20 +286,48 @@ function RoutineGateScriptSection({ routineId, gateScript, gateTimeoutMs, onSave
     setValidationError(nextValidationError);
     setHostError(null);
     setNotice(null);
-    if (nextValidationError || !timeout.ok) return;
+    setTested(null);
+    return nextValidationError || !timeout.ok ? null : { gateScript: trimmed, gateTimeoutMs: timeout.ms };
+  };
+
+  const test = async () => {
+    if (busy || pendingRef.current || !onTest) return;
+    const input = checkedInput();
+    if (!input) return;
+    pendingRef.current = true;
+    setPending("test");
+    await (async () => {
+      try {
+        const result = await onTest(routineId, input);
+        if (result.ok && result.routine) setTested(result.routine);
+        else setHostError((result.ok ? null : result.message) || t("settings.routines.gate.testError"));
+      } catch {
+        setHostError(t("settings.routines.gate.testError"));
+      }
+    })().finally(() => {
+      pendingRef.current = false;
+      setPending(null);
+    });
+  };
+
+  const save = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (busy || pendingRef.current) return;
+    const input = checkedInput();
+    if (!input) return;
 
     pendingRef.current = true;
     setPending("save");
     await (async () => {
       try {
-        const result = await onSave(routineId, { gateScript: trimmed, gateTimeoutMs: timeout.ms });
+        const result = await onSave(routineId, input);
         if (!result.ok) {
           setHostError(result.message || t("settings.routines.gate.saveFailed"));
           return;
         }
-        setSavedScript(trimmed);
-        setSavedTimeoutMs(timeout.ms);
-        setCommand(trimmed);
+        setSavedScript(input.gateScript);
+        setSavedTimeoutMs(input.gateTimeoutMs);
+        setCommand(input.gateScript);
         setNotice(t("settings.routines.gate.savedNotice"));
       } catch {
         setHostError(t("settings.routines.gate.saveFailed"));
@@ -338,11 +395,13 @@ function RoutineGateScriptSection({ routineId, gateScript, gateTimeoutMs, onSave
             disabled={busy}
             onCommandChange={(value) => {
               setCommand(value);
+              setTested(null);
               setValidationError(null);
               setNotice(null);
             }}
             onTimeoutChange={(value) => {
               setTimeoutSeconds(value);
+              setTested(null);
               setValidationError(null);
               setNotice(null);
             }}
@@ -350,10 +409,16 @@ function RoutineGateScriptSection({ routineId, gateScript, gateTimeoutMs, onSave
           />
           {hostError ? <div role="alert" style={ERROR_STYLE}><HostErrorText message={hostError} /></div> : null}
           {notice ? <div role="status" style={text(12, MUTED)}>{notice}</div> : null}
+          {tested ? <GateTestResult tested={tested} /> : null}
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <button type="submit" disabled={busy} style={{ ...PRIMARY_BUTTON, ...disabledStyle(busy) }}>
               {pending === "save" ? t("settings.routines.gate.savingButton") : t("settings.routines.gate.saveButton")}
             </button>
+            {onTest ? (
+              <button type="button" disabled={busy} onClick={() => void test()} style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}>
+                {pending === "test" ? t("settings.routines.gate.testingButton") : t("settings.routines.gate.testButton")}
+              </button>
+            ) : null}
             {configured ? (
               <button
                 type="button"

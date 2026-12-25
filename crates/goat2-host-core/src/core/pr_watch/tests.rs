@@ -591,6 +591,7 @@ async fn unregister_waiting_for_caller_fence_does_not_block_actor_stop() {
         .unwrap()
         .send(Msg::Stop {
             hold: false,
+            fence: None,
             reply: Some(reply),
         })
         .unwrap();

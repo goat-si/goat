@@ -60,7 +60,7 @@
     <string name="settings_suite_route_archived_threads">보관된 스레드</string>
     <string name="settings_suite_route_memory">메모리</string>
     <string name="settings_suite_route_provider_accounts">프로바이더 계정</string>
-    <string name="settings_suite_route_new_threads">새 스레드</string>
+    <string name="settings_suite_route_new_threads">새 대화</string>
     <string name="settings_suite_route_source_control">소스 제어</string>
     <string name="settings_suite_route_agent_behavior">에이전트 동작</string>
     <string name="settings_suite_route_maintenance">유지 관리</string>

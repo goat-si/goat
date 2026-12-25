@@ -6,7 +6,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::composer_scoring::compose_hangul;
 use super::context_serializer::{
     ComposerContextRecordInput, ComposerContextRecordKind, derived_input,
 };
@@ -75,6 +74,37 @@ fn split_particle<'a>(
         .or_else(|| before(text, particles))
         .or_else(|| before(text, contractions))?;
     (!name.trim().is_empty()).then(|| (name, &text[name.len()..]))
+}
+
+const HANGUL_BASE: u32 = 0xAC00;
+
+/// Composes decomposed Hangul, the part of Unicode NFC that file names from macOS need.
+fn compose_hangul(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        let code = ch as u32;
+        let last = out.chars().next_back().map_or(0, |c| c as u32);
+        let composed = match code {
+            0x1161..=0x1175 if (0x1100..=0x1112).contains(&last) => {
+                Some(HANGUL_BASE + ((last - 0x1100) * 21 + (code - 0x1161)) * 28)
+            }
+            0x11A8..=0x11C2
+                if (HANGUL_BASE..=0xD7A3).contains(&last)
+                    && (last - HANGUL_BASE).is_multiple_of(28) =>
+            {
+                Some(last + (code - 0x11A7))
+            }
+            _ => None,
+        };
+        match composed.and_then(char::from_u32) {
+            Some(syllable) => {
+                out.pop();
+                out.push(syllable);
+            }
+            None => out.push(ch),
+        }
+    }
+    out
 }
 
 /// The name in front of a "to" particle at the end of text, or None when there is none.

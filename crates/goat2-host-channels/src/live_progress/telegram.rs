@@ -39,7 +39,11 @@ pub(crate) struct TelegramTarget {
 }
 
 impl TelegramTarget {
-    async fn call(&self, method: &'static str, payload: Value) -> Result<Option<i64>, HopError> {
+    pub(super) async fn call(
+        &self,
+        method: &'static str,
+        payload: Value,
+    ) -> Result<Option<i64>, HopError> {
         self.hop
             .telegram(&self.connection, &self.chat, method, payload)
             .await
@@ -57,7 +61,7 @@ impl TelegramTarget {
         json!({"chat_id": self.chat})
     }
 
-    fn with_topic(&self, mut payload: Value) -> Value {
+    pub(super) fn with_topic(&self, mut payload: Value) -> Value {
         if let Some(topic) = normalize_message_thread_id(self.topic) {
             payload["message_thread_id"] = json!(topic);
         }

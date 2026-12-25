@@ -94,6 +94,11 @@ impl FileBoardStore {
         })
     }
 
+    /// The thread behind every member the board ever had, members who left included.
+    pub fn member_threads(&self, board: &BoardId) -> BoardResult<Vec<(BoardMemberId, ThreadId)>> {
+        self.with_board(board, |handle| Ok(handle.member_threads()))
+    }
+
     /// Snapshot of board members, recent events, and plan outcomes for the 0-token stall monitor
     /// and `board status`.
     pub fn stall_snapshot(

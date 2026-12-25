@@ -120,6 +120,13 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]sidebar[\\/]threadMenu\.ts$/,
   /[\\/]packages[\\/]shared[\\/]src[\\/](markdownPipeline|threadLinks)\.ts$/,
   /[\\/]node_modules[\\/](@tiptap|prosemirror-[a-z-]+|@legendapp[\\/]list|parse5|rehype-raw|remark-gfm|micromark)[\\/]/,
+  // #7115 (devlog 2026-12-25-web-diet-first-frame-effects). The tool registry's descriptions and guides (agentSurface/
+  // names.ts is what a client needs), and the hosted origin's session, sign-in by QR code and key crypto, which only that
+  // origin loads (hosted/hostedChunks.ts).
+  /[\\/]contracts[\\/]src[\\/]agentSurface[\\/](registry|resolve|surfaceEntries|entries[\\/][^\\/]+)\.ts$/,
+  /[\\/]src[\\/]hosted[\\/](hostedSessionClient|hostedPenTransport|hostedQrAuth)\.ts$/,
+  /[\\/]pen-protocol[\\/]src[\\/]client[\\/](crypto|noise)\.ts$/,
+  /[\\/]node_modules[\\/]@noble[\\/]curves[\\/]/,
   // 3-Office preview viewer (DOCX/XLSX/PPTX): loads lazily only when opening an Office document.
   /[\\/]src[\\/]office[\\/]/,
   /[\\/]node_modules[\\/]@betteroffice[\\/]/,

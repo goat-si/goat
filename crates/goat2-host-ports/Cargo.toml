@@ -78,6 +78,7 @@ zeroize.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+goat2-host-kit = { workspace = true, features = ["test-support"] }
 # Opens in tests what the host sealed.
 goat2-client-core.workspace = true
 goat2-host-device = { workspace = true, features = ["test-support"] }

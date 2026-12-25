@@ -31,6 +31,7 @@ impl CellState<'_> {
             phone_engine,
             cursor_phases,
             app_limits,
+            upload_roots,
             deadline,
             ..
         } = *env;
@@ -235,6 +236,7 @@ impl CellState<'_> {
                     deadline,
                     secret_requests: secret_requests.clone(),
                     cursor_batch_hook,
+                    upload_roots: upload_roots.into(),
                 };
                 if method.is_effecting() {
                     landed.lock().unwrap().insert(call_id);

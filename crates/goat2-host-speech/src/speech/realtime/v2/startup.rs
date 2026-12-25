@@ -3,7 +3,10 @@ use super::{
     Binding, Code, ConversationTextRole, Id, LivePermission, LiveResult, LiveV2Observation,
     LiveV2Offer, LiveV2Start, Port, Role, ThreadRealtimeInitialItem, Transport,
 };
-use crate::speech::{live_action::LiveContextItem, realtime};
+use crate::speech::{
+    live_action::LiveContextItem,
+    realtime::{self, page_text},
+};
 
 pub(super) fn transport(req: &LiveV2Start) -> LiveResult<Transport> {
     let verified = |offer: &goat2_contracts::LiveV2Sdp, kind| {
@@ -50,6 +53,7 @@ pub(super) async fn history(
             .features
             .observations
             .contains(&LiveV2Observation::Thread)
+        && port.may_send_to_vendor(binding.scope.selected.as_str(), vendor(kind))
         && let Some(subscription) = &mut binding.subscription
     {
         port.authorize(&binding.scope, LivePermission::Read).await?;
@@ -57,6 +61,29 @@ pub(super) async fn history(
         port.authorize(&binding.scope, LivePermission::Read).await?;
     }
     Ok(items)
+}
+
+/// Turns true when a call whose page talks to the vendor itself has to end.
+pub(super) fn page_call(kind: Transport, port: Option<&Port>) -> LiveResult<super::Cancel> {
+    match port {
+        Some(port) if kind == Transport::OpenaiWebrtc => {
+            page_text::PageCall::admit(port.clone(), page_text::OPENAI)
+                .map(|call| Some(call.watch()))
+                .ok_or(Code::NotAllowed)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Who hears a call on this transport.
+fn vendor(kind: Transport) -> &'static str {
+    match kind {
+        Transport::CodexWebrtc => "codex",
+        Transport::OpenaiWebrtc => page_text::OPENAI,
+        Transport::GeminiPcm => "live-voice:gemini",
+        Transport::XaiPcm => "live-voice:xai",
+        Transport::LocalStt => "local",
+    }
 }
 
 pub(super) fn text(value: &Option<Id>) -> Option<String> {

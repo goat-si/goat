@@ -298,7 +298,7 @@
         <item>스택</item>
         <item>스택, {1}개 중 {0}번째</item>
         <item>스택, {1}개 중 {0}번째, 저장된 스택 표시 중</item>
-        <item>새 스레드 시작</item>
+        <item>새 대화 시작</item>
         <item>둘러보기 시작</item>
         <item>{0}에 시작함</item>
         <item>이 MR에서 작업을 시작하려면 소스 관리 쓰기 권한이 필요해요.</item>

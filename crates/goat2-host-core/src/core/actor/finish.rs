@@ -574,7 +574,8 @@ impl Actor {
                                 .unwrap_or(u.used_tokens)
                         }),
                     };
-                    if memory_enabled {
+                    // Memory reaches later chats on any provider and names no source.
+                    if memory_enabled && !self.host.may_hold_workspace_data(&self.id) {
                         self.host
                             .inner
                             .secrets
@@ -859,6 +860,8 @@ impl Actor {
         // A child detached since it finished (#7242) wakes its old parent no more.
         let ours = (child.as_ref())
             .is_none_or(|c| (c.parent.as_ref()).is_some_and(|p| p.thread_id == self.id));
+        let as_sent = outcome.clone();
+        let admitted = self.host.admit_child_outcome(&self.id, &mut outcome);
         // A channel conversation (a Slack thread) wakes the model only for an escalation.
         let wakes = goat2_contracts::child_result_wakes_parent(
             &outcome.child_thread_id,
@@ -870,7 +873,7 @@ impl Actor {
             && (self.is_fenced()
                 || !super::board_wake::route_child(&self.host, &self.id, &outcome, false).await)
             && wakes;
-        let child_title = child.map(|c| c.title).unwrap_or_default();
+        let title = child_title(child.filter(|_| admitted));
         let reported = ChildReported {
             child_thread_id: outcome.child_thread_id.clone(),
             child_run_id: outcome.child_run_id.clone(),
@@ -897,18 +900,18 @@ impl Actor {
             }
             let _ = self
                 .accept_with_ceiling(
-                    wake_input(&outcome, &child_title),
+                    self.host.child_wake(&self.id, &outcome, &title, admitted),
                     Vec::new(),
                     false,
                     None,
-                    Some((&outcome, &child_title)),
+                    Some((&outcome, &title)),
                     None,
                 )
                 .await;
             return;
         }
-        // Other callers can wait on this child without taking its wake from its parent.
-        self.host.deliver_to_waiters(&outcome);
+        // Other callers can wait on it too. What each may read is checked where its result leaves.
+        self.host.deliver_to_waiters(&as_sent);
         if let Some(expected_run) = self.stopped_wait_children.remove(&outcome.child_thread_id) {
             let matches_stopped_run =
                 expected_run.is_none() || expected_run == outcome.child_run_id;
@@ -923,11 +926,11 @@ impl Actor {
         }
         let _ = self
             .accept_with_ceiling(
-                wake_input(&outcome, &child_title),
+                self.host.child_wake(&self.id, &outcome, &title, admitted),
                 vec![LogEvent::ChildReported(reported)],
                 false,
                 None,
-                Some((&outcome, &child_title)),
+                Some((&outcome, &title)),
                 None,
             )
             .await;
@@ -968,6 +971,7 @@ impl Actor {
             } else {
                 Msg::Stop {
                     hold: false,
+                    fence: None,
                     reply: None,
                 }
             };

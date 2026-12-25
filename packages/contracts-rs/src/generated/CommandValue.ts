@@ -54,6 +54,7 @@ import type { FleetUpdateApplyResult } from "./FleetUpdateApplyResult.ts";
 import type { FleetUpdateCheckResult } from "./FleetUpdateCheckResult.ts";
 import type { ForgeGithubAppStatus } from "./ForgeGithubAppStatus.ts";
 import type { ForgeProviderStatus } from "./ForgeProviderStatus.ts";
+import type { GateScriptTest } from "./GateScriptTest.ts";
 import type { GitActionResult } from "./GitActionResult.ts";
 import type { GitApplyPatchResult } from "./GitApplyPatchResult.ts";
 import type { GitCheckoutBranchResult } from "./GitCheckoutBranchResult.ts";
@@ -635,6 +636,14 @@ webhookDeliveries?: Array<ScheduledTaskWebhookDelivery>,
  * Result of `test_webhook_task` and `replay_webhook_delivery`: the id of the queued request.
  */
 webhookDeliveryId?: string,
+/**
+ * Result of `test_gate_script`.
+ */
+gateScriptTest?: GateScriptTest,
+/**
+ * Result of `pause_thread_automations`: the routines it paused.
+ */
+pausedScheduledTaskIds?: Array<string>,
 /**
  * Result of `list_app_event_catalog`.
  */

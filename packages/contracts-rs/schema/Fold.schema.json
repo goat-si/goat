@@ -4262,6 +4262,16 @@
     "counters": {
       "$ref": "#/$defs/FoldCounters"
     },
+    "googleWorkspaceConnectors": {
+      "description": "Google Workspace connectors whose data this thread holds, sorted. Empty means none; absent\nmeans unknown (the thread is older than this field), so the host looks through its log.",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "heldInputs": {
       "description": "Inputs whose delivery is ambiguous, held by a resend request (one hold per run).",
       "items": {

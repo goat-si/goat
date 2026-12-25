@@ -528,6 +528,9 @@ pub async fn answer(
             "the asking thread cannot answer its own question; the person or its parent does",
         );
     }
+    if let Err(refusal) = host.admit_into_thread(&thread, [&caller.thread_id]) {
+        return refusal.into();
+    }
     let answerer = host
         .store()
         .card(&caller.thread_id)

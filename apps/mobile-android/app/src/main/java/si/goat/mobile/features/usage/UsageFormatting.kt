@@ -117,7 +117,7 @@ object UsageFormatting {
     fun omittedMachinesNotice(count: Int, locale: Locale = Locale.getDefault()): String {
         val loc = activeLocale(locale)
         val formatted = formatCount(count.coerceAtLeast(0), loc)
-        return if (isKorean(loc)) "조회하지 않은 머신: ${formatted}대" else "Machines not asked: $formatted"
+        return if (isKorean(loc)) "조회하지 않은 기기: ${formatted}대" else "Machines not asked: $formatted"
     }
 
     /** Localized `"No reading"` label for empty online peer limit rows. */
@@ -130,7 +130,7 @@ object UsageFormatting {
         val count = peers.size
         val formatted = formatCount(count, loc)
         return if (isKorean(loc)) {
-            "한도 정보 없는 머신 ${formatted}대"
+            "한도 정보 없는 기기 ${formatted}대"
         } else if (count == 1) {
             "1 machine without limit readings"
         } else {

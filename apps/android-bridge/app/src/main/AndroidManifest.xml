@@ -76,6 +76,22 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
+        <!-- Any app can start this, so it copies nothing until the person agrees on its screen. -->
+        <activity
+            android:name=".ui.ShareActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:label="@string/share_label"
+            android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".notify.NotificationBridgeService"
             android:exported="true"

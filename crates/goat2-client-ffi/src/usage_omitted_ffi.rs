@@ -82,7 +82,7 @@ pub fn usage_parse_omitted_machines_json(scope_json: String) -> Result<u64, FfiU
     contain_result(|| core::parse_omitted_machines_from_scope_json(&scope_json).map_err(Into::into))
 }
 
-/// Formats the localized notice for `omittedMachines` (`"Machines not asked: N"` / `"조회하지 않은 머신: N대"`).
+/// Formats the localized notice for `omittedMachines` (`"Machines not asked: N"` / `"조회하지 않은 기기: N대"`).
 #[uniffi::export]
 pub fn usage_format_omitted_machines_notice(count: u64, locale_tag: Option<String>) -> String {
     catch_unwind(AssertUnwindSafe(|| {

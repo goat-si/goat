@@ -236,6 +236,7 @@ async fn stopping_an_observers_run_never_stops_the_thread_it_watched() {
             req_id: "r-xt-stop".into(),
             client_request_id: "xt-stop".into(),
             thread_id: other.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();
@@ -516,6 +517,7 @@ async fn another_threads_message_never_undoes_a_persons_stop() {
             req_id: "r-xs-stop".into(),
             client_request_id: "xs-stop".into(),
             thread_id: b.clone(),
+            expected_run_id: None,
         })
         .await
         .unwrap();

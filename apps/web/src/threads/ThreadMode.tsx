@@ -406,32 +406,37 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     void client.command(body).then((r) => { if (!r.ok) setSidebarError(webT("threadView.withReason", { what: webT(what), reason: refusal(r.error) })); });
   };
   // Regenerate title (v1 Sidebar.tsx:2620-2629, threadTitleRegenerationToast.ts): the host answers once the request
-  // is recorded and writes the outcome on the card later, so each request remembers the card's last outcome and
-  // shows v1's failure or "Title kept" message when a newer one arrives (in the sidebar's message line).
-  const titleWatch = useRef(new Map<string, string | null>());
+  // is recorded and writes the outcome on the card later. Each request watches the store for an outcome newer than the
+  // card's last one and shows v1's failure or "Title kept" message (in the sidebar's message line).
+  const titleWatch = useRef(new Map<string, () => void>());
+  const [endTitleWatches] = useState(() => (screen: HTMLElement | null) => (screen ? () => { for (const stop of [...titleWatch.current.values()]) stop(); } : undefined));
+  const watchTitle = (threadId: string) => {
+    titleWatch.current.get(threadId)?.();
+    const before = client.getSnapshot().state.cards[threadId]?.lastTitleRegeneration?.requestId ?? null;
+    const unsubscribe = client.subscribe(() => {
+      const card = client.getSnapshot().state.cards[threadId];
+      const last = card?.lastTitleRegeneration;
+      if (card && (card.titleRegeneration || !last || last.requestId === before)) return;
+      stop();
+      if (last?.outcome === "failed") setSidebarError(webT("threadView.titleFailedReason", { reason: last.message ?? webT("threadView.titleFailed") }));
+      else if (last?.outcome === "unchanged") setSidebarError(webT("threadView.titleKept"));
+    });
+    const stop = () => {
+      unsubscribe();
+      if (titleWatch.current.get(threadId) === stop) titleWatch.current.delete(threadId);
+    };
+    titleWatch.current.set(threadId, stop);
+    return stop;
+  };
   const regenerateTitle = (threadId: string) => {
     setSidebarError(null);
-    titleWatch.current.set(threadId, client.getSnapshot().state.cards[threadId]?.lastTitleRegeneration?.requestId ?? null);
+    const stop = watchTitle(threadId);
     void client.command({ type: "regenerate_thread_title", threadId }).then((r) => {
       if (r.ok) return;
-      titleWatch.current.delete(threadId);
+      stop();
       setSidebarError(webT("threadView.titleFailedReason", { reason: refusal(r.error) }));
     });
   };
-  // A store listener (no render): any thread's card may carry the outcome, and most card frames carry none.
-  useEffect(() => client.subscribe(() => {
-    if (titleWatch.current.size === 0) return;
-    const cards = client.getSnapshot().state.cards;
-    for (const [threadId, before] of titleWatch.current) {
-      const card = cards[threadId];
-      if (!card) { titleWatch.current.delete(threadId); continue; }
-      const last = card.lastTitleRegeneration;
-      if (card.titleRegeneration || !last || last.requestId === before) continue;
-      titleWatch.current.delete(threadId);
-      if (last.outcome === "failed") setSidebarError(webT("threadView.titleFailedReason", { reason: last.message ?? webT("threadView.titleFailed") }));
-      else if (last.outcome === "unchanged") setSidebarError(webT("threadView.titleKept"));
-    }
-  }), [client]);
   // Unpin, archive, and delete honor ClientSettings confirmThreadUnpin / confirmThreadArchive / confirmThreadDelete
   // via the themed confirmDialog (v1 useThreadActions.ts:168-186, :945-974; Sidebar.tsx:2307-2312).
   const inFlightConfirmations = useRef(new Set<string>());
@@ -687,7 +692,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           />
         );
       })() : job ? <ThreadHeaderBreadcrumb project={jobProject ?? job.client.label} title={job.title} /> : null}
-      main={<div style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", containerType: "inline-size", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
+      main={<div ref={endTitleWatches} style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", containerType: "inline-size", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
         {/* An open thread whose card has not arrived yet (cold start without a cache, hosted, or after cards_reset): its
             canvas says it is opening above its own composer until the cards catch up, never the new-thread hero; once
             caught up a thread id with no card is a new thread. */}

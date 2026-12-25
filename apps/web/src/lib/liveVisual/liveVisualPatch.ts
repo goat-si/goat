@@ -4,16 +4,11 @@ import {
   truncateWidgetHtmlToBudget,
   type HtmlRenderTheme,
 } from "@goat2/client/html-render";
-import {
-  buildLiveVisualShellHtml,
-  buildLiveVisualShellUrl,
-  canLoadLiveVisualShellRoute,
-} from "./liveVisualShell";
+import { buildLiveVisualShellUrl } from "./liveVisualShell";
 
 export interface LiveVisualShellState {
   readonly key: string;
-  readonly url: string | null;
-  readonly html: string | null;
+  readonly url: string;
 }
 
 export function createLiveVisualShellState(
@@ -21,9 +16,7 @@ export function createLiveVisualShellState(
   compact: boolean,
 ): LiveVisualShellState {
   const key = compact ? "1" : "0";
-  return canLoadLiveVisualShellRoute()
-    ? { key, url: buildLiveVisualShellUrl(initialTheme, { compact }), html: null }
-    : { key, url: null, html: buildLiveVisualShellHtml(initialTheme, { compact }) };
+  return { key, url: buildLiveVisualShellUrl(initialTheme, { compact }) };
 }
 
 export function releaseLiveVisualTimersAndPort(refs: {

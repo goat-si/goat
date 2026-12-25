@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
 import { GateScriptSection, parseGateTimeoutSecondsToMs, type DraftGateScriptSectionProps } from "./GateScriptSection.tsx";
-import type { RoutineEntry, RoutinesMutationResult } from "./types.ts";
+import type { GateScriptTest } from "@goat2/contracts-rs";
+import type { GateScriptTestInput, RoutineEntry, RoutinesMutationResult } from "./types.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -151,6 +152,47 @@ describe("GateScriptSection routine mode", () => {
     await submit();
     expect(container.textContent).toContain("Host denied update");
     expect(field<HTMLTextAreaElement>("Check command").value).toBe("exit 1");
+  });
+});
+
+describe("GateScriptSection test", () => {
+  type Tested = Awaited<ReturnType<NonNullable<React.ComponentProps<typeof RoutineSection>["onTest"]>>>;
+  function RoutineSection(props: { readonly onTest: (id: string, input: GateScriptTestInput) => Promise<RoutinesMutationResult<GateScriptTest>>; readonly onSave: () => Promise<RoutinesMutationResult<RoutineEntry>> }) {
+    return <GateScriptSection mode="routine" routineId="routine-1" gateScript="exit 0" gateTimeoutMs={2000} {...props} />;
+  }
+
+  it("runs the edited command without saving it and shows what the agent would read", async () => {
+    const onSave = vi.fn(async () => saveSuccess());
+    const onTest = vi.fn(async (): Promise<Tested> => ({ ok: true, routine: { outcome: "proceed", output: "2 files changed", durationMs: 12 } }));
+    mount(<RoutineSection onSave={onSave} onTest={onTest} />);
+    await click(button("Configure"));
+    change(field<HTMLTextAreaElement>("Check command"), " git status ");
+    await click(button("Test"));
+    expect(onTest).toHaveBeenCalledWith("routine-1", { gateScript: "git status", gateTimeoutMs: 2000 });
+    expect(onSave).not.toHaveBeenCalled();
+    expect(container.querySelector("[data-gate-test='proceed']")?.textContent).toBe("The routine would run.2 files changed");
+    // Another command has not been tested.
+    change(field<HTMLTextAreaElement>("Check command"), "git diff");
+    expect(container.querySelector("[data-gate-test]")).toBeNull();
+  });
+
+  it("tells a skip, a broken check and a refused test apart, and tests nothing invalid", async () => {
+    const answers: Tested[] = [
+      { ok: true, routine: { outcome: "skip", reason: "exit code 1", durationMs: 3 } },
+      { ok: true, routine: { outcome: "failed", reason: "timed out", durationMs: 3 } },
+      { ok: false, message: "a test of this gate script is still running" },
+    ];
+    const onTest = vi.fn(async (): Promise<Tested> => answers.shift() ?? { ok: true });
+    mount(<RoutineSection onSave={async () => saveSuccess()} onTest={onTest} />);
+    await click(button("Configure"));
+    for (const shown of ["The routine would not run: exit code 1", "The check did not work: timed out", "a test of this gate script is still running"]) {
+      await click(button("Test"));
+      expect(container.textContent).toContain(shown);
+    }
+    change(field<HTMLTextAreaElement>("Check command"), "  ");
+    await click(button("Test"));
+    expect(onTest).toHaveBeenCalledTimes(3);
+    expect(container.textContent).toContain("Enter a shell command");
   });
 });
 

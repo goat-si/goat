@@ -154,6 +154,7 @@ async fn a_thread_without_context_awareness_still_receives_its_own_handoff() {
                     },
                     follow_up_mode: FollowUpMode::Followup,
                     bot_work_kind: None,
+                    google_workspace_connectors: None,
                 },
             )
             .unwrap();

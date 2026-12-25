@@ -190,6 +190,7 @@ fn ctx(binding: Option<PhoneBinding>) -> PhoneCallCtx {
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
         cursor_batch_hook: None,
+        upload_roots: Default::default(),
     }
 }
 
@@ -857,6 +858,59 @@ async fn no_fence_no_service_and_a_read_lowered_midway_is_dropped() {
         "live_access_revoked",
         "the picture taken during the lowering is dropped"
     );
+}
+
+/// A log and a setting that is only read need control, but they are still data of the phone.
+#[tokio::test]
+async fn a_log_read_while_access_ends_is_dropped() {
+    for (method, args, wanted) in [
+        (
+            RemotePhoneMethod::Syslog,
+            json!({"bundleId": "com.example.app"}),
+            "live_access_view_only",
+        ),
+        (RemotePhoneMethod::Dnd, json!({}), "live_access_view_only"),
+        (
+            RemotePhoneMethod::Voiceover,
+            json!({}),
+            "live_access_view_only",
+        ),
+        // This one has happened, so its answer is the truth about the phone.
+        (RemotePhoneMethod::Dnd, json!({"enabled": true}), "ok"),
+    ] {
+        let live = fence(LiveAccessMode::Control);
+        let lower = live.clone();
+        let engine = FakeEngine::default();
+        *engine.lease.lock().unwrap() = Some(PhoneControlLease {
+            owner: Some("screen-cell:peer:node-a:thr_caller".into()),
+            control_epoch: 3,
+        });
+        *engine.during.lock().unwrap() = Some(Box::new(move || {
+            lower.set(RemoteLiveAccess {
+                devices: LiveAccessMode::View,
+                ..Default::default()
+            });
+        }));
+        let request = req(method, Some("sim-1"), args.clone());
+        let reply =
+            serve_remote_phone_call(&engine, &owner(), Some(&live), &caller(), request).await;
+        assert_eq!(code(&reply), wanted, "{method:?} {args}");
+    }
+}
+
+#[tokio::test]
+async fn a_setting_changes_only_under_the_callers_own_lease() {
+    for method in [RemotePhoneMethod::Dnd, RemotePhoneMethod::Voiceover] {
+        let engine = FakeEngine::default();
+        *engine.lease.lock().unwrap() = Some(PhoneControlLease {
+            owner: Some("screen-cell:somebody".into()),
+            control_epoch: 3,
+        });
+        let request = req(method, Some("sim-1"), json!({"enabled": true}));
+        let reply = serve(&engine, Some(LiveAccessMode::Control), request).await;
+        assert_ne!(code(&reply), "ok", "{method:?}");
+        assert!(engine.calls.lock().unwrap().is_empty(), "{method:?}");
+    }
 }
 
 #[tokio::test]

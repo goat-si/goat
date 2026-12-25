@@ -4,6 +4,7 @@
 //! (`noReplyFencedBlockLength`, `sanitizeMobileAssistantText`,
 //! `isSuppressedMobileAssistantMessage`) without backtracking regexes.
 
+use super::assistant_reply::without_directives;
 use super::turn_echo::{may_become_goat_wake, no_reply_echo_answer_start, starts_with_goat_wake};
 use crate::mobile_ui_contracts::{could_be_no_reply_suppressed_prefix, is_no_reply_suppressed};
 
@@ -704,10 +705,16 @@ fn is_internal_tail_after_no_reply(raw_tail: &str, streaming: bool) -> bool {
 /// - First non-empty line is `NO_REPLY` (plain, inline backticks, or fenced) or `[SILENT]` and
 ///   the rest is empty or consists only of leaked internal protocol tails,
 /// - Raw leaked `<USER_REQUEST>` / `<ADDITIONAL_METADATA>` / `<remote_reports>` with no remaining
-///   user-facing prose.
+///   user-facing prose,
+/// - Nothing but an engine's own directive lines (`::browser-complete{...}`).
 ///
 /// A silent marker and a leaked echo before a real answer never hide it: the answer alone is judged.
 pub fn is_suppressed_assistant_message(text: &str, streaming: bool) -> bool {
+    let shown = without_directives(text, streaming);
+    if shown.is_empty() && !text.trim().is_empty() {
+        return true;
+    }
+    let text = &*shown;
     let start = no_reply_echo_answer_start(text);
     let answer = text.get(start..).unwrap_or(text);
     is_suppressed_reply_body(answer, streaming, start > 0)

@@ -8,6 +8,7 @@
 //! This crate holds the model (records, store, time); the runner and its gate stay in goat2-host
 //! (PART_HOT Wave 2 W2-ports), which re-exports everything here at `crate::scheduled_tasks`.
 
+pub mod agent_rules;
 pub mod app_events;
 mod contract_views;
 mod convert;
@@ -25,6 +26,7 @@ pub mod scope;
 pub mod semantic_filter;
 pub mod service;
 mod service_delete;
+mod service_pause;
 pub mod store;
 mod thread_event;
 pub mod time;

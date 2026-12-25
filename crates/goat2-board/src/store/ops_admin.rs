@@ -766,6 +766,13 @@ impl BoardHandle {
     /// Builds a self-contained snapshot for the 0-token stall monitor and `board status`.
     /// Callers enrich `working` and `held` from live host thread state before calling
     /// [crate::monitor::diagnose_stall].
+    pub(super) fn member_threads(&self) -> Vec<(BoardMemberId, ThreadId)> {
+        let members = self.state.members.values();
+        members
+            .map(|m| (m.member_id.clone(), m.thread_key.clone()))
+            .collect()
+    }
+
     pub(super) fn stall_snapshot(&self) -> (goat2_contracts::BoardSummary, crate::StallSnapshot) {
         let mut members: Vec<crate::StallMemberInfo> = self
             .state

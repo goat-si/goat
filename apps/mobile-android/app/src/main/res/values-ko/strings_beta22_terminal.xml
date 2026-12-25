@@ -22,7 +22,7 @@
     <string name="b22_terminal_block_none_online">온라인인 컴퓨터가 없어요.</string>
     <string name="b22_terminal_block_offline">%1$s 컴퓨터가 오프라인이에요.</string>
     <string name="b22_terminal_block_no_access">이 휴대폰에는 %1$s 터미널을 쓸 권한이 없어요.</string>
-    <string name="b22_terminal_block_needs_thread">%1$s에 아직 폴더가 없어요. 먼저 그 컴퓨터에서 스레드를 시작해 주세요.</string>
+    <string name="b22_terminal_block_needs_thread">%1$s에 아직 폴더가 없어요. 먼저 그 컴퓨터에서 새 대화를 시작해 주세요.</string>
     <string name="b22_terminal_block_bad_folder">/ 또는 ~로 시작하는 전체 폴더 경로를 입력해 주세요.</string>
     <string name="b22_terminal_reconnecting_queued">다시 연결하는 중… (%1$d개 대기)</string>
     <string name="b22_terminal_queue_full">다시 연결되기를 기다리는 입력이 너무 많아요. 마지막 입력은 저장하지 못했어요.</string>

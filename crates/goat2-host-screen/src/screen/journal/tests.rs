@@ -980,3 +980,11 @@ fn startup_reconcile_purges_now_and_leaves_reclaim_to_the_background_upkeep() {
     store.background_upkeep();
     assert_freelist_bounded(&store, peak);
 }
+
+#[test]
+fn a_shared_folder_gets_a_rollback_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    goat2_host_kit::sqlite_journal::testing::opens_in_rollback(dir.path(), "cells.sqlite", |dir| {
+        CellJournalStore::open(&dir.join("cells.sqlite")).unwrap();
+    });
+}

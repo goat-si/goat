@@ -21,6 +21,8 @@
   "common.channelsHostUnexpectedReply": "ホストから予期しないチャンネル応答が返されました。",
   "common.channelsHubConnectedMany": "{count} 件のチャンネルに接続済み",
   "common.channelsHubConnectedOne": "{platform} 接続済み",
+  "common.channelsHubConnectedShortMany": "{count} 件接続済み",
+  "common.channelsHubConnectedShortOne": "1 件接続済み",
   "common.channelsHubConnecting": "接続中",
   "common.channelsHubError": "チャンネルエラー",
   "common.channelsHubNotSetUp": "未設定",

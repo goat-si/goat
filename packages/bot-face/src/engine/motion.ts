@@ -7,7 +7,7 @@
 // What a face does over time: which move comes next, the springs that carry it, and when it rests. The clock counts
 // whole steps, so the same calls give the same pose at any frame rate.
 import { clamp, finite, hashSeed, item, nearest, Random, Spring, trackAt, wrapDegrees } from "./math.ts";
-import type { FaceRig, RigCue, RigMoveData, RigRange, RigState } from "./rig.ts";
+import type { FaceRig, RigCue, RigMember, RigMoveData, RigRange, RigState } from "./rig.ts";
 import { type RigMove, type RigSize, sizeRule } from "./sizes.ts";
 import type { FaceMove, FaceState } from "./types.ts";
 
@@ -33,6 +33,8 @@ export interface FacePose {
   mouth: number;
   flapLeft: number;
   flapRight: number;
+  /** How much higher than usual the eyes and the mouth of a member shape stand. */
+  rise: number;
 }
 
 type Planned =
@@ -51,7 +53,7 @@ const NEVER = Number.MAX_SAFE_INTEGER;
 const DEGREES = 0.02;
 const UNITS = 0.0005;
 
-export function restPose(rig: FaceRig, state: FaceState, out: FacePose): FacePose {
+export function restPose(rig: FaceRig, state: FaceState, out: FacePose, rises: RigMember["rise"]): FacePose {
   const pose = rig.states[state].restPose ? rig.states[state].pose : null;
   out.art = state;
   out.gazeYaw = out.headYaw = out.tx = out.round = out.mouth = 0;
@@ -62,6 +64,7 @@ export function restPose(rig: FaceRig, state: FaceState, out: FacePose): FacePos
   out.sq = pose?.sq ?? 1;
   out.zoom = out.open = 1;
   out.flapLeft = out.flapRight = pose?.flap ?? 0;
+  out.rise = rises?.[state] ?? 0;
   return out;
 }
 
@@ -81,11 +84,13 @@ export const newPose = (): FacePose => ({
   mouth: 0,
   flapLeft: 0,
   flapRight: 0,
+  rise: 0,
 });
 
 export class FaceMotion {
   private readonly rig: FaceRig;
   private readonly hasEars: boolean;
+  private readonly rises: RigMember["rise"];
   private readonly random: Random;
   private readonly stepMs: number;
   private readonly stepSeconds: number;
@@ -158,6 +163,7 @@ export class FaceMotion {
   /** What is left of a turn that was cut short, on its way back to the front. */
   private readonly restYaw: Spring;
   private readonly restPitch: Spring;
+  private readonly rise: Spring;
   private readonly springs: readonly Spring[];
 
   // The moves' own offsets at the current step.
@@ -171,7 +177,8 @@ export class FaceMotion {
   private turnSpeed = 0;
   private nodSpeed = 0;
 
-  constructor(rig: FaceRig, hasEars: boolean, seed: string, sizePx: number, state: FaceState) {
+  constructor(rig: FaceRig, hasEars: boolean, seed: string, sizePx: number, state: FaceState, rises: RigMember["rise"]) {
+    this.rises = rises;
     this.rig = rig;
     this.hasEars = hasEars;
     this.random = new Random(hashSeed(seed));
@@ -200,6 +207,7 @@ export class FaceMotion {
     this.dragPitch = new Spring(springs.dragPitch, 0, DEGREES, this.stepSeconds);
     this.restYaw = new Spring(springs.dragYaw, 0, DEGREES, this.stepSeconds);
     this.restPitch = new Spring(springs.dragPitch, 0, DEGREES, this.stepSeconds);
+    this.rise = new Spring(springs.gazePitch, 0, UNITS, this.stepSeconds);
     this.springs = [
       this.gazeYaw,
       this.gazePitch,
@@ -217,6 +225,7 @@ export class FaceMotion {
       this.dragPitch,
       this.restYaw,
       this.restPitch,
+      this.rise,
     ];
     this.settleAtRest();
     if (!this.isStill) this.enter(0);
@@ -370,7 +379,7 @@ export class FaceMotion {
   }
 
   read(out: FacePose): FacePose {
-    if (this.isStill) return restPose(this.rig, this.state, out);
+    if (this.isStill) return this.readRest(out);
     const yaw = this.moveYaw + this.dragYaw.at + this.restYaw.at;
     const pitch = this.movePitch + this.dragPitch.at + this.restPitch.at;
     const low = this.rig.ears.limit[0];
@@ -390,11 +399,13 @@ export class FaceMotion {
     out.mouth = this.mouth;
     out.flapLeft = clamp(this.earLeft.at, low, high);
     out.flapRight = clamp(this.earRight.at, low, high);
+    out.rise = this.rise.at;
     return out;
   }
 
-  get currentState(): FaceState {
-    return this.state;
+  /** The pose of the still picture. */
+  readRest(out: FacePose): FacePose {
+    return restPose(this.rig, this.state, out, this.rises);
   }
 
   private get isStill(): boolean {
@@ -765,6 +776,9 @@ export class FaceMotion {
     this.ty.target = pose.ty + (bob === null ? 0 : bob.ty * wave) + (breath === null ? 0 : breath.ty * lungs);
     this.sq.target = pose.sq + (bob === null ? 0 : bob.sq * wave) + (breath === null ? 0 : breath.sq * lungs);
 
+    // The eyes of the last state keep their height until the lids have closed over them.
+    this.rise.target = Math.max(this.rises?.[this.state] ?? 0, this.rises?.[this.shown] ?? 0);
+
     let round = aware && (this.roundEyes || this.hover) ? 1 : 0;
     for (const { data, start } of this.running) {
       if (data.round !== undefined) round = Math.max(round, trackAt(data.round, (this.tick - start) * this.stepSeconds));
@@ -823,6 +837,7 @@ export class FaceMotion {
     this.ty.place(pose?.ty ?? 0);
     this.sq.place(pose?.sq ?? 1);
     this.zoom.place(1);
+    this.rise.place(this.rises?.[this.state] ?? 0);
     if (this.hasEars) {
       this.earLeft.place(pose?.flap ?? 0);
       this.earRight.place(pose?.flap ?? 0);

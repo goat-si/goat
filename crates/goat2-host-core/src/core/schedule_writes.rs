@@ -195,7 +195,7 @@ impl Host {
                         self.peer_schedule_effect(&a.scheduled_task_id, async {
                             let deleted = (self.inner.bot.scheduled_tasks())
                                 .delete_task_with_wakes(&a.scheduled_task_id, None, |task| {
-                                    allow_event_routine(task, false)
+                                    allow_agent_delete(task, false)
                                 });
                             self.schedule_deleted(&a.scheduled_task_id, deleted).await
                         })
@@ -322,6 +322,14 @@ impl Host {
         {
             return bind_across_projects_refusal();
         }
+        if args.prompt.is_some()
+            && let Some(author) = bind_to
+            && args.bind_to_current_thread != Some(true)
+            && existing.bound_thread_id.as_deref() != Some(author.as_str())
+            && let Some(refused) = self.routine_text_refusal(author)
+        {
+            return refused;
+        }
         let caller_project_id = project.unwrap_or_else(|| existing.project_id.clone());
 
         let effective_mode = if let Some(bound_id) = existing.bound_thread_id.as_deref() {
@@ -420,8 +428,9 @@ impl Host {
             Err(error) => return schedule_error_to_surface(error),
         };
         // The stored kind is read under the store lock: it may have changed since the caller was checked.
-        let saved = (self.inner.bot.scheduled_tasks())
-            .update_task_checked(req, |stored, _| allow_event_routine(stored, person_asked));
+        let saved = (self.inner.bot.scheduled_tasks()).update_task_checked(req, |stored, req| {
+            allow_agent_update(stored, req, person_asked)
+        });
         match saved {
             Ok(view) => SurfaceResult::ok(view),
             Err(e) => schedule_error_to_surface(e),
@@ -452,22 +461,7 @@ impl Host {
     }
 }
 
-/// An agent changes or deletes a routine started by a webhook or an app event only when the person asked
-/// for it in the main bot's chat.
-pub fn allow_event_routine(
-    task: &crate::scheduled_tasks::TaskRecord,
-    person_asked: bool,
-) -> Result<(), crate::scheduled_tasks::ScheduleError> {
-    if task.schedule.is_event_driven() && !person_asked {
-        return Err(crate::scheduled_tasks::ScheduleError::PermissionDenied(
-            EVENT_ROUTINES_ARE_THE_PERSONS.to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-/// The refusal an agent gets, and where the person does it instead.
-pub const EVENT_ROUTINES_ARE_THE_PERSONS: &str = "Routines started by a webhook or an app event are set up by the person: in Settings > Scheduled Tasks, or by asking the main bot in its own chat.";
+pub use goat2_host_ports::scheduled_tasks::agent_rules::*;
 
 /// A task of one project never posts into the calling thread of another, at creation or by a change.
 pub fn bind_across_projects_refusal() -> SurfaceResult {

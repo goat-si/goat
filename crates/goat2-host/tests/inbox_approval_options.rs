@@ -47,6 +47,7 @@ fn thread(title: &str) -> ThreadCreated {
         client_request_id: None,
         request_hash: None,
         bot_work_kind: None,
+        google_workspace_connectors: None,
     }
 }
 

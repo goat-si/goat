@@ -2020,6 +2020,16 @@
         "counters": {
           "$ref": "#/$defs/FoldCounters"
         },
+        "googleWorkspaceConnectors": {
+          "description": "Google Workspace connectors whose data this thread holds, sorted. Empty means none; absent\nmeans unknown (the thread is older than this field), so the host looks through its log.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "heldInputs": {
           "description": "Inputs whose delivery is ambiguous, held by a resend request (one hold per run).",
           "items": {
@@ -2228,6 +2238,25 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "GoogleWorkspaceData": {
+      "description": "google_workspace.data: Google Workspace data of these connectors is about to enter the thread.\nWritten before the data arrives. The thread's set only grows; nothing removes from it.",
+      "properties": {
+        "connectors": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "historyChecked": {
+          "description": "The host has looked through the whole earlier log, so the thread's set is complete with this\nline. Without it a thread of unknown content stays unknown.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "connectors"
+      ],
       "type": "object"
     },
     "HandoffPending": {
@@ -6029,6 +6058,16 @@
         "forkedFrom": {
           "$ref": "#/$defs/ForkedFrom"
         },
+        "googleWorkspaceConnectors": {
+          "description": "Google Workspace connectors whose data the thread starts with (a fork, a child). Empty for a\nnew thread; absent on lines written before this field, which means unknown.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "kind": {
           "$ref": "#/$defs/ThreadKind"
         },
@@ -8033,6 +8072,19 @@
       "properties": {
         "type": {
           "const": "branch.switched",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    {
+      "$ref": "#/$defs/GoogleWorkspaceData",
+      "properties": {
+        "type": {
+          "const": "google_workspace.data",
           "type": "string"
         }
       },

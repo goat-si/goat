@@ -10,7 +10,7 @@ import UIKit
 /// Opt-in headless PNGs of the device Settings pages. Set GOAT_SNAPSHOT_DIR to a directory on an iOS
 /// Simulator run. Skips everywhere else. Nothing is written to the repository.
 @MainActor
-final class SettingsDeviceSnapshotTests: XCTestCase {
+final class SettingsDeviceSnapshotTests: XCTestCase, SettingsSnapshotRendering {
     func testWriteSettingsDeviceSnapshots() async throws {
         let pages = await Self.pages()
         #if canImport(UIKit)
@@ -67,27 +67,4 @@ final class SettingsDeviceSnapshotTests: XCTestCase {
             ("settings-storage-empty", AnyView(NavigationStack { SettingsClientStoragePage(model: emptyStorage) })),
         ]
     }
-
-    #if canImport(UIKit)
-    private func render<V: View>(_ view: V, size: CGSize, scheme: ColorScheme, to url: URL) throws {
-        let controller = UIHostingController(rootView: view)
-        controller.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
-        let window = UIWindow(frame: CGRect(origin: .zero, size: size))
-        window.overrideUserInterfaceStyle = controller.overrideUserInterfaceStyle
-        window.rootViewController = controller
-        window.makeKeyAndVisible()
-        controller.view.frame = window.bounds
-        controller.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.6))
-        controller.view.layoutIfNeeded()
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 2
-        format.opaque = true
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            controller.view.layer.render(in: UIGraphicsGetCurrentContext()!)
-        }
-        try XCTUnwrap(image.pngData()).write(to: url)
-        window.isHidden = true
-    }
-    #endif
 }

@@ -591,55 +591,5 @@ class WaveArchAndroidMig05Test {
         assertEquals("light", appRes.colorScheme)
     }
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean { map[key] = value; return true }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
-    private fun TestScope.attachLiveClient(
-        bridge: FakeNativeClientBridge,
-        dispatcher: kotlinx.coroutines.CoroutineDispatcher,
-        envId: String = "env-hub-1",
-    ): Pair<LiveGoatCoreClient, String> {
-        val appContext = RuntimeEnvironment.getApplication()
-        val store = InMemorySecretStore()
-        store.putString(
-            LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
-            JSONArray().put(
-                JSONObject()
-                    .put("environmentId", envId)
-                    .put("label", "Mac Studio")
-                    .put("nodeId", "node-$envId")
-                    .put("remoteNoisePubB64", ApprovalCodec.encode(ByteArray(32) { 0x11 }))
-                    .put("deviceId", "phone-dev-1")
-                    .put("relays", JSONArray().put("wss://relay.example"))
-                    .put("direct", JSONArray()),
-            ).toString(),
-        )
-        val client = LiveGoatCoreClient(
-            penChannel = PenChannel.DEV,
-            bridge = bridge,
-            secretStore = store,
-            ioDispatcher = dispatcher,
-            applicationContext = appContext,
-        )
-        runCurrent()
-        SettingsSuiteViewModelHolder().forClient(client, appContext)
-        val socketId = bridge.openedManagedSockets.last().second.socketId
-        bridge.emitChange(
-            NativeClientChange(
-                revision = 1L,
-                kind = NativeChangeKind.SOCKET_STATE_CHANGED,
-                environmentId = envId,
-                socketId = socketId,
-                attachmentEpoch = 1L,
-                connected = true,
-            ),
-        )
-        runCurrent()
-        return client to socketId
-    }
 }
