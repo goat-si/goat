@@ -327,6 +327,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const renderTopBar = (title: ReactNode, actions: ReactNode = stamp, showBell = false) => {
     const mergedActions = hostedSnap.active ? <HostedTopBarActions actions={actions} /> : actions;
     return (
+      <>
       <TopBar
         lights={lights}
         controlsLeft={titlebarLayout.controlsLeft}
@@ -343,6 +344,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         title={title}
         actions={mergedActions}
       />
+      {ui.mode !== "threads" && !(ui.mode === "bots" && bot !== null) ? <WorkspaceStatusBannerFallback /> : null}
+      </>
     );
   };
   const splitTitle = useHostSelector((s) => (splitThreadId ? s.state.cards[splitThreadId]?.title ?? null : null), Object.is);
@@ -956,7 +959,6 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
           <HostedTempSessionCountdown expiresAtMs={hostedTempSessionExpiresAt} fallbackNowMs={FAKE_TEMP_SESSION_NOW_MS} />
         ) : null}
         {hostedSnap.active && hostedSnap.gate === "ready" ? <HostedPrimaryHubOfflineBanner /> : null}
-        {ui.mode !== "threads" && !(ui.mode === "bots" && bot !== null) ? <WorkspaceStatusBannerFallback /> : null}
         {!showsDisconnected && !isHostedLive ? <DesktopHostDownBanner /> : null}
         <div style={hostedSnap.active ? { flex: 1, minHeight: 0, position: "relative" } : { display: "contents" }}>
           {ui.mode === "settings"
