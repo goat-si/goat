@@ -20,12 +20,8 @@
     <string name="phone_alert_hidden_request">Needs you</string>
     <string name="phone_alert_hidden_failed">A task stopped</string>
     <string name="phone_alert_hidden_unopened">New notification</string>
-    <string name="phone_alert_action_reply">Reply</string>
-    <string name="phone_alert_action_approve">Approve</string>
-    <string name="phone_alert_action_deny">Deny</string>
     <string name="phone_alert_preview_notice">Notifications now show what the reply says.</string>
     <string name="phone_alert_preview_notice_hide">Hide content</string>
-    <string name="phone_alert_send_failed">Could not send your answer. Tap to open GOAT.</string>
     <string name="phone_alert_channel_needs_you">Approvals, questions and choices waiting for you.</string>
     <string name="phone_alert_channel_bot_replies">Replies from your bots.</string>
     <string name="phone_alert_channel_turn_updates">Finished and stopped tasks.</string>

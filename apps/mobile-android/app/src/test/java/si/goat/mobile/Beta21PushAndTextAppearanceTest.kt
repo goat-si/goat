@@ -111,6 +111,8 @@ class Beta21PushAndTextAppearanceTest {
         val ask = manager.alertOf("a").notification
         assertEquals("req-a", ask.extras.getString("goat.request"))
         assertTrue("the request is not on screen", ask.actions.isNullOrEmpty())
+        poster.onAttention("env", attention(event("d", 4, "approval", request = "req-d")), safe)
+        assertTrue("this event has no words of the request either", manager.alertOf("d").notification.actions.isNullOrEmpty())
     }
 
     @Test

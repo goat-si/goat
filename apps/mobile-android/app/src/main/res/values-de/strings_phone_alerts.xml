@@ -20,12 +20,8 @@
     <string name="phone_alert_hidden_request">Aktion nötig</string>
     <string name="phone_alert_hidden_failed">Eine Aufgabe wurde gestoppt</string>
     <string name="phone_alert_hidden_unopened">Neue Benachrichtigung</string>
-    <string name="phone_alert_action_reply">Antworten</string>
-    <string name="phone_alert_action_approve">Genehmigen</string>
-    <string name="phone_alert_action_deny">Ablehnen</string>
     <string name="phone_alert_preview_notice">Benachrichtigungen zeigen jetzt den Inhalt der Antwort.</string>
     <string name="phone_alert_preview_notice_hide">Inhalt ausblenden</string>
-    <string name="phone_alert_send_failed">Deine Antwort konnte nicht gesendet werden. Tippe, um GOAT zu öffnen.</string>
     <string name="phone_alert_channel_needs_you">Genehmigungen, Fragen und Entscheidungen, die auf dich warten.</string>
     <string name="phone_alert_channel_bot_replies">Antworten deiner Bots.</string>
     <string name="phone_alert_channel_turn_updates">Beendete und gestoppte Aufgaben.</string>

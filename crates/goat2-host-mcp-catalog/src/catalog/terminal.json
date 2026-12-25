@@ -11,7 +11,7 @@
     "name": "goat_terminal_list",
     "summary": "List terminals in this caller's bound thread without starting a process.",
     "description": "List up to 100 terminals in your thread (directly in a full-access run that traces back to a person; otherwise with person-approved terminal:read grant). Handles identify terminals; owned=false means you cannot mutate them. Connect directly to the destination MCP; no host argument.",
-    "guide": "List up to 100 terminals in your thread. In a full-access run that traces back to a person this runs directly; otherwise it needs person-only terminal:read approval (Approve allows this run; Always allow holds for later person-started runs of this thread). Handles are HMAC-signed and bound to this thread and workspace; owned=false marks person-opened or TUI terminals that an agent may never mutate. Connect directly to the destination MCP; no host argument.",
+    "guide": "List up to 100 terminals in your thread. In a full-access run that traces back to a person this runs directly; otherwise it needs person-only terminal:read approval (Approve allows this run; Always allow holds for later person-started runs of this thread). Handles are HMAC-signed and bound to this thread and workspace; owned=false marks person-opened or TUI terminals that an agent may never mutate. ports are the TCP ports the terminal's programs listen on, resumeAnnounced says that one of them told the terminal how to start it again (null: not known). Connect directly to the destination MCP; no host argument.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -55,6 +55,26 @@
                   "integer",
                   "null"
                 ]
+              },
+              "ports": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "description": "TCP ports its programs listen on, lowest first. Null when not known.",
+                "items": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "maxItems": 64
+              },
+              "resumeAnnounced": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "A program here told the terminal how to start it again (OSC 7577). Null when not known."
               }
             },
             "required": [
@@ -62,7 +82,9 @@
               "status",
               "owned",
               "pid",
-              "exitCode"
+              "exitCode",
+              "ports",
+              "resumeAnnounced"
             ],
             "additionalProperties": false
           }

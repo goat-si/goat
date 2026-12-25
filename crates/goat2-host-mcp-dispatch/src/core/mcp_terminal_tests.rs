@@ -787,3 +787,57 @@ async fn terminal_list_caps_at_100_and_sets_truncated() {
     assert_eq!(listed["terminals"].as_array().unwrap().len(), 100);
     assert_eq!(listed["truncated"], true);
 }
+
+#[tokio::test]
+async fn terminal_list_tells_ports_and_resumes_or_null() {
+    let core = FakeCore::start(vec![]).await;
+    let (host, codex, dir) = host_with_core(&core, Duration::ZERO).await;
+    let cwd = dir.path().display().to_string();
+    let (id, caller) =
+        start_person_run(&host, &codex, "ports", RuntimeMode::FullAccess, &cwd).await;
+    let terminals = host.files_state().terminals();
+    let list = async || {
+        let listed = ok_val(host.mcp().terminal_list(&caller, TerminalListArgs {}).await);
+        listed["terminals"].as_array().unwrap()[0].clone()
+    };
+
+    let opened = terminals
+        .open(id.as_str(), &cwd, vec![], 80, 24)
+        .await
+        .unwrap();
+    let unknown = list().await;
+    assert_eq!(
+        (&unknown["ports"], &unknown["resumeAnnounced"]),
+        (&Value::Null, &Value::Null)
+    );
+
+    // The fake core's terminal runs in this process.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    core.set_pid(&opened.address, std::process::id());
+    let mut sub = terminals
+        .subscribe(&opened.address, None, 4096, 80, 24)
+        .await
+        .unwrap();
+    let report = format!(
+        "\x1b]7577;pid=1:time=1:argv=YQ==:mac={}\x07",
+        "0".repeat(64)
+    );
+    core.emit(&opened.address, report.as_bytes());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !matches!(
+            sub.events.recv().await,
+            Ok(crate::terminal::TerminalEvent::Output { .. })
+        ) {}
+    })
+    .await
+    .unwrap();
+    let known = list().await;
+    assert_eq!(known["resumeAnnounced"], true);
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
+        let port = json!(listener.local_addr().unwrap().port());
+        assert!(
+            known["ports"].as_array().unwrap().contains(&port),
+            "{known}"
+        );
+    }
+}

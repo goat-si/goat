@@ -496,8 +496,6 @@
     <string name="b23_acct_waitlist">Лист ожидания раннего доступа</string>
     <string name="b23_acct_relay_active">Управляемый E2EE-ретранслятор активен</string>
     <string name="b23_acct_local_direct">Локально и напрямую через Tailscale</string>
-    <string name="b23_acct_billing_paid">Подпиской, способами оплаты и счетами можно управлять в настройках GOAT Cloud на компьютере или в вебе.</string>
-    <string name="b23_acct_billing_free">Использование локально и на сопряжённых компьютерах бесплатно. Смена тарифа и оплата выполняются в GOAT Desktop или в вебе.</string>
     <string name="b23_acct_billing_waitlist">Доступ к облачному ретранслятору в листе ожидания. Локальное сопряжение и сопряжение через Tailscale доступны сразу.</string>
     <string name="b23_acct_runs_paired">Активных запусков агента на сопряжённом компьютере: %1$s</string>
     <string name="b23_acct_relay_hold">Облачный ретранслятор приостановлен из-за незавершённого удаления, пока вы снова не войдёте.</string>

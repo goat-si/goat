@@ -20,12 +20,8 @@
     <string name="phone_alert_hidden_request">Нужно ваше участие</string>
     <string name="phone_alert_hidden_failed">Задача остановилась</string>
     <string name="phone_alert_hidden_unopened">Новое уведомление</string>
-    <string name="phone_alert_action_reply">Ответить</string>
-    <string name="phone_alert_action_approve">Одобрить</string>
-    <string name="phone_alert_action_deny">Отклонить</string>
     <string name="phone_alert_preview_notice">Уведомления теперь показывают текст ответа.</string>
     <string name="phone_alert_preview_notice_hide">Скрыть содержимое</string>
-    <string name="phone_alert_send_failed">Не удалось отправить ответ. Нажмите, чтобы открыть GOAT.</string>
     <string name="phone_alert_channel_needs_you">Запросы на одобрение, вопросы и выбор, ожидающие вас.</string>
     <string name="phone_alert_channel_bot_replies">Ответы ваших ботов.</string>
     <string name="phone_alert_channel_turn_updates">Завершённые и остановленные задачи.</string>

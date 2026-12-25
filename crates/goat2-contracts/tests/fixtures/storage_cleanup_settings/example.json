@@ -9,5 +9,7 @@
   "worktreeSnapshotChanges": true,
   "worktreeKeepRecent": 15,
   "worktreeCleanupPreview": true,
-  "worktreeSnapshotDays": 30
+  "worktreeSnapshotDays": 30,
+  "worktreeBuildOutputHours": 48,
+  "worktreeBuildOutputBudgetGib": null
 }

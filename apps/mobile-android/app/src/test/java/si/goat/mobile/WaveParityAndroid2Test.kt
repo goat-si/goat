@@ -45,6 +45,7 @@ import si.goat.mobile.core.push.NotificationReplyActionReceiver
 import si.goat.mobile.core.push.PhoneAlertAction
 import si.goat.mobile.core.push.PhoneAlertGroups
 import si.goat.mobile.core.push.PhoneAlertPoster
+import si.goat.mobile.core.push.NotificationRequestKind
 import si.goat.mobile.features.threads.NullableGuard
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.threads.PersistenceControlAction
@@ -457,20 +458,24 @@ class WaveParityAndroid2Test {
 
     @Test
     fun par14_actionBuilderCreatesMutableRemoteInputAndImmutableApproveDenyActions() {
-        val actions = NotificationQuickActionBuilder.buildActions(
+        fun actionsFor(kind: NotificationRequestKind?, shown: List<PhoneAlertAction> = PhoneAlertAction.entries) = NotificationQuickActionBuilder.buildActions(
             context = context,
             environmentId = "env-1",
             threadId = "thr-9",
             requestId = "req-7",
             alertKind = "needs_you",
-            actions = PhoneAlertAction.entries,
+            actions = shown,
             notificationTag = "env-1/ev-1",
             notificationId = 0,
+            requestKind = kind,
         )
-        assertEquals(3, actions.size)
-        val replyAction = actions[0]
-        val approveAction = actions[1]
-        val denyAction = actions[2]
+        val replyAction = actionsFor(NotificationRequestKind.QUESTION).single()
+        val (approveAction, denyAction) = actionsFor(NotificationRequestKind.APPROVAL).also { assertEquals(2, it.size) }
+
+        // The kind of a request never adds a button that its text on screen does not allow.
+        assertTrue(actionsFor(NotificationRequestKind.APPROVAL, shown = emptyList()).isEmpty())
+        assertTrue(actionsFor(NotificationRequestKind.APPROVAL, shown = listOf(PhoneAlertAction.REPLY)).isEmpty())
+        assertTrue("a secret, a decision or an unknown request opens the app", actionsFor(null).isEmpty())
 
         assertEquals(1, replyAction.remoteInputs?.size)
         assertEquals(NotificationReplyActionReceiver.KEY_DIRECT_REPLY_TEXT, replyAction.remoteInputs!![0].resultKey)
@@ -510,6 +515,7 @@ class WaveParityAndroid2Test {
             putExtra(NotificationReplyActionReceiver.EXTRA_ENVIRONMENT_ID, "env-1")
             putExtra(NotificationReplyActionReceiver.EXTRA_THREAD_ID, "thr-9")
             putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_ID, "req-approve-1")
+            putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_KIND, "approval")
             putExtra(NotificationReplyActionReceiver.EXTRA_NOTIFICATION_TAG, postedTag)
             putExtra(NotificationReplyActionReceiver.EXTRA_NOTIFICATION_ID, 0)
         }
@@ -528,6 +534,7 @@ class WaveParityAndroid2Test {
             putExtra(NotificationReplyActionReceiver.EXTRA_ENVIRONMENT_ID, "env-1")
             putExtra(NotificationReplyActionReceiver.EXTRA_THREAD_ID, "thr-9")
             putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_ID, "req-deny-2")
+            putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_KIND, "approval")
         }
         receiver.onReceive(context, denyIntent)
         val denyParams = JSONObject(bridge.sentRpcs.last { it.method == "resolve_request" }.paramsJson)
@@ -540,6 +547,7 @@ class WaveParityAndroid2Test {
             putExtra(NotificationReplyActionReceiver.EXTRA_ENVIRONMENT_ID, "env-1")
             putExtra(NotificationReplyActionReceiver.EXTRA_THREAD_ID, "thr-9")
             putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_ID, "req-ask-3")
+            putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_KIND, "question")
         }
         val remoteInput = RemoteInput.Builder(NotificationReplyActionReceiver.KEY_DIRECT_REPLY_TEXT).build()
         RemoteInput.addResultsToIntent(
@@ -556,6 +564,7 @@ class WaveParityAndroid2Test {
         // 4. Direct Reply to plain thread (no requestId) -> send_input via sendMessage
         val replyThreadIntent = Intent(NotificationReplyActionReceiver.ACTION_DIRECT_REPLY).apply {
             `package` = context.packageName
+            putExtra(NotificationReplyActionReceiver.EXTRA_ALERT_KIND, "bot_reply")
             putExtra(NotificationReplyActionReceiver.EXTRA_ENVIRONMENT_ID, "env-1")
             putExtra(NotificationReplyActionReceiver.EXTRA_THREAD_ID, "thr-9")
         }
@@ -744,6 +753,7 @@ class WaveParityAndroid2Test {
             putExtra(NotificationReplyActionReceiver.EXTRA_ENVIRONMENT_ID, "env-1")
             putExtra(NotificationReplyActionReceiver.EXTRA_THREAD_ID, "thr-9")
             putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_ID, "req-fail-1")
+            putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_KIND, "approval")
             putExtra(NotificationReplyActionReceiver.EXTRA_ALERT_KIND, "needs_you")
             putExtra(NotificationReplyActionReceiver.EXTRA_NOTIFICATION_TAG, postedTag)
             putExtra(NotificationReplyActionReceiver.EXTRA_NOTIFICATION_ID, 0)
@@ -752,7 +762,7 @@ class WaveParityAndroid2Test {
         val recovered = manager.phoneAlerts().single { it.tag == postedTag }.notification
         assertEquals(Notification.VISIBILITY_PRIVATE, recovered.visibility)
         assertTrue(recovered.actions.isNullOrEmpty())
-        assertTrue(recovered.extras.getString(Notification.EXTRA_TEXT).orEmpty().contains("Could not send your answer"))
+        assertTrue(recovered.extras.getString(Notification.EXTRA_TEXT).orEmpty().contains("Could not send response"))
 
         // 2. Replying to a bot_reply notification must NOT decrement needsYouCount badge.
         NotificationBadgeSynchronizer.sync(context, 4)
@@ -778,6 +788,7 @@ class WaveParityAndroid2Test {
             putExtra(NotificationReplyActionReceiver.EXTRA_ENVIRONMENT_ID, "env-1")
             putExtra(NotificationReplyActionReceiver.EXTRA_THREAD_ID, "thr-9")
             putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_ID, "req-last-1")
+            putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_KIND, "approval")
             putExtra(NotificationReplyActionReceiver.EXTRA_ALERT_KIND, "needs_you")
             putExtra(NotificationReplyActionReceiver.EXTRA_NOTIFICATION_TAG, postedTag)
             putExtra(NotificationReplyActionReceiver.EXTRA_NOTIFICATION_ID, 0)

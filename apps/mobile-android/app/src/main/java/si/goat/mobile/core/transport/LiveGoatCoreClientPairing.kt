@@ -10,6 +10,7 @@ import si.goat.mobile.BuildConfig
 import si.goat.mobile.features.pairing.pairing.PenPairingOutcome
 import si.goat.mobile.features.pairing.pairing.PenPairingView
 import si.goat.mobile.features.pairing.pairing.PullRequestRouting
+import si.goat.mobile.features.prs.EarlierPullRequestRouting
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
 import si.goat.mobile.core.storage.SecureSecretStore
 import java.util.concurrent.ConcurrentHashMap
@@ -56,6 +57,8 @@ internal class LiveGoatCoreClientPairing(
     private var hostsLoaded = false
     private val prRoutingByEnvId = LinkedHashMap<String, PullRequestRouting>()
     private var prRoutingLoaded = false
+    /** What Settings kept on its own until Beta .33. Each computer's choice moves over when it is first read. */
+    @Volatile internal var earlierRouting: EarlierPullRequestRouting? = null
     private val pairedInviteByNode = LinkedHashMap<String, String>()
     private val activePairingGeneration = AtomicLong(0L)
     private var activePairingIdLocked: String? = null
@@ -121,7 +124,12 @@ internal class LiveGoatCoreClientPairing(
 
     fun getPullRequestRouting(environmentId: String): PullRequestRouting = synchronized(lock) {
         if (!prRoutingLoaded) loadPrRoutingLocked()
-        prRoutingByEnvId[environmentId] ?: PullRequestRouting.OFF
+        val saved = prRoutingByEnvId[environmentId]
+        val earlier = earlierRouting?.choice(environmentId) ?: return saved ?: PullRequestRouting.OFF
+        // Off is saved as no entry, so without one the earlier choice is the only one known. Of two, the narrower one stays.
+        val kept = if (saved == null) earlier else minOf(earlier, saved)
+        runCatching { setPullRequestRouting(environmentId, kept) }
+        kept
     }
 
     fun setPullRequestRouting(environmentId: String, routing: PullRequestRouting) {
@@ -135,6 +143,7 @@ internal class LiveGoatCoreClientPairing(
             secretStore?.saveHostValue(KEY_PR_ROUTING, obj.toString())
             prRoutingByEnvId.clear()
             prRoutingByEnvId.putAll(next)
+            earlierRouting?.forget(environmentId)
         }
     }
 
@@ -231,6 +240,7 @@ internal class LiveGoatCoreClientPairing(
             persistHostsLocked(hostsByEnvId.filterKeys { it != environmentId }.values)
             hostsByEnvId.remove(environmentId)
             dialFailures.remove(environmentId)
+            earlierRouting?.forget(environmentId)
             if (prRoutingByEnvId.remove(environmentId) != null) {
                 val obj = JSONObject()
                 prRoutingByEnvId.forEach { (k, v) -> obj.put(k, v.wire) }

@@ -20,12 +20,8 @@
     <string name="phone_alert_hidden_request">確認が必要です</string>
     <string name="phone_alert_hidden_failed">停止したタスクがあります</string>
     <string name="phone_alert_hidden_unopened">新しい通知があります</string>
-    <string name="phone_alert_action_reply">返信</string>
-    <string name="phone_alert_action_approve">承認</string>
-    <string name="phone_alert_action_deny">拒否</string>
     <string name="phone_alert_preview_notice">通知に返信の内容が表示されるようになりました。</string>
     <string name="phone_alert_preview_notice_hide">内容を隠す</string>
-    <string name="phone_alert_send_failed">回答を送信できませんでした。タップして GOAT を開いてください。</string>
     <string name="phone_alert_channel_needs_you">承認、質問、選択など、返答を待っている依頼です。</string>
     <string name="phone_alert_channel_bot_replies">ボットからの返信です。</string>
     <string name="phone_alert_channel_turn_updates">完了または停止したタスクです。</string>

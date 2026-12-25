@@ -71,40 +71,40 @@ class AppPreferencesPersistenceTest {
 
     @Test
     fun aPhoneThatHadTheAppIsMovedToPreviewsOnceAndTold() {
-        val prefs = context.getSharedPreferences(SharedPreferencesAppPreferencesStore.PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = context.getSharedPreferences(OWN_FILE, Context.MODE_PRIVATE)
         prefs.edit().putString("theme_mode", "DARK").putString("notification_privacy", "safe_generic").commit()
         // A push starts the app: nothing changes, however often.
         repeat(2) {
-            val background = SharedPreferencesAppPreferencesStore(context)
+            val background = SharedPreferencesAppPreferencesStore(context, OWN_FILE)
             assertEquals(NotificationPrivacyMode.SAFE_GENERIC, background.load().notificationPrivacy)
             assertTrue(background.hidesByOldDefault.value)
             assertFalse(background.previewNotice.value)
         }
         // The person opens it (PreviewNoticeHost).
-        val opened = SharedPreferencesAppPreferencesStore(context)
+        val opened = SharedPreferencesAppPreferencesStore(context, OWN_FILE)
         opened.save(opened.load().copy(notificationPrivacy = NotificationPrivacyMode.FULL))
         assertTrue(opened.previewNotice.value)
         assertFalse(opened.hidesByOldDefault.value)
 
         // Unanswered, the notice is still there after a restart. "Hide content" is then a choice and stays.
-        val restarted = SharedPreferencesAppPreferencesStore(context)
+        val restarted = SharedPreferencesAppPreferencesStore(context, OWN_FILE)
         assertEquals(NotificationPrivacyMode.FULL, restarted.load().notificationPrivacy)
         assertTrue(restarted.previewNotice.value)
         restarted.save(restarted.load().copy(notificationPrivacy = NotificationPrivacyMode.SAFE_GENERIC))
         restarted.previewNoticeAnswered()
-        val later = SharedPreferencesAppPreferencesStore(context)
+        val later = SharedPreferencesAppPreferencesStore(context, OWN_FILE)
         assertEquals(NotificationPrivacyMode.SAFE_GENERIC, later.load().notificationPrivacy)
         assertFalse(later.previewNotice.value)
     }
 
     @Test
     fun aNewInstallAndAnEarlierFullChoiceGetNoNotice() {
-        val fresh = SharedPreferencesAppPreferencesStore(context)
+        val fresh = SharedPreferencesAppPreferencesStore(context, OWN_FILE)
         assertEquals(NotificationPrivacyMode.FULL, fresh.load().notificationPrivacy)
         assertFalse(fresh.previewNotice.value)
         fresh.clear()
-        context.getSharedPreferences(SharedPreferencesAppPreferencesStore.PREFS_NAME, Context.MODE_PRIVATE).edit().putString("notification_privacy", "full").commit()
-        val chosen = SharedPreferencesAppPreferencesStore(context)
+        context.getSharedPreferences(OWN_FILE, Context.MODE_PRIVATE).edit().putString("notification_privacy", "full").commit()
+        val chosen = SharedPreferencesAppPreferencesStore(context, OWN_FILE)
         assertEquals(NotificationPrivacyMode.FULL, chosen.load().notificationPrivacy)
         assertFalse(chosen.previewNotice.value)
         assertFalse(chosen.hidesByOldDefault.value)
@@ -143,5 +143,10 @@ class AppPreferencesPersistenceTest {
         val restored = UnboundGoatCoreClient(preferencesStore = SharedPreferencesAppPreferencesStore(context)).preferences.value
         assertEquals("grove", restored.lightThemeId)
         assertEquals("ocean", restored.darkThemeId)
+    }
+
+    private companion object {
+        /** The app reads its own file in the background while a test runs, and marks an empty one as a new install. */
+        const val OWN_FILE = "preview_move_test"
     }
 }

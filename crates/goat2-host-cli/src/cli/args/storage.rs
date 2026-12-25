@@ -6,7 +6,7 @@ use goat2_host_diagnostics::storage_hygiene::DEFAULT_HYGIENE_AGE_DAYS;
 
 use super::{CliCommand, ParseError, flag_name_only};
 
-const STORAGE_USAGE: &str = "usage: goat2 storage <audit|breakdown|reclaim> [--days <n>] [--cache-dir <path>] [--dry-run | --yes]";
+const STORAGE_USAGE: &str = "usage: goat2 storage <audit|breakdown|reclaim> [--days <n>] [--cache-dir <path>] [--dry-run | --yes] | goat2 storage reclaim --build-outputs [--dry-run | --yes]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StorageCommand {
@@ -20,6 +20,11 @@ pub enum StorageCommand {
     Reclaim {
         days: u32,
         cache_dir: Option<PathBuf>,
+        dry_run: bool,
+        yes: bool,
+    },
+    /// Debug output of build tools in idle worktrees, through the running host.
+    BuildOutputs {
         dry_run: bool,
         yes: bool,
     },
@@ -43,6 +48,7 @@ pub(super) fn parse_storage(rest: &[String], json: bool) -> Result<CliCommand, P
     };
 
     let mut days = DEFAULT_HYGIENE_AGE_DAYS;
+    let mut build_outputs = false;
     let mut cache_dir: Option<PathBuf> = None;
     let mut dry_run = false;
     let mut yes = false;
@@ -86,6 +92,9 @@ pub(super) fn parse_storage(rest: &[String], json: bool) -> Result<CliCommand, P
             "--yes" if mode == Mode::Reclaim => {
                 yes = true;
             }
+            "--build-outputs" if mode == Mode::Reclaim => {
+                build_outputs = true;
+            }
             other => {
                 if mode != Mode::Breakdown
                     && let Some(raw) = other.strip_prefix("--days=")
@@ -121,6 +130,24 @@ pub(super) fn parse_storage(rest: &[String], json: bool) -> Result<CliCommand, P
             "--dry-run and --yes cannot be combined",
             json,
         ));
+    }
+
+    if build_outputs {
+        // The host's own setting says how long, and it looks in its own worktrees.
+        if tail
+            .iter()
+            .any(|arg| arg.starts_with("--days") || arg.starts_with("--cache-dir"))
+        {
+            return Err(ParseError::new(
+                "invalid_arguments",
+                "--build-outputs takes neither --days nor --cache-dir",
+                json,
+            ));
+        }
+        return Ok(CliCommand::Storage(StorageCommand::BuildOutputs {
+            dry_run,
+            yes,
+        }));
     }
 
     match mode {

@@ -6,6 +6,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
 import java.util.Locale
+import si.goat.mobile.core.rpc.isHistoryGapId
 import si.goat.mobile.features.bots.face.BotFaceInput
 import si.goat.mobile.features.bots.GoatBotHostLink
 import si.goat.mobile.features.threads.detail.CrossThreadBot
@@ -594,7 +595,8 @@ object GoatBotFindMatches {
         is GoatBotEntry.Bot -> entry.text
         is GoatBotEntry.Artifact -> entry.displayTitle
         is GoatBotEntry.HtmlRender -> entry.reference?.title.orEmpty().ifBlank { entry.fallbackTitle }
-        is GoatBotEntry.Event -> entry.text
+        // The row of a gap says something else than its entry holds.
+        is GoatBotEntry.Event -> if (isHistoryGapId(entry.id)) "" else entry.text
         is GoatBotEntry.PeerMessage -> entry.updates.joinToString("\n\n") { it.text }
         is GoatBotEntry.Proposal -> "${entry.proposal.name} ${entry.proposal.purpose.orEmpty()}".trim()
         is GoatBotEntry.Approval -> "${entry.request.presentation.title} ${entry.request.detail}".trim()

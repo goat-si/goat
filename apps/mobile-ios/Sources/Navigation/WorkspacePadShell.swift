@@ -89,7 +89,7 @@ struct WorkspacePadShell: View {
                                     } label: {
                                         Image(systemName: "sidebar.left")
                                     }
-                                    .accessibilityLabel("Toggle sidebar")
+                                    .accessibilityLabel(GoatL10n.sourceText("Toggle sidebar"))
                                 }
                                 if canOpenNewWindow,
                                    (sceneSyncSnapshot.selectedThreadID != nil || sceneSyncSnapshot.settingsRouteRawValue != nil) {

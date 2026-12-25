@@ -18,9 +18,7 @@ extension LiveGoatCoreClient: GoatLibraryClientProtocol {
 
     public func loadHostMemorySnapshot(machineID: String) async throws -> HostMemorySnapshot {
         let snapshot = try await loadHostMemorySnapshot(environmentID: machineID)
-        let status = snapshot.status.map {
-            HostMemoryStatusSnapshot(syncEnabled: $0.syncEnabled, fileCount: $0.fileCount, conflictCount: $0.conflictCount)
-        }
+        let status = snapshot.status.map(HostMemoryStatusSnapshot.init)
         let files = snapshot.files.map {
             HostMemoryFileEntry(path: $0.path, bytes: $0.bytes, hasConflict: $0.hasConflict, provenance: $0.provenance,
                                 title: $0.title, subtitle: $0.subtitle, summary: $0.summary)

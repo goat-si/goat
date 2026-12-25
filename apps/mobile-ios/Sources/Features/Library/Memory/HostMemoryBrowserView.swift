@@ -9,6 +9,8 @@ public struct HostMemoryBrowserView<Footer: View>: View {
     let connected: Bool
     let supported: Bool
     let searchQuery: String
+    /// The memory folder this computer reported before, for a screen that opens while it is away.
+    let knownRoot: String?
     let onBrowseFiles: () -> Void
     private let footer: () -> Footer
 
@@ -17,6 +19,7 @@ public struct HostMemoryBrowserView<Footer: View>: View {
         connected: Bool,
         supported: Bool,
         searchQuery: String,
+        knownRoot: String? = nil,
         onBrowseFiles: @escaping () -> Void,
         @ViewBuilder footer: @escaping () -> Footer
     ) {
@@ -24,6 +27,7 @@ public struct HostMemoryBrowserView<Footer: View>: View {
         self.connected = connected
         self.supported = supported
         self.searchQuery = searchQuery
+        self.knownRoot = knownRoot
         self.onBrowseFiles = onBrowseFiles
         self.footer = footer
     }
@@ -50,7 +54,7 @@ public struct HostMemoryBrowserView<Footer: View>: View {
             scroll {
                 LibraryMessageCard(
                     title: GoatL10n.sourceText("Connect to \(model.machineLabel) to browse memory"),
-                    message: GoatL10n.sourceText("Memory files in ~/.goat2/memory become available once this machine reconnects."),
+                    message: HostMemoryCopy.offline(root: model.rootPath ?? knownRoot),
                     spacing: 8
                 )
             }
@@ -242,7 +246,7 @@ public struct HostMemoryBrowserView<Footer: View>: View {
     private var emptyCard: some View {
         LibraryMessageCard(
             title: GoatL10n.sourceText("No memory files yet"),
-            message: GoatL10n.sourceText("Memories saved on \(model.machineLabel) in ~/.goat2/memory will appear here.")
+            message: HostMemoryCopy.empty(machine: model.machineLabel, root: model.rootPath ?? knownRoot)
         ) {
             HStack(spacing: 8) {
                 LibraryCapsuleButton(

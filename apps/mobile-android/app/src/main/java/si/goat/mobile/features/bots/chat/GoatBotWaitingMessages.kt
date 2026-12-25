@@ -20,6 +20,7 @@ internal class GoatBotWaitingMessages(
     private val state: () -> GoatBotFullUiState,
     private val update: ((GoatBotFullUiState) -> GoatBotFullUiState) -> Unit,
     private val applySnapshot: (GoatBotFullSnapshot) -> Unit,
+    private val drafts: GoatBotDrafts,
     private val refresh: () -> Unit,
 ) {
     private fun message(entryId: String): GoatBotEntry.User? =
@@ -71,10 +72,11 @@ internal class GoatBotWaitingMessages(
             }
             return
         }
+        val draftKey = now.snapshot?.draftKey
         withdraw(target) {
             discardedEntryIds.add(entryId)
-            // The words go back with the bot they were written to, never to this chat's bot instead.
-            update { it.copy(composerText = ComposerContextDisplay.forDraft(target.text), composerTarget = target.routedTo, actionErrorMessage = null) }
+            // The words go back to their chat and with the bot they were written to, never to this chat's bot instead.
+            drafts.giveBack(draftKey, ComposerContextDisplay.forDraft(target.text), target.routedTo)
         }
     }
 

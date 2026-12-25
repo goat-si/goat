@@ -38,6 +38,7 @@ pub(super) async fn execute_settings_get(data_dir: &Path, key: Option<&str>) -> 
             );
         }
     };
+    settings_val["storageCleanup"] = settings.storage_cleanup.shown();
     crate::control::redact_value(&mut settings_val, &secrets);
 
     if let Some(k) = key {

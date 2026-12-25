@@ -45,7 +45,6 @@ import si.goat.mobile.app.GoatAndroidLifecycleDriver
 import si.goat.mobile.app.GoatBackgroundSyncScheduler
 import si.goat.mobile.app.GoatBackgroundSyncWorker
 import si.goat.mobile.app.GoatNativeApplication
-import si.goat.mobile.app.LiveVoiceForegroundService
 import si.goat.mobile.app.MainActivity
 import si.goat.mobile.core.auth.AppPreferences
 import si.goat.mobile.core.auth.ConnectionRouteKind
@@ -90,7 +89,7 @@ import si.goat.mobile.navigation.open
  * Contract & regression suite for AND-20-20B:
  * - U-P0-11: HTTPS App Links (`autoVerify="true"`) + safe allowlisted HTTPS parsing
  * - U-P0-14: Bounded periodic background sync worker + lifecycle driver scheduling
- * - U-P0-9: Agent Activity home-screen widget / Live Update notification + LiveVoice FGS
+ * - U-P0-9: Agent Activity home-screen widget / Live Update notification
  * - U-P0-8 (Fold) & U-P2-3: Multi-window `launchMode` + foldable hinge posture awareness
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -135,18 +134,13 @@ class Beta20AppLinksBgSyncWidgetFoldTest {
     fun u_p0_11_manifestDeclaresAutoVerifyHttpsAppLinksAndMultiWindowLaunchModeAndServices() {
         val xml = manifestText()
         assertTrue("Manifest must declare autoVerify=\"true\" HTTPS App Links filter", xml.contains("android:autoVerify=\"true\""))
-        assertTrue("Manifest must allowlist app.goat.si", xml.contains("android:host=\"app.goat.si\""))
-        assertTrue("Manifest must allowlist goat.si", xml.contains("android:host=\"goat.si\""))
-        assertTrue("Manifest must allowlist trygoat.ai", xml.contains("android:host=\"trygoat.ai\""))
-        assertTrue("Manifest must allowlist app.trygoat.ai", xml.contains("android:host=\"app.trygoat.ai\""))
+        val hosts = Regex("android:host=\"([^\"]+)\"").findAll(xml).map { it.groupValues[1] }.toList()
+        assertEquals("goat.si, app.goat.si and app.trygoat.ai do not resolve", listOf("trygoat.ai"), hosts)
         assertTrue("Manifest must route /media, /projects, /artifact, and /handoff App Links", xml.contains("android:pathPrefix=\"/media\"") && xml.contains("android:pathPrefix=\"/projects\"") && xml.contains("android:pathPrefix=\"/artifact\"") && xml.contains("android:pathPrefix=\"/handoff\""))
         assertFalse("Manifest must not declare dead /media-studio prefix", xml.contains("android:pathPrefix=\"/media-studio\""))
-        assertTrue("Manifest must declare FOREGROUND_SERVICE permission", xml.contains("android.permission.FOREGROUND_SERVICE"))
-        assertTrue("Manifest must declare FOREGROUND_SERVICE_MICROPHONE permission", xml.contains("android.permission.FOREGROUND_SERVICE_MICROPHONE"))
-        assertTrue(
-            "Manifest must declare LiveVoiceForegroundService with microphone FGS type",
-            xml.contains("LiveVoiceForegroundService") && xml.contains("android:foregroundServiceType=\"microphone\""),
-        )
+        // Google Play refuses a foreground service type that the app does not use.
+        assertFalse("No foreground service permission", xml.contains("FOREGROUND_SERVICE"))
+        assertFalse("No foreground service", xml.contains("foregroundServiceType") || xml.contains("LiveVoiceForegroundService"))
         assertTrue("Manifest must register AgentActivityWidgetProvider", xml.contains("AgentActivityWidgetProvider"))
         assertTrue(
             "Manifest must register GoatBackgroundSyncWorker JobService",
@@ -477,15 +471,6 @@ class Beta20AppLinksBgSyncWidgetFoldTest {
             "Stale ongoing Live Update notification must be cancelled on background refresh",
             shadowOf(notifManager).getNotification(AgentActivityLiveUpdateNotifier.NOTIFICATION_ID),
         )
-
-        // LiveVoiceForegroundService refuses start without RECORD_AUDIO and builds private FGS notification.
-        assertFalse(LiveVoiceForegroundService.hasRecordAudioPermission(context))
-        assertFalse(LiveVoiceForegroundService.start(context, "Voice session"))
-        val voiceNotif = LiveVoiceForegroundService.buildNotification(context, "Live Voice with Studio")
-        assertEquals(Notification.VISIBILITY_PRIVATE, voiceNotif.visibility)
-        assertTrue((voiceNotif.flags and Notification.FLAG_ONGOING_EVENT) != 0)
-        assertEquals(Notification.CATEGORY_CALL, voiceNotif.category)
-        assertNotNull(voiceNotif.publicVersion)
     }
 
     // ---- U-P0-8 (Fold) & U-P2-3: Foldable Hinge Posture Awareness ----

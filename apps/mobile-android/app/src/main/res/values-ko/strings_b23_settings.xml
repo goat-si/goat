@@ -496,8 +496,6 @@
     <string name="b23_acct_waitlist">얼리 액세스 대기자 명단</string>
     <string name="b23_acct_relay_active">관리형 E2EE 릴레이 활성</string>
     <string name="b23_acct_local_direct">로컬 및 Tailscale 직접 연결</string>
-    <string name="b23_acct_billing_paid">구독, 결제 수단, 영수증 관리는 데스크톱 또는 웹의 GOAT Cloud 계정 설정에서 진행할 수 있습니다.</string>
-    <string name="b23_acct_billing_free">로컬 및 페어링된 기기 사용은 무료입니다. 플랜 업그레이드와 결제는 GOAT Desktop 또는 웹에서 관리됩니다.</string>
     <string name="b23_acct_billing_waitlist">클라우드 릴레이 접근 권한을 대기 중입니다. 로컬 및 Tailscale 페어링은 즉시 사용할 수 있습니다.</string>
     <string name="b23_acct_runs_paired">연결된 기기에서 실행 중인 에이전트 작업 %1$s건</string>
     <string name="b23_acct_relay_hold">계정 삭제 보류로 인해 다시 로그인할 때까지 클라우드 릴레이가 중단되어 있습니다.</string>

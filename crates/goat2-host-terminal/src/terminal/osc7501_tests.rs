@@ -295,3 +295,73 @@ fn store_sanitizes_herdr_core_status_events_at_host_boundary() {
     let child = store.get_record("sub-1").unwrap();
     assert_eq!(child.message.as_deref(), Some("Running test"));
 }
+
+fn resume_events(payload: &str) -> Vec<Osc7501Event> {
+    Osc7501Parser::new().feed(format!("\x1b]7577;{payload}\x1b\\").as_bytes())
+}
+
+#[test]
+fn osc_7577_tells_of_a_resume_and_never_of_its_command() {
+    let mac = "ab".repeat(32);
+    let announced =
+        format!("pid=42:time=1766600000:argv=Y2xhdWRl,LS1yZXN1bWU=:cwd=L3RtcA==:mac={mac}");
+    let expected = |announced| vec![Osc7501Event::Resume(ResumeReport { pid: 42, announced })];
+    assert_eq!(resume_events(&announced), expected(true));
+    assert_eq!(
+        resume_events(&format!("pid=42:time=1:clear=1:mac={mac}")),
+        expected(false)
+    );
+    // One byte at a time, with BEL.
+    let mut parser = Osc7501Parser::new();
+    let bytes = format!("a\x1b]7577;{announced}\x07b");
+    let events: Vec<_> = bytes.bytes().flat_map(|b| parser.feed(&[b])).collect();
+    assert_eq!(events, expected(true));
+
+    for refused in [
+        String::new(),
+        format!("pid=42:time=1:argv=:mac={mac}"),
+        format!("pid=42:time=1:mac={mac}"),
+        format!("pid=42:time=1:argv=YQ==:clear=1:mac={mac}"),
+        format!("pid=-1:time=1:argv=YQ==:mac={mac}"),
+        format!("time=1:argv=YQ==:mac={mac}"),
+        format!("pid=42:argv=YQ==:mac={mac}"),
+        "pid=42:time=1:argv=YQ==".to_owned(),
+        format!("pid=42:time=1:argv=YQ==:mac={}", mac.to_uppercase()),
+        format!("mac={mac}:pid=42:time=1:argv=YQ=="),
+        format!("pid=42:time=1:argv={}:mac={mac}", "YQ==,".repeat(1000)),
+    ] {
+        assert_eq!(resume_events(&refused), vec![], "{refused}");
+    }
+}
+
+#[test]
+fn a_resume_is_announced_until_its_program_or_the_prompt_ends_it() {
+    let report = |pid: u32, what: &str| {
+        format!(
+            "\x1b]7577;pid={pid}:time=1:{what}:mac={}\x07",
+            "0".repeat(64)
+        )
+        .into_bytes()
+    };
+    let mut store = ProgramStateStore::new();
+    assert_eq!(store.resume_announced(), None);
+    store.feed_bytes(b"\x1b]133;A\x07$ ");
+    assert_eq!(store.resume_announced(), None);
+    store.feed_bytes(&report(1, "argv=YQ=="));
+    assert_eq!(store.resume_announced(), Some(true));
+    store.feed_bytes(&report(2, "argv=Yg=="));
+    store.feed_bytes(&report(1, "clear=1"));
+    assert_eq!(
+        store.resume_announced(),
+        Some(true),
+        "the older program ended"
+    );
+    store.feed_bytes(&report(2, "clear=1"));
+    assert_eq!(store.resume_announced(), Some(false));
+    store.feed_bytes(&report(3, "argv=YQ=="));
+    store.feed_bytes(b"\x1b]133;A\x07$ ");
+    assert_eq!(store.resume_announced(), Some(false));
+    store.feed_bytes(&report(3, "argv=YQ=="));
+    store.reset_parser();
+    assert_eq!(store.resume_announced(), None, "output was missed");
+}

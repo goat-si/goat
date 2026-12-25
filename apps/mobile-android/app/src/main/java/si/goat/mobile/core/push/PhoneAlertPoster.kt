@@ -202,7 +202,8 @@ internal class PhoneAlertPoster(
         val preResolved = (frame.opt("resolvedDeepLink") as? String)?.let(GoatDeepLink::validateNotificationExplicitUrl)
         val uri = when {
             preResolved != null -> Uri.parse(preResolved).buildUpon().appendQueryParameter("eventId", event).build()
-            (legacy || normalizedThreadId == null) && bot != null && kind !in setOf("artifact", "pr", "pull_request", "pull-request") ->
+            // A GOAT 1 event names only a task, which is no chat. Any other names the thread that has to be opened.
+            (normalizedThreadId == null || legacy && frame.id("threadId") == null) && bot != null && kind !in setOf("artifact", "pr", "pull_request", "pull-request") ->
                 Uri.parse("$scheme://bot").buildUpon()
                     .appendQueryParameter("botId", bot)
                     .apply { realEnv?.let { appendQueryParameter("rosterEnvironmentId", it) } }
@@ -302,16 +303,24 @@ internal class PhoneAlertPoster(
             })
         if (normalizedThreadId != null) {
             val whole = !alert.isRequest || fitsPopUp(context, alert.body)
+            // What the alert says of its request, for one the inbox does not list. The older event says "question" also for
+            // decisions and kinds newer than this app (alerts.rs, found).
+            val announced = when {
+                legacy -> NotificationRequestKind.APPROVAL.takeIf { frame.opt("kind") == "approval" && frame.optJSONObject("request")?.opt("kind") == "runtime" }
+                else -> NotificationRequestKind.fromWire(frame.text("detail"))
+            }
             for (action in NotificationQuickActionBuilder.buildActions(
                 context = context,
                 environmentId = env,
                 threadId = normalizedThreadId,
-                requestId = request,
+                // An id that is there but unusable still says that this is about a request.
+                requestId = request ?: frame.opt("requestId")?.takeIf { it != JSONObject.NULL }?.toString(),
                 alertKind = shownKind,
                 actions = if (whole) alert.actions else emptyList(),
                 notificationTag = tag,
                 notificationId = 0,
                 event = key,
+                requestKind = notificationRequestKind(context, env, request, announced),
             )) {
                 notification.addAction(action)
             }

@@ -499,7 +499,7 @@ public struct PullRequestFilesSheetView: View {
         }
         if let detail = try? await coordinator.client.loadPullRequestDetailV2(target: params.target) {
             if !detail.capabilities.diff {
-                unavailableMessage = "Changed files aren\u{2019}t available on this host."
+                unavailableMessage = GoatL10n.sourceText("Changed files aren’t available on this host.")
                 return
             }
             supportsViewed = params.commit == nil && detail.capabilities.canToggleFilesViewed
@@ -517,7 +517,7 @@ public struct PullRequestFilesSheetView: View {
         } catch {
             errorMessage = ReviewAndDecisionsFormatting.actionErrorMessage(
                 error,
-                fallback: "Could not load changed files."
+                fallback: GoatL10n.sourceText("Could not load changed files.")
             )
         }
         if supportsViewed {
@@ -530,7 +530,7 @@ public struct PullRequestFilesSheetView: View {
             } catch {
                 viewedError = ReviewAndDecisionsFormatting.actionErrorMessage(
                     error,
-                    fallback: "Could not load viewed state."
+                    fallback: GoatL10n.sourceText("Could not load viewed state.")
                 )
             }
         }
@@ -556,7 +556,7 @@ public struct PullRequestFilesSheetView: View {
         } catch {
             errorMessage = ReviewAndDecisionsFormatting.actionErrorMessage(
                 error,
-                fallback: "Could not load more files."
+                fallback: GoatL10n.sourceText("Could not load more files.")
             )
         }
     }
@@ -590,7 +590,7 @@ public struct PullRequestFilesSheetView: View {
             }
             viewedError = ReviewAndDecisionsFormatting.actionErrorMessage(
                 error,
-                fallback: "Could not update viewed state."
+                fallback: GoatL10n.sourceText("Could not update viewed state.")
             )
         }
     }

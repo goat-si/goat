@@ -15,6 +15,8 @@ import {
 } from "./webhookDelivery.ts";
 
 const SLACK_COMMAND_PUSH_TIMEOUT_MS = 1200;
+const SLACK_NOT_CONNECTED =
+  "This Slack workspace is not connected to GOAT. Open Settings > Channels > Slack in GOAT to connect it.";
 
 function ephemeralSlackReply(text: string): Response {
   return jsonResponse({ response_type: "ephemeral", text }, 200);
@@ -65,9 +67,7 @@ export async function handleSlackSlashCommandParams(
 
   const binding = await lookupActiveBinding(env.DB, "slack", teamId);
   if (binding === null) {
-    return ephemeralSlackReply(
-      "This Slack workspace is not connected to GOAT. Open Settings > Channels > Slack in GOAT to connect it.",
-    );
+    return ephemeralSlackReply(SLACK_NOT_CONNECTED);
   }
 
   const commandText = text.length > 0 ? `${command} ${text}` : command;
@@ -87,12 +87,15 @@ export async function handleSlackSlashCommandParams(
     receivedAt: nowSec,
   };
 
-  const delivery = await deliverToHostHub(env, binding.host_node_id, normalized, nowSec, [], {
+  const delivery = await deliverToHostHub(env, binding, normalized, nowSec, [], {
     pushTimeoutMs: SLACK_COMMAND_PUSH_TIMEOUT_MS,
     ...(ctx !== undefined ? { waitUntil: (p) => ctx.waitUntil(p) } : {}),
   });
   if (delivery.duplicate) {
     return ephemeralSlackReply("Command already received.");
+  }
+  if (delivery.unbound) {
+    return ephemeralSlackReply(SLACK_NOT_CONNECTED);
   }
   if (delivery.delivered || delivery.timedOut) {
     return ephemeralSlackReply(`Received \`${command}\` — forwarding to GOAT…`);

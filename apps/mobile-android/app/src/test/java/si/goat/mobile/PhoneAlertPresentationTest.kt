@@ -67,8 +67,9 @@ class PhoneAlertPresentationTest {
     @Test fun theCatalogsHoldTheSharedWords() {
         val words = golden.getJSONObject("words")
         for (key in words.keys()) for (language in words.getJSONObject(key).keys()) {
-            val id = context.resources.getIdentifier("phone_alert_$key", "string", "si.goat.mobile").takeIf { it != 0 }
-                ?: R.string::class.java.getField("phone_alert_$key").getInt(null)
+            val name = if (key.startsWith("action_")) key.replace("action_", "b33_notification_") else "phone_alert_$key"
+            val id = context.resources.getIdentifier(name, "string", "si.goat.mobile").takeIf { it != 0 }
+                ?: R.string::class.java.getField(name).getInt(null)
             assertEquals("$key $language", words.getJSONObject(key).getString(language), inLanguage(language).getString(id))
         }
     }

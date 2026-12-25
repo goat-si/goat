@@ -20,12 +20,8 @@
     <string name="phone_alert_hidden_request">Requiere tu atención</string>
     <string name="phone_alert_hidden_failed">Se detuvo una tarea</string>
     <string name="phone_alert_hidden_unopened">Nueva notificación</string>
-    <string name="phone_alert_action_reply">Responder</string>
-    <string name="phone_alert_action_approve">Aprobar</string>
-    <string name="phone_alert_action_deny">Rechazar</string>
     <string name="phone_alert_preview_notice">Las notificaciones ahora muestran el contenido de la respuesta.</string>
     <string name="phone_alert_preview_notice_hide">Ocultar contenido</string>
-    <string name="phone_alert_send_failed">No se pudo enviar tu respuesta. Toca para abrir GOAT.</string>
     <string name="phone_alert_channel_needs_you">Aprobaciones, preguntas y elecciones que te esperan.</string>
     <string name="phone_alert_channel_bot_replies">Respuestas de tus bots.</string>
     <string name="phone_alert_channel_turn_updates">Tareas terminadas o detenidas.</string>

@@ -20369,6 +20369,8 @@ export const storage_cleanup_run__example = {
 
 export const storage_cleanup_settings__example = {
   "worktreeAfterDays": 7,
+  "worktreeBuildOutputBudgetGib": null,
+  "worktreeBuildOutputHours": 48,
   "worktreeCleanupPreview": true,
   "worktreeKeepRecent": 15,
   "worktreeKeepWhen": "uncommitted-changes",

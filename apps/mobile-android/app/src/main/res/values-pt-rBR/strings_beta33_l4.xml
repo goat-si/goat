@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_notification_reply">Responder</string>
+    <string name="b33_notification_approve">Aprovar</string>
+    <string name="b33_notification_deny">Recusar</string>
+    <string name="b33_notification_failed">Não foi possível enviar a resposta. Toque para abrir o GOAT.</string>
+    <string name="b33_notification_answer_in_app">Nada foi enviado. Toque para responder no GOAT.</string>
+    <string name="b33_pair_remove_body">O novo computador está conectado. Se você remover %1$s, os rascunhos, as mensagens não enviadas e as tarefas dele serão excluídos deste telefone.</string>
+    <string name="b33_sign_out_title">Sair do GOAT?</string>
+    <string name="b33_sign_out_body">Os computadores adicionados por esta conta são removidos deste telefone, com os rascunhos, as mensagens não enviadas e as tarefas. Os computadores pareados por código QR continuam.</string>
+    <string name="b33_sign_out_confirm">Sair e remover</string>
+    <string name="b33_account_plan_free">O uso local e em máquinas pareadas é gratuito.</string>
+    <string name="b33_account_plan_paid">Este plano pertence à sua conta GOAT.</string>
+    <string name="b33_report_intro">O que há de errado com esta resposta?</string>
+    <string name="b33_report_reason_harmful">Prejudicial ou perigosa</string>
+    <string name="b33_report_reason_hateful">Ódio ou assédio</string>
+    <string name="b33_report_reason_sexual">Conteúdo sexual</string>
+    <string name="b33_report_reason_illegal">Ilegal ou conteúdo sexual com menores</string>
+    <string name="b33_report_reason_misleading">Falsa ou enganosa</string>
+    <string name="b33_report_reason_private">Mostra informações privadas</string>
+    <string name="b33_report_reason_other">Outro motivo</string>
+    <string name="b33_report_details">Detalhes (opcional)</string>
+    <string name="b33_report_details_hint">Opcional. Descreva o problema.</string>
+    <string name="b33_report_consent">Concordo em compartilhar esta denúncia com a equipe do GOAT.</string>
+    <string name="b33_report_contents">O GOAT recebe o motivo, seus detalhes, o provedor de IA, a versão do app e seu idioma. A resposta em si não é enviada.</string>
+    <string name="b33_report_send">Enviar denúncia</string>
+    <string name="b33_report_sending">Enviando denúncia…</string>
+    <string name="b33_report_not_sent">A denúncia não foi enviada. Tente de novo ou envie por e-mail.</string>
+    <string name="b33_report_by_mail">Enviar por e-mail</string>
+    <string name="b33_report_sent">Obrigado. O GOAT recebeu sua denúncia.</string>
+    <string name="b33_report_ready_title">Denúncia pronta</string>
+    <string name="b33_report_ready_body">Não foi possível abrir um app de e-mail. Copie a denúncia e envie por e-mail para %1$s.</string>
+    <string name="b33_report_copy">Copiar denúncia</string>
+    <string name="b33_report_copied">Denúncia copiada</string>
+    <string name="b33_report_done">Concluído</string>
+    <string name="b33_report_line_reason">Motivo: %1$s</string>
+    <string name="b33_report_line_details">Detalhes: %1$s</string>
+    <string name="b33_report_line_provider">Provedor de IA: %1$s</string>
+    <string name="b33_report_line_app">GOAT para Android %1$s</string>
+    <string-array name="b33_connection_text">
+        <item>Este dispositivo não conseguiu preparar a conexão</item>
+        <item>O GOAT em {0} não aceitou este dispositivo</item>
+        <item>O relay está limitando as conexões com {0}</item>
+        <item>{0} está offline</item>
+        <item>Este dispositivo não consegue acessar o GOAT em {0}</item>
+        <item>Pareie este telefone com {0} novamente.</item>
+        <item>Reinicie o GOAT neste dispositivo.</item>
+        <item>Se continuar falhando, remova {0} deste dispositivo e adicione novamente.</item>
+        <item>Verifique se o GOAT está em execução em {0}.</item>
+        <item>Se o GOAT estiver em execução em {0}, pareie este telefone novamente.</item>
+        <item>Aguarde um minuto. O GOAT tenta novamente sozinho.</item>
+        <item>Na mesma rede, adicione um endereço direto para {0}.</item>
+        <item>Ligue {0} e conecte-o à internet.</item>
+        <item>Verifique a conexão com a internet deste dispositivo.</item>
+        <item>Tente novamente. Se continuar falhando, copie o diagnóstico.</item>
+        <item>Este dispositivo</item>
+        <item>Relay do Pen</item>
+        <item>GOAT em {0}</item>
+        <item>Falhou</item>
+        <item>Não verificado</item>
+        <item>Causa</item>
+        <item>Tentativas</item>
+        <item>Próxima tentativa</item>
+        <item>Rota</item>
+        <item>Versão do app</item>
+        <item>Erro</item>
+        <item>Desligado</item>
+        <item>Conectado · {0}</item>
+        <item>Conectando…</item>
+        <item>Reconectando…</item>
+        <item>Pareamento recusado. Pareie novamente</item>
+        <item>Offline</item>
+        <item>LAN direta</item>
+        <item>Tailscale</item>
+        <item>Relay do Pen</item>
+    </string-array>
+    <string name="b33_get_goat">Baixar o GOAT para computador</string>
+    <string name="b33_connect_computer">Conectar computador</string>
+    <string name="b33_change_computer">Trocar de computador</string>
+</resources>

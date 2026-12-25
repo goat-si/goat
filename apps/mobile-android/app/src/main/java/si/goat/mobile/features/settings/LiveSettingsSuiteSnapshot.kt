@@ -20,7 +20,6 @@ import si.goat.mobile.designsystem.theme.GoatTextAppearance
 import si.goat.mobile.designsystem.theme.GoatTextAppearanceStore
 import si.goat.mobile.features.bots.parseBotModelSelectionJson
 import si.goat.mobile.features.prs.files.PullRequestFileFilterPreferences
-import si.goat.mobile.features.settings.account.PR_ROUTING_CONTROL_PREFIX
 import si.goat.mobile.features.settings.bot.channelsHomeComputer
 import si.goat.mobile.features.settings.bot.SettingsModelChoice
 import si.goat.mobile.features.settings.diagnostics.SettingsThreadStreamDiagnosticsRegistry
@@ -119,7 +118,7 @@ internal fun LiveSettingsSuiteService.buildSnapshotImpl(): SettingsSuiteSnapshot
     val machines = ws.hosts.map { host ->
         val connected = host.isOnline || runtime.isConnected(host.id)
         val enabled = pairedHostLookup(host.id)?.isEnabled ?: machineEnabledOverrides[host.id] ?: true
-        val prRouting = choices[PR_ROUTING_CONTROL_PREFIX + host.id]?.let(SettingsPullRequestRouting.entries::getOrNull) ?: SettingsPullRequestRouting.OFF
+        val prRouting = SettingsPullRequestRouting.entries[runtime.pullRequestRouting.of(host.id).ordinal]
         SettingsMachine(host.id, host.name, host.isActive, connected, host.endpointSummary.ifBlank { null }, enabled, connectionState = if (connected) "connected" else "offline", pullRequestRouting = prRouting)
     }
     val targetConnected = targetEnvId != null && (runtime.isConnected(targetEnvId) || ws.hosts.any { it.id == targetEnvId && it.isOnline })
@@ -397,7 +396,8 @@ private fun LiveSettingsSuiteService.buildGoatBotPrefs(
         for (p in rosterProfiles) if (!p.entry.isMain && p.entry.id != mainBotId && seen.add(p.entry.id)) {
             add(SettingsBotMember(p.entry.id, p.entry.name, false, p.entry.purpose.orEmpty(), cachedBotExcludeSharedMemoryByKey[botCacheKey(homeEnvId, p.entry.id)] ?: false, true))
         }
-        for (b in ws.bots) if (!b.isMain && b.id != mainBotId && seen.add(b.id)) {
+        // Only bots of the page's own computer, since that is where a change is sent.
+        for (b in ws.bots) if (!b.isMain && b.id != mainBotId && (b.rosterEnvironmentId ?: homeEnvId) == homeEnvId && seen.add(b.id)) {
             add(SettingsBotMember(b.id, b.name, false, b.roleSummary, cachedBotExcludeSharedMemoryByKey[botCacheKey(homeEnvId, b.id)] ?: false, true))
         }
     }

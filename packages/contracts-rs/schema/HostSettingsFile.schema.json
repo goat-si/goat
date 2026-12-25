@@ -1526,6 +1526,26 @@
             "null"
           ]
         },
+        "worktreeBuildOutputBudgetGib": {
+          "description": "GiB of such output idle worktrees may hold before the oldest goes sooner; null: no limit.\nAbsent on the wire while it has its default.",
+          "format": "uint32",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeBuildOutputHours": {
+          "description": "Hours a worktree is idle before the debug output a build tool made in it goes (never under 2;\nthe worktree and its files stay); null turns that cleanup off.\nAbsent on the wire while it has its default.",
+          "format": "uint32",
+          "maximum": 8760,
+          "minimum": 2,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "worktreeCleanupPreview": {
           "default": true,
           "type": "boolean"

@@ -51,6 +51,7 @@ export function sameRow(a: GhosttyRow | undefined, b: GhosttyRow): boolean {
     const l = a.cells[i];
     const r = b.cells[i];
     if (!l || !r) return false;
+    if (l === r) continue;
     if (
       l.text !== r.text ||
       flags(l) !== flags(r) ||
@@ -62,6 +63,24 @@ export function sameRow(a: GhosttyRow | undefined, b: GhosttyRow): boolean {
   return true;
 }
 
+const SUBPIXELS = 64;
+
+/** A device position in 1/64 pixels. The whole pixel is `>> 6`, the rest of it `& 63`. */
+export function snapGlyphPosition(position: number): number {
+  return Math.round(position * SUBPIXELS);
+}
+
+/**
+ * Whether glyphs can be drawn on the terminal's own background. Only then may the browser use the RGB stripes of an LCD
+ * for their edges, which it decides with the person's font settings. It needs an opaque background and cells that start on
+ * whole pixels, so that neighbouring glyphs share no pixel. macOS has no such antialiasing.
+ */
+export function drawsOpaqueGlyphs(paint: Paint, ratio: number, mac: boolean): boolean {
+  if (mac || paint.transparentBackground) return false;
+  const position = snapGlyphPosition(paint.padding * ratio) | snapGlyphPosition(paint.metrics.width * ratio);
+  return (position & (SUBPIXELS - 1)) === 0;
+}
+
 type Slot = { u: number; v: number; width: number; height: number };
 type Emit = (slot: Slot, x: number, y: number) => void;
 
@@ -70,7 +89,8 @@ type Emit = (slot: Slot, x: number, y: number) => void;
 export class GlyphAtlas {
   private readonly slots = new Map<string, Map<number, Slot>>();
   private readonly strengthenStems = /Mac/.test(navigator.platform);
-  private readonly raster: CanvasRenderingContext2D;
+  private raster: CanvasRenderingContext2D;
+  private readonly rasters: { opaque: CanvasRenderingContext2D | null; readonly transparent: CanvasRenderingContext2D };
   private readonly gl: WebGL2RenderingContext;
   private readonly flush: () => void;
   private x = 0;
@@ -81,6 +101,7 @@ export class GlyphAtlas {
     const raster = document.createElement("canvas").getContext("2d");
     if (!raster) throw new Error("Cannot rasterize terminal glyphs");
     this.raster = raster;
+    this.rasters = { opaque: null, transparent: raster };
     this.gl = gl;
     this.flush = flush;
   }
@@ -124,13 +145,20 @@ export class GlyphAtlas {
     gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
   }
 
-  private prepare(width: number, height: number, ratio: number): CanvasRenderingContext2D {
+  private prepare(width: number, height: number, ratio: number, background: GhosttyColor | null): CanvasRenderingContext2D {
+    if (background) {
+      this.rasters.opaque ??= document.createElement("canvas").getContext("2d", { alpha: false });
+      this.raster = this.rasters.opaque ?? this.rasters.transparent;
+    } else this.raster = this.rasters.transparent;
     const ctx = this.raster;
     if (ctx.canvas.width < width) ctx.canvas.width = width;
     if (ctx.canvas.height < height) ctx.canvas.height = height;
     ctx.resetTransform();
     ctx.textAlign = "start";
-    ctx.clearRect(0, 0, width, height);
+    if (background) {
+      ctx.fillStyle = `rgb(${background.r},${background.g},${background.b})`;
+      ctx.fillRect(0, 0, width, height);
+    } else ctx.clearRect(0, 0, width, height);
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     return ctx;
   }
@@ -139,6 +167,7 @@ export class GlyphAtlas {
     const { snapshot, metrics, fontSize, fontFamily, hoveredLinkRange: link } = paint;
     const row = snapshot.rowData[index];
     if (!row) return;
+    const background = drawsOpaqueGlyphs(paint, ratio, this.strengthenStems) ? snapshot.background : null;
     // Background seams, decorations, italic overhangs, Powerline caps and
     // complex shaping must survive fractional edges. Rasterize these as a
     // single shaped run with the reference painter, then tile it into the atlas.
@@ -157,31 +186,33 @@ export class GlyphAtlas {
             row.cells[i + 1]?.wide !== GHOSTTY_CELL_WIDE.spacerTail),
       )
     ) {
-      this.shapedRow(paint, row, index, top, height, ratio, emit);
+      this.shapedRow(paint, row, index, top, height, ratio, background, emit);
       return;
     }
     for (let i = 0; i < row.cells.length; i++) {
       const cell = row.cells[i];
       if (!cell || cell.invisible || !cell.text || cell.text === " ") continue;
-      const x = (paint.padding + i * metrics.width) * ratio;
-      const left = Math.floor(x);
-      // Preserve subpixel bearings without making every column a new glyph.
-      const phase = Math.round((x - left) * 4) / 4;
+      const position = snapGlyphPosition((paint.padding + i * metrics.width) * ratio);
+      const left = Math.floor(position / SUBPIXELS);
+      // Keeps the bearing of the font. Cells are whole device pixels wide, so all columns share one phase.
+      const phase = position - left * SUBPIXELS;
       const wide = row.cells[i + 1]?.wide === GHOSTTY_CELL_WIDE.spacerTail;
       const box = metrics.width * (wide ? 2 : 1);
       // A two-level lookup avoids allocating a string on every atlas hit.
       const key =
-        (((height * 5 + phase * 4) * 2 + +wide) * 2 + +cell.bold) * 0x1000000 +
+        (((height * SUBPIXELS + phase) * 2 + +wide) * 2 + +cell.bold) * 0x1000000 +
         rgb(cell.foreground);
       let slot = this.slots.get(cell.text)?.get(key);
       if (!slot) {
-        slot = this.allocate(Math.ceil(box * ratio + phase), height);
-        const ctx = this.prepare(slot.width, height, ratio);
+        // An opaque box must end where the next one starts, so a rounding error may not widen it.
+        const boxWidth = background ? Math.round(box * ratio) : Math.ceil(box * ratio + phase / SUBPIXELS);
+        slot = this.allocate(boxWidth, height);
+        const ctx = this.prepare(slot.width, height, ratio, background);
         ctx.font = (cell.bold ? "700 " : "400 ") + fontSize + "px " + fontFamily;
         const { r, g, b } = cell.foreground;
         ctx.fillStyle = `rgb(${r},${g},${b})`;
         ctx.textAlign = wide ? "center" : "start";
-        const anchor = phase / ratio + (wide ? metrics.width : 0);
+        const anchor = phase / SUBPIXELS / ratio + (wide ? metrics.width : 0);
         ctx.fillText(cell.text, anchor, metrics.baseline, box);
         // Transparent glyph textures lose the heavier stems common on macOS.
         // Reinforce edge coverage without widening the advance or tinting emoji.
@@ -206,10 +237,11 @@ export class GlyphAtlas {
     top: number,
     height: number,
     ratio: number,
+    background: GhosttyColor | null,
     emit: Emit,
   ): void {
     const width = paint.context.canvas.width;
-    const context = this.prepare(width, height, ratio);
+    const context = this.prepare(width, height, ratio, background);
     const link = paint.hoveredLinkRange;
     const snapshot = paint.snapshot;
     renderGhosttySnapshot({

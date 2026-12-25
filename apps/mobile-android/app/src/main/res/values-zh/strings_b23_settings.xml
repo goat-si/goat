@@ -496,8 +496,6 @@
     <string name="b23_acct_waitlist">抢先体验候补名单</string>
     <string name="b23_acct_relay_active">托管 E2EE 中继已启用</string>
     <string name="b23_acct_local_direct">本地与 Tailscale 直连</string>
-    <string name="b23_acct_billing_paid">订阅、付款方式和发票请在桌面端或网页端的 GOAT Cloud 设置中管理。</string>
-    <string name="b23_acct_billing_free">本地和已配对设备的使用是免费的。套餐升级和账单请在 GOAT Desktop 或网页端管理。</string>
     <string name="b23_acct_billing_waitlist">云中继访问权限正在候补中。本地和 Tailscale 配对仍可立即使用。</string>
     <string name="b23_acct_runs_paired">已配对设备上有 %1$s 个智能体任务正在运行</string>
     <string name="b23_acct_relay_hold">由于删除保留状态，云中继在你重新登录前已暂停。</string>

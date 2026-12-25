@@ -20,6 +20,7 @@ import si.goat.mobile.core.auth.LiveCloudAuthAndQrController
 import si.goat.mobile.core.auth.UrlConnectionCloudAuthHttpTransport
 import si.goat.mobile.core.ffi.LivePenHttp
 import si.goat.mobile.core.ffi.NativeClientBridge
+import si.goat.mobile.core.ffi.PenTransfers
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.push.LiveFcmPushController
@@ -523,6 +524,7 @@ internal class LiveGoatCoreClientHostConnector(
                 socketFor = { runtime.resolveAttachedSocket(it)?.socketId },
                 ioDispatcher = ioDispatcher,
                 execute = executeOverride,
+                transfers = PenTransfers(runtime.fastRecovery::transferring),
             )
         } else {
             LivePenHttp(
@@ -531,6 +533,7 @@ internal class LiveGoatCoreClientHostConnector(
                 identityFor = { pairingProvider().phoneIdentityFor(it) },
                 socketFor = { runtime.resolveAttachedSocket(it)?.socketId },
                 ioDispatcher = ioDispatcher,
+                transfers = PenTransfers(runtime.fastRecovery::transferring),
             )
         }
 

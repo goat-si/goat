@@ -20,12 +20,8 @@
     <string name="phone_alert_hidden_request">확인이 필요해요</string>
     <string name="phone_alert_hidden_failed">중단된 작업이 있어요</string>
     <string name="phone_alert_hidden_unopened">새 알림이 있어요</string>
-    <string name="phone_alert_action_reply">답장</string>
-    <string name="phone_alert_action_approve">승인</string>
-    <string name="phone_alert_action_deny">거부</string>
     <string name="phone_alert_preview_notice">이제 알림에 답변 내용이 표시돼요.</string>
     <string name="phone_alert_preview_notice_hide">내용 숨기기</string>
-    <string name="phone_alert_send_failed">답변을 보내지 못했어요. 눌러서 GOAT를 여세요.</string>
     <string name="phone_alert_channel_needs_you">승인, 질문, 선택처럼 답을 기다리는 요청입니다.</string>
     <string name="phone_alert_channel_bot_replies">봇이 보낸 답장입니다.</string>
     <string name="phone_alert_channel_turn_updates">끝났거나 중단된 작업입니다.</string>

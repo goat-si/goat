@@ -5,7 +5,6 @@ public struct FloatingControlActions {
     public var openDevicePreview: () -> Void
     public var openBrowserPreview: () -> Void
     public var openAgents: () -> Void
-    public var openQueue: () -> Void
     public var stop: () -> Void
     public var scrollToEnd: () -> Void
 
@@ -13,14 +12,12 @@ public struct FloatingControlActions {
         openDevicePreview: @escaping () -> Void,
         openBrowserPreview: @escaping () -> Void,
         openAgents: @escaping () -> Void,
-        openQueue: @escaping () -> Void,
         stop: @escaping () -> Void,
         scrollToEnd: @escaping () -> Void
     ) {
         self.openDevicePreview = openDevicePreview
         self.openBrowserPreview = openBrowserPreview
         self.openAgents = openAgents
-        self.openQueue = openQueue
         self.stop = stop
         self.scrollToEnd = scrollToEnd
     }
@@ -174,23 +171,6 @@ public struct SubagentFloatingCapsuleView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(pill.localizedAccessibilityLabel(locale: effectiveLocale))
             .accessibilityHint(isKo ? "이 턴의 에이전트를 엽니다" : "Opens this turn's agents")
-        case .queued(let count):
-            Button(action: actions.openQueue) {
-                HStack(spacing: 8) {
-                    Image(systemName: "list.number")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(palette.iconMuted.color)
-                    Text("\(count) queued")
-                        .agentText(size: 12, weight: .medium, relativeTo: .caption, digits: true)
-                        .foregroundStyle(palette.foreground.color)
-                }
-                .padding(.horizontal, 12)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape([.interaction, .accessibility], Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Open queue, \(count) messages")
-            .accessibilityHint("Opens queued messages for reordering, steering, or removal")
         case .stop(let action):
             Button(action: actions.stop) {
                 Text(action.label)
