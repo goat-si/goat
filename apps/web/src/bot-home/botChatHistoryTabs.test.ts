@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BotProfile, ThreadCard } from "@goat2/contracts-rs";
-import { BOT_CHAT_TABS_HISTORY_MAX, BOT_CHAT_TABS_OPEN_MAX, canOpenBotChat, closedBotChatRows } from "./botChatTabs.ts";
+import { BOT_CHAT_TABS_HISTORY_MAX, BOT_CHAT_TABS_OPEN_MAX, canOpenBotChat, closedBotChatRows } from "./closedBotChats.ts";
 
 const bot = (chatTabs: BotProfile["chatTabs"]) => ({ sessionThreadId: "main", name: "Reviewer", chatTabs });
 const card = (title: string) => ({ title }) as ThreadCard;

@@ -9,7 +9,7 @@ import { useWebT } from "../i18n/index.ts";
 import { shortTime } from "../lib/format.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import type { BotTabColor } from "./botChatTabColors.ts";
-import type { ClosedBotChatRow } from "./botChatTabs.ts";
+import type { ClosedBotChatRow } from "./closedBotChats.ts";
 
 export interface BotClosedChatsPickerProps {
   /** The button the list hangs from; null while closed. */
