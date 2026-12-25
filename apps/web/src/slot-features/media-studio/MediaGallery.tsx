@@ -153,9 +153,10 @@ export function MediaGallery({
   ];
   const laid = balanceMasonryColumns(cells, columns, cellAspect);
   const running = pending.filter((job) => job.status === "running").length;
-  const PendingTile = useSyncExternalStore(pendingTile.subscribe, pendingTile.read, pendingTile.read).value;
+  const { value: PendingTile, failed: pendingTileFailed } = useSyncExternalStore(pendingTile.subscribe, pendingTile.read, pendingTile.read);
   // Like lazy(): a listed job starts loading its card (usually already here, preloaded on prompt focus).
-  if (pending.length > 0 && PendingTile === null) preloadMediaPendingTile();
+  // Not after a failure, which draws this again and would fetch without end: pointing at the stage tries again.
+  if (pending.length > 0 && PendingTile === null && !pendingTileFailed) preloadMediaPendingTile();
   const rootStyle = {
     paddingBottom: dock.extra > 0 ? dock.extra : undefined,
     "--ms-dock-clearance": dock.clearance > 0 ? `${dock.clearance}px` : undefined,
