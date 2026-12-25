@@ -2,9 +2,12 @@
 //! Composer search scoring: Unicode folding, Hangul choseong, exact, prefix, boundary, acronym and fuzzy matches over a
 //! primary text, its aliases and any number of weighted fields, plus the ranking on top of it.
 //!
-//! The numbers are those of `scoreMobileCandidateText` (`composerTriggerParity.ts`, `searchRanking.ts`), which
-//! `ComposerTriggerRanking.swift` and `ComposerTriggerScoring.kt` port.
+//! The numbers are those of `scoreMobileCandidateText` (`composerTriggerParity.ts`, `searchRanking.ts`). The native apps
+//! call this rule. `tests/fixtures/composer-scoring.json` holds it and the apps' stand-ins to the same answers.
 
+use std::borrow::Cow;
+
+use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
 use serde::{Deserialize, Serialize};
 
 const HANGUL_CHOSEONG: [char; 19] = [
@@ -51,35 +54,6 @@ fn is_hangul_choseong_query(token: &str) -> bool {
     letters.peek().is_some() && letters.all(|c| HANGUL_CHOSEONG.contains(&c))
 }
 
-/// Composes decomposed Hangul, the part of Unicode NFC that file names from macOS need.
-pub(super) fn compose_hangul(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        let code = ch as u32;
-        let last = out.chars().next_back().map_or(0, |c| c as u32);
-        let composed = match code {
-            0x1161..=0x1175 if (0x1100..=0x1112).contains(&last) => {
-                Some(HANGUL_SYLLABLE_BASE + ((last - 0x1100) * 21 + (code - 0x1161)) * 28)
-            }
-            0x11A8..=0x11C2
-                if (HANGUL_SYLLABLE_BASE..=0xD7A3).contains(&last)
-                    && (last - HANGUL_SYLLABLE_BASE).is_multiple_of(28) =>
-            {
-                Some(last + (code - 0x11A7))
-            }
-            _ => None,
-        };
-        match composed.and_then(char::from_u32) {
-            Some(syllable) => {
-                out.pop();
-                out.push(syllable);
-            }
-            None => out.push(ch),
-        }
-    }
-    out
-}
-
 fn extract_hangul_choseong(text: &str) -> String {
     text.chars()
         .map(|ch| {
@@ -93,44 +67,22 @@ fn extract_hangul_choseong(text: &str) -> String {
         .collect()
 }
 
-/// The base letter of a Latin-1 or Latin Extended-A letter with a mark.
-fn fold_latin_mark(ch: char) -> Option<char> {
-    Some(match ch {
-        'À'..='Å' | 'à'..='å' | 'Ā'..='ą' => 'a',
-        'Ç' | 'ç' | 'Ć'..='č' => 'c',
-        'Ď' | 'ď' => 'd',
-        'È'..='Ë' | 'è'..='ë' | 'Ē'..='ě' => 'e',
-        'Ĝ'..='ģ' => 'g',
-        'Ĥ' | 'ĥ' => 'h',
-        'Ì'..='Ï' | 'ì'..='ï' | 'Ĩ'..='İ' => 'i',
-        'Ĵ' | 'ĵ' => 'j',
-        'Ķ' | 'ķ' => 'k',
-        'Ĺ'..='ľ' => 'l',
-        'Ñ' | 'ñ' | 'Ń'..='ň' => 'n',
-        'Ò'..='Ö' | 'Ø' | 'ò'..='ö' | 'ø' | 'Ō'..='ő' => 'o',
-        'Ŕ'..='ř' => 'r',
-        'Ś'..='š' => 's',
-        'Ţ'..='ť' => 't',
-        'Ù'..='Ü' | 'ù'..='ü' | 'Ũ'..='ų' => 'u',
-        'Ŵ' | 'ŵ' => 'w',
-        'Ý' | 'ý' | 'ÿ' | 'Ŷ'..='Ÿ' => 'y',
-        'Ź'..='ž' => 'z',
-        _ => return None,
-    })
+fn compose(text: &str) -> Cow<'_, str> {
+    ComposingNormalizerBorrowed::new_nfc().normalize(text)
 }
 
-fn fold_composed(composed: &str) -> String {
-    let mut out = String::with_capacity(composed.len());
-    for ch in composed.chars() {
-        if ('\u{0300}'..='\u{036F}').contains(&ch) {
-            continue;
-        }
-        match fold_latin_mark(ch) {
-            Some(base) => out.push(base),
-            None => out.extend(ch.to_lowercase()),
-        }
+/// Text as it is compared: without the marks U+0300 to U+036F that canonical decomposition splits off, composed again, in
+/// lower case. A letter without a decomposition, such as `ø`, stays itself.
+fn fold(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
     }
-    out
+    let bare: String = DecomposingNormalizerBorrowed::new_nfd()
+        .normalize(text)
+        .chars()
+        .filter(|ch| !('\u{0300}'..='\u{036F}').contains(ch))
+        .collect();
+    compose(&bare).to_lowercase()
 }
 
 pub(super) fn normalize_query(raw: &str, strip_leading_slashes: bool) -> String {
@@ -138,7 +90,7 @@ pub(super) fn normalize_query(raw: &str, strip_leading_slashes: bool) -> String 
     if strip_leading_slashes {
         s = s.trim_start_matches('/');
     }
-    let folded = fold_composed(&compose_hangul(s));
+    let folded = fold(s);
     folded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -156,7 +108,7 @@ fn extract_acronym(composed: &str) -> String {
         let starts_word = prev
             .is_none_or(|p| is_separator(p) || (ch.is_ascii_uppercase() && p.is_ascii_lowercase()));
         if starts_word && !is_separator(ch) {
-            out.extend(fold_composed(&ch.to_string()).chars().next());
+            out.extend(fold(&ch.to_string()).chars().next());
         }
         prev = Some(ch);
     }
@@ -230,7 +182,7 @@ fn score_field_token(raw_value: &str, token: &str) -> Option<f64> {
     if raw_value.is_empty() || token.is_empty() {
         return None;
     }
-    let composed = compose_hangul(raw_value);
+    let composed = compose(raw_value);
     if is_hangul_choseong_query(token) {
         let without_spaces = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
         let query = without_spaces(token);
@@ -245,7 +197,7 @@ fn score_field_token(raw_value: &str, token: &str) -> Option<f64> {
             None
         };
     }
-    let folded = fold_composed(&composed);
+    let folded = fold(raw_value);
     if folded.is_empty() {
         return None;
     }

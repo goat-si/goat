@@ -1805,6 +1805,7 @@ dependencies = [
  "goat2-client-markdown",
  "goat2-contracts",
  "hmac 0.12.1",
+ "icu_normalizer",
  "serde",
  "serde_json",
  "sha2 0.10.9",

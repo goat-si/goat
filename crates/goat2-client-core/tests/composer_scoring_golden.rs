@@ -9,8 +9,7 @@ mod golden;
 use golden::text;
 
 fn score(input: &Value) -> Value {
-    let aliases: Vec<String> =
-        serde_json::from_value(input["aliases"].clone()).expect("aliases");
+    let aliases: Vec<String> = serde_json::from_value(input["aliases"].clone()).expect("aliases");
     let secondary: Vec<WeightedSearchField> =
         serde_json::from_value(input["secondary"].clone()).expect("secondary");
     let score = score_composer_fields(
