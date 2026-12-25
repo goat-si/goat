@@ -21,18 +21,17 @@ enum SettingsNotificationPrivacySync {
         }
     }
 
-    /// App start: sends a saved "full" once the client accepts it. A locked phone refuses calls until its data is
-    /// readable, so a refusal waits for the next workspace change. Safe generic is already the client's start value.
-    /// The app's document is still loading when the pages are built, so the saved choice is read once it has loaded.
+    /// App start: sends the choice once the client accepts it, whatever it is, so the notification extension always has it
+    /// (it hides the content while it has none). A locked phone refuses calls until its data is readable, so a refusal
+    /// waits for the next workspace change. The app's document is still loading when the pages are built, so the saved
+    /// choice is read once it has loaded.
     @discardableResult
     static func restore(
         _ preferences: SettingsPreferences, center: NotificationCenter = .default, update: @escaping Update
-    ) -> Task<Void, Never>? {
-        guard !preferences.isHydrated || mode(preferences) == .fullPreview else { return nil }
-        return Task {
+    ) -> Task<Void, Never> {
+        Task {
             await preferences.waitUntilHydrated()
-            guard mode(preferences) == .fullPreview else { return }
-            RustPreferencesStore.shared.applyPatch(["notificationPrivacy": NotificationPrivacyMode.fullPreview.rawValue])
+            RustPreferencesStore.shared.applyPatch(["notificationPrivacy": mode(preferences).rawValue])
             let (changes, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
             let observer = center.addObserver(forName: .goatLiveWorkspaceDidChange, object: nil, queue: nil) { _ in
                 continuation.yield()
@@ -120,7 +119,7 @@ public final class SettingsNotificationsViewModel {
             result.append(deliverySection(hostSnapshot, locale: effectiveLocale))
             result.append(privacySection(hostSnapshot, locale: effectiveLocale))
             result.append(turnsSection(hostSnapshot, locale: effectiveLocale))
-            result.append(graceSection(hostSnapshot, locale: effectiveLocale))
+            if hostSnapshot.settings.phoneOnlyWhenAway { result.append(graceSection(hostSnapshot, locale: effectiveLocale)) }
         }
         return result
     }
@@ -331,8 +330,10 @@ public final class SettingsNotificationsViewModel {
         }
         rows.append(SettingsDeviceRow(
             id: "phone-away", symbol: "iphone",
-            title: SettingsL10n.string("notifications_phone_only_away_title", en: "Only notify phone when away", ko: "자리 비움일 때만 휴대폰 알림", locale: locale),
-            subtitle: SettingsL10n.string("notifications_phone_only_away_subtitle", en: "Avoid buzzing your phone while you are actively using GOAT on desktop.", ko: "데스크톱에서 GOAT를 사용 중일 때는 휴대폰 알림을 보내지 않습니다.", locale: locale),
+            title: SettingsL10n.string("notifications_phone_only_away_title", en: "Only notify my phone when I'm away", locale: locale),
+            subtitle: snapshot.settings.phoneOnlyWhenAway
+                ? SettingsL10n.string("notifications_phone_only_away_on_subtitle", en: "Alerts wait while you use your computer and arrive when you step away.", locale: locale)
+                : SettingsL10n.string("notifications_phone_only_away_subtitle", en: "Your phone gets alerts even while your computer is on or in use.", locale: locale),
             isDisabled: disabled, kind: .toggle(isOn: snapshot.settings.phoneOnlyWhenAway)
         ))
         return SettingsDeviceSection(
@@ -391,7 +392,7 @@ public final class SettingsNotificationsViewModel {
         }
         return SettingsDeviceSection(
             id: "desktop-grace",
-            title: SettingsL10n.string("notifications_desktop_grace_title", en: "Desktop grace before phone alert", ko: "휴대폰 알림 전 데스크톱 대기 시간", locale: locale),
+            title: SettingsL10n.string("notifications_desktop_grace_title", en: "Wait before sending requests", locale: locale),
             rows: rows
         )
     }

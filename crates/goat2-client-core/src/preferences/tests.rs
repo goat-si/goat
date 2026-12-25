@@ -17,7 +17,7 @@ fn defaults_enforce_owned_agents_only_and_safe_generic_privacy() {
     );
     assert_eq!(
         prefs.notification_privacy,
-        NotificationPrivacyMode::SafeGeneric
+        NotificationPrivacyMode::FullPreview
     );
     assert!(!prefs.compact_density);
     assert!(prefs.haptics_enabled);
@@ -91,7 +91,7 @@ fn json_patch_merges_valid_fields_and_round_trips_deterministically() {
     );
     assert_eq!(
         reset.notification_privacy,
-        NotificationPrivacyMode::SafeGeneric
+        NotificationPrivacyMode::FullPreview
     );
     assert_eq!(store.revision(), 3);
 }
@@ -137,7 +137,7 @@ fn invalid_patch_is_transactional_and_rejects_unknown_keys_or_bad_values() {
     ));
     assert_eq!(
         store.snapshot().notification_privacy,
-        NotificationPrivacyMode::SafeGeneric
+        NotificationPrivacyMode::FullPreview
     );
 
     // Invalid enum value.

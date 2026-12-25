@@ -26,7 +26,16 @@ fn a_thread_deleted_while_it_is_marked_leaves_no_mark_and_is_reported_missing() 
         seq: 5,
     });
 
-    let (found, missing) = mark_found_by(dir.path(), &attention, &card_of, &|_| 9, marks.to_vec());
+    let (found, missing) = mark_found_by(
+        dir.path(),
+        &attention,
+        &card_of,
+        &|_| 9,
+        Reading {
+            marks: marks.to_vec(),
+            attended: true,
+        },
+    );
 
     assert_eq!(reads_of_gone.get(), 2);
     assert_eq!(missing, vec![gone.id.clone()]);

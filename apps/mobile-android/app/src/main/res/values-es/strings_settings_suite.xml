@@ -119,10 +119,10 @@
     <string name="settings_suite_word_break">Ajuste de línea</string>
     <string name="settings_suite_quiet_hours">Horas de silencio</string>
     <string name="settings_suite_needs_you_bypasses">Lo urgente omite el silencio</string>
-    <string name="settings_suite_only_when_away">Notificar al móvil solo al ausentarse</string>
+    <string name="settings_suite_only_when_away">Avisar al móvil solo cuando no esté</string>
     <string name="settings_suite_delivery_quiet_hours">Entrega y horas de silencio</string>
     <string name="settings_suite_finished_turns">Turnos completados</string>
-    <string name="settings_suite_desktop_grace">Espera en escritorio antes de avisar al móvil</string>
+    <string name="settings_suite_desktop_grace">Espera antes de enviar solicitudes</string>
     <string name="settings_suite_allow_notifications">Permitir notificaciones</string>
     <string name="settings_suite_send_test_notification">Enviar notificación de prueba</string>
     <string name="settings_suite_open_system_notifications">Abrir ajustes de notificaciones del sistema</string>

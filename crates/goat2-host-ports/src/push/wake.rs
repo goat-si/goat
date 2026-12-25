@@ -1,13 +1,13 @@
 //! Who woke each run, so only work a person asked for rings when it ends (owner anti-spam rule 2026-12-12), and the
-//! first line of the answer it ended with ([super::preview]). An input's source comes from its live input.accepted
+//! summary of the answer it ended with ([super::content]). An input's source comes from its live input.accepted
 //! line and again from the durable queue just before its run.started or input.steering is written
 //! ([super::doorbell::Doorbell::note_inputs]), so a queue that outlived a restart keeps its sources; then the inputs a
 //! run starts with and a steer the engine took into a running run decide the run's wake.
 
-use super::preview::alert_preview;
+use super::content::summary;
 use goat2_contracts::{
-    DeliveryOutcome, InputAccepted, InputDelivered, InputId, InputSource, ItemCompleted, RunId,
-    RunStarted, TurnItemBody,
+    AssistantMessagePhase, DeliveryOutcome, InputAccepted, InputDelivered, InputId, InputSource,
+    ItemCompleted, RunId, RunStarted, TurnItemBody,
 };
 use std::collections::{HashMap, VecDeque};
 
@@ -43,6 +43,8 @@ impl Wake {
 struct RunNote {
     wake: Wake,
     reply: Option<String>,
+    /// Its end already rang.
+    rang: bool,
 }
 
 /// A bounded map that forgets its oldest entry when full.
@@ -103,8 +105,13 @@ impl RunWakes {
             .filter_map(|id| self.inputs.map.remove(id))
             .max()
             .unwrap_or_default();
-        self.runs
-            .insert(started.run_id.clone(), RunNote { wake, reply: None });
+        self.runs.insert(
+            started.run_id.clone(),
+            RunNote {
+                wake,
+                ..RunNote::default()
+            },
+        );
     }
 
     /// A steer the engine took joins the run it went into: a person's steer makes it the person's run. A declined
@@ -126,19 +133,38 @@ impl RunWakes {
         }
     }
 
-    /// Keeps the first line of the run's newest top-level answer (only the start of it is read).
+    /// Keeps the summary of the run's newest top-level answer. What an engine says while it works, or a part of an
+    /// answer, is not one.
     pub fn item_completed(&mut self, done: &ItemCompleted) {
         if done.item.parent_item_id.is_some() {
             return;
         }
-        let TurnItemBody::AssistantMessage { text, .. } = &done.item.body else {
+        let TurnItemBody::AssistantMessage { text, phase, .. } = &done.item.body else {
             return;
         };
-        if let Some(run) = self.runs.map.get_mut(&done.run_id)
-            && let Some(preview) = alert_preview(text)
-        {
-            run.reply = Some(preview);
+        if matches!(
+            phase,
+            Some(AssistantMessagePhase::Commentary | AssistantMessagePhase::PartialAnswer)
+        ) {
+            return;
         }
+        if let Some(run) = self.runs.map.get_mut(&done.run_id)
+            && let Some(reply) = summary(text)
+        {
+            run.reply = Some(reply);
+        }
+    }
+
+    /// Whether nothing rang for the end of a run yet; from now on something did. Several routines can share a run, and
+    /// a person can join it.
+    pub fn rings_first(&mut self, run: &RunId) -> bool {
+        if !self.runs.map.contains_key(run) {
+            self.runs.insert(run.clone(), RunNote::default());
+        }
+        self.runs
+            .map
+            .get_mut(run)
+            .is_none_or(|note| !std::mem::replace(&mut note.rang, true))
     }
 
     /// The run's wake; a run this host did not see start counts as automated.
@@ -146,7 +172,7 @@ impl RunWakes {
         self.runs.map.get(run).map(|r| r.wake).unwrap_or_default()
     }
 
-    /// The first line of the run's last answer, if it gave one.
+    /// The summary of the run's last answer, if it gave one.
     pub fn reply(&self, run: &RunId) -> Option<String> {
         self.runs.map.get(run).and_then(|r| r.reply.clone())
     }

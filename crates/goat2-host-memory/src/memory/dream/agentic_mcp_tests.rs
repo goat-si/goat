@@ -32,6 +32,7 @@ fn permission_firewall_accepts_only_four_memory_mcp_tools() {
                 prompt: Some(prompt.to_owned()),
                 reason: None,
                 options: Some(Vec::<ApprovalOption>::new()),
+                exact: false,
             },
         )
     };
@@ -50,6 +51,7 @@ fn permission_firewall_accepts_only_four_memory_mcp_tools() {
             prompt: Some("memory_read".to_owned()),
             reason: None,
             options: None,
+            exact: false,
         },
     );
 
@@ -108,6 +110,7 @@ fn permission_firewall_accepts_only_four_memory_mcp_tools() {
             prompt: Some("mcp__goat__memory_read".to_owned()),
             reason: None,
             options: None,
+            exact: false,
         },
     );
     assert!(!is_allowed_dream_permission_request(

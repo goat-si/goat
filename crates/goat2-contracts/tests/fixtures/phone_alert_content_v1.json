@@ -1,0 +1,1441 @@
+{
+  "version": 1,
+  "summaries": [
+    {
+      "name": "filler_then_answer",
+      "text": "완료했습니다.\n로그인 오류를 고치고 테스트 42개를 통과했어요.",
+      "body": "로그인 오류를 고치고 테스트 42개를 통과했어요."
+    },
+    {
+      "name": "heading_then_bold",
+      "text": "## Done\n**PR #12** is open and green.",
+      "body": "PR #12 is open and green."
+    },
+    {
+      "name": "table_then_answer",
+      "text": "| 서버 | 상태 |\n|---|---|\n| a | ok |\n\n배포가 끝났고 세 서버가 모두 정상이에요.",
+      "body": "배포가 끝났고 세 서버가 모두 정상이에요."
+    },
+    {
+      "name": "list",
+      "text": "## 요약\n- 알림 본문을 실제 답변으로 바꿈\n- 테스트 18개 추가\n- 문서 갱신",
+      "body": "알림 본문을 실제 답변으로 바꿈 · 테스트 18개 추가 · 문서 갱신"
+    },
+    {
+      "name": "long_sentence",
+      "text": "I traced the failing release to a stale signing profile on the build machine, replaced it, rebuilt the three installers and confirmed that every one of them opens on a clean system.",
+      "body": "I traced the failing release to a stale signing profile on the build machine, replaced it, rebuilt the three installers and confirmed that…"
+    },
+    {
+      "name": "only_filler",
+      "text": "작업을 완료했습니다.",
+      "body": null
+    },
+    {
+      "name": "only_code",
+      "text": "```sh\nrm -rf build\n```",
+      "body": null
+    },
+    {
+      "name": "code_then_answer",
+      "text": "```rust\nfn main() {}\n```\nThe build works again.",
+      "body": "The build works again."
+    },
+    {
+      "name": "paths_and_names",
+      "text": "Renamed snake_case_name in ~/old_build/tmp_files and `a_b*c`, kept __init__ and 2*3*4.",
+      "body": "Renamed snake_case_name in ~/old_build/tmp_files and a_b*c, kept __init__ and 2*3*4."
+    },
+    {
+      "name": "glob",
+      "text": "The glob src/**/a/**/b matches.",
+      "body": "The glob src/**/a/**/b matches."
+    },
+    {
+      "name": "korean_emphasis",
+      "text": "이제 **알림 본문**은 *실제 답변*이에요.",
+      "body": "이제 알림 본문은 실제 답변이에요."
+    },
+    {
+      "name": "links",
+      "text": "See [the log](https://example.test/a_b) or https://ci.example.test/run/9?x=1.",
+      "body": "See the log or ci.example.test."
+    },
+    {
+      "name": "directive",
+      "text": "::browser-complete{title=\"Checked browser availability only\"}\n브라우저를 쓸 수 있어요.",
+      "body": "브라우저를 쓸 수 있어요."
+    },
+    {
+      "name": "only_directive",
+      "text": "::browser-complete{title=\"Checked browser availability only\"}",
+      "body": null
+    },
+    {
+      "name": "inline_mark",
+      "text": "- :mark[**빌드** 실패]{rank=1 tone=danger}, 다시 시도해요",
+      "body": "빌드 실패, 다시 시도해요"
+    },
+    {
+      "name": "two_sentences",
+      "text": "Fixed the login. All 42 tests pass.",
+      "body": "Fixed the login. All 42 tests pass."
+    },
+    {
+      "name": "right_to_left",
+      "text": "تم إصلاح تسجيل الدخول. نجحت كل الاختبارات.",
+      "body": "تم إصلاح تسجيل الدخول. نجحت كل الاختبارات."
+    }
+  ],
+  "requests": [
+    {
+      "name": "path_kept",
+      "text": "Run rm -rf ~/old_build/tmp_files",
+      "body": "Run rm -rf ~/old_build/tmp_files",
+      "bodyCut": false
+    },
+    {
+      "name": "branch_kept",
+      "text": "Allow git push origin feat/push_seal_key?",
+      "body": "Allow git push origin feat/push_seal_key?",
+      "bodyCut": false
+    },
+    {
+      "name": "marks_kept",
+      "text": "rm *.log && echo **done** `x` __a__ ~~b~~",
+      "body": "rm *.log && echo **done** `x` __a__ ~~b~~",
+      "bodyCut": false
+    },
+    {
+      "name": "lines_kept",
+      "text": "cargo test\ncwd /work/app",
+      "body": "cargo test\ncwd /work/app",
+      "bodyCut": false
+    },
+    {
+      "name": "spaces_kept",
+      "text": "rm \"a  b\"",
+      "body": "rm \"a  b\"",
+      "bodyCut": false
+    },
+    {
+      "name": "trimmed",
+      "text": "  git status \n",
+      "body": "git status",
+      "bodyCut": false
+    },
+    {
+      "name": "tab_changed",
+      "text": "echo a\tb",
+      "body": "echo a b",
+      "bodyCut": true
+    },
+    {
+      "name": "hidden_character",
+      "text": "rm -rf a​b",
+      "body": "rm -rf ab",
+      "bodyCut": true
+    },
+    {
+      "name": "direction_override",
+      "text": "rm ‮gnp.exe",
+      "body": "rm gnp.exe",
+      "bodyCut": true
+    },
+    {
+      "name": "secret",
+      "text": "curl -H 'Authorization: Bearer sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-AAAAAAAA'",
+      "bodyCut": true
+    },
+    {
+      "name": "family_emoji",
+      "text": "Ship 👨‍👩‍👧 build?",
+      "body": "Ship 👨‍👩‍👧 build?",
+      "bodyCut": false
+    }
+  ],
+  "causes": [
+    {
+      "name": "usage",
+      "reason": "usage limit reached, resets at 5pm",
+      "detail": "usage_limit"
+    },
+    {
+      "name": "auth",
+      "reason": "401: invalid_grant",
+      "detail": "auth"
+    },
+    {
+      "name": "network",
+      "reason": "error sending request: connection reset by peer",
+      "detail": "network"
+    },
+    {
+      "name": "crash",
+      "reason": "engine exited: signal 9",
+      "detail": "crashed"
+    },
+    {
+      "name": "unknown",
+      "reason": "Model overloaded.\nRetry later",
+      "detail": null,
+      "body": "Model overloaded."
+    },
+    {
+      "name": "stack",
+      "reason": "thread main at /src/a.rs:4\n  at frame (/x/y.js:1:2)\nThe build script failed.",
+      "detail": null,
+      "body": "The build script failed."
+    }
+  ],
+  "words": {
+    "status_approval": {
+      "en": "Approval needed",
+      "ko": "승인 필요",
+      "ja": "承認が必要",
+      "zh": "需要批准",
+      "es": "Requiere aprobación",
+      "pt-BR": "Aprovação necessária",
+      "fr": "Approbation requise",
+      "de": "Genehmigung nötig",
+      "ru": "Нужно одобрение"
+    },
+    "status_question": {
+      "en": "Question",
+      "ko": "답변 필요",
+      "ja": "回答が必要",
+      "zh": "需要回答",
+      "es": "Pregunta",
+      "pt-BR": "Pergunta",
+      "fr": "Question",
+      "de": "Frage",
+      "ru": "Вопрос"
+    },
+    "status_decision": {
+      "en": "Choice needed",
+      "ko": "선택 필요",
+      "ja": "選択が必要",
+      "zh": "需要选择",
+      "es": "Requiere una elección",
+      "pt-BR": "Escolha necessária",
+      "fr": "Choix requis",
+      "de": "Auswahl nötig",
+      "ru": "Нужен выбор"
+    },
+    "status_signin": {
+      "en": "Sign-in needed",
+      "ko": "로그인 필요",
+      "ja": "サインインが必要",
+      "zh": "需要登录",
+      "es": "Requiere iniciar sesión",
+      "pt-BR": "Login necessário",
+      "fr": "Connexion requise",
+      "de": "Anmeldung nötig",
+      "ru": "Нужен вход"
+    },
+    "status_secret": {
+      "en": "Input needed",
+      "ko": "입력 필요",
+      "ja": "入力が必要",
+      "zh": "需要输入",
+      "es": "Requiere un dato",
+      "pt-BR": "Entrada necessária",
+      "fr": "Saisie requise",
+      "de": "Eingabe nötig",
+      "ru": "Нужен ввод"
+    },
+    "status_needs_you": {
+      "en": "Needs you",
+      "ko": "확인 필요",
+      "ja": "確認が必要",
+      "zh": "需要您处理",
+      "es": "Requiere tu atención",
+      "pt-BR": "Precisa de você",
+      "fr": "Action requise",
+      "de": "Aktion nötig",
+      "ru": "Нужно ваше участие"
+    },
+    "status_failed": {
+      "en": "Failed",
+      "ko": "실패",
+      "ja": "失敗",
+      "zh": "失败",
+      "es": "Error",
+      "pt-BR": "Falhou",
+      "fr": "Échec",
+      "de": "Fehlgeschlagen",
+      "ru": "Ошибка"
+    },
+    "status_stalled": {
+      "en": "Stalled",
+      "ko": "멈춤",
+      "ja": "停滞中",
+      "zh": "已停滞",
+      "es": "Detenido",
+      "pt-BR": "Parado",
+      "fr": "Bloqué",
+      "de": "Ins Stocken geraten",
+      "ru": "Нет прогресса"
+    },
+    "cause_usage_limit": {
+      "en": "You've reached the usage limit.",
+      "ko": "사용 한도에 도달했어요.",
+      "ja": "利用上限に達しました。",
+      "zh": "已达到使用上限。",
+      "es": "Alcanzaste el límite de uso.",
+      "pt-BR": "Você atingiu o limite de uso.",
+      "fr": "Vous avez atteint la limite d’utilisation.",
+      "de": "Du hast das Nutzungslimit erreicht.",
+      "ru": "Достигнут лимит использования."
+    },
+    "cause_auth": {
+      "en": "Sign-in expired. Sign in again.",
+      "ko": "로그인이 만료됐어요. 다시 로그인해 주세요.",
+      "ja": "サインインの期限が切れました。もう一度サインインしてください。",
+      "zh": "登录已过期。请重新登录。",
+      "es": "La sesión caducó. Inicia sesión de nuevo.",
+      "pt-BR": "O login expirou. Entre novamente.",
+      "fr": "La connexion a expiré. Reconnectez-vous.",
+      "de": "Anmeldung abgelaufen. Melde dich erneut an.",
+      "ru": "Срок входа истёк. Войдите снова."
+    },
+    "cause_network": {
+      "en": "The connection dropped and work stopped.",
+      "ko": "연결이 끊겨 작업이 중단됐어요.",
+      "ja": "接続が切れて作業が止まりました。",
+      "zh": "连接中断，任务已停止。",
+      "es": "Se cortó la conexión y el trabajo se detuvo.",
+      "pt-BR": "A conexão caiu e o trabalho parou.",
+      "fr": "La connexion a été coupée et le travail s’est arrêté.",
+      "de": "Die Verbindung brach ab und die Arbeit wurde gestoppt.",
+      "ru": "Соединение прервалось, работа остановлена."
+    },
+    "cause_crashed": {
+      "en": "The task stopped unexpectedly.",
+      "ko": "작업이 예기치 않게 중단됐어요.",
+      "ja": "タスクが予期せず停止しました。",
+      "zh": "任务意外停止。",
+      "es": "La tarea se detuvo inesperadamente.",
+      "pt-BR": "A tarefa parou inesperadamente.",
+      "fr": "La tâche s’est arrêtée de façon inattendue.",
+      "de": "Die Aufgabe wurde unerwartet beendet.",
+      "ru": "Задача неожиданно остановилась."
+    },
+    "cause_stalled": {
+      "en": "No progress for a while.",
+      "ko": "한동안 진행되지 않고 있어요.",
+      "ja": "しばらく進んでいません。",
+      "zh": "已有一段时间没有进展。",
+      "es": "Lleva un rato sin avanzar.",
+      "pt-BR": "Sem progresso há algum tempo.",
+      "fr": "Aucun progrès depuis un moment.",
+      "de": "Seit einer Weile kein Fortschritt.",
+      "ru": "Уже некоторое время нет прогресса."
+    },
+    "finished_fallback": {
+      "en": "Finished. Open GOAT to see the result.",
+      "ko": "작업을 마쳤어요. 앱에서 결과를 확인하세요.",
+      "ja": "完了しました。GOATを開いて結果を確認してください。",
+      "zh": "已完成。打开 GOAT 查看结果。",
+      "es": "Terminado. Abre GOAT para ver el resultado.",
+      "pt-BR": "Concluído. Abra o GOAT para ver o resultado.",
+      "fr": "Terminé. Ouvrez GOAT pour voir le résultat.",
+      "de": "Fertig. Öffne GOAT, um das Ergebnis zu sehen.",
+      "ru": "Готово. Откройте GOAT, чтобы увидеть результат."
+    },
+    "hidden_finished": {
+      "en": "New result",
+      "ko": "새 결과가 있어요",
+      "ja": "新しい結果があります",
+      "zh": "有新结果",
+      "es": "Nuevo resultado",
+      "pt-BR": "Novo resultado",
+      "fr": "Nouveau résultat",
+      "de": "Neues Ergebnis",
+      "ru": "Новый результат"
+    },
+    "hidden_reply": {
+      "en": "New reply",
+      "ko": "새 답장이 있어요",
+      "ja": "新しい返信があります",
+      "zh": "有新回复",
+      "es": "Nueva respuesta",
+      "pt-BR": "Nova resposta",
+      "fr": "Nouvelle réponse",
+      "de": "Neue Antwort",
+      "ru": "Новый ответ"
+    },
+    "hidden_request": {
+      "en": "Needs you",
+      "ko": "확인이 필요해요",
+      "ja": "確認が必要です",
+      "zh": "需要您处理",
+      "es": "Requiere tu atención",
+      "pt-BR": "Precisa de você",
+      "fr": "Action requise",
+      "de": "Aktion nötig",
+      "ru": "Нужно ваше участие"
+    },
+    "hidden_failed": {
+      "en": "A task stopped",
+      "ko": "중단된 작업이 있어요",
+      "ja": "停止したタスクがあります",
+      "zh": "有任务已停止",
+      "es": "Se detuvo una tarea",
+      "pt-BR": "Uma tarefa parou",
+      "fr": "Une tâche s’est arrêtée",
+      "de": "Eine Aufgabe wurde gestoppt",
+      "ru": "Задача остановилась"
+    },
+    "hidden_unopened": {
+      "en": "New notification",
+      "ko": "새 알림이 있어요",
+      "ja": "新しい通知があります",
+      "zh": "有新通知",
+      "es": "Nueva notificación",
+      "pt-BR": "Nova notificação",
+      "fr": "Nouvelle notification",
+      "de": "Neue Benachrichtigung",
+      "ru": "Новое уведомление"
+    },
+    "action_reply": {
+      "en": "Reply",
+      "ko": "답장",
+      "ja": "返信",
+      "zh": "回复",
+      "es": "Responder",
+      "pt-BR": "Responder",
+      "fr": "Répondre",
+      "de": "Antworten",
+      "ru": "Ответить"
+    },
+    "action_approve": {
+      "en": "Approve",
+      "ko": "승인",
+      "ja": "承認",
+      "zh": "批准",
+      "es": "Aprobar",
+      "pt-BR": "Aprovar",
+      "fr": "Approuver",
+      "de": "Genehmigen",
+      "ru": "Одобрить"
+    },
+    "action_deny": {
+      "en": "Deny",
+      "ko": "거부",
+      "ja": "拒否",
+      "zh": "拒绝",
+      "es": "Rechazar",
+      "pt-BR": "Recusar",
+      "fr": "Refuser",
+      "de": "Ablehnen",
+      "ru": "Отклонить"
+    },
+    "preview_notice": {
+      "en": "Notifications now show what the reply says.",
+      "ko": "이제 알림에 답변 내용이 표시돼요.",
+      "ja": "通知に返信の内容が表示されるようになりました。",
+      "zh": "通知现在会显示回复内容。",
+      "es": "Las notificaciones ahora muestran el contenido de la respuesta.",
+      "pt-BR": "As notificações agora mostram o conteúdo da resposta.",
+      "fr": "Les notifications affichent désormais le contenu de la réponse.",
+      "de": "Benachrichtigungen zeigen jetzt den Inhalt der Antwort.",
+      "ru": "Уведомления теперь показывают текст ответа."
+    },
+    "preview_notice_hide": {
+      "en": "Hide content",
+      "ko": "내용 숨기기",
+      "ja": "内容を隠す",
+      "zh": "隐藏内容",
+      "es": "Ocultar contenido",
+      "pt-BR": "Ocultar conteúdo",
+      "fr": "Masquer le contenu",
+      "de": "Inhalt ausblenden",
+      "ru": "Скрыть содержимое"
+    }
+  },
+  "alerts": [
+    {
+      "name": "finished",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "turn_completed",
+        "threadId": "thr_1",
+        "title": "로그인 수정",
+        "preview": "로그인 오류를 고치고 테스트 42개를 통과했어요.",
+        "viaPush": false
+      },
+      "group": "updates",
+      "level": "active",
+      "shown": {
+        "ko": {
+          "title": "로그인 수정",
+          "body": "로그인 오류를 고치고 테스트 42개를 통과했어요."
+        },
+        "en": {
+          "title": "로그인 수정",
+          "body": "로그인 오류를 고치고 테스트 42개를 통과했어요."
+        }
+      },
+      "actions": [],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "새 결과가 있어요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "New result"
+        }
+      },
+      "hiddenActions": []
+    },
+    {
+      "name": "finished_without_words",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "turn_completed",
+        "threadId": "thr_1",
+        "title": "로그인 수정",
+        "viaPush": false
+      },
+      "group": "updates",
+      "level": "active",
+      "shown": {
+        "ko": {
+          "title": "로그인 수정",
+          "body": "작업을 마쳤어요. 앱에서 결과를 확인하세요."
+        },
+        "en": {
+          "title": "로그인 수정",
+          "body": "Finished. Open GOAT to see the result."
+        }
+      },
+      "actions": [],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "새 결과가 있어요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "New result"
+        }
+      },
+      "hiddenActions": []
+    },
+    {
+      "name": "bot_reply",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "bot_reply",
+        "threadId": "thr_1",
+        "botId": "main",
+        "title": "Alfred",
+        "preview": "PR #12 is open and green.",
+        "viaPush": false
+      },
+      "group": "updates",
+      "level": "active",
+      "shown": {
+        "ko": {
+          "title": "Alfred",
+          "body": "PR #12 is open and green."
+        },
+        "en": {
+          "title": "Alfred",
+          "body": "PR #12 is open and green."
+        }
+      },
+      "actions": [
+        "reply"
+      ],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "새 답장이 있어요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "New reply"
+        }
+      },
+      "hiddenActions": [
+        "reply"
+      ]
+    },
+    {
+      "name": "bot_side_chat",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "bot_reply",
+        "threadId": "thr_1",
+        "botId": "main",
+        "title": "Alfred",
+        "subtitle": "Release",
+        "preview": "세 서버가 모두 정상이에요.",
+        "viaPush": false
+      },
+      "group": "updates",
+      "level": "active",
+      "shown": {
+        "ko": {
+          "title": "Alfred",
+          "subtitle": "Release",
+          "body": "세 서버가 모두 정상이에요."
+        },
+        "en": {
+          "title": "Alfred",
+          "subtitle": "Release",
+          "body": "세 서버가 모두 정상이에요."
+        }
+      },
+      "actions": [
+        "reply"
+      ],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "새 답장이 있어요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "New reply"
+        }
+      },
+      "hiddenActions": [
+        "reply"
+      ]
+    },
+    {
+      "name": "approval_whole",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "needs_you",
+        "threadId": "thr_1",
+        "requestId": "req_1",
+        "title": "Fix the build",
+        "preview": "rm -rf ~/old_build/tmp_files\ncwd /work/app",
+        "detail": "approval",
+        "viaPush": false
+      },
+      "group": "asks",
+      "level": "time_sensitive",
+      "shown": {
+        "ko": {
+          "title": "Fix the build",
+          "subtitle": "승인 필요",
+          "body": "rm -rf ~/old_build/tmp_files\ncwd /work/app"
+        },
+        "en": {
+          "title": "Fix the build",
+          "subtitle": "Approval needed",
+          "body": "rm -rf ~/old_build/tmp_files\ncwd /work/app"
+        }
+      },
+      "actions": [
+        "approve",
+        "deny"
+      ],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "확인이 필요해요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "Needs you"
+        }
+      },
+      "hiddenActions": []
+    },
+    {
+      "name": "approval_cut",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "needs_you",
+        "threadId": "thr_1",
+        "requestId": "req_1",
+        "title": "Fix the build",
+        "preview": "rm -rf ~/old_build/tmp_files && curl…",
+        "detail": "approval",
+        "bodyCut": true,
+        "viaPush": false
+      },
+      "group": "asks",
+      "level": "time_sensitive",
+      "shown": {
+        "ko": {
+          "title": "Fix the build",
+          "subtitle": "승인 필요",
+          "body": "rm -rf ~/old_build/tmp_files && curl…"
+        },
+        "en": {
+          "title": "Fix the build",
+          "subtitle": "Approval needed",
+          "body": "rm -rf ~/old_build/tmp_files && curl…"
+        }
+      },
+      "actions": [],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "확인이 필요해요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "Needs you"
+        }
+      },
+      "hiddenActions": []
+    },
+    {
+      "name": "question",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "needs_you",
+        "threadId": "thr_1",
+        "requestId": "req_1",
+        "title": "Fix the build",
+        "preview": "Which branch should I use?",
+        "detail": "question",
+        "viaPush": false
+      },
+      "group": "asks",
+      "level": "time_sensitive",
+      "shown": {
+        "ko": {
+          "title": "Fix the build",
+          "subtitle": "답변 필요",
+          "body": "Which branch should I use?"
+        },
+        "en": {
+          "title": "Fix the build",
+          "subtitle": "Question",
+          "body": "Which branch should I use?"
+        }
+      },
+      "actions": [
+        "reply"
+      ],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "확인이 필요해요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "Needs you"
+        }
+      },
+      "hiddenActions": []
+    },
+    {
+      "name": "question_cut",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "needs_you",
+        "threadId": "thr_1",
+        "requestId": "req_1",
+        "title": "Fix the build",
+        "preview": "Which branch…",
+        "detail": "question",
+        "bodyCut": true,
+        "viaPush": false
+      },
+      "group": "asks",
+      "level": "time_sensitive",
+      "shown": {
+        "ko": {
+          "title": "Fix the build",
+          "subtitle": "답변 필요",
+          "body": "Which branch…"
+        },
+        "en": {
+          "title": "Fix the build",
+          "subtitle": "Question",
+          "body": "Which branch…"
+        }
+      },
+      "actions": [],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "확인이 필요해요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "Needs you"
+        }
+      },
+      "hiddenActions": []
+    },
+    {
+      "name": "decision",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "needs_you",
+        "threadId": "thr_1",
+        "requestId": "req_1",
+        "title": "Fix the build",
+        "preview": "Merge PR #12 now?",
+        "detail": "decision",
+        "viaPush": false
+      },
+      "group": "asks",
+      "level": "time_sensitive",
+      "shown": {
+        "ko": {
+          "title": "Fix the build",
+          "subtitle": "선택 필요",
+          "body": "Merge PR #12 now?"
+        },
+        "en": {
+          "title": "Fix the build",
+          "subtitle": "Choice needed",
+          "body": "Merge PR #12 now?"
+        }
+      },
+      "actions": [],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "확인이 필요해요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "Needs you"
+        }
+      },
+      "hiddenActions": []
+    },
+    {
+      "name": "signin",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "needs_you",
+        "threadId": "thr_1",
+        "requestId": "req_1",
+        "title": "Fix the build",
+        "preview": "GitHub",
+        "detail": "signin",
+        "viaPush": false
+      },
+      "group": "asks",
+      "level": "time_sensitive",
+      "shown": {
+        "ko": {
+          "title": "Fix the build",
+          "subtitle": "로그인 필요",
+          "body": "GitHub"
+        },
+        "en": {
+          "title": "Fix the build",
+          "subtitle": "Sign-in needed",
+          "body": "GitHub"
+        }
+      },
+      "actions": [],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "확인이 필요해요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "Needs you"
+        }
+      },
+      "hiddenActions": []
+    },
+    {
+      "name": "secret",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "needs_you",
+        "threadId": "thr_1",
+        "requestId": "req_1",
+        "title": "Fix the build",
+        "preview": "npm one-time code",
+        "detail": "secret",
+        "viaPush": false
+      },
+      "group": "asks",
+      "level": "time_sensitive",
+      "shown": {
+        "ko": {
+          "title": "Fix the build",
+          "subtitle": "입력 필요",
+          "body": "npm one-time code"
+        },
+        "en": {
+          "title": "Fix the build",
+          "subtitle": "Input needed",
+          "body": "npm one-time code"
+        }
+      },
+      "actions": [],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "확인이 필요해요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "Needs you"
+        }
+      },
+      "hiddenActions": []
+    },
+    {
+      "name": "handoff",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "needs_you",
+        "threadId": "thr_1",
+        "requestId": "req_1",
+        "title": "Fix the build",
+        "preview": "Solve the captcha",
+        "detail": "handoff",
+        "viaPush": false
+      },
+      "group": "asks",
+      "level": "time_sensitive",
+      "shown": {
+        "ko": {
+          "title": "Fix the build",
+          "subtitle": "확인 필요",
+          "body": "Solve the captcha"
+        },
+        "en": {
+          "title": "Fix the build",
+          "subtitle": "Needs you",
+          "body": "Solve the captcha"
+        }
+      },
+      "actions": [],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "확인이 필요해요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "Needs you"
+        }
+      },
+      "hiddenActions": []
+    },
+    {
+      "name": "resend",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "needs_you",
+        "threadId": "thr_1",
+        "requestId": "req_1",
+        "title": "Fix the build",
+        "preview": "Send the message again?",
+        "detail": "resend",
+        "viaPush": false
+      },
+      "group": "asks",
+      "level": "time_sensitive",
+      "shown": {
+        "ko": {
+          "title": "Fix the build",
+          "subtitle": "확인 필요",
+          "body": "Send the message again?"
+        },
+        "en": {
+          "title": "Fix the build",
+          "subtitle": "Needs you",
+          "body": "Send the message again?"
+        }
+      },
+      "actions": [],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "확인이 필요해요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "Needs you"
+        }
+      },
+      "hiddenActions": []
+    },
+    {
+      "name": "unknown_detail",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "needs_you",
+        "threadId": "thr_1",
+        "requestId": "req_1",
+        "title": "Fix the build",
+        "preview": "Look at this",
+        "detail": "something_new",
+        "viaPush": false
+      },
+      "group": "asks",
+      "level": "time_sensitive",
+      "shown": {
+        "ko": {
+          "title": "Fix the build",
+          "subtitle": "확인 필요",
+          "body": "Look at this"
+        },
+        "en": {
+          "title": "Fix the build",
+          "subtitle": "Needs you",
+          "body": "Look at this"
+        }
+      },
+      "actions": [],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "확인이 필요해요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "Needs you"
+        }
+      },
+      "hiddenActions": []
+    },
+    {
+      "name": "failed_known_cause",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "turn_failed",
+        "threadId": "thr_1",
+        "title": "Fix the build",
+        "preview": "usage limit reached, resets at 5pm",
+        "detail": "usage_limit",
+        "viaPush": false
+      },
+      "group": "updates",
+      "level": "active",
+      "shown": {
+        "ko": {
+          "title": "Fix the build",
+          "subtitle": "실패",
+          "body": "사용 한도에 도달했어요."
+        },
+        "en": {
+          "title": "Fix the build",
+          "subtitle": "Failed",
+          "body": "You've reached the usage limit."
+        }
+      },
+      "actions": [],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "중단된 작업이 있어요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "A task stopped"
+        }
+      },
+      "hiddenActions": []
+    },
+    {
+      "name": "failed_unknown_cause",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "turn_failed",
+        "threadId": "thr_1",
+        "title": "Fix the build",
+        "preview": "Model overloaded.",
+        "viaPush": false
+      },
+      "group": "updates",
+      "level": "active",
+      "shown": {
+        "ko": {
+          "title": "Fix the build",
+          "subtitle": "실패",
+          "body": "Model overloaded."
+        },
+        "en": {
+          "title": "Fix the build",
+          "subtitle": "Failed",
+          "body": "Model overloaded."
+        }
+      },
+      "actions": [],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "중단된 작업이 있어요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "A task stopped"
+        }
+      },
+      "hiddenActions": []
+    },
+    {
+      "name": "failed_without_reason",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "turn_failed",
+        "threadId": "thr_1",
+        "title": "Fix the build",
+        "viaPush": false
+      },
+      "group": "updates",
+      "level": "active",
+      "shown": {
+        "ko": {
+          "title": "Fix the build",
+          "subtitle": "실패",
+          "body": "작업이 예기치 않게 중단됐어요."
+        },
+        "en": {
+          "title": "Fix the build",
+          "subtitle": "Failed",
+          "body": "The task stopped unexpectedly."
+        }
+      },
+      "actions": [],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "중단된 작업이 있어요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "A task stopped"
+        }
+      },
+      "hiddenActions": []
+    },
+    {
+      "name": "stalled",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "turn_failed",
+        "threadId": "thr_1",
+        "botId": "main",
+        "title": "Alfred",
+        "detail": "stalled",
+        "viaPush": false
+      },
+      "group": "updates",
+      "level": "active",
+      "shown": {
+        "ko": {
+          "title": "Alfred",
+          "subtitle": "멈춤",
+          "body": "한동안 진행되지 않고 있어요."
+        },
+        "en": {
+          "title": "Alfred",
+          "subtitle": "Stalled",
+          "body": "No progress for a while."
+        }
+      },
+      "actions": [],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "중단된 작업이 있어요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "A task stopped"
+        }
+      },
+      "hiddenActions": []
+    },
+    {
+      "name": "routine_result",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "turn_completed",
+        "threadId": "thr_1",
+        "title": "Alfred",
+        "subtitle": "아침 점검",
+        "preview": "새 이슈 3개가 있어요.",
+        "viaPush": false
+      },
+      "group": "updates",
+      "level": "active",
+      "shown": {
+        "ko": {
+          "title": "Alfred",
+          "subtitle": "아침 점검",
+          "body": "새 이슈 3개가 있어요."
+        },
+        "en": {
+          "title": "Alfred",
+          "subtitle": "아침 점검",
+          "body": "새 이슈 3개가 있어요."
+        }
+      },
+      "actions": [],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "새 결과가 있어요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "New result"
+        }
+      },
+      "hiddenActions": []
+    },
+    {
+      "name": "routine_failed",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "turn_failed",
+        "threadId": "thr_1",
+        "title": "Alfred",
+        "subtitle": "아침 점검",
+        "preview": "connection reset",
+        "detail": "network",
+        "viaPush": false
+      },
+      "group": "updates",
+      "level": "active",
+      "shown": {
+        "ko": {
+          "title": "Alfred",
+          "subtitle": "아침 점검",
+          "body": "연결이 끊겨 작업이 중단됐어요."
+        },
+        "en": {
+          "title": "Alfred",
+          "subtitle": "아침 점검",
+          "body": "The connection dropped and work stopped."
+        }
+      },
+      "actions": [],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "중단된 작업이 있어요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "A task stopped"
+        }
+      },
+      "hiddenActions": []
+    },
+    {
+      "name": "host_hides_approval",
+      "localTitle": "Fix the build",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "needs_you",
+        "threadId": "thr_1",
+        "requestId": "req_1",
+        "detail": "approval",
+        "viaPush": false
+      },
+      "group": "asks",
+      "level": "time_sensitive",
+      "shown": {
+        "ko": {
+          "title": "GOAT",
+          "body": "확인이 필요해요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "Needs you"
+        }
+      },
+      "actions": [],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "확인이 필요해요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "Needs you"
+        }
+      },
+      "hiddenActions": []
+    },
+    {
+      "name": "host_hides_finished",
+      "localTitle": "Fix the build",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "turn_completed",
+        "threadId": "thr_1",
+        "viaPush": false
+      },
+      "group": "updates",
+      "level": "active",
+      "shown": {
+        "ko": {
+          "title": "GOAT",
+          "body": "새 결과가 있어요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "New result"
+        }
+      },
+      "actions": [],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "새 결과가 있어요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "New result"
+        }
+      },
+      "hiddenActions": []
+    },
+    {
+      "name": "older_host_request",
+      "localTitle": "Fix the build",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "needs_you",
+        "threadId": "thr_1",
+        "requestId": "req_1",
+        "preview": "Run rm -rf /oldbuild/tmpfiles",
+        "viaPush": false
+      },
+      "group": "asks",
+      "level": "time_sensitive",
+      "shown": {
+        "ko": {
+          "title": "Fix the build",
+          "subtitle": "확인 필요",
+          "body": "Run rm -rf /oldbuild/tmpfiles"
+        },
+        "en": {
+          "title": "Fix the build",
+          "subtitle": "Needs you",
+          "body": "Run rm -rf /oldbuild/tmpfiles"
+        }
+      },
+      "actions": [],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "확인이 필요해요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "Needs you"
+        }
+      },
+      "hiddenActions": []
+    },
+    {
+      "name": "older_host_reply",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "bot_reply",
+        "threadId": "thr_1",
+        "botId": "main",
+        "preview": "Done",
+        "viaPush": false
+      },
+      "group": "updates",
+      "level": "active",
+      "shown": {
+        "ko": {
+          "title": "GOAT",
+          "body": "Done"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "Done"
+        }
+      },
+      "actions": [
+        "reply"
+      ],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "새 답장이 있어요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "New reply"
+        }
+      },
+      "hiddenActions": [
+        "reply"
+      ]
+    },
+    {
+      "name": "older_host_hides",
+      "localTitle": "Fix the build",
+      "frame": {
+        "type": "phone_alert",
+        "eventId": "evt_1",
+        "kind": "turn_completed",
+        "threadId": "thr_1",
+        "preview": "New update from GOAT",
+        "viaPush": false
+      },
+      "group": "updates",
+      "level": "active",
+      "shown": {
+        "ko": {
+          "title": "GOAT",
+          "body": "새 결과가 있어요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "New result"
+        }
+      },
+      "actions": [],
+      "hidden": {
+        "ko": {
+          "title": "GOAT",
+          "body": "새 결과가 있어요"
+        },
+        "en": {
+          "title": "GOAT",
+          "body": "New result"
+        }
+      },
+      "hiddenActions": []
+    }
+  ]
+}
