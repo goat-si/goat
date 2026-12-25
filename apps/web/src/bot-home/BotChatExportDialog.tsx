@@ -31,6 +31,9 @@ type Progress =
   | { readonly kind: "ready"; readonly file: ChatExportFile }
   | { readonly kind: "failed"; readonly reason: Exclude<ChatHistoryFailure, "cancelled"> };
 
+/** The file's builder comes from the bot chat's own chunk, on screen already: see app/BotChat.tsx. */
+const loadBuilder = () => import("../app/BotChat.tsx");
+
 const READING: Progress = { kind: "reading", lines: 0 };
 
 export function BotChatExportDialog({ target, onClose }: BotChatExportDialogProps) {
@@ -69,8 +72,7 @@ function ExportBody({ target }: { readonly target: BotChatExportTarget }) {
       ...(machine ? { owner: machine } : {}),
       onProgress: (lines) => { if (!abort.signal.aborted) setProgress({ kind: "reading", lines }); },
     }).then(async (lines) => {
-      // From the bot chat's own chunk, on screen already: see app/BotChat.tsx.
-      const { chatExportFile } = await import("../app/BotChat.tsx");
+      const { chatExportFile } = await loadBuilder();
       return { kind: "ready", file: chatExportFile(client.getSnapshot().state, { ...target, lines, exportedAt }) } as const;
     }).then(
       (ready) => { if (!abort.signal.aborted) setProgress(ready); },
