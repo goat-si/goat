@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "id": "microsoft-onenote",
+  "displayName": "OneNote",
+  "version": "1.0.0",
+  "description": "Notebooks, sections and pages through Microsoft Graph.",
+  "baseUrl": "https://graph.microsoft.com/v1.0",
+  "auth": {
+    "type": "microsoft",
+    "tenant": "common",
+    "scopes": [
+      "https://graph.microsoft.com/Notes.Read",
+      "https://graph.microsoft.com/Notes.Create",
+      "offline_access"
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_notebooks",
+      "description": "Lists the notebooks.",
+      "effect": "read",
+      "request": {
+        "method": "GET",
+        "path": "/me/onenote/notebooks",
+        "query": {
+          "$select": "id,displayName,lastModifiedDateTime"
+        }
+      },
+      "response": {
+        "items": "$.value[*]",
+        "fields": {
+          "id": "$.id",
+          "name": "$.displayName",
+          "modifiedAt": "$.lastModifiedDateTime"
+        }
+      }
+    },
+    {
+      "name": "list_sections",
+      "description": "Lists the sections of a notebook.",
+      "effect": "read",
+      "input": {
+        "notebookId": {
+          "type": "string",
+          "description": "ID of the notebook.",
+          "required": true
+        }
+      },
+      "request": {
+        "method": "GET",
+        "path": "/me/onenote/notebooks/{{notebookId}}/sections"
+      },
+      "response": {
+        "items": "$.value[*]",
+        "fields": {
+          "id": "$.id",
+          "name": "$.displayName"
+        }
+      }
+    },
+    {
+      "name": "list_pages",
+      "description": "Lists the newest pages of a section.",
+      "effect": "read",
+      "input": {
+        "sectionId": {
+          "type": "string",
+          "description": "ID of the section.",
+          "required": true
+        },
+        "limit": {
+          "type": "integer",
+          "description": "How many entries to return, at most 100.",
+          "default": 20
+        }
+      },
+      "request": {
+        "method": "GET",
+        "path": "/me/onenote/sections/{{sectionId}}/pages",
+        "query": {
+          "$top": "{{limit}}",
+          "$orderby": "lastModifiedDateTime desc"
+        }
+      },
+      "response": {
+        "items": "$.value[*]",
+        "fields": {
+          "id": "$.id",
+          "title": "$.title",
+          "modifiedAt": "$.lastModifiedDateTime",
+          "webLink": "$.links.oneNoteWebUrl.href"
+        }
+      }
+    },
+    {
+      "name": "get_page",
+      "description": "Reads one page as HTML.",
+      "effect": "read",
+      "input": {
+        "pageId": {
+          "type": "string",
+          "description": "ID of the page.",
+          "required": true
+        }
+      },
+      "request": {
+        "method": "GET",
+        "path": "/me/onenote/pages/{{pageId}}/content"
+      }
+    },
+    {
+      "name": "create_page",
+      "description": "Adds a page with a title and plain text to a section.",
+      "effect": "write",
+      "input": {
+        "sectionId": {
+          "type": "string",
+          "description": "ID of the section.",
+          "required": true
+        },
+        "title": {
+          "type": "string",
+          "description": "Title of the page.",
+          "required": true
+        },
+        "text": {
+          "type": "string",
+          "description": "Text of the page. Line breaks are kept.",
+          "required": true
+        }
+      },
+      "request": {
+        "method": "POST",
+        "path": "/me/onenote/sections/{{sectionId}}/pages",
+        "body": {
+          "html": "<!DOCTYPE html><html><head><title>{{title}}</title></head><body><p>{{text}}</p></body></html>"
+        }
+      },
+      "response": {
+        "fields": {
+          "id": "$.id",
+          "title": "$.title",
+          "webLink": "$.links.oneNoteWebUrl.href"
+        }
+      }
+    }
+  ]
+}

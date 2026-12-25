@@ -336,6 +336,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         artifact_library: false,
         remote_artifact_library: false,
         thread_groups: false,
+        external_jobs: false,
         codex_hooks: false,
         board_ws: false,
         board_ws_v2: false,

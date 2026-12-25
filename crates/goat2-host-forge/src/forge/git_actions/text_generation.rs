@@ -389,10 +389,14 @@ pub(super) fn writing_policy(options: &super::GitTextOptions, pr: bool, examples
         } else {
             "Use Conventional Commits when generating commit subjects. Prefer the narrowest accurate type and include a scope only when it is obvious from the diff. Start the description after the colon with a lowercase word, never a proper noun or acronym, because commitlint rejects a capitalized description."
         }.to_owned(),
-        SourceControlWritingStyle::Custom => options.custom_instructions.trim().to_owned(),
+        SourceControlWritingStyle::Custom => {
+            limit_context(options.custom_instructions.trim(), 20_000)
+        }
     }
 }
 
+/// `policy` comes from [writing_policy], whose parts are each bounded: cutting the whole here would drop
+/// the end of an instruction file with the notice and the tag that close it.
 pub(super) fn insert_policy(prompt: &mut String, boundaries: &[&str], policy: &str) {
     if policy.is_empty() {
         return;
@@ -402,13 +406,7 @@ pub(super) fn insert_policy(prompt: &mut String, boundaries: &[&str], policy: &s
         .filter_map(|boundary| prompt.find(boundary))
         .min()
     {
-        prompt.insert_str(
-            index,
-            &format!(
-                "\n\nAdditional instructions:\n{}",
-                limit_context(policy, 20_000)
-            ),
-        );
+        prompt.insert_str(index, &format!("\n\nAdditional instructions:\n{}", policy));
     }
 }
 

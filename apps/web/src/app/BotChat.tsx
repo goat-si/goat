@@ -134,6 +134,11 @@ const BOT_NO_STREAMING: Readonly<Record<string, string>> = {};
 const BOT_NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
 const BOT_NOOP_RESTORE = () => {};
 
+/** For the export dialog, which reads it from this chunk: its own copy of the timeline's imports would split them out of the first frame's chunks. */
+export { chatExportFile } from "../bot-home/botChatExport.ts";
+export { BotChatTabs } from "../bot-home/BotChatTabs.tsx";
+export { HostConnectHub } from "../bot-home/ConnectHub.tsx";
+
 export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, onOpenComputerUseSettings, onShowTurnDiff, onOpenBotSettings, onOpenProviderSettings }: { bot: BotRowData; rightPanelOpen?: boolean; onOpenTask: (id: string) => void; onOpenWork?: () => void; onOpenComputerUseSettings?: () => void; onShowTurnDiff?: () => void; onOpenBotSettings?: () => void; onOpenProviderSettings?: (instanceId: string) => void }) {
   const client = useClient();
   const providerEntries = useProviderEntries();
@@ -974,7 +979,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
             />
           }
           dropTargetKey={`bot:${bot.botId}`}
-          editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={bot.card?.machine !== undefined} workspaceCwd={providerCwd}
+          editorRef={canDropThreadContext ? inputRef : undefined} pinnedSkills={triggers.pinnedSkills} folderDropRemote={bot.card?.machine !== undefined} workspaceCwd={providerCwd}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
           picker={<div data-composer-model-phrase="" style={{ display: "flex", alignItems: "center", gap: 0, minWidth: 0, flexShrink: 1 }}><BotModelPicker machineProviders={machineProviders} welcome={welcome} bot={bot} running={running || (!fenced && bot.card?.status === "running")} openRequestNonce={modelPickerNonce} /><ContextUsageRing key={chatKey ?? bot.botId} provider={contextProvider} machine={bot.card?.machine} usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /></div>}

@@ -183,6 +183,7 @@
   "botHome.routineSucceeded": "Última execução concluída com sucesso",
   "botHome.routineSwitchLabel": "Executar {title} conforme o agendamento",
   "botHome.routineToggleFailed": "Não foi possível atualizar {title}: {reason}",
+  "botHome.routinesCompleted": "Concluídas ({count})",
   "botHome.routinesError": "Não foi possível carregar as rotinas.",
   "botHome.routinesLoading": "Carregando rotinas",
   "botHome.routinesNew": "Nova rotina",

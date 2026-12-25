@@ -38,7 +38,7 @@ describe("readHostStatusFlags", () => {
   it("reads as the web client's former field defaults with no status", () => {
     expect(readHostStatusFlags(null, "reset")).toEqual(UNKNOWN_HOST_STATUS_FLAGS);
     expect(UNKNOWN_HOST_STATUS_FLAGS).toEqual({
-      push: false, markReadMany: false, readAttended: false, launchPages: false, crossMachineLaunchPages: false, descendantPages: false, fleetThreadPages: false, archivedPages: false,
+      push: false, markReadMany: false, readAttended: false, launchPages: false, crossMachineLaunchPages: false, descendantPages: false, fleetThreadPages: false, archivedPages: false, externalJobs: false,
       executionMachineDefaults: false,
       workspaceFilesThreadScope: false, remoteCaps: null, remotePanels: false, remotePanelsSupported: null,
       vcsLiveStatusSupported: null, remoteSettings: false, remoteSettingsSupported: null, remoteProviderSetup: false,

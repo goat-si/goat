@@ -37,6 +37,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./c
 import { Switch } from "./components/ui/switch";
 import { ensureNotificationModeSynced } from "./notifications";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
+import { MutedAlertRows } from "./notifications/MutedAlertRows.tsx";
 import { SystemNotificationsRow } from "./SystemNotificationsRow.tsx";
 import { agentAlertScopeOf, isAgentAlertScope, withAgentAlertScope, type AgentAlertScope } from "@goat2/client";
 import type { HostNotificationSettings, QuietHoursSettings, TurnCompleteNotificationMode } from "@goat2/contracts-rs";
@@ -80,6 +81,7 @@ export function NotificationSettingsScreen(props: Props) {
             <SoundPresetRow kind="needs-input" />
             <AllowNotificationsRow />
             <TestNotificationRow />
+            <MutedAlertRows />
             <SettingsRow
               id="thread-alerts"
               title={t("settings.notifications.threadAlertsTitle")}

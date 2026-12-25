@@ -128,6 +128,68 @@ fn managed_egress_fences_lowercase_and_uppercase_proxy_vars_fail_closed() {
     ));
 }
 
+/// The target is a path in the container, the source one of this computer.
+#[test]
+fn container_targets_are_absolute_paths_without_a_way_up() {
+    let root = tempfile::tempdir().unwrap();
+    let mount = |source: &std::path::Path, target: &str| {
+        let spec = ContainerBindMountSpec {
+            source: source.to_path_buf(),
+            target: PathBuf::from(target),
+            read_only: true,
+        };
+        ContainerStartGuard::pin_mounts(&[spec], &[])
+    };
+    assert!(mount(root.path(), "/work").is_ok());
+    for target in ["", "work", "/work/../etc", "//server/share/../x", r"\work"] {
+        let refused = mount(root.path(), target).unwrap_err();
+        assert!(
+            matches!(refused, ContainerMountError::InvalidPath { .. }),
+            "{target}: {refused}"
+        );
+    }
+    assert_eq!(mount(root.path(), r"C:\work").is_ok(), cfg!(windows));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_and_credential_folders_are_never_mounted() {
+    let variable = |key: &str| PathBuf::from(std::env::var_os(key).unwrap());
+    let windows = variable("SystemRoot");
+    let home = variable("USERPROFILE");
+    let mut sources = vec![
+        windows.join("System32"),
+        windows.parent().unwrap().to_path_buf(),
+        windows,
+        home.parent().unwrap().to_path_buf(),
+        home.clone(),
+    ];
+    // Where this computer has them.
+    sources.extend(
+        [
+            ".ssh",
+            ".aws",
+            r"AppData\Roaming",
+            r"AppData\Roaming\Microsoft\Credentials",
+        ]
+        .map(|name| home.join(name))
+        .into_iter()
+        .filter(|path| path.is_dir()),
+    );
+    for source in sources {
+        let spec = ContainerBindMountSpec {
+            source: source.clone(),
+            target: PathBuf::from("/work"),
+            read_only: true,
+        };
+        let refused = ContainerStartGuard::pin_mounts(&[spec], &[]).unwrap_err();
+        assert!(
+            matches!(refused, ContainerMountError::ForbiddenSource { .. }),
+            "{source:?}: {refused}"
+        );
+    }
+}
+
 #[test]
 fn container_bind_mount_revalidates_before_every_start_and_blocks_swaps() {
     let root = tempfile::tempdir().unwrap();

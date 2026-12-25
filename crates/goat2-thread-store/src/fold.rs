@@ -162,6 +162,8 @@ pub fn initial(
         execution_fence: Default::default(),
         bot_api_origin: None,
         cache_keep_warm: None,
+        origin_client: None,
+        external_job_id: None,
         can_promote_to_steer: None,
         active_background_processes: None,
     };

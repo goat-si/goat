@@ -1,0 +1,579 @@
+{
+  "schemaVersion": 1,
+  "id": "microsoft-outlook",
+  "displayName": "Outlook",
+  "version": "1.0.0",
+  "description": "Mail through Microsoft Graph. Mail is sent only from a draft that a person approved.",
+  "baseUrl": "https://graph.microsoft.com/v1.0",
+  "auth": {
+    "type": "microsoft",
+    "tenant": "common",
+    "scopes": [
+      "https://graph.microsoft.com/Mail.ReadWrite",
+      "https://graph.microsoft.com/Mail.Send",
+      "https://graph.microsoft.com/Mail.ReadWrite.Shared",
+      "https://graph.microsoft.com/Mail.Send.Shared",
+      "offline_access"
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_mail_folders",
+      "description": "Lists the mail folders with their unread counts.",
+      "effect": "read",
+      "input": {
+        "mailbox": {
+          "type": "string",
+          "description": "Address of a shared mailbox the signed-in person may use. Leave out for their own.",
+          "format": "email"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "How many entries to return, at most 100.",
+          "default": 50
+        }
+      },
+      "request": {
+        "method": "GET",
+        "path": "/me/mailFolders",
+        "alternatePath": {
+          "when": "mailbox",
+          "path": "/users/{{mailbox}}/mailFolders"
+        },
+        "query": {
+          "$top": "{{limit}}"
+        }
+      },
+      "response": {
+        "items": "$.value[*]",
+        "fields": {
+          "id": "$.id",
+          "name": "$.displayName",
+          "unread": "$.unreadItemCount",
+          "total": "$.totalItemCount"
+        }
+      }
+    },
+    {
+      "name": "list_messages",
+      "description": "Lists the newest messages of a folder.",
+      "effect": "read",
+      "input": {
+        "mailbox": {
+          "type": "string",
+          "description": "Address of a shared mailbox the signed-in person may use. Leave out for their own.",
+          "format": "email"
+        },
+        "folder": {
+          "type": "string",
+          "description": "Folder ID, or a name such as inbox, sentitems, drafts, archive or deleteditems.",
+          "default": "inbox"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "How many entries to return, at most 100.",
+          "default": 20
+        },
+        "skip": {
+          "type": "integer",
+          "description": "How many entries to skip.",
+          "default": 0
+        }
+      },
+      "request": {
+        "method": "GET",
+        "path": "/me/mailFolders/{{folder}}/messages",
+        "alternatePath": {
+          "when": "mailbox",
+          "path": "/users/{{mailbox}}/mailFolders/{{folder}}/messages"
+        },
+        "query": {
+          "$top": "{{limit}}",
+          "$skip": "{{skip}}",
+          "$orderby": "receivedDateTime desc",
+          "$select": "id,subject,from,toRecipients,receivedDateTime,isRead,isDraft,hasAttachments,bodyPreview"
+        }
+      },
+      "response": {
+        "items": "$.value[*]",
+        "fields": {
+          "id": "$.id",
+          "subject": "$.subject",
+          "from": "$.from.emailAddress.address",
+          "to": "$.toRecipients[*].emailAddress.address",
+          "receivedAt": "$.receivedDateTime",
+          "isRead": "$.isRead",
+          "isDraft": "$.isDraft",
+          "hasAttachments": "$.hasAttachments",
+          "preview": "$.bodyPreview"
+        }
+      }
+    },
+    {
+      "name": "search_messages",
+      "description": "Searches the mailbox, for example: from:ana subject:invoice.",
+      "effect": "read",
+      "input": {
+        "mailbox": {
+          "type": "string",
+          "description": "Address of a shared mailbox the signed-in person may use. Leave out for their own.",
+          "format": "email"
+        },
+        "query": {
+          "type": "string",
+          "description": "Search text.",
+          "required": true
+        },
+        "limit": {
+          "type": "integer",
+          "description": "How many entries to return, at most 100.",
+          "default": 20
+        }
+      },
+      "request": {
+        "method": "GET",
+        "path": "/me/messages",
+        "alternatePath": {
+          "when": "mailbox",
+          "path": "/users/{{mailbox}}/messages"
+        },
+        "query": {
+          "$search": "\"{{query}}\"",
+          "$top": "{{limit}}",
+          "$select": "id,subject,from,toRecipients,receivedDateTime,isRead,isDraft,hasAttachments,bodyPreview"
+        }
+      },
+      "response": {
+        "items": "$.value[*]",
+        "fields": {
+          "id": "$.id",
+          "subject": "$.subject",
+          "from": "$.from.emailAddress.address",
+          "to": "$.toRecipients[*].emailAddress.address",
+          "receivedAt": "$.receivedDateTime",
+          "isRead": "$.isRead",
+          "isDraft": "$.isDraft",
+          "hasAttachments": "$.hasAttachments",
+          "preview": "$.bodyPreview"
+        }
+      }
+    },
+    {
+      "name": "get_message",
+      "description": "Reads one message with its body.",
+      "effect": "read",
+      "input": {
+        "mailbox": {
+          "type": "string",
+          "description": "Address of a shared mailbox the signed-in person may use. Leave out for their own.",
+          "format": "email"
+        },
+        "messageId": {
+          "type": "string",
+          "description": "ID of the message.",
+          "required": true
+        }
+      },
+      "request": {
+        "method": "GET",
+        "path": "/me/messages/{{messageId}}",
+        "alternatePath": {
+          "when": "mailbox",
+          "path": "/users/{{mailbox}}/messages/{{messageId}}"
+        }
+      },
+      "response": {
+        "fields": {
+          "id": "$.id",
+          "subject": "$.subject",
+          "from": "$.from.emailAddress.address",
+          "to": "$.toRecipients[*].emailAddress.address",
+          "receivedAt": "$.receivedDateTime",
+          "isRead": "$.isRead",
+          "isDraft": "$.isDraft",
+          "hasAttachments": "$.hasAttachments",
+          "preview": "$.bodyPreview",
+          "cc": "$.ccRecipients[*].emailAddress.address",
+          "bodyType": "$.body.contentType",
+          "body": "$.body.content",
+          "webLink": "$.webLink"
+        }
+      }
+    },
+    {
+      "name": "create_draft",
+      "description": "Saves a new mail as a draft. Nothing is sent.",
+      "effect": "write",
+      "input": {
+        "mailbox": {
+          "type": "string",
+          "description": "Address of a shared mailbox the signed-in person may use. Leave out for their own.",
+          "format": "email"
+        },
+        "to": {
+          "type": "string_list",
+          "description": "Recipient addresses."
+        },
+        "cc": {
+          "type": "string_list",
+          "description": "Copy addresses."
+        },
+        "bcc": {
+          "type": "string_list",
+          "description": "Blind copy addresses."
+        },
+        "subject": {
+          "type": "string",
+          "description": "Subject line.",
+          "required": true
+        },
+        "body": {
+          "type": "string",
+          "description": "Text of the mail.",
+          "required": true
+        },
+        "bodyType": {
+          "type": "string",
+          "description": "Whether the body is plain text or HTML.",
+          "enum": [
+            "Text",
+            "HTML"
+          ],
+          "default": "Text"
+        }
+      },
+      "request": {
+        "method": "POST",
+        "path": "/me/messages",
+        "alternatePath": {
+          "when": "mailbox",
+          "path": "/users/{{mailbox}}/messages"
+        },
+        "body": {
+          "json": {
+            "subject": "{{subject}}",
+            "body": {
+              "contentType": "{{bodyType}}",
+              "content": "{{body}}"
+            },
+            "toRecipients": {
+              "$each": "to",
+              "value": {
+                "emailAddress": {
+                  "address": "{{item}}"
+                }
+              }
+            },
+            "ccRecipients": {
+              "$each": "cc",
+              "value": {
+                "emailAddress": {
+                  "address": "{{item}}"
+                }
+              }
+            },
+            "bccRecipients": {
+              "$each": "bcc",
+              "value": {
+                "emailAddress": {
+                  "address": "{{item}}"
+                }
+              }
+            }
+          }
+        }
+      },
+      "response": {
+        "fields": {
+          "draftId": "$.id",
+          "subject": "$.subject",
+          "to": "$.toRecipients[*].emailAddress.address",
+          "webLink": "$.webLink"
+        }
+      }
+    },
+    {
+      "name": "create_reply_draft",
+      "description": "Saves a reply to a message as a draft. Nothing is sent.",
+      "effect": "write",
+      "input": {
+        "mailbox": {
+          "type": "string",
+          "description": "Address of a shared mailbox the signed-in person may use. Leave out for their own.",
+          "format": "email"
+        },
+        "messageId": {
+          "type": "string",
+          "description": "ID of the message to answer.",
+          "required": true
+        },
+        "comment": {
+          "type": "string",
+          "description": "Text of the reply.",
+          "required": true
+        }
+      },
+      "request": {
+        "method": "POST",
+        "path": "/me/messages/{{messageId}}/createReply",
+        "alternatePath": {
+          "when": "mailbox",
+          "path": "/users/{{mailbox}}/messages/{{messageId}}/createReply"
+        },
+        "body": {
+          "json": {
+            "comment": "{{comment}}"
+          }
+        }
+      },
+      "response": {
+        "fields": {
+          "draftId": "$.id",
+          "subject": "$.subject",
+          "to": "$.toRecipients[*].emailAddress.address",
+          "webLink": "$.webLink"
+        }
+      }
+    },
+    {
+      "name": "update_draft",
+      "description": "Replaces the body of a draft, and its subject and recipients when given.",
+      "effect": "write",
+      "input": {
+        "mailbox": {
+          "type": "string",
+          "description": "Address of a shared mailbox the signed-in person may use. Leave out for their own.",
+          "format": "email"
+        },
+        "draftId": {
+          "type": "string",
+          "description": "ID of the draft.",
+          "required": true
+        },
+        "to": {
+          "type": "string_list",
+          "description": "Recipient addresses."
+        },
+        "cc": {
+          "type": "string_list",
+          "description": "Copy addresses."
+        },
+        "bcc": {
+          "type": "string_list",
+          "description": "Blind copy addresses."
+        },
+        "subject": {
+          "type": "string",
+          "description": "Subject line."
+        },
+        "body": {
+          "type": "string",
+          "description": "Text of the mail.",
+          "required": true
+        },
+        "bodyType": {
+          "type": "string",
+          "description": "Whether the body is plain text or HTML.",
+          "enum": [
+            "Text",
+            "HTML"
+          ],
+          "default": "Text"
+        }
+      },
+      "request": {
+        "method": "PATCH",
+        "path": "/me/messages/{{draftId}}",
+        "alternatePath": {
+          "when": "mailbox",
+          "path": "/users/{{mailbox}}/messages/{{draftId}}"
+        },
+        "body": {
+          "json": {
+            "subject": "{{subject}}",
+            "body": {
+              "contentType": "{{bodyType}}",
+              "content": "{{body}}"
+            },
+            "toRecipients": {
+              "$each": "to",
+              "value": {
+                "emailAddress": {
+                  "address": "{{item}}"
+                }
+              }
+            },
+            "ccRecipients": {
+              "$each": "cc",
+              "value": {
+                "emailAddress": {
+                  "address": "{{item}}"
+                }
+              }
+            },
+            "bccRecipients": {
+              "$each": "bcc",
+              "value": {
+                "emailAddress": {
+                  "address": "{{item}}"
+                }
+              }
+            }
+          }
+        }
+      },
+      "response": {
+        "fields": {
+          "draftId": "$.id",
+          "subject": "$.subject",
+          "to": "$.toRecipients[*].emailAddress.address",
+          "webLink": "$.webLink"
+        }
+      }
+    },
+    {
+      "name": "get_draft",
+      "description": "Reads one draft with its body.",
+      "effect": "read",
+      "input": {
+        "mailbox": {
+          "type": "string",
+          "description": "Address of a shared mailbox the signed-in person may use. Leave out for their own.",
+          "format": "email"
+        },
+        "draftId": {
+          "type": "string",
+          "description": "ID of the draft.",
+          "required": true
+        }
+      },
+      "request": {
+        "method": "GET",
+        "path": "/me/messages/{{draftId}}",
+        "alternatePath": {
+          "when": "mailbox",
+          "path": "/users/{{mailbox}}/messages/{{draftId}}"
+        }
+      },
+      "response": {
+        "fields": {
+          "draftId": "$.id",
+          "isDraft": "$.isDraft",
+          "subject": "$.subject",
+          "to": "$.toRecipients[*].emailAddress.address",
+          "cc": "$.ccRecipients[*].emailAddress.address",
+          "bcc": "$.bccRecipients[*].emailAddress.address",
+          "bodyType": "$.body.contentType",
+          "body": "$.body.content",
+          "hasAttachments": "$.hasAttachments",
+          "webLink": "$.webLink"
+        }
+      }
+    },
+    {
+      "name": "send_draft",
+      "description": "Sends a draft. A person sees the recipients and the text and approves each mail, also at Full Access.",
+      "effect": "email_draft_send",
+      "input": {
+        "mailbox": {
+          "type": "string",
+          "description": "Address of a shared mailbox the signed-in person may use. Leave out for their own.",
+          "format": "email"
+        },
+        "draftId": {
+          "type": "string",
+          "description": "ID of the draft.",
+          "required": true
+        }
+      },
+      "request": {
+        "method": "POST",
+        "path": "/me/messages/{{draftId}}/send",
+        "alternatePath": {
+          "when": "mailbox",
+          "path": "/users/{{mailbox}}/messages/{{draftId}}/send"
+        }
+      }
+    },
+    {
+      "name": "trash_message",
+      "description": "Moves a message to Deleted Items.",
+      "effect": "destructive",
+      "input": {
+        "mailbox": {
+          "type": "string",
+          "description": "Address of a shared mailbox the signed-in person may use. Leave out for their own.",
+          "format": "email"
+        },
+        "messageId": {
+          "type": "string",
+          "description": "ID of the message.",
+          "required": true
+        }
+      },
+      "request": {
+        "method": "POST",
+        "path": "/me/messages/{{messageId}}/move",
+        "alternatePath": {
+          "when": "mailbox",
+          "path": "/users/{{mailbox}}/messages/{{messageId}}/move"
+        },
+        "body": {
+          "json": {
+            "destinationId": "deleteditems"
+          }
+        }
+      },
+      "response": {
+        "fields": {
+          "id": "$.id"
+        }
+      }
+    },
+    {
+      "name": "fetch_draft_for_approval",
+      "description": "Reads the draft and its attachments for the approval card.",
+      "effect": "read",
+      "hostOnly": true,
+      "input": {
+        "mailbox": {
+          "type": "string",
+          "description": "Address of a shared mailbox the signed-in person may use. Leave out for their own.",
+          "format": "email"
+        },
+        "draftId": {
+          "type": "string",
+          "description": "ID of the draft.",
+          "required": true
+        }
+      },
+      "request": {
+        "method": "GET",
+        "path": "/me/messages/{{draftId}}",
+        "alternatePath": {
+          "when": "mailbox",
+          "path": "/users/{{mailbox}}/messages/{{draftId}}"
+        },
+        "query": {
+          "$expand": "attachments"
+        }
+      },
+      "response": {
+        "fields": {
+          "changeKey": "$.changeKey",
+          "draftId": "$.id",
+          "isDraft": "$.isDraft",
+          "sender": "$.from.emailAddress.address",
+          "toRecipients": "$.toRecipients[*].emailAddress.address",
+          "ccRecipients": "$.ccRecipients[*].emailAddress.address",
+          "bccRecipients": "$.bccRecipients[*].emailAddress.address",
+          "subject": "$.subject",
+          "body": "$.body.content",
+          "bodyType": "$.body.contentType",
+          "hasAttachments": "$.hasAttachments",
+          "attachments": "$.attachments"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,233 @@
+[
+  {
+    "path": "job.create",
+    "name": "goat_job_create",
+    "summary": "Create an external job to group threads",
+    "description": "Outside MCP clients: create a job, a titled group for the threads this client launches. The same jobKey returns the same job.",
+    "guide": "Optional: thread.launch already groups launches, first match wins: parentThreadId (shown under that thread of this machine instead), jobId, jobKey, sessionKey, the x-goat-session header, the same repository and branch within 2 hours, else this client's General job. jobTitle names a job a launch makes; agent is your agent's name, for display. The launch answer's job names the group. A job is only a group: it has no conversation and gives no access beyond what this client's token already has. Jobs belong to the token that made them; no other client sees them.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Records a titled group in this client's own job list; no thread, repository or setting changes.",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Create external job",
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "jobKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repo": {
+          "type": "string",
+          "minLength": 1
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "agent": {
+          "type": "string",
+          "minLength": 1
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "title",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Group the work on one fix",
+        "args": {
+          "title": "Fix login timeout",
+          "jobKey": "fix-login-timeout",
+          "repo": "acme/app",
+          "branch": "fix/auth-timeout",
+          "clientRequestId": "job-create-1",
+          "projectId": "project-app",
+          "agent": "Release agent"
+        }
+      }
+    ],
+    "parameters": {
+      "title": "Shown to the person (cut at 120 characters).",
+      "jobKey": "Your own key for this work (up to 200 characters).",
+      "projectId": "The GOAT project the work belongs to.",
+      "repo": "owner/name, for display.",
+      "branch": "Branch name, for display.",
+      "agent": "Your agent's name, for display only.",
+      "clientRequestId": "Reuse it to repeat the same call."
+    },
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "job.list"
+  },
+  {
+    "path": "job.list",
+    "name": "goat_job_list",
+    "summary": "List this client's external jobs",
+    "description": "Outside MCP clients: list the jobs this client token made, latest launch first, with how many threads run, need a person, finished or failed.",
+    "guide": "state active means a thread runs or needs a person, past means none does, archived means the person put it away. Omit state for all. Continue with cursor = nextCursor.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "List external jobs",
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "active",
+            "past",
+            "archived"
+          ]
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Jobs at work now",
+        "args": {
+          "state": "active"
+        }
+      }
+    ],
+    "parameters": {
+      "state": "active, past or archived; omit for every job.",
+      "cursor": "nextCursor of the previous page.",
+      "limit": "Page size, 1 to 100 (default 25)."
+    }
+  },
+  {
+    "path": "job.read",
+    "name": "goat_job_read",
+    "summary": "Read one external job",
+    "description": "Outside MCP clients: read one of this client's jobs with its running and waiting threads, finished threads (25 a page) and pull requests.",
+    "guide": "Continue finished threads with completedCursor = completedNextCursor; that answer holds only the job and completedThreads. Read a thread's conversation with thread.read. A thread that needs a person is answered by the person in GOAT.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Read external job",
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "jobId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "completedCursor": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "jobId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Read a job",
+        "args": {
+          "jobId": "job_0123456789abcdef0123456789abcdef"
+        }
+      }
+    ],
+    "parameters": {
+      "jobId": "From job.create, job.list or thread.launch.",
+      "completedCursor": "completedNextCursor of the previous page."
+    }
+  },
+  {
+    "path": "job.stop_running",
+    "name": "goat_job_stop_running",
+    "summary": "Stop every running thread of an external job",
+    "description": "Outside MCP clients: interrupt the current run of every running thread in one of this client's jobs. The threads stay and can continue.",
+    "guide": "Each thread is interrupted as thread.interrupt would do it, with the same limits. affected counts the threads stopped; failed names the others and why.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Interrupts only runs in this client's own job, each with the checks of thread.interrupt.",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Stop external job",
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "jobId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "jobId",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Stop a job's threads",
+        "args": {
+          "jobId": "job_0123456789abcdef0123456789abcdef",
+          "clientRequestId": "job-stop-1"
+        }
+      }
+    ],
+    "parameters": {
+      "jobId": "From job.create, job.list or thread.launch.",
+      "clientRequestId": "Reuse it to repeat the same call."
+    },
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "job.read"
+  }
+]

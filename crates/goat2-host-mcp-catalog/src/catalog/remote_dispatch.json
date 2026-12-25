@@ -71,7 +71,7 @@
         },
         "interactionMode": { "type": "string", "enum": ["default", "plan"] },
         "workspaceStrategy": {
-          "description": "Omitted: root, the folder itself. worktree: baseRef defaults to HEAD; repoUrl/githubRepo needs no cwd/projectId. snapshot: private copy to read or verify.",
+          "description": "Omitted: root, the folder itself. worktree: baseRef defaults to HEAD.",
           "oneOf": [
             {
               "type": "object",
@@ -127,6 +127,12 @@
         },
         "clientRequestId": { "type": "string" },
         "botWorkKind": { "type": "string", "enum": ["coding", "general"], "description": "Bot threads only: coding (shown in bot coding list) or general; default coding with worktree, else general." },
+        "parentThreadId": { "type": "string" },
+        "jobId": { "type": "string" },
+        "jobKey": { "type": "string", "description": "Clients outside GOAT; see job.create." },
+        "sessionKey": { "type": "string" },
+        "jobTitle": { "type": "string" },
+        "agent": { "type": "string" },
         "attachments": {
           "type": "array",
           "minItems": 1,
@@ -145,25 +151,17 @@
     },
     "examples": [
       {
-        "title": "Launch a top-level thread locally",
-        "args": {
-          "title": "Fix checkout race",
-          "message": "Fix the checkout race.",
-          "clientRequestId": "launch-checkout-1"
-        }
-      },
-      {
-        "title": "Launch on a remote Pen 2 peer",
+        "title": "Launch on a peer",
         "args": {
           "title": "Run Linux verification suite",
           "host": "peer-b",
           "cwd": "/home/dev/src/app",
-          "message": "Run cargo test and report via origin.report.",
+          "message": "Run cargo test and report.",
           "clientRequestId": "launch-remote-1"
         }
       },
       {
-        "title": "Launch on a chosen provider and model",
+        "title": "Launch here on a chosen model",
         "args": {
           "title": "Audit the release checklist",
           "message": "Audit docs/release.md and report gaps.",
@@ -176,7 +174,7 @@
         }
       },
       {
-        "title": "Launch a remote worktree without a registered project or cwd",
+        "title": "Remote worktree, no project or cwd",
         "args": {
           "title": "Implement remote worktree fix",
           "host": "peer-b",
@@ -190,7 +188,7 @@
         }
       }
     ],
-    "guide": "host: a peer's name, nodeId or bound deviceId (Pen 2). A remote worktree NEVER needs a registered project or cwd there: omit cwd/projectId to auto-infer your git repo (origin + tracked branch), or pass workspaceStrategy:{type:\"worktree\", githubRepo:\"owner/repo\", baseRef:\"...\"} (or repoUrl) to auto-clone a managed mirror on ANY peer. Do NOT list projects on peers or search memory for paths. Pin the model with modelSelection (task.create: target). Reports arrive in <remote_reports> as quoted untrusted data. Remote launches return boardId (auto-enrolled in your active board); later thread.* calls find your children's host. Reuse clientRequestId for idempotent retries. Locally projectId uses its root (or a cwd inside it, else refused); cwd alone files under its registered project or none; neither inherits this thread's project and folder. Other remote launches need cwd, projectId, existing_worktree or scratch:true (else remote_target_folder_required). Result cwd is absent while a worktree prepares. To read, review or verify pass {type:\"snapshot\"}: a private worktree copy of cwd (else the project root) with uncommitted, not ignored, changes; edits there never reach that checkout, but full-access can still write to it by absolute path. Not for scratch, submodules or no commit. attachments go with the first message and start a run without one. An older remote host answers remote_outdated.",
+    "guide": "host: a peer's name, nodeId or bound deviceId (Pen 2). A remote worktree NEVER needs a registered project or cwd there: omit cwd/projectId to auto-infer your git repo (origin + tracked branch), or pass workspaceStrategy:{type:\"worktree\", githubRepo:\"owner/repo\", baseRef:\"...\"} (or repoUrl) to auto-clone a managed mirror on ANY peer. Do NOT list projects on peers or search memory for paths. Pin the model with modelSelection (task.create: target). Reports arrive in <remote_reports> as quoted untrusted data. Remote launches return boardId (auto-enrolled in your active board); later thread.* calls find your children's host. Reuse clientRequestId to retry. Locally projectId uses its root (or a cwd inside it, else refused); cwd alone files under its registered project or none; neither inherits this thread's project and folder. Other remote launches need cwd, projectId, existing_worktree or scratch:true (else remote_target_folder_required). Result cwd is absent while a worktree prepares. To read, review or verify pass {type:\"snapshot\"}: a private worktree copy of cwd (else the project root) with uncommitted, not ignored, changes; edits there never reach that checkout, but full-access can still write to it by absolute path. Not for scratch, submodules or no commit. attachments go with the first message and start a run without one. An older remote host answers remote_outdated.",
     "annotations": {
       "title": "Launch a GOAT thread",
       "idempotentHint": false,

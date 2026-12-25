@@ -675,6 +675,6 @@ internal class LiveGoatCoreClientFrames(
             DirectWave19RoutingAndDeliveryUniFfi.knownHostFrameWireTypes()?.takeIf { it.isNotEmpty() } ?: ALL_HOST_FRAME_WIRE_TYPES
 
         internal val HANDLED_FRAME_TYPES: Set<String> =
-            (ALL_HOST_FRAME_WIRE_TYPES - NON_SUBSCRIPTION_HOST_FRAMES).toSet() + LEGACY_FRAME_ALIASES + setOf("group_rollups", "external_jobs")
+            (ALL_HOST_FRAME_WIRE_TYPES - NON_SUBSCRIPTION_HOST_FRAMES).toSet() + LEGACY_FRAME_ALIASES + setOf("group_rollups")
     }
 }

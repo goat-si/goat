@@ -114,6 +114,7 @@ pub(super) async fn run_output_detailed(
     if args == ["--version"] {
         goat2_engine_api::cli::scrub_probe_credentials(&mut launch.env_set, &mut launch.env_remove);
     }
+    let is_status = args == ["auth", "status"];
     let timed_out = || {
         ProbeRunError::TimedOut(format!(
             "{} {} timed out",
@@ -122,7 +123,15 @@ pub(super) async fn run_output_detailed(
         ))
     };
     let deadline = tokio::time::Instant::now() + timeout;
-    let permit = if args == ["auth", "status"] {
+    if is_status {
+        closed_network::close_env(&mut launch.env_set);
+        let settings =
+            tokio::time::timeout_at(deadline, closed_network::settings_override(options))
+                .await
+                .map_err(|_| timed_out())?;
+        launch.args.splice(0..0, settings.into_iter().flatten());
+    }
+    let permit = if is_status {
         Some(
             rotation::acquire(options, deadline)
                 .await

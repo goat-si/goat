@@ -49,6 +49,8 @@ import type { DiffScope } from "./DiffScope.ts";
 import type { DirectMode } from "./DirectMode.ts";
 import type { EnvironmentThemeRecord } from "./EnvironmentThemeRecord.ts";
 import type { ExpectedPoolOwner } from "./ExpectedPoolOwner.ts";
+import type { ExternalJobId } from "./ExternalJobId.ts";
+import type { ExternalJobListState } from "./ExternalJobListState.ts";
 import type { FleetRoutingRequest } from "./FleetRoutingRequest.ts";
 import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
 import type { ForgeGithubAppAction } from "./ForgeGithubAppAction.ts";
@@ -1303,7 +1305,11 @@ contextMessages?: number, } | { "type": "subscribe_terminal", subId: string, ter
  * (another viewer or another client of the core resized it). A host that predates this
  * field ignores it and never sends them.
  */
-resizeNotifications?: boolean, } | { "type": "terminal_input", terminalId: string, data: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "subscribe_thread_groups", subId: string, } | { "type": "orchestration_change", reqId: string, clientRequestId: string, request: OrchestrationRequest, } | { "type": "browse_directory", reqId: string, clientRequestId: string, partialPath: string, cwd?: string,
+resizeNotifications?: boolean, } | { "type": "terminal_input", terminalId: string, data: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "subscribe_thread_groups", subId: string, } | { "type": "subscribe_external_jobs", subId: string, } | { "type": "external_job_list", reqId: string, state: ExternalJobListState, cursor?: string,
+/**
+ * 1..=[crate::EXTERNAL_JOB_PAGE_MAX]; absent means [crate::EXTERNAL_JOB_PAGE_DEFAULT].
+ */
+limit?: number, } | { "type": "external_job_detail", reqId: string, jobId: ExternalJobId, completedCursor?: string, } | { "type": "external_job_mark_read", reqId: string, clientRequestId: string, jobId: ExternalJobId, } | { "type": "external_job_stop_running", reqId: string, clientRequestId: string, jobId: ExternalJobId, } | { "type": "external_job_archive", reqId: string, clientRequestId: string, jobId: ExternalJobId, archived: boolean, } | { "type": "orchestration_change", reqId: string, clientRequestId: string, request: OrchestrationRequest, } | { "type": "browse_directory", reqId: string, clientRequestId: string, partialPath: string, cwd?: string,
 /**
  * Another machine of this fleet does the add (lane RP, mesh capability
  * `ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it.

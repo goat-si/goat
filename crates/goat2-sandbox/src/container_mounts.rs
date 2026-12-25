@@ -222,6 +222,17 @@ impl ContainerLifecycleGate {
 }
 
 fn validate_basic_path(path: &Path) -> Result<(), ContainerMountError> {
+    validate_path_text(path, path.is_absolute())
+}
+
+/// The target is a path in the container, which Windows hosts also write in the way of Unix.
+fn validate_target(path: &Path) -> Result<(), ContainerMountError> {
+    let unix = |raw: &str| raw.starts_with('/') && !raw.starts_with("//");
+    let absolute = path.is_absolute() || (cfg!(windows) && path.to_str().is_some_and(unix));
+    validate_path_text(path, absolute)
+}
+
+fn validate_path_text(path: &Path, absolute: bool) -> Result<(), ContainerMountError> {
     let Some(raw) = path.to_str() else {
         return Err(ContainerMountError::InvalidPath {
             path: path.to_path_buf(),
@@ -234,7 +245,7 @@ fn validate_basic_path(path: &Path) -> Result<(), ContainerMountError> {
             reason: "path must be non-empty and free of NUL bytes",
         });
     }
-    if !path.is_absolute() {
+    if !absolute {
         return Err(ContainerMountError::InvalidPath {
             path: path.to_path_buf(),
             reason: "path must be absolute",
@@ -342,12 +353,35 @@ fn open_nofollow_identity(source: &Path) -> Result<(bool, u64, u64), ContainerMo
     Ok((is_dir, stat.st_dev as u64, stat.st_ino as u64))
 }
 
+/// What the checks for Unix paths below refuse, for this computer: the system, a home folder and credentials.
+#[cfg(windows)]
+fn forbidden_windows_source(source: &Path) -> Option<&'static str> {
+    use crate::workspace_protect::contains;
+
+    let folder = |key: &str| {
+        let value = std::env::var_os(key).filter(|value| !value.is_empty())?;
+        Some(std::fs::canonicalize(&value).unwrap_or_else(|_| PathBuf::from(value)))
+    };
+    if folder("SystemRoot").is_some_and(|root| contains(&root, source) || contains(source, &root)) {
+        return Some("the Windows folder or a drive that holds it cannot be bind-mounted");
+    }
+    let home = folder("USERPROFILE")?;
+    if contains(source, &home) {
+        return Some("user home directory root cannot be bind-mounted");
+    }
+    let credentials = crate::credentials::windows_credential_targets_for_profile(&home);
+    let holds = |target: &Path| contains(target, source) || contains(source, target);
+    credentials.iter().any(|target| holds(&target.path)).then_some(
+        "host credential path or ancestor containing credentials is forbidden as a container bind-mount source",
+    )
+}
+
 fn validate_single_mount(
     spec: &ContainerBindMountSpec,
     canonical_allowed_roots: &[PathBuf],
 ) -> Result<VerifiedBindMount, ContainerMountError> {
     validate_basic_path(&spec.source)?;
-    validate_basic_path(&spec.target)?;
+    validate_target(&spec.target)?;
 
     if is_forbidden_socket_name(&spec.source) {
         return Err(ContainerMountError::ForbiddenSource {
@@ -395,6 +429,14 @@ fn validate_single_mount(
         return Err(ContainerMountError::ForbiddenSource {
             path: spec.source.clone(),
             reason: "canonical path resolves to a container runtime control socket",
+        });
+    }
+
+    #[cfg(windows)]
+    if let Some(reason) = forbidden_windows_source(&canonical_source) {
+        return Err(ContainerMountError::ForbiddenSource {
+            path: spec.source.clone(),
+            reason,
         });
     }
 

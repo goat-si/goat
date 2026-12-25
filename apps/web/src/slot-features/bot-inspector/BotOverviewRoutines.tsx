@@ -12,6 +12,7 @@ import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { shortTime } from "../../lib/format.ts";
 import * as P from "../../paper/parts.tsx";
 import { createHostRoutinesStore } from "../../settings/routines/hostAdapter.ts";
+import { isCompletedOneShot } from "./oneShotRoutine.ts";
 import { formatRoutineSchedule, type RoutineEntry, type RoutineLastRunStatus, type RoutinesStorePort } from "../../settings/routines/types.ts";
 import { ClockChromeIcon, PlusChromeIcon } from "../../bot-home/BotChromeChips.tsx";
 import { fillCopy, useBotHomeCopy, type BotHomeCopy } from "../../bot-home/copy.ts";
@@ -31,7 +32,7 @@ const DANGER = "var(--goat2-danger, #D83A3A)";
 
 type LoadState =
   | { readonly kind: "loading" }
-  | { readonly kind: "ready"; readonly routines: readonly RoutineEntry[] }
+  | { readonly kind: "ready"; readonly routines: readonly RoutineEntry[]; readonly timeZone: string | null }
   | { readonly kind: "unavailable" }
   | { readonly kind: "error"; readonly message: string | null };
 
@@ -164,6 +165,8 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
   const [load, setLoad] = useState<LoadState>({ kind: "loading" });
   const [reloadNonce, setReloadNonce] = useState(0);
   const [showAll, setShowAll] = useState(false);
+  // Completed one-time routines (oneShotRoutine.ts) fold away until asked for.
+  const [showDone, setShowDone] = useState(false);
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
   const [toggleErrors, setToggleErrors] = useState<ReadonlyMap<string, string>>(() => new Map());
   const open = connection === "open";
@@ -176,6 +179,7 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
     setPending(new Set());
     setToggleErrors(new Map());
     setShowAll(false);
+    setShowDone(false);
   }
   // Another bot: its own list starts collapsed, with no error left from this bot's rows.
   const [boundBot, setBoundBot] = useState(botThreadId);
@@ -183,6 +187,7 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
     setBoundBot(botThreadId);
     setToggleErrors(new Map());
     setShowAll(false);
+    setShowDone(false);
   }
   const storeRef = useLatestRef(store);
   const countRef = useLatestRef(onRoutineCount);
@@ -198,7 +203,7 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
         .then((result) => {
           if (!active) return;
           if (result.ok) {
-            setLoad({ kind: "ready", routines: result.routines });
+            setLoad({ kind: "ready", routines: result.routines, timeZone: result.timeZone ?? null });
             countRef.current?.(botOwnedRoutines(result.routines, botThreadId).length);
           } else if (result.kind === "unavailable") setLoad({ kind: "unavailable" });
           // A failed background refresh keeps the rows it already showed; the first load says what went wrong.
@@ -242,7 +247,7 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
       }
       setLoad((prev) =>
         prev.kind === "ready"
-          ? { kind: "ready", routines: prev.routines.map((item) => (item.id === routine.id ? (updated ?? { ...item, enabled }) : item)) }
+          ? { ...prev, routines: prev.routines.map((item) => (item.id === routine.id ? (updated ?? { ...item, enabled }) : item)) }
           : prev,
       );
     };
@@ -253,9 +258,13 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
   };
 
   const routines = load.kind === "ready" ? botOwnedRoutines(load.routines, botThreadId) : [];
-  const visible = showAll ? routines : routines.slice(0, BOT_ROUTINES_ROW_LIMIT);
-  const hiddenCount = routines.length - BOT_ROUTINES_ROW_LIMIT;
   const nowDate = now();
+  const timeZone = load.kind === "ready" ? load.timeZone : null;
+  // A row with a failed switch stays in view with its reason.
+  const done = routines.filter((routine) => !toggleErrors.has(routine.id) && isCompletedOneShot(routine, nowDate.getTime(), timeZone));
+  const current = routines.filter((routine) => !done.includes(routine));
+  const visible = showAll ? current : current.slice(0, BOT_ROUTINES_ROW_LIMIT);
+  const hiddenCount = current.length - BOT_ROUTINES_ROW_LIMIT;
 
   // No routines: only the way to make one, without a section around nothing (DESIGN.md 4.4).
   if (load.kind === "ready" && open && routines.length === 0) {
@@ -269,80 +278,88 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
     );
   }
 
+  const row = (routine: RoutineEntry) => {
+    const error = toggleErrors.get(routine.id) ?? null;
+    // Run result first, then the schedule cadence chip so both stay scannable in the 320 px panel.
+    const runLine = [routine.enabled ? null : copy.routinePaused, runText(routine, nowDate, copy)].filter((part): part is string => Boolean(part)).join(" · ");
+    const cadence = formatRoutineSchedule(routine.schedule, locale);
+    return (
+      <li key={routine.id} data-routine-row={routine.id} className="bh-group-item">
+        <div style={{ alignItems: "flex-start", display: "flex", gap: 10, minHeight: 36 }}>
+          <span style={{ paddingTop: 2 }}><RunGlyph status={routine.lastRunStatus} /></span>
+          <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4, minWidth: 0 }}>
+            <span
+              style={{ color: routine.enabled ? INK : MUTED, fontFamily: FONT, fontSize: 13, fontWeight: 500, lineHeight: "17px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+            >
+              {routine.title}
+            </span>
+            <span
+              data-routine-status=""
+              style={{
+                alignItems: "center",
+                display: "flex",
+                flexWrap: "wrap",
+                gap: 6,
+                minWidth: 0,
+              }}
+            >
+              <span
+                className="bh-tabular"
+                style={{
+                  color: routine.lastRunStatus === "failed" ? DANGER : MUTED,
+                  fontFamily: FONT,
+                  fontSize: 12,
+                  lineHeight: "16px",
+                  minWidth: 0,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {runLine}
+              </span>
+              {cadence ? (
+                <span className="bh-fact" data-routine-cadence="">
+                  <ClockChromeIcon size={11} />
+                  <span className="bh-fact-text">{cadence}</span>
+                </span>
+              ) : null}
+            </span>
+          </span>
+          <ScheduleSwitch
+            on={routine.enabled}
+            busy={pending.has(routine.id)}
+            disabled={!open}
+            label={fillCopy(copy.routineSwitchLabel, { title: routine.title })}
+            onToggle={() => toggle(routine)}
+          />
+        </div>
+        {error !== null ? (
+          <div role="alert" style={{ color: DANGER, fontFamily: FONT, fontSize: 12, lineHeight: "16px", paddingLeft: 24 }}>{error}</div>
+        ) : null}
+      </li>
+    );
+  };
+
   let body;
   if (load.kind === "ready" && routines.length > 0) {
     body = (
         <div className="bh-group-card">
           {!open ? <div data-routines-offline="" role="status" className="bh-group-status-bar">{copy.routinesOfflineSaved}</div> : null}
-          <ul data-routines-list="" className="bh-group-list">
-            {visible.map((routine) => {
-              const error = toggleErrors.get(routine.id) ?? null;
-              // Run result first, then the schedule cadence chip so both stay scannable in the 320 px panel.
-              const runLine = [routine.enabled ? null : copy.routinePaused, runText(routine, nowDate, copy)].filter((part): part is string => Boolean(part)).join(" · ");
-              const cadence = formatRoutineSchedule(routine.schedule, locale);
-              return (
-                <li key={routine.id} data-routine-row={routine.id} className="bh-group-item">
-                  <div style={{ alignItems: "flex-start", display: "flex", gap: 10, minHeight: 36 }}>
-                    <span style={{ paddingTop: 2 }}><RunGlyph status={routine.lastRunStatus} /></span>
-                    <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4, minWidth: 0 }}>
-                      <span
-                        style={{ color: routine.enabled ? INK : MUTED, fontFamily: FONT, fontSize: 13, fontWeight: 500, lineHeight: "17px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-                      >
-                        {routine.title}
-                      </span>
-                      <span
-                        data-routine-status=""
-                        style={{
-                          alignItems: "center",
-                          display: "flex",
-                          flexWrap: "wrap",
-                          gap: 6,
-                          minWidth: 0,
-                        }}
-                      >
-                        <span
-                          className="bh-tabular"
-                          style={{
-                            color: routine.lastRunStatus === "failed" ? DANGER : MUTED,
-                            fontFamily: FONT,
-                            fontSize: 12,
-                            lineHeight: "16px",
-                            minWidth: 0,
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {runLine}
-                        </span>
-                        {cadence ? (
-                          <span className="bh-fact" data-routine-cadence="">
-                            <ClockChromeIcon size={11} />
-                            <span className="bh-fact-text">{cadence}</span>
-                          </span>
-                        ) : null}
-                      </span>
-                    </span>
-                    <ScheduleSwitch
-                      on={routine.enabled}
-                      busy={pending.has(routine.id)}
-                      disabled={!open}
-                      label={fillCopy(copy.routineSwitchLabel, { title: routine.title })}
-                      onToggle={() => toggle(routine)}
-                    />
-                  </div>
-                  {error !== null ? (
-                    <div role="alert" style={{ color: DANGER, fontFamily: FONT, fontSize: 12, lineHeight: "16px", paddingLeft: 24 }}>{error}</div>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
+          {visible.length > 0 ? <ul data-routines-list="" className="bh-group-list">
+            {visible.map(row)}
+          </ul> : null}
           {hiddenCount > 0 ? (
             <button type="button" className="bh-group-footer" data-routines-more="" aria-expanded={showAll} onClick={() => setShowAll((v) => !v)}>
               {showAll ? copy.routinesShowLess : fillCopy(copy.routinesShowMore, { count: hiddenCount })}
             </button>
           ) : null}
+          {done.length > 0 ? (
+            <button type="button" className="bh-group-footer" data-routines-completed="" aria-expanded={showDone} onClick={() => setShowDone((v) => !v)}>
+              {fillCopy(copy.routinesCompleted, { count: done.length })}
+            </button>
+          ) : null}
+          {showDone && done.length > 0 ? <ul data-routines-completed-list="" className="bh-group-list">{done.map(row)}</ul> : null}
         </div>
       );
   } else if (!open && connection === "offline") {

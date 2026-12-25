@@ -1,5 +1,5 @@
 //! `HostFrame` variants, part 2 of 3: projects, providers, inbox, attention, settings, card/thread streams,
-//! mesh/phone hello, browser tab owners, agent cursor, streaming items/text and pages.
+//! mesh/phone hello, browser tab owners, agent cursor, streaming items/text and pages. First the phone push seal key.
 //! Each part appends its variants and passes them on; the last part calls `host_frame_enum!` in `subscribe.rs`.
 
 macro_rules! host_frame_cards_threads {
@@ -82,6 +82,25 @@ macro_rules! host_frame_cards_threads {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 has_more: Option<bool>,
+            },
+            /// This host's external jobs, for `subscribe_external_jobs`: sent on subscribe and after a job's counts,
+            /// title or state change (a burst sends one frame). Every frame replaces the one before it and holds no
+            /// child card.
+            ExternalJobs {
+                sub_id: String,
+                /// Jobs with a running or waiting thread, latest launch first, at most
+                /// [crate::EXTERNAL_JOBS_ACTIVE_MAX].
+                active: Vec<crate::ExternalJob>,
+                /// Every active job, also those `active` has no room for.
+                active_total: u32,
+                /// Jobs with nothing running or waiting and not archived (`external_job_list` with `past`).
+                past_total: u32,
+                /// Archived jobs with nothing running or waiting (`external_job_list` with `archived`).
+                archived_total: u32,
+                /// Jobs that changed since this subscription's last frame, or were removed: ask again for an open
+                /// `external_job_detail` or a loaded page that shows one. Empty on a subscription's first frame, which
+                /// says nothing about what changed before it: ask again for everything open then.
+                changed_job_ids: Vec<crate::ExternalJobId>,
             },
             Providers {
                 sub_id: String,
@@ -557,6 +576,18 @@ macro_rules! host_frame_cards_threads {
                 #[ts(optional, as = "Option<u64>")]
                 #[schemars(with = "u64")]
                 native_agents_from: Option<u64>,
+                /// The newest turn that finished, exactly as of `cursor` like the native history
+                /// ([crate::Fold::last_settled_turn_id]): a client that resumed from kept lines, or
+                /// got a truncated replay, knows it without older lines. Absent when no turn has
+                /// finished, when unknown, and on older hosts.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::RunId")]
+                last_settled_turn_id: Option<crate::RunId>,
                 /// Which rule chose where this host's fresh replay starts. A client keeping a thread's
                 /// lines across restarts stores the value with them and, when a later `thread_caught_up`
                 /// for a subscription it resumed from a cursor carries another value, drops those lines

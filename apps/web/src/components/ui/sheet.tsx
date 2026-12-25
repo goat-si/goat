@@ -1,6 +1,6 @@
 import { useGT } from "gt-react";
-import { Dialog as SheetPrimitive } from "~/popup/base-ui/dialog.ts";
-import { XIcon } from "~/components/solar";
+import { Dialog as SheetPrimitive } from "~/lib/base-ui/dialog.ts";
+import { XIcon } from "~/lib/solar";
 import type { CSSProperties } from "react";
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
