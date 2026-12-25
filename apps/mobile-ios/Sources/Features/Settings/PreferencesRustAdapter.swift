@@ -16,7 +16,7 @@ public struct RustClientPreferences: Sendable, Equatable {
     public var locale: String
 
     public static let defaults = RustClientPreferences(
-        theme: .system, agentVisibility: .ownedAgentsOnly, notificationPrivacy: .safeGeneric,
+        theme: .system, agentVisibility: .ownedAgentsOnly, notificationPrivacy: .fullPreview,
         compactDensity: false, hapticsEnabled: true, liveActivitiesEnabled: true,
         syncHostTheme: true, activeMachineID: nil, locale: "system"
     )

@@ -591,6 +591,7 @@ impl Inner {
                         prompt: Some(prompt.clone()),
                         reason,
                         options: Some(options),
+                        exact: false,
                     },
                 );
                 state.pending.insert(

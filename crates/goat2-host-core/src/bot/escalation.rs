@@ -483,6 +483,7 @@ pub fn open(
                         warning: None,
                     },
                 ]),
+                exact: false,
             },
         };
         let request = RequestOpened {

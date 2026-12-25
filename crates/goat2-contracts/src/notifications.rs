@@ -36,6 +36,17 @@ pub enum TurnCompleteNotificationMode {
     Always,
 }
 
+/// When this computer's alerts go to the person's phone ([HostNotificationSettings::phone_delivery]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PhoneDelivery {
+    /// Right away, also while the computer is on or in use.
+    #[default]
+    Always,
+    /// Alerts wait while the person uses this computer and go out once they step away.
+    WhenAway,
+}
+
 /// Which agents may produce notifications.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -112,15 +123,21 @@ pub struct HostNotificationSettings {
     /// Policy for finished-turn notifications across desktop and mobile.
     #[serde(default)]
     pub turn_complete_mode: TurnCompleteNotificationMode,
-    /// Only send non-urgent mobile pushes when the person is away from desktop (default `true`).
-    #[serde(default = "default_true")]
-    pub phone_only_when_away: bool,
+    /// When alerts go to the phone; absent means `always`. A host that knows this member always sends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub phone_delivery: Option<PhoneDelivery>,
+    /// The mirror of [Self::phone_delivery] for apps that predate it: true means `when_away`. A host always sends
+    /// it; an app that writes [Self::phone_delivery] writes both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub phone_only_when_away: Option<bool>,
     /// Seconds of desktop HID inactivity before treating the person as away (`5..=3600`).
     #[serde(default = "default_away_after_secs")]
     #[schemars(range(min = 5, max = 3600))]
     pub away_after_secs: u32,
     /// Seconds to hold a `needs_you` mobile push while a desktop window is actively focused
-    /// (`0..=300`, `0` disables holding).
+    /// (`0..=300`, `0` disables holding). Used only with `when_away`.
     #[serde(default = "default_held_escalation_secs")]
     #[schemars(range(min = 0, max = 300))]
     pub held_escalation_secs: u32,
@@ -128,8 +145,8 @@ pub struct HostNotificationSettings {
     #[serde(default = "default_true")]
     pub mute_exempt_needs_you: bool,
     /// When `true`, redact sensitive message body/snippet previews from outbound push alerts and
-    /// desktop notification banners, replacing them with a generic calm placeholder while keeping
-    /// thread routing and notification delivery intact (default `false`).
+    /// desktop notification banners while keeping thread routing and notification delivery intact
+    /// (default `false`). Phones get no text at all and word the alert themselves.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
     pub hide_previews: bool,
@@ -153,7 +170,8 @@ impl Default for HostNotificationSettings {
             agent_scope: None,
             quiet_hours: None,
             turn_complete_mode: TurnCompleteNotificationMode::default(),
-            phone_only_when_away: true,
+            phone_delivery: Some(PhoneDelivery::Always),
+            phone_only_when_away: Some(false),
             away_after_secs: DEFAULT_AWAY_AFTER_SECS,
             held_escalation_secs: DEFAULT_HELD_ESCALATION_SECS,
             mute_exempt_needs_you: true,
@@ -167,6 +185,41 @@ impl HostNotificationSettings {
         self.agent_scope.unwrap_or_default()
     }
 
+    pub fn phone_delivery(&self) -> PhoneDelivery {
+        self.phone_delivery.unwrap_or_default()
+    }
+
+    fn with_delivery(mut self, delivery: PhoneDelivery) -> Self {
+        self.phone_delivery = Some(delivery);
+        self.phone_only_when_away = Some(delivery == PhoneDelivery::WhenAway);
+        self
+    }
+
+    /// The settings as read from the settings file. A file from before [Self::phone_delivery] holds
+    /// `phoneOnlyWhenAway: true` whether or not the person ever chose it, so it reads as `always`.
+    pub fn loaded(self) -> Self {
+        let delivery = self.phone_delivery();
+        self.normalized().with_delivery(delivery)
+    }
+
+    /// An update from an app, against the settings it replaces. A pair that agrees is the app's choice. In a pair that
+    /// disagrees an older app changed the mirror it knows and passed the other member through, so the mirror wins.
+    /// An app that names neither leaves the delivery as it is.
+    pub fn following(self, current: &Self) -> Self {
+        let mirror = self.phone_only_when_away.map(|away| {
+            if away {
+                PhoneDelivery::WhenAway
+            } else {
+                PhoneDelivery::Always
+            }
+        });
+        let delivery = mirror
+            .or(self.phone_delivery)
+            .unwrap_or_else(|| current.phone_delivery());
+        self.normalized().with_delivery(delivery)
+    }
+
+    /// Bounds only: whether the delivery members were there is still visible afterwards.
     pub fn normalized(mut self) -> Self {
         self.quiet_hours = self.quiet_hours.map(QuietHoursSettings::normalized);
         self.away_after_secs = self
@@ -222,6 +275,68 @@ mod agent_scope_tests {
     }
 
     #[test]
+    fn a_file_from_before_phone_delivery_loads_as_always() {
+        for raw in [
+            r#"{"phoneOnlyWhenAway":true}"#,
+            r#"{"phoneOnlyWhenAway":false}"#,
+            "{}",
+        ] {
+            let read: HostNotificationSettings = serde_json::from_str(raw).unwrap();
+            let loaded = read.loaded();
+            assert_eq!(loaded.phone_delivery(), PhoneDelivery::Always, "{raw}");
+            let sent = serde_json::to_value(&loaded).unwrap();
+            assert_eq!(sent["phoneDelivery"], "always");
+            assert_eq!(sent["phoneOnlyWhenAway"], false);
+        }
+        let chosen: HostNotificationSettings =
+            serde_json::from_str(r#"{"phoneDelivery":"when_away","phoneOnlyWhenAway":true}"#)
+                .unwrap();
+        assert_eq!(chosen.loaded().phone_delivery(), PhoneDelivery::WhenAway);
+    }
+
+    #[test]
+    fn an_update_keeps_what_an_app_did_not_name_and_follows_an_older_apps_mirror() {
+        use PhoneDelivery::{Always, WhenAway};
+        let current = |delivery| HostNotificationSettings::default().with_delivery(delivery);
+        for (was, update, becomes) in [
+            // Neither member: unchanged.
+            (Always, "{}", Always),
+            (WhenAway, "{}", WhenAway),
+            // A new app writes both.
+            (
+                Always,
+                r#"{"phoneDelivery":"when_away","phoneOnlyWhenAway":true}"#,
+                WhenAway,
+            ),
+            (
+                WhenAway,
+                r#"{"phoneDelivery":"always","phoneOnlyWhenAway":false}"#,
+                Always,
+            ),
+            // An app from before the member.
+            (Always, r#"{"phoneOnlyWhenAway":true}"#, WhenAway),
+            (WhenAway, r#"{"phoneOnlyWhenAway":false}"#, Always),
+            // An older app passes on a member it does not know, stale or not.
+            (
+                WhenAway,
+                r#"{"phoneDelivery":"always","phoneOnlyWhenAway":true}"#,
+                WhenAway,
+            ),
+            (
+                WhenAway,
+                r#"{"phoneDelivery":"when_away","phoneOnlyWhenAway":false}"#,
+                Always,
+            ),
+            (Always, r#"{"phoneDelivery":"when_away"}"#, WhenAway),
+        ] {
+            let update_: HostNotificationSettings = serde_json::from_str(update).unwrap();
+            let next = update_.following(&current(was));
+            assert_eq!(next.phone_delivery(), becomes, "{was:?} + {update}");
+            assert_eq!(next.phone_only_when_away, Some(becomes == WhenAway));
+        }
+    }
+
+    #[test]
     fn hide_previews_defaults_false_omits_when_false_and_round_trips_true() {
         let old: HostNotificationSettings = serde_json::from_str("{}").unwrap();
         assert!(!old.hide_previews);
@@ -244,4 +359,23 @@ pub enum PhoneAlertKind {
     BotReply,
     TurnCompleted,
     TurnFailed,
+}
+
+crate::open_enum! {
+    /// What an alert is about beyond its [PhoneAlertKind]: the kind of a request, or why a run ended. The phone words
+    /// it in its own language. A phone treats a value it does not know as absent.
+    pub enum PhoneAlertDetail {
+    Approval => "approval",
+    Question => "question",
+    Decision => "decision",
+    Signin => "signin",
+    Secret => "secret",
+    Handoff => "handoff",
+    Resend => "resend",
+    UsageLimit => "usage_limit",
+    Auth => "auth",
+    Network => "network",
+    Crashed => "crashed",
+    Stalled => "stalled",
+    }
 }

@@ -115,6 +115,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     let heldFirstCards = HeldFirstCards()
     var subscriptionRetryDelaysNs: [UInt64] = [250_000_000, 500_000_000, 1_000_000_000]
 
+    /// Shows the least until the saved choice arrives at app start (SettingsNotificationPrivacySync).
     var notificationPrivacy: NotificationPrivacyMode = .safeGeneric
     var appearancePreference: AppearancePreference = .system
     var lastClearedLabel: String?, reviewedDiffKeys: Set<String> = []

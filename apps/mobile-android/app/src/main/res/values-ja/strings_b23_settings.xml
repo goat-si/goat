@@ -1108,7 +1108,8 @@
     <string name="b23_set_preview_scale">メッセージ、ラベル、見出しはこのサイズに合わせて拡大縮小されます。</string>
     <string name="b23_set_quiet_hours_desc">設定したサイレント時間中は緊急でない通知をミュートします。</string>
     <string name="b23_set_needs_you_desc">承認、質問、サインインコードは引き続き通知します。</string>
-    <string name="b23_set_only_away_desc">デスクトップで GOAT を使っている間はスマートフォンに通知しません。</string>
+    <string name="b23_set_only_away_desc">パソコンの起動中や使用中でも、モバイルに通知を送ります。</string>
+    <string name="b23_set_only_away_on_desc">パソコンの使用中は通知を保留し、離席すると送ります。</string>
     <string name="b23_set_hide_previews">通知のプレビューを隠す</string>
     <string name="b23_set_hide_previews_desc">プッシュ通知とデスクトップ通知でメッセージの抜粋を隠し、一般的なお知らせを表示します。</string>
     <string name="b23_set_themes_light">テーマ（ライト）</string>

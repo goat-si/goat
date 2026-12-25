@@ -58,6 +58,22 @@ pub fn consecutive_failures(recent_runs: &[LastRunRecord]) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
+/// Whether a firing that never started, the newest record, is news to the person. It is not when the firing before it
+/// never started either and nothing has succeeded since: that is a retry of a failure the phone already told. A run
+/// that did start is not enough, because one that was stopped, or cut off by a restart, failed without an alert.
+pub fn is_first_failed_start(recent_runs: &[LastRunRecord]) -> bool {
+    let Some(before) = recent_runs.get(1) else {
+        return true;
+    };
+    let told = before.thread_id.is_some()
+        && matches!(before.dispatch_status.as_str(), "failed" | "gate_failed");
+    // Older runs can end later than that firing. Both times have the same fixed format.
+    !told
+        || recent_runs
+            .iter()
+            .any(|run| run.status == "completed" && run.completed_at > before.completed_at)
+}
+
 /// Retry delay after `failures` consecutive failures: 2 min doubling, capped at 2 h.
 pub fn backoff_delay_ms(failures: u32) -> i64 {
     if failures == 0 {
@@ -143,4 +159,77 @@ pub fn run_carries_only_scheduled_inputs(lines: &[LogLine], run: &RunId) -> bool
         }
     }
     !carried.is_empty() && carried.iter().all(|id| scheduled.contains(id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(
+        thread: Option<&str>,
+        status: &str,
+        dispatch: &str,
+        ended: Option<&str>,
+    ) -> LastRunRecord {
+        LastRunRecord {
+            firing_id: "fire".to_owned(),
+            run_id: None,
+            thread_id: thread.map(str::to_owned),
+            status: status.to_owned(),
+            dispatch_status: dispatch.to_owned(),
+            requested_at: "2026-12-25T00:00:00.000Z".to_owned(),
+            dispatched_at: None,
+            completed_at: ended.map(|time| format!("2026-12-25T00:{time}:00.000Z")),
+            error: None,
+            notification_suppressed: None,
+            nothing_to_do: None,
+        }
+    }
+
+    #[test]
+    fn only_a_retry_of_a_failure_the_person_was_told_is_no_news() {
+        let t = Some("thr_1");
+        let now = run(t, "failed", "gate_failed", Some("30"));
+        let not_started = run(t, "failed", "failed", Some("20"));
+        for (name, older, news) in [
+            ("the first run ever", vec![], true),
+            ("a retry", vec![not_started.clone()], false),
+            (
+                "a failure without a thread rang nowhere",
+                vec![run(None, "failed", "failed", Some("20"))],
+                true,
+            ),
+            (
+                "a run that was stopped or cut off by a restart",
+                vec![run(t, "failed", "accepted", Some("20"))],
+                true,
+            ),
+            (
+                "after a success",
+                vec![run(t, "completed", "accepted", Some("20"))],
+                true,
+            ),
+            (
+                "the run before is still going",
+                vec![run(t, "running", "accepted", None), not_started.clone()],
+                true,
+            ),
+            (
+                "an older run succeeded after that failure",
+                vec![
+                    not_started.clone(),
+                    run(t, "completed", "accepted", Some("25")),
+                ],
+                true,
+            ),
+            (
+                "an older run succeeded before that failure",
+                vec![not_started, run(t, "completed", "accepted", Some("10"))],
+                false,
+            ),
+        ] {
+            let runs: Vec<_> = std::iter::once(now.clone()).chain(older).collect();
+            assert_eq!(is_first_failed_start(&runs), news, "{name}");
+        }
+    }
 }

@@ -119,10 +119,10 @@
     <string name="settings_suite_word_break">Перенос строк</string>
     <string name="settings_suite_quiet_hours">Тихие часы</string>
     <string name="settings_suite_needs_you_bypasses">Срочные запросы обходят тихие часы</string>
-    <string name="settings_suite_only_when_away">Уведомлять телефон только при отсутствии</string>
+    <string name="settings_suite_only_when_away">Уведомлять телефон, только когда меня нет рядом</string>
     <string name="settings_suite_delivery_quiet_hours">Доставка и тихие часы</string>
     <string name="settings_suite_finished_turns">Завершённые ходы</string>
-    <string name="settings_suite_desktop_grace">Пауза на компьютере перед телефоном</string>
+    <string name="settings_suite_desktop_grace">Пауза перед отправкой запросов</string>
     <string name="settings_suite_allow_notifications">Разрешить уведомления</string>
     <string name="settings_suite_send_test_notification">Отправить тестовое уведомление</string>
     <string name="settings_suite_open_system_notifications">Открыть системные настройки уведомлений</string>

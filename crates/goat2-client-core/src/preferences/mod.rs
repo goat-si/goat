@@ -5,8 +5,8 @@
 //! Security & privacy defaults:
 //! - [`AgentVisibilityScope::OwnedAgentsOnly`] by default so shared/workspace agent feeds stay
 //!   scoped to owned agents unless explicitly opted in.
-//! - [`NotificationPrivacyMode::SafeGeneric`] by default so lock-screen alerts never expose
-//!   prompts, code, or secrets (`B-18`).
+//! - [`NotificationPrivacyMode::FullPreview`] by default: an alert says what the agent said, with secrets removed.
+//!   The person can hide the content.
 
 mod store;
 
@@ -47,10 +47,10 @@ pub enum AgentVisibilityScope {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotificationPrivacyMode {
-    /// Content-free generic copy on lock screen; never leaks prompts, code, or titles (default).
-    #[default]
+    /// Content-free generic copy: the person hid the content.
     SafeGeneric,
-    /// Redacted preview text when explicitly opted in by the user.
+    /// The alert's own words, with secrets removed (default).
+    #[default]
     FullPreview,
 }
 
@@ -74,7 +74,7 @@ impl Default for ClientPreferences {
         Self {
             theme: ThemePreference::System,
             agent_visibility: AgentVisibilityScope::OwnedAgentsOnly,
-            notification_privacy: NotificationPrivacyMode::SafeGeneric,
+            notification_privacy: NotificationPrivacyMode::FullPreview,
             compact_density: false,
             haptics_enabled: true,
             active_machine_id: None,

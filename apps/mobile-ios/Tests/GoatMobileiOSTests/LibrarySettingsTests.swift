@@ -4,15 +4,15 @@ import XCTest
 
 final class LibrarySettingsTests: XCTestCase {
     @MainActor
-    func testNotificationPrivacyDefaultsToSafeGenericAndAppearanceUpdatesWorkspace() async {
+    func testNotificationPrivacyDefaultsToTheFullTextAndAppearanceUpdatesWorkspace() async {
         let client = PreviewGoatCoreClient()
         let libraryVM = LibraryViewModel()
 
         await libraryVM.load(using: client, identity: .preview)
 
         // Lock-screen default MUST strictly be safe_generic
-        XCTAssertEqual(libraryVM.notificationPrivacy, .safeGeneric)
-        XCTAssertEqual(libraryVM.notificationPrivacy.rawValue, "safe_generic")
+        XCTAssertEqual(libraryVM.notificationPrivacy, .fullPreview)
+        XCTAssertEqual(libraryVM.notificationPrivacy.rawValue, "full_preview")
 
         await libraryVM.updateNotificationPrivacy(.senderAndTitle, using: client)
         XCTAssertEqual(libraryVM.notificationPrivacy, .senderAndTitle)
