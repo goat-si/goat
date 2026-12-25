@@ -81,6 +81,6 @@
     <string name="b25_cache_compact">캐시가 만료되기 전에 압축</string>
     <string name="b25_cache_compact_description">1시간 캐시가 만료되기 직전에 오래 사용하지 않은 큰 대화를 압축해요.</string>
     <string name="b25_cache_minutes">캐시 %1$d분 유지</string>
-    <string name="b25_bot_chat_rename">채팅 이름 바꾸기</string>
-    <string name="b25_bot_chat_name">채팅 이름</string>
+    <string name="b25_bot_chat_rename">대화 이름 바꾸기</string>
+    <string name="b25_bot_chat_name">대화 이름</string>
 </resources>

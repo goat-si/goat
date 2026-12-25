@@ -195,7 +195,7 @@ internal object ThreadContextUsageCopy {
     fun meter(ko: Boolean = ComposerCopy.isKorean()): String = if (ko) "컨텍스트 사용량" else "Context usage"
     fun fork(ko: Boolean = ComposerCopy.isKorean()): String = if (ko) "압축 전 분기" else "Pre-compact fork"
     fun forkHint(ko: Boolean = ComposerCopy.isKorean()): String =
-        if (ko) "압축되기 전에 전체 컨텍스트로 새 스레드를 시작합니다."
+        if (ko) "압축되기 전에 전체 컨텍스트로 새 대화를 시작합니다."
         else "Start a new thread with the full context before it is compacted."
 
     fun usage(ko: Boolean = ComposerCopy.isKorean()): String = if (ko) "사용량" else "Usage"
