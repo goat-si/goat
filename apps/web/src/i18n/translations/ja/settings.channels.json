@@ -169,7 +169,7 @@
   "settings.channels.sidecars.error.tokenRequired": "新しい枠には Bearer トークンが必要です。",
   "settings.channels.sidecars.failedCredentials": "資格情報が拒否されました",
   "settings.channels.sidecars.lastError": "最後のエラー",
-  "settings.channels.sidecars.openDm": "Open DM",
+  "settings.channels.sidecars.openDm": "DM を開く",
   "settings.channels.sidecars.openDmLimited": "送信者が登録されている間、Open DM は効果がありません。登録された送信者だけを受け付けます。",
   "settings.channels.sidecars.openDmOff": "オフ",
   "settings.channels.sidecars.openDmOn": "Open DM オン",

@@ -13,8 +13,8 @@
   "toast.rollbackInProgress": "Ein Rollback läuft bereits.",
   "toast.rollbackTurnUnknown": "Der Ziel-Turn für diesen Checkpoint konnte nicht ermittelt werden.",
   "toast.saveFailed": "Das Speichern ist fehlgeschlagen.",
-  "toast.settingDeviceFailed": "Die Einstellungen konnten auf diesem Gerät nicht gespeichert werden. Versuchen Sie es erneut.",
+  "toast.settingDeviceFailed": "Die Einstellungen konnten auf diesem Gerät nicht gespeichert werden. Versuche es erneut.",
   "toast.settingMacFailed": "Auf diesem {machineNoun} konnte nicht gespeichert werden: {error}",
-  "toast.themeAppearanceHint": "Wechseln Sie unter „Einstellungen“ > „Darstellung“ zwischen „System“, „Hell“ und „Dunkel“.",
+  "toast.themeAppearanceHint": "Wechsle unter „Einstellungen“ > „Darstellung“ zwischen „System“, „Hell“ und „Dunkel“.",
   "toast.themeUnavailable": "Der Theme-Editor ist noch nicht verfügbar"
 }

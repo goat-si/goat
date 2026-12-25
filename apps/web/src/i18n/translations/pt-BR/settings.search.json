@@ -46,7 +46,7 @@
   "settings.search.diffLayout.description": "Mostra os diffs de código em uma visualização unificada empilhada ou dividida lado a lado.",
   "settings.search.diskUsage.description": "Espaço livre em disco e o espaço usado pelas pastas do GOAT.",
   "settings.search.diskUsage.title": "Uso do disco",
-  "settings.search.fleetAnalysis.description": "Inspecione threads em execução, carga de agentes e controles de host na frota.",
+  "settings.search.fleetAnalysis.description": "Inspecione conversas em execução, carga de agentes e controles de host na frota.",
   "settings.search.fleetAnalysis.title": "Análise da frota",
   "settings.search.fleetRouting.description": "Configure o roteamento proxy Tailscale, as regras de Managed Relay e o MCP remoto.",
   "settings.search.fleetRouting.title": "Proxy e roteamento Tailscale",
@@ -135,10 +135,10 @@
   "settings.search.wordWrap.description": "Quebra linhas longas em blocos de código, diffs e prévias de arquivos.",
   "settings.search.wordWrap.title": "Quebra de linha",
   "settings.search.worktreeCleanup.description": "Retenção e limpeza automática de worktrees de conversas inativas ou arquivadas.",
-  "settings.search.worktreeCleanup.title": "Limpeza das árvores de trabalho",
+  "settings.search.worktreeCleanup.title": "Limpeza dos worktrees",
   "settings.search.worktreeKeepLocal.description": "Protege worktrees com alterações não confirmadas contra limpeza automática.",
-  "settings.search.worktreeKeepLocal.title": "Manter as árvores de trabalho com alterações locais",
+  "settings.search.worktreeKeepLocal.title": "Manter os worktrees com alterações locais",
   "settings.search.worktreeLocation.description": "Caminho da pasta onde os worktrees das conversas são armazenados.",
-  "settings.search.worktreeLocation.title": "Localização das árvores de trabalho",
+  "settings.search.worktreeLocation.title": "Localização dos worktrees",
   "settings.search.writingStyle.description": "Estilo das mensagens de commit e dos textos de pull request que o GOAT escreve."
 }

@@ -3,11 +3,11 @@
   "fork.created": "Ответвление создано",
   "fork.failed": "Не удалось ответвить тред",
   "fork.forking": "Тред ответвляется…",
-  "fork.newWorktree": "Ответвить тред в новом worktree",
+  "fork.newWorktree": "Ответвить тред в новом рабочем дереве",
   "fork.noResult": "Хост не вернул ответвление.",
   "fork.open": "Открыть ответвление",
   "fork.outcomeUnknown": "Неизвестно, создано ли ответвление",
-  "fork.sameWorktree": "Ответвить тред в том же worktree",
+  "fork.sameWorktree": "Ответвить тред в том же рабочем дереве",
   "fork.stillForking": "Тред всё ещё ответвляется…",
   "fork.thread": "Ответвить тред"
 }

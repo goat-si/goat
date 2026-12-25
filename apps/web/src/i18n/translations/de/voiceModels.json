@@ -1,7 +1,7 @@
 {
   "voiceModels.cancelDownload": "Download abbrechen",
   "voiceModels.consentLocal": "Die Spracheingabe läuft auf diesem Gerät. Lade einmal ein Sprachmodell von Hugging Face herunter; danach funktioniert das Diktieren offline und deine Aufnahmen bleiben auf diesem Gerät.",
-  "voiceModels.consentRemote": "Die Spracheingabe läuft auf dem Rechner, mit dem diese App verbunden ist. Lade dort einmal ein Sprachmodell von Hugging Face herunter; deine Aufnahmen gehen nur an diesen Rechner.",
+  "voiceModels.consentRemote": "Die Spracheingabe läuft auf der Maschine, mit der diese App verbunden ist. Lade dort einmal ein Sprachmodell von Hugging Face herunter; deine Aufnahmen gehen nur an diese Maschine.",
   "voiceModels.download": "Herunterladen",
   "voiceModels.downloadedOnly": "Nur heruntergeladene",
   "voiceModels.downloading": "Wird heruntergeladen… {percent} % · {done} von {total} MB",

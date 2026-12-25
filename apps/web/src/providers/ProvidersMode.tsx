@@ -261,11 +261,11 @@ function ProvidersSidebar({
   );
   return (
     <nav aria-label={tr("providers.sidebar.title")} data-providers-sidebar="" data-settings-ld-list="" style={{ borderRight: "1px solid var(--goat2-border, #ECECEC)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, gap: 2, paddingBottom: 8, paddingInline: 8, paddingTop: 10, width: 280, minHeight: 0 }}>
-      <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between", paddingBottom: 8, paddingInline: 8, paddingTop: 4 }}>
-        <div style={text(13, INK, 600)}>{tr("providers.sidebar.title")}</div>
+      <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", justifyContent: "space-between", paddingBottom: 8, paddingInline: 8, paddingTop: 4 }}>
+        <div style={{ ...text(13, INK, 600), flexShrink: 0 }}>{tr("providers.sidebar.title")}</div>
         {/* The check status is text beside the button, so the button's name ("Check all providers again") is all a
             person sees on it (WCAG 2.5.3 Label in Name); the icon button keeps a 24px target (2.5.8). */}
-        <div style={{ alignItems: "center", display: "flex", gap: 2 }}>
+        <div style={{ alignItems: "center", display: "flex", gap: 2, marginInlineStart: "auto" }}>
           <span data-providers-check-status="" style={text(11, act.error ? "var(--goat2-danger, #D83A3A)" : FAINT)}>{act.busy ? tr("providers.action.checking") : act.error ? tr("providers.sidebar.checkFailed") : checkedAt ? tr("providers.sidebar.checkedAgo", { ago: ago(checkedAt, now) }) : ""}</span>
           <HintTooltip label={act.error ? localizeHostError(act.error) : tr("providers.sidebar.checkAll")} describe={Boolean(act.error)}>
             <button type="button" aria-label={tr("providers.sidebar.checkAll")} disabled={act.busy !== null}

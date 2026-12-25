@@ -17,7 +17,7 @@
   "settings.permissions.linux.notifications.description": "Linux デスクトップ環境の設定でデスクトップ通知の権限を管理します。",
   "settings.permissions.linux.subtitle": "Linux のデスクトップ権限は AT-SPI アクセシビリティ、ディスプレイサーバー（X11 または Wayland ポータル）、デスクトップ環境の設定に依存します。下のコマンドをコピーして設定してください。",
   "settings.permissions.macRecoveryHint": "「許可しない」を選んだ場合やアプリ更新後は、システム設定で GOAT のスイッチを一度オフにしてからオンにし、macOS が再起動を求めたらアプリを開き直してください。",
-  "settings.permissions.notification.system": "このコンピュータの通知設定で設定します",
+  "settings.permissions.notification.system": "このコンピューターの通知設定で設定します",
   "settings.permissions.openGuide": "ガイドを開く",
   "settings.permissions.openGuideAria": "{permission} のガイドを開く",
   "settings.permissions.openSettings": "システム設定を開く",

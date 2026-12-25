@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import {
   checkWebI18n,
   compareCatalog,
+  missingLiftedTranslations,
   referencedKeys,
   runtimeLocales,
   untranslatableGtStrings,
@@ -68,7 +69,7 @@ test("the GOAT 2 web catalogs cover GOAT 1's 9 languages with zero missing keys"
   assert.deepEqual(report.problems, []);
 });
 
-// GOAT 2 seam text sent to GOAT 1's gt-react that GOAT 1's catalog lacks stays English in every language. The cap only
+// Text sent to GOAT 1's gt-react that GOAT 1's catalog lacks stays English in every language. The cap only
 // goes down: lower it when you move such text to the GOAT 2 catalog, never raise it.
 const UNTRANSLATABLE_GT_CEILING = 0;
 test("gt-react text GOAT 1's catalog cannot translate is found in every quote and element form", () => {
@@ -92,13 +93,17 @@ test("gt-react text GOAT 1's catalog cannot translate is found in every quote an
   ]);
 });
 
-test("GOAT 2 seam text sent to gt-react without a GOAT 1 translation only shrinks", () => {
+test("text sent to gt-react without a GOAT 1 translation only shrinks, in lifted and seam files alike", () => {
   const found = untranslatableGtStrings(repoRoot);
   assert.ok(
     found.length <= UNTRANSLATABLE_GT_CEILING,
     found.length + " > " + UNTRANSLATABLE_GT_CEILING + "; move the new text to the GOAT 2 catalog (webT):\n" +
       found.map((entry) => entry.file + ": " + entry.text).join("\n"),
   );
+});
+
+test("the lifted catalogs cover GOAT 1's 9 languages with zero missing entries", () => {
+  assert.deepEqual(missingLiftedTranslations(repoRoot, ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"]), []);
 });
 
 // The owner's Korean uses one word per concept across the catalog (lane goat2_ts_p6_i18n_sweep): \uD504\uB85C\uBC14\uC774\uB354 for

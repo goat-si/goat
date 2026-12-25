@@ -11,7 +11,7 @@
   "terminals.launcher.noFolders": "Noch keine Ordner. Starte zuerst einen Chat in einem Projekt: Terminals öffnen sich im Ordner eines Chats.",
   "terminals.launcher.noMatch": "Nichts gefunden.",
   "terminals.launcher.running": "Laufende Terminals",
-  "terminals.launcher.search": "Terminals, Ordner und Rechner suchen",
+  "terminals.launcher.search": "Terminals, Ordner und Maschinen suchen",
   "terminals.launcher.title": "Terminal öffnen",
   "terminals.list.aria": "Terminals",
   "terminals.list.empty": "Noch keine Terminals. Öffne eines mit Neues Terminal ({shortcut}).",

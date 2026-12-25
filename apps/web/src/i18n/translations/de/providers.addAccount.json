@@ -13,7 +13,7 @@
   "providers.addAccount.name": "Kontoname",
   "providers.addAccount.namePlaceholder": "Arbeit",
   "providers.addAccount.nameTaken": "Ein anderes Konto hat diesen Namen bereits.",
-  "providers.addAccount.onMachine": "Rechner: {machine}",
+  "providers.addAccount.onMachine": "Maschine: {machine}",
   "providers.addAccount.privateHint": "Wenn der Browser schon bei einem anderen Konto angemeldet ist, öffne den kopierten Link in einem privaten Fenster. Beim Abbrechen wird nichts hinzugefügt.",
   "providers.addAccount.readyTitle": "{account} ist bereit",
   "providers.addAccount.signInTitle": "Bei {account} anmelden",

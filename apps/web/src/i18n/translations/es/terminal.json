@@ -4,5 +4,5 @@
   "terminal.providerLinkFailed": "No se pudo abrir el enlace del proveedor.",
   "terminal.providerLoadFailed": "No se pudo cargar el terminal de inicio de sesión. Cancele y vuelva a intentar iniciar sesión.",
   "terminal.providerSignIn": "Terminal de inicio de sesión del proveedor",
-  "terminal.waitingHost": "Esperando al anfitrión..."
+  "terminal.waitingHost": "Esperando al host…"
 }

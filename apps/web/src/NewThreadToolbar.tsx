@@ -23,18 +23,19 @@ import { NewThreadFolderPicker } from "./NewThreadFolderPicker";
 import { useExecutionMachine } from "./executionMachine.tsx";
 import { useOptionalHostClient } from "./host/HostProvider.tsx";
 import { setGoat2RefsClient } from "./state/vcs";
-import { useWebT } from "./i18n/index.ts";
+import { useWebLocale, useWebT } from "./i18n/index.ts";
 import { CloudControlSlot } from "./cloud-agents/CloudSlots.tsx";
 
 function NewThreadToolbarContent({ hasHostClient, hasMachinePicker, trailing, supportsAdditionalFolders }: { readonly hasHostClient: boolean; readonly hasMachinePicker: boolean; readonly trailing?: ReactNode; readonly supportsAdditionalFolders: boolean }) {
   const draft = useNewThreadDraft();
   const t = useWebT();
+  const locale = useWebLocale();
   const project = newThreadProject(draft);
   const missingProject = !draft.namedWorkspace && draft.projectId !== GOAT2_SCRATCH_PROJECT_ID && draft.hostProjects.some((p) =>
     !p.archivedAt && !p.deletedAt && (draft.projectId === p.id || (draft.projectId === null && project.id === GOAT2_SCRATCH_PROJECT_ID)),
   ) && (draft.projectId === null || !listedProjects().some((p) => p.id === draft.projectId));
   const environments: ReadonlyArray<EnvironmentOption> = [
-    { environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make(project.id), label: localMachineLabel(), isPrimary: true, machine: "laptop" },
+    { environmentId: GOAT2_ENVIRONMENT_ID, projectId: ProjectId.make(project.id), label: localMachineLabel(undefined, locale), isPrimary: true, machine: "laptop" },
   ];
   const remoteOffersWorktree = draft.machine !== null && project.id !== GOAT2_SCRATCH_PROJECT_ID && draft.worktreeProjectIds.includes(project.id);
   const showGitControls = !draft.machine && !draft.namedWorkspace && project.id !== GOAT2_SCRATCH_PROJECT_ID;

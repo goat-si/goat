@@ -1,7 +1,7 @@
 {
   "voiceModels.cancelDownload": "Cancelar descarga",
   "voiceModels.consentLocal": "La entrada de voz funciona en este dispositivo. Descarga una vez un modelo de voz de Hugging Face; después, el dictado funciona sin conexión y tus grabaciones se quedan en este dispositivo.",
-  "voiceModels.consentRemote": "La entrada de voz funciona en la máquina a la que está conectada esta app. Descarga allí una vez un modelo de voz de Hugging Face; tus grabaciones solo van a esa máquina.",
+  "voiceModels.consentRemote": "La entrada de voz funciona en el equipo al que está conectada esta app. Descarga allí una vez un modelo de voz de Hugging Face; tus grabaciones solo van a ese equipo.",
   "voiceModels.download": "Descargar",
   "voiceModels.downloadedOnly": "Solo descargados",
   "voiceModels.downloading": "Descargando… {percent} % · {done} de {total} MB",

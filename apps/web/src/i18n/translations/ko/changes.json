@@ -12,7 +12,7 @@
   "changes.hunks.reapplied": "헌크를 복원했습니다",
   "changes.hunks.reapply": "복원",
   "changes.hunks.revert": "되돌리기",
-  "changes.hunks.revertWarning": "되돌리면 이 변경이 작업 트리에서 제거됩니다. 바로 실행 취소할 수 있습니다.",
+  "changes.hunks.revertWarning": "되돌리면 이 변경이 워크트리에서 제거됩니다. 바로 실행 취소할 수 있습니다.",
   "changes.hunks.reverted": "헌크를 되돌렸습니다",
   "changes.hunks.showWhitespace": "공백 변경 표시",
   "changes.hunks.stage": "스테이지",

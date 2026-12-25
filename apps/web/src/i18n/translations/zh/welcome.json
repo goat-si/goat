@@ -33,7 +33,7 @@
   "welcome.flow.tailscaleOffContinue": "现在可以继续使用这台电脑。支持添加设备后，开启 Tailscale 即可通过专用网络连接其他设备。",
   "welcome.flow.thisMachine": "此设备：{name}",
   "welcome.preferences.continue": "继续",
-  "welcome.preferences.fullAccess": "新会话默认拥有完全访问权限。可在输入框的访问权限控件中更改。",
+  "welcome.preferences.fullAccess": "新线程默认拥有完全访问权限。可在输入框的访问权限控件中更改。",
   "welcome.preferences.loading": "正在加载记忆共享设置…",
   "welcome.preferences.memory": "跨设备共享记忆",
   "welcome.preferences.memoryDescription": "将此设备的记忆与已连接的设备同步。这不会开启或关闭记忆功能。",

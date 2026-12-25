@@ -169,7 +169,7 @@
   "settings.channels.sidecars.error.tokenRequired": "Un token Bearer es obligatorio para una ranura nueva.",
   "settings.channels.sidecars.failedCredentials": "Credenciales rechazadas",
   "settings.channels.sidecars.lastError": "Último error",
-  "settings.channels.sidecars.openDm": "Open DM",
+  "settings.channels.sidecars.openDm": "Abrir mensaje directo",
   "settings.channels.sidecars.openDmLimited": "Open DM no tiene efecto mientras haya remitentes en la lista. Solo se aceptan los remitentes de la lista.",
   "settings.channels.sidecars.openDmOff": "Desactivado",
   "settings.channels.sidecars.openDmOn": "Open DM activado",

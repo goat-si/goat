@@ -26,7 +26,7 @@
   "onboardingDiag.interrupted_or_missing_cli.title": "セットアップが中断されたか必要なCLIが見つかりません",
   "onboardingDiag.local_network_denied.guidance": "近くのコンピューターを検出してペアリングできるよう、システム設定でGOATのローカルネットワーク権限を許可してください。",
   "onboardingDiag.local_network_denied.title": "ローカルネットワーク権限がオフです",
-  "onboardingDiag.machine_unlisted.guidance": "このコンピュータはこのフォンを認識しなくなりました。設定 › マシン › 接続できるデバイス › デバイスをペアリング から再度ペアリングしてください。",
+  "onboardingDiag.machine_unlisted.guidance": "このコンピューターはこのフォンを認識しなくなりました。設定 › マシン › 接続できるデバイス › デバイスをペアリング から再度ペアリングしてください。",
   "onboardingDiag.machine_unlisted.title": "マシンから削除されました",
   "onboardingDiag.non_solo_mesh_conflict.guidance": "新しいメッシュに参加する前に、設定 > マシンから現在のメッシュを離脱してください。",
   "onboardingDiag.non_solo_mesh_conflict.title": "このマシンはすでに別のメッシュに参加しています",
