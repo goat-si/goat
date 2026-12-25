@@ -243,6 +243,8 @@ struct BreakerTable {
 struct BreakerInner {
     config: CircuitBreakerConfig,
     table: Mutex<BreakerTable>,
+    /// Repeated identical inputs that were refused before anything ran, for every tool.
+    input_loops: goat2_host_kit::harness::ToolInputLoops,
 }
 
 /// Thread-safe, bounded, sliding-window circuit breaker keyed by `(provider, tool)`.
@@ -281,6 +283,7 @@ impl McpCircuitBreaker {
                     evictions: 0,
                     rejections: 0,
                 }),
+                input_loops: Default::default(),
             }),
         }
     }
@@ -288,6 +291,10 @@ impl McpCircuitBreaker {
     /// Create a circuit breaker with [`CircuitBreakerConfig::default`].
     pub fn with_default_config() -> Self {
         Self::from_config(CircuitBreakerConfig::default())
+    }
+
+    pub(super) fn input_loops(&self) -> &goat2_host_kit::harness::ToolInputLoops {
+        &self.inner.input_loops
     }
 
     /// Return the immutable configuration of this breaker.

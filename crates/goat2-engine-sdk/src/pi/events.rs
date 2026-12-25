@@ -46,6 +46,8 @@ pub(super) struct Translator {
     session_pending: HashSet<String>,
     compaction: Option<String>,
     interrupted: bool,
+    /// The turn already showed text or finished a tool.
+    progress: bool,
     failure: Option<String>,
     finished: bool,
     retry: Option<(ProviderRetry, String)>,
@@ -311,6 +313,7 @@ impl Translator {
             session_pending: HashSet::new(),
             compaction: None,
             interrupted: false,
+            progress: false,
             failure: None,
             finished: false,
             retry: None,
@@ -346,6 +349,7 @@ impl Translator {
         self.command_output_bytes.clear();
         self.compaction = None;
         self.interrupted = false;
+        self.progress = false;
         self.failure = None;
         self.finished = false;
         self.retry = None;
@@ -539,5 +543,7 @@ mod redact;
 mod requests;
 #[cfg(test)]
 mod retry_tests;
+#[cfg(test)]
+mod schema_failure_tests;
 pub(super) use requests::{MHC_ALLOW_ONCE, MHC_DENY};
 mod translate;

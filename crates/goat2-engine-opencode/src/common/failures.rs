@@ -1,5 +1,6 @@
 //! Safe failure classification and timezone-safe reset timestamp parsing.
 use chrono::{DateTime, SecondsFormat, Utc};
+use goat2_engine_api::{is_schema_enforcement_failure, names_schema_enforcement_failure};
 use regex::Regex;
 use serde_json::Value;
 use std::sync::OnceLock;
@@ -11,6 +12,8 @@ pub(crate) enum FailureCategory {
     UsageLimit,
     Billing,
     ModelNotFound,
+    /// The answer could not satisfy its output schema.
+    SchemaEnforcement,
 }
 /// apps/engine-helper/src/failures.ts:53: fields used only for classification.
 #[derive(Default)]
@@ -186,6 +189,9 @@ fn extract_reset_at_from_value_depth(value: &Value, depth: u8) -> Option<String>
 pub(crate) fn failure_category(signal: &FailureSignal<'_>) -> Option<FailureCategory> {
     let text = bounded_prefix(signal.text.unwrap_or(""));
     let p = patterns();
+    if signal.kind.is_some_and(is_schema_enforcement_failure) {
+        return Some(FailureCategory::SchemaEnforcement);
+    }
     if matches!(signal.status, Some(401 | 403))
         || matches!(
             signal.name,
@@ -220,6 +226,9 @@ pub(crate) fn failure_category(signal: &FailureSignal<'_>) -> Option<FailureCate
     {
         return Some(FailureCategory::UsageLimit);
     }
+    if names_schema_enforcement_failure(&text) {
+        return Some(FailureCategory::SchemaEnforcement);
+    }
     if matches(&p[3], &text) {
         return Some(FailureCategory::ModelNotFound);
     }
@@ -245,7 +254,7 @@ pub(crate) fn account_signal(
                 signal.code = Some(AccountErrorCode::UsageLimit);
             }
             FailureCategory::UsageLimit => {}
-            FailureCategory::ModelNotFound => return None,
+            FailureCategory::ModelNotFound | FailureCategory::SchemaEnforcement => return None,
         }
     }
     Some(signal.with_reset_at(reset_at))
@@ -275,6 +284,11 @@ pub(crate) fn safe_failure(
         FailureCategory::ModelNotFound => (
             format!("{engine} stopped: the selected model was not found."),
             "provider_error",
+            false,
+        ),
+        FailureCategory::SchemaEnforcement => (
+            goat2_engine_api::schema_failure_message(engine, false),
+            super::step_end::SCHEMA_CLASS,
             false,
         ),
     }

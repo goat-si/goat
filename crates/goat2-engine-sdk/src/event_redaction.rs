@@ -487,6 +487,10 @@ impl EngineEventRedactor {
         text: String,
         out: &mut Vec<EngineEvent>,
     ) {
+        if is_sign_of_life(stream_kind.as_ref(), &text) {
+            emit_delta(turn_id, item_id, stream_kind, text, out);
+            return;
+        }
         let needles = self.redaction.tool_redaction.needles();
         if needles.is_empty() {
             let scrubbed = self.redaction.scrub_text(&text);
@@ -547,6 +551,12 @@ impl EngineEventRedactor {
             emit_delta(turn_id, item_id, stream_kind, emit_text, out);
         }
     }
+}
+
+/// An empty reasoning delta carries nothing to redact and shows that the model still thinks. Text
+/// that is held back stays held.
+pub(crate) fn is_sign_of_life(kind: Option<&ContentStreamKind>, text: &str) -> bool {
+    text.is_empty() && kind == Some(&ContentStreamKind::ReasoningText)
 }
 
 fn emit_delta(
@@ -619,6 +629,42 @@ mod tests {
             .collect();
         assert!(!text.contains(secret));
         assert!(text.contains("[redacted]"));
+    }
+
+    /// Muse and OpenCode both send their stream through this redactor.
+    #[test]
+    fn an_empty_reasoning_delta_passes_and_keeps_held_text() {
+        let secret = "random-server-password-12345";
+        for redaction in [
+            EngineRedaction::default(),
+            EngineRedaction::default().with_extra_secrets([secret]),
+        ] {
+            let mut redactor = EngineEventRedactor::new(Arc::new(redaction));
+            let reasoning = |text: &str| EngineEvent::ContentDelta {
+                turn_id: "turn".into(),
+                item_id: "item".into(),
+                stream_kind: ContentStreamKind::ReasoningText,
+                text: text.into(),
+            };
+            assert_eq!(redactor.apply(reasoning("")), vec![reasoning("")]);
+            let mut out = redactor.apply(reasoning("random-server-"));
+            out.extend(redactor.apply(reasoning("")));
+            out.extend(redactor.apply(reasoning("password-1234 no")));
+            let text: String = out
+                .iter()
+                .map(|event| match event {
+                    EngineEvent::ContentDelta { text, .. } => text.as_str(),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            assert_eq!(text, "random-server-password-1234 no");
+            let empty = EngineEvent::TextDelta {
+                turn_id: "turn".into(),
+                item_id: "text".into(),
+                text: String::new(),
+            };
+            assert!(redactor.apply(empty).is_empty(), "only reasoning says so");
+        }
     }
 
     #[test]

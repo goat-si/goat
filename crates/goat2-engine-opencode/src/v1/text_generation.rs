@@ -3,6 +3,7 @@
 use crate::{
     common::{
         failures::{FailureCategory, FailureSignal, failure_category, safe_failure},
+        step_end::{StepFailure, error_names_schema_failure},
         text_generation::parse_json_reply,
     },
     runtime::http::Request,
@@ -99,6 +100,22 @@ impl Drop for Scratch {
 
 /// Port of `apps/engine-helper/src/engines/opencode/textGeneration.ts:94-219`.
 pub(crate) async fn generate(params: TextParams) -> Result<Value, EngineError> {
+    let timeout = if params.timeout.is_zero() {
+        Duration::from_secs(180)
+    } else {
+        params.timeout
+    };
+    goat2_engine_api::retry_schema_failures(timeout, |timeout| {
+        attempt(TextParams {
+            timeout,
+            ..params.clone()
+        })
+    })
+    .await
+}
+
+/// One generation within `params.timeout`, its server and session gone when it returns.
+async fn attempt(params: TextParams) -> Result<Value, EngineError> {
     let model = params.model.trim();
     let Some((provider, model_id)) = model
         .split_once('/')
@@ -109,11 +126,6 @@ pub(crate) async fn generate(params: TextParams) -> Result<Value, EngineError> {
         ));
     };
     let scratch = Scratch::create()?;
-    let deadline = if params.timeout.is_zero() {
-        Duration::from_secs(180)
-    } else {
-        params.timeout
-    };
     let timed = async {
         let server = super::server::open(
             scratch.0.clone(),
@@ -184,13 +196,19 @@ pub(crate) async fn generate(params: TextParams) -> Result<Value, EngineError> {
         cleanup.finish().await;
         result
     };
-    tokio::time::timeout(deadline, timed)
+    tokio::time::timeout(params.timeout, timed)
         .await
         .unwrap_or_else(|_| {
             Err(EngineError::Transport(
                 "OpenCode text generation timed out.".into(),
             ))
         })
+}
+
+fn schema_failed() -> EngineError {
+    EngineError::SchemaEnforcement {
+        message: goat2_engine_api::schema_generation_message("OpenCode"),
+    }
 }
 
 fn decode_reply(reply: Value) -> Result<Value, EngineError> {
@@ -208,6 +226,9 @@ fn decode_reply(reply: Value) -> Result<Value, EngineError> {
         .pointer("/info/error")
         .filter(|value| value.is_object())
     {
+        if error_names_schema_failure(error) {
+            return Err(schema_failed());
+        }
         let status = error
             .pointer("/data/statusCode")
             .and_then(Value::as_u64)
@@ -230,6 +251,7 @@ fn decode_reply(reply: Value) -> Result<Value, EngineError> {
                     reason: RefusalReason::Quota,
                     message,
                 },
+                FailureCategory::SchemaEnforcement => schema_failed(),
                 _ => EngineError::Transport(message),
             });
         }
@@ -243,6 +265,23 @@ fn decode_reply(reply: Value) -> Result<Value, EngineError> {
                 .unwrap_or_else(|| "OpenCode could not generate the text.".into()),
         };
         return Err(EngineError::Transport(message));
+    }
+    let last_step = parts
+        .into_iter()
+        .flatten()
+        .rfind(|part| part.get("type").and_then(Value::as_str) == Some("step-finish"))
+        .and_then(|part| {
+            let field = |key: &str| part.get(key).and_then(Value::as_str);
+            StepFailure::of(field("reason"), field("rawFinish"))
+        });
+    match last_step {
+        Some(StepFailure::Schema) => return Err(schema_failed()),
+        Some(StepFailure::Error) => {
+            return Err(EngineError::Transport(
+                "OpenCode could not generate the text.".into(),
+            ));
+        }
+        None => {}
     }
     let text = parts
         .into_iter()
