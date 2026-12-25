@@ -93,7 +93,7 @@ final class Build33StartFolderTests: XCTestCase {
     func testNoProjectSendsNeitherAProjectNorAFolder() throws {
         let home = try params("goat2-folder:~", cwd: "~")
         XCTAssertNil(home["projectId"])
-        XCTAssertNil(home["cwd"], "the host would look for a folder that is called ~")
+        XCTAssertNil(home["cwd"], "the host starts at home without one")
     }
 
     func testAProjectAndAWorktreeAreSentAsBefore() throws {
@@ -175,6 +175,39 @@ final class Build33StartFolderTests: XCTestCase {
         XCTAssertEqual(start["text"] as? String, "Go")
     }
 
+    /// The computer may have started it already. It refuses a repeated request whose contents changed.
+    func testAQueuedStartWithoutTheIDIsRepeatedWordForWord() async throws {
+        let (client, bridge) = makeClient()
+        let payload = LiveGoatCoreClientProjections.encodeJSON(["kind": "user", "text": "Go", "cwd": "~", "workspaceStrategy": ["type": "root"]])
+        _ = try bridge.enqueueOutbox(
+            entryID: LiveGoatCoreClient.newThreadOutboxEntryID(messageId: "old"), clientRequestID: "cmd-old", environmentID: Self.env, scopeID: "thr-old",
+            kind: .threadMessage, payloadJSON: payload, attachmentPaths: []
+        )
+        await client.drainPendingOutbox(environmentID: Self.env)
+        XCTAssertEqual(starts(bridge).first?["cwd"] as? String, "~")
+    }
+
+    /// A phone without the right to read folders can still start in one. The computer expands `~` itself.
+    func testAPhoneThatMayNotReadFoldersSendsThePathAsItIs() async throws {
+        let (client, bridge) = makeClient()
+        bridge.rpcStructuredResponder = { method, _ in
+            method == "browse_directory" ? (false, nil, "not_authorized", "") : (true, #"{"threadId":"thr-new"}"#, nil, nil)
+        }
+        _ = try await client.enqueueNewThread(request("goat2-folder:~/cli-jaw", cwd: "~/cli-jaw"))
+        XCTAssertNil(starts(bridge).first?["projectId"])
+        XCTAssertEqual(starts(bridge).first?["cwd"] as? String, "~/cli-jaw")
+    }
+
+    func testABusyComputerDoesNotFailAQueuedTaskForGood() async throws {
+        let (client, bridge) = makeClient()
+        bridge.rpcStructuredResponder = { _, _ in (false, nil, "internal", "The host is busy.") }
+        let params: [String: Any] = ["cwd": "~/cli-jaw"]
+        do {
+            _ = try await client.placedStart(params, transportEnvironmentID: Self.env)
+            XCTFail("no failure")
+        } catch { XCTAssertFalse(LiveGoatCoreClient.isPermanentOutboxDrainError(error), "\(error)") }
+    }
+
     // MARK: - Another computer, reached through this one
 
     private func fleetRequest(_ folder: String) -> NewTaskFleetStartRequest {
@@ -194,14 +227,13 @@ final class Build33StartFolderTests: XCTestCase {
         XCTAssertEqual((start["machine"] as? [String: Any])?["nodeId"] as? String, Self.peer)
     }
 
-    /// The host lists folders of another computer only for its own window (`phone_policy.rs`), so `~` cannot be looked up there.
-    func testAHomeFolderOfAnotherComputerIsRefusedBeforeItIsSent() async throws {
+    /// The host lists folders of another computer only for its own window (`phone_policy.rs`). The computer that runs the thread
+    /// expands `~`.
+    func testAHomeFolderOfAnotherComputerIsLeftToThatComputer() async throws {
         let (client, bridge) = makeClient()
-        do {
-            _ = try await client.startFleetThread(fleetRequest("~/cli-jaw"))
-            XCTFail("~ was sent as a folder name")
-        } catch {}
-        XCTAssertTrue(starts(bridge).isEmpty)
+        _ = try await client.startFleetThread(fleetRequest("~/cli-jaw"))
+        XCTAssertNil(starts(bridge).first?["projectId"])
+        XCTAssertEqual(starts(bridge).first?["cwd"] as? String, "~/cli-jaw")
         XCTAssertTrue(sent("browse_directory", bridge).isEmpty)
     }
 

@@ -35,6 +35,9 @@ struct NewTaskFolderBrowserSheet: View {
         .onChange(of: message?.text) { _, text in
             if let text { AccessibilityNotification.Announcement(text).post() }
         }
+        .onChange(of: model.current?.parentPath) { _, _ in
+            if let name = model.crumbs.last?.name { AccessibilityNotification.Announcement(name == "~" ? NewTaskFolderBrowserL10n.home() : name).post() }
+        }
         .alert(NewTaskFolderBrowserL10n.newFolder(), isPresented: $isNamingFolder) {
             TextField(NewTaskFolderBrowserL10n.folderName(), text: $folderName)
                 .autocorrectionDisabled()
@@ -168,6 +171,7 @@ struct NewTaskFolderBrowserSheet: View {
             .padding(.trailing, 8)
         }
         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+        .disabled(model.isConfirming)
     }
 
     private func crumbButton(_ crumb: NewTaskFolderBrowserModel.Place, isLast: Bool) -> some View {
@@ -195,7 +199,6 @@ struct NewTaskFolderBrowserSheet: View {
         case .unreadable: NewTaskFolderBrowserL10n.unreadable()
         case .offline: NewTaskFolderBrowserL10n.offline()
         case .notAbsolute: NewTaskFolderBrowserL10n.notAbsolute()
-        case .homeUnknown: NewTaskFolderBrowserL10n.homeUnknown()
         case .notCreated(let reason):
             switch reason {
             case "already_exists": NewTaskFolderBrowserL10n.folderExists()
@@ -311,10 +314,17 @@ struct NewTaskFolderBrowserSheet: View {
         VStack(spacing: 10) {
             if let place = model.place {
                 HStack(spacing: 10) {
-                    Image(systemName: "folder.fill")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(palette.iconMuted.color)
-                        .accessibilityHidden(true)
+                    ZStack {
+                        if model.isConfirming {
+                            ProgressView().controlSize(.small).tint(palette.iconMuted.color)
+                        } else {
+                            Image(systemName: "folder.fill")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(palette.iconMuted.color)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .frame(width: 24, height: 24)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(place.name)
                             .goatFont(.rowTitle, emphasized: true)
@@ -323,7 +333,7 @@ struct NewTaskFolderBrowserSheet: View {
                             .goatFont(.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
-                    .lineLimit(1)
+                    .goatSingleLineLabel()
                     .truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }

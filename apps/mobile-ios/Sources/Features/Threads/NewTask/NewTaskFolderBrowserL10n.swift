@@ -318,7 +318,7 @@ enum NewTaskFolderBrowserL10n {
             locale,
             en: "“\(path)” does not exist on this computer.",
             ko: "이 컴퓨터에 “\(path)” 폴더가 없어요.",
-            ja: "このコンピュータに「\(path)」はありません。",
+            ja: "このコンピューターに「\(path)」はありません。",
             zhHans: "此电脑上不存在“\(path)”。",
             zhHant: "這部電腦上沒有「\(path)」。",
             es: "«\(path)» no existe en este ordenador.",
@@ -350,7 +350,7 @@ enum NewTaskFolderBrowserL10n {
             locale,
             en: "This computer is not connected.",
             ko: "이 컴퓨터가 연결되어 있지 않아요.",
-            ja: "このコンピュータは接続されていません。",
+            ja: "このコンピューターは接続されていません。",
             zhHans: "此电脑未连接。",
             zhHant: "這部電腦未連線。",
             es: "Este ordenador no está conectado.",
@@ -374,22 +374,6 @@ enum NewTaskFolderBrowserL10n {
             de: "Gib den vollständigen Pfad eines Ordners ein, zum Beispiel /Users/me/project.",
             ptBR: "Digite o caminho completo de uma pasta, como /Users/me/project.",
             ru: "Введите полный путь к папке, например /Users/me/project."
-        )
-    }
-
-    static func homeUnknown(locale: Locale? = nil) -> String {
-        pick(
-            locale,
-            en: "This phone cannot look up ~ on this computer. Use the full path, such as /Users/me/project.",
-            ko: "이 컴퓨터에서는 ~ 위치를 알 수 없어요. /Users/me/project처럼 전체 경로를 써 주세요.",
-            ja: "このコンピュータの ~ の場所を確認できません。/Users/me/project のようにフルパスを使ってください。",
-            zhHans: "无法在此电脑上查找 ~。请使用完整路径，例如 /Users/me/project。",
-            zhHant: "無法在這部電腦上查詢 ~。請使用完整路徑，例如 /Users/me/project。",
-            es: "No se puede localizar ~ en este ordenador. Usa la ruta completa, como /Users/me/project.",
-            fr: "Impossible de localiser ~ sur cet ordinateur. Utilisez le chemin complet, par exemple /Users/me/project.",
-            de: "~ lässt sich auf diesem Computer nicht nachschlagen. Nutze den vollständigen Pfad, zum Beispiel /Users/me/project.",
-            ptBR: "Não é possível localizar ~ neste computador. Use o caminho completo, como /Users/me/project.",
-            ru: "Не удаётся найти ~ на этом компьютере. Укажите полный путь, например /Users/me/project."
         )
     }
 
@@ -462,7 +446,7 @@ enum NewTaskFolderBrowserL10n {
             locale,
             en: "This computer does not allow new folders here.",
             ko: "이 컴퓨터에서 여기에 폴더를 만들 권한이 없어요.",
-            ja: "このコンピュータではここにフォルダを作成する権限がありません。",
+            ja: "このコンピューターではここにフォルダを作成する権限がありません。",
             zhHans: "此电脑不允许在此处新建文件夹。",
             zhHant: "這部電腦不允許在這裡新增資料夾。",
             es: "Este ordenador no permite crear carpetas aquí.",

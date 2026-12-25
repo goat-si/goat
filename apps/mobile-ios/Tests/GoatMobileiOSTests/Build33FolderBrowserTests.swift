@@ -64,6 +64,20 @@ private actor MacFolders: ProjectFolderBrowsingClient {
     }
 }
 
+/// A Linux computer where the link `/srv/app` is missing from the list, as `browse.rs` leaves out links it had no time to check.
+private struct LinuxFolders: ProjectFolderBrowsingClient {
+    func browse(environmentID: String, partialPath: String) async throws -> ProjectFolderListing {
+        switch partialPath {
+        case "/srv/app/": ProjectFolderListing(parentPath: "/srv/app", entries: [])
+        case "/srv": ProjectFolderListing(parentPath: "/", entries: [ProjectFolderBrowseEntry(name: "srv", fullPath: "/srv")])
+        case "/srv/app": ProjectFolderListing(parentPath: "/srv", entries: [ProjectFolderBrowseEntry(name: "App", fullPath: "/srv/App")])
+        default: throw ProjectFolderBrowseFailure(failure: "read_directory_failed", pathMissing: true, message: "")
+        }
+    }
+
+    func createFolder(environmentID: String, parentPath: String, name: String) async throws -> String { name }
+}
+
 /// Build 33: Choose project > Folder path shows the folders of the computer.
 @MainActor
 final class Build33FolderBrowserTests: XCTestCase {
@@ -260,6 +274,29 @@ final class Build33FolderBrowserTests: XCTestCase {
         XCTAssertEqual(model.problem, .missing("/Users/jun/Developer/goat2"))
     }
 
+    func testACaseSensitiveComputerKeepsTheFolderThatWasTyped() async {
+        let model = NewTaskFolderBrowserModel(client: LinuxFolders(), environmentID: "env", machine: "Linux", debounce: .zero)
+        model.query = "/srv/app"
+        let path = await model.confirm()
+        XCTAssertEqual(path, "/srv/app")
+    }
+
+    /// The folder below the button cannot change while the computer checks it.
+    func testNothingMovesWhileTheFolderIsChecked() async {
+        let model = await opened(Self.projects)
+        await mac.hold(Self.projects + "/")
+        let check = Task { await model.confirm() }
+        await mac.waitUntilHeld()
+        XCTAssertFalse(model.canCreateFolder)
+        await model.open("/Users/jun")
+        model.editPath()
+        XCTAssertEqual(model.place?.path, Self.projects)
+        XCTAssertEqual(model.query, "")
+        await mac.release()
+        let path = await check.value
+        XCTAssertEqual(path, Self.projects)
+    }
+
     func testTwoNamesThatDifferOnlyInCaseAreKeptApart() {
         let entries = ["Goat", "goat"].map { ProjectFolderBrowseEntry(name: $0, fullPath: "/" + $0) }
         XCTAssertEqual(NewTaskFolderBrowserModel.entry(named: "goat", in: entries)?.name, "goat")
@@ -280,11 +317,23 @@ final class Build33FolderBrowserTests: XCTestCase {
         XCTAssertEqual(model.crumbs.map(\.name), ["~"])
     }
 
+    func testTryAgainKeepsTheTypedPath() async {
+        let model = await opened()
+        await mac.fail(GoatCoreError.environmentOffline(environmentID: "env"))
+        await type("~/Developer/new/7", in: model)
+        XCTAssertEqual(model.absence, .notReached)
+        await mac.fail(nil)
+        await model.tryAgain()
+        XCTAssertEqual(model.query, "~/Developer/new/7")
+        XCTAssertEqual(model.folders.map(\.name), ["700_projects"])
+        XCTAssertNil(model.problem)
+    }
+
     func testAComputerThatShowsNoFoldersTakesAFullPath() async {
         let model = browser(isListed: false)
         await model.start()
         for (typed, expected, problem) in [
-            ("/srv/cli-jaw/", "/srv/cli-jaw", nil), ("~/cli-jaw", nil, .homeUnknown), ("cli-jaw", nil, .notAbsolute),
+            ("/srv/cli-jaw/", "/srv/cli-jaw", nil), ("~/cli-jaw", "~/cli-jaw", nil), ("cli-jaw", nil, .notAbsolute),
         ] as [(String, String?, NewTaskFolderBrowserModel.Problem?)] {
             model.query = typed
             let path = await model.confirm()
@@ -351,6 +400,9 @@ final class Build33FolderBrowserTests: XCTestCase {
             _ = try await folders.createFolder(environmentID: "env", parentPath: "/w", name: "x")
             XCTFail("no refusal")
         } catch let refusal as ProjectFolderHostRefusal { XCTAssertEqual(refusal.reason, "already_exists") }
+        bridge.rpcStructuredResponder = { _, _ in (true, #"{"directoryCreated":{"fullPath":"C:\\Users\\jun\\x"}}"#, nil, nil) }
+        let created = try await folders.createFolder(environmentID: "env", parentPath: "C:\\Users\\jun", name: "x")
+        XCTAssertEqual(created, "x")
     }
 
     // MARK: - The draft
@@ -375,7 +427,7 @@ final class Build33FolderBrowserTests: XCTestCase {
         typealias L = NewTaskFolderBrowserL10n
         let plain: [(Locale?) -> String] = [
             L.title, L.placeholder, L.clear, L.cancel, L.startHere, L.editPath, L.home, L.parentFolder, L.newFolder, L.folderName, L.create, L.loading,
-            L.tryAgain, L.empty, L.emptyHint, L.noMatchHint, L.unreadable, L.offline, L.notAbsolute, L.homeUnknown, L.folderExists, L.invalidName,
+            L.tryAgain, L.empty, L.emptyHint, L.noMatchHint, L.unreadable, L.offline, L.notAbsolute, L.folderExists, L.invalidName,
             L.protectedLocation, L.permissionDenied, L.folderNotCreated,
         ]
         let named: [(Locale?) -> String] = [

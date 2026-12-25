@@ -18,7 +18,7 @@ final class NewTaskFolderBrowserModel: Identifiable {
     }
 
     enum Problem: Equatable, Sendable {
-        case missing(String), unreadable, offline, notAbsolute, homeUnknown
+        case missing(String), unreadable, offline, notAbsolute
         /// The computer made no folder; the reason is its own (`create_directory`).
         case notCreated(String)
     }
@@ -133,6 +133,7 @@ final class NewTaskFolderBrowserModel: Identifiable {
     }
 
     func open(_ path: String) async {
+        guard !isConfirming else { return }
         openings += 1
         let opening = openings, asked = query
         lookup?.cancel()
@@ -154,11 +155,16 @@ final class NewTaskFolderBrowserModel: Identifiable {
         }
     }
 
-    func tryAgain() async { await open(current?.parentPath ?? "~") }
+    /// Asks again for what the field holds, or for the open folder.
+    func tryAgain() async {
+        guard typedPath != nil else { return await open(current?.parentPath ?? "~") }
+        queryChanged()
+        await lookup?.value
+    }
 
     /// Puts the path of the open folder in the field.
     func editPath() {
-        guard let current else { return }
+        guard let current, !isConfirming else { return }
         query = folderEnsureDirectoryPath(current.parentPath)
     }
 
@@ -219,7 +225,6 @@ final class NewTaskFolderBrowserModel: Identifiable {
     }
 
     private func unlistedPath(_ typed: String) -> String? {
-        if typed.hasPrefix("~") { problem = .homeUnknown; return nil }
         guard case .success(let path) = normalizeNewTaskStartFolderPath(typed) else { problem = .notAbsolute; return nil }
         return path
     }
@@ -227,7 +232,8 @@ final class NewTaskFolderBrowserModel: Identifiable {
     /// macOS opens `~/developer` when the folder is called `Developer`. Threads are grouped by path, so each part takes the name its
     /// parent lists. A part that is not listed stays as it was typed.
     private func namedAsOnDisk(_ path: String) async -> String {
-        guard let parts = splitAbsolutePath(path) else { return path }
+        // A backslash can be part of a name on a Mac, and it would be taken for a separator here.
+        guard let parts = splitAbsolutePath(path), !(path.hasPrefix("/") && path.contains("\\")) else { return path }
         var names = parts.segments
         await withTaskGroup(of: (Int, String?).self) { group in
             for (index, name) in parts.segments.enumerated() {
@@ -239,12 +245,16 @@ final class NewTaskFolderBrowserModel: Identifiable {
             }
             for await (index, name) in group { if let name { names[index] = name } }
         }
-        return parts.root + names.joined(separator: parts.separator)
+        guard names != parts.segments else { return path }
+        // Where case matters, `app` and `App` are two folders, and the one that was opened is right.
+        let otherCase = String(path.map { $0.isUppercase ? Character($0.lowercased()) : Character($0.uppercased().count == 1 ? $0.uppercased() : String($0)) })
+        let ignoresCase = (try? await client.browse(environmentID: environmentID, partialPath: folderEnsureDirectoryPath(otherCase))) != nil
+        return ignoresCase ? parts.root + names.joined(separator: parts.separator) : path
     }
 
     // MARK: - New folder
 
-    var canCreateFolder: Bool { isListed && typedPath == nil && current != nil && !isCreating }
+    var canCreateFolder: Bool { isListed && typedPath == nil && current != nil && !isCreating && !isConfirming }
 
     /// The name in the field, when no folder has it yet.
     var suggestedFolderName: String {
@@ -258,12 +268,14 @@ final class NewTaskFolderBrowserModel: Identifiable {
         guard projectNewFolderNameProblem(name) == nil else { return problem = .notCreated("invalid_name") }
         isCreating = true
         problem = nil
+        let opening = openings
         defer { isCreating = false }
         do {
             let created = try await client.createFolder(environmentID: environmentID, parentPath: folder, name: name)
-            guard current?.parentPath == folder else { return }
+            guard opening == openings else { return }
             await open(folderEnsureDirectoryPath(folder) + created)
         } catch {
+            guard opening == openings else { return }
             problem = .notCreated((error as? ProjectFolderHostRefusal)?.reason ?? "")
         }
     }
@@ -275,8 +287,8 @@ final class NewTaskFolderBrowserModel: Identifiable {
         if case GoatCoreError.environmentOffline = error { return problem = .offline }
         guard let refusal = error as? ProjectFolderBrowseFailure else { return problem = .unreadable }
         if refusal.pathMissing { return problem = .missing(path) }
+        if refusal.isRefusal { return isListed = false }
         switch refusal.failure {
-        case "not_authorized", "unknown_frame", "bad_frame", "unsupported": isListed = false
         case "windows_path_unsupported", "current_project_required": problem = .notAbsolute
         default: problem = .unreadable
         }

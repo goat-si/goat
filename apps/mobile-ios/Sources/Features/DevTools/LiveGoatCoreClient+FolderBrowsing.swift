@@ -56,7 +56,7 @@ public final class LiveProjectFolderBrowsingClient: ProjectFolderBrowsingClient,
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let container = (root["directoryCreated"] as? [String: Any]) ?? root
         if let fullPath = container["fullPath"] as? String, !fullPath.isEmpty {
-            return URL(fileURLWithPath: fullPath).lastPathComponent
+            return splitAbsolutePath(fullPath)?.segments.last ?? name
         }
         return name
     }
