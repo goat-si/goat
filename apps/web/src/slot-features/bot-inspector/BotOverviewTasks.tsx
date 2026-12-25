@@ -11,6 +11,7 @@ import { threadKey } from "../../host/threadIdentity.ts";
 import type { BotWorkRow } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../../host/wire.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
+import { localizeDurationText } from "../../durationText.ts";
 import { duration, shortTime } from "../../lib/format.ts";
 import { visibleInterval } from "../../lib/visibleInterval.ts";
 import * as P from "../../paper/parts.tsx";
@@ -219,7 +220,7 @@ export function BotOverviewTasks({
       case "queued":
         return webT("botHome.work.queued");
       case "no_progress":
-        return webT("botHome.work.noProgress", { duration: duration(row.since, nowIso) });
+        return webT("botHome.work.noProgress", { duration: localizeDurationText(duration(row.since, nowIso), locale) });
       case "waiting_reset":
         return row.resumeAt
           ? webT("botHome.work.waitingResetUntil", { time: shortTime(row.resumeAt, now).toLowerCase() })
@@ -248,7 +249,7 @@ export function BotOverviewTasks({
   const baseMeta = (card: ThreadCard, bucket: BotTaskBucket): string => {
     const label = statusLabel(bucket);
     if (bucket === "running") {
-      return card.activeRunStartedAt ? `${label} · ${duration(card.activeRunStartedAt, nowIso)}` : label;
+      return card.activeRunStartedAt ? `${label} · ${localizeDurationText(duration(card.activeRunStartedAt, nowIso), locale)}` : label;
     }
     if (bucket === "done") {
       const when = childTimes?.get(card.id) ?? shortTime(card.updatedAt, now).toLowerCase();

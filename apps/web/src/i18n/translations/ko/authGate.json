@@ -49,7 +49,7 @@
   "authGate.meshJoinQrScanHint": "신뢰된 휴대폰의 GOAT 모바일 앱에서 이 QR 코드를 스캔한 뒤 아래 6자리 코드를 입력하세요.",
   "authGate.meshJoinQrTitle": "플릿 참여 승인 QR 코드",
   "authGate.meshJoinQrVerifyCodePrompt": "승인하려면 휴대폰에 이 코드를 입력하세요",
-  "authGate.meshJoinReadyWithMachine": "{machine}과(와) 연결됐어요. 지금 바로 그 기기에서 스레드를 시작할 수 있어요.",
+  "authGate.meshJoinReadyWithMachine": "{machine}과(와) 연결됐어요. 지금 바로 그 기기에서 새 대화를 시작할 수 있어요.",
   "authGate.meshJoinRefusedHint": "플릿의 다른 기기가 이 연결 요청을 거절했습니다.",
   "authGate.meshJoinRefusedTitle": "연결 요청이 거절됨",
   "authGate.meshJoinRegisteredFleetLabel": "계정에 등록된 플릿",
