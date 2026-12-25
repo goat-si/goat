@@ -516,3 +516,44 @@ async fn an_older_machine_is_counted_from_its_held_cards_and_says_what_is_missin
     assert_eq!(row(rows[0], "thread:far")["total"], 100);
     assert!(!got.iter().any(|f| f["type"] == "card_changed"));
 }
+
+#[tokio::test]
+async fn counts_of_an_older_machine_never_go_back_in_number() {
+    let (_dir, host, url) = push_host().await;
+    let hub = RemoteCards::new(NonZeroUsize::new(100).unwrap());
+    *host.remote.lock().unwrap() = Some(hub.clone());
+    let mut feed = hub
+        .attach(serde_json::from_value(json!({"nodeId":"old","name":"old"})).unwrap())
+        .unwrap();
+    let mut cards = vec![remote_card("far", 1, 900, None)];
+    for i in 0..10u64 {
+        cards.push(remote_card(
+            &format!("k{i}"),
+            2 + i,
+            i as usize,
+            Some("far"),
+        ));
+    }
+    sync(&mut feed, cards, 11);
+    let mut ws = connect(&url).await;
+    let first: Vec<Value> = subscribe(&mut ws, None, zero("z", 20))
+        .await
+        .into_iter()
+        .map(|(f, _)| f)
+        .collect();
+    let rows = machine_rows(&first, "old");
+    assert_eq!(row(rows[0], "thread:far")["total"], 10);
+    let before = rows[0]["seq"].as_u64().unwrap();
+
+    // phones ignore a frame whose seq is below the last one
+    feed.apply(|p| {
+        let mut out = p.removed("k1".into(), 20);
+        out.extend(p.removed("k2".into(), 21));
+        (out, ())
+    });
+    let got = within(&mut ws, Duration::from_millis(1200)).await;
+    let rows = machine_rows(&got, "old");
+    let last = rows.last().expect("new counts");
+    assert_eq!(row(last, "thread:far")["total"], 8);
+    assert!(last["seq"].as_u64().unwrap() >= before, "{last}");
+}

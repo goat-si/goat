@@ -127,6 +127,8 @@ type GroupRollupSummary = {
 - A row replaces the row with the same (`nodeId`, `groupKey`). `total: 0` removes it. `cards_reset` with a
   `machine` removes that machine's rows.
 - A `reset` frame for a machine always follows that machine's `cards_reset`. A new `epoch` always comes with `reset: true`.
+- Per machine and epoch, a frame never has a lower `seq` than an earlier one on the same connection, so a client may ignore a
+  lower one. A page from a linked machine is numbered as the rows this host has sent on its own, although its rows can be newer.
 - A linked machine without a frame has not reported yet. Show its counts as unknown.
 - When an owner is archived, deleted or restored, its group's row is sent again with the new `ownerMissing`.
 - Changes arrive as `group_rollups` without `reset`, at most one frame per machine every 500 ms.
@@ -213,7 +215,7 @@ Independent review, Opus 5.6 (high), 2026-12-24, on `4e96a72516`: no P0, three P
 - A hub is sent the rows of the 5,000 groups that changed last when its link starts, and every change after that. `totals` and
   `groupCount` cover all groups. The rows of any other group arrive with the page that sends its owner's card.
 - The shared TypeScript client keeps the rows (`packages/goat2-client/src/groupRollups.ts`: `watchGroupRollups`,
-  `markGroupRead`). No surface asks for the zero-idle answer yet. The web, desktop and phone lanes turn it on.
+  `markGroupRead`). Web and desktop do not ask for the zero-idle answer yet. The iOS and Android apps do (#7319).
 
 ## Active Branches/SHAs
 
@@ -254,4 +256,5 @@ run on macOS or Windows.
 - The peer card link still replays every card of a linked machine when it connects without a cursor.
 - The store still loads every card into memory at start, so start time and memory grow with the stored threads.
 - Pages have no `unread` filter. The mobile lane asked for one as a later addition.
-- The iOS app routes the `group_rollups` frame and nothing there reads it yet. The iOS build was not run.
+- The mobile apps ask for the zero-idle answer as soon as a host announces it (#7319), so landing this turns it on for phones.
+  The apps were tested against the published shapes only. No phone has run against this host, and the iOS build was not run.

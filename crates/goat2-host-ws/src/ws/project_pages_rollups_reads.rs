@@ -259,8 +259,13 @@ fn from_owner(
         } => Some(HostFrame::GroupRollups {
             sub_id,
             node_id: Some(node.to_owned()),
+            // The answer is ahead of the rows this host sends on its own. A client ignores a frame older than one it
+            // has, so the answer's number would cost it the changes of other groups that are still on their way.
+            seq: hub
+                .rollups(node, u64::MAX, 1)
+                .filter(|held| held.epoch == epoch)
+                .map_or(seq, |held| held.seq.min(seq)),
             epoch,
-            seq,
             reset: false,
             rows: tidy(rows, Some(node)),
             totals,
@@ -525,13 +530,14 @@ pub(in crate::ws) async fn peer_rows(host: Arc<dyn WsHost>, tx: Tx, sub_id: Stri
             at = start(&*host);
             reset = true;
         }
-        let Some((rows, head)) = with_rollups(&*host, |rollups| {
+        let Some((mut rows, head)) = with_rollups(&*host, |rollups| {
             let rows = rollups.rows_since(at, GROUP_ROLLUP_ROWS_MAX);
             (rows, rollups.seq())
         }) else {
             return;
         };
         at = rows.seq;
+        rows.seq = head;
         if rows.unread_pending > 0 {
             resolve_unread(&host);
         }
@@ -552,5 +558,50 @@ pub(in crate::ws) async fn peer_rows(host: Arc<dyn WsHost>, tx: Tx, sub_id: Stri
             return;
         }
         tokio::time::sleep(ROWS_EVERY).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use goat2_mesh::rollups::RollupFrame;
+
+    #[test]
+    fn a_page_from_another_machine_is_not_numbered_ahead_of_the_rows_still_to_come() {
+        let hub = RemoteCards::with_default_cap();
+        let node: MachineRef =
+            serde_json::from_value(serde_json::json!({"nodeId":"m1","name":"m1"})).unwrap();
+        let feed = hub.attach(node.clone()).unwrap();
+        feed.rollups(vec![RollupFrame {
+            epoch: Epoch::new("owner"),
+            seq: 7,
+            reset: true,
+            rows: Vec::new(),
+            totals: Default::default(),
+            group_count: 0,
+            unread_pending: 0,
+        }]);
+        let page = |epoch: &str, seq: u64| {
+            let frame = HostFrame::GroupRollups {
+                sub_id: "owner-side".into(),
+                node_id: None,
+                epoch: Epoch::new(epoch),
+                seq,
+                reset: false,
+                rows: Vec::new(),
+                totals: Default::default(),
+                group_count: 0,
+                unread_pending: 0,
+                omitted_count: 0,
+                stale: false,
+            };
+            match from_owner(frame, &hub, &Arc::new(node.clone()), 0, "g") {
+                Some(HostFrame::GroupRollups { seq, .. }) => seq,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(page("owner", 12), 7);
+        assert_eq!(page("owner", 5), 5);
+        assert_eq!(page("restarted", 3), 3);
     }
 }

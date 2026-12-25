@@ -520,13 +520,16 @@ impl Feed {
             (rows, owned.seq)
         });
         let mut more = !self.owners_due.is_empty();
-        if let Some((rows, head)) = read {
+        if let Some((mut rows, head)) = read {
             // a log that was rewritten or recovered while the host runs
             if rows.unread_pending > 0 {
                 resolve_unread(&self.host);
             }
             more |= rows.seq < head;
             self.rows_at = rows.seq;
+            // The rows are as of now, also when more follow. A client ignores a frame older than one it has, and a
+            // group page may have told it of now already.
+            rows.seq = head;
             if !rows.rows.is_empty() {
                 send(&self.tx, rows_frame(&*self.host, &self.sub_id, rows, false));
             }

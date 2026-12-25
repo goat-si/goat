@@ -21,6 +21,8 @@ struct View {
     counted_due: bool,
     /// How many of its threads those counts missed, as last sent.
     omitted: u64,
+    /// `seq` of the last frame of those counts: a client ignores a frame with a lower one.
+    counted_seq: u64,
     /// Threads that were sent for the first time since the last rows: the rows under them may not have been.
     owners_due: Vec<ThreadId>,
 }
@@ -375,6 +377,7 @@ impl View {
             counted: HashMap::new(),
             counted_due: false,
             omitted: 0,
+            counted_seq: 0,
             owners_due: Vec::new(),
         }
     }
@@ -495,6 +498,7 @@ impl View {
         self.counted = now;
         self.stale = !answer.reachable;
         self.omitted = answer.omitted;
+        self.counted_seq += 1;
         let mut reset = reset;
         let omitted_count = u32::try_from(answer.omitted).unwrap_or(u32::MAX);
         // held cards are at most a few thousand, so these are few frames
@@ -507,7 +511,7 @@ impl View {
                     sub_id: sub_id.to_owned(),
                     node_id: Some(self.machine.node_id.clone()),
                     epoch: self.generation.clone(),
-                    seq: all.seq,
+                    seq: self.counted_seq,
                     reset: std::mem::take(&mut reset),
                     rows: left,
                     totals: all.totals,
