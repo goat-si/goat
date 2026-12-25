@@ -15,6 +15,9 @@ use super::*;
 /// Changes that come together are written as one line.
 const GATHER: Duration = Duration::from_millis(50);
 
+/// How often the cards are worked out without a change on this machine.
+const LOOK_AGAIN: Duration = Duration::from_secs(20);
+
 /// What a message to another bot is about. Secrets are hidden before anything is cut.
 pub fn about(text: &str, purpose: Option<BotMessagePurposeKnown>, subject: Option<&str>) -> About {
     let clean = |text: &str| goat2_secret_redaction::redact_text(text);
@@ -207,7 +210,7 @@ fn party(host: &Host, id: &BotId, thread: &ThreadId) -> BotExchangeParty {
     }
 }
 
-fn leg_id(delivery: &str) -> String {
+pub(super) fn leg_id(delivery: &str) -> String {
     crate::util::stable_id(&["bot-exchange-leg", delivery])
 }
 
@@ -221,6 +224,7 @@ fn ms(at: i64) -> u64 {
 
 /// Every request of `flow`, the oldest first, refused ones included.
 pub(super) fn legs(host: &Host, flow: &Flow) -> Vec<BotExchangeLeg> {
+    let open = flow.stopped_at_ms.is_none();
     let sent = flow.hops.iter().filter(|h| is_request(h)).map(|h| {
         let parent = (h.parent.as_ref()).filter(|p| flow.hops.iter().any(|h| &&h.delivery == p));
         let (state, reason) = match &h.machine {
@@ -239,7 +243,9 @@ pub(super) fn legs(host: &Host, flow: &Flow) -> Vec<BotExchangeLeg> {
             state,
             reason: reason.map(Into::into),
             target_input_id: h.input.clone(),
-            can_resend: false,
+            can_resend: open
+                && h.input.is_none()
+                && reason.is_some_and(|why| resend::can_resend(host, &h.delivery, why)),
             created_at_ms: ms(h.sent_at_ms),
             updated_at_ms: ms(h.settled_at_ms.unwrap_or(h.sent_at_ms)),
         }
@@ -256,7 +262,7 @@ pub(super) fn legs(host: &Host, flow: &Flow) -> Vec<BotExchangeLeg> {
         state: BotExchangeLegState::NotSent,
         reason: Some(r.reason.into()),
         target_input_id: None,
-        can_resend: false,
+        can_resend: open && r.machine.is_some() && resend::can_resend(host, &r.delivery, r.reason),
         created_at_ms: ms(r.at_ms),
         updated_at_ms: ms(r.at_ms),
     });
@@ -345,7 +351,7 @@ pub(super) fn summary(host: &Host, flow: &Flow) -> Option<BotExchangeSummary> {
     let count = participants.len();
     participants.truncate(BOT_EXCHANGE_PARTICIPANTS_MAX);
     let (state, reason) = state(flow, &legs);
-    let actions = match (&state, &reason) {
+    let mut actions = match (&state, &reason) {
         (BotExchangeState::Active | BotExchangeState::WaitingPerson, _) => {
             vec![BotExchangeAction::Stop]
         }
@@ -354,6 +360,9 @@ pub(super) fn summary(host: &Host, flow: &Flow) -> Option<BotExchangeSummary> {
         }
         _ => Vec::new(),
     };
+    if legs.iter().any(|leg| leg.can_resend) {
+        actions.push(BotExchangeAction::Resend);
+    }
     Some(BotExchangeSummary {
         exchange_id: flow.id.clone(),
         revision: flow.shown.revision,
@@ -379,7 +388,10 @@ pub(super) fn start(host: &Host) {
     let task = tokio::spawn(async move {
         loop {
             publish(&on);
-            changed.notified().await;
+            resend::sweep(&on);
+            // Another machine that goes away or comes back changes nothing here, so cards that wait for one are looked
+            // at now and then.
+            let _ = tokio::time::timeout(LOOK_AGAIN, changed.notified()).await;
             tokio::time::sleep(GATHER).await;
         }
     });

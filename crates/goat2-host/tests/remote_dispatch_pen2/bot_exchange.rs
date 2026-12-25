@@ -4,8 +4,8 @@
 use super::*;
 
 use goat2_contracts::{
-    BotExchangeActionKnown, BotExchangeLegState, BotExchangeState, BotExchangeSummary, BotRole,
-    CommandValue,
+    BotExchangeActionKnown, BotExchangeLegState, BotExchangeReason, BotExchangeState,
+    BotExchangeSummary, BotRole, CommandValue,
 };
 use goat2_host::api::WsHost as _;
 
@@ -205,4 +205,323 @@ async fn stop_reaches_the_other_machine() {
     assert_eq!(reason(&again), "exchange_stopped");
     p.a.host.shutdown().await;
     p.b.host.shutdown().await;
+}
+
+/// What stands between two machines.
+#[derive(Clone, Copy, PartialEq)]
+enum Link {
+    Offline,
+    /// The other machine runs an older GOAT that keeps no count.
+    Old,
+    /// The message arrives and its receipt is lost.
+    LostReceipt,
+}
+
+struct Between {
+    link: Link,
+    from: &'static str,
+    to: Host,
+    access: Arc<PeerAccess>,
+}
+
+#[async_trait]
+impl PeerDialer for Between {
+    async fn open_rpc_stream(&self, node: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        use futures_util::{SinkExt, StreamExt};
+        use goat2_contracts::{HostFrame, MeshHello};
+        use goat2_host_peer::peer::{
+            MESH_CAP_BOT_EXCHANGE, MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_SEND_MODE,
+        };
+        use tokio_tungstenite::tungstenite::Message;
+        let (link, to, from) = (self.link, self.to.clone(), self.from);
+        let access = self.access.clone();
+        if link == Link::Offline {
+            return Err(RemoteDialError::Unreachable(format!("{node} is asleep")));
+        }
+        let (client, server) = tokio::io::duplex(1 << 18);
+        let name = node.to_owned();
+        tokio::spawn(async move {
+            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+            let mut capabilities: Vec<String> = vec![
+                MESH_CAP_REMOTE_DISPATCH.into(),
+                MESH_CAP_REMOTE_SEND_MODE.into(),
+            ];
+            if link != Link::Old {
+                capabilities.push(MESH_CAP_BOT_EXCHANGE.into());
+            }
+            let hello = HostFrame::MeshHello {
+                hello: MeshHello {
+                    protocol_version: 1,
+                    min_protocol_version: 1,
+                    capabilities,
+                    host_version: "test".into(),
+                },
+                machine: serde_json::from_value(serde_json::json!({"nodeId":name,"name":name}))
+                    .unwrap(),
+            };
+            let hello = serde_json::to_string(&hello).unwrap();
+            ws.send(Message::Text(hello.into())).await.unwrap();
+            let Some(Ok(frame)) = ws.next().await else {
+                return;
+            };
+            let request: PeerRpcRequest = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            if let (Link::Old, PeerRpcBody::SendThread { exchange, .. }) = (link, &request.body) {
+                assert!(
+                    exchange.is_none(),
+                    "an older machine refuses what it does not know"
+                );
+            }
+            let peer = Peer {
+                node_id: from.into(),
+                name: from.into(),
+            };
+            let response = to
+                .handle_peer_rpc_with_access(&peer, request, &access)
+                .await;
+            if link != Link::LostReceipt {
+                let response = serde_json::to_string(&response).unwrap();
+                let _ = ws.send(Message::Text(response.into())).await;
+            }
+            let _ = ws.close(None).await;
+        });
+        Ok(OpenedPeerStream {
+            stream: peer_io(Vec::new(), client),
+            peer_node_id: node.into(),
+            peer_name: node.into(),
+            expect_device: Some(node.into()),
+        })
+    }
+}
+
+fn a_reaches_b_by(p: &Pair, link: Link) {
+    p.a.host.set_peer_dialer(Arc::new(Between {
+        link,
+        from: "peer-a",
+        to: p.b.host.clone(),
+        access: p.b.access.clone(),
+    }));
+}
+
+async fn leg_when(
+    peer: &PeerNodeHarness,
+    thread: &ThreadId,
+    state: BotExchangeLegState,
+) -> BotExchangeSummary {
+    until(&format!("a request that is {state:?}"), || {
+        card(peer, thread).is_some_and(|c| c.latest_leg.is_some_and(|l| l.state == state))
+    })
+    .await;
+    card(peer, thread).unwrap()
+}
+
+fn inputs_with(peer: &PeerNodeHarness, thread: &ThreadId, text: &str) -> usize {
+    (peer.host.store().read_after(thread, 0).unwrap().iter())
+        .filter(|l| matches!(&l.event, LogEvent::InputAccepted(i) if i.text.contains(text)))
+        .count()
+}
+
+#[tokio::test]
+async fn an_older_machine_gets_one_message_and_the_card_says_so() {
+    let p = pair().await;
+    a_reaches_b_by(&p, Link::Old);
+    person(&p.a, &p.bot_a, "compare the prices").await;
+    let ca = reads(&p.a, &p.bot_a, "compare the prices").await;
+    unwrap_ok(send(&p.a, &ca, ("peer-b", &p.bot_b), "first one").await);
+    let shown = leg_when(&p.a, &p.bot_a, BotExchangeLegState::Sent).await;
+    let outdated = Some(BotExchangeReason::RemoteOutdated);
+    assert_eq!(shown.latest_leg.unwrap().reason, outdated);
+    assert_eq!(
+        (shown.state, shown.reason),
+        (BotExchangeState::Attention, outdated)
+    );
+    let second = send(&p.a, &ca, ("peer-b", &p.bot_b), "second one").await;
+    assert_eq!(reason(&second), "remote_outdated", "{second:?}");
+    assert_eq!(inputs_with(&p.b, &p.bot_b, "second one"), 0);
+    p.a.host.shutdown().await;
+    p.b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_message_to_a_sleeping_machine_can_be_sent_again_from_the_card() {
+    let p = pair().await;
+    a_reaches_b_by(&p, Link::Offline);
+    person(&p.a, &p.bot_a, "compare the prices").await;
+    let ca = reads(&p.a, &p.bot_a, "compare the prices").await;
+    let failed = send(&p.a, &ca, ("peer-b", &p.bot_b), "look up the price").await;
+    assert_eq!(reason(&failed), "peer_unreachable", "{failed:?}");
+    let shown = leg_when(&p.a, &p.bot_a, BotExchangeLegState::NotSent).await;
+    let offline = Some(BotExchangeReason::MachineOffline);
+    assert_eq!(
+        (shown.state, shown.reason),
+        (BotExchangeState::Attention, offline)
+    );
+    let leg = shown.latest_leg.unwrap();
+    assert!(leg.can_resend, "{leg:?}");
+    assert!(p.a.fake.finish_turn(&p.bot_a, "The other machine sleeps."));
+
+    delegation_delivery::connect(&p.a, &p.b);
+    act(
+        &p.a,
+        &p.bot_a,
+        BotExchangeActionKnown::Resend,
+        Some(leg.leg_id),
+    )
+    .await;
+    reads(&p.b, &p.bot_b, "look up the price").await;
+    let shown = leg_when(&p.a, &p.bot_a, BotExchangeLegState::Sent).await;
+    assert_eq!(
+        (shown.leg_count, shown.state),
+        (1, BotExchangeState::Active)
+    );
+    assert!(p.b.fake.finish_turn(&p.bot_b, "It costs 42."));
+    reads(&p.a, &p.bot_a, "It costs 42.").await;
+    p.a.host.shutdown().await;
+    p.b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_lost_receipt_is_shown_as_unknown_and_sending_again_delivers_once() {
+    let p = pair().await;
+    a_reaches_b_by(&p, Link::LostReceipt);
+    person(&p.a, &p.bot_a, "compare the prices").await;
+    let ca = reads(&p.a, &p.bot_a, "compare the prices").await;
+    let lost = send(&p.a, &ca, ("peer-b", &p.bot_b), "look up the price").await;
+    assert_eq!(reason(&lost), "outcome_unknown", "{lost:?}");
+    let shown = leg_when(&p.a, &p.bot_a, BotExchangeLegState::DeliveryUnknown).await;
+    let unknown = Some(BotExchangeReason::DeliveryUnknown);
+    assert_eq!(
+        (shown.state, shown.reason),
+        (BotExchangeState::Attention, unknown)
+    );
+    let leg = shown.latest_leg.unwrap();
+    assert!(leg.can_resend, "{leg:?}");
+
+    delegation_delivery::connect(&p.a, &p.b);
+    act(
+        &p.a,
+        &p.bot_a,
+        BotExchangeActionKnown::Resend,
+        Some(leg.leg_id),
+    )
+    .await;
+    leg_when(&p.a, &p.bot_a, BotExchangeLegState::Sent).await;
+    assert_eq!(inputs_with(&p.b, &p.bot_b, "look up the price"), 1);
+    assert!(p.a.fake.finish_turn(&p.bot_a, "I asked."));
+    assert!(p.b.fake.finish_turn(&p.bot_b, "It costs 42."));
+    reads(&p.a, &p.bot_a, "It costs 42.").await;
+    assert_eq!(inputs_with(&p.a, &p.bot_a, "It costs 42."), 1);
+    let kept = p.a._dir.path().join("bot-exchange-text");
+    until("the kept text is deleted", || {
+        std::fs::read_dir(&kept).is_ok_and(|mut files| files.next().is_none())
+    })
+    .await;
+    p.a.host.shutdown().await;
+    p.b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_run_that_waits_gets_the_result_of_the_other_machine_and_no_wake() {
+    let p = pair().await;
+    person(&p.a, &p.bot_a, "what does it cost").await;
+    let ca = reads(&p.a, &p.bot_a, "what does it cost").await;
+    let args = serde_json::json!({
+        "threadId": p.bot_b, "host": "peer-b", "text": "look up the price", "clientRequestId": "w", "waitForReply": true, "waitTimeoutMs": 20000
+    });
+    let mcp = p.a.host.mcp();
+    let (answer, ()) = tokio::join!(
+        mcp.thread_send(&ca, serde_json::from_value(args).unwrap()),
+        async {
+            reads(&p.b, &p.bot_b, "look up the price").await;
+            assert!(p.b.fake.finish_turn(&p.bot_b, "It costs 42."));
+        }
+    );
+    let answer = unwrap_ok(answer);
+    assert_eq!(answer["reply"]["replyText"], "It costs 42.", "{answer}");
+    assert!(p.a.fake.finish_turn(&p.bot_a, "It costs 42, she says."));
+    leg_when(&p.a, &p.bot_a, BotExchangeLegState::Answered).await;
+    until("the result is read for good on both machines", || {
+        [&p.a, &p.b].iter().all(|peer| {
+            let flows = std::fs::read_to_string(peer._dir.path().join("bot-board-flows.json"));
+            flows.is_ok_and(|f| !f.contains("\"owed\"") && !f.contains("\"read\""))
+        })
+    })
+    .await;
+    assert_eq!(inputs_with(&p.a, &p.bot_a, "<bot_result>"), 0);
+    p.a.host.shutdown().await;
+    p.b.host.shutdown().await;
+}
+
+/// Work that goes round over three machines stops everywhere, and no machine waits for itself.
+#[tokio::test]
+async fn stop_goes_round_a_circle_of_machines() {
+    let nodes = ["peer-a", "peer-b", "peer-c"];
+    let mut peers = Vec::new();
+    for node in nodes {
+        peers.push(make_peer_with(node, &nodes, manual_script(), |_| {}).await);
+    }
+    for (at, peer) in peers.iter().enumerate() {
+        let dialer = LoopbackMeshDialer::new(nodes[at], nodes[at]);
+        for (other, target) in peers.iter().enumerate().filter(|(other, _)| *other != at) {
+            dialer.register(nodes[other], nodes[other], target.streams.clone());
+        }
+        peer.host.set_peer_dialer(dialer);
+    }
+    let bots: Vec<ThreadId> = peers.iter().map(|p| main_bot(&p.host)).collect();
+    person(&peers[0], &bots[0], "compare the prices").await;
+    let ca = reads(&peers[0], &bots[0], "compare the prices").await;
+    unwrap_ok(send(&peers[0], &ca, ("peer-b", &bots[1]), "leg one").await);
+    let cb = reads(&peers[1], &bots[1], "leg one").await;
+    unwrap_ok(send(&peers[1], &cb, ("peer-c", &bots[2]), "leg two").await);
+    let cc = reads(&peers[2], &bots[2], "leg two").await;
+    unwrap_ok(send(&peers[2], &cc, ("peer-a", &bots[0]), "leg three").await);
+    reads(&peers[0], &bots[0], "leg three").await;
+    until("a card", || card(&peers[0], &bots[0]).is_some()).await;
+    act(&peers[0], &bots[0], BotExchangeActionKnown::Stop, None).await;
+    until("a stopped card", || {
+        card(&peers[0], &bots[0]).is_some_and(|c| c.state == BotExchangeState::Stopped)
+    })
+    .await;
+    for at in [1, 2] {
+        assert!(
+            (peers[at].host.runtime_of(&bots[at])).is_none_or(|rt| rt.active_run.is_none()),
+            "the card says stopped while {} still works",
+            nodes[at]
+        );
+    }
+    for peer in &peers {
+        peer.host.shutdown().await;
+    }
+}
+
+/// The answer is ready while the asking machine sleeps, and the machine that has it restarts before it could tell.
+#[tokio::test]
+async fn a_result_survives_a_sleeping_asker_and_a_restart_of_the_other_machine() {
+    let p = pair().await;
+    person(&p.a, &p.bot_a, "what does it cost").await;
+    let ca = reads(&p.a, &p.bot_a, "what does it cost").await;
+    unwrap_ok(send(&p.a, &ca, ("peer-b", &p.bot_b), "look up the price").await);
+    assert!(p.a.fake.finish_turn(&p.bot_a, "I asked."));
+    reads(&p.b, &p.bot_b, "look up the price").await;
+    p.b.host
+        .set_peer_dialer(LoopbackMeshDialer::new("peer-b", "peer-b"));
+    assert!(p.b.fake.finish_turn(&p.bot_b, "It costs 42."));
+    until("the result is owed", || {
+        let flows = std::fs::read_to_string(p.b._dir.path().join("bot-board-flows.json"));
+        flows.is_ok_and(|f| f.contains("\"owed\""))
+    })
+    .await;
+    let Pair { a, b, bot_a, .. } = p;
+    b.host.shutdown().await;
+    b.server.abort();
+    let dir = b._dir;
+    drop(b.host);
+    let (b, settled) =
+        delegation_delivery::make_bot_peer_at("peer-b", &["peer-a", "peer-b"], dir.path(), 2).await;
+    delegation_delivery::connect(&a, &b);
+    b.host.start(&settled).await.unwrap();
+    reads(&a, &bot_a, "It costs 42.").await;
+    leg_when(&a, &bot_a, BotExchangeLegState::Answered).await;
+    assert_eq!(inputs_with(&a, &bot_a, "It costs 42."), 1);
+    a.host.shutdown().await;
+    b.host.shutdown().await;
 }

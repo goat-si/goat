@@ -21,8 +21,8 @@ use crate::api::{ErrorCode, SurfaceResult};
 const AGAIN: [Duration; 4] = [
     Duration::from_secs(1),
     Duration::from_secs(5),
-    Duration::from_secs(30),
-    Duration::from_secs(300),
+    Duration::from_secs(20),
+    Duration::from_secs(60),
 ];
 
 /// Who a thread of another machine is in an exchange. Machines number their bots on their own, so the thread stands for it.
@@ -73,6 +73,60 @@ pub fn prepare_remote(
     let Some(cursor) = cursor else {
         return Err(refuse(Refusal::UnknownOrigin));
     };
+    let standing = Standing { cursor, hidden };
+    admit_there(
+        host,
+        from_thread,
+        Some(from_run),
+        &standing,
+        to,
+        delivery,
+        about,
+    )
+    .map(Some)
+}
+
+/// [prepare_remote] for a message a person sends once more from its card.
+pub(super) fn prepare_again(
+    host: &Host,
+    from: (&ThreadId, Option<&RunId>),
+    at: &Cursor,
+    to: &RemoteTarget<'_>,
+    delivery: &str,
+    about: &About,
+) -> Result<(Prepared, Option<PeerExchange>), Refusal> {
+    let standing = Standing {
+        cursor: at.clone(),
+        hidden: false,
+    };
+    admit_there(host, from.0, from.1, &standing, to, delivery, about)
+}
+
+/// Where the sender stands, and whether its work is hidden from the person.
+struct Standing {
+    cursor: Cursor,
+    hidden: bool,
+}
+
+fn admit_there(
+    host: &Host,
+    from_thread: &ThreadId,
+    from_run: Option<&RunId>,
+    standing: &Standing,
+    to: &RemoteTarget<'_>,
+    delivery: &str,
+    about: &About,
+) -> Result<(Prepared, Option<PeerExchange>), Refusal> {
+    let Standing { cursor, hidden } = standing;
+    let refuse = |refusal: Refusal| match hidden {
+        true => refusal,
+        false => Refusal::InConversation(Box::new(refusal)),
+    };
+    let Some(from) = participant(host, from_thread) else {
+        return Err(refuse(Refusal::UnknownOrigin));
+    };
+    let card =
+        (crate::api::WsHost::remote_cards(host)).and_then(|hub| hub.card(to.node, to.thread));
     let id = peer_id(to.node, to.thread);
     let machine = Remote {
         node: to.node.to_owned(),
@@ -85,7 +139,7 @@ pub fn prepare_remote(
     let shown_in = conversation_behind(host, from_thread);
     let external = crate::bot::capabilities::is_external_boundary(host, from_thread);
     let request = HopRequest {
-        cursor: Some(&cursor),
+        cursor: Some(cursor),
         from: &from.id,
         to: &id,
         to_thread: to.thread,
@@ -94,7 +148,7 @@ pub fn prepare_remote(
             true => Visibility::Internal,
             false => Visibility::Conversation,
         },
-        from_run: Some(from_run),
+        from_run,
         from_thread: Some(from_thread),
         from_external: external,
         // The receiving machine knows what its bot may take, and checks the boundary there.
@@ -132,6 +186,7 @@ pub fn prepare_remote(
         to_thread: to.thread.clone(),
         hop: admitted.hop,
         sent: false,
+        left: false,
     };
     if !stored {
         drop(prepared);
@@ -142,7 +197,7 @@ pub fn prepare_remote(
     let place = to
         .keeps_count
         .then(|| place_for(host, &admitted, &from, from_thread, delivery, about));
-    Ok(Some((prepared, place)))
+    Ok((prepared, place))
 }
 
 /// Whether `from` launched the thread there: a bot and the threads it started are one, on any machine.
@@ -195,18 +250,46 @@ fn place_for(
 }
 
 impl Prepared {
+    /// It leaves for the other machine now.
+    pub fn leaves(&mut self) {
+        self.left = true;
+    }
+
     /// The message left and no receipt came: nobody knows whether it arrived. Its hop stays counted.
-    pub fn unknown(mut self) {
-        self.sent = true;
+    pub(super) fn may_have_arrived(&self) {
         with_flows(&self.host, |f| {
             let hop = (f.ledger.flows.iter_mut().flat_map(|f| f.hops.iter_mut()))
-                .find(|h| h.delivery == self.delivery);
-            let Some(machine) = hop.and_then(|h| h.machine.as_mut()) else {
-                return (false, ());
-            };
-            machine.unknown = true;
-            (true, ())
+                .find(|h| h.delivery == self.delivery && h.input.is_none());
+            let machine = hop.and_then(|h| h.machine.as_mut());
+            (machine.map(|m| m.unknown = true).is_some(), ())
         });
+    }
+
+    /// The other machine did not take it, or could not be reached.
+    pub fn refused_there(mut self, error: &crate::api::SurfaceError) {
+        let was_unknown = with_flows(&self.host, |f| {
+            let hop = f.ledger.request(&self.delivery).map(|(_, h)| h);
+            let machine = hop.and_then(|h| h.machine.as_ref());
+            (false, machine.is_some_and(|m| m.unknown))
+        })
+        .0;
+        // An earlier attempt may still have arrived.
+        if was_unknown {
+            self.sent = true;
+            return;
+        }
+        self.left = false;
+        if let Some(reason) = resend::unsent_reason(error) {
+            self.sent = true;
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            with_flows(&self.host, |f| {
+                (
+                    f.ledger
+                        .not_taken(&self.flow, &self.delivery, reason, now_ms),
+                    (),
+                )
+            });
+        }
     }
 }
 
@@ -274,6 +357,7 @@ pub(crate) fn receive(
         to_thread: message.to_thread.clone(),
         hop,
         sent: false,
+        left: false,
     };
     if !stored {
         drop(prepared);

@@ -43,6 +43,7 @@ mod ledger;
 mod origin;
 mod post_wakes;
 mod remote;
+mod resend;
 mod returns;
 pub use actions::{act, list, read};
 pub use cards::about;
@@ -51,6 +52,7 @@ pub use origin::{work_ended, work_started};
 pub(crate) use post_wakes::admit_board_wake;
 pub use remote::{RemoteTarget, prepare_remote, surface};
 pub(crate) use remote::{receive, take_result, take_stop};
+pub use resend::{keep_text, unsent_reason};
 pub(crate) use returns::recheck;
 pub use returns::{Awaited, expect_reply};
 
@@ -69,6 +71,8 @@ pub struct Flows {
     reports: std::collections::HashSet<InputId>,
     /// Requests whose sending run waits for the result ([returns::Awaited]).
     waiting: std::collections::HashSet<String>,
+    /// Requests of other machines whose end is being told to them now ([remote::report]).
+    reporting: std::collections::HashSet<String>,
 }
 
 /// Before a run posts on a board (`board.post` keyed `request`): store which run writes it and where that run stands now,
@@ -205,6 +209,8 @@ pub struct Prepared {
     /// Its hop in the flow.
     pub hop: u32,
     sent: bool,
+    /// It has left for another machine: without an answer nobody knows whether it arrived.
+    left: bool,
 }
 
 impl Prepared {
@@ -242,6 +248,9 @@ impl Drop for Prepared {
     fn drop(&mut self) {
         if self.sent {
             return;
+        }
+        if self.left {
+            return self.may_have_arrived();
         }
         // The actor may have committed the input even if its acknowledgment was lost.
         let accepted = with_flows(&self.host, |f| {
@@ -455,6 +464,7 @@ fn prepare_from(
         to_thread: to_thread.clone(),
         hop: admitted.hop,
         sent: false,
+        left: false,
     };
     if !stored {
         drop(prepared);
@@ -591,6 +601,7 @@ fn open_board(
         to_thread: to_thread.clone(),
         hop: admitted.hop,
         sent: false,
+        left: false,
     };
     if !stored {
         drop(prepared);

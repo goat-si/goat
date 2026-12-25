@@ -93,6 +93,7 @@ pub async fn act(
     id: &str,
     action: BotExchangeActionKnown,
     revision: Option<u64>,
+    leg: Option<&str>,
 ) -> Result<BotExchangeSummary, CommandError> {
     let (flow, summary) = find(host, thread, id)?;
     if !summary.actions.contains(&BotExchangeAction::from(action)) {
@@ -118,8 +119,18 @@ pub async fn act(
             }
             go_on(host, id).await?;
         }
-        // No request on this machine can be sent once more: what surely did not arrive was refused for good.
-        BotExchangeActionKnown::Resend => {}
+        BotExchangeActionKnown::Resend => {
+            let offered = (cards::legs(host, &flow).into_iter())
+                .find(|l| l.can_resend && Some(l.leg_id.as_str()) == leg);
+            let Some(leg) = offered else {
+                return Err(refused(
+                    AgentSurfaceErrorCode::FailedPrecondition,
+                    "not_available",
+                    "This message cannot be sent again.",
+                ));
+            };
+            resend::resend(host, &flow, &leg.leg_id).await?;
+        }
     }
     cards::changed(host);
     find(host, thread, id).map(|(_, summary)| summary)

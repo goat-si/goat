@@ -241,6 +241,29 @@ pub(super) async fn make_peer_at(
     path: &std::path::Path,
     generation: u64,
 ) -> (PeerNodeHarness, Vec<ThreadId>) {
+    make_tuned_peer_at(node_id, members, path, generation, |_| {}).await
+}
+
+/// [make_peer_at] with bots.
+pub(super) async fn make_bot_peer_at(
+    node_id: &str,
+    members: &[&str],
+    path: &std::path::Path,
+    generation: u64,
+) -> (PeerNodeHarness, Vec<ThreadId>) {
+    let bots = |opts: &mut HostOptions| {
+        opts.bot_runtime = Some(goat2_host::bot::runtime::BotService::FACTORY);
+    };
+    make_tuned_peer_at(node_id, members, path, generation, bots).await
+}
+
+async fn make_tuned_peer_at(
+    node_id: &str,
+    members: &[&str],
+    path: &std::path::Path,
+    generation: u64,
+    tune: impl FnOnce(&mut HostOptions),
+) -> (PeerNodeHarness, Vec<ThreadId>) {
     let mut opts = HostOptions::new(
         path.to_path_buf(),
         generation,
@@ -252,6 +275,7 @@ pub(super) async fn make_peer_at(
     opts.memory_sample = Duration::from_secs(3600);
     opts.child_coalesce = Duration::from_millis(10);
     opts.collect_window = Duration::from_millis(10);
+    tune(&mut opts);
     // A restarted peer's aborted router task lets go of the old store a moment later.
     let start = Instant::now();
     let (store, report) = loop {

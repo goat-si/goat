@@ -147,6 +147,7 @@ pub trait BotRuntime: Send + Sync + 'static {
         _: &str,
         _: goat2_contracts::BotExchangeActionKnown,
         _: Option<u64>,
+        _leg: Option<&str>,
     ) -> Result<goat2_contracts::BotExchangeSummary, crate::api::CommandError> {
         Err(crate::api::command_error(
             crate::api::Reason::NotAvailable,

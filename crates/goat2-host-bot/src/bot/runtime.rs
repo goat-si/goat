@@ -364,8 +364,9 @@ impl BotRuntime for BotService {
         exchange: &str,
         action: goat2_contracts::BotExchangeActionKnown,
         revision: Option<u64>,
+        leg: Option<&str>,
     ) -> Result<goat2_contracts::BotExchangeSummary, crate::api::CommandError> {
-        super::board_collab::act(host, thread, exchange, action, revision).await
+        super::board_collab::act(host, thread, exchange, action, revision, leg).await
     }
 
     fn may_join(&self, host: &Host, run: &RunId, input: &InputId) -> bool {

@@ -389,8 +389,10 @@ async fn report_back(host: &Host, delivery: &str, settled: Settled, peer: PeerAs
     let ((known, limit_reached), stored) = with_flows(host, |f| {
         let answered = settled.sent_back || answer.text.is_some();
         let mut changed = f.ledger.settle(delivery, answered, now_ms);
-        // A note asks for nothing back. Else one report is under way at a time.
-        let open = (f.ledger.request(delivery)).is_some_and(|(_, h)| h.ret == Return::Open);
+        // One report is under way at a time. One that a restart cut off begins again.
+        let open = (f.ledger.request(delivery))
+            .is_some_and(|(_, h)| matches!(h.ret, Return::Open | Return::Owed))
+            && f.reporting.insert(delivery.to_owned());
         changed |= open && f.ledger.set_return(delivery, Return::Owed);
         let flow = f.ledger.flows.iter().find(|f| f.id == settled.flow);
         let known = open.then(|| {
@@ -400,9 +402,13 @@ async fn report_back(host: &Host, delivery: &str, settled: Settled, peer: PeerAs
         let ours = known.map(|theirs| theirs.unwrap_or_else(|| settled.flow.clone()));
         (changed, (ours, flow.is_some_and(|f| f.halted)))
     });
-    let Some(exchange_id) = known.filter(|_| stored) else {
+    let Some(exchange_id) = known else {
         return;
     };
+    if !stored {
+        with_flows(host, |f| (false, f.reporting.remove(delivery)));
+        return;
+    }
     let target = &settled.request.to_thread;
     let result = PeerExchangeResult {
         exchange_id,
@@ -419,6 +425,7 @@ async fn report_back(host: &Host, delivery: &str, settled: Settled, peer: PeerAs
         private: host.holds_private_output(target),
     };
     remote::report(host, delivery, &peer.node, result).await;
+    with_flows(host, |f| (false, f.reporting.remove(delivery)));
 }
 
 /// A result from another machine goes to the bot here that asked. False: not taken now.

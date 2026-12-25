@@ -72,6 +72,8 @@ pub struct Refused {
     pub delivery: String,
     pub from: BotId,
     pub from_thread: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_run: Option<RunId>,
     pub to: BotId,
     pub to_thread: ThreadId,
     /// Where the sending run stood.
@@ -610,6 +612,12 @@ impl Ledger {
             flow.shown_in = r.shown_in.cloned();
         }
         let result = self.admit_known(r);
+        // One that was refused before is sent again.
+        if let Ok(ok) = &result
+            && let Some(flow) = self.flows.iter_mut().find(|f| f.id == ok.flow)
+        {
+            flow.refused.retain(|known| known.delivery != r.delivery);
+        }
         if let Err(refusal) = &result {
             self.note_refused(r, refusal);
         }
@@ -650,6 +658,7 @@ impl Ledger {
             delivery: r.delivery.to_owned(),
             from: r.from.clone(),
             from_thread: from_thread.clone(),
+            from_run: r.from_run.cloned(),
             to: r.to.clone(),
             to_thread: r.to_thread.clone(),
             at: at.clone(),
@@ -1462,6 +1471,49 @@ impl Ledger {
         changed
     }
 
+    /// The machine `delivery` went to did not take it: its hop goes, and the card shows it with the reason.
+    pub fn not_taken(
+        &mut self,
+        flow: &str,
+        delivery: &str,
+        reason: goat2_contracts::BotExchangeReasonKnown,
+        now_ms: i64,
+    ) -> bool {
+        use goat2_contracts::BotExchangeReasonKnown::{HopLimit, RequestLimit};
+        if let Some(flow) = self.flows.iter_mut().find(|f| f.id == flow) {
+            let hop = flow.hops.iter().find(|h| h.delivery == delivery).cloned();
+            flow.halted |= matches!(reason, HopLimit | RequestLimit);
+            if flow.shown_in.is_some()
+                && !flow.visibility.is_internal()
+                && let Some(hop) = hop
+                && let Some(from_thread) = hop.from_thread
+            {
+                flow.refused.push(Refused {
+                    delivery: hop.delivery,
+                    from: hop.from,
+                    from_thread,
+                    from_run: hop.from_run,
+                    to: hop.to,
+                    to_thread: hop.to_thread,
+                    at: Cursor {
+                        flow: flow.id.clone(),
+                        hop: hop.hop.saturating_sub(1),
+                        parent: hop.parent,
+                    },
+                    reason,
+                    about: hop.about,
+                    machine: hop.machine,
+                    at_ms: now_ms,
+                });
+                if flow.refused.len() > REFUSED_MAX {
+                    flow.refused.remove(0);
+                }
+                flow.updated_at_ms = now_ms;
+            }
+        }
+        self.revoke(flow, delivery)
+    }
+
     fn drop_if_empty(&mut self, flow: &str) {
         (self.flows).retain(|f| {
             f.id != flow || f.halted || f.linked > 0 || !f.hops.is_empty() || !f.refused.is_empty()
@@ -1474,6 +1526,9 @@ impl Ledger {
         for hop in self.flows.iter_mut().flat_map(|f| f.hops.iter_mut()) {
             if &hop.to_thread == thread && hop.delivery == delivery && hop.input.is_none() {
                 hop.input = Some(input.clone());
+                if let Some(machine) = &mut hop.machine {
+                    machine.unknown = false;
+                }
                 changed = true;
             }
         }

@@ -855,10 +855,18 @@ pub(super) async fn execute_3(
             exchange_id,
             action,
             revision,
+            leg_id,
             ..
         } => {
             let exchange = (host.bot_runtime())
-                .exchange_act(host, &thread_id, &exchange_id, action, revision)
+                .exchange_act(
+                    host,
+                    &thread_id,
+                    &exchange_id,
+                    action,
+                    revision,
+                    leg_id.as_deref(),
+                )
                 .await
                 .map_err(Refused::from)?;
             Ok(CommandValue {
