@@ -3,6 +3,7 @@
   "botChat.askedPrefix": "Gefragt: {summary}",
   "botChat.cancelEditing": "Bearbeitung abbrechen",
   "botChat.questionClosed": "Frage geschlossen",
+  "botChat.readFailed": "Dieser Chat konnte nicht geladen werden. {reason}",
   "botChat.stopTurnFailed": "Der Codex-Durchlauf konnte nicht gestoppt werden.",
   "botChat.threadUpdate": "Update aus einem anderen Thread",
   "botChat.turnLostThread": "Dieser Codex-Durchlauf hält diesen Thread nicht mehr.",
