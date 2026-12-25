@@ -375,6 +375,7 @@ final class LiveTF3ChildThreadFoldTests: XCTestCase {
         await workspace.refresh()
         let socket = try XCTUnwrap(bridge.openedSockets.first?.socketID)
         bridge.emitInboundFrame(environmentID: "env-live", socketID: socket, rawJSON: #"{"type":"phone_hello","environmentId":"env-live","label":"Mac Studio"}"#)
+        await client.waitForDrainIdle() // Another thread takes the socket over and may send the first requests.
         bridge.emitInboundFrame(environmentID: "env-live", socketID: socket, rawJSON: #"{"type":"cards_caught_up"}"#)
 
         // Forensic handoff #1: `subscribe_cards` MUST request `includeRemote: true` so remote machine cards stream live.

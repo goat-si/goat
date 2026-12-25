@@ -1501,6 +1501,7 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
                 "capabilities": ["push/1"],
             ])
         )
+        await client.waitForDrainIdle() // Another thread takes the socket over and may send the first requests.
         let promotedCardsParams = try XCTUnwrap(
             bridge.subscribedTopics
                 .last(where: { $0.environmentID == env2 && $0.topic == "subscribe_cards" })?
