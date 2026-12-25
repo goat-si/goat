@@ -73,12 +73,6 @@ import si.goat.mobile.designsystem.theme.GoatNativeTheme
 class A8NotesRestoreTest {
     private val ui = ComposeWindowDriver()
 
-    private fun removeWindowsExcept(keep: View?) {
-        val globalClass = Class.forName("android.view.WindowManagerGlobal")
-        val global = globalClass.getMethod("getInstance").invoke(null)
-        val remove = globalClass.getMethod("removeView", View::class.java, Boolean::class.javaPrimitiveType)
-        ui.rootViews().filter { it !== keep }.forEach { remove.invoke(global, it, true) }
-    }
 
     @Before
     fun pauseChoreographer() {
@@ -93,7 +87,7 @@ class A8NotesRestoreTest {
 
     @After
     fun cleanup() {
-        removeWindowsExcept(keep = null)
+        removeWindowsExceptShared(ui, keep = null)
         ShadowChoreographer.reset()
     }
 
@@ -115,7 +109,7 @@ class A8NotesRestoreTest {
             noteConflictSurvivesRecreation(activity)
         } finally {
             controller.pause().stop().destroy()
-            removeWindowsExcept(keep = null)
+            removeWindowsExceptShared(ui, keep = null)
         }
     }
 
@@ -306,7 +300,7 @@ class A8NotesRestoreTest {
         navigator: GoatNavigator,
         content: @Composable () -> Unit,
     ): RestorableHost {
-        removeWindowsExcept(keep = activity.window.decorView)
+        removeWindowsExceptShared(ui, keep = activity.window.decorView)
         var mounted by mutableStateOf(true)
         var registry by mutableStateOf(SaveableStateRegistry(null, ::canBeSavedToAndroidBundle))
         activity.setContent {

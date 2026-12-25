@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore as MemoryStore
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -319,13 +320,6 @@ class Beta25TerminalLiveViewArtifactsTest {
 
     // ---- A phone, its paired computers, and two behind the Studio ----
 
-    private class MemoryStore : SecureSecretStore {
-        private val map = ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean { map[key] = value; return true }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     private fun cursor(position: Long) = JSONObject().put("epoch", 7L).put("position", position)
 

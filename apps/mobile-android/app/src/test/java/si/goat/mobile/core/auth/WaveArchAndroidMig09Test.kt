@@ -1,5 +1,6 @@
 package si.goat.mobile.core.auth
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -44,13 +45,6 @@ import java.util.concurrent.ConcurrentHashMap
 @Config(sdk = [34])
 class WaveArchAndroidMig09Test {
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean { map[key] = value; return true }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     private fun emptyWorkspace(): WorkspaceSnapshot = WorkspaceSnapshot(
         connectionState = CoreConnectionState.Disconnected,

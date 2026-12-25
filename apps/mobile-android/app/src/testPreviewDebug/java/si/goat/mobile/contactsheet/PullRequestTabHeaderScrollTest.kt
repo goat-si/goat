@@ -42,12 +42,7 @@ class PullRequestTabHeaderScrollTest {
     private val title = "Android inline review and decisions"
 
     @After
-    fun closeWindows() {
-        val globalClass = Class.forName("android.view.WindowManagerGlobal")
-        val global = globalClass.getMethod("getInstance").invoke(null)
-        val remove = globalClass.getMethod("removeView", View::class.java, Boolean::class.javaPrimitiveType)
-        ui.rootViews().forEach { remove.invoke(global, it, true) }
-    }
+    fun closeWindows() = removeAllWindows(ui)
 
     private fun composeRoots(view: View): List<ViewRootForTest> = when (view) {
         is ViewRootForTest -> listOf(view)

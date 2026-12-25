@@ -505,9 +505,16 @@ android {
             // no-op stub seam only when Wave-2 UniFFI bindings are absent (headless CI or pre-Wave-2
             // Rust trees prior to PR #6888).
             java.srcDir(if (useDirectUniFfiBindings) "src/uniffiDirect/java" else "src/uniffiStub/java")
+            // The Kotlin stand-ins for the shared Rust rules ship only in builds without the library.
+            if (!useDirectUniFfiBindings) java.srcDir("src/coreStandIn/java")
             // Compile-time Firebase token provider seam (zero reflection, 100% R8-safe).
             java.srcDir(if (useDirectFirebaseMessaging) "src/firebaseDirect/java" else "src/firebaseStub/java")
         }
+    }
+
+    // A build with the library keeps the stand-ins for its unit tests, which run without it.
+    if (useDirectUniFfiBindings) {
+        sourceSets.getByName("test").java.srcDir("src/coreStandIn/java")
     }
 
     // Play App Signing / Beta keystore continuity: release signing is supplied exclusively via
