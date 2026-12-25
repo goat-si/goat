@@ -227,7 +227,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
             }
         }
 
-        var firstError: (any Error)?
+        var eligibleIDs: [String] = []
         var seen = Set<String>()
         for id in candidateIDs where seen.insert(id).inserted {
             let rec = frames.threadList.lifecycleRecord(forScopedID: id)
@@ -238,8 +238,12 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
                     continue
                 }
             }
+            eligibleIDs.append(id)
+        }
+        var firstError: (any Error)?
+        for read in noteReads(threadIDs: eligibleIDs, sequences: [:], targets: [:]) {
             do {
-                try await markThreadRead(threadID: id, visitedAt: visitedAt)
+                try await read.send(visitedAt)
             } catch {
                 if firstError == nil { firstError = error }
             }

@@ -113,19 +113,24 @@ pub(super) async fn cards(
                 // The same card with host-derived state changed (unread after mark_read, fenced
                 // after a failed log write): re-sent once the subscriber has this version, never
                 // ahead of it.
-                Some(Ok(CardUpdate::Refreshed(card))) if seen.has(&card.id, card.card_seq) => {
-                    let served = host.serve_card((*card).clone());
-                    if let Some(named) = client.local_refreshed(&served) {
-                        cards_remote::send_child_keys(
-                            &host,
-                            None,
-                            &tx,
-                            &sub_id,
-                            &mut client,
-                            named,
-                        );
-                        client.card_frame(&tx, &sub_id, served, &card);
-                        release_archived(&host, &tx, &sub_id, &mut client, &card);
+                Some(Ok(update @ (CardUpdate::Refreshed(_) | CardUpdate::RefreshedMany(_)))) => {
+                    for card in update.cards() {
+                        if !seen.has(&card.id, card.card_seq) {
+                            continue;
+                        }
+                        let served = host.serve_card((**card).clone());
+                        if let Some(named) = client.local_refreshed(&served) {
+                            cards_remote::send_child_keys(
+                                &host,
+                                None,
+                                &tx,
+                                &sub_id,
+                                &mut client,
+                                named,
+                            );
+                            client.card_frame(&tx, &sub_id, served, card);
+                            release_archived(&host, &tx, &sub_id, &mut client, card);
+                        }
                     }
                 }
                 Some(Ok(CardUpdate::Removed {
