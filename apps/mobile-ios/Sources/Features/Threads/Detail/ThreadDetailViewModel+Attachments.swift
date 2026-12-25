@@ -94,28 +94,25 @@ extension ThreadDetailViewModel {
         return Int64(product)
     }
 
+    /// The language of the limit messages. Callers only say if it is Korean. Any other language is the app's own.
+    private nonisolated static func limitLocale(isKorean: Bool) -> Locale {
+        isKorean ? Locale(identifier: "ko") : GoatL10n.activeLocale
+    }
+
     nonisolated static func attachmentCountLimitErrorMessage(isKorean: Bool) -> String {
-        isKorean
-            ? "메시지당 최대 \(maxAttachmentsPerMessage)개의 파일만 첨부할 수 있습니다."
-            : "You can attach up to \(maxAttachmentsPerMessage) files per message."
+        GoatL10n.sourceText("You can attach up to \(maxAttachmentsPerMessage) files per message.", locale: limitLocale(isKorean: isKorean))
     }
 
     nonisolated static func imageSizeLimitErrorMessage(fileName: String, isKorean: Bool) -> String {
-        isKorean
-            ? "'\(fileName)' 이미지가 10 MB 제한을 초과했습니다."
-            : "'\(fileName)' exceeds the 10 MB image size limit."
+        GoatL10n.sourceText("'\(fileName)' exceeds the 10 MB image size limit.", locale: limitLocale(isKorean: isKorean))
     }
 
     nonisolated static func fileSizeLimitErrorMessage(fileName: String, isKorean: Bool) -> String {
-        isKorean
-            ? "'\(fileName)' 파일이 50 MB 제한을 초과했습니다."
-            : "'\(fileName)' exceeds the 50 MB file size limit."
+        GoatL10n.sourceText("'\(fileName)' exceeds the 50 MB file size limit.", locale: limitLocale(isKorean: isKorean))
     }
 
     nonisolated static func totalImageLimitErrorMessage(isKorean: Bool) -> String {
-        isKorean
-            ? "첨부된 이미지의 총 크기가 메시지당 80 MB 제한을 초과했습니다."
-            : "Attached images exceed the 80 MB per-message limit."
+        GoatL10n.sourceText("Attached images exceed the 80 MB per-message limit.", locale: limitLocale(isKorean: isKorean))
     }
 
     public func addStagedAttachment(_ attachment: ComposerAttachmentItem) {
@@ -350,7 +347,7 @@ extension ThreadDetailViewModel {
             return AttachmentStagingBatchResult(
                 items: [],
                 ownedURLsByID: [:],
-                lastError: "Could not prepare attachment staging folder: \(error.localizedDescription)"
+                lastError: GoatL10n.sourceText("Could not prepare attachment staging folder: \(error.localizedDescription)")
             )
         }
 
@@ -366,23 +363,23 @@ extension ThreadDetailViewModel {
             }
             let url = input.url
             guard url.isFileURL else {
-                lastError = "Only local files can be attached."
+                lastError = GoatL10n.sourceText("Only local files can be attached.")
                 continue
             }
             guard fileManager.fileExists(atPath: url.path),
                   fileManager.isReadableFile(atPath: url.path) else {
-                lastError = "Selected file '\(url.lastPathComponent)' could not be read."
+                lastError = GoatL10n.sourceText("Selected file '\(url.lastPathComponent)' could not be read.")
                 continue
             }
             let values: URLResourceValues
             do {
                 values = try url.resourceValues(forKeys: [.isRegularFileKey, .contentTypeKey, .fileSizeKey])
             } catch {
-                lastError = "Could not inspect '\(url.lastPathComponent)': \(error.localizedDescription)"
+                lastError = GoatL10n.sourceText("Could not inspect '\(url.lastPathComponent)': \(error.localizedDescription)")
                 continue
             }
             guard values.isRegularFile == true else {
-                lastError = "Folders cannot be attached directly."
+                lastError = GoatL10n.sourceText("Folders cannot be attached directly.")
                 continue
             }
 
@@ -459,7 +456,7 @@ extension ThreadDetailViewModel {
                 stagedItems.append(item)
                 ownedURLs[itemID] = stagedURL
             } catch {
-                lastError = "Could not copy '\(sanitizedName)' into staging: \(error.localizedDescription)"
+                lastError = GoatL10n.sourceText("Could not copy '\(sanitizedName)' into staging: \(error.localizedDescription)")
             }
         }
 

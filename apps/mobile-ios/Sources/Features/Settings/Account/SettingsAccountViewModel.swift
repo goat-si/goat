@@ -200,7 +200,7 @@ public final class SettingsAccountViewModel {
             } catch is CancellationError {
                 return
             } catch {
-                self.webError = SettingsHostErrorText.message(error, fallback: GoatL10n.sourceText("Could not load active web sessions."))
+                self.webError = SettingsHostErrorText.message(error, fallback: "Could not load active web sessions.")
             }
             self.publishSideData()
         }
@@ -364,7 +364,7 @@ public final class SettingsAccountViewModel {
             phase = .ready
         } catch {
             // Preserve signed-in UI on action error (SettingsAccountRouteScreen.tsx:212).
-            actionError = SettingsHostErrorText.message(error, fallback: GoatL10n.sourceText("Could not sign out."))
+            actionError = SettingsHostErrorText.message(error, fallback: "Could not sign out.")
         }
     }
 
@@ -395,7 +395,7 @@ public final class SettingsAccountViewModel {
             phase = .ready
         } catch {
             // Preserve signed-in UI on action error (SettingsAccountRouteScreen.tsx:244).
-            actionError = SettingsHostErrorText.message(error, fallback: GoatL10n.sourceText("Could not unbind mesh."))
+            actionError = SettingsHostErrorText.message(error, fallback: "Could not unbind mesh.")
         }
     }
 
@@ -452,13 +452,13 @@ public final class SettingsAccountViewModel {
             webState = try await service.loadWebSessions(machineID: machineID)
             webError = nil
         } catch {
-            webError = SettingsHostErrorText.message(error, fallback: GoatL10n.sourceText("Could not load active web sessions."))
+            webError = SettingsHostErrorText.message(error, fallback: "Could not load active web sessions.")
         }
         do {
             devices = try await service.loadMeshDevices(machineID: machineID)
             meshError = nil
         } catch {
-            meshError = SettingsHostErrorText.message(error, fallback: GoatL10n.sourceText("Could not update paired devices."))
+            meshError = SettingsHostErrorText.message(error, fallback: "Could not update paired devices.")
         }
         publishSideData()
     }
@@ -522,13 +522,13 @@ public final class SettingsAccountViewModel {
             if result.pending {
                 webState.pendingRevoke = true
             } else {
-                webNotice = GoatL10n.sourceText("Temporary web session revoked.")
+                webNotice = "Temporary web session revoked."
                 webState.sessions.removeAll { $0.id == id }
                 if liveWebAlert?.sessionID == id { liveWebAlert = nil }
             }
             webError = nil
         } catch {
-            webError = SettingsHostErrorText.message(error, fallback: GoatL10n.sourceText("Could not revoke web session."))
+            webError = SettingsHostErrorText.message(error, fallback: "Could not revoke web session.")
         }
     }
 
@@ -542,13 +542,13 @@ public final class SettingsAccountViewModel {
             if result.pending {
                 webState.pendingRevoke = true
             } else {
-                webNotice = GoatL10n.sourceText("All temporary web sessions revoked.")
+                webNotice = "All temporary web sessions revoked."
                 webState.sessions = []
                 liveWebAlert = nil
             }
             webError = nil
         } catch {
-            webError = SettingsHostErrorText.message(error, fallback: GoatL10n.sourceText("Could not revoke web sessions."))
+            webError = SettingsHostErrorText.message(error, fallback: "Could not revoke web sessions.")
         }
     }
 
@@ -580,7 +580,7 @@ public final class SettingsAccountViewModel {
             meshNotice = GoatL10n.sourceText("Revoked \(name).")
             meshError = nil
         } catch {
-            meshError = SettingsHostErrorText.message(error, fallback: GoatL10n.sourceText("Could not revoke device."))
+            meshError = SettingsHostErrorText.message(error, fallback: "Could not revoke device.")
         }
     }
 

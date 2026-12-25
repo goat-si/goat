@@ -392,6 +392,9 @@ public struct LiveVoiceV2Target: Sendable, Equatable {
         self.environmentID = environmentID; self.threadID = threadID; self.botID = botID; self.title = title
     }
 
+    /// The title on screen. A thread without a title has the name of the feature, in the person's language.
+    func shownTitle(_ locale: Locale) -> String { title == "Live Voice" ? LiveVoiceL10n(locale)(title) : title }
+
     public var targetRef: String? { LiveVoiceV2TargetRefBuilder.build(threadID: threadID, botID: botID) }
 }
 
@@ -424,8 +427,8 @@ public enum LiveVoiceV2Error: Error, Sendable, Equatable, LocalizedError {
         case .invalidTargetRef: return "Invalid live voice target."
         case .invalidSessionID: return "Invalid live voice session identifier."
         case .invalidPayload(let detail): return detail
-        case .unsafeAuthPolicy: return "Host returned an unsafe voice authentication policy."
-        case .environmentOffline: return "Connect to the selected computer first."
+        case .unsafeAuthPolicy: return GoatL10n.sourceText("Host returned an unsafe voice authentication policy.")
+        case .environmentOffline: return GoatL10n.sourceText("Connect to the selected computer first.")
         case .permissionDenied(let detail): return detail
         case .serverError(_, let message): return message
         case .transportUnavailable(let detail): return detail

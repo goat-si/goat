@@ -176,15 +176,15 @@ public struct PullRequestReviewSheetContentView: View {
 
     public var body: some View {
         let subtitle = isReviewing ? PRReviewRules.reviewSubtitle(number: number, headSHA: headSha, repository: repository) : PullRequestNumberFormatting.targetSubtitle(number: number, repository: repository)
-        let cta = isBusy ? "Submitting\u{2026}" : (isReviewing ? PRReviewRules.submitTitle(verdict: selectedVerdict, isBusy: false) : "Post comment")
-        let placeholder = isReviewing ? PRReviewRules.summaryPlaceholder(summaryRequired: summaryRequired) : "Write a comment\u{2026}"
+        let cta = isBusy ? GoatL10n.sourceText("Submitting…") : (isReviewing ? PRReviewRules.submitTitle(verdict: selectedVerdict, isBusy: false) : GoatL10n.sourceText("Post comment"))
+        let placeholder = isReviewing ? PRReviewRules.summaryPlaceholder(summaryRequired: summaryRequired) : GoatL10n.sourceText("Write a comment…")
         return VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(isReviewing ? PRReviewRules.submitSheetTitle : "Add comment").font(GoatTokens.Typography.headerTitle).foregroundStyle(palette.foreground.color)
+                Text(isReviewing ? PRReviewRules.submitSheetTitle : GoatL10n.sourceText("Add comment")).font(GoatTokens.Typography.headerTitle).foregroundStyle(palette.foreground.color)
                 Text(subtitle).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits()
             }
             if isReviewing && offeredVerdicts.count > 1 { HStack(spacing: 8) { ForEach(offeredVerdicts) { v in GoatFilterChip(v.title, isSelected: selectedVerdict == v) { onSelectVerdict(v) }.disabled(isBusy) } } }
-            Text(isReviewing ? PRReviewRules.summaryHeading : "Comment").font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
+            Text(isReviewing ? PRReviewRules.summaryHeading : GoatL10n.sourceTextInContext("noun", "Comment")).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
             Text(bodyText.isEmpty ? placeholder : bodyText).font(GoatTokens.Typography.body).foregroundStyle(bodyText.isEmpty ? palette.foregroundMuted.color : palette.foreground.color).frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading).padding(12).background(palette.groupedCard.color).clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
             if isReviewing && !pendingComments.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
@@ -273,7 +273,7 @@ public struct PullRequestReviewRouteScreenView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             PRSheetTitleHeader(
-                title: isReviewing ? PRReviewRules.submitSheetTitle : "Add comment",
+                title: isReviewing ? PRReviewRules.submitSheetTitle : GoatL10n.sourceText("Add comment"),
                 subtitle: isReviewing ? PRReviewRules.reviewSubtitle(number: params.target.number, headSHA: detail?.entry.headSha, repository: params.target.repository) : PullRequestNumberFormatting.targetSubtitle(number: params.target.number, repository: params.target.repository)
             )
             ScrollView {
@@ -283,9 +283,9 @@ public struct PullRequestReviewRouteScreenView: View {
                             HStack(spacing: 8) { ForEach(offeredVerdicts) { v in GoatFilterChip(v.title, isSelected: effectiveVerdict == v) { if !isSubmitting { requestedVerdict = v } }.disabled(isSubmitting) } }
                         }
                     }
-                    Text(isReviewing ? PRReviewRules.summaryHeading : "Comment").font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
+                    Text(isReviewing ? PRReviewRules.summaryHeading : GoatL10n.sourceTextInContext("noun", "Comment")).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
                     PRCompletionTray(state: completions) { textBinding.wrappedValue = completions.apply($0, to: bodyText) }
-                    PRMultilineEditorBox(text: textBinding, placeholder: isReviewing ? PRReviewRules.summaryPlaceholder(summaryRequired: summaryRequired) : "Write a comment\u{2026}", isDisabled: isSubmitting)
+                    PRMultilineEditorBox(text: textBinding, placeholder: isReviewing ? PRReviewRules.summaryPlaceholder(summaryRequired: summaryRequired) : GoatL10n.sourceText("Write a comment…"), isDisabled: isSubmitting)
                     if isReviewing && !draftState.comments.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(PRReviewRules.pendingCountLabel(draftState.comments.count)).font(GoatTokens.Typography.sectionTitle).foregroundStyle(palette.foreground.color)
@@ -302,7 +302,7 @@ public struct PullRequestReviewRouteScreenView: View {
                     if detail == nil && detailLoader.isLoading {
                         HStack(spacing: 8) {
                             ProgressView().tint(palette.primary.color)
-                            Text("Loading pull request details\u{2026}")
+                            Text(GoatL10n.sourceText("Loading pull request details…"))
                                 .font(GoatTokens.Typography.caption)
                                 .foregroundStyle(palette.foregroundMuted.color)
                         }
@@ -322,7 +322,7 @@ public struct PullRequestReviewRouteScreenView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            GoatPrimaryButton(isSubmitting ? "Submitting\u{2026}" : (isReviewing ? PRReviewRules.submitTitle(verdict: effectiveVerdict, isBusy: false) : "Post comment"), isFullWidth: true, isDisabled: !canSubmit || isSubmitting) { Task { await submit() } }
+            GoatPrimaryButton(isSubmitting ? GoatL10n.sourceText("Submitting…") : (isReviewing ? PRReviewRules.submitTitle(verdict: effectiveVerdict, isBusy: false) : GoatL10n.sourceText("Post comment")), isFullWidth: true, isDisabled: !canSubmit || isSubmitting) { Task { await submit() } }
                 .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding).padding(.vertical, GoatTokens.Layout.sectionSpacing).background(palette.sheet.color)
         }
         .modifier(PRReviewSheetModifier(isDisabled: isSubmitting))

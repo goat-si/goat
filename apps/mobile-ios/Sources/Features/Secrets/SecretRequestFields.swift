@@ -45,8 +45,8 @@ struct SecretRequestFields: View {
             case .card:
                 SecretEntryField(label: SecretVaultL10n.pick("카드 번호", "Card number"), text: card("number"), kind: .number, isMasked: false, offersPaste: false)
                 HStack(spacing: 10) {
-                    SecretEntryField(label: "MM", text: card("expiryMonth"), kind: .number, isMasked: false, offersPaste: false)
-                    SecretEntryField(label: "YYYY", text: card("expiryYear"), kind: .number, isMasked: false, offersPaste: false)
+                    SecretEntryField(label: SecretVaultL10n.pick("MM", "MM"), text: card("expiryMonth"), kind: .number, isMasked: false, offersPaste: false)
+                    SecretEntryField(label: SecretVaultL10n.pick("YYYY", "YYYY"), text: card("expiryYear"), kind: .number, isMasked: false, offersPaste: false)
                     SecretEntryField(label: "CVC", text: card("cvc"), kind: .number, offersPaste: false)
                 }
                 SecretEntryField(label: SecretVaultL10n.pick("카드에 적힌 이름", "Name on card"), text: card("name"), isMasked: false, offersPaste: false)

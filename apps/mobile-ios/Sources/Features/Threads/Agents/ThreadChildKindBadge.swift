@@ -85,40 +85,37 @@ public enum ThreadChildKind: String, Sendable, Equatable, Hashable, Codable, Cas
     }
 
     public func localizedLabel(locale: Locale = GoatL10n.activeLocale) -> String {
-        let isKo = GoatL10n.isKoreanLocale(locale)
         switch self {
-        case .subagent: return isKo ? "서브에이전트" : "Subagent"
-        case .subthread: return isKo ? "하위 스레드" : "Subthread"
-        case .sideChat: return isKo ? "사이드 채팅" : "Side chat"
+        case .subagent: return GoatL10n.sourceText("Subagent", locale: locale)
+        case .subthread: return GoatL10n.sourceText("Subthread", locale: locale)
+        case .sideChat: return GoatL10n.sourceText("Side chat", locale: locale)
         }
     }
 
     public func localizedSectionHeader(count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
-        let isKo = GoatL10n.isKoreanLocale(locale)
         switch self {
-        case .subagent: return isKo ? "서브에이전트 (\(count))" : "Subagents (\(count))"
-        case .subthread: return isKo ? "하위 스레드 (\(count))" : "Subthreads (\(count))"
-        case .sideChat: return isKo ? "사이드 채팅 (\(count))" : "Side chats (\(count))"
+        case .subagent: return GoatL10n.sourceText("Subagents (\(count))", locale: locale)
+        case .subthread: return GoatL10n.sourceText("Subthreads (\(count))", locale: locale)
+        case .sideChat: return GoatL10n.sourceText("Side chats (\(count))", locale: locale)
         }
     }
 
     public func localizedCountPhrase(count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
-        let isKo = GoatL10n.isKoreanLocale(locale)
         switch self {
         case .subagent:
-            return isKo ? "서브에이전트 \(count)" : "\(count) \(count == 1 ? "subagent" : "subagents")"
+            return count == 1 ? GoatL10n.sourceText("\(count) subagent", locale: locale) : GoatL10n.sourceText("\(count) subagents", locale: locale)
         case .subthread:
-            return isKo ? "하위 스레드 \(count)" : "\(count) \(count == 1 ? "subthread" : "subthreads")"
+            return count == 1 ? GoatL10n.sourceText("\(count) subthread", locale: locale) : GoatL10n.sourceText("\(count) subthreads", locale: locale)
         case .sideChat:
-            return isKo ? "사이드 채팅 \(count)" : "\(count) \(count == 1 ? "side chat" : "side chats")"
+            return count == 1 ? GoatL10n.sourceText("\(count) side chat", locale: locale) : GoatL10n.sourceText("\(count) side chats", locale: locale)
         }
     }
 
-    /// Secondary badge copy for provider-native subagents without a backing GOAT thread
-    /// (RN `NativeChildWorkSheet.tsx:41` / `ProviderSubagentBar.tsx:38`).
+    /// Secondary badge copy for provider-native subagents without a backing GOAT thread.
     public static func readOnlyNativeBadgeLabel(locale: Locale = GoatL10n.activeLocale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? "읽기 전용" : "Read-only"
+        GoatL10n.sourceText("Read-only", locale: locale)
     }
+
 }
 
 /// Verified WCAG 2.2 AA (>= 4.5:1) flat opaque Light & Dark palette tokens for `ThreadChildKindBadge`.
@@ -314,7 +311,7 @@ public enum ThreadAgentsGrouping {
         locale: Locale = GoatL10n.activeLocale
     ) -> String {
         _ = agents
-        return GoatL10n.isKoreanLocale(locale) ? "에이전트" : "Agents"
+        return GoatL10n.sourceText("Agents", locale: locale)
     }
 
     public static func sheetTitle(
@@ -322,7 +319,7 @@ public enum ThreadAgentsGrouping {
         locale: Locale = GoatL10n.activeLocale
     ) -> String {
         _ = rows
-        return GoatL10n.isKoreanLocale(locale) ? "에이전트" : "Agents"
+        return GoatL10n.sourceText("Agents", locale: locale)
     }
 
     public static func sheetTitle(
@@ -331,7 +328,7 @@ public enum ThreadAgentsGrouping {
         locale: Locale = GoatL10n.activeLocale
     ) -> String {
         _ = (hasSubagents, hasSubthreads)
-        return GoatL10n.isKoreanLocale(locale) ? "에이전트" : "Agents"
+        return GoatL10n.sourceText("Agents", locale: locale)
     }
 }
 

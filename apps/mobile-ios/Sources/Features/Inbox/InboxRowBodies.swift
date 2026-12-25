@@ -113,7 +113,7 @@ struct InboxRequestCard: View {
                 handoffBody
             } }
             if presentation == .row, let error = viewModel.itemErrors[item.id] {
-                Text(error)
+                Text(InboxRequestCopy.error(error, copyLocale))
                     .goatScaledFont(size: 12)
                     .foregroundStyle(palette.danger.color)
             }

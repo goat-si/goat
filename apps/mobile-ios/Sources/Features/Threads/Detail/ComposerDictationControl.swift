@@ -7,6 +7,7 @@ import UIKit
 /// `ComposerDictationControl.tsx:391-461`), driven by the 11C `VoiceInputViewModel` presentation.
 struct ComposerDictationControl: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let voice: VoiceInputViewModel
     let onStart: () -> Void
     let onConfirm: () -> Void
@@ -16,7 +17,7 @@ struct ComposerDictationControl: View {
         let presentation = voice.presentation
         HStack(spacing: 0) {
             if presentation.leadingAction == .cancel {
-                iconButton("xmark", label: "Cancel dictation", action: onCancel)
+                iconButton("xmark", label: GoatL10n.sourceText("Cancel dictation", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), action: onCancel)
             }
             if presentation.trailingAction == .confirm {
                 Button(action: onConfirm) {
@@ -36,12 +37,12 @@ struct ComposerDictationControl: View {
                 .disabled(!presentation.confirmationEnabled)
                 .accessibilityLabel(
                     presentation.confirmationEnabled
-                        ? "Finish dictation"
-                        : (presentation.statusLabel ?? "Preparing voice input")
+                        ? GoatL10n.sourceText("Finish dictation", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+                        : (presentation.statusLabel ?? GoatL10n.sourceText("Preparing voice input", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 )
             } else if voice.isAvailable {
                 let opensSettings = ComposerDictationButtons.opensSettings(voice.state)
-                iconButton("mic", label: opensSettings ? "Open microphone settings" : "Start dictation") {
+                iconButton("mic", label: opensSettings ? GoatL10n.sourceText("Open microphone settings", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : GoatL10n.sourceText("Start dictation", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) {
                     if opensSettings {
                         onCancel()
                         ComposerAttachmentPickers.openSettings()
@@ -70,6 +71,7 @@ struct ComposerDictationControl: View {
 /// with "Dismiss voice input error" (RN `ComposerDictationControl.tsx:316-378`).
 struct ComposerDictationStatusRow: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let voice: VoiceInputViewModel
 
     var body: some View {
@@ -91,7 +93,7 @@ struct ComposerDictationStatusRow: View {
                             .goatMinTouchTarget()
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Dismiss voice input error")
+                    .accessibilityLabel(GoatL10n.sourceText("Dismiss voice input error", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 }
             }
             .padding(.horizontal, 6)

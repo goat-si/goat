@@ -115,6 +115,7 @@ final class FileWebViewPool {
 
 /// Native equivalent of WorkspaceFileWebPreview. Navigation is gated for every frame.
 struct FileWebPreview: View {
+    @Environment(\.locale) private var locale
     let url: URL
     var fixtureHTML: String? = nil
     @State private var error: String?
@@ -139,9 +140,9 @@ struct FileWebPreview: View {
                 if progress > 0 && progress < 1 { ProgressView(value: progress) }
                 if let error {
                     VStack(alignment: .leading) {
-                        Text("Preview failed").bold()
+                        Text(GoatL10n.sourceText("Preview failed", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))).bold()
                         Text(error)
-                        Button("Retry") { self.error = nil; generation += 1 }
+                        Button(GoatL10n.sourceText("Retry", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) { self.error = nil; generation += 1 }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding()
                 }
                 FileWebView(url: url, fixtureHTML: fixtureHTML, progress: $progress, error: $error, linkedPDF: $linkedPDF, openURL: openURL)
@@ -153,7 +154,7 @@ struct FileWebPreview: View {
             if let linkedPDF {
                 VStack(spacing: 0) {
                     FilePdfPreview(url: linkedPDF)
-                    Button("Back to document") { self.linkedPDF = nil }.padding()
+                    Button(GoatL10n.sourceText("Back to document", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) { self.linkedPDF = nil }.padding()
                 }
             }
         }

@@ -16,7 +16,6 @@ public struct ThreadPullRequestBadge: Equatable, Sendable {
     public let state: PrState?
     public let isDraft: Bool
     public let label: String
-    public let accessibilityLabel: String
 
     public var number: Int { link.number }
 
@@ -28,7 +27,30 @@ public struct ThreadPullRequestBadge: Equatable, Sendable {
         }
     }
 
-    public var actionAccessibilityLabel: String { (opensList ? "Show " : "Open ") + accessibilityLabel }
+    /// Read when the row is drawn, so a kept badge follows a change of language.
+    public var accessibilityLabel: String {
+        let locale = GoatL10n.activeLocale
+        let word = LaunchedText.pullRequestState(state?.rawValue, isDraft: isDraft, locale)
+        let isMergeRequest = link.url.lowercased().contains("gitlab")
+        switch kind {
+        case .stack(let layers):
+            return isMergeRequest
+                ? GoatL10n.sourceText("\(layers) merge requests in stack, \(word)", locale: locale)
+                : GoatL10n.sourceText("\(layers) pull requests in stack, \(word)", locale: locale)
+        case .pullRequest(let others) where others > 0:
+            return isMergeRequest
+                ? GoatL10n.sourceText("\(others + 1) linked merge requests, overall \(word)", locale: locale)
+                : GoatL10n.sourceText("\(others + 1) linked pull requests, overall \(word)", locale: locale)
+        case .pullRequest:
+            return isMergeRequest
+                ? GoatL10n.sourceText("#\(link.number) merge request \(word)", locale: locale)
+                : LaunchedText.pullRequest(link.number, word, locale)
+        }
+    }
+
+    public var actionAccessibilityLabel: String {
+        opensList ? GoatL10n.sourceText("Show \(accessibilityLabel)") : GoatL10n.sourceText("Open \(accessibilityLabel)")
+    }
 
     /// RN `useOpenThreadPullRequests`: `ThreadPullRequests` for a list, else the pull request itself.
     public func route(for thread: ThreadSummary) -> GoatRoute {
@@ -75,23 +97,12 @@ public struct ThreadPullRequestBadge: Equatable, Sendable {
             state = normalized(link.state)
             isDraft = isDraftLink(link) && state == .open
         }
-        let terms = terminology(link.url)
-        let word = state == nil ? "status pending" : isDraft ? "draft" : (state?.rawValue.lowercased() ?? "")
-        let label: String
-        let accessibility: String
-        switch kind {
-        case .stack(let layers):
-            label = "\(layers)"
-            accessibility = "\(layers) \(terms.singular)s in stack, \(word)"
-        case .pullRequest(let others) where others > 0:
-            label = "+\(others + 1)"
-            accessibility = "\(others + 1) linked \(terms.plural), overall \(overall.rawValue.lowercased())"
-        case .pullRequest:
-            label = "\(link.number)"
-            accessibility = "#\(link.number) \(terms.singular) \(word)"
+        let label = switch kind {
+        case .stack(let layers): "\(layers)"
+        case .pullRequest(let others) where others > 0: "+\(others + 1)"
+        case .pullRequest: "\(link.number)"
         }
-        return ThreadPullRequestBadge(kind: kind, link: link, state: state, isDraft: isDraft, label: label,
-                                      accessibilityLabel: accessibility)
+        return ThreadPullRequestBadge(kind: kind, link: link, state: state, isDraft: isDraft, label: label)
     }
 
     private static func normalized(_ state: PrState?) -> PrState? { state == .draft ? .open : state }
@@ -119,10 +130,6 @@ public struct ThreadPullRequestBadge: Equatable, Sendable {
         if open.count == 1 { return open[0] }
         if open.count > 1 { return top(open) }
         return chains == 1 ? top(visible) : newest(visible)
-    }
-
-    private static func terminology(_ url: String) -> (singular: String, plural: String) {
-        url.lowercased().contains("gitlab") ? ("merge request", "merge requests") : ("pull request", "pull requests")
     }
 }
 

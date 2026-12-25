@@ -3,7 +3,8 @@ import SwiftUI
 /// iPad workspace (RN `createWorkspaceStackNavigator.ios.tsx:340-445`, `WorkspaceNativeTabs.ios.tsx:376-405`):
 /// the selected tab fills the primary column with the tab bar at its bottom (four tabs and Settings), the
 /// workspace page fills the detail column, and a `sidebar.left` button in the detail bar toggles the column.
-/// Without room for columns the primary column shows alone and pages push over it.
+/// Without room for columns the primary column shows alone and pages push over it. Both are the same split view, which folds
+/// into one column, so an open page keeps its state (a draft in an editor) while the window is resized.
 struct WorkspacePadShell: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
@@ -34,6 +35,8 @@ struct WorkspacePadShell: View {
         self.onOpenNewWindow = onOpenNewWindow
     }
 
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
     private var effectiveSceneID: String {
         if let explicitSceneID, !explicitSceneID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return explicitSceneID
@@ -60,62 +63,32 @@ struct WorkspacePadShell: View {
         // outside `body`, where Observation does not track it.
         let suppressed = viewModel.inspectorSuppressesSidebar
         let _ = visibilityReasserts
-        Group {
-            if collapsed {
-                NavigationStack(path: $navigator.path) {
-                    primaryColumn
-                        .goatRouteDestinations()
-                }
-            } else {
-                NavigationSplitView(columnVisibility: splitVisibility(suppressed: suppressed)) {
-                    primaryColumn
-                        .toolbar(removing: .sidebarToggle)
-                        .navigationSplitViewColumnWidth(
-                            min: WorkspaceInspectorLayout.listPaneMinWidth,
-                            ideal: listPaneWidth,
-                            max: max(WorkspaceInspectorLayout.listPaneMaxWidth, listPaneWidth)
-                        )
-                } detail: {
-                    // The first workspace page is the detail column's root, with no Back to the empty detail: RN
-                    // detaches the empty screen while a page is open (`createWorkspaceStackNavigator.ios.tsx:401-403`).
-                    NavigationStack(path: detailTail) {
-                        detailRoot
-                            .toolbar {
-                                ToolbarItem(placement: .navigation) {
-                                    Button {
-                                        withAnimation {
-                                            columnVisibility = viewModel.toggledPadSidebar(from: columnVisibility)
-                                        }
-                                    } label: {
-                                        Image(systemName: "sidebar.left")
-                                    }
-                                    .accessibilityLabel(GoatL10n.sourceText("Toggle sidebar"))
-                                }
-                                if canOpenNewWindow,
-                                   (sceneSyncSnapshot.selectedThreadID != nil || sceneSyncSnapshot.settingsRouteRawValue != nil) {
-                                    ToolbarItem(placement: .primaryAction) {
-                                        Button {
-                                            openCurrentInNewWindow()
-                                        } label: {
-                                            Image(systemName: "rectangle.badge.plus")
-                                        }
-                                        .accessibilityLabel(
-                                            GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-                                                ? "새 창에서 열기"
-                                                : "Open in new window"
-                                        )
-                                    }
-                                }
-                            }
-                            .goatRouteDestinations()
-                    }
-                }
-                .navigationSplitViewStyle(.balanced)
-                // The split view's own trailing column, as RN's UIKit inspector column is the split controller's
-                // (`createWorkspaceStackNavigator.ios.tsx:364-382`): pages pushed in the detail column do not hide it.
-                .workspaceFilesInspector(viewModel)
+        let shownCompactColumn: NavigationSplitViewColumn = navigator.path.isEmpty ? .sidebar : .detail
+        NavigationSplitView(
+            columnVisibility: splitVisibility(suppressed: suppressed), preferredCompactColumn: compactColumn(shownCompactColumn)
+        ) {
+            primaryColumn
+                .toolbar(removing: .sidebarToggle)
+                .navigationSplitViewColumnWidth(
+                    min: WorkspaceInspectorLayout.listPaneMinWidth,
+                    ideal: listPaneWidth,
+                    max: max(WorkspaceInspectorLayout.listPaneMaxWidth, listPaneWidth)
+                )
+        } detail: {
+            // The first workspace page is the detail column's root, with no Back to the empty detail: RN
+            // detaches the empty screen while a page is open (`createWorkspaceStackNavigator.ios.tsx:401-403`).
+            NavigationStack(path: detailTail) {
+                detailRoot
+                    .toolbar { if !collapsed { detailToolbar } }
+                    .goatRouteDestinations()
             }
         }
+        .navigationSplitViewStyle(.balanced)
+        // The split view's own trailing column, as RN's UIKit inspector column is the split controller's
+        // (`createWorkspaceStackNavigator.ios.tsx:364-382`): pages pushed in the detail column do not hide it.
+        .workspaceFilesInspector(viewModel)
+        // A window can be too narrow for two columns and still have a regular width.
+        .environment(\.horizontalSizeClass, collapsed ? .compact : .regular)
         .onAppear {
             restorePadSceneIfNeeded()
         }
@@ -143,6 +116,28 @@ struct WorkspacePadShell: View {
     }
 
     private var commands: WorkspacePadCommands { WorkspacePadCommands(workspace: viewModel, collapsed: collapsed) }
+
+    @ToolbarContentBuilder
+    private var detailToolbar: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
+            Button {
+                withAnimation { columnVisibility = viewModel.toggledPadSidebar(from: columnVisibility) }
+            } label: {
+                Image(systemName: "sidebar.left")
+            }
+            .tint(palette.icon.color)
+            .accessibilityLabel(GoatL10n.sourceText("Toggle sidebar", locale: effectiveLocale))
+        }
+        if canOpenNewWindow, sceneSyncSnapshot.selectedThreadID != nil || sceneSyncSnapshot.settingsRouteRawValue != nil {
+            ToolbarItem(placement: .primaryAction) {
+                Button(action: openCurrentInNewWindow) {
+                    Image(systemName: "rectangle.badge.plus")
+                }
+                .tint(palette.icon.color)
+                .accessibilityLabel(GoatL10n.sourceText("Open in new window", locale: effectiveLocale))
+            }
+        }
+    }
 
     /// False while a sheet or popover covers the workspace, when the shell's shortcuts are off.
     private var isWorkspaceUnobstructed: Bool { commands.isUnobstructed }
@@ -176,7 +171,7 @@ struct WorkspacePadShell: View {
         case .togglePalette:
             viewModel.navigator.effects.dismissKeyboard()
             commandPalette = WorkspaceCommandPaletteModel(items: WorkspaceCommandPalette.items(
-                workspace: viewModel, commands: commands, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+                workspace: viewModel, commands: commands, locale: effectiveLocale
             ))
         case .focusSearch:
             if !collapsed, viewModel.inspectorSuppressesSidebar || columnVisibility == .detailOnly {
@@ -204,6 +199,8 @@ struct WorkspacePadShell: View {
         Binding(
             get: { WorkspaceSidebarChoice.shown(preferred: columnVisibility, suppressed: suppressed) },
             set: {
+                // Folding into one column is no choice of the person.
+                guard !collapsed else { return }
                 if WorkspaceSidebarChoice.needsReassert(written: $0, suppressed: suppressed) { visibilityReasserts += 1 }
                 columnVisibility = WorkspaceSidebarChoice.afterWrite($0, preferred: columnVisibility, suppressed: suppressed)
             }
@@ -232,6 +229,18 @@ struct WorkspacePadShell: View {
                 if let first = navigator.path.first {
                     navigator.path = [first] + tail
                 }
+            }
+        )
+    }
+
+    /// The column a window without room for two shows: the page when one is open, else the list. Going back from the first
+    /// page returns to the list and closes the page.
+    private func compactColumn(_ shown: NavigationSplitViewColumn) -> Binding<NavigationSplitViewColumn> {
+        let navigator = viewModel.navigator
+        return Binding(
+            get: { shown },
+            set: { column in
+                if collapsed, column == .sidebar, !navigator.path.isEmpty { navigator.path.removeAll() }
             }
         )
     }
@@ -268,12 +277,7 @@ struct WorkspacePadShell: View {
                                     .workspaceFloatingGlass(palette, in: Circle(), interactive: true)
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel(
-                                GoatL10n.string(
-                                    .actionNewThread,
-                                    locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-                                )
-                            )
+                            .accessibilityLabel(GoatL10n.string(.actionNewThread, locale: effectiveLocale))
                         }
                     }
                 }

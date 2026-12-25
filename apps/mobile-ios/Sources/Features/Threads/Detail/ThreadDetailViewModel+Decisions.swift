@@ -9,7 +9,7 @@ extension ThreadDetailViewModel {
         // Fail closed if approval metadata is missing or already resolved.
         guard let matchingApproval = messages.compactMap(\.inlineApproval).first(where: { $0.decisionID == decisionID }),
               matchingApproval.resolutionLabel == nil else {
-            sendErrorMessage = "Cannot resolve unknown or already-resolved approval \(decisionID)."
+            sendErrorMessage = GoatL10n.sourceText("Cannot resolve unknown or already-resolved approval \(decisionID).")
             return
         }
 
@@ -70,7 +70,7 @@ extension ThreadDetailViewModel {
         // Fail closed if ask metadata is missing or already answered.
         guard let matchingAsk = messages.compactMap(\.askRequest).first(where: { $0.decisionID == decisionID }),
               matchingAsk.answeredText == nil else {
-            sendErrorMessage = "Cannot answer unknown or already-answered question \(decisionID)."
+            sendErrorMessage = GoatL10n.sourceText("Cannot answer unknown or already-answered question \(decisionID).")
             return
         }
 

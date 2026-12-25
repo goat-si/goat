@@ -492,7 +492,7 @@ public final class PullRequestDetailViewModel {
                 return
             }
             let layersText = expectedHeads.map { "#\($0.number)" }.joined(separator: " → ")
-            let base = stack?.baseBranch ?? detail?.entry.baseBranch ?? "base"
+            let base = stack?.baseBranch ?? detail?.entry.baseBranch ?? GoatL10n.sourceText("base")
             let title = expectedHeads.count > 1 ? ForgeText.mergeStackTitle.format(GoatL10n.activeLocale, "\(expectedHeads.count)") : ForgeText.mergeTitle.format(GoatL10n.activeLocale, num)
             let msg = ForgeText.mergeStackBody.format(GoatL10n.activeLocale, layersText, base, method.rawValue.lowercased(), num)
             let confirm = expectedHeads.count > 1 ? ForgeText.mergeStackWith.format(GoatL10n.activeLocale, method.rawValue, "\(expectedHeads.count)") : ForgeText.mergeWith.format(GoatL10n.activeLocale, method.rawValue)

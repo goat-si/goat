@@ -6,9 +6,12 @@ import WebKit
 /// Legal document. RN SettingsLegalRouteScreen.tsx loads LEGAL_URL in SettingsLegalDocumentRouteScreen.tsx.
 public struct SettingsLegalPage: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable private var model: SettingsLegalViewModel
 
     public init(model: SettingsLegalViewModel) { self.model = model }
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     public var body: some View {
         Group {
@@ -20,7 +23,7 @@ public struct SettingsLegalPage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.screen.color)
-        .navigationTitle(SettingsRouteName.settingsLegal.title)
+        .navigationTitle(SettingsRouteName.settingsLegal.localizedTitle(locale: effectiveLocale))
         .modifier(SettingsDeviceIOSChrome())
         .toolbar { toolbar }
     }
@@ -37,27 +40,41 @@ public struct SettingsLegalPage: View {
         }
     }
 
+    private func localizedDetail(_ detail: String) -> String {
+        if detail == "The page could not be loaded." {
+            return GoatL10n.sourceText("The page could not be loaded.", locale: effectiveLocale)
+        }
+        let prefix = "The server returned status "
+        if detail.hasPrefix(prefix), detail.hasSuffix(".") {
+            let status = detail.dropFirst(prefix.count).dropLast()
+            if !status.isEmpty && status.allSatisfy({ $0.isASCII && $0.isNumber }) {
+                return GoatL10n.sourceText("The server returned status \(status).", locale: effectiveLocale)
+            }
+        }
+        return detail
+    }
+
     private func error(_ detail: String) -> some View {
         VStack(spacing: 16) {
             Image(systemName: "exclamationmark.triangle")
                 .font(.largeTitle)
                 .foregroundStyle(palette.icon.color)
-            Text(model.errorTitle)
+            Text(GoatL10n.sourceText("Couldn't load \(SettingsRouteName.settingsLegal.localizedTitle(locale: effectiveLocale))", locale: effectiveLocale))
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(palette.foreground.color)
                 .multilineTextAlignment(.center)
-            Text(detail)
+            Text(localizedDetail(detail))
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
                 .textSelection(.enabled)
             Button { model.tryAgain() } label: {
                 // Ink on the inverted fill, so the label reads in Light and Dark.
-                Text(model.tryAgainTitle).foregroundStyle(palette.screen.color)
+                Text(GoatL10n.sourceText("Try again", locale: effectiveLocale)).foregroundStyle(palette.screen.color)
             }
             .buttonStyle(.borderedProminent)
             .tint(palette.foreground.color)
-            Button(model.openInBrowserTitle) { model.openInBrowser() }
+            Button(GoatL10n.sourceText("Open in browser", locale: effectiveLocale)) { model.openInBrowser() }
                 .foregroundStyle(palette.foregroundMuted.color)
         }
         .padding(32)
@@ -67,11 +84,11 @@ public struct SettingsLegalPage: View {
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .cancellationAction) {
             Button { model.close() } label: { Image(systemName: "xmark") }
-                .accessibilityLabel(model.closeAccessibilityLabel)
+                .accessibilityLabel(GoatL10n.sourceText("Close legal document", locale: effectiveLocale))
         }
         ToolbarItem(placement: .primaryAction) {
             Button { model.openExternalFromHeader() } label: { Image(systemName: "safari") }
-                .accessibilityLabel(model.externalAccessibilityLabel)
+                .accessibilityLabel(GoatL10n.sourceText("Open legal documents in external browser", locale: effectiveLocale))
         }
     }
 }

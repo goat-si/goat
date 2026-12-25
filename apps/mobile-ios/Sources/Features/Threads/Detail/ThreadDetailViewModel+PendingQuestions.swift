@@ -78,7 +78,7 @@ extension ThreadDetailViewModel {
                 try await self.client.answerDecision(decisionID: decisionID, answers: wireAnswers)
             }
         } failed: { error in
-            ThreadPendingRequestError(title: "Could not send answer", message: error.localizedDescription)
+            ThreadPendingRequestError(title: GoatL10n.sourceText("Could not send answer"), message: error.localizedDescription)
         }
     }
 
@@ -126,7 +126,7 @@ extension ThreadDetailViewModel {
             self.pendingQuestionDrafts.removeValue(forKey: decisionID)
             self.patchInlineAskAnswer(decisionID: decisionID, answer: "Dismissed")
         } failed: { error in
-            ThreadPendingRequestError(title: "Could not dismiss the question", message: error.localizedDescription)
+            ThreadPendingRequestError(title: GoatL10n.sourceText("Could not dismiss the question"), message: error.localizedDescription)
         }
     }
 

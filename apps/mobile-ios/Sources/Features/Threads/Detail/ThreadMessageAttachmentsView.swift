@@ -66,7 +66,7 @@ public struct ThreadMessageAttachmentsView: View {
     public let inlineAttachmentIDs: Set<String>
     @State private var preview: ThreadMessageAttachment?
 
-    public static let imageUnavailableLabel = "Image unavailable"
+    public static var imageUnavailableLabel: String { GoatL10n.sourceText("Image unavailable") }
     private static let maxCollageWidth: CGFloat = 320
     private static let singleImageCornerRadius: CGFloat = 18
     private static let multiImageCornerRadius: CGFloat = 20
@@ -146,7 +146,7 @@ public struct ThreadMessageAttachmentsView: View {
     /// RN `formatAttachmentSize` (`packages/client-runtime/src/state/attachments.ts:192-197`).
     public static func formatSize(_ sizeBytes: Int) -> String {
         let clamped = max(0, sizeBytes)
-        if clamped == 0 { return "0 bytes" }
+        if clamped == 0 { return GoatL10n.sourceText("0 bytes") }
         let kilobytes = max(1, (clamped + 1_023) / 1_024)
         if kilobytes >= 1_024 {
             let megabytes = Double(clamped) / (1_024.0 * 1_024.0)
@@ -178,7 +178,7 @@ public struct ThreadMessageAttachmentsView: View {
         if let match = attachment.name.range(of: #"\.([A-Za-z0-9]{1,8})$"#, options: .regularExpression) {
             return attachment.name[match].dropFirst().uppercased()
         }
-        return "File"
+        return GoatL10n.sourceText("File")
     }
 
     /// Active thread reference from the topmost thread-scoped route on `navigator`.
@@ -227,7 +227,7 @@ public struct ThreadMessageAttachmentsView: View {
                     title: attachment.name,
                     subtitle: nil,
                     placeholderLabel: hasPreview ? nil : imageUnavailableLabel,
-                    accessibilityLabel: route != nil ? "Open \(attachment.name)" : attachment.name,
+                    accessibilityLabel: route != nil ? GoatL10n.sourceText("Open \(attachment.name)") : attachment.name,
                     accessibilityValue: hasPreview ? nil : imageUnavailableLabel,
                     tapRoute: route
                 )
@@ -240,7 +240,7 @@ public struct ThreadMessageAttachmentsView: View {
                     title: attachment.name,
                     subtitle: "\(typeLabel) · \(sizeLabel)",
                     placeholderLabel: nil,
-                    accessibilityLabel: route != nil ? "Open \(attachment.name)" : attachment.name,
+                    accessibilityLabel: route != nil ? GoatL10n.sourceText("Open \(attachment.name)") : attachment.name,
                     accessibilityValue: "\(typeLabel), \(sizeLabel)",
                     tapRoute: route
                 )
@@ -543,6 +543,7 @@ private struct SentAttachmentTileIdentity: Hashable {
 /// Off-main-thread cached decoder tile for message image attachments (avoids synchronous image decoding in `body`).
 private struct AttachmentCachedDecodedTile: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let data: Data?
     let maxPixelDimension: Int
     let isRemoteLoading: Bool
@@ -570,7 +571,7 @@ private struct AttachmentCachedDecodedTile: View {
             if let cached {
                 cached.swiftUIImage.resizable().scaledToFill()
             } else if isRemoteLoading || isDecoding {
-                ProgressView().accessibilityLabel("Loading image")
+                ProgressView().accessibilityLabel(GoatL10n.sourceText("Loading image", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             } else {
                 Text(ThreadMessageAttachmentsView.imageUnavailableLabel)
                     .font(.system(size: 12, weight: .regular))
@@ -585,10 +586,10 @@ private struct AttachmentCachedDecodedTile: View {
         Group {
             if failed, canRetry {
                 Button(action: onRetry) {
-                    tile.overlay(alignment: .bottom) { Text("Retry").font(.caption).padding(6) }
+                    tile.overlay(alignment: .bottom) { Text(GoatL10n.sourceText("Retry", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))).font(.caption).padding(6) }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Retry loading \(entry.title)")
+                .accessibilityLabel(GoatL10n.sourceText("Retry loading \(entry.title)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             } else if cached != nil, canOpenPreview {
                 Button(action: onPreview) { tile }
                     .buttonStyle(.plain)

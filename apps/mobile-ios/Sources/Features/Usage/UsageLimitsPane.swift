@@ -150,7 +150,8 @@ struct UsageLimitsPane: View {
                     if let status = viewModel.resetCreditStatus {
                         Section {
                             HStack(alignment: .top, spacing: 10) {
-                                Text(status)
+                                Text(viewModel.resetCreditResult.map { UsageFormatting.resetCreditFeedback($0, locale: effectiveLocale) }
+                                     ?? UsageFormatting.resetCreditError(status, locale: effectiveLocale))
                                     .font(GoatTokens.Typography.body)
                                     .foregroundStyle(viewModel.resetCreditIsError ? palette.danger.color : palette.foreground.color)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -203,7 +204,7 @@ struct UsageLimitsPane: View {
             Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) { pendingCredit = nil }
         } message: {
             if let pending = pendingCredit, let credits = pending.account.resetCredits {
-                Text(pending.option?.confirmDescription ?? UsageResetCreditChoice.banked(count: credits.availableCount, expiresIn: credits.expiresIn, locale: effectiveLocale).confirmDescription)
+                Text(pending.option?.displayDescription(locale: effectiveLocale) ?? UsageResetCreditChoice.banked(count: credits.availableCount, expiresIn: credits.expiresIn, locale: effectiveLocale).confirmDescription)
             }
         }
     }
@@ -423,7 +424,7 @@ struct UsageAccountDetail: View {
                     if credits.showsAction {
                         if !credits.options.isEmpty {
                             ForEach(credits.options) { option in
-                                Button(redeeming ? (GoatL10n.sourceText("Using…", ko: "사용 중…", locale: effectiveLocale)) : option.label) {
+                                Button(redeeming ? (GoatL10n.sourceText("Using…", ko: "사용 중…", locale: effectiveLocale)) : option.displayLabel(locale: effectiveLocale)) {
                                     confirmingOption = option
                                 }
                                 .disabled(credits.actionDisabled(busy: redeeming) || option.availableCount <= 0)
@@ -480,8 +481,8 @@ struct UsageAccountDetail: View {
             }
         } message: {
             let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-            if let desc = confirmingOption?.confirmDescription {
-                Text(desc)
+            if let option = confirmingOption {
+                Text(option.displayDescription(locale: effectiveLocale))
             } else if let credits = account.resetCredits {
                 Text(UsageResetCreditChoice.banked(count: credits.availableCount, expiresIn: credits.expiresIn, locale: effectiveLocale).confirmDescription)
             }

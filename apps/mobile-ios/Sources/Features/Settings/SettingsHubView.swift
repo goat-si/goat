@@ -108,11 +108,11 @@ public struct SettingsHubView: View {
     }
 
     private func searchSettingsLabel(locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? "설정 검색" : "Search settings"
+        GoatL10n.sourceText("Search settings", locale: locale)
     }
 
     private func closeSearchLabel(locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? "검색 닫기" : "Close search"
+        GoatL10n.sourceText("Close search", locale: locale)
     }
 
     private var title: some View {

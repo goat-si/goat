@@ -11,6 +11,10 @@ private struct SnapshotPRInlineReviewService: PRInlineReviewService {
 /// Pushed PR diff screen (`.pullRequestFile`) mounting Wave 12E's `PRInlineReviewViewModel` + `PRInlineReviewDiffContent`
 /// with word wrap, test-file filter, stale-diff guard, viewed checkboxes, file collapse, paging, and withheld diffs.
 public struct PullRequestFileScreenView: View {
+    @Environment(\.locale) private var locale
+    private func localized(_ text: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+    }
     @Environment(\.goatPalette) private var palette
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
 
@@ -40,7 +44,7 @@ public struct PullRequestFileScreenView: View {
         _activeTargetPath = State(initialValue: params.path)
     }
 
-    private var title: String { params.commit == nil ? "Changes" : "Commit changes" }
+    private var title: String { params.commit == nil ? localized("Changes") : localized("Commit changes") }
     private var hideTestFiles: Bool { coordinator.preferences.hideTestFiles }
     private var wordWrap: Bool { coordinator.preferences.codeWordBreak }
     private var permissions: PRReviewPermissions {
@@ -75,11 +79,11 @@ public struct PullRequestFileScreenView: View {
     private var hiddenTestCount: Int { max(0, allFiles.count - visibleFiles.count) }
 
     private var headerSubtitle: String {
-        let countLabel = visibleFiles.count == 1 ? "1 file" : "\(visibleFiles.count) files"
+        let countLabel = visibleFiles.count == 1 ? localized("1 file") : localized("\(visibleFiles.count) files")
         let prefix = params.commit.map { String($0.prefix(7)) } ?? "#\(params.target.number)"
         let base = "\(prefix) \u{00B7} \(countLabel)"
         guard hideTestFiles, hiddenTestCount > 0 else { return base }
-        let hidden = hiddenTestCount == 1 ? "1 test hidden" : "\(hiddenTestCount) tests hidden"
+        let hidden = hiddenTestCount == 1 ? localized("1 test hidden") : localized("\(hiddenTestCount) tests hidden")
         return "\(base) \u{00B7} \(hidden)"
     }
 
@@ -142,7 +146,7 @@ public struct PullRequestFileScreenView: View {
                 .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding).padding(.vertical, 6)
         }
         if let targetNotFoundPath, !targetNotFoundPath.isEmpty {
-            Text("\(targetNotFoundPath) was not found in this diff.")
+            Text(localized("\(targetNotFoundPath) was not found in this diff."))
                 .font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding).padding(.vertical, 6)
@@ -150,10 +154,10 @@ public struct PullRequestFileScreenView: View {
         }
         if isStaleDiff {
             HStack(spacing: 10) {
-                Text("The branch changed. Reload before adding line comments.")
+                Text(localized("The branch changed. Reload before adding line comments."))
                     .font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                GoatSecondaryButton("Reload changes") { Task { await reloadAfterStale() } }
+                GoatSecondaryButton(localized("Reload changes")) { Task { await reloadAfterStale() } }
             }
             .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding).padding(.vertical, 8)
             .background(palette.groupedCard.color)
@@ -176,19 +180,19 @@ public struct PullRequestFileScreenView: View {
                     Text(loadError)
                         .font(GoatTokens.Typography.body).foregroundStyle(palette.foregroundMuted.color)
                         .multilineTextAlignment(.center)
-                    GoatSecondaryButton("Try again") { Task { await loadInitial(resetHead: true) } }
+                    GoatSecondaryButton(localized("Try again")) { Task { await loadInitial(resetHead: true) } }
                 }
                 .padding(24).frame(maxWidth: .infinity)
             }
         } else if visibleFiles.isEmpty && hiddenTestCount > 0 {
             VStack(spacing: 12) {
-                Text("Only test files changed").font(GoatTokens.Typography.sectionTitle).foregroundStyle(palette.foreground.color)
-                Text("Test files are hidden from this review.").font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
-                GoatPrimaryButton("Show test files") { coordinator.preferences.setHideTestFiles(false) }
+                Text(localized("Only test files changed")).font(GoatTokens.Typography.sectionTitle).foregroundStyle(palette.foreground.color)
+                Text(localized("Test files are hidden from this review.")).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
+                GoatPrimaryButton(localized("Show test files")) { coordinator.preferences.setHideTestFiles(false) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity).padding(24)
         } else if visibleFiles.isEmpty && withheldFiles.isEmpty && nextCursor == nil && moreError == nil {
-            Text("No text changes available.")
+            Text(localized("No text changes available."))
                 .font(GoatTokens.Typography.body).foregroundStyle(palette.foregroundMuted.color)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -239,7 +243,7 @@ public struct PullRequestFileScreenView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(item.path).font(GoatTokens.Typography.rowTitle).foregroundStyle(palette.foreground.color)
                                     .lineLimit(1).truncationMode(.middle)
-                                Text(isBusy ? "Loading diff\u{2026}" : "Diff too large to display. Tap to load it.")
+                                Text(isBusy ? localized("Loading diff…") : localized("Diff too large to display. Tap to load it."))
                                     .font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -262,7 +266,7 @@ public struct PullRequestFileScreenView: View {
             }
             if nextCursor != nil {
                 GoatSecondaryButton(
-                    isLoadingMore ? "Loading more files\u{2026}" : (moreError != nil ? "Retry loading remaining files" : "Load more files"),
+                    isLoadingMore ? localized("Loading more files…") : (moreError != nil ? localized("Retry loading remaining files") : localized("Load more files")),
                     isFullWidth: true, isDisabled: isLoadingMore
                 ) { Task { await loadMoreFiles() } }
             }
@@ -277,19 +281,19 @@ public struct PullRequestFileScreenView: View {
         Menu {
             if !permissions.verdicts.isEmpty {
                 Button { navigator?.navigate(.pullRequestReview(GoatPullRequestReviewParams(target: params.target, mode: .review))) } label: {
-                    Label("Submit review", systemImage: "text.bubble")
+                    Label(localized("Submit review"), systemImage: "text.bubble")
                 }
             }
             if detail?.capabilities.comment == true {
                 Button { navigator?.navigate(.pullRequestReview(GoatPullRequestReviewParams(target: params.target, mode: .comment))) } label: {
-                    Label("Add comment", systemImage: "plus.bubble")
+                    Label(localized("Add comment"), systemImage: "plus.bubble")
                 }
             }
             Button { coordinator.preferences.toggleCodeWordBreak() } label: {
-                Label("Word wrap", systemImage: wordWrap ? "checkmark" : "text.alignleft")
+                Label(localized("Word wrap"), systemImage: wordWrap ? "checkmark" : "text.alignleft")
             }
             Button { coordinator.preferences.setHideTestFiles(!hideTestFiles) } label: {
-                Label("Hide test files", systemImage: hideTestFiles ? "checkmark" : "line.3.horizontal.decrease")
+                Label(localized("Hide test files"), systemImage: hideTestFiles ? "checkmark" : "line.3.horizontal.decrease")
             }
             if let selected = diffViewModel?.selectedLine {
                 if canCommentOnDiff {
@@ -300,7 +304,7 @@ public struct PullRequestFileScreenView: View {
                 Button {
                     if let text = diffViewModel?.copySelectedLine() { PullRequestClipboardHelper.copy(text) }
                 } label: {
-                    Label("Copy line", systemImage: "doc.on.doc")
+                    Label(localized("Copy line"), systemImage: "doc.on.doc")
                 }
             }
         } label: {
@@ -308,7 +312,7 @@ public struct PullRequestFileScreenView: View {
                 .font(.system(size: GoatTokens.Layout.headerIconSize, weight: .semibold))
                 .foregroundStyle(palette.icon.color).goatMinTouchTarget()
         }
-        .accessibilityLabel("Diff options")
+        .accessibilityLabel(localized("Diff options"))
     }
 
     private var floatingToolbar: some View {
@@ -317,7 +321,7 @@ public struct PullRequestFileScreenView: View {
         return HStack(spacing: 10) {
             if canDrawDraftThread { aiHelpersMenu }
             primaryToolbarAction
-            GoatIconButton(systemImage: "doc.text.magnifyingglass", accessibilityLabel: "Changed files") {
+            GoatIconButton(systemImage: "doc.text.magnifyingglass", accessibilityLabel: localized("Changed files")) {
                 navigator?.navigate(.pullRequestFiles(GoatPullRequestDiffParams(target: params.target, commit: params.commit)))
             }
         }
@@ -337,10 +341,10 @@ public struct PullRequestFileScreenView: View {
         let singular = entry?.changeRequestSingular ?? "pull request"
         let canWatch = (detail?.capabilities.canWatch ?? true) && canWrite
         return Menu {
-            fileAIHelperItem(title: "Explain this \(shortLabel)", systemImage: "book", prompt: "Explain this \(singular). Read the diff and walk through its purpose, the changes, the risks, and what I should read closely before approving. Do not change any code.", isDisabled: !isConnected)
-            fileAIHelperItem(title: "Address feedback", systemImage: "wrench.and.screwdriver", prompt: "Address the actionable feedback and failing checks on this \(singular).", isDisabled: !isConnected || !isOpen)
-            fileAIHelperItem(title: "Resolve conflicts", systemImage: "arrow.triangle.branch", prompt: "Resolve this \(singular)'s conflicts with its base branch.", isDisabled: !isConnected || !isOpen || mergeability != .conflicting)
-            fileAIHelperItem(title: "Watch \(shortLabel)", systemImage: "eye", prompt: "Watch this \(singular) for check results, new feedback, and conflicts.", isDisabled: !isConnected || !isOpen || !canWatch)
+            fileAIHelperItem(title: localized("Explain this \(shortLabel)"), systemImage: "book", prompt: "Explain this \(singular). Read the diff and walk through its purpose, the changes, the risks, and what I should read closely before approving. Do not change any code.", isDisabled: !isConnected)
+            fileAIHelperItem(title: localized("Address feedback"), systemImage: "wrench.and.screwdriver", prompt: "Address the actionable feedback and failing checks on this \(singular).", isDisabled: !isConnected || !isOpen)
+            fileAIHelperItem(title: localized("Resolve conflicts"), systemImage: "arrow.triangle.branch", prompt: "Resolve this \(singular)'s conflicts with its base branch.", isDisabled: !isConnected || !isOpen || mergeability != .conflicting)
+            fileAIHelperItem(title: localized("Watch \(shortLabel)"), systemImage: "eye", prompt: "Watch this \(singular) for check results, new feedback, and conflicts.", isDisabled: !isConnected || !isOpen || !canWatch)
         } label: {
             Image(systemName: "wrench")
                 .font(.system(size: 16, weight: .medium)).foregroundStyle(palette.icon.color)
@@ -348,7 +352,7 @@ public struct PullRequestFileScreenView: View {
                 .background(palette.groupedCard.color).clipShape(Circle())
                 .overlay(Circle().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
         }
-        .accessibilityLabel("AI helpers")
+        .accessibilityLabel(localized("AI helpers"))
     }
 
     private func fileAIHelperItem(title: String, systemImage: String, prompt: String, isDisabled: Bool) -> some View {
@@ -361,7 +365,7 @@ public struct PullRequestFileScreenView: View {
         let threads = drawableLinkedThreads
         let workPrompt = "Work on \(detail?.entry.changeRequestSingular ?? "pull request") #\(params.target.number) in \(params.target.repository)"
         if pendingDraftCount > 0 && !permissions.verdicts.isEmpty {
-            GoatPrimaryButton("Submit review \u{00B7} \(pendingDraftCount)", isFullWidth: true) {
+            GoatPrimaryButton(localized("Submit review · \(pendingDraftCount)"), isFullWidth: true) {
                 navigator?.navigate(.pullRequestReview(GoatPullRequestReviewParams(target: params.target, mode: .review)))
             }
         } else if PullRequestThreadNavigationHelper.shouldChooseThread(threads: threads) {
@@ -371,19 +375,19 @@ public struct PullRequestFileScreenView: View {
                     onStartNew: { openAgentDraft(prompt: workPrompt) }, onSelectThread: { openExistingThread($0) }
                 )
             } label: {
-                Text("Continue thread")
+                Text(localized("Continue thread"))
                     .font(GoatTokens.Typography.pill).lineLimit(1)
                     .foregroundStyle(palette.primaryForeground.color)
                     .padding(.horizontal, 16)
                     .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
                     .background(Capsule(style: .continuous).fill(palette.primary.color))
             }
-            .accessibilityLabel("Continue thread")
+            .accessibilityLabel(localized("Continue thread"))
         } else if let first = PullRequestThreadNavigationHelper.singleDefaultThread(from: threads) {
-            GoatPrimaryButton("Continue thread", isFullWidth: true) { openExistingThread(first) }
+            GoatPrimaryButton(localized("Continue thread"), isFullWidth: true) { openExistingThread(first) }
         } else if canDrawDraftThread {
             let shortLabel = detail?.entry.shortLabel ?? "PR"
-            GoatPrimaryButton("Work on \(shortLabel)", isFullWidth: true) { openAgentDraft(prompt: workPrompt) }
+            GoatPrimaryButton(localized("Work on \(shortLabel)"), isFullWidth: true) { openAgentDraft(prompt: workPrompt) }
         } else {
             Spacer(minLength: 0)
         }

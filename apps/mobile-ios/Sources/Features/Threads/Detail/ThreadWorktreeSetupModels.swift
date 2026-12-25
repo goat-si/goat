@@ -29,6 +29,16 @@ public enum WorktreeSetupStageID: String, CaseIterable, Sendable, Equatable, Has
         }
     }
 
+    func localizedLabel(locale: Locale) -> String {
+        switch self {
+        case .fetch: GoatL10n.sourceText("Fetch base branch", locale: locale)
+        case .checkout: GoatL10n.sourceText("Check out files", locale: locale)
+        case .submodules: GoatL10n.sourceText("Init submodules", locale: locale)
+        case .setupScript: GoatL10n.sourceText("Run setup script", locale: locale)
+        case .agent: GoatL10n.sourceText("Start agent", locale: locale)
+        }
+    }
+
     public static func fromWire(_ raw: String) -> WorktreeSetupStageID? {
         let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return Self.allCases.first { $0.rawValue == normalized }

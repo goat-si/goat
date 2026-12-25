@@ -92,15 +92,13 @@ extension ThreadDetailViewModel {
     }
 
     static func feedbackAttachmentsMessage(locale: Locale) -> String {
-        ThreadResendCardCopy.isKorean(locale)
-            ? "승인 피드백은 첨부 파일 없이 보내세요."
-            : "Send approval feedback without attachments or added context."
+        GoatL10n.sourceText("Send approval feedback without attachments or added context.",
+                            locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     private static func closedApprovalMessage(locale: Locale) -> String {
-        ThreadResendCardCopy.isKorean(locale)
-            ? "이 요청은 이미 닫혔습니다. 다시 보내면 메시지가 전송됩니다."
-            : "This request is no longer open. Send again to post your message."
+        GoatL10n.sourceText("This request is no longer open. Send again to post your message.",
+                            locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     private func declineForRedirect(_ decisionID: String, _ operation: () async throws -> Void) async -> Bool {

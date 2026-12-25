@@ -17,6 +17,16 @@ func usageProcessedTokensDetail(tokens: Int, sessions: Int, activeCount: Int, is
 
 /// Copy and number shapes from `packages/shared/src/usageFormat.ts` and the limits rows.
 public enum UsageFormatting {
+    static func resetCreditError(_ message: String, locale: Locale) -> String {
+        switch message {
+        case "Using a reset credit needs a newer version of GOAT on your desktop.":
+            return GoatL10n.sourceText("Using a reset credit needs a newer version of GOAT on your desktop.", locale: locale)
+        case "Could not use the reset credit.":
+            return GoatL10n.sourceText("Could not use the reset credit.", locale: locale)
+        default: return message
+        }
+    }
+
     public static func formatTokens(_ value: Int) -> String {
         formatTokens(Double(value))
     }

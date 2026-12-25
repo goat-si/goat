@@ -92,27 +92,27 @@ public enum QRPairingPayloadValidator {
     ) -> QRPairingValidationResult {
         // Bound raw input BEFORE trimming so huge whitespace-padded strings fail closed in O(1).
         guard rawInput.utf8.count <= maxPayloadUTF8Bytes else {
-            return .invalid(reason: "QR payload exceeds the maximum allowed size.")
+            return .invalid(reason: GoatL10n.sourceText("QR payload exceeds the maximum allowed size."))
         }
         let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            return .invalid(reason: "QR code is empty.")
+            return .invalid(reason: GoatL10n.sourceText("QR code is empty."))
         }
         guard !containsControlCharacters(trimmed), !containsPercentEncodedControlCharacters(trimmed) else {
-            return .invalid(reason: "QR payload contains unsupported control characters.")
+            return .invalid(reason: GoatL10n.sourceText("QR payload contains unsupported control characters."))
         }
         guard let components = URLComponents(string: trimmed),
               let rawScheme = components.scheme?.lowercased(),
               !rawScheme.isEmpty else {
-            return .invalid(reason: "QR code is not a valid GOAT 2 pairing link.")
+            return .invalid(reason: GoatL10n.sourceText("QR code is not a valid GOAT 2 pairing link."))
         }
         guard components.user == nil, components.password == nil else {
-            return .invalid(reason: "Pairing links with embedded credentials are not allowed.")
+            return .invalid(reason: GoatL10n.sourceText("Pairing links with embedded credentials are not allowed."))
         }
 
         let queryItems = components.queryItems ?? []
         if queryItems.contains(where: { containsControlCharacters($0.name) || ($0.value.map(containsControlCharacters) ?? false) }) {
-            return .invalid(reason: "QR payload contains unsupported control characters.")
+            return .invalid(reason: GoatL10n.sourceText("QR payload contains unsupported control characters."))
         }
 
         let allowedSchemes = defaultAllowedSchemes.union(
@@ -143,7 +143,7 @@ public enum QRPairingPayloadValidator {
                 now: now
             )
         }
-        return .invalid(reason: "Unsupported QR code scheme. Scan a GOAT 2 pairing QR from Settings -> Mobile Pairing.")
+        return .invalid(reason: GoatL10n.sourceText("Unsupported QR code scheme. Scan a GOAT 2 pairing QR from Settings -> Mobile Pairing."))
     }
 
     private static func validateGoatScheme(
@@ -158,7 +158,7 @@ public enum QRPairingPayloadValidator {
         let path = components.path
         let loweredPath = path.lowercased()
         guard host == "pair" || (host.isEmpty && (loweredPath == "/pair" || loweredPath.hasPrefix("/pair/"))) else {
-            return .invalid(reason: "QR code is not a GOAT 2 pairing link.")
+            return .invalid(reason: GoatL10n.sourceText("QR code is not a GOAT 2 pairing link."))
         }
         if let paramError = validateExplicitCredentialParams(queryItems) {
             return .invalid(reason: paramError)
@@ -171,7 +171,7 @@ public enum QRPairingPayloadValidator {
             let validPenPath = (host == "pair" && normalizedPath.isEmpty)
                 || (host.isEmpty && normalizedPath.lowercased() == "pair")
             guard validPenPath, queryItems.count == 1, components.fragment == nil else {
-                return .invalid(reason: "Pen pairing QR link contains unexpected extra parameters or path segments.")
+                return .invalid(reason: GoatL10n.sourceText("Pen pairing QR link contains unexpected extra parameters or path segments."))
             }
             switch decodePenRoute(penValue, allowedPenRelays: allowedPenRelays, now: now) {
             case .success(let route): parsedPenRoute = route
@@ -181,27 +181,27 @@ public enum QRPairingPayloadValidator {
 
         let hostParam = queryItemValue(named: "host", in: queryItems)
         if let hostParam, !isValidPairingEndpointHost(hostParam) {
-            return .invalid(reason: "Pairing QR link contains an invalid host parameter.")
+            return .invalid(reason: GoatL10n.sourceText("Pairing QR link contains an invalid host parameter."))
         }
 
         let pathSegments = path.split(separator: "/").map(String.init)
         let pathHostTarget: String?
         if host == "pair" {
-            guard pathSegments.count <= 1 else { return .invalid(reason: "Pairing QR link contains an unexpected path.") }
+            guard pathSegments.count <= 1 else { return .invalid(reason: GoatL10n.sourceText("Pairing QR link contains an unexpected path.")) }
             pathHostTarget = pathSegments.first
         } else if pathSegments.count == 2 && pathSegments[0].lowercased() == "pair" {
             pathHostTarget = pathSegments[1]
         } else if pathSegments.count > 2 {
-            return .invalid(reason: "Pairing QR link contains an unexpected path.")
+            return .invalid(reason: GoatL10n.sourceText("Pairing QR link contains an unexpected path."))
         } else {
             pathHostTarget = nil
         }
         if let pathHostTarget, !isValidPairingEndpointHost(pathHostTarget) {
-            return .invalid(reason: "Pairing QR link contains an invalid target host.")
+            return .invalid(reason: GoatL10n.sourceText("Pairing QR link contains an invalid target host."))
         }
 
         guard hasNonEmptyCredentialParam(queryItems) || hostParam != nil || pathHostTarget != nil else {
-            return .invalid(reason: "Pairing QR link is missing pairing details.")
+            return .invalid(reason: GoatL10n.sourceText("Pairing QR link is missing pairing details."))
         }
         return .valid(buildValidatedPayload(
             rawPayload: trimmed,
@@ -221,20 +221,20 @@ public enum QRPairingPayloadValidator {
         now: Date
     ) -> QRPairingValidationResult {
         guard let host = components.host?.lowercased(), !host.isEmpty else {
-            return .invalid(reason: "HTTPS pairing link is missing a host.")
+            return .invalid(reason: GoatL10n.sourceText("HTTPS pairing link is missing a host."))
         }
         guard isTrustedPairingHost(host, additionalAllowedHTTPSHosts: additionalAllowedHTTPSHosts) else {
-            return .invalid(reason: "QR link host is not a trusted GOAT 2 pairing domain.")
+            return .invalid(reason: GoatL10n.sourceText("QR link host is not a trusted GOAT 2 pairing domain."))
         }
         let normalizedPath = components.path.lowercased()
         guard normalizedPath == "/pair" || normalizedPath == "/mobile/pair" || normalizedPath.hasPrefix("/pair/") else {
-            return .invalid(reason: "HTTPS QR link does not target a GOAT 2 pairing endpoint.")
+            return .invalid(reason: GoatL10n.sourceText("HTTPS QR link does not target a GOAT 2 pairing endpoint."))
         }
         if let paramError = validateExplicitCredentialParams(queryItems) {
             return .invalid(reason: paramError)
         }
         guard hasNonEmptyCredentialParam(queryItems) else {
-            return .invalid(reason: "HTTPS pairing link is missing a pairing credential.")
+            return .invalid(reason: GoatL10n.sourceText("HTTPS pairing link is missing a pairing credential."))
         }
 
         let penValue = queryItemValue(named: "pen", in: queryItems)
@@ -266,11 +266,11 @@ public enum QRPairingPayloadValidator {
               base64URL.count % 4 != 1,
               base64URL.unicodeScalars.allSatisfy({ base64URLCharacters.contains($0) }),
               let data = PairingLinkParser.decodeBase64URL(base64URL) else {
-            return .failure(PenValidationError(reason: "Pairing QR payload is not valid base64url."))
+            return .failure(PenValidationError(reason: GoatL10n.sourceText("Pairing QR payload is not valid base64url.")))
         }
         let timestamp = now.timeIntervalSince1970
         guard timestamp.isFinite, timestamp <= Double(Int64.max / 2) else {
-            return .failure(PenValidationError(reason: "Pairing QR code has expired."))
+            return .failure(PenValidationError(reason: GoatL10n.sourceText("Pairing QR code has expired.")))
         }
         let nowSeconds = timestamp <= 0 ? Int64(0) : Int64(ceil(timestamp))
         let decoded: ParsedPenQrPayload
@@ -284,12 +284,12 @@ public enum QRPairingPayloadValidator {
             // Fixed constant error text only — NEVER forward untrusted relays or direct IPs from parser errors.
             let description = error.localizedDescription.lowercased()
             if description.contains("has expired") {
-                return .failure(PenValidationError(reason: "Pairing QR code has expired."))
+                return .failure(PenValidationError(reason: GoatL10n.sourceText("Pairing QR code has expired.")))
             }
-            return .failure(PenValidationError(reason: "Pairing QR payload contains an invalid or disallowed Pen invite."))
+            return .failure(PenValidationError(reason: GoatL10n.sourceText("Pairing QR payload contains an invalid or disallowed Pen invite.")))
         }
         guard !decoded.relays.isEmpty || !decoded.direct.isEmpty else {
-            return .failure(PenValidationError(reason: "Pairing QR names neither relays nor direct addresses."))
+            return .failure(PenValidationError(reason: GoatL10n.sourceText("Pairing QR names neither relays nor direct addresses.")))
         }
         if decoded.direct.contains(where: { $0.hasPrefix("100.") || $0.lowercased().hasPrefix("[fd7a:115c:a1e0:") }) {
             return .success(PairingRoutePreview(routeKind: .tailscaleDirect, detailText: "Direct encrypted peer route over Tailscale"))
@@ -313,17 +313,17 @@ public enum QRPairingPayloadValidator {
             let key = item.name.lowercased()
             guard pairingCredentialKeys.contains(key) else { continue }
             guard seen.insert(key).inserted else {
-                return "Pairing QR link contains duplicate credential parameters."
+                return GoatL10n.sourceText("Pairing QR link contains duplicate credential parameters.")
             }
             guard let value = item.value,
                   !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   !value.contains(where: { $0.isWhitespace }) else {
-                return "Pairing QR link contains an empty or malformed credential parameter."
+                return GoatL10n.sourceText("Pairing QR link contains an empty or malformed credential parameter.")
             }
             if key == "pen" {
                 let isBase64URL = value.unicodeScalars.allSatisfy { base64URLCharacters.contains($0) }
                 if !isBase64URL || value.count > penBase64URLMaxChars || value.count % 4 == 1 {
-                    return "Pairing QR payload contains an invalid Pen invite payload."
+                    return GoatL10n.sourceText("Pairing QR payload contains an invalid Pen invite payload.")
                 }
             }
         }

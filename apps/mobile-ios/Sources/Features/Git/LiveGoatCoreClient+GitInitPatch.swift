@@ -378,8 +378,8 @@ extension DeferredLiveGoatCoreClient: GoatGitInitPatchClientProtocol {
 // MARK: - EN/KO Localization, Git Init Model & Banner
 
 public enum GitInitPatchL10n {
-    private static func pick(_ en: String, ko: String, locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    private static func pick(_ en: GoatL10nSourceText, ko: String, locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
     public static func initTitle(locale: Locale = GoatL10n.activeLocale) -> String {
@@ -418,7 +418,7 @@ public enum GitInitPatchL10n {
     }
 
     public static func workspaceUnavailable(locale: Locale = GoatL10n.activeLocale) -> String {
-        pick("Workspace folder is unavailable.", ko: "워크스페이스 폴더를 찾을 수 없어요.", locale: locale)
+        GoatL10n.sourceTextInContext("git-init", "Workspace folder is unavailable.", locale: locale)
     }
 
     public static func patchStale(locale: Locale = GoatL10n.activeLocale) -> String {

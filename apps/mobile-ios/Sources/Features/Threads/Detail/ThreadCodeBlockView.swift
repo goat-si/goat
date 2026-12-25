@@ -81,23 +81,22 @@ public struct ThreadCodeBlockView: View {
     }
 
     public static func wrapLinesLabel(isWrapped: Bool, locale: Locale = GoatL10n.activeLocale) -> String {
-        let ko = GoatL10n.isKoreanLocale(locale)
         if isWrapped {
-            return ko ? "줄 바꿈 끄기" : "Disable line wrap"
+            return GoatL10n.sourceText("Disable line wrap", locale: locale)
         }
-        return ko ? "줄 바꿈" : "Wrap lines"
+        return GoatL10n.sourceText("Wrap lines", locale: locale)
     }
 
     public static func copyCodeLabel(locale: Locale = GoatL10n.activeLocale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? "코드 복사" : "Copy code"
+        GoatL10n.sourceText("Copy code", locale: locale)
     }
 
     public static func copyActionLabel(locale: Locale = GoatL10n.activeLocale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? "복사" : "Copy"
+        GoatL10n.sourceText("Copy", locale: locale)
     }
 
     public static func copyAsMarkdownLabel(locale: Locale = GoatL10n.activeLocale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? "마크다운으로 복사" : "Copy as Markdown"
+        GoatL10n.sourceText("Copy as Markdown", locale: locale)
     }
 
     public var body: some View {

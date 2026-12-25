@@ -512,7 +512,7 @@ public struct ThreadsTabView: View {
     }
 
     private func listEmpty(resolvedMachines: [MachineSummary], projectOptions: [ThreadProjectOption]) -> ThreadsListEmptyState? {
-        let machineLabel = viewModel.selectedMachineID.map { id in resolvedMachines.first { $0.id == id }?.name ?? "this environment" }
+        let machineLabel = viewModel.selectedMachineID.map { id in resolvedMachines.first { $0.id == id }?.name ?? GoatL10n.sourceTextInContext("threads-in", "this environment", locale: effectiveLocale) }
         // The host search page is RN's paging; native has no separate message search, so "Search failed" (RN
         // `threadSearch.failed`) has no source until the host reports message matches apart from titles.
         return ThreadsListEmptyState.derive(

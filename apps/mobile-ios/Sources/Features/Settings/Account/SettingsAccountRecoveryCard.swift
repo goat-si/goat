@@ -42,10 +42,6 @@ public struct SettingsAccountPendingDeletionCard: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
-    private var isKorean: Bool {
-        GoatL10n.isKoreanLocale(effectiveLocale)
-    }
-
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 8) {
@@ -117,7 +113,7 @@ public struct SettingsAccountPendingDeletionCard: View {
                         .font(.footnote)
                         .foregroundStyle(palette.danger.color)
                         .accessibilityHidden(true)
-                    Text(error)
+                    Text(SettingsAccountErrorCopy.display(error, locale: effectiveLocale))
                         .font(.footnote)
                         .foregroundStyle(palette.danger.color)
                         .fixedSize(horizontal: false, vertical: true)
@@ -198,13 +194,15 @@ public struct SettingsAccountPendingDeletionCard: View {
     }
 
     private func localizedStepStatus(_ raw: String) -> String {
-        guard isKorean else { return raw }
+        guard GoatSupportedLocale.resolve(from: effectiveLocale) != .en else { return raw }
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "done", "completed", "ok": return "완료"
-        case "failed", "error": return "실패"
-        case "running", "in_progress", "in-progress": return "진행 중"
-        case "pending", "waiting": return "대기 중"
-        case "skipped": return "건너뜀"
+        case "done", "completed", "ok": return GoatL10n.sourceText("Done", locale: effectiveLocale)
+        case "failed", "error": return GoatL10n.sourceText("Failed", locale: effectiveLocale)
+        case "running", "in_progress", "in-progress":
+            return GoatL10n.string(forKey: "remote_report_in_progress", defaultValue: raw, locale: effectiveLocale)
+        case "pending", "waiting":
+            return GoatL10n.string(forKey: "account_deletion_step_pending", defaultValue: raw, locale: effectiveLocale)
+        case "skipped": return GoatL10n.sourceText("Skipped", locale: effectiveLocale)
         default: return raw
         }
     }
@@ -262,26 +260,22 @@ public struct SettingsAccountSubscriptionCard: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
-    private var isKorean: Bool {
-        GoatL10n.isKoreanLocale(effectiveLocale)
-    }
-
     private var localizedPlanLabel: String {
-        guard isKorean else { return planLabel }
+        guard GoatSupportedLocale.resolve(from: effectiveLocale) != .en else { return planLabel }
         switch planLabel.lowercased() {
-        case "free": return "무료"
-        case "waitlist": return "대기자 명단"
+        case "free": return GoatL10n.sourceText("Free", locale: effectiveLocale)
+        case "waitlist": return GoatL10n.sourceText("Waitlist", locale: effectiveLocale)
         default: return planLabel
         }
     }
 
     private func localizedBillingStatus(_ raw: String) -> String {
-        guard isKorean else { return raw }
+        guard GoatSupportedLocale.resolve(from: effectiveLocale) != .en else { return raw }
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "active": return "활성"
-        case "trialing": return "체험 중"
-        case "past_due", "past due": return "결제 지연"
-        case "canceled", "cancelled": return "취소됨"
+        case "active": return GoatL10n.sourceText("Active", locale: effectiveLocale)
+        case "trialing": return GoatL10n.sourceText("Trialing", locale: effectiveLocale)
+        case "past_due", "past due": return GoatL10n.sourceText("Past due", locale: effectiveLocale)
+        case "canceled", "cancelled": return GoatL10n.sourceText("Cancelled", locale: effectiveLocale)
         default: return raw
         }
     }

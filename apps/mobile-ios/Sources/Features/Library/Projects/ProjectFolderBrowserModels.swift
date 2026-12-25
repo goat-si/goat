@@ -308,16 +308,16 @@ public func isMissingCloneParentBrowseFailure(cloning: Bool, failure: (any Error
 
 public enum ProjectFolderCopy {
     // RN: AddProjectScreen.tsx:597-611, NewFolderSheet.tsx:45-102, lib/newFolder.ts:6-42
-    public static let browseFolders = "Browse folders"
-    public static let cannotBrowse = "This connection cannot browse host folders."
-    public static let notConnected = "This environment is not connected."
-    public static let missingCloneParent = "This folder does not exist yet. Cloning creates it."
-    public static let newFolder = "New folder"
-    public static let folderName = "Folder name"
-    public static let create = "Create"
-    public static let invalidName = "Use a plain folder name: no \u{201C}..\u{201D}, control characters or reserved names."
-    public static let couldNotCreate = "The folder could not be created."
-    public static func newFolderIn(_ location: String) -> String { "New folder in \(location)" }
+    public static var browseFolders: String { GoatL10n.sourceText("Browse folders") }
+    public static var cannotBrowse: String { GoatL10n.sourceText("This connection cannot browse host folders.") }
+    public static var notConnected: String { GoatL10n.sourceText("This environment is not connected.") }
+    public static var missingCloneParent: String { GoatL10n.sourceText("This folder does not exist yet. Cloning creates it.") }
+    public static var newFolder: String { GoatL10n.sourceText("New folder") }
+    public static var folderName: String { GoatL10n.sourceText("Folder name") }
+    public static var create: String { GoatL10n.sourceText("Create") }
+    public static var invalidName: String { GoatL10n.sourceText("Use a plain folder name: no \u{201C}..\u{201D}, control characters or reserved names.") }
+    public static var couldNotCreate: String { GoatL10n.sourceText("The folder could not be created.") }
+    public static func newFolderIn(_ location: String) -> String { GoatL10n.sourceText("New folder in \(location)") }
 }
 
 /// RN newFolderNameProblem with \`nested: false\` (Add project takes one plain name).
@@ -341,14 +341,14 @@ public func projectNewFolderInitialName(typed: String, existingNames: [String], 
 public func projectNewFolderErrorMessage(_ error: any Error) -> String {
     guard let refusal = error as? ProjectFolderHostRefusal else { return ProjectFolderCopy.couldNotCreate }
     switch refusal.reason {
-    case "already_exists": return "A file or folder with this name already exists."
+    case "already_exists": return GoatL10n.sourceText("A file or folder with this name already exists.")
     case "invalid_name": return ProjectFolderCopy.invalidName
-    case "workspace_path_outside_root", "resolved_path_outside_root": return "The folder has to stay inside this workspace."
-    case "permission_denied": return "Permission denied creating the folder."
-    case "parent_missing": return "The parent folder no longer exists."
-    case "protected_location": return "Folders cannot be created in this location."
-    case "not_connected": return "The environment is not connected."
-    case "unsupported", "bad_frame", "unknown_frame", "not_authorized": return "This connection cannot make folders."
+    case "workspace_path_outside_root", "resolved_path_outside_root": return GoatL10n.sourceText("The folder has to stay inside this workspace.")
+    case "permission_denied": return GoatL10n.sourceText("Permission denied creating the folder.")
+    case "parent_missing": return GoatL10n.sourceText("The parent folder no longer exists.")
+    case "protected_location": return GoatL10n.sourceText("Folders cannot be created in this location.")
+    case "not_connected": return GoatL10n.sourceText("The environment is not connected.")
+    case "unsupported", "bad_frame", "unknown_frame", "not_authorized": return GoatL10n.sourceText("This connection cannot make folders.")
     case "create_directory_failed": return ProjectFolderCopy.couldNotCreate
     default:
         let message = refusal.message.trimmingCharacters(in: .whitespacesAndNewlines)

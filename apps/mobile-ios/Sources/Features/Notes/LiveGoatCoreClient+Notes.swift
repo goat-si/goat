@@ -27,9 +27,7 @@ extension LiveGoatCoreClient {
     }
 
     private static func remoteNotesNeedPairing() -> GoatCoreError {
-        .rpcFailure(message: GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
-            ? "노트를 사용하려면 이 기기를 해당 컴퓨터와 페어링해 주세요."
-            : "Pair this phone with that computer to use its notes.")
+        .rpcFailure(message: GoatL10n.sourceText("Pair this phone with that computer to use its notes."))
     }
 
     /// Defensive guard ensuring a stale bridge never remaps `notes.*` to Bot Notes aliases.
@@ -140,7 +138,7 @@ extension LiveGoatCoreClient {
         _ = try requireAttachedSocket(for: panel.transportEnvironmentID)
         do {
             let (raw, _) = try await performNotesHubRPC(environmentID: environmentID, method: NotesHubRPCMethod.list, params: [:])
-            try Self.throwIfNotesHubError(raw, defaultMessage: "Could not load notes.")
+            try Self.throwIfNotesHubError(raw, defaultMessage: GoatL10n.sourceText("Could not load notes."))
             let canOperate = frames.botSettings.snapshot(for: panel.transportEnvironmentID).canOperate(connected: true)
                 && !hasBotNotesWireCollision(for: NotesHubRPCMethod.write)
             let provisionalAccess = resolvedNotesAccessState(transportEnvID: panel.transportEnvironmentID, logicalEnvID: panel.logicalEnvironmentID)
@@ -215,7 +213,7 @@ extension LiveGoatCoreClient {
         _ = try requireAttachedSocket(for: panel.transportEnvironmentID)
         do {
             let (raw, _) = try await performNotesHubRPC(environmentID: environmentID, method: NotesHubRPCMethod.read, params: ["path": path])
-            try Self.throwIfNotesHubError(raw, defaultMessage: "Could not read note.")
+            try Self.throwIfNotesHubError(raw, defaultMessage: GoatL10n.sourceText("Could not read note."))
             if let doc = Self.parseNotesHubDocumentIfPresent(environmentID: panel.logicalEnvironmentID, fallbackPath: path, rawJSON: raw) {
                 if NotesHubCapabilityRegistry.hostRPCSupport(client: self, environmentID: panel.logicalEnvironmentID) == nil {
                     NotesHubCapabilityRegistry.setHostRPCSupport(.supported, client: self, environmentID: panel.logicalEnvironmentID)
@@ -308,7 +306,10 @@ extension LiveGoatCoreClient {
                 if reason == "exists", let latest = try? await readNote(environmentID: environmentID, path: path) {
                     return .conflict(current: latest)
                 }
-                throw GoatCoreError.rpcFailure(message: (msg?.isEmpty == false ? msg! : "Could not save note (\(reason.isEmpty ? "error" : reason))."))
+                let fallback = reason.isEmpty
+                    ? GoatL10n.sourceText("Could not save note (error).")
+                    : GoatL10n.sourceText("Could not save note (\(reason)).")
+                throw GoatCoreError.rpcFailure(message: (msg?.isEmpty == false ? msg! : fallback))
             }
             if let saved = Self.parseNotesHubDocumentIfPresent(
                 environmentID: logicalEnvID, fallbackPath: path, rawJSON: raw, fallbackBody: body, fallbackStatus: status
@@ -317,14 +318,14 @@ extension LiveGoatCoreClient {
                 return .saved(saved)
             }
             NotesHubCapabilityRegistry.setHostRPCSupport(.unsupported, client: self, environmentID: logicalEnvID)
-            throw GoatCoreError.rpcFailure(message: "Editing standalone notes is not supported by this host yet.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Editing standalone notes is not supported by this host yet."))
         } catch {
             if Self.isNoteConflictError(error), let latest = try? await readNote(environmentID: environmentID, path: path) {
                 return .conflict(current: latest)
             }
             if Self.isUnsupportedNotesRPCError(error) {
                 NotesHubCapabilityRegistry.setHostRPCSupport(.unsupported, client: self, environmentID: logicalEnvID)
-                throw GoatCoreError.rpcFailure(message: "Editing standalone notes is not supported by this host yet.")
+                throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Editing standalone notes is not supported by this host yet."))
             }
             throw Self.unwrapNotesRPCError(error)
         }
@@ -336,15 +337,15 @@ extension LiveGoatCoreClient {
         if let pinned { payload["pinned"] = pinned }
         do {
             let (raw, _) = try await performNotesHubRPC(environmentID: environmentID, method: NotesHubRPCMethod.update, params: payload)
-            try Self.throwIfNotesHubError(raw, defaultMessage: "Could not update note.")
+            try Self.throwIfNotesHubError(raw, defaultMessage: GoatL10n.sourceText("Could not update note."))
             if let doc = Self.parseNotesHubDocumentIfPresent(environmentID: logicalEnvID, fallbackPath: path, rawJSON: raw) {
                 NotesHubCapabilityRegistry.setHostRPCSupport(.supported, client: self, environmentID: logicalEnvID)
                 return doc
             }
-            throw GoatCoreError.rpcFailure(message: "Updating note metadata is not supported by this host yet.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Updating note metadata is not supported by this host yet."))
         } catch {
             if Self.isUnsupportedNotesRPCError(error) {
-                throw GoatCoreError.rpcFailure(message: "Updating note metadata is not supported by this host yet.")
+                throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Updating note metadata is not supported by this host yet."))
             }
             throw Self.unwrapNotesRPCError(error)
         }
@@ -357,7 +358,7 @@ extension LiveGoatCoreClient {
             rev = try? await readNote(environmentID: environmentID, path: path).revision?.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         guard let resolvedRev = rev, !resolvedRev.isEmpty else {
-            throw GoatCoreError.rpcFailure(message: "Reload this note before deleting (missing revision).")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Reload this note before deleting (missing revision)."))
         }
         do {
             let (raw, _) = try await performNotesHubRPC(
@@ -366,16 +367,16 @@ extension LiveGoatCoreClient {
             let container = Self.unwrapNotesContainer(raw)
             if Self.isNoteConflictPayload(container) {
                 let msg = (container["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                throw GoatCoreError.rpcFailure(message: (msg?.isEmpty == false ? msg! : "This note changed on the hub. Reload before deleting."))
+                throw GoatCoreError.rpcFailure(message: (msg?.isEmpty == false ? msg! : GoatL10n.sourceText("This note changed on the hub. Reload before deleting.")))
             }
             if (container["_tag"] as? String) == "NoteError" {
                 let msg = (container["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                throw GoatCoreError.rpcFailure(message: (msg?.isEmpty == false ? msg! : "Could not delete note."))
+                throw GoatCoreError.rpcFailure(message: (msg?.isEmpty == false ? msg! : GoatL10n.sourceText("Could not delete note.")))
             }
             if (container["path"] as? String)?.isEmpty == false || (container["deleted"] as? Bool) == true || (container["ok"] as? Bool) == true { return }
-            throw GoatCoreError.rpcFailure(message: "Deleting notes is not supported by this host yet.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Deleting notes is not supported by this host yet."))
         } catch {
-            if Self.isUnsupportedNotesRPCError(error) { throw GoatCoreError.rpcFailure(message: "Deleting notes is not supported by this host yet.") }
+            if Self.isUnsupportedNotesRPCError(error) { throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Deleting notes is not supported by this host yet.")) }
             throw Self.unwrapNotesRPCError(error)
         }
     }
@@ -452,8 +453,8 @@ extension LiveGoatCoreClient {
                 let reason = (container["reason"] as? String)?.lowercased() ?? ""
                 let msg = (container["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let fallback = reason == "launch_ambiguous"
-                    ? "Could not confirm whether remote work started. Check the host's threads before retrying."
-                    : "Could not start work from this note."
+                    ? GoatL10n.sourceText("Could not confirm whether remote work started. Check the host's threads before retrying.")
+                    : GoatL10n.sourceText("Could not start work from this note.")
                 throw GoatCoreError.rpcFailure(message: (msg?.isEmpty == false ? msg! : fallback))
             }
             if let tid = (container["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !tid.isEmpty {

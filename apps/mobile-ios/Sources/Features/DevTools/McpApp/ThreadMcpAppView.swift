@@ -125,7 +125,7 @@ struct ThreadMcpAppView: View {
                         // One view per document; the container also swaps in place if SwiftUI keeps this view.
                         ThreadMcpAppWebView(coordinator: coordinator)
                             .id(ObjectIdentifier(coordinator))
-                            .accessibilityLabel("\(reference.server) app")
+                            .accessibilityLabel(GoatL10n.sourceText("\(reference.server) app", locale: language))
                             .overlay {
                                 if !runtime.loaded { ProgressView().allowsHitTesting(false) }
                             }
@@ -133,9 +133,9 @@ struct ThreadMcpAppView: View {
                 case .closed:
                     ThreadMcpAppClosedCard(server: reference.server) { reload() }
                 case .navigated:
-                    ThreadMcpAppPlaceholder(message: "The \(reference.server) app left its page and was stopped", reload: { reload() })
-                case .failed(let message):
-                    ThreadMcpAppPlaceholder(message: message, reload: { reload() })
+                    ThreadMcpAppPlaceholder(message: GoatL10n.sourceText("The \(reference.server) app left its page and was stopped", locale: language), reload: { reload() })
+                case .failed:
+                    ThreadMcpAppPlaceholder(message: GoatL10n.sourceText("Unable to load the \(reference.server) app", locale: language), reload: { reload() })
                 } }
             }
             .onAppear { updateContext(geometry.size) }
@@ -180,6 +180,7 @@ struct ThreadMcpAppView: View {
 }
 
 struct ThreadMcpAppPausedCard: View {
+    @Environment(\.locale) private var locale
     @Environment(\.goatPalette) private var palette
     let server: String
     let restore: () -> Void
@@ -187,25 +188,26 @@ struct ThreadMcpAppPausedCard: View {
         Button(action: restore) {
             VStack(spacing: 8) {
                 Text(server).font(.subheadline.weight(.medium)).foregroundStyle(palette.foreground.color)
-                Text("Tap or scroll to restore app").font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                Text(GoatL10n.sourceText("Tap or scroll to restore app", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))).font(.caption).foregroundStyle(palette.foregroundMuted.color)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(palette.card.color, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.border.color))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Restore \(server) app")
+        .accessibilityLabel(GoatL10n.sourceText("Restore \(server) app", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
     }
 }
 
 struct ThreadMcpAppClosedCard: View {
+    @Environment(\.locale) private var locale
     @Environment(\.goatPalette) private var palette
     let server: String
     let reopen: () -> Void
     var body: some View {
         VStack(spacing: 8) {
-            Text("The \(server) app was closed").font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
-            Button("Show app", action: reopen).buttonStyle(.bordered)
+            Text(GoatL10n.sourceText("The \(server) app was closed", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+            Button(GoatL10n.sourceText("Show app", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), action: reopen).buttonStyle(.bordered)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.card.color, in: RoundedRectangle(cornerRadius: 12))
@@ -214,13 +216,14 @@ struct ThreadMcpAppClosedCard: View {
 }
 
 struct ThreadMcpAppPlaceholder: View {
+    @Environment(\.locale) private var locale
     @Environment(\.goatPalette) private var palette
     let message: String
     let reload: (() -> Void)?
     var body: some View {
         VStack(spacing: 8) {
             Text(message).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
-            if let reload { Button("Reload", action: reload) }
+            if let reload { Button(GoatL10n.sourceText("Reload", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), action: reload) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.card.color)
@@ -228,6 +231,7 @@ struct ThreadMcpAppPlaceholder: View {
 }
 
 struct ThreadMcpAppConfirmationView: View {
+    @Environment(\.locale) private var locale
     @Environment(\.goatPalette) private var palette
     @Environment(\.threadFeedStaticRendering) private var staticRendering
     let confirmation: ThreadMcpAppConfirmation
@@ -242,7 +246,7 @@ struct ThreadMcpAppConfirmationView: View {
                 ScrollView { detail }
             }
             HStack {
-                Button("Cancel") { answer(false) }
+                Button(GoatL10n.sourceText("Cancel", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) { answer(false) }
                 Spacer()
                 Button(confirmation.action) { answer(true) }
                     .buttonStyle(.borderedProminent).tint(palette.primary.color)

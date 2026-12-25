@@ -190,7 +190,7 @@ extension WorkspaceViewModel {
             let thread = threads.first { $0.machineID == context.environmentId } ?? threads.first
             if let title = present(thread?.projectTitle) ?? present(thread?.projectName) { return title }
         }
-        return "Files"
+        return GoatL10n.sourceText("Files")
     }
 
     /// The file screen's split-view controls, or nil without the column (RN `FileHeader`,

@@ -458,7 +458,7 @@ struct ZipArchiveView: View {
     }
 
     static func count(_ files: Int) -> String {
-        AttachmentViewerL10n.pick(files == 1 ? "1 file" : "\(files) files", "파일 \(files)개")
+        files == 1 ? AttachmentViewerL10n.pick("1 file", "파일 1개") : AttachmentViewerL10n.pick("\(files) files", "파일 \(files)개")
     }
 
     private func failure(_ message: String) -> some View {

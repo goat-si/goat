@@ -7,7 +7,7 @@ extension ThreadDetailViewModel {
     func queueMcpAppMessage(_ text: String) async throws {
         guard case .loaded(let detail) = loadState,
               machineID == nil || detail.summary.machineID == machineID else {
-            throw ThreadMcpAppHostRefusal(message: "The conversation changed. Try again.")
+            throw ThreadMcpAppHostRefusal(message: GoatL10n.sourceText("The conversation changed. Try again."))
         }
         let entry = try await client.queueOutboxMessage(threadID: actionThreadID, text: text, attachments: [])
         locallyQueuedOutboxEntries.append(LocallyQueuedOutboxEntry(entry: entry, queuedAfter: snapshotRequestCounter))

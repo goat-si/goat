@@ -2,6 +2,24 @@ import SwiftUI
 
 /// Words of a request card that say where the request is and who can answer it.
 enum InboxRequestCopy {
+    static func error(_ message: String, _ locale: Locale) -> String {
+        switch message {
+        case "Could not open this handoff. Check its status and your permissions.":
+            return GoatL10n.sourceText("Could not open this handoff. Check its status and your permissions.", locale: locale)
+        case "Choose an option before submitting.":
+            return GoatL10n.sourceText("Choose an option before submitting.", locale: locale)
+        case "Choose or type an answer before submitting.":
+            return GoatL10n.sourceText("Choose or type an answer before submitting.", locale: locale)
+        case "Enter both username and password before saving.":
+            return GoatL10n.sourceText("Enter both username and password before saving.", locale: locale)
+        case "Enter valid card details before saving.":
+            return GoatL10n.sourceText("Enter valid card details before saving.", locale: locale)
+        case "Enter a secret value before saving.":
+            return GoatL10n.sourceText("Enter a secret value before saving.", locale: locale)
+        default: return message
+        }
+    }
+
     static func submitAnswers(_ locale: Locale) -> String { GoatL10n.sourceText("Submit answers", ko: "답변 보내기", locale: locale) }
 
     static func askedBy(_ parent: String, _ locale: Locale) -> String {

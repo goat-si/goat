@@ -12,6 +12,8 @@ enum ThreadWorkItemImageDecoder {
 
 /// One tool image at a fixed height: a kept screenshot, bytes from the output, or a workspace file.
 struct WorkItemImageThumbnail: View {
+    @Environment(\.locale) private var environmentLocale
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
     @Environment(\.goatPalette) private var palette
     @Environment(\.threadWorkspaceMediaLoader) private var workspaceLoader
     let image: ThreadToolImage
@@ -49,9 +51,9 @@ struct WorkItemImageThumbnail: View {
             } else if let hit = (decoded?.id == image.id ? decoded?.image : nil) ?? GoatImageCache.shared.cachedImage(forKey: cacheKey) {
                 hit.swiftUIImage.resizable().scaledToFit()
             } else if unavailable {
-                placeholder("Unavailable", showRetry: false)
+                placeholder(GoatL10n.sourceText("Unavailable", locale: locale), showRetry: false)
             } else if failedID == image.id {
-                placeholder("Unavailable", showRetry: true)
+                placeholder(GoatL10n.sourceText("Unavailable", locale: locale), showRetry: true)
             } else {
                 placeholder(nil, showRetry: false)
             }
@@ -113,7 +115,7 @@ struct WorkItemImageThumbnail: View {
                 VStack(spacing: 4) {
                     Text(text).font(.caption2).foregroundStyle(palette.foregroundMuted.color)
                     if showRetry {
-                        Button("Retry") { retryNonce += 1 }
+                        Button(GoatL10n.sourceText("Retry", locale: locale)) { retryNonce += 1 }
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
                             .buttonStyle(.plain)

@@ -8,17 +8,17 @@ public enum NotificationPrivacyMode: String, CaseIterable, Identifiable, Sendabl
 
     public var displayTitle: String {
         switch self {
-        case .safeGeneric: "Safe generic (Recommended)"
-        case .senderAndTitle: "Bot & thread title"
-        case .fullPreview: "Full message preview"
+        case .safeGeneric: GoatL10n.sourceText("Safe generic (Recommended)")
+        case .senderAndTitle: GoatL10n.sourceText("Bot & thread title")
+        case .fullPreview: GoatL10n.sourceText("Full message preview")
         }
     }
 
     public var explanation: String {
         switch self {
-        case .safeGeneric: "Shows \"GOAT needs your attention\" on the lock screen without exposing prompts or repository details."
-        case .senderAndTitle: "Shows bot name and thread title while hiding tool commands and message body."
-        case .fullPreview: "Shows message excerpts and approval summaries on the lock screen."
+        case .safeGeneric: GoatL10n.sourceText("Shows \"GOAT needs your attention\" on the lock screen without exposing prompts or repository details.")
+        case .senderAndTitle: GoatL10n.sourceText("Shows bot name and thread title while hiding tool commands and message body.")
+        case .fullPreview: GoatL10n.sourceText("Shows message excerpts and approval summaries on the lock screen.")
         }
     }
 }

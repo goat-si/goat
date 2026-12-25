@@ -251,7 +251,7 @@ public final class NoteDetailViewModel: NoteDeliveryObserving {
         body = draft.body
         status = draft.status
         continueFrom(draft)
-        errorMessage = draft.lastError
+        errorMessage = draft.lastError.map(NotesL10n.savedDraftError)
         if threads.isEmpty { threads = draft.conflictCurrent?.threads ?? [] }
     }
 

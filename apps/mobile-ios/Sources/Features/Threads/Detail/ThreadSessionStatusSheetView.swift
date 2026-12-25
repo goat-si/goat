@@ -9,13 +9,15 @@ struct ThreadSessionStatusSheetView: View {
     @Bindable var viewModel: ThreadDetailViewModel
     let chrome: ThreadChromeViewModel
 
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
     private var modelSummary: String {
         if case .loaded(let detail) = viewModel.loadState {
             let label = detail.activeModelLabel.trimmingCharacters(in: .whitespacesAndNewlines)
             if !label.isEmpty { return label }
         }
         let configured = viewModel.composerConfig.modelID.trimmingCharacters(in: .whitespacesAndNewlines)
-        return configured.isEmpty ? "Default model" : configured
+        return configured.isEmpty ? GoatL10n.sourceText("Default model", locale: effectiveLocale) : configured
     }
 
     private var machineSummary: String {
@@ -23,13 +25,13 @@ struct ThreadSessionStatusSheetView: View {
             if case .loaded(let detail) = viewModel.loadState, !detail.summary.machineName.isEmpty {
                 return detail.summary.machineName
             }
-            return viewModel.machineID ?? "Connected host"
+            return viewModel.machineID ?? GoatL10n.sourceText("Connected host", locale: effectiveLocale)
         }()
         if viewModel.isMachineOffline || viewModel.connection.phase == .offline || viewModel.connection.phase == .refused {
-            return "\(baseName) (offline)"
+            return GoatL10n.sourceText("\(baseName) (offline)", locale: effectiveLocale)
         }
         if viewModel.connection.phase == .connecting || viewModel.connection.phase == .reconnecting {
-            return "\(baseName) (reconnecting…)"
+            return GoatL10n.sourceText("\(baseName) (reconnecting…)", locale: effectiveLocale)
         }
         return baseName
     }
@@ -50,36 +52,36 @@ struct ThreadSessionStatusSheetView: View {
         if !branch.isEmpty && !root.isEmpty { return "\(branch) · \(root)" }
         if !branch.isEmpty { return branch }
         if !root.isEmpty { return root }
-        return "No workspace"
+        return GoatL10n.sourceText("No workspace", locale: effectiveLocale)
     }
 
     private var runSummary: String {
         if viewModel.isStreamingActive || viewModel.runState.phase == .running {
-            return "Working"
+            return GoatL10n.sourceText("Working", locale: effectiveLocale)
         }
         if viewModel.runState.canResume {
-            return "Paused (resumable)"
+            return GoatL10n.sourceText("Paused (resumable)", locale: effectiveLocale)
         }
         let count = viewModel.messages.count
-        return count == 1 ? "Idle · 1 message" : "Idle · \(count) messages"
+        return count == 1 ? GoatL10n.sourceText("Idle · 1 message", locale: effectiveLocale) : GoatL10n.sourceText("Idle · \(count) messages", locale: effectiveLocale)
     }
 
     var body: some View {
         NavigationStack {
             List {
-                statusRow(title: "Model", value: modelSummary)
-                statusRow(title: "Machine", value: machineSummary)
-                statusRow(title: "Workspace", value: workspaceSummary)
+                statusRow(title: GoatL10n.sourceText("Model", locale: effectiveLocale), value: modelSummary)
+                statusRow(title: GoatL10n.sourceText("Machine", locale: effectiveLocale), value: machineSummary)
+                statusRow(title: GoatL10n.sourceText("Workspace", locale: effectiveLocale), value: workspaceSummary)
                 contextRow
-                statusRow(title: "Session", value: runSummary)
+                statusRow(title: GoatL10n.sourceText("Session", locale: effectiveLocale), value: runSummary)
             }
-            .navigationTitle("Session status")
+            .navigationTitle(GoatL10n.sourceText("Session status", locale: effectiveLocale))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button(GoatL10n.sourceText("Done", locale: effectiveLocale)) { dismiss() }
                 }
             }
         }
@@ -100,7 +102,7 @@ struct ThreadSessionStatusSheetView: View {
     /// RN `formatMobileContextUsageSummary` (`ComposerStatusSheet.tsx:34-56`): "42% used (84k / 200k tokens)".
     static func contextSummary(_ usage: ThreadContextUsage?, locale: Locale) -> String {
         guard let usage else {
-            return GoatL10n.isKoreanLocale(locale) ? "아직 보고된 사용량이 없습니다" : "No usage reported yet"
+            return GoatL10n.sourceText("No usage reported yet", locale: locale)
         }
         let used = ThreadContextUsageL10n.percent(usage, locale: locale)
         return usage.fraction == nil ? used : "\(used) (\(ThreadContextUsageL10n.tokens(usage, locale: locale)))"

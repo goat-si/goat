@@ -525,7 +525,7 @@ public final class GoatAppDelegate: NSObject, UIApplicationDelegate {
     nonisolated private static func postTemporaryWebSessionLocalNotification(_ alert: HostTemporaryWebSessionAlertEvent) {
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
         let content = UNMutableNotificationContent()
-        content.title = "New temporary web session"
+        content.title = GoatL10n.sourceText("New temporary web session")
         let detail = [alert.browserLabel, alert.ipRegion]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }

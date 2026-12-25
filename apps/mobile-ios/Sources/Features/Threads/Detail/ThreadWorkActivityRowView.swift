@@ -43,6 +43,8 @@ enum ThreadFeedClipboard {
 
 /// "+6 −2" in diff ink (RN `PullRequestDiffStats` compact).
 struct ThreadLineCountsView: View {
+    @Environment(\.locale) private var environmentLocale
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
     @Environment(\.goatPalette) private var palette
     let counts: ThreadFeedLineCounts
 
@@ -54,7 +56,7 @@ struct ThreadLineCountsView: View {
         .font(.caption.weight(.medium))
         .monospacedDigit()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(counts.additions) lines added, \(counts.deletions) removed")
+        .accessibilityLabel(GoatL10n.sourceText("\(counts.additions) lines added, \(counts.deletions) removed", locale: locale))
     }
 }
 

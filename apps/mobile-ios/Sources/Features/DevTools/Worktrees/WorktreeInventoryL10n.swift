@@ -1,9 +1,9 @@
 import Foundation
 
-/// EN/KO localization for the Worktrees inventory and Thread Workspace Status surfaces (`U-P1-4`).
+/// Localization for the worktree inventory and thread workspace status.
 public enum WorktreeInventoryL10n {
-    private static func pick(_ en: String, ko: String, locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    private static func pick(_ en: GoatL10nSourceText, ko: String, locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
     public static func title(locale: Locale = GoatL10n.activeLocale) -> String {
@@ -102,7 +102,9 @@ public enum WorktreeInventoryL10n {
             parts.append(pick("\(aheadCount) ahead", ko: "앞섬 \(aheadCount)개", locale: locale))
         }
         if threadCount > 0 {
-            parts.append(pick("\(threadCount) thread\(threadCount == 1 ? "" : "s")", ko: "스레드 \(threadCount)개", locale: locale))
+            parts.append(threadCount == 1
+                ? pick("\(threadCount) thread", ko: "스레드 \(threadCount)개", locale: locale)
+                : pick("\(threadCount) threads", ko: "스레드 \(threadCount)개", locale: locale))
         }
         if let sizeBytes {
             parts.append(ByteCountFormatter.string(fromByteCount: Int64(min(sizeBytes, UInt64(Int64.max))), countStyle: .file))

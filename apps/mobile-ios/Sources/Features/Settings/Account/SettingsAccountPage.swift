@@ -48,7 +48,7 @@ public struct SettingsAccountPage: View {
             if let error = model.errorMessage {
                 Section {
                     SettingsAccountErrorRow(
-                        error: error,
+                        error: SettingsAccountErrorCopy.display(error, locale: effectiveLocale),
                         retryTitle: model.retryTitle,
                         retryDisabled: model.refreshDisabled
                     ) {
@@ -62,7 +62,7 @@ public struct SettingsAccountPage: View {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle")
                             .foregroundStyle(palette.danger.color)
-                        Text(actionError)
+                        Text(SettingsAccountErrorCopy.display(actionError, locale: effectiveLocale))
                             .font(.subheadline)
                             .foregroundStyle(palette.danger.color)
                             .textSelection(.enabled)
@@ -241,7 +241,7 @@ public struct SettingsAccountPage: View {
                         if let empty = web.empty { Text(empty).font(.caption).foregroundStyle(palette.foregroundMuted.color) }
                         if let error = web.error {
                             HStack {
-                                Text(error).font(.caption).foregroundStyle(palette.danger.color)
+                                Text(SettingsAccountErrorCopy.display(error, locale: effectiveLocale)).font(.caption).foregroundStyle(palette.danger.color)
                                 Spacer()
                                 Button(GoatL10n.sourceText("Retry")) { Task { await model.retryWebSessions() } }
                                     .font(.caption.weight(.medium))
@@ -275,7 +275,7 @@ public struct SettingsAccountPage: View {
                             }
                             .padding(.vertical, 4)
                         }
-                        if let notice = web.notice { Text(notice).font(.caption).foregroundStyle(palette.foreground.color) }
+                        if let notice = web.notice { Text(SettingsAccountErrorCopy.display(notice, locale: effectiveLocale)).font(.caption).foregroundStyle(palette.foreground.color) }
                         if let pending = web.pendingNotice { Text(pending).font(.caption).foregroundStyle(palette.foregroundMuted.color) }
                         if web.showsRevokeAll {
                             Button(web.revokeAllLabel) { Task { await model.revokeAllWebSessions() } }
@@ -295,7 +295,7 @@ public struct SettingsAccountPage: View {
                     Group {
                         Text(mesh.intro).font(.caption).foregroundStyle(palette.foregroundMuted.color)
                         if let empty = mesh.empty { Text(empty).font(.caption).foregroundStyle(palette.foregroundMuted.color) }
-                        if let error = mesh.error { Text(error).font(.caption).foregroundStyle(palette.danger.color) }
+                        if let error = mesh.error { Text(SettingsAccountErrorCopy.display(error, locale: effectiveLocale)).font(.caption).foregroundStyle(palette.danger.color) }
                         if let notice = mesh.notice { Text(notice).font(.caption).foregroundStyle(palette.foreground.color) }
                         ForEach(mesh.rows) { row in
                             SettingsMeshDeviceRowView(row: row) { model.requestRevokeMesh(row.id) }

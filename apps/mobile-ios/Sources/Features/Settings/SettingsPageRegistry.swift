@@ -158,7 +158,7 @@ extension SettingsPageDestinations {
             builders[.settingsAccountDelete] = { _, _ in
                 let machine = context.machines().first { $0.status == .online || $0.status == .degraded }
                     ?? context.machines().first
-                    ?? SettingsMachineRecord(id: "", label: "Computer", status: .offline)
+                    ?? SettingsMachineRecord(id: "", label: GoatL10n.sourceText("Computer"), status: .offline)
                 return AnyView(SettingsAccountDeleteLoaderHost(machine: machine, service: accountService, store: deletionStore))
             }
         }
@@ -227,7 +227,7 @@ extension SettingsPageDestinations {
                     )
                     serverModel.projectSelected = context.scope.selection.selectedProjectKey != nil
                     let primaryEnvID = targetIDs.first ?? currentMachines.first(where: \.isOnline)?.id
-                    let primaryLabel = currentMachines.first(where: { $0.id == primaryEnvID })?.label ?? "Computer"
+                    let primaryLabel = currentMachines.first(where: { $0.id == primaryEnvID })?.label ?? GoatL10n.sourceText("Computer")
                     let skillsModel: SettingsSkillsModel? = (page == .agentBehavior && primaryEnvID != nil)
                         ? SettingsSkillsModel(
                             environmentID: primaryEnvID ?? "",

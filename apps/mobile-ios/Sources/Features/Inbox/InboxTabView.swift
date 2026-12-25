@@ -178,7 +178,7 @@ public struct InboxTabView: View {
                                 groupedList(filtered: filtered, machines: machines)
                             }
                             if let error = viewModel.actionErrorMessage {
-                                Text(error)
+                                Text(InboxRequestCopy.error(error, effectiveLocale))
                                     .goatScaledFont(size: 12)
                                     .foregroundStyle(palette.danger.color)
                             }
@@ -352,7 +352,7 @@ public struct InboxTabView: View {
                                     viewModel.toggleRow(item.id)
                                 }
                                 if viewModel.expandedItemID != item.id, let error = viewModel.itemErrors[item.id] {
-                                    Text(error)
+                                    Text(InboxRequestCopy.error(error, effectiveLocale))
                                         .goatScaledFont(size: 12)
                                         .foregroundStyle(palette.danger.color)
                                         .padding(.horizontal, 16)

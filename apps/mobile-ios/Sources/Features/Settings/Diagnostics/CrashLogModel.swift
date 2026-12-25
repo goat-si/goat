@@ -279,15 +279,13 @@ public enum CrashLogCopy {
     }
 
     public static func emptyDetail(_ status: StartupCrashLogStatus, locale: Locale? = nil) -> String {
-        let effective = locale ?? GoatL10n.activeLocale
-        guard GoatL10n.isKoreanLocale(effective) else { return emptyDetail(status) }
         switch status {
         case .disabled:
-            return "최근 7일 동안 기록된 앱 크래시가 없습니다. 실행 진단은 App Store 및 TestFlight 빌드에만 보관됩니다."
+            return GoatL10n.sourceText("No app crash has been recorded in the last 7 days. Launch diagnostics are kept only in App Store and TestFlight builds.", locale: locale)
         case .unreadable:
-            return "최근 7일 동안 기록된 앱 크래시가 없습니다. 로컬 크래시 로그를 읽지 못했습니다."
+            return GoatL10n.sourceText("No app crash has been recorded in the last 7 days. The local crash log could not be read.", locale: locale)
         case .kept:
-            return "최근 7일 동안 기록된 앱 크래시가 없습니다."
+            return GoatL10n.sourceText("No app crash has been recorded in the last 7 days.", locale: locale)
         }
     }
 

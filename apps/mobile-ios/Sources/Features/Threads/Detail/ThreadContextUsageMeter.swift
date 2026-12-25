@@ -158,8 +158,8 @@ extension ThreadDetailViewModel {
 
 /// Copy from the web context ring (`contextUsage.*`).
 enum ThreadContextUsageL10n {
-    private static func pick(_ en: String, _ ko: String, _ locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    private static func pick(_ en: GoatL10nSourceText, _ ko: String, _ locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
     /// RN `formatMobileContextUsageSummary` (`ComposerStatusSheet.tsx:34-54`).

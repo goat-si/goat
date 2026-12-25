@@ -123,74 +123,74 @@ public protocol QrApprovalClient: Sendable {
 }
 
 public enum QrApprovalCopy {
-    public static let meshTitle = "Approve new computer"
-    public static let webTitle = "Approve temporary web login"
-    public static let checkBefore = "Check before approving"
-    public static let meshWarning = "Only approve if you just scanned this QR on your own computer right in front of you."
-    public static let webWarning = "Never approve a code someone sent you by chat, email, or screenshot."
-    public static let verifying = "Verifying QR request details\u{2026}"
-    public static let meshDetailsTitle = "New computer details"
-    public static let device = "Device"
+    public static var meshTitle: String { GoatL10n.sourceText("Approve new computer") }
+    public static var webTitle: String { GoatL10n.sourceText("Approve temporary web login") }
+    public static var checkBefore: String { GoatL10n.sourceText("Check before approving") }
+    public static var meshWarning: String { GoatL10n.sourceText("Only approve if you just scanned this QR on your own computer right in front of you.") }
+    public static var webWarning: String { GoatL10n.sourceText("Never approve a code someone sent you by chat, email, or screenshot.") }
+    public static var verifying: String { GoatL10n.sourceText("Verifying QR request details\u{2026}") }
+    public static var meshDetailsTitle: String { GoatL10n.sourceText("New computer details") }
+    public static var device: String { GoatL10n.sourceText("Device") }
     public static let os = "OS"
-    public static let network = "Network"
-    public static let account = "Account"
-    public static let fingerprint = "Fingerprint"
-    public static let expires = "Expires"
-    public static let expired = "Expired"
-    public static let verifiedOrigin = "Verified website origin"
-    public static let readOnly = "Read-only temporary access \u{00B7} 2 hours max"
-    public static let browser = "Browser"
-    public static let computer = "Computer"
-    public static let grantAccess = "Grant access to computer"
-    public static let meshCodeLabel = "Enter 6-digit code from the new computer"
-    public static let webCodeLabel = "Enter 2-digit number shown in the browser"
+    public static var network: String { GoatL10n.sourceText("Network") }
+    public static var account: String { GoatL10n.sourceText("Account") }
+    public static var fingerprint: String { GoatL10n.sourceText("Fingerprint") }
+    public static var expires: String { GoatL10n.sourceText("Expires") }
+    public static var expired: String { GoatL10n.sourceText("Expired") }
+    public static var verifiedOrigin: String { GoatL10n.sourceText("Verified website origin") }
+    public static var readOnly: String { GoatL10n.sourceText("Read-only temporary access \u{00B7} 2 hours max") }
+    public static var browser: String { GoatL10n.sourceText("Browser") }
+    public static var computer: String { GoatL10n.sourceText("Computer") }
+    public static var grantAccess: String { GoatL10n.sourceText("Grant access to computer") }
+    public static var meshCodeLabel: String { GoatL10n.sourceText("Enter 6-digit code from the new computer") }
+    public static var webCodeLabel: String { GoatL10n.sourceText("Enter 2-digit number shown in the browser") }
     public static let meshPlaceholder = "000 000"
     public static let webPlaceholder = "00"
-    public static let meshCodeA11y = "6-digit verification code"
-    public static let webCodeA11y = "2-digit number match"
-    public static let wrongCodeFootnote = "One wrong code cancels this QR challenge immediately."
-    public static let bindTitle = "Bind phone approval key"
-    public static let requestBinding = "Request approval key binding"
-    public static let requesting = "Requesting\u{2026}"
-    public static let retryApproval = "Retry approval"
-    public static let decline = "Decline"
-    public static let approveMesh = "Approve with Biometrics"
-    public static let approveWeb = "Approve Temporary Web Access"
-    public static let confirming = "Confirming\u{2026}"
-    public static let meshSuccessTitle = "Computer approved"
-    public static let webSuccessTitle = "Temporary web login approved"
-    public static let meshSuccessBody = "The new computer can now join your GOAT 2 mesh. You can revoke its access anytime in Settings > Account."
-    public static let webSuccessBody = "Read-only temporary access is active for up to 2 hours. You can revoke it anytime in Settings > Account."
-    public static let done = "Done"
-    public static let newDevice = "New device"
-    public static let pairPhoneFirst = "Pair this phone with the approving GOAT 2 computer before approving a new device."
-    public static let connectComputerFirst = "Connect a paired GOAT 2 computer first."
-    public static let meshDetailsMissing = "QR details have not loaded yet."
-    public static let webDetailsMissing = "Web login QR details have not loaded yet."
-    public static let meshCodeInvalid = "Enter all 6 verification digits shown on the new computer."
-    public static let webCodeInvalid = "Enter the 2-digit number shown on the browser."
-    public static let meshBiometricReason = "Approve new computer joining your GOAT 2 mesh"
-    public static let webBiometricReason = "Approve read-only temporary web session on GOAT 2"
-    public static let bindBiometricReason = "Confirm your biometric approval key for GOAT 2"
-    public static let biometricCancelled = "Biometric confirmation was canceled."
-    public static let biometricUnavailable = "Face ID or device biometrics must be enabled to approve."
-    public static let couldNotComplete = "Could not complete approval."
-    public static let expiredCode = "This QR code expired. Show a fresh QR code and scan again."
-    public static let burnedCode = "This QR code was canceled after an incorrect code. Show a new QR code and try again."
-    public static let rateLimited = "Too many QR approval attempts. Wait a few minutes and try again."
-    public static let invalidVerifyCode = "The 6-digit code did not match. Show a new QR code and try again."
-    public static let conflictNonSolo = "That computer already belongs to another mesh or has paired devices."
-    public static let originNotAllowed = "This website origin is not allowed for temporary web login."
-    public static let pubkeyMismatch = "The device keys from the server did not match the scanned QR code."
-    public static let signKeyRequired = "Confirm this phone's biometric approval key on your computer first."
+    public static var meshCodeA11y: String { GoatL10n.sourceText("6-digit verification code") }
+    public static var webCodeA11y: String { GoatL10n.sourceText("2-digit number match") }
+    public static var wrongCodeFootnote: String { GoatL10n.sourceText("One wrong code cancels this QR challenge immediately.") }
+    public static var bindTitle: String { GoatL10n.sourceText("Bind phone approval key") }
+    public static var requestBinding: String { GoatL10n.sourceText("Request approval key binding") }
+    public static var requesting: String { GoatL10n.sourceText("Requesting\u{2026}") }
+    public static var retryApproval: String { GoatL10n.sourceText("Retry approval") }
+    public static var decline: String { GoatL10n.sourceText("Decline") }
+    public static var approveMesh: String { GoatL10n.sourceText("Approve with Biometrics") }
+    public static var approveWeb: String { GoatL10n.sourceText("Approve Temporary Web Access") }
+    public static var confirming: String { GoatL10n.sourceText("Confirming\u{2026}") }
+    public static var meshSuccessTitle: String { GoatL10n.sourceText("Computer approved") }
+    public static var webSuccessTitle: String { GoatL10n.sourceText("Temporary web login approved") }
+    public static var meshSuccessBody: String { GoatL10n.sourceText("The new computer can now join your GOAT 2 mesh. You can revoke its access anytime in Settings > Account.") }
+    public static var webSuccessBody: String { GoatL10n.sourceText("Read-only temporary access is active for up to 2 hours. You can revoke it anytime in Settings > Account.") }
+    public static var done: String { GoatL10n.sourceText("Done") }
+    public static var newDevice: String { GoatL10n.sourceText("New device") }
+    public static var pairPhoneFirst: String { GoatL10n.sourceText("Pair this phone with the approving GOAT 2 computer before approving a new device.") }
+    public static var connectComputerFirst: String { GoatL10n.sourceText("Connect a paired GOAT 2 computer first.") }
+    public static var meshDetailsMissing: String { GoatL10n.sourceText("QR details have not loaded yet.") }
+    public static var webDetailsMissing: String { GoatL10n.sourceText("Web login QR details have not loaded yet.") }
+    public static var meshCodeInvalid: String { GoatL10n.sourceText("Enter all 6 verification digits shown on the new computer.") }
+    public static var webCodeInvalid: String { GoatL10n.sourceText("Enter the 2-digit number shown on the browser.") }
+    public static var meshBiometricReason: String { GoatL10n.sourceText("Approve new computer joining your GOAT 2 mesh") }
+    public static var webBiometricReason: String { GoatL10n.sourceText("Approve read-only temporary web session on GOAT 2") }
+    public static var bindBiometricReason: String { GoatL10n.sourceText("Confirm your biometric approval key for GOAT 2") }
+    public static var biometricCancelled: String { GoatL10n.sourceText("Biometric confirmation was canceled.") }
+    public static var biometricUnavailable: String { GoatL10n.sourceText("Face ID or device biometrics must be enabled to approve.") }
+    public static var couldNotComplete: String { GoatL10n.sourceText("Could not complete approval.") }
+    public static var expiredCode: String { GoatL10n.sourceText("This QR code expired. Show a fresh QR code and scan again.") }
+    public static var burnedCode: String { GoatL10n.sourceText("This QR code was canceled after an incorrect code. Show a new QR code and try again.") }
+    public static var rateLimited: String { GoatL10n.sourceText("Too many QR approval attempts. Wait a few minutes and try again.") }
+    public static var invalidVerifyCode: String { GoatL10n.sourceText("The 6-digit code did not match. Show a new QR code and try again.") }
+    public static var conflictNonSolo: String { GoatL10n.sourceText("That computer already belongs to another mesh or has paired devices.") }
+    public static var originNotAllowed: String { GoatL10n.sourceText("This website origin is not allowed for temporary web login.") }
+    public static var pubkeyMismatch: String { GoatL10n.sourceText("The device keys from the server did not match the scanned QR code.") }
+    public static var signKeyRequired: String { GoatL10n.sourceText("Confirm this phone's biometric approval key on your computer first.") }
     public static func bindPending(machine: String) -> String {
-        "Confirm the key binding request on \(machine), then tap Retry approval below."
+        GoatL10n.sourceText("Confirm the key binding request on \(machine), then tap Retry approval below.")
     }
     public static func bindInstructions(machine: String) -> String {
-        "Before this phone can sign approvals, register its biometric approval key on \(machine) and confirm once on Desktop."
+        GoatL10n.sourceText("Before this phone can sign approvals, register its biometric approval key on \(machine) and confirm once on Desktop.")
     }
     public static func expiryValue(remainingSeconds: Int) -> String {
-        remainingSeconds <= 0 ? expired : "\(remainingSeconds)s"
+        remainingSeconds <= 0 ? expired : GoatL10n.sourceText("\(remainingSeconds)s")
     }
 }
 

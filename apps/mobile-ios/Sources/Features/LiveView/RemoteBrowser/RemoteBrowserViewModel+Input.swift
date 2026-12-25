@@ -105,7 +105,7 @@ extension RemoteBrowserViewModel {
                 return
             }
             isNavigating = false
-            errorMessage = Self.message(for: error, fallback: "Could not open this address.")
+            errorMessage = Self.message(for: error, fallback: RemoteBrowserL10n.string(.openFailed))
             log("navigate failed: \(Self.message(for: error, fallback: "unknown"))")
         }
     }

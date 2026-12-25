@@ -60,7 +60,6 @@ struct MermaidSVGFullscreenSheet: View {
 
     var body: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        let isKorean = GoatL10n.isKoreanLocale(effectiveLocale)
         let title = "Mermaid · \(diagramType.displayName)"
 
         NavigationStack {
@@ -85,10 +84,10 @@ struct MermaidSVGFullscreenSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isKorean ? "완료" : "Done") {
+                    Button(GoatL10n.sourceText("Done", locale: effectiveLocale)) {
                         onDismiss()
                     }
-                    .accessibilityLabel(isKorean ? "\(title) 닫기" : "Close \(title)")
+                    .accessibilityLabel(GoatL10n.sourceText("Close \(title)", locale: effectiveLocale))
                 }
             }
         }

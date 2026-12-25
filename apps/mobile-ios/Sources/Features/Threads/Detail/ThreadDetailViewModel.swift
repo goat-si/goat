@@ -481,7 +481,7 @@ public final class ThreadDetailViewModel {
             if Self.isCancellation(error) { return }
             // The row above the composer names a failed refresh; a client without one says it here.
             if afterSave, isDetailLoaded, opening.client == nil {
-                sendErrorMessage = "Saved, but failed to refresh thread: \(error.localizedDescription)"
+                sendErrorMessage = GoatL10n.sourceText("Saved, but failed to refresh thread: \(error.localizedDescription)")
             }
             noteOpenFailure(error)
         }

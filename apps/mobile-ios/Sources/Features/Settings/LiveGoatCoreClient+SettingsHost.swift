@@ -148,7 +148,7 @@ extension LiveGoatCoreClient {
     ) async throws -> HostNotificationSettings {
         let (envID, socketID) = try requireConnectedSettingsHost(environmentID)
         guard frames.botSettings.snapshot(for: envID).canWriteSettings(connected: true) else {
-            throw GoatCoreError.rpcFailure(message: "This phone does not have permission to change notification settings on this computer.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("This phone does not have permission to change notification settings on this computer."))
         }
         let notificationsPayload = RustSettingsSuiteStore.shared.buildHostNotificationPayload(environmentID: envID, settings: settings)
         let params = LiveGoatCoreClientProjections.encodeJSON(["notifications": notificationsPayload])
@@ -223,7 +223,7 @@ extension LiveGoatCoreClient {
     ) async throws -> [HostModelFavorite] {
         let (envID, socketID) = try requireConnectedSettingsHost(environmentID)
         guard frames.botSettings.snapshot(for: envID).canWriteSettings(connected: true) else {
-            throw GoatCoreError.rpcFailure(message: "This phone does not have permission to change favorite models on this computer.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("This phone does not have permission to change favorite models on this computer."))
         }
         let existing = store.load(environmentID: envID)
         let validatedNext = try HostModelFavorite.applyChanges(changes, to: existing)
@@ -269,7 +269,7 @@ extension LiveGoatCoreClient {
     public func updateThreadServerSettings(environmentID: String, patch: SettingsThreadServerSettingsPatch) async throws {
         guard !patch.isEmpty else { return }
         _ = try requireConnectedSettingsHost(environmentID)
-        throw GoatCoreError.rpcFailure(message: "Thread automation settings can only be changed from GOAT on desktop or web.")
+        throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Thread automation settings can only be changed from GOAT on desktop or web."))
     }
 
     // MARK: - Default Execution Machine (`update_settings.defaultExecutionMachine`)
@@ -451,7 +451,7 @@ extension LiveGoatCoreClient {
     public func resetHostAgentTheme(environmentID: String) async throws {
         _ = try await sendHostThemeAction(
             ["kind": "resetToDefault"], environmentID: environmentID,
-            refusal: "This phone does not have permission to reset the host theme."
+            refusal: GoatL10n.sourceText("This phone does not have permission to reset the host theme.")
         )
     }
 
@@ -621,7 +621,7 @@ final class LiveHostAppearanceService: SettingsHostAppearanceResetReporting {
     func resetToDefaultThrowing() async throws {
         lastResetError = nil
         guard let envID = primaryEnvironmentID() else {
-            let error = GoatCoreError.rpcFailure(message: "No paired computer is available to reset the theme.")
+            let error = GoatCoreError.rpcFailure(message: GoatL10n.sourceText("No paired computer is available to reset the theme."))
             lastResetError = SettingsHostErrorText.message(error)
             throw error
         }

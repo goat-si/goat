@@ -7,6 +7,7 @@ import UIKit
 /// The secret lives only in the caller's ephemeral state; Copy keeps the sheet open and Done/close discards it.
 public struct WebhookSecretOnceSheet: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let secret: String
     let onCopy: () -> Void
     let onClose: () -> Void
@@ -49,7 +50,7 @@ public struct WebhookSecretOnceSheet: View {
                     } label: {
                         HStack {
                             Spacer()
-                            Text("Done")
+                            Text(GoatL10n.sourceText("Done", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                                 .fontWeight(.semibold)
                             Spacer()
                         }
@@ -64,7 +65,7 @@ public struct WebhookSecretOnceSheet: View {
             .tint(palette.primary.color)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { onClose() }
+                    Button(GoatL10n.sourceText("Done", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) { onClose() }
                 }
             }
         }
@@ -76,10 +77,11 @@ public struct WebhookSecretOnceSheet: View {
 /// (RN `WebhookScheduleDetails`, `SettingsScheduledTasksRouteScreen.tsx:1051-1199`).
 struct SettingsScheduledTaskWebhookDetailsRows: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsScheduledTaskEditorModel
 
     var body: some View {
-        Text("The prompt can use {{body.a.b}}, {{headers.name}}, {{query.name}}, {{body}}, {{request}}. The filled-in prompt is all the agent sees.")
+        Text(GoatL10n.sourceText("The prompt can use {{body.a.b}}, {{headers.name}}, {{query.name}}, {{body}}, {{request}}. The filled-in prompt is all the agent sees.", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             .font(.footnote)
             .foregroundStyle(palette.foregroundMuted.color)
 
@@ -100,7 +102,7 @@ struct SettingsScheduledTaskWebhookDetailsRows: View {
             }
             .buttonStyle(.settingsRowAction)
             .disabled(!address.copyable)
-            .accessibilityLabel("Copy webhook URL")
+            .accessibilityLabel(GoatL10n.sourceText("Copy webhook URL", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
         }
 
         if model.showsRotateSigningSecret {
@@ -125,7 +127,7 @@ struct SettingsScheduledTaskWebhookDetailsRows: View {
         }
 
         if model.isWebhookSignatureConfigured {
-            Text("Signature check configured on desktop/web.")
+            Text(GoatL10n.sourceText("Signature check configured on desktop/web.", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 .font(.footnote)
                 .foregroundStyle(palette.foregroundMuted.color)
         }

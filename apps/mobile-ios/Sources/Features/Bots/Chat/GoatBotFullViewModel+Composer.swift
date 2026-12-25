@@ -455,7 +455,7 @@ extension GoatBotFullViewModel {
             break
         }
         guard let bot, let renamer = service as? any GoatBotChatTabRenaming else {
-            banner = GoatBotHomeL10n.chatTabRenameFailed("This computer cannot rename chat tabs.", GoatL10n.activeLocale)
+            banner = GoatBotHomeL10n.chatTabRenameFailed(GoatL10n.sourceText("This computer cannot rename chat tabs."), GoatL10n.activeLocale)
             return false
         }
         let captured = generation

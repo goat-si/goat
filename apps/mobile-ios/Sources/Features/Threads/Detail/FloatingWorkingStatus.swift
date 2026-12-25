@@ -560,10 +560,12 @@ struct ThreadRunStopBannerView: View {
     }
 
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var viewModel: ThreadDetailViewModel
     @State private var pendingForceStopTarget: ForceStopConfirmTarget?
 
     var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         ThreadComputerUseStopStrip(viewModel: viewModel)
         if let status = FloatingWorkingStatus.runStopStatus(for: viewModel) {
             let isUnresponsive = viewModel.activeRunStopState == .unresponsive
@@ -576,13 +578,13 @@ struct ThreadRunStopBannerView: View {
                     ProgressView()
                         .controlSize(.small)
                 }
-                Text(status.label)
+                Text(isUnresponsive ? GoatL10n.sourceText("Not responding to Stop", locale: effectiveLocale) : GoatL10n.sourceText("Stopping…", locale: effectiveLocale))
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 if status.action == .forceStop, let actionLabel = status.actionLabel {
-                    Button(actionLabel) {
+                    Button(actionLabel == "Force stopping..." ? GoatL10n.sourceText("Force stopping...", locale: effectiveLocale) : GoatL10n.sourceText("Force stop", locale: effectiveLocale)) {
                         // Snapshot the stuck runID at tap time so an open alert can never hit a newer run.
                         let pinnedRunID = ThreadRunStopCoordinator.shared.trackedRunID(for: viewModel)
                             ?? viewModel.activeRunIDForStop
@@ -593,7 +595,7 @@ struct ThreadRunStopBannerView: View {
                     .disabled(status.actionDisabled)
                     .opacity(status.actionDisabled ? 0.5 : 1)
                     .buttonStyle(.plain)
-                    .accessibilityLabel(status.actionAccessibilityLabel ?? "Force stop the agent")
+                    .accessibilityLabel(GoatL10n.sourceText("Force stop the agent", locale: effectiveLocale))
                 }
             }
             .padding(.horizontal, 14)
@@ -611,20 +613,20 @@ struct ThreadRunStopBannerView: View {
             .threadFeedTapExcluded()
             .accessibilityElement(children: .contain)
             .alert(
-                "Force stop the agent?",
+                GoatL10n.sourceText("Force stop the agent?", locale: effectiveLocale),
                 isPresented: Binding(
                     get: { pendingForceStopTarget != nil },
                     set: { if !$0 { pendingForceStopTarget = nil } }
                 ),
                 presenting: pendingForceStopTarget
             ) { target in
-                Button("Force stop", role: .destructive) {
+                Button(GoatL10n.sourceText("Force stop", locale: effectiveLocale), role: .destructive) {
                     let pinned = target.runID
                     Task { _ = await viewModel.forceStopActiveRun(runID: pinned) }
                 }
-                Button("Cancel", role: .cancel) {}
+                Button(GoatL10n.sourceText("Cancel", locale: effectiveLocale), role: .cancel) {}
             } message: { _ in
-                Text("It has not answered Stop. Force stop ends the turn and kills the agent's processes, unless other working threads share them.")
+                Text(GoatL10n.sourceText("It has not answered Stop. Force stop ends the turn and kills the agent's processes, unless other working threads share them.", locale: effectiveLocale))
             }
         }
     }
