@@ -51,7 +51,7 @@ The owner chose the words. `apps/web/src/i18n/koreanOneWord.test.ts` keeps them.
 |---|---|---|
 | a computer in the fleet | 기기 | 머신 |
 | a phone, tablet, simulator or emulator, its panel and its settings page | 모바일 기기 | 디바이스, 폰 · 디바이스, 기기 패널 |
-| a chat a person starts | 새 대화 | 새 스레드, 새 채팅 |
+| a chat a person starts, and the tabs of a bot | 새 대화, 대화 | 새 스레드, 새 채팅, 채팅 |
 | a thread that exists, or that a routine or a Slack channel starts | 스레드 | |
 
 - 가상 머신 stays. Inside the phone panel a sentence about the phone on screen still says 기기 ("기기가 잠겨 있습니다").
@@ -83,7 +83,7 @@ On eff715e13f221ae03465024c3fe3eaf917500ffa, on Linux.
 Found in 92 Korean pictures of cb65585344 and in the pictures of eff715e13f on a Mac, and left as they are.
 
 - About 2,000 older Korean texts end in 합니다 where the app speaks in 해요.
-- Side chats and the tabs of a bot say 채팅 (사이드 채팅, 채팅 닫기) next to 새 대화. 검토자 and 리뷰 are both in use.
+- Side chats and the library of a bot say 채팅 (사이드 채팅, 이 채팅의 파일). 검토자 and 리뷰 are both in use.
 - The host sends finished English that the web app cannot translate safely: the usage line of a dreaming run
   ("3 turns · 1.4s") and a provider's sign-in label.
 - The one-line usage summary in the thread details shows a short window name ("7d", "5h") that is English in every language.

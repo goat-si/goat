@@ -21,6 +21,12 @@ it("names a computer and a phone with one word each", () => {
   expect(TEXTS.filter(([, text]) => /머신|디바이스/.test(text.replaceAll("가상 머신", "")))).toEqual([]);
 });
 
+it("names the tabs of a bot 대화", () => {
+  const tabs = TEXTS.filter(([key]) => key.startsWith("app.botChatTabs."));
+  expect(tabs.length).toBeGreaterThanOrEqual(5);
+  for (const [key, text] of tabs) expect(text, key).toContain("대화");
+});
+
 it("names a chat that a person starts 새 대화", () => {
   expect(TEXTS.filter(([, text]) => /새 (스레드|채팅)/.test(text)).map(([key]) => key).sort()).toEqual([...STARTED_BY_OTHERS].sort());
 });
