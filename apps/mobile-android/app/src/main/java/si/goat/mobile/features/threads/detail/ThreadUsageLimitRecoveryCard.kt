@@ -105,7 +105,8 @@ fun ThreadUsageLimitRecoveryCard(
                 )
             }
 
-            if (recovery.summary.isNotBlank()) {
+            // The line about the reset below says the same.
+            if (recovery.summary.isNotBlank() && !(recovery.resetUnknown && recovery.summary == USAGE_LIMIT_RESET_UNSAID)) {
                 Text(
                     text = if (recovery.summary == USAGE_LIMIT_SUMMARY) stringResource(R.string.b33_limit_sentence) else recovery.summary,
                     style = PendingNoteStyle,

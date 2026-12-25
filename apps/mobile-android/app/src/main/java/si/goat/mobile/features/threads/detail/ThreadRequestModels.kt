@@ -97,6 +97,15 @@ internal data class ThreadUserAttribution(
 /** Stands in for a usage limit that came without words. The card shows it in the phone's language. */
 internal const val USAGE_LIMIT_SUMMARY = "Usage limit reached."
 
+/** Said for a limit whose reset the provider did not name. */
+internal const val USAGE_LIMIT_RESET_UNSAID = "The provider did not say when this limit resets."
+
+/**
+ * The computer's own words for such a limit go on with "GOAT checks again at the time shown" (USAGE_LIMIT_RESET_UNKNOWN_CONTEXT,
+ * goat2-host-ports). A phone shows no such time, so it says only the first half.
+ */
+internal fun usageLimitContext(context: String): String = if (context.startsWith(USAGE_LIMIT_RESET_UNSAID.dropLast(1))) USAGE_LIMIT_RESET_UNSAID else context
+
 internal const val DEFAULT_SECRET_PRIVACY_NOTE =
     "Stored encrypted on your computer. Never sent to the model or logs."
 internal const val AUTOMATION_AUTHOR_LABEL = "Automation"
