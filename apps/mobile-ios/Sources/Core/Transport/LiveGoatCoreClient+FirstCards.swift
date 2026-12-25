@@ -94,8 +94,7 @@ extension LiveGoatCoreClient {
     func sendHeldFirstCards(environmentID: String, socketID: String) -> Bool {
         guard let held = heldFirstCards.take(environmentID: environmentID, socketID: socketID) else { return false }
         let pages = frames.fleetPages
-        guard let page = pages.claimFirstPage(environmentID: environmentID, socketID: socketID, upgradeSubID: nil) else { return true }
-        let isZeroIdle = pages.supportsZeroIdle(for: environmentID)
+        guard let (page, isZeroIdle) = pages.claimFirstPage(environmentID: environmentID, socketID: socketID, upgradeSubID: nil) else { return true }
         if isZeroIdle { frames.groupsAndJobs.beginAnswer(environmentID: environmentID) }
         let homeID = socketGovernor.currentHomeEnvironmentID ?? lock.withLock { activeMachineID ?? machineOrder.first }
         let params = Self.cardsParamsJSON(includeRemote: homeID == nil || homeID == environmentID, firstPageJSON: page)
