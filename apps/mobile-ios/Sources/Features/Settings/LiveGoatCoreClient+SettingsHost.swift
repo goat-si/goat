@@ -602,31 +602,39 @@ final class LiveHostAppearanceService: SettingsHostAppearanceResetReporting {
     private let client: any GoatCoreClientProtocol
     private let machines: @MainActor () -> [SettingsMachineRecord]
     private(set) var lastResetError: String?
+    /// The computer whose look the page shows.
+    private var shownEnvironmentID: String?
 
     init(client: any GoatCoreClientProtocol, preferences _: SettingsPreferences, machines: @escaping @MainActor () -> [SettingsMachineRecord]) {
         self.client = client
         self.machines = machines
     }
 
-    private func primaryEnvironmentID() -> String? {
-        let all = machines()
-        return all.first(where: \.isOnline)?.id ?? all.first?.id
+    /// The active computer, as WorkspaceViewModel.activeMachine names it. One that is away is never replaced by another.
+    private func activeEnvironmentID(_ live: LiveGoatCoreClient) -> String? {
+        let all = machines(), active = live.lock.withLock { live.activeMachineID }
+        return all.first { $0.id == active }?.id ?? all.first?.id
     }
 
     func current() async -> SettingsHostAppearance? {
-        guard let envID = primaryEnvironmentID(), let live = try? await mobileLiveClient(client) else { return nil }
-        return try? await live.readHostAppearance(environmentID: envID)
+        // Until the answer is here the page still shows the old look.
+        guard let live = try? await mobileLiveClient(client), let envID = activeEnvironmentID(live),
+              let look = try? await live.readHostAppearance(environmentID: envID) else {
+            shownEnvironmentID = nil
+            return nil
+        }
+        shownEnvironmentID = envID
+        return look
     }
 
     func resetToDefaultThrowing() async throws {
         lastResetError = nil
-        guard let envID = primaryEnvironmentID() else {
-            let error = GoatCoreError.rpcFailure(message: "No paired computer is available to reset the theme.")
-            lastResetError = SettingsHostErrorText.message(error)
-            throw error
-        }
         do {
             let live = try await mobileLiveClient(client)
+            // The phone can move to another computer by itself while the page is open. Reset means the look on the page.
+            guard let envID = shownEnvironmentID ?? activeEnvironmentID(live) else {
+                throw GoatCoreError.rpcFailure(message: "No paired computer is available to reset the theme.")
+            }
             try await live.resetHostAgentTheme(environmentID: envID)
         } catch {
             lastResetError = SettingsHostErrorText.message(error)

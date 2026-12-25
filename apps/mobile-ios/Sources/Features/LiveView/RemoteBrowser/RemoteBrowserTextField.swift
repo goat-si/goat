@@ -38,7 +38,10 @@ struct RemoteBrowserTextField: UIViewRepresentable {
         field.textColor = UIColor(context.environment.goatPalette.foreground.color)
         // Never rewrite the text under a Korean, Japanese or Chinese composition that is still open. Send and the key row empty
         // the text, and that ends a composition too, or the next key would bring back what was already sent.
-        if field.text != text, field.markedTextRange == nil || text.isEmpty { field.text = text }
+        if field.text != text, field.markedTextRange == nil || text.isEmpty {
+            field.text = text
+            context.coordinator.known = text
+        }
         if isEditing, !field.isFirstResponder {
             Task { @MainActor in if field.window != nil { field.becomeFirstResponder() } }
         } else if !isEditing, field.isFirstResponder {
@@ -49,21 +52,33 @@ struct RemoteBrowserTextField: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, UITextFieldDelegate {
         var parent: RemoteBrowserTextField
+        /// What the field held when it and the draft last agreed.
+        var known = ""
         init(_ parent: RemoteBrowserTextField) { self.parent = parent }
 
-        @objc func changed(_ field: UITextField) { parent.text = field.text ?? "" }
+        @objc func changed(_ field: UITextField) { take(field) }
+
+        /// Text that could not be sent returns in front of the draft. The field does not show it while a composition is open or once it
+        /// goes away, so what it holds must not replace it.
+        private func take(_ field: UITextField) {
+            let typed = field.text ?? "", draft = parent.text
+            let returned = draft != known && draft.hasSuffix(known) ? draft.dropLast(known.count) : ""
+            parent.text = returned + typed
+            known = typed
+        }
 
         func textFieldDidEndEditing(_ field: UITextField) {
-            parent.text = field.text ?? ""
+            take(field)
             parent.isEditing = false
         }
 
         /// The keyboard stays up, so several lines or fields can follow.
         func textFieldShouldReturn(_ field: UITextField) -> Bool {
             if field.markedTextRange != nil { field.unmarkText() }
-            parent.text = field.text ?? ""
+            take(field)
             parent.onSubmit()
             field.text = parent.text
+            known = parent.text
             return false
         }
     }

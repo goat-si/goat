@@ -15,6 +15,7 @@ public struct PullRequestEditView: View {
     @State private var hasEdited = false
     @State private var isLoading = false
     @State private var isSaving = false
+    @State private var asksToDiscard = false
     @State private var errorMessage: String?
 
     @State private var activeToken: PullRequestMentionDetector.ActiveToken?
@@ -126,6 +127,7 @@ public struct PullRequestEditView: View {
         }
         .background(palette.sheet.color.ignoresSafeArea())
         .presentationDetents([.fraction(0.75), .large])
+        .goatKeepsUnsavedText(!isUnchanged, asksToDiscard: $asksToDiscard, onDiscard: closeSheet)
         .task(id: params.target.storageKey) { await loadDetailIfNeeded() }
         .task(id: completionLookupKey) { await loadCompletionsIfNeeded() }
     }
@@ -142,10 +144,9 @@ public struct PullRequestEditView: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            Button("Cancel") { closeSheet() }
+            Button("Cancel") { if isUnchanged { closeSheet() } else { asksToDiscard = true } }
                 .font(GoatTokens.Typography.pill)
                 .foregroundStyle(palette.foreground.color)
-                .disabled(isSaving)
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .padding(.vertical, 12)
@@ -277,6 +278,7 @@ public struct PullRequestEditView: View {
 
     private func save() async {
         guard canSave else { return }
+        let sheet = navigator?.topSheet
         isSaving = true
         errorMessage = nil
         defer { isSaving = false }
@@ -306,18 +308,16 @@ public struct PullRequestEditView: View {
                 )
             }
             coordinator.bumpRefresh(for: params.target)
-            closeSheet()
+            close(in: sheet)
         } catch {
             errorMessage = Self.formatError(error, fallback: GoatL10n.sourceText("The provider refused the change."))
         }
     }
 
-    private func closeSheet() {
-        if let navigator, !navigator.presentations.isEmpty {
-            navigator.dismissPresentation()
-        } else {
-            dismiss()
-        }
+    private func closeSheet() { close(in: navigator?.topSheet) }
+
+    private func close(in sheet: GoatPresentedLayer.ID?) {
+        if let navigator { navigator.close(.pullRequestEdit(params), in: sheet) } else { dismiss() }
     }
 
     private static func formatError(_ error: any Error, fallback: String) -> String {

@@ -43,7 +43,10 @@ extension RemoteBrowserViewModel {
     public func reload() { sendCommand(.reload(ignoreCache: nil)) }
 
     /// Send (or return) in the text row.
-    public func sendText() {
+    public func sendText() { sendText(then: nil) }
+
+    /// Text and the key that acts on it are one action, so Enter never submits a form its text did not reach.
+    func sendText(then key: RemoteBrowserKey?) {
         guard hasControlLease else {
             blockedActionCount += 1
             return
@@ -52,9 +55,20 @@ extension RemoteBrowserViewModel {
         case .failure(.empty):
             return
         case let .success(event):
+            let text = textDraft
             textDraft = ""
-            enqueueAction([event])
+            returnedText = ""
+            let press: [RemoteBrowserInputEvent] = key.map { [.key(action: .down, key: $0), .key(action: .up, key: $0)] } ?? []
+            enqueueAction([event] + press, typed: text)
         }
+    }
+
+    /// Text the page did not get goes back in front of what was typed since (Android RemoteBrowserViewModel.type). Several come back in
+    /// the order they were sent.
+    private func putBack(_ text: String) {
+        let earlier = textDraft.hasPrefix(returnedText) ? returnedText : ""
+        textDraft = earlier + text + textDraft.dropFirst(earlier.count)
+        returnedText = earlier + text
     }
 
     /// Go in the address field. The field never shows the page's own address.
@@ -131,7 +145,8 @@ extension RemoteBrowserViewModel {
     /// across a tab switch or Stop, so the host never keeps a button held. A session change ends it: the old
     /// channel is gone and the replacement session never saw the first event. The view model drops the rest once
     /// it has seen the change, and the service refuses it if the connection was replaced before that.
-    func enqueueAction(_ events: [RemoteBrowserInputEvent]) {
+    /// `typed` is the text of the first event. When that is dropped or refused, the text returns to the field and the rest is not sent.
+    func enqueueAction(_ events: [RemoteBrowserInputEvent], typed: String? = nil) {
         guard !events.isEmpty else { return }
         let epoch = targetEpoch
         let tab = activeTabId
@@ -143,11 +158,13 @@ extension RemoteBrowserViewModel {
             guard let self else { return }
             guard self.targetEpoch == epoch, self.hasControlLease, seq > self.lastDispatchedActionSeq else {
                 self.blockedActionCount += 1
+                if let typed { self.putBack(typed) }
                 return
             }
             self.lastDispatchedActionSeq = seq
             let session = self.sessionEpoch
             var sentOn: UInt64?
+            var unsentText = typed
             for event in events {
                 guard self.sessionEpoch == session else { return }
                 self.log(event.diagnosticLabel)
@@ -155,7 +172,9 @@ extension RemoteBrowserViewModel {
                     sentOn = try await self.service.sendInput(
                         surface: self.surface, threadId: self.threadId, tabId: tab, event: event, session: sentOn
                     )
+                    unsentText = nil
                 } catch {
+                    if let unsentText { self.putBack(unsentText) }
                     // A closed or replaced session ends the action: RN sends a click's down and up together on one
                     // connection (BrowserPreviewRouteScreen.tsx:391-410), so nothing more of it may reach a new one.
                     if (error as? RemoteBrowserServiceError)?.isSessionClosed == true { return }
@@ -163,6 +182,7 @@ extension RemoteBrowserViewModel {
                         let message = Self.message(for: error, fallback: "")
                         if !message.isEmpty { self.errorMessage = message }
                     }
+                    if unsentText != nil { return }
                 }
             }
         }
