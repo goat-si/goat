@@ -5,6 +5,9 @@
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
 
+#[path = "thread_actions/move_project.rs"]
+mod move_project;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
