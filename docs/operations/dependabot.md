@@ -4,8 +4,8 @@
 GitHub Actions dependencies current on `goat2`. It runs once a week (Monday 09:00 KST), opens grouped PRs only (at most
 2 open per ecosystem, 3 for npm) and waits 7 days after a release before proposing it.
 
-CI on a Dependabot PR is opt-in. When it opens or is rebased, every job in `ci.yml`, `client-packages.yml`,
-`wire-budget.yml`, `pr-evidence.yml` and `workflow-lint.yml` is skipped in 0s, so no runner starts. To check one,
+CI on a Dependabot PR is opt-in. When it opens or is rebased, every job in `ci.yml` (which calls `wire-budget.yml`),
+`client-packages.yml`, `pr-evidence.yml` and `workflow-lint.yml` is skipped in 0s, so no runner starts. To check one,
 a maintainer adds the label `ci:run` (the fast subset any Ready PR gets) or `ci:full` (every PR slice); adding the
 label starts the runs, and later pushes run again while the label stays. These runs always use GitHub-hosted runners,
 never lidge or mac-studio, and full CI stays manual (`scripts/ci-full.sh`). A skipped check shows as passed, so add

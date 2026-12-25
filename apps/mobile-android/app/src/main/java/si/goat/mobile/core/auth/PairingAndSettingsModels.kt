@@ -215,5 +215,10 @@ sealed interface CoreActionResult {
     data class Unavailable(val reason: String) : CoreActionResult
 
     /** [reason] carries the host's machine-readable refusal code when it sends one (e.g. "request_not_found"). */
-    data class Rejected(val message: String, val reason: String? = null) : CoreActionResult
+    data class Rejected(
+        val message: String,
+        val reason: String? = null,
+        /** The threads of a many-thread action that failed; null when all of them did. */
+        val failedThreadIds: Set<String>? = null,
+    ) : CoreActionResult
 }

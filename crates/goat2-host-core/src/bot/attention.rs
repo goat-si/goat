@@ -1,7 +1,7 @@
 //! Read marks and `ThreadCard.unread` (contracts step 2, owner decision): thin `&Host` wiring over
 //! `goat2_host_ports::bot::attention`.
 
-use goat2_contracts::{LogLine, ThreadCard, ThreadId};
+use goat2_contracts::{LogLine, ReadMark, ThreadCard, ThreadId};
 use goat2_host_ports::bot::attention as pure;
 
 use crate::core::Host;
@@ -101,7 +101,7 @@ fn start_snapshot_worker(host: &Host) {
             };
             let h2 = h.clone();
             if let Err(err) = tokio::task::spawn_blocking(move || {
-                h2.note_read_refreshed(&id);
+                h2.note_read_refreshed(std::slice::from_ref(&id));
                 h2.publish_refreshed(&id);
             })
             .await
@@ -113,19 +113,19 @@ fn start_snapshot_worker(host: &Host) {
     host.track(&task);
 }
 
-pub fn mark_read(host: &Host, thread: &ThreadId, seq: u64) -> Option<ThreadCard> {
-    let card = host.store().card(thread)?;
-    let last = host.store().last_seq(thread).unwrap_or(card.applied_seq);
-    let advanced = pure::advance_read_mark(
-        &host.options().data_dir,
-        &host.inner.bot.state().attention,
-        thread,
-        &card,
-        last,
-        seq,
-    );
-    host.settle(thread, card.open_asks, |s| s.read(advanced));
-    Some(serve(host, card))
+/// Returns the threads marked and the ones this host does not have.
+pub fn mark_read(host: &Host, marks: Vec<ReadMark>) -> (Vec<ThreadId>, Vec<ThreadId>) {
+    let attention = &host.inner.bot.state().attention;
+    let dir = &host.options().data_dir;
+    let (found, missing) = pure::mark_found(dir, attention, host.store().as_ref(), marks);
+    let mut badge = None;
+    for (card, advanced) in &found {
+        host.settle(&card.id, card.open_asks, |s| s.read(*advanced, &mut badge));
+    }
+    (
+        found.into_iter().map(|(card, _)| card.id).collect(),
+        missing,
+    )
 }
 
 pub fn flush(host: &Host) -> std::io::Result<()> {
