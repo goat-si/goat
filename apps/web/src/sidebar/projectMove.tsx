@@ -5,11 +5,13 @@ import { createRoot } from "react-dom/client";
 import type { Project } from "@goat2/contracts-rs";
 import "../i18n/groups/projectMove.ts";
 import { Button } from "../components/ui/button";
-import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../components/ui/dialog";
+import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPopup, DialogTitle } from "../components/ui/dialog";
 import { Input } from "../components/ui/input";
+import { ScrollArea } from "../components/ui/scroll-area";
 import type { HostClient } from "../host/client.ts";
 import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useWebT } from "../i18n/index.ts";
+import { CheckIcon } from "../lib/solar";
 import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { FallbackToastProviders } from "../V1AppRootOverlay";
@@ -40,7 +42,7 @@ export function movableProjects(projects: ReadonlyArray<Project>, query: string)
     .sort((a, b) => a.title.localeCompare(b.title));
 }
 
-const ROW = "flex w-full shrink-0 items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-sidebar-row-hover focus-visible:bg-sidebar-row-hover disabled:opacity-60";
+const ROW = "flex w-full shrink-0 items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-sidebar-row-hover focus-visible:bg-sidebar-row-hover aria-disabled:opacity-60";
 
 export function ProjectMoveDialog({ client, card, feed, onClose }: {
   readonly client: MoveClient;
@@ -72,13 +74,13 @@ export function ProjectMoveDialog({ client, card, feed, onClose }: {
     setMoving(false);
   };
   const row = (id: string | null, title: string, detail: string) => (
-    <button type="button" key={id ?? "none"} className={ROW} disabled={moving} aria-current={card.projectId === id || undefined}
+    <button type="button" key={id ?? "none"} className={ROW} aria-disabled={moving || undefined} aria-current={card.projectId === id || undefined}
       data-project-move-target={id ?? "none"} onClick={() => void move(id)}>
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate text-[13px] font-semibold">{title}</span>
         <span className="truncate text-xs text-muted-foreground">{detail}</span>
       </span>
-      {card.projectId === id ? <span aria-hidden="true">✓</span> : null}
+      {card.projectId === id ? <CheckIcon aria-hidden="true" className="size-4 shrink-0" /> : null}
     </button>
   );
 
@@ -89,9 +91,9 @@ export function ProjectMoveDialog({ client, card, feed, onClose }: {
           <DialogTitle>{t("projectMove.title")}</DialogTitle>
           <DialogDescription className="truncate">{card.title}</DialogDescription>
         </DialogHeader>
-        <DialogPanel className="flex min-h-0 flex-col gap-2">
-          {blocked ? <p className="p-2 text-sm text-muted-foreground" data-project-move-blocked="">{blocked}</p> : (
-            <>
+        {blocked ? <p className="px-5 pb-4 text-sm text-muted-foreground" data-project-move-blocked="">{blocked}</p> : (
+          <div className="flex min-h-0 flex-col gap-2 pb-4">
+            <div className="px-5">
               <Input nativeInput autoFocus type="search" aria-label={t("projectMove.search")} placeholder={t("projectMove.search")}
                 value={query} onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={(event) => {
@@ -99,18 +101,23 @@ export function ProjectMoveDialog({ client, card, feed, onClose }: {
                   event.preventDefault();
                   void move(projects[0].id);
                 }} />
-              <div className="flex max-h-[50vh] flex-col overflow-y-auto">
-                {query.trim() ? null : row(null, t("projectMove.none"), t("projectMove.noneDetail"))}
-                {projects.map((project) => row(project.id, project.title, project.workspaceRoot))}
-                {feed.unavailable ? <p className="p-2 text-sm text-muted-foreground">{localizeHostError(feed.unavailable)}</p>
-                  : feed.state === "pending" ? <p className="p-2 text-sm text-muted-foreground">{t("projectMove.loading")}</p>
-                  : projects.length === 0 && query.trim() ? <p className="p-2 text-sm text-muted-foreground">{t("projectMove.noMatch")}</p> : null}
-              </div>
-              <p className="px-2 text-xs text-muted-foreground">{t("projectMove.note")}</p>
-            </>
-          )}
-          {error ? <p role="alert" className="px-2 text-sm text-destructive-foreground">{error}</p> : null}
-        </DialogPanel>
+            </div>
+            {/* One height for every list, so a search or a late answer moves nothing. */}
+            <div className="h-[min(22rem,46vh)] min-h-0">
+              <ScrollArea scrollFade>
+                <div className="flex flex-col px-3" aria-busy={moving || feed.state === "pending"}>
+                  {query.trim() ? null : row(null, t("projectMove.none"), t("projectMove.noneDetail"))}
+                  {projects.map((project) => row(project.id, project.title, project.workspaceRoot))}
+                  {feed.unavailable ? <p className="p-2 text-sm text-muted-foreground">{localizeHostError(feed.unavailable)}</p>
+                    : feed.state === "pending" ? <p className="p-2 text-sm text-muted-foreground">{t("projectMove.loading")}</p>
+                    : projects.length === 0 && query.trim() ? <p className="p-2 text-sm text-muted-foreground">{t("projectMove.noMatch")}</p> : null}
+                </div>
+              </ScrollArea>
+            </div>
+            <p className="px-5 text-xs text-muted-foreground">{t("projectMove.note")}</p>
+            {error ? <p role="alert" className="px-5 text-sm text-destructive-foreground">{error}</p> : null}
+          </div>
+        )}
         {blocked ? <DialogFooter><Button variant="outline" onClick={onClose}>{t("projectMove.close")}</Button></DialogFooter> : null}
       </DialogPopup>
     </Dialog>
