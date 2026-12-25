@@ -22,6 +22,17 @@ and thing (`keptPlace`) for one owner (`keptOwner`), in memory only.
 - That page takes the focus the composer lost to its heading. Images and files stay with the old thread, and the page says
   how many before the person goes on.
 
+## After the independent review of `e326db2f6b6`
+
+- A place the text goes to is kept itself, never as its position in a list, and never replaced by the first entry. A
+  missing repository, bot or app connection is named and blocks saving until the person chooses or it is back. The New
+  issue rule is the one of #7401.
+- The end of a save clears only what was sent (`unlessChanged`, `KeptForm.sent`). What was written since then stays.
+- A late answer about one memory file is not shown on another one.
+- A changed script that was deleted meanwhile says so and can be saved as a new one.
+- An edit typed back to its start still asks when somebody saved another text.
+- `readKept` reads a place once without a subscription, so that typing does not draw the whole page again.
+
 ## Proof
 
 - Each new regression test failed on the base code and passes on the branch.

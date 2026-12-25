@@ -130,6 +130,18 @@ it("forgets sent text also when its form is gone, but not what was typed after t
   expect(container.textContent).toBe("sent and more");
 });
 
+it("forgets a sent form that was written the same once more", () => {
+  const store = createKeptStore<{ readonly title: string }>();
+  const sent = { title: "Plan" };
+  store.update("form", () => sent);
+  store.update("form", () => ({ title: "Plan B" }));
+  store.update("form", unlessChanged(sent));
+  expect(store.get("form")).toEqual({ title: "Plan B" });
+  store.update("form", () => ({ title: "Plan" }));
+  store.update("form", unlessChanged(sent));
+  expect(store.get("form")).toBeUndefined();
+});
+
 it("is plain state without a host", () => {
   show(null, "a");
   act(() => keep("alone"));
