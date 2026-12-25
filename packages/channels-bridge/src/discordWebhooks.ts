@@ -51,6 +51,8 @@ function extractDiscordAttachments(interaction: Record<string, unknown>): Normal
 }
 
 const DISCORD_INTERACTION_MAX_OPTION_DEPTH = 8;
+const DISCORD_NOT_CONNECTED =
+  "GOAT is not connected to this Discord server or account yet. Connect Discord in GOAT Settings > Channels first.";
 const DISCORD_USER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 function collectDiscordOptionTokens(options: unknown, depth: number, out: string[]): void {
@@ -279,9 +281,7 @@ export async function handleDiscordInteractionsWebhook(
   }
 
   if (binding === null) {
-    return buildDiscordEphemeralReply(
-      "GOAT is not connected to this Discord server or account yet. Connect Discord in GOAT Settings > Channels first.",
-    );
+    return buildDiscordEphemeralReply(DISCORD_NOT_CONNECTED);
   }
 
   const interactionToken = readStringField(payload, "token");
@@ -306,7 +306,10 @@ export async function handleDiscordInteractionsWebhook(
     attachments: extractDiscordAttachments(payload),
     receivedAt: nowSec,
   };
-  await deliverToHostHub(env, binding.host_node_id, normalized, nowSec, extraStmts);
+  const delivery = await deliverToHostHub(env, binding, normalized, nowSec, extraStmts);
+  if (delivery.unbound) {
+    return buildDiscordEphemeralReply(DISCORD_NOT_CONNECTED);
+  }
 
   return buildDiscordDeferralResponse(interactionType, commandName);
 }

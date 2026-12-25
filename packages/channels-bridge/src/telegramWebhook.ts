@@ -1,3 +1,4 @@
+import { ACCOUNT_DELETED_REASON, isAccountDeleted } from "./accountDeletion.ts";
 import {
   constantTimeEqualText,
   isRecord,
@@ -12,10 +13,12 @@ import {
   buildManagedBotInboundEvent,
   extractManagedBotServiceMessage,
   extractManagedBotUpdate,
+  type ManagedBotWebhookPayload,
 } from "./telegramManagedBot.ts";
 import {
   BridgeError,
   MAX_WEBHOOK_BODY_BYTES,
+  type ChannelBindingRow,
   type Env,
   type NormalizedAttachmentRef,
   type NormalizedInboundEvent,
@@ -165,6 +168,38 @@ async function sendTelegramBridgeNotice(
   }
 }
 
+async function deliverManagedBotCreated(
+  env: Env,
+  binding: ChannelBindingRow,
+  managedBot: ManagedBotWebhookPayload,
+  dedupKey: string,
+  nowSec: number,
+): Promise<Response> {
+  try {
+    await claimChannelBinding(
+      env.DB,
+      "telegram",
+      `managed_bot:${managedBot.managedBotId}`,
+      binding.account_id,
+      binding.host_node_id,
+      binding.connection_id,
+      nowSec,
+    );
+  } catch (err) {
+    if (err instanceof BridgeError && err.code === ACCOUNT_DELETED_REASON) {
+      return jsonResponse({ ok: true, routed: false });
+    }
+    throw err;
+  }
+  const normalized = buildManagedBotInboundEvent(managedBot, binding.connection_id, dedupKey, nowSec);
+  const delivery = await deliverToHostHub(env, binding, normalized, nowSec);
+  return jsonResponse(
+    delivery.duplicate
+      ? { ok: true, duplicate: true }
+      : { ok: true, delivered: delivery.delivered, queued: delivery.queued },
+  );
+}
+
 export async function handleTelegramWebhook(
   request: Request,
   env: Env,
@@ -205,27 +240,7 @@ export async function handleTelegramWebhook(
   if (managedBotPayload !== null) {
     const binding = await lookupActiveBinding(env.DB, "telegram", managedBotPayload.chatId);
     if (binding === null) return jsonResponse({ ok: true, routed: false });
-    await claimChannelBinding(
-      env.DB,
-      "telegram",
-      `managed_bot:${managedBotPayload.managedBotId}`,
-      binding.account_id,
-      binding.host_node_id,
-      binding.connection_id,
-      nowSec,
-    );
-    const normalized = buildManagedBotInboundEvent(
-      managedBotPayload,
-      binding.connection_id,
-      dedupKey,
-      nowSec,
-    );
-    const delivery = await deliverToHostHub(env, binding.host_node_id, normalized, nowSec);
-    return jsonResponse(
-      delivery.duplicate
-        ? { ok: true, duplicate: true }
-        : { ok: true, delivered: delivery.delivered, queued: delivery.queued },
-    );
+    return deliverManagedBotCreated(env, binding, managedBotPayload, dedupKey, nowSec);
   }
   if (isRecord(update["managed_bot"])) return jsonResponse({ ok: true, ignored: true });
 
@@ -385,7 +400,7 @@ export async function handleTelegramWebhook(
         // 1) strict spent_nonces INSERT guarantees single winner across concurrent /start updates;
         // 2) strict webhook_dedup INSERT guarantees atomic dedup with delivery;
         // 3) binding INSERT/guarded UPDATE + NOT NULL subquery in telegram_bound_handoffs aborts if
-        //    another account concurrently claimed the chat;
+        //    another account concurrently claimed the chat, or the account was deleted;
         // 4) pending_deeplinks delete + handoff + pending_webhook_deliveries commit all-or-nothing.
         try {
           await env.DB.batch([
@@ -399,7 +414,8 @@ export async function handleTelegramWebhook(
               "INSERT INTO telegram_bound_handoffs " +
                 "(handoff_code, nonce, account_id, host_node_id, connection_id, bot_id, chat_id, telegram_user_id, chat_title, bot_username, binding_version, bound_at, expires_at) " +
                 "VALUES (?, ?, ?, ?, ?, ?, " +
-                "(SELECT external_scope_id FROM channel_bindings WHERE platform = 'telegram' AND external_scope_id = ? AND account_id = ? AND host_node_id = ? AND status = 'active' AND version = ?), " +
+                "(SELECT external_scope_id FROM channel_bindings WHERE platform = 'telegram' AND external_scope_id = ? AND account_id = ? AND host_node_id = ? AND status = 'active' AND version = ? " +
+                "AND NOT EXISTS (SELECT 1 FROM revocations WHERE sub = channel_bindings.account_id AND reason = 'account_deleted')), " +
                 "?, ?, ?, ?, ?, ?)",
             ).bind(
               handoffCode,
@@ -419,7 +435,18 @@ export async function handleTelegramWebhook(
               nowSec,
               handoffExpiresAt,
             ),
-            preparePendingWebhookDelivery(env.DB, pending.host_node_id, "telegram", boundFrame, nowSec),
+            preparePendingWebhookDelivery(
+              env.DB,
+              {
+                platform: "telegram",
+                external_scope_id: chatId,
+                account_id: pending.account_id,
+                host_node_id: pending.host_node_id,
+              },
+              "telegram",
+              boundFrame,
+              nowSec,
+            ),
           ]);
         } catch {
           const nowSpent = await env.DB.prepare("SELECT nonce FROM spent_nonces WHERE nonce = ?")
@@ -431,6 +458,9 @@ export async function handleTelegramWebhook(
           }
           if (await isWebhookDedupRecorded(env.DB, dedupKey).catch(() => false)) {
             return jsonResponse({ ok: true, duplicate: true });
+          }
+          if (await isAccountDeleted(env.DB, pending.account_id).catch(() => false)) {
+            return jsonResponse({ ok: true, redeemed: false, reason: "nonce_not_found" });
           }
           const currentBinding = await lookupActiveBinding(env.DB, "telegram", chatId).catch(
             () => null,
@@ -507,27 +537,7 @@ export async function handleTelegramWebhook(
       if (!isPrivateChat) {
         return jsonResponse({ ok: true, ignored: true });
       }
-      await claimChannelBinding(
-        env.DB,
-        "telegram",
-        `managed_bot:${managedBotMsg.managedBotId}`,
-        binding.account_id,
-        binding.host_node_id,
-        binding.connection_id,
-        nowSec,
-      );
-      const normalized = buildManagedBotInboundEvent(
-        managedBotMsg,
-        binding.connection_id,
-        dedupKey,
-        nowSec,
-      );
-      const delivery = await deliverToHostHub(env, binding.host_node_id, normalized, nowSec);
-      return jsonResponse(
-        delivery.duplicate
-          ? { ok: true, duplicate: true }
-          : { ok: true, delivered: delivery.delivered, queued: delivery.queued },
-      );
+      return deliverManagedBotCreated(env, binding, managedBotMsg, dedupKey, nowSec);
     }
     if (isRecord(messageObj["managed_bot_created"])) return jsonResponse({ ok: true, ignored: true });
 
@@ -547,7 +557,7 @@ export async function handleTelegramWebhook(
       attachments: extractTelegramAttachments(messageObj),
       receivedAt: nowSec,
     };
-    const delivery = await deliverToHostHub(env, binding.host_node_id, normalized, nowSec);
+    const delivery = await deliverToHostHub(env, binding, normalized, nowSec);
     if (delivery.duplicate) {
       return jsonResponse({ ok: true, duplicate: true });
     }
@@ -601,7 +611,7 @@ export async function handleTelegramWebhook(
       attachments: [],
       receivedAt: nowSec,
     };
-    const delivery = await deliverToHostHub(env, binding.host_node_id, normalized, nowSec);
+    const delivery = await deliverToHostHub(env, binding, normalized, nowSec);
     if (delivery.duplicate) {
       return jsonResponse({ ok: true, duplicate: true });
     }

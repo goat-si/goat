@@ -485,6 +485,7 @@ describe("Pre-parse webhook cryptographic verification & 0 B egress outbound rel
       }),
       created_at: ctx.nowSec - 100_000,
       expires_at: ctx.nowSec - 1,
+      account_id: "acct_offline",
       seq: 0,
     });
 
