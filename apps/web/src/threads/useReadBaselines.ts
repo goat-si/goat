@@ -4,7 +4,9 @@
 // (history is not news); a thread that first appears later starts from no answer, so the answer it arrives with is
 // unread, even if it arrived while the person was in bot home or settings.
 import { useEffect, useSyncExternalStore } from "react";
+import type { HostClient } from "../host/client.ts";
 import { useClient } from "../host/HostProvider.tsx";
+import { useWindowListener } from "../hooks/useGlobalListener.ts";
 import { changedCardKeys } from "../host/cardRevisions.ts";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
 import { excerptKey, prunedReadState } from "./readState.ts";
@@ -208,16 +210,20 @@ export function useReadBaselines(ui: UiState, setUi: UiStore["set"]): void {
  * marks its open conversation read without one moves the unread dot and leaves the phone's alert alone. */
 export const readByPerson = (): boolean => !!navigator.userActivation?.isActive;
 
-const loadAttendedReads = () => import("./attendedReadWatch.ts");
+let attended: typeof import("./attendedReadWatch.ts") | undefined;
+
+/** The code for it loads with the first input. */
+function personInput(client: HostClient, key: string | null | undefined, event: Event): void {
+  if (!key || !event.isTrusted) return;
+  if (attended) attended.attendedInput(client, key);
+  else void import("./attendedReadWatch.ts").then((m) => (attended = m).attendedInput(client, key));
+}
 
 /** Reads the open conversation once the person is really there: the first real input clears the phone. */
 export function useAttendedRead(key: string | null | undefined): void {
   const client = useClient();
-  // ratchet-allow react-effect-hooks -- Listens to window input for as long as a conversation is open.
-  useEffect(() => {
-    if (!key) return;
-    let stop: (() => void) | null | undefined;
-    void loadAttendedReads().then((m) => { if (stop !== null) stop = m.watchAttendedReads(client, key); });
-    return () => { stop?.(); stop = null; };
-  }, [client, key]);
+  const heard = (event: Event) => personInput(client, key, event);
+  useWindowListener("pointerdown", heard, { capture: true });
+  useWindowListener("keydown", heard, { capture: true });
+  useWindowListener("wheel", heard, { capture: true });
 }

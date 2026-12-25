@@ -26,7 +26,10 @@ const leave = () => { act(() => root?.unmount()); root = null; };
 function Open({ id }: { id: string }) { useAttendedRead(id); return null; }
 /** jsdom's own events are never trusted, so the window's listener is called with one that is. */
 let listeners: Array<(event: Event) => void> = [];
-const input = (trusted = true) => { for (const heard of new Set(listeners)) heard({ isTrusted: trusted } as Event); };
+const input = async (trusted = true) => {
+  for (const heard of new Set(listeners)) heard({ isTrusted: trusted } as Event);
+  await import("./attendedReadWatch.ts");
+};
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -49,54 +52,56 @@ afterEach(() => { leave(); vi.useRealTimers(); vi.restoreAllMocks(); });
 it("reads the conversation on the first real input, also at a position the window already marked", async () => {
   await render(<Open id="t1" />);
   expect(sent).toEqual([]);
-  input(false);
+  await input(false);
   expect(sent).toEqual([]);
-  input();
+  await input();
   expect(sent).toEqual([{ type: "mark_read", threadId: "t1", seq: 5 }]);
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-  input();
+  await input();
   expect(sent).toHaveLength(1);
 });
 
 it("sends at most one every three seconds and the newest position last", async () => {
   await render(<Open id="t1" />);
-  input();
-  for (seq of [6, 7, 8]) input();
+  await input();
+  for (seq of [6, 7, 8]) await input();
   expect(sent).toHaveLength(1);
   await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
   expect(sent.map((b) => (b as { seq: number }).seq)).toEqual([5, 8]);
 });
 
-it("sends again after a failure, and a waiting one when the conversation is left", async () => {
+it("sends again after a failure, and a waiting one as far as the person saw before leaving", async () => {
   answer = { ok: false };
   await render(<Open id="t1" />);
-  input();
+  await input();
   await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
   answer = { ok: true };
-  input();
+  await input();
   expect(sent).toHaveLength(2);
   seq = 9;
-  input();
+  await input();
   leave();
+  seq = 10;
+  await vi.advanceTimersByTimeAsync(3000);
   expect((sent.at(-1) as { seq: number }).seq).toBe(9);
 });
 
 it("names the machine of a thread that lives elsewhere", async () => {
   machine = { nodeId: "n2", name: "Air" };
   await render(<Open id="t1" />);
-  input();
+  await input();
   expect(sent).toEqual([{ type: "mark_read", threadId: "t1", seq: 5, machine }]);
 });
 
 it("does nothing without focus, for a thread marked unread by hand, or for a host that cannot tell reads apart", async () => {
   await render(<Open id="t1" />);
   vi.mocked(document.hasFocus).mockReturnValue(false);
-  input();
+  await input();
   vi.mocked(document.hasFocus).mockReturnValue(true);
   markThreadUnread("t1");
-  input();
+  await input();
   resetManualUnreadForTests();
   attends = false;
-  input();
+  await input();
   expect(sent).toEqual([]);
 });

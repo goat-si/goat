@@ -1,37 +1,47 @@
 // Sends an attended read on the first input after something arrived in the open conversation, at most every 3 s
-// (useAttendedRead loads this after the first frame).
+// (useAttendedRead loads this with the first input).
 import type { HostClient } from "../host/client.ts";
 import type { CommandBody } from "../host/wire.ts";
 import { isThreadManuallyUnread } from "./useReadBaselines.ts";
 
 const EVERY_MS = 3000;
 
-export function watchAttendedReads(client: HostClient, key: string): () => void {
+function attendedReads(client: HostClient, key: string): () => void {
   let sent = -1;
   let last = -Infinity;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // What was there at the person's last input. What arrives after it waits for the next one.
+  let seen = -1;
   const send = () => {
     timer = undefined;
     const card = client.getSnapshot().state.cards[key];
-    if (!card || card.appliedSeq <= sent || isThreadManuallyUnread(key)) return;
-    const { machine, appliedSeq: seq } = card;
+    if (!card || seen <= sent || isThreadManuallyUnread(key)) return;
+    const { machine } = card;
     if (machine && client.remoteMarkRead() !== true) return;
     const before = sent;
+    const seq = seen;
     sent = seq;
     last = performance.now();
     const failed = () => { if (sent === seq) sent = before; };
     client.command({ type: "mark_read", threadId: card.id, seq, ...(machine ? { machine: { nodeId: machine.nodeId, name: machine.name } } : {}) } as CommandBody)
       .then((r) => { if (!r.ok) failed(); }, failed);
   };
-  const input = (event: Event) => {
-    if (!event.isTrusted || timer !== undefined || !document.hasFocus() || !client.readAttended()) return;
+  return () => {
+    if (!document.hasFocus() || !client.readAttended()) return;
+    seen = client.getSnapshot().state.cards[key]?.appliedSeq ?? seen;
+    if (timer !== undefined) return;
     const wait = last + EVERY_MS - performance.now();
     if (wait > 0) timer = setTimeout(send, wait); else send();
   };
-  const kinds = ["pointerdown", "keydown", "wheel"] as const;
-  for (const kind of kinds) window.addEventListener(kind, input, { capture: true, passive: true });
-  return () => {
-    for (const kind of kinds) window.removeEventListener(kind, input, { capture: true });
-    if (timer !== undefined) { clearTimeout(timer); send(); }
-  };
+}
+
+const conversations = new WeakMap<HostClient, Map<string, () => void>>();
+
+/** The person did something in the open conversation. */
+export function attendedInput(client: HostClient, key: string): void {
+  let open = conversations.get(client);
+  if (!open) conversations.set(client, open = new Map());
+  let read = open.get(key);
+  if (!read) open.set(key, read = attendedReads(client, key));
+  read();
 }
