@@ -17,12 +17,13 @@ import {
   parseScopedThreadLinkToken,
   percentDecodedThreadLinkId,
 } from "~/lib/threadLinks.ts";
+import { codexSessionOfHref } from "@goat2/client/thread-link-paste";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import type { HostClient } from "../../host/client.ts";
 import { BotIdentityFace } from "../../face/BotIdentityFace.tsx";
 import { useBotOfThread } from "../../host/botIdentity.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
-import { resolveThreadLinkKey, THREAD_LINK_AMBIGUOUS, threadKey, threadKeyParts } from "../../host/threadIdentity.ts";
+import { codexThreadLinkKey, resolveThreadLinkKey, THREAD_LINK_AMBIGUOUS, threadKey, threadKeyParts } from "../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../../environment.ts";
 import { ContextChip, ContextChipLabel } from "../ContextChip.tsx";
 import { MessagesSquareIcon } from "../solar";
@@ -283,6 +284,26 @@ function MarkdownConversationLink(props: {
   );
 }
 
+/** A Codex app link (#7315): the thread that session is here, or the link's own text when there is none. */
+function MarkdownCodexThreadLink(props: { readonly environmentId: EnvironmentId; readonly session: string; readonly label: string }) {
+  const client = useOptionalHostClient();
+  const nodeId = props.environmentId === GOAT2_ENVIRONMENT_ID ? null : String(props.environmentId);
+  const key = useSyncExternalStore(
+    client ? cardsSubscribeOf(client) : NO_SUBSCRIBE,
+    () => (client ? codexThreadLinkKey(client.getSnapshot().state.cards, props.session, nodeId) : null),
+    () => null,
+  );
+  if (key === null) return <span data-markdown-codex-link={props.session}>{props.label}</span>;
+  const parts = threadKeyParts(key);
+  return (
+    <MarkdownStandardThreadLink
+      environmentId={GOAT2_ENVIRONMENT_ID}
+      threadId={ThreadId.make(parts ? `thread:${encodeURIComponent(parts.nodeId)}:${encodeURIComponent(parts.threadId)}` : key)}
+      label={props.label}
+    />
+  );
+}
+
 export function MarkdownThreadLink(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -300,6 +321,8 @@ export function MarkdownThreadLink(props: {
       />
     );
   }
+  const session = codexSessionOfHref(props.threadId);
+  if (session !== null) return <MarkdownCodexThreadLink environmentId={props.environmentId} session={session} label={props.label} />;
   return (
     <MarkdownStandardThreadLink
       environmentId={props.environmentId}

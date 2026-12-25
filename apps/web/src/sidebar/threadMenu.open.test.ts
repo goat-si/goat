@@ -145,6 +145,7 @@ describe("the sidebar menu of a thread on another machine", () => {
     expect(copyIndex).toBe(copyThreadIndex + 1);
     const move = shown[moveIndex];
     expect(move?.children?.map((entry) => entry.id)).toEqual([
+      "move-to-project",
       "top-menu",
       "move-under-thread",
       "move-to-top-level",

@@ -575,6 +575,9 @@ impl NativeDaemon {
         self.remove_runtime_files();
         let (exe, dex) = self.resolve_executable().await?;
 
+        let exe = goat2_host_kit::fenced_start::unchangeable(&exe)
+            .await
+            .map_err(|error| unavailable(format!("agent-iphone is not available: {error}")))?;
         let mut std_cmd = std::process::Command::new(&exe);
         {
             use goat2_engine_api::spawn_guard::NoConsoleWindow;

@@ -28,6 +28,48 @@ fn accessibility_answers_are_masked_at_the_transport() {
     );
 }
 
+/// The pipes of --remote-debugging-pipe: a zero byte ends each message, however the bytes arrive.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_connection_over_pipes_answers_calls_and_ends_with_the_browser() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let (ours, browser) = tokio::io::duplex(16);
+    let (from, to) = tokio::io::split(ours);
+    let guard = super::super::stability::WsInstanceGuard::new();
+    let (connection, mut events) = CdpConnection::over_pipe_guarded(from, to, guard);
+    let browser = tokio::spawn(async move {
+        let (from, mut to) = tokio::io::split(browser);
+        let mut from = tokio::io::BufReader::new(from);
+        to.write_all(b"{\"method\":\"Target.targetCreated\"}\0")
+            .await
+            .unwrap();
+        loop {
+            let mut frame = Vec::new();
+            from.read_until(0, &mut frame).await.unwrap();
+            assert_eq!(frame.pop(), Some(0));
+            let call: Value = serde_json::from_slice(&frame).unwrap();
+            if call["method"] == "Test.cutOff" {
+                to.write_all(b"{\"id\":").await.unwrap();
+                return;
+            }
+            let answer = json!({"id": call["id"], "result": {"echo": call["method"]}});
+            to.write_all(format!("{answer}\0").as_bytes())
+                .await
+                .unwrap();
+        }
+    });
+    for method in ["Browser.getVersion", "Target.getTargets"] {
+        let answer = connection.call(None, method, json!({"long": "x".repeat(200)}), soon());
+        assert_eq!(answer.await.unwrap(), json!({"echo": method}));
+    }
+    assert_eq!(events.recv().await.unwrap().method, "Target.targetCreated");
+    let cut = connection
+        .call(None, "Test.cutOff", json!({}), soon())
+        .await;
+    assert_eq!(cut, Err(CdpError::Closed));
+    browser.await.unwrap();
+}
+
 /// A one-connection mock browser: answers every call with its method name echoed, emits one event
 /// first, and closes the socket when asked for "Test.hangUp".
 async fn mock_browser() -> String {

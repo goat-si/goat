@@ -45,6 +45,7 @@ pub(crate) use write_file::AFTER_MISSING;
 use write_file::names_dos_device;
 #[cfg(test)]
 use write_file::resolve_write_target_on;
+pub use {read_file::read_opened, write_file::encode};
 // Keeps the crate path this test type had before the W3-2 split; no caller uses it there today.
 #[cfg(test)]
 #[allow(unused_imports)]

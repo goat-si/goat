@@ -7,7 +7,7 @@
   "status.diskFull.label": "Speicher voll",
   "status.fenced.detail": "Dieser Thread konnte sein Protokoll nicht speichern. GOAT versucht es erneut.",
   "status.fenced.label": "Thread gestoppt",
-  "status.hostDisconnected.detail": "Die Verbindung zum GOAT-Host wurde unterbrochen. Verbindung wird automatisch wiederhergestellt. Nicht gesendete Nachrichten warten hier sicher.",
+  "status.hostDisconnected.detail": "Die Verbindung zum GOAT-Host wurde unterbrochen. Verbindung wird automatisch wiederhergestellt. Nicht gesendete Nachrichten warten hier, solange dieses Fenster geöffnet ist.",
   "status.hostDisconnected.detailWithCount": "Verbindung zum GOAT-Host getrennt ({count}x). Automatische Wiederverbindung läuft.",
   "status.hostDisconnected.label": "Host getrennt",
   "status.offline.detail": "Keine Verbindung zum GOAT-Host. Nachrichten, die du sendest, warten hier, bis die Verbindung steht.",

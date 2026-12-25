@@ -15,6 +15,10 @@ use crate::service::runtime_install::{
 };
 
 #[cfg(unix)]
+#[path = "fleet_updater_fence_tests.rs"]
+mod fence_tests;
+
+#[cfg(unix)]
 fn exe(path: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -977,7 +981,9 @@ async fn a_slow_update_is_left_running_and_blocks_a_second_one() {
     }
     let wait = Duration::from_secs(10);
     let here = local();
-    let again = live.run_update_script(&here, "agy", "true", wait).await;
+    let again = live
+        .run_update_script(&here, "agy", "true", wait, None)
+        .await;
     let closed = again.err().unwrap();
     assert!(closed.contains("stopping for its own update"), "{closed}");
 }

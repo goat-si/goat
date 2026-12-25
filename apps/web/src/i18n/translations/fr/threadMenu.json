@@ -13,6 +13,7 @@
   "threadMenu.laterUpdate": "Arrive dans une prochaine mise à jour",
   "threadMenu.markUnread": "Marquer comme non lu",
   "threadMenu.markUnreadCount": "Marquer comme non lu ({count})",
+  "threadMenu.moveToProject": "Déplacer vers un projet…",
   "threadMenu.never": "Jamais",
   "threadMenu.newOnBranch": "Nouveau fil sur {branch}",
   "threadMenu.path": "Chemin",

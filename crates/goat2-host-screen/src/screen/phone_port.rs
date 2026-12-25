@@ -287,6 +287,17 @@ pub struct PhoneCallCtx {
     pub upload_roots: std::sync::Arc<[std::path::PathBuf]>,
 }
 
+/// Why an agent behind the Vault fence uses no phone, here or on another machine. A phone runs without the fence, and a simulator
+/// shares this computer's network, so it would open GOAT's own port for the agent.
+pub fn fence_refusal(thread: &ThreadId) -> Option<PhoneError> {
+    goat2_engine_api::vault_fence::is_fenced(thread.as_str()).then(|| {
+        PhoneError::not_sent(
+            "vault_fence",
+            "This agent runs behind the Vault fence, so it cannot use phones. Nothing was sent.",
+        )
+    })
+}
+
 /// Successful reply returned by a [`PhoneEngine`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct PhoneReply {

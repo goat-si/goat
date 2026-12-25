@@ -62,7 +62,7 @@ impl ToolRunner for Fake {
         Ok(output(answer.is_some(), answer.unwrap_or_default()))
     }
 
-    fn start(&self, _: &str, args: &[&str], _: StartLine) -> Result<Child, String> {
+    async fn start(&self, _: &str, args: &[&str], _: StartLine) -> Result<Child, String> {
         self.log.lock().unwrap().push(args.join(" "));
         let script = "trap 'exit 0' INT; echo $$; while :; do sleep 0.02; done";
         tokio::process::Command::new("/bin/sh")

@@ -94,6 +94,7 @@ impl Store {
         {
             let mut shared = lock(&self.shared);
             let row = index_doc(&slot.card, &slot.fold)?;
+            shared.stage_rollups();
             if durable {
                 shared
                     .index

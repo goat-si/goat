@@ -261,6 +261,7 @@ pub(super) enum WorkspaceReadError {
     NotFound,
     PermissionDenied(&'static str),
     Invalid(&'static str),
+    Fence(FenceRule),
 }
 
 /// Safely reads a workspace documentation file strictly confined inside `<workspace>/docs/`.
@@ -268,7 +269,7 @@ pub(super) enum WorkspaceReadError {
 /// and opens files with `O_NOFOLLOW` on Unix to prevent TOCTOU symlink swaps.
 /// Never includes absolute host filesystem paths in any error.
 pub(super) fn read_workspace_doc(
-    docs_root: &Path,
+    docs: &DocsFolder,
     rel_under_docs: &str,
 ) -> Result<(String, String), WorkspaceReadError> {
     let rel_path = Path::new(rel_under_docs);
@@ -294,6 +295,30 @@ pub(super) fn read_workspace_doc(
         return Err(WorkspaceReadError::Invalid(UNSUPPORTED_EXTENSION_MSG));
     }
 
+    let file = match docs {
+        DocsFolder::Path(root) => open_workspace_doc(root, rel_path)?,
+        DocsFolder::Fenced(folder) => folder.read(rel_path).map_err(|refusal| match refusal {
+            FolderRefusal::Missing => WorkspaceReadError::NotFound,
+            // Said as for every caller, because no link is followed here.
+            FolderRefusal::Link => WorkspaceReadError::PermissionDenied(
+                "symlinked documentation paths are not accessible.",
+            ),
+            FolderRefusal::NotAFile => {
+                WorkspaceReadError::Invalid("requested documentation path is not a regular file.")
+            }
+            refusal => FenceRule::of(&refusal).map_or(
+                WorkspaceReadError::PermissionDenied("documentation path cannot be accessed."),
+                WorkspaceReadError::Fence,
+            ),
+        })?,
+    };
+    read_opened_doc(file, rel_under_docs)
+}
+
+fn open_workspace_doc(
+    docs_root: &Path,
+    rel_path: &Path,
+) -> Result<std::fs::File, WorkspaceReadError> {
     // Walk every component from docs_root rejecting any symlink before opening.
     let mut cur = docs_root.to_path_buf();
     for comp in rel_path.components() {
@@ -334,7 +359,7 @@ pub(super) fn read_workspace_doc(
         ));
     }
 
-    let file = open_regular_file_nofollow(&cur).map_err(|err| {
+    open_regular_file_nofollow(&cur).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             return WorkspaceReadError::NotFound;
         }
@@ -345,8 +370,13 @@ pub(super) fn read_workspace_doc(
             );
         }
         WorkspaceReadError::PermissionDenied("documentation file cannot be opened.")
-    })?;
+    })
+}
 
+fn read_opened_doc(
+    file: std::fs::File,
+    rel_under_docs: &str,
+) -> Result<(String, String), WorkspaceReadError> {
     let meta = file
         .metadata()
         .map_err(|_| WorkspaceReadError::PermissionDenied("documentation file cannot be read."))?;
@@ -392,6 +422,7 @@ pub(super) fn list_docs(
     args: DocsReadArgs,
     workspace_root: Option<&Path>,
     data_dir: Option<&Path>,
+    fenced: Option<&FencedCaller>,
 ) -> SurfaceResult {
     if args.section.is_some() {
         return invalid_params("section requires path or page.");
@@ -434,11 +465,17 @@ pub(super) fn list_docs(
         })
         .collect();
 
-    if let Some(ws) = workspace_root
-        && let Some(docs_root) = resolve_workspace_docs_root(ws, data_dir)
-    {
+    let docs = match workspace_root {
+        Some(ws) => docs_folder(ws, data_dir, fenced),
+        None => Ok(None),
+    };
+    let docs = match docs {
+        Ok(docs) => docs,
+        Err(rule) => return fence_refusal(rule),
+    };
+    if let Some(docs) = docs {
         let mut ws_guides: Vec<GuideEntry> = Vec::new();
-        walk_workspace_docs(&docs_root, |doc_path, title, _content| {
+        walk_workspace_docs(&docs, |doc_path, title, _content| {
             ws_guides.push(GuideEntry {
                 path: doc_path.to_owned(),
                 title: title.to_owned(),
@@ -522,9 +559,19 @@ pub fn read_doc(
     workspace_root: Option<&Path>,
     data_dir: Option<&Path>,
 ) -> SurfaceResult {
+    read_doc_for(args, workspace_root, data_dir, None)
+}
+
+/// [read_doc] for a caller that can run behind the Vault fence.
+pub fn read_doc_for(
+    args: DocsReadArgs,
+    workspace_root: Option<&Path>,
+    data_dir: Option<&Path>,
+    fenced: Option<&FencedCaller>,
+) -> SurfaceResult {
     // When neither `path` nor `page` is supplied, list all available bundled and workspace guides.
     if args.path.is_none() && args.page.is_none() {
-        return list_docs(args, workspace_root, data_dir);
+        return list_docs(args, workspace_root, data_dir, fenced);
     }
 
     let raw_path = match (&args.path, &args.page) {
@@ -637,10 +684,16 @@ pub fn read_doc(
     }
 
     // Try workspace `<workspace>/docs/` first.
-    if let Some(ws) = workspace_root
-        && let Some(docs_root) = resolve_workspace_docs_root(ws, data_dir)
-    {
-        match read_workspace_doc(&docs_root, rel_under_docs) {
+    let docs = match workspace_root {
+        Some(ws) => docs_folder(ws, data_dir, fenced),
+        None => Ok(None),
+    };
+    let docs = match docs {
+        Ok(docs) => docs,
+        Err(rule) => return fence_refusal(rule),
+    };
+    if let Some(docs) = docs {
+        match read_workspace_doc(&docs, rel_under_docs) {
             Ok((display_path, content)) => {
                 let title = extract_title(&display_path, &content);
                 return render_doc_response(
@@ -666,6 +719,7 @@ pub fn read_doc(
             Err(WorkspaceReadError::Invalid(msg)) => {
                 return invalid_params(msg);
             }
+            Err(WorkspaceReadError::Fence(rule)) => return fence_refusal(rule),
             Err(WorkspaceReadError::NotFound) => {}
         }
     }

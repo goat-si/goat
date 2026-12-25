@@ -18,6 +18,7 @@ import si.goat.mobile.features.threads.approvalDetails
 import si.goat.mobile.features.threads.detail.ThreadHeldInputsParser
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
+import si.goat.mobile.features.threads.detail.usageLimitContext
 import si.goat.mobile.features.threads.detail.withDelivery
 import si.goat.mobile.features.threads.questionDetails
 import si.goat.mobile.features.threads.responseCapability
@@ -453,11 +454,12 @@ internal object LiveGoatCoreClientFeedParser {
                 ThreadFeedItem(reqId, ThreadMessageKind.SYSTEM, "Handoff", summary.ifEmpty { context.ifEmpty { loc.ifEmpty { "Handoff requested" } } }, timestampLabel, runId = runId, createdAtEpochMs = tsMs, seq = itemSeq)
             }
             "usage_limit" -> {
-                val msg = summary.ifEmpty { context.ifEmpty { "Usage limit reached." } }
+                val said = usageLimitContext(context)
+                val msg = summary.ifEmpty { said.ifEmpty { "Usage limit reached." } }
                 ThreadFeedItem(
                     reqId, ThreadMessageKind.TOOL, "Error", "", timestampLabel,
                     toolCall = ToolCallPayload(
-                        toolName = "error", commandOrPath = "", summary = msg, outputPreview = context.ifEmpty { msg },
+                        toolName = "error", commandOrPath = "", summary = msg, outputPreview = said.ifEmpty { msg },
                         status = ToolCallStatus.FAILED, durationLabel = "", itemType = "error", isSevereError = true, isUsageLimit = true,
                     ),
                     runId = runId, createdAtEpochMs = tsMs, seq = itemSeq,

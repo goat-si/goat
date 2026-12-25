@@ -415,7 +415,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   };
   const submit = async (options?: { readonly alternateModifier?: boolean }) => {
     // An opening thread keeps what was typed: nothing goes out (nor starts a new thread) before its card is here.
-    if (busy.current || openingThread || (!card && newTarget.blocked)) return;
+    if (busy.current || openingThread || (!editing && dock.loading) || (!card && newTarget.blocked)) return;
     const snapshot = composer.snapshotForSend();
     if (!editing) {
       const unsupportedRemote = remoteThreadContextUnsupportedError(

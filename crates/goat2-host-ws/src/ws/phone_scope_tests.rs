@@ -1020,6 +1020,7 @@ async fn temporary_web_session_is_strictly_read_only_across_ws_and_http_and_revo
         serde_json::json!({ "type": "create_phone_invite", "reqId": "r5", "clientRequestId": "c5" }),
         serde_json::json!({ "type": "remove_phones", "reqId": "r6", "clientRequestId": "c6", "phoneIds": [OWNER.0] }),
         serde_json::json!({ "type": "update_settings", "reqId": "r7", "clientRequestId": "c7", "newWorktreesStartFromOrigin": false }),
+        serde_json::json!({ "type": "update_settings", "reqId": "r7", "clientRequestId": "c7", "vaultFenceEnabled": true }),
         serde_json::json!({ "type": "account_join_answer", "reqId": "r8", "clientRequestId": "c8", "id": "0123456789ABCDEF", "accept": true }),
         serde_json::json!({ "type": "workspace_write_file", "reqId": "r9", "clientRequestId": "c9", "cwd": "/work/repo", "relativePath": "a.txt", "contents": "x", "expectedVersion": "v1:abc", "textFormat": { "encoding": "utf-8", "bom": false, "lineEnding": "lf" }, "threadId": "thr_1" }),
         serde_json::json!({ "type": "subscribe_preview_frames", "subId": "p1", "threadId": "thr_1", "bundleId": "com.apple.Notes", "frameIntervalMs": 500, "maxWidth": 480, "target": "Notes" }),

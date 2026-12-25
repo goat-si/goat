@@ -988,3 +988,5 @@ mod partial_commit;
 pub use partial_commit::{LockedFileError, LockedFileErrorKind, classify_locked_file_error};
 #[cfg(test)]
 mod partial_commit_tests;
+#[cfg(all(test, unix))]
+pub(crate) mod vault_index_tests;

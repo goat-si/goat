@@ -659,8 +659,18 @@ fn list_resolved(
             *child_kind == Kind::Directory,
         ));
     }
+    Ok(labelled(cache, folder, entries))
+}
+
+/// The listing of `folder` with git's ignore answers. The entries come with their names, and whether they are folders
+/// and no links.
+pub(super) fn labelled(
+    cache: &IgnoreCache,
+    folder: &Folder,
+    entries: Vec<(WorkspaceEntry, String, bool)>,
+) -> WorkspaceListing {
     let labels = ignore_labels(cache, folder, &entries);
-    Ok(WorkspaceListing {
+    WorkspaceListing {
         entries: entries
             .into_iter()
             .zip(labels)
@@ -672,7 +682,7 @@ fn list_resolved(
             })
             .collect(),
         truncated: false,
-    })
+    }
 }
 
 fn ignore_labels(

@@ -268,18 +268,18 @@ async fn run_initialize(
     let Ok((program, prefix)) = select::command_parts(&options) else {
         return InitProbeOutcome::default();
     };
+    let mut args: Vec<std::ffi::OsString> =
+        probe_args(crate::text_generation::has_managed_mcp_config())
+            .into_iter()
+            .map(Into::into)
+            .collect();
+    crate::fence::finish_args(&mut args);
     let mut command = Command::new(program);
     command.args(prefix);
     goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
     command
-        .args(probe_args(crate::text_generation::has_managed_mcp_config()))
-        .current_dir(cwd.unwrap_or_else(std::env::temp_dir))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    #[cfg(unix)]
-    command.process_group(0);
+        .args(args)
+        .current_dir(cwd.unwrap_or_else(std::env::temp_dir));
     goat2_engine_api::process::scrub_inherited_env_for_provider(
         command.as_std_mut(),
         &crate::process::orphans::CLAUDE_CREDENTIAL_ENV,
@@ -296,6 +296,16 @@ async fn run_initialize(
     command.env("CLAUDE_CODE_AUTO_CONNECT_IDE", "0");
     command.env("CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL", "1");
     goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
+    let Ok(mut command) = crate::fence::open(&options, command).await else {
+        return InitProbeOutcome::default();
+    };
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
 
     let (child, tree) =
         match goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut command, |cmd| {

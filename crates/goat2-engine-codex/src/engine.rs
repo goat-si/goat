@@ -147,9 +147,11 @@ impl Default for CodexEngineOptions {
     }
 }
 
+mod account_files;
 mod diagnostics;
 mod events;
 mod factory;
+pub(crate) mod fence;
 mod fork;
 mod prewarm;
 mod remove;

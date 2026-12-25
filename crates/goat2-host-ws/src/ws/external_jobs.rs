@@ -394,7 +394,7 @@ pub(super) async fn feed(
                     }
                 }
                 Ok(RemoteEvent::Left { .. }) | Err(_) => known.all(),
-                Ok(RemoteEvent::Reachable { .. }) => {}
+                Ok(RemoteEvent::Reachable { .. } | RemoteEvent::Watched { .. }) => {}
             },
             event = next(&mut artifacts) => match event {
                 Ok(update) => known.artifact(&store, update),

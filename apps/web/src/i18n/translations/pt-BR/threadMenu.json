@@ -13,6 +13,7 @@
   "threadMenu.laterUpdate": "Chega em uma atualização futura",
   "threadMenu.markUnread": "Marcar como não lida",
   "threadMenu.markUnreadCount": "Marcar como não lida ({count})",
+  "threadMenu.moveToProject": "Mover para um projeto…",
   "threadMenu.never": "Nunca",
   "threadMenu.newOnBranch": "Nova conversa em {branch}",
   "threadMenu.path": "Caminho",

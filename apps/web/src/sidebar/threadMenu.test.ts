@@ -77,15 +77,26 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
     expect(deleteFinished).toHaveBeenCalledOnce();
   });
 
+  it("offers Move to project for a person's thread only (#7315)", () => {
+    const moveOf = (over: Parameters<typeof card>[0]) => byId(threadMenuItems(card(over), NOW).items, THREAD_MENU_MOVE_ID);
+    expect(moveOf({})?.children?.map((item) => item.id)).toEqual(["move-to-project"]);
+    expect(moveOf({ kind: "bot" })).toBeUndefined();
+    expect(moveOf({ kind: "worker" })).toBeUndefined();
+    expect(moveOf({ sideChatOf: "main" })).toBeUndefined();
+    const moveToProject = vi.fn();
+    runThreadMenuPick("move-to-project", card(), [], NOW, { moveToProject } as unknown as ThreadMenuActions);
+    expect(moveToProject).toHaveBeenCalledOnce();
+  });
+
   it("groups v1's thread actions into GOAT 2's four groups (State, Work, Organise, Lifecycle) with Copy thread link at top level and More last in Organise", () => {
     const { items } = threadMenuItems(card(), NOW);
-    // Without Fork or Pop out (Work empty): State (4) | Organise (Copy thread link, Copy, More) | Lifecycle (Archive, Delete).
+    // Without Fork or Pop out (Work empty): State (4) | Organise (Move, Copy thread link, Copy, More) | Lifecycle (Archive, Delete).
     expect(items.map((item) => item.id)).toEqual([
       "pin", "settle", "snooze", "rename",
-      "copy-thread", "copy", "more",
+      THREAD_MENU_MOVE_ID, "copy-thread", "copy", "more",
       "archive", "delete",
     ]);
-    expect(items.filter((item) => item.separatorBefore).map((item) => item.id)).toEqual(["copy-thread", "archive"]);
+    expect(items.filter((item) => item.separatorBefore).map((item) => item.id)).toEqual([THREAD_MENU_MOVE_ID, "archive"]);
     expect(byId(items, "more")?.children?.map((item) => item.id)).toEqual([
       "find", "clear-session", "regenerate-title", "mark-unread", "auto-settle", "project-settings",
     ]);
@@ -124,7 +135,7 @@ describe("sidebar thread menu (v1 buildThreadActionMenuItems over a host card)",
       expect(byId(full, "copy-thread")?.separatorBefore).toBe(false);
       expect(byId(full, "copy")?.separatorBefore).toBe(false);
       expect(byId(full, THREAD_MENU_MOVE_ID)?.children?.map((item) => item.id)).toEqual([
-        "top-menu", "thread-section:menu", "move-under-thread", "move-to-top-level", "detach-thread",
+        "move-to-project", "top-menu", "thread-section:menu", "move-under-thread", "move-to-top-level", "detach-thread",
       ]);
       expect(byId(full, "move-under-thread")?.separatorBefore).toBe(true);
       expect(byId(full, "move-to-top-level")?.separatorBefore).toBe(false);

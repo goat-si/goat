@@ -5,6 +5,8 @@
 //!
 //! The module keeps its folder (`src/projects/`) so every moved file is a git rename.
 
+/// Lists and imports the conversations of the Codex apps (#7315).
+pub mod codex_import;
 mod projects;
 
 pub use projects::task_folder::check_secrets;
@@ -14,6 +16,8 @@ pub use projects::*;
 // which re-exports it at `goat2_host_core::sandbox`).
 pub mod sandbox;
 mod sandbox_capture;
+// Which programs and sessions run behind the Vault fence, and with which policy.
+pub mod vault_fence;
 // H-28: Dynamic workflow OS sandbox confinement + SHA-256 TOCTOU verification + 1 MiB cap.
 pub mod workflow_access;
 pub mod workflow_sandbox;

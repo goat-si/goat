@@ -105,6 +105,12 @@ pub fn is_runnable(path: &Path) -> bool {
     meta.is_file() && has_exec_bit(&meta)
 }
 
+/// [is_runnable], and nothing that a fenced agent could have changed. GOAT gives a browser what agents must not see, and a browser
+/// cannot run behind the Vault fence, because it puts up a sandbox of its own.
+pub fn is_trusted(path: &Path) -> bool {
+    is_runnable(path) && !goat2_engine_api::vault_fence::agent_writable(path)
+}
+
 #[cfg(unix)]
 fn has_exec_bit(meta: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -264,7 +270,7 @@ pub fn system_candidates(os: &str, env: &dyn Fn(&str) -> Option<OsString>) -> Ve
 pub fn system_browser() -> Option<PathBuf> {
     system_candidates(std::env::consts::OS, &|key| std::env::var_os(key))
         .into_iter()
-        .find(|path| is_runnable(path))
+        .find(|path| is_trusted(path))
 }
 
 #[cfg(test)]

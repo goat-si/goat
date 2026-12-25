@@ -583,11 +583,13 @@ pub fn start_detached_command(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis())
     );
-    let mut cmd = Command::new(if in_unit {
-        "systemd-run"
+    let started = if in_unit {
+        goat2_engine_api::vault_fence::program::unchangeable("systemd-run")
+            .map_err(|e| format!("could not start systemd-run: {e}"))?
     } else {
-        program.as_str()
-    });
+        program.as_str().into()
+    };
+    let mut cmd = Command::new(started);
     if in_unit {
         with_manager_env(&mut cmd, &bus_env);
         cmd.args(["--user", "--collect", "--quiet", "--unit"])
@@ -628,6 +630,14 @@ pub fn start_detached_command(
     Ok("own process group".into())
 }
 
+/// A name that cannot start when agents could have changed the program and the Vault fence is on.
+fn systemctl() -> std::path::PathBuf {
+    goat2_engine_api::vault_fence::program::unchangeable("systemctl").unwrap_or_else(|error| {
+        goat2_host_kit::fenced_start::log_refusal("systemctl", &error);
+        "/nonexistent/changed-by-agents".into()
+    })
+}
+
 /// Polls a transient user unit until it is no longer active (a collected unit reads `inactive`):
 /// true, or false once `until_ms` passed first. A failed or hung read is never an end, and neither is
 /// a unit systemd does not know (`LoadState=not-found`) unless it was confirmed started or `seen`
@@ -640,7 +650,11 @@ fn wait_for_unit_end(
 ) -> bool {
     use std::process::{Command, Stdio};
     super::updater_fence::poll_until(until_ms, Duration::from_secs(5), unix_ms_now, || {
-        let mut cmd = Command::new("systemctl");
+        let mut cmd = Command::new(systemctl());
+        {
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
+            cmd.no_console_window();
+        }
         // No --value: systemd before 230 rejects it (see systemd::property_value).
         with_manager_env(&mut cmd, bus_env);
         cmd.args([

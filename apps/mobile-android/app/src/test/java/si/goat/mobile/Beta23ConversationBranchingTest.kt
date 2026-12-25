@@ -298,6 +298,20 @@ class Beta23ConversationBranchingTest : Beta23BranchingHarness() {
     }
 
     @Test
+    fun anEditKnowsWhetherItWouldLoseWords() {
+        val controls = controller(BranchClient(load(branchedLines())))
+        hostStatus(env, branching)
+        controls.beginEdit("m3", "Use Kotlin")
+        assertFalse(controls.edit!!.hasEdits)
+        shown(controls, { ThreadBranchEditSheet(controls) }) {
+            type("Use Kotlin 2")
+            assertTrue(controls.edit!!.hasEdits)
+            press("Cancel")
+            assertEquals("Cancel asks first", "Use Kotlin 2", controls.edit?.draft?.text)
+        }
+    }
+
+    @Test
     fun aSendWhoseAnswerGotLostIsNotSentTwice() {
         val client = BranchClient(load(branchedLines()))
         val controls = controller(client)

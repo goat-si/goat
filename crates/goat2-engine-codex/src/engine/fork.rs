@@ -9,6 +9,7 @@
 //! safe fallback; once the request is out, an error answer, a lost connection or a missed deadline
 //! leaves the outcome open (a native thread may exist), so they are never `Unsupported`.
 
+use super::fence::Purpose;
 use super::*;
 use crate::protocol::METHOD_NOT_FOUND;
 use crate::protocol::client::ThreadForkParams;
@@ -43,14 +44,14 @@ pub(super) async fn fork_thread(
         },
     )
     .with_instance(Some(spec.target_instance.clone()));
-    let (launch, redact) = launch_for(&options, &session)
+    let (launch, redact) = launch_for(&options, &session, Purpose::Helper)
         .map_err(|e| EngineError::Unsupported(format!("fork: {e}")))?;
     let mut attempts = crate::program_fallback::ProgramAttempts::new(&launch);
     loop {
         let Some(candidate) = attempts.next() else {
             unreachable!("first attempt always exists")
         };
-        let mut child = match ChildProcess::spawn(&candidate) {
+        let mut child = match ChildProcess::start(&candidate).await {
             Ok(child) => child,
             Err(error) => {
                 attempts.failed("could not start");

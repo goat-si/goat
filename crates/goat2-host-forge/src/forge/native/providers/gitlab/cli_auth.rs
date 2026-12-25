@@ -2,6 +2,7 @@
 //! `cliFingerprint` and `materialize`, and gitlabRedirectProbe.ts `resolveGitLabBinary`.
 
 use super::{GitLabApi, Shared};
+use crate::forge::fenced_starts;
 use crate::forge::{
     ForgeError,
     credentials::{
@@ -121,42 +122,50 @@ async fn run(
     host: Option<&str>,
     cap: usize,
 ) -> Result<String, ForgeError> {
-    let mut cmd = Command::new(path);
-    goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut cmd);
-    cmd.args(args)
-        .env_clear()
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    for name in [
-        "PATH",
-        "HOME",
-        "USER",
-        "LOGNAME",
-        "XDG_CONFIG_HOME",
-        "GLAB_CONFIG_DIR",
-        "GITLAB_CONFIG_DIR",
-        "LANG",
-        "LC_ALL",
-        "TMPDIR",
-        "DBUS_SESSION_BUS_ADDRESS",
-    ]
-    .into_iter()
-    .chain(crate::forge::child_env::WINDOWS_BASE_ENV)
-    {
-        if let Some(value) = std::env::var_os(name) {
-            cmd.env(name, value);
+    let configure = |cmd: &mut std::process::Command| {
+        goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(cmd);
+        cmd.args(args).env_clear();
+        for name in [
+            "PATH",
+            "HOME",
+            "USER",
+            "LOGNAME",
+            "XDG_CONFIG_HOME",
+            "GLAB_CONFIG_DIR",
+            "GITLAB_CONFIG_DIR",
+            "LANG",
+            "LC_ALL",
+            "TMPDIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+        ]
+        .into_iter()
+        .chain(crate::forge::child_env::WINDOWS_BASE_ENV)
+        {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
         }
-    }
-    if let Some(host) = host {
-        cmd.env("GITLAB_HOST", host);
-    }
-    if let Some(cwd) = cwd {
-        cmd.current_dir(cwd);
-    }
-    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
-        .map_err(|_| ForgeError::Unavailable)?;
+        if let Some(host) = host {
+            cmd.env("GITLAB_HOST", host);
+        }
+        if let Some(cwd) = cwd {
+            cmd.current_dir(cwd);
+        }
+    };
+    let plain = |cmd: &mut Command| {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+            .map(|child| (child, goat2_engine_api::spawn_guard::ProcessTree::default()))
+    };
+    let folder = cwd.map_or_else(fenced_starts::anywhere, Path::to_path_buf);
+    let mut child = fenced_starts::start(path, &folder, &[], false, configure, plain)
+        .await
+        .map_err(|_| ForgeError::Unavailable)?
+        .ignore_errors()
+        .child;
     let stdout = child.stdout.take().ok_or(ForgeError::Unavailable)?;
     let operation = async {
         let mut bytes = Vec::new();

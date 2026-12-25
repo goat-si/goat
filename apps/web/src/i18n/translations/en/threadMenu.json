@@ -13,6 +13,7 @@
   "threadMenu.laterUpdate": "Comes with a later update",
   "threadMenu.markUnread": "Mark unread",
   "threadMenu.markUnreadCount": "Mark unread ({count})",
+  "threadMenu.moveToProject": "Move to project…",
   "threadMenu.never": "Never",
   "threadMenu.newOnBranch": "New thread on {branch}",
   "threadMenu.path": "Path",

@@ -32,6 +32,7 @@ import si.goat.mobile.features.threads.detail.ThreadPendingRequestPager
 import si.goat.mobile.features.threads.detail.ThreadProposedPlanCard
 import si.goat.mobile.features.threads.detail.ThreadUsageLimitRecoveryCard
 import si.goat.mobile.features.threads.detail.ThreadUsageLimitRecoveryModel
+import si.goat.mobile.features.threads.detail.usageLimitContext
 import si.goat.mobile.features.threads.resolveApprovalPresentation
 
 /** AND-B33-L5: the cards, the model picker and the TalkBack labels speak the phone's language. */
@@ -114,11 +115,17 @@ class Beta33CardCopyTest {
         }
     }
 
+    @Test fun aLimitWithoutResetNamesNoTimeThatIsNotShown() {
+        assertEquals("The provider did not say when this limit resets.", usageLimitContext(HOST_UNSAID))
+        assertEquals("Codex: limit until Monday", usageLimitContext("Codex: limit until Monday"))
+    }
+
     @Test fun theUsageLimitCard() {
         val limit = ThreadUsageLimitRecoveryModel("r", "run", "t", "env", "Usage limit reached.", canSchedule = true)
         val shapes = listOf(
             limit, limit.copy(resetUnknown = true, snoozed = true), limit.copy(resetAt = "10:00", isChatGptLimit = true),
             limit.copy(isChatGptLimit = true, isWorkspaceLimit = true),
+            limit.copy(summary = usageLimitContext(HOST_UNSAID), resetUnknown = true),
         )
         for (language in languages) for (shape in shapes) shown(language, { ThreadUsageLimitRecoveryCard(shape, true, false, {}, {}, onToggleSnooze = {}) }) { words ->
             assertNoEnglish(language)
@@ -186,3 +193,6 @@ class Beta33CardCopyTest {
 internal class Beta33Words(private val resources: android.content.res.Resources) {
     operator fun get(id: Int): String = resources.getString(id)
 }
+
+/** USAGE_LIMIT_RESET_UNKNOWN_CONTEXT of goat2-host-ports. */
+private const val HOST_UNSAID = "The provider did not say when this limit resets; GOAT checks again at the time shown."

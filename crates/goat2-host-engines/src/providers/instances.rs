@@ -7,13 +7,16 @@ impl Providers {
     /// Add or change an instance (v1 settings `providerInstances` upsert), save, publish.
     /// `config` and `environment` are patches over what the instance has (v1
     /// ProviderUpdateInput): omitted keys and variables stay as they are.
+    ///
+    /// Refused while the Vault fence is on when the change is not everybody's to make ([fence_change]). Gives what the person
+    /// has to know when GOAT does not use a new value.
     pub fn set_instance(
         &self,
         host: &dyn ProvidersHost,
         mut next: ProviderInstance,
         config: &goat2_contracts::ProviderConfigPatch,
         environment: &[goat2_contracts::ProviderEnvironmentPatch],
-    ) -> Result<(), ProviderRefusal> {
+    ) -> Result<Option<String>, ProviderRefusal> {
         // The id names the instance's home folder: v1's slug rule, checked before any path.
         if !valid_instance_id(&next.instance_id) {
             return Err(ProviderRefusal::Invalid(
@@ -48,6 +51,7 @@ impl Providers {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.ensure_secrets_wal_clear()
             .map_err(ProviderRefusal::Internal)?;
+        let before = self.before_change();
         let (instances, secrets, secrets_changed, row_stays, full_config, version) = {
             let state = self
                 .state
@@ -199,6 +203,8 @@ impl Providers {
                 state.settings_version,
             )
         };
+        let change = (before.map(|before| before.admit(&self.data_dir, &instances, &secrets)))
+            .transpose()?;
         // Saved with only the writer mutex held (never the state: probes, publishing and
         // refreshes go on meanwhile). Until the apply below, readers see the old settings; the
         // apply bumps the instance's generation, so a probe started from them lands as stale.
@@ -209,6 +215,8 @@ impl Providers {
         }
         save(&self.path, &instances)
             .map_err(|e| ProviderRefusal::Internal(format!("provider instances not saved: {e}")))?;
+        // Before the settings below reach a start.
+        let note = change.and_then(fence_change::Change::take_over);
         {
             let mut state = self.locked();
             let changed = self.apply_settings(&mut state, version, instances, secrets);
@@ -252,7 +260,7 @@ impl Providers {
         {
             host.publish_refreshed(&card.id);
         }
-        Ok(())
+        Ok(note)
     }
 
     /// Atomically patches `enabled` and/or `codeMode` on an ALREADY-EXISTING provider instance
@@ -471,6 +479,7 @@ impl Providers {
                 next_instances.push(ProviderInstance::default_slot(driver));
             }
         }
+        let before = self.before_change();
         let (secrets, version) = {
             let state = self
                 .state
@@ -478,10 +487,15 @@ impl Providers {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             (state.secrets.clone(), state.settings_version)
         };
+        let change = (before.map(|before| before.admit(&self.data_dir, &next_instances, &secrets)))
+            .transpose()?;
         let wrote = settings::save_private_if_absent(&self.path, &for_file(&next_instances))
             .map_err(|e| ProviderRefusal::Internal(format!("provider instances not saved: {e}")))?;
         if !wrote {
             return Ok(None);
+        }
+        if let Some(note) = change.and_then(fence_change::Change::take_over) {
+            tracing::warn!(%note, "an imported account cannot be used as it is");
         }
         let refresh_targets = {
             let mut state = self.locked();
@@ -562,6 +576,7 @@ impl Providers {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.ensure_secrets_wal_clear()
             .map_err(ProviderRefusal::Internal)?;
+        let before = self.before_change();
         let (removed, instances, secrets, secrets_changed, version) = {
             let state = self
                 .state
@@ -590,6 +605,8 @@ impl Providers {
             let changed = secrets != state.secrets;
             (removed, instances, secrets, changed, state.settings_version)
         };
+        let change = (before.map(|before| before.admit(&self.data_dir, &instances, &secrets)))
+            .transpose()?;
         // Save instances first so a failed write of `providers.json` never erases secrets for an
         // instance that is still listed on disk.
         save(&self.path, &instances)
@@ -598,6 +615,10 @@ impl Providers {
             settings::save_private(&self.secrets_path, &secrets).map_err(|e| {
                 ProviderRefusal::Internal(format!("provider environment not saved: {e}"))
             })?;
+        }
+        if let Some(change) = change {
+            // An account that is gone has nothing left to say.
+            drop(change.take_over());
         }
         self.forget_account_settings(&removed.driver, instance_id);
         let home = self.homes.join(instance_id);

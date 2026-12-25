@@ -10,6 +10,8 @@ use goat2_contracts::{
     ProjectReceiptTool, ProjectReceiptToolKnown, ProjectsFile,
 };
 
+use goat2_host_kit::fenced_files::FencedCaller;
+
 use crate::projects::commands::{self, ProjectCommand, ProjectKey, Rejection};
 use crate::projects::paths;
 
@@ -114,10 +116,20 @@ impl Projects {
         raw: &str,
         create_if_missing: bool,
     ) -> Result<String, ProjectsError> {
-        Ok(paths::normalize_workspace_root(
+        self.normalize_for(raw, create_if_missing, None)
+    }
+
+    pub(super) fn normalize_for(
+        &self,
+        raw: &str,
+        create_if_missing: bool,
+        fenced: Option<&FencedCaller>,
+    ) -> Result<String, ProjectsError> {
+        Ok(paths::normalize_workspace_root_for(
             raw,
             self.options.home.as_deref(),
             create_if_missing,
+            fenced,
         )?)
     }
 

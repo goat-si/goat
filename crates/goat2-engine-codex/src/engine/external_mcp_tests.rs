@@ -612,7 +612,8 @@ fn launch_for_propagates_safe_skill_env_and_drops_secrets() {
         .runtime_env
         .insert("AWS_SECRET_ACCESS_KEY".into(), "secret-leak".into());
 
-    let (launch, _) = launch_for(&CodexEngineOptions::default(), &spec).unwrap();
+    let options = CodexEngineOptions::default();
+    let (launch, _) = launch_for(&options, &spec, fence::Purpose::Session).unwrap();
     let env: std::collections::BTreeMap<String, String> = launch
         .env_set
         .into_iter()

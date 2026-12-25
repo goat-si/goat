@@ -29,6 +29,14 @@ pub(crate) fn present_nullable_thread_id<'de, D: Deserializer<'de>>(
         .map(|v| Some(v.map(|id| crate::ThreadId::from(id.as_str()))))
 }
 
+/// [present_nullable_thread_id] for a project id.
+pub(crate) fn present_nullable_project_id<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<crate::ProjectId>>, D::Error> {
+    Option::<crate::ProjectText>::deserialize(d)
+        .map(|v| Some(v.map(|id| crate::ProjectId::new(id.as_str()))))
+}
+
 /// For v1 `Schema.NullOr(T)` fields (key required, value may be `null`): with
 /// `deserialize_with` and no `default`, serde reports a missing key instead of reading `None`.
 /// Pair with `#[schemars(required)]` so the schema requires the key too.

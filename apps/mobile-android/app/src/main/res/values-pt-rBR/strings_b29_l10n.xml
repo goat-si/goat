@@ -1106,5 +1106,9 @@
         <item>“{0}” é excluída na máquina dela. Somente essa máquina pode restaurá-la, pela lista de excluídas recentemente, se mantiver uma.</item>
         <item>{0} só é acessível por {1}, então também será removido, com seus rascunhos e mensagens não enviadas.</item>
         <item>{0} só são acessíveis por {1}, então também serão removidos, com seus rascunhos e mensagens não enviadas.</item>
+        <item>Nenhum remoto Git compatível encontrado para este projeto.</item>
+        <item>Nenhum remoto Git compatível encontrado para este projeto.</item>
+        <item>O computador removeu o acesso deste dispositivo. Pareie novamente.</item>
+        <item>Nenhum computador pareado está conectado.</item>
     </string-array>
 </resources>

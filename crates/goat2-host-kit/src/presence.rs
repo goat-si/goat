@@ -203,11 +203,7 @@ fn parse_yes_no(value: &str) -> Option<bool> {
 
 #[cfg(target_os = "linux")]
 fn system_idle() -> Option<Duration> {
-    use std::{
-        io::Read,
-        process::{Command, Stdio},
-        time::Instant,
-    };
+    use std::{io::Read, process::Stdio, time::Instant};
 
     let has_display = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
         || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
@@ -219,7 +215,9 @@ fn system_idle() -> Option<Duration> {
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty() && !s.starts_with('-'))?;
 
-    let mut cmd = Command::new("loginctl");
+    let mut cmd = crate::fenced_start::system_command("loginctl")
+        .inspect_err(|error| crate::fenced_start::log_refusal("loginctl", error))
+        .ok()?;
     cmd.args([
         "show-session",
         &session_id,

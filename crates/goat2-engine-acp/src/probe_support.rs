@@ -371,6 +371,7 @@ pub(crate) use goat2_engine_api::GroupGuard;
 pub async fn collect_command(
     mut command: tokio::process::Command,
 ) -> Result<CommandResult, CliError> {
+    goat2_engine_api::vault_fence::refuse_unasked().map_err(CliError::Spawn)?;
     command
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

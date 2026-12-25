@@ -47,6 +47,11 @@ pub(super) async fn handle_peer_rpc_ui_settings(
             );
         }
     }
+    if goat2_host_peer::remote_settings::is_codex_import_frame(&frame)
+        && !access.peer_may(&peer.node_id, PeerCapability::ManageThreads)
+    {
+        return denied(goat2_host_peer::thread_commands::MANAGE_THREADS_DENIED);
+    }
     let channel = matches!(*frame, goat2_contracts::ClientFrame::BotChannel { .. });
     let action = Box::pin(crate::ws::remote_settings::execute_peer_settings_frame(
         host,
@@ -222,6 +227,9 @@ pub(super) fn boxed_ui_thread_control<'a>(
         // and from every other authenticated peer. Inputs are length framed before hashing.
         match &mut frame {
             goat2_contracts::ClientFrame::SetThreadParent { client_request_id, .. }
+            | goat2_contracts::ClientFrame::SetThreadProject {
+                client_request_id, ..
+            }
             | goat2_contracts::ClientFrame::GetThreadWorkspaceStatus {
                 client_request_id, ..
             }

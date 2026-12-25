@@ -33,6 +33,7 @@ import si.goat.mobile.core.storage.CutoverPairedMachineRecord
 import si.goat.mobile.core.storage.CutoverPairedMachineStore
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.app.CutoverMigrationState
+import si.goat.mobile.features.bots.newBotUnavailable
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -117,6 +118,36 @@ class LiveBotRosterTest {
         gate.value = CutoverMigrationState.Running
         assertFalse(client.botCreationAvailability("a").canCreate)
         assertTrue(client.botRoster.value.entries.isEmpty())
+    }
+
+    @Test
+    fun aNewBotIsOnlyRefusedOnceTheComputerAnswered() = runTest(UnconfinedTestDispatcher()) {
+        val store = Store()
+        CutoverPairedMachineStore(store).savePairedMachines(listOf(
+            CutoverPairedMachineRecord("a", "Machine a", "a".repeat(26), "a".repeat(43), "dev-a", listOf("wss://relay.example.com"), emptyList(), ConnectionRouteKind.PEN_RELAY, null),
+        ))
+        val bridge = FakeNativeClientBridge()
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val client = CutoverGatedGoatCoreClient(PenChannel.DEV, MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.NoLegacyData), {
+            LiveGoatCoreClient(PenChannel.DEV, bridge, store, dispatcher)
+        }, backgroundScope, dispatcher)
+        val socket = bridge.openedManagedSockets.single().second.socketId
+        fun emit(frame: String) = bridge.emitInboundFrame("a", socket, frame)
+        client.selectBotRosterMachine("a")
+        val syncing = "Syncing your bots and recent activity."
+        emit("""{"type":"phone_hello","scopes":["orchestration:operate"]}""")
+        emit("""{"type":"bot_changed","subId":"c","bot":{"role":"main","name":"Alpha","botId":"one","sessionThreadId":"thread","face":{"shape":"round"}}}""")
+        emit("""{"type":"cards_caught_up","subId":"c"}""")
+        assertEquals("the bots came before the models", syncing, newBotUnavailable(client.botRoster.value))
+        assertFalse(client.botCreationAvailability("a").canCreate)
+        emit("""{"type":"providers","providers":[]}""")
+        assertEquals("Machine a has no model for a new bot", newBotUnavailable(client.botRoster.value))
+        emit("""{"type":"providers","providers":[{"instanceId":"q","models":[{"id":"chosen"}]}]}""")
+        assertEquals(null, newBotUnavailable(client.botRoster.value))
+        assertTrue(client.botCreationAvailability("a").canCreate)
+        emit("""{"type":"phone_hello","scopes":["orchestration:read"]}""")
+        emit("""{"type":"cards_caught_up","subId":"c"}""")
+        assertEquals("You don't have permission to add bots on Machine a", newBotUnavailable(client.botRoster.value))
     }
 
     @Test

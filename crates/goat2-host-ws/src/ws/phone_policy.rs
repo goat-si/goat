@@ -349,6 +349,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::UnsnoozeThread { .. }
         | ClientFrame::SetAutoSettle { .. }
         | ClientFrame::SetThreadParent { .. }
+        | ClientFrame::SetThreadProject { .. }
         | ClientFrame::PinThread { .. }
         | ClientFrame::UnpinThread { .. }
         | ClientFrame::ReorderPinnedThread { .. }
@@ -365,6 +366,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ReorderQueued { .. }
         | ClientFrame::PromoteToSteer { .. }
         | ClientFrame::MarkRead { .. }
+        | ClientFrame::MarkGroupRead { .. }
         | ClientFrame::MarkReadMany { .. }
         | ClientFrame::CreateBot { .. }
         | ClientFrame::ResolveBotProposal { .. }
@@ -495,6 +497,10 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         } => PhoneFramePolicy::LocalUiOnly,
         // The GOAT 1 import reads a GOAT 1 data folder on this computer (#5518): desktop only.
         ClientFrame::ImportGoat1Threads { .. } => PhoneFramePolicy::LocalUiOnly,
+        // Import from Codex reads the person's Codex folder: desktop only too (#7315).
+        ClientFrame::ListCodexThreads { .. } | ClientFrame::ImportCodexThreads { .. } => {
+            PhoneFramePolicy::LocalUiOnly
+        }
         ClientFrame::RescanGlobalSkills { .. }
         | ClientFrame::ImportFromDev { .. }
         | ClientFrame::DismissDevImportOffer { .. }
@@ -636,6 +642,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             enable_computer_screen_capture,
             cua_strict_input_guards,
             final_confirm,
+            vault_fence_enabled,
             default_execution_machine,
             prompt_suggestions,
             enable_agent_browser_access,
@@ -675,7 +682,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             machine,
         } => {
             // A phone may change, on this machine only, what reaches it (notifications), its own
-            // composer's prompt suggestions, the default execution machine and the person's memory and Dreaming choices (#5921:
+            // composer's prompt suggestions, whether agents run behind the Vault fence (SV-6B), the
+            // default execution machine and the person's memory and Dreaming choices (#5921:
             // memory on/off, retention, L1 approval, automatic Dreaming and which providers may
             // receive memory for Dreaming, so consent can be revoked from the phone) and the models
             // the person starred in the model picker (#6330). The Dreaming model, sync and semantic
@@ -685,6 +693,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 || proactive_bot.is_some()
                 || default_execution_machine.is_some()
                 || prompt_suggestions.is_some()
+                || vault_fence_enabled.is_some()
                 || set_model_favorites.is_some()
                 || memory_enabled.is_some()
                 || memory_episodic_retention.is_some()

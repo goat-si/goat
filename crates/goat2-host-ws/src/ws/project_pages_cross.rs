@@ -117,6 +117,7 @@ pub(super) fn window_cross_launch(
             node_id,
             project_id: None,
             parent_thread_id: Some(parent),
+            group_key: None,
             before,
             total_count,
             remaining,

@@ -3,6 +3,9 @@
 
 /// Settlement and snooze rules over card fields (pure logic, in goat2-host-ports).
 pub use goat2_host_ports::thread_rules as rules;
+mod set_project;
+#[cfg(test)]
+mod set_project_tests;
 pub(crate) mod timers;
 pub mod title;
 pub use goat2_host_kit::title_prompt;

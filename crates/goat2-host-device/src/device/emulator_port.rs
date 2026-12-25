@@ -165,6 +165,10 @@ pub(crate) async fn start_emulator_on_port(
                 "The Android emulator binary was not found in the Android SDK.",
             )
         })?;
+    // It shows a window and outlives this start, so it cannot run behind the Vault fence.
+    let emulator = goat2_host_kit::fenced_start::unchangeable(&emulator)
+        .await
+        .map_err(|err| DeviceError::boot_failed("launch_failed", err.to_string()))?;
     let serial = format!("emulator-{port}");
     let log = std::fs::File::create(log_path).map_err(|err| {
         DeviceError::boot_failed(

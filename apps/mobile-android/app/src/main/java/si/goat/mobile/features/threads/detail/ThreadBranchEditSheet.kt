@@ -15,14 +15,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -37,10 +34,12 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatFormSheetBack
 import si.goat.mobile.designsystem.components.GoatModalSheet
 import si.goat.mobile.designsystem.components.GoatPillButton
 import si.goat.mobile.designsystem.components.GoatPrimaryButton
 import si.goat.mobile.designsystem.components.GoatSwitchRow
+import si.goat.mobile.designsystem.components.rememberGoatFormSheet
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatType
@@ -56,18 +55,18 @@ private val FieldMaxHeight = 260.dp
 internal fun ThreadBranchEditSheet(controls: ThreadBranchController) {
     val edit = controls.edit ?: return
     val state by controls.state.collectAsStateWithLifecycle()
-    val isSending by rememberUpdatedState(state.isMutating)
+    val form = rememberGoatFormSheet(isDirty = edit.hasEdits, isBusy = state.isMutating, onClose = controls::cancelEdit)
     GoatModalSheet(
         onDismissRequest = controls::cancelEdit,
-        sheetState = rememberModalBottomSheetState(
-            skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || !isSending },
-        ),
+        sheetState = form.state,
+        properties = form.properties,
         title = stringResource(R.string.b23_branch_edit),
     ) {
+        GoatFormSheetBack(form)
         ThreadBranchEditContent(
             edit = edit, state = state, canSend = controls.canSend(state, edit), isReplaced = controls.isReplaced(state, edit),
             onDraft = controls::updateDraft,
-            onRestoresFiles = controls::setRestoresFiles, onCancel = controls::cancelEdit, onSend = controls::sendEdit,
+            onRestoresFiles = controls::setRestoresFiles, onCancel = form.close, onSend = controls::sendEdit,
         )
     }
 }

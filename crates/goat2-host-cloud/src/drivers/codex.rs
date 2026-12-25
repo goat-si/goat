@@ -137,7 +137,7 @@ pub(super) async fn spawn_with(
     args.extend(model_of(input)?.map(|model| format!("--model={model}")));
     args.extend(environment.map(|id| format!("--env={id}")));
     args.push("-".into());
-    let facts = tools.look(repo).await;
+    let facts = tools.look(repo).await?;
     default_branch_only(&facts)?;
     let folder = Scratch::new().map_err(|_| cli::not_prepared())?;
     cli::write_repository(folder.path(), repo, facts.default_branch.as_deref())
@@ -276,7 +276,7 @@ impl CloudAgentDriver for CodexCloud {
         _: &DriverCall<'_>,
         repos: &[Repository],
     ) -> Result<Vec<ProbedRepo>, DriverError> {
-        Ok(Tools::default().probe(repos, true, None).await)
+        Tools::default().probe(repos, true, None).await
     }
 
     async fn spawn(
