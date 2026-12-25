@@ -84,7 +84,9 @@ impl Programs {
                     name: path.display().to_string(),
                 });
             };
-            let is_moved = (to_keep(&parts).iter())
+            // Nothing is read where nothing is. What appears there on Linux is refused by the covers.
+            let is_free = cfg!(target_os = "linux") && path.symlink_metadata().is_err();
+            let is_moved = (parts.all().iter().filter(|_| !is_free))
                 .map(|path| look_up(path).map_or_else(|_| resolved(path), |found| found.real))
                 .any(|real| !covers.iter().any(|at| real.starts_with(at)));
             if is_moved {

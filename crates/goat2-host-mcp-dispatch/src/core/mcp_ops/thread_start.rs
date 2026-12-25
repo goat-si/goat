@@ -472,9 +472,9 @@ impl McpSurface {
                 Err(e) => return err(ErrorCode::Unavailable, "worktree_missing", e.to_string()),
             },
         };
-        let fenced = crate::mcp::fenced_paths::fenced(caller);
+        let guarded = crate::mcp::fenced_paths::fenced(caller);
         let checked =
-            crate::mcp::fenced_paths::new_work_folder(fenced.as_ref(), child_cwd.clone()).await;
+            crate::mcp::fenced_paths::new_work_folder(guarded.as_ref(), child_cwd.clone()).await;
         let child_cwd = match checked {
             Ok(real) if is_named => real,
             // The parent's own folder keeps its name.
