@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_l7_folder_title">Carpetas en %1$s</string>
+    <string name="b33_l7_folder_search">Nombre o ruta de la carpeta</string>
+    <string name="b33_l7_folder_path">Ruta completa de la carpeta</string>
+    <string name="b33_l7_folder_start">Empezar aquí · %1$s</string>
+    <string name="b33_l7_folder_home">Carpeta de inicio</string>
+    <string name="b33_l7_folder_parent">Carpeta superior</string>
+    <string name="b33_l7_folder_new">Nueva carpeta</string>
+    <string name="b33_l7_folder_new_message">La nueva carpeta se crea en %1$s.</string>
+    <string name="b33_l7_folder_name">Nombre de la carpeta</string>
+    <string name="b33_l7_folder_empty">No hay carpetas en %1$s</string>
+    <string name="b33_l7_folder_no_match">Ninguna carpeta coincide con «%1$s»</string>
+    <string name="b33_l7_folder_truncated">No se muestran todas las carpetas. Escribe un nombre para encontrar las demás.</string>
+    <string name="b33_l7_folder_not_listed">Este teléfono no puede mostrar las carpetas de %1$s. Escribe la ruta completa de una carpeta. Se comprueba al iniciar el hilo.</string>
+    <string name="b33_l7_folder_retry">Reintentar</string>
+    <string name="b33_l7_folder_missing">«%1$s» no existe en %2$s.</string>
+    <string name="b33_l7_folder_unreadable">No se pudo abrir «%1$s» en %2$s.</string>
+    <string name="b33_l7_folder_no_answer">%1$s no respondió. Comprueba la conexión e inténtalo de nuevo.</string>
+    <string name="b33_l7_folder_full_path">Escribe la ruta completa, que empieza por / o por una letra de unidad como C:\\.</string>
+    <string name="b33_l7_folder_bad_name">Este nombre no se puede usar para una carpeta.</string>
+    <string name="b33_l7_folder_name_taken">«%1$s» ya existe aquí.</string>
+    <string name="b33_l7_folder_not_created">No se pudo crear «%1$s».</string>
+    <string-array name="b33_l7_start_text">
+        <item>La carpeta {0} no existe en este ordenador. Elige otra carpeta.</item>
+        <item>No se pudo abrir la carpeta {0} en este ordenador. Elige otra carpeta.</item>
+        <item>GOAT no puede buscar {0} en un ordenador al que se llega a través de otro. Elige la carpeta por su ruta completa.</item>
+    </string-array>
+</resources>

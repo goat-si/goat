@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_l7_folder_title">Папки на %1$s</string>
+    <string name="b33_l7_folder_search">Имя папки или путь</string>
+    <string name="b33_l7_folder_path">Полный путь к папке</string>
+    <string name="b33_l7_folder_start">Начать здесь · %1$s</string>
+    <string name="b33_l7_folder_home">Домашняя папка</string>
+    <string name="b33_l7_folder_parent">Родительская папка</string>
+    <string name="b33_l7_folder_new">Новая папка</string>
+    <string name="b33_l7_folder_new_message">Новая папка будет создана в %1$s.</string>
+    <string name="b33_l7_folder_name">Имя папки</string>
+    <string name="b33_l7_folder_empty">В %1$s нет папок</string>
+    <string name="b33_l7_folder_no_match">Нет папок, соответствующих «%1$s»</string>
+    <string name="b33_l7_folder_truncated">Показаны не все папки. Введите имя, чтобы найти остальные.</string>
+    <string name="b33_l7_folder_not_listed">Этот телефон не может показать папки на %1$s. Введите полный путь к папке. Он проверяется при запуске треда.</string>
+    <string name="b33_l7_folder_retry">Повторить</string>
+    <string name="b33_l7_folder_missing">«%1$s» не существует на %2$s.</string>
+    <string name="b33_l7_folder_unreadable">Не удалось открыть «%1$s» на %2$s.</string>
+    <string name="b33_l7_folder_no_answer">%1$s не отвечает. Проверьте подключение и повторите попытку.</string>
+    <string name="b33_l7_folder_full_path">Введите полный путь, начиная с / или буквы диска, например C:\\.</string>
+    <string name="b33_l7_folder_bad_name">Это имя нельзя использовать для папки.</string>
+    <string name="b33_l7_folder_name_taken">«%1$s» уже существует.</string>
+    <string name="b33_l7_folder_not_created">Не удалось создать «%1$s».</string>
+    <string-array name="b33_l7_start_text">
+        <item>Папка {0} не существует на этом компьютере. Выберите другую папку.</item>
+        <item>Не удалось открыть папку {0} на этом компьютере. Выберите другую папку.</item>
+        <item>GOAT не может найти {0} на компьютере, доступном через другой компьютер. Выберите папку по полному пути.</item>
+    </string-array>
+</resources>

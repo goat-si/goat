@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_l7_folder_title">Pastas em %1$s</string>
+    <string name="b33_l7_folder_search">Nome ou caminho da pasta</string>
+    <string name="b33_l7_folder_path">Caminho completo da pasta</string>
+    <string name="b33_l7_folder_start">Começar aqui · %1$s</string>
+    <string name="b33_l7_folder_home">Pasta pessoal</string>
+    <string name="b33_l7_folder_parent">Pasta superior</string>
+    <string name="b33_l7_folder_new">Nova pasta</string>
+    <string name="b33_l7_folder_new_message">A nova pasta será criada em %1$s.</string>
+    <string name="b33_l7_folder_name">Nome da pasta</string>
+    <string name="b33_l7_folder_empty">Nenhuma pasta em %1$s</string>
+    <string name="b33_l7_folder_no_match">Nenhuma pasta corresponde a “%1$s”</string>
+    <string name="b33_l7_folder_truncated">Nem todas as pastas são exibidas. Digite um nome para encontrar as outras.</string>
+    <string name="b33_l7_folder_not_listed">Este celular não consegue listar as pastas de %1$s. Digite o caminho completo de uma pasta. Ele é verificado quando a conversa começa.</string>
+    <string name="b33_l7_folder_retry">Tentar novamente</string>
+    <string name="b33_l7_folder_missing">“%1$s” não existe em %2$s.</string>
+    <string name="b33_l7_folder_unreadable">Não foi possível abrir “%1$s” em %2$s.</string>
+    <string name="b33_l7_folder_no_answer">%1$s não respondeu. Verifique a conexão e tente novamente.</string>
+    <string name="b33_l7_folder_full_path">Digite o caminho completo, começando com / ou uma letra de unidade como C:\\.</string>
+    <string name="b33_l7_folder_bad_name">Este nome não pode ser usado em uma pasta.</string>
+    <string name="b33_l7_folder_name_taken">“%1$s” já existe aqui.</string>
+    <string name="b33_l7_folder_not_created">Não foi possível criar “%1$s”.</string>
+    <string-array name="b33_l7_start_text">
+        <item>A pasta {0} não existe neste computador. Escolha outra pasta.</item>
+        <item>Não foi possível abrir a pasta {0} neste computador. Escolha outra pasta.</item>
+        <item>O GOAT não consegue procurar {0} em um computador acessado por meio de outro. Escolha a pasta pelo caminho completo.</item>
+    </string-array>
+</resources>

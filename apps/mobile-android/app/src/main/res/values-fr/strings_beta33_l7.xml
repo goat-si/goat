@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_l7_folder_title">Dossiers sur %1$s</string>
+    <string name="b33_l7_folder_search">Nom ou chemin du dossier</string>
+    <string name="b33_l7_folder_path">Chemin complet du dossier</string>
+    <string name="b33_l7_folder_start">Démarrer ici · %1$s</string>
+    <string name="b33_l7_folder_home">Dossier personnel</string>
+    <string name="b33_l7_folder_parent">Dossier parent</string>
+    <string name="b33_l7_folder_new">Nouveau dossier</string>
+    <string name="b33_l7_folder_new_message">Le nouveau dossier est créé dans %1$s.</string>
+    <string name="b33_l7_folder_name">Nom du dossier</string>
+    <string name="b33_l7_folder_empty">Aucun dossier dans %1$s</string>
+    <string name="b33_l7_folder_no_match">Aucun dossier ne correspond à « %1$s »</string>
+    <string name="b33_l7_folder_truncated">Tous les dossiers ne sont pas affichés. Saisissez un nom pour trouver les autres.</string>
+    <string name="b33_l7_folder_not_listed">Ce téléphone ne peut pas afficher les dossiers de %1$s. Saisissez le chemin complet d’un dossier. Il est vérifié au démarrage du fil.</string>
+    <string name="b33_l7_folder_retry">Réessayer</string>
+    <string name="b33_l7_folder_missing">« %1$s » n’existe pas sur %2$s.</string>
+    <string name="b33_l7_folder_unreadable">Impossible d’ouvrir « %1$s » sur %2$s.</string>
+    <string name="b33_l7_folder_no_answer">%1$s n’a pas répondu. Vérifiez la connexion et réessayez.</string>
+    <string name="b33_l7_folder_full_path">Saisissez le chemin complet, en commençant par / ou une lettre de lecteur comme C:\\.</string>
+    <string name="b33_l7_folder_bad_name">Ce nom ne peut pas être utilisé pour un dossier.</string>
+    <string name="b33_l7_folder_name_taken">« %1$s » existe déjà ici.</string>
+    <string name="b33_l7_folder_not_created">Impossible de créer « %1$s ».</string>
+    <string-array name="b33_l7_start_text">
+        <item>Le dossier {0} n’existe pas sur cet ordinateur. Choisissez un autre dossier.</item>
+        <item>Impossible d’ouvrir le dossier {0} sur cet ordinateur. Choisissez un autre dossier.</item>
+        <item>GOAT ne peut pas rechercher {0} sur un ordinateur joint par l’intermédiaire d’un autre. Choisissez le dossier par son chemin complet.</item>
+    </string-array>
+</resources>

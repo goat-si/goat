@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_l7_folder_title">Ordner auf %1$s</string>
+    <string name="b33_l7_folder_search">Ordnername oder Pfad</string>
+    <string name="b33_l7_folder_path">Vollständiger Ordnerpfad</string>
+    <string name="b33_l7_folder_start">Hier starten · %1$s</string>
+    <string name="b33_l7_folder_home">Benutzerordner</string>
+    <string name="b33_l7_folder_parent">Übergeordneter Ordner</string>
+    <string name="b33_l7_folder_new">Neuer Ordner</string>
+    <string name="b33_l7_folder_new_message">Der neue Ordner wird in %1$s erstellt.</string>
+    <string name="b33_l7_folder_name">Ordnername</string>
+    <string name="b33_l7_folder_empty">Keine Ordner in %1$s</string>
+    <string name="b33_l7_folder_no_match">Kein Ordner passt zu „%1$s“</string>
+    <string name="b33_l7_folder_truncated">Nicht alle Ordner werden angezeigt. Gib einen Namen ein, um die anderen zu finden.</string>
+    <string name="b33_l7_folder_not_listed">Dieses Smartphone kann die Ordner auf %1$s nicht auflisten. Gib den vollständigen Pfad eines Ordners ein. Er wird beim Start des Threads geprüft.</string>
+    <string name="b33_l7_folder_retry">Erneut versuchen</string>
+    <string name="b33_l7_folder_missing">„%1$s“ ist auf %2$s nicht vorhanden.</string>
+    <string name="b33_l7_folder_unreadable">„%1$s“ konnte auf %2$s nicht geöffnet werden.</string>
+    <string name="b33_l7_folder_no_answer">%1$s hat nicht geantwortet. Prüfe die Verbindung und versuche es erneut.</string>
+    <string name="b33_l7_folder_full_path">Gib den vollständigen Pfad ein, beginnend mit / oder einem Laufwerksbuchstaben wie C:\\.</string>
+    <string name="b33_l7_folder_bad_name">Dieser Name kann nicht für einen Ordner verwendet werden.</string>
+    <string name="b33_l7_folder_name_taken">„%1$s“ ist hier bereits vorhanden.</string>
+    <string name="b33_l7_folder_not_created">„%1$s“ konnte nicht erstellt werden.</string>
+    <string-array name="b33_l7_start_text">
+        <item>Der Ordner {0} ist auf diesem Computer nicht vorhanden. Wähle einen anderen Ordner.</item>
+        <item>Der Ordner {0} konnte auf diesem Computer nicht geöffnet werden. Wähle einen anderen Ordner.</item>
+        <item>GOAT kann {0} auf einem Computer, der über einen anderen erreicht wird, nicht nachschlagen. Wähle den Ordner über seinen vollständigen Pfad.</item>
+    </string-array>
+</resources>

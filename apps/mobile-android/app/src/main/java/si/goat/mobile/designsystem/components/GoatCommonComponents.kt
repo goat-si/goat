@@ -69,7 +69,7 @@ import si.goat.mobile.designsystem.theme.iconMuted
  * Android deviations: a focus-ink border while focused, the whole pill focusing the editor on tap,
  * [ImeAction.Search] clearing focus on submit, a 48dp ripple clear button,
  * and exposes [placeholder] as `contentDescription` on the text field node while keeping outer
- * padding with the caller.
+ * padding with the caller. [onSubmit] also runs when the keyboard's search key is pressed.
  */
 @Composable
 fun GoatSearchField(
@@ -78,6 +78,7 @@ fun GoatSearchField(
     onQueryChange: (String) -> Unit,
     modifier: Modifier = Modifier,
     autoFocus: Boolean = false,
+    onSubmit: () -> Unit = {},
 ) {
     val colors = GoatTheme.colors
     val focusManager = LocalFocusManager.current
@@ -100,7 +101,7 @@ fun GoatSearchField(
         cursorBrush = SolidColor(colors.focus),
         // Search terms are names and paths: no autocorrect (RN WorkspaceSearchField.tsx:56-57).
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
-        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus(); onSubmit() }),
         interactionSource = interactionSource,
         modifier = modifier
             .fillMaxWidth()

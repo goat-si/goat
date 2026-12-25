@@ -211,22 +211,16 @@ fun NewTaskProjectScreen(
     }
 
     folderPromptEnvironment?.let { environmentId ->
-        val machine = catalog.environment(environmentId)?.label ?: environmentId
-        NewTaskPromptDialog(
-            title = tr("Folder path"),
-            message = tr("Enter a folder on $machine. The thread starts there."),
-            placeholder = "~/project",
-            confirmLabel = tr("Start here"),
-            onConfirm = { raw ->
-                when (val normalized = normalizeStartFolderPath(raw)) {
-                    is FolderPathResult.Valid -> selectProject(folderStartLocation(environmentId, normalized.path))
-                    is FolderPathResult.Invalid -> alert = when (normalized.problem) {
-                        FolderPathProblem.EMPTY -> NewTaskAlert(tr("Enter a folder path"), tr("The folder path cannot be empty."))
-                        FolderPathProblem.NOT_ABSOLUTE -> NewTaskAlert(tr("Enter a full folder path"), tr("Start with /, ~ or a drive letter such as C:\\."))
-                    }
-                }
-            },
+        // A computer that left the list meanwhile takes its folders along.
+        val machine = catalog.environment(environmentId) ?: return@let
+        NewTaskFolderBrowserSheet(
+            coreClient = coreClient,
+            machine = machine,
             onDismiss = { folderPromptEnvironment = null },
+            onChosen = { path ->
+                folderPromptEnvironment = null
+                selectProject(folderStartLocation(environmentId, path))
+            },
         )
     }
     alert?.let { NewTaskAlertDialog(it) { alert = null } }
