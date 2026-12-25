@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A Codex conversation that is not in GOAT 2 yet.",
+  "properties": {
+    "archived": {
+      "type": "boolean"
+    },
+    "id": {
+      "type": "string"
+    },
+    "projectKey": {
+      "description": "Absent (null) for a conversation without a project.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sizeBytes": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "updatedAt": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "title",
+    "archived",
+    "updatedAt",
+    "sizeBytes"
+  ],
+  "title": "CodexCatalogThread",
+  "type": "object"
+}

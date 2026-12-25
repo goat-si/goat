@@ -11,6 +11,7 @@
   "threadMenu.laterUpdate": "将在后续更新中提供",
   "threadMenu.markUnread": "标为未读",
   "threadMenu.markUnreadCount": "标为未读（{count}）",
+  "threadMenu.moveToProject": "移至项目…",
   "threadMenu.never": "从不",
   "threadMenu.newOnBranch": "在 {branch} 上新建线程",
   "threadMenu.path": "路径",

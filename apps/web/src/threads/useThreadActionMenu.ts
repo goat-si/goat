@@ -32,7 +32,7 @@ import { useSnoozeSettings } from "../generalSnoozePrefs";
 import { currentPalettePort, usePalettePort } from "../palette/palettePort";
 import { requestThreadRename } from "../RenameThreadDialog";
 import { hasThreadsBelow } from "../sidebar/threadCleanupStore.ts";
-import { openFinishedThreadsBelow, runThreadMenuPick, THREAD_MENU_MORE_ID, threadMenuItems, withoutThreadMenuIds } from "../sidebar/threadMenu";
+import { openFinishedThreadsBelow, openMoveToProject, runThreadMenuPick, THREAD_MENU_MORE_ID, threadMenuItems, withoutThreadMenuIds } from "../sidebar/threadMenu";
 import { installTimelineHost } from "../timeline/hostItems.ts";
 import { useNavigate } from "../npm-shims/tanstack-react-router";
 import { getClientSettings, useClientSettings } from "../hooks/useSettings";
@@ -408,6 +408,7 @@ export function useThreadActionMenu(input: {
             );
           },
           deleteFinished: () => openFinishedThreadsBelow(client, card, (message) => failureToast(webT("sidebar.menu.deleteFinished"), message)),
+          moveToProject: () => openMoveToProject(client, card, (message) => failureToast(webT("sidebar.move.failed"), message)),
           copy: (text, what) => {
             const value = text || (what === "path" ? (input.projectCwd ?? "") : "");
             if (!value) {

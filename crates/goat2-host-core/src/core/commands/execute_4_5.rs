@@ -320,6 +320,14 @@ pub(super) async fn execute_4(
             }
             Ok(thread_value(&thread_id))
         }
+        Command::SetThreadProject {
+            thread_id,
+            project_id,
+            ..
+        } => {
+            Box::pin(host.set_thread_project(&thread_id, project_id.as_ref(), None)).await?;
+            Ok(thread_value(&thread_id))
+        }
         Command::PinThread {
             thread_id,
             order_key,

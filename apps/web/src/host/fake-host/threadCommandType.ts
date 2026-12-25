@@ -14,4 +14,4 @@ export type ThreadCommandType =
   | "list_delete_receipts" | "restore_deleted_thread" | "purge_delete_receipt" | "create_project" | "update_project"
   | "delete_project" | "open_project_folder" | "regenerate_thread_title" | "rename_thread" | "archive_thread" | "clear_session" | "rewind_branch" | "switch_branch"
   | "settle_thread" | "unsettle_thread" | "snooze_thread" | "unsnooze_thread" | "set_auto_settle" | "pin_thread"
-  | "unpin_thread" | "reorder_pinned_thread" | "set_thread_parent";
+  | "unpin_thread" | "reorder_pinned_thread" | "set_thread_parent" | "set_thread_project";
