@@ -426,6 +426,7 @@ internal class LiveGoatCoreClientSurfaces :
     override fun conversationThreadFor(environmentId: String, threadId: String, requested: String?) = richContent.conversationThreadFor(environmentId, threadId, requested)
     override fun observeAwaitingUser(environmentId: String, threadId: String) = richContent.observeAwaitingUser(environmentId, threadId)
     override fun heldThreadRefs() = richContent.heldThreadRefs()
+    override fun threadsOnCodexSession(session: String) = richContent.threadsOnCodexSession(session)
 
     // ArtifactParityHost
     override fun subscribeArtifacts(environmentId: String): String? = richContent.subscribeArtifacts(environmentId)

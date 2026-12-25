@@ -51,6 +51,10 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public let updatedAt: Date?
     /// When the thread last had a message or a run, as its card says. Nil before the first one or when the card is too old to say.
     public var lastActivityAt: Date?
+    /// The session of the Codex app this thread runs on, in lower case. A `codex://threads` link names it.
+    public var codexSessionID: String?
+    /// The thread works in a worktree, so it cannot move to another project.
+    public var worksInWorktree = false
     /// When the thread was created. Nil when its card does not say.
     public var createdAt: Date?
     /// RN `threadLastPromptAt`: `max(createdAt, latestUserAuthoredMessageAt ?? latestUserMessageAt)` used
@@ -375,6 +379,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
             cardSequence: cardSequence
         )
         (copy.lastActivityAt, copy.createdAt) = (lastActivityAt, createdAt)
+        (copy.codexSessionID, copy.worksInWorktree) = (codexSessionID, worksInWorktree)
         return copy
     }
 

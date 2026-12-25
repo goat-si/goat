@@ -146,6 +146,9 @@ interface GoatRichContentHost {
      */
     fun heldThreadRefs(): List<HeldThreadRef> = emptyList()
 
+    /** The threads the phone holds that run on this session of the Codex app. */
+    fun threadsOnCodexSession(session: String): List<HeldThreadRef> = emptyList()
+
     companion object {
         private val DISCONNECTED_LINK: StateFlow<EnvironmentLinkPhase> =
             MutableStateFlow(EnvironmentLinkPhase.DISCONNECTED).asStateFlow()

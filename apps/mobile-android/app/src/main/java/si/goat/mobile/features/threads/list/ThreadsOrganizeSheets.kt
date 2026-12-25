@@ -17,6 +17,7 @@ import si.goat.mobile.features.threads.ThreadsListActionsClient
 /** What a row menu opened: the parent picker, the name of a new group, or the order of the pinned threads. */
 internal class ThreadsOrganizeState {
     var choosingParentFor by mutableStateOf<ThreadListV2Entry.ThreadRow?>(null)
+    var movingToProject by mutableStateOf<ThreadListV2Entry.ThreadRow?>(null)
     var namingGroupFor by mutableStateOf<NewGroupTarget?>(null)
     var isArranging by mutableStateOf(false)
 
@@ -26,6 +27,7 @@ internal class ThreadsOrganizeState {
     fun handle(action: ThreadRowAction, row: ThreadListV2Entry.ThreadRow, groups: ThreadsGroupsMount?, access: ThreadHostAccessSnapshot): Boolean {
         when (action) {
             ThreadRowAction.ChooseParent -> choosingParentFor = row
+            ThreadRowAction.ChooseProject -> movingToProject = row
             ThreadRowAction.ArrangePinned -> isArranging = true
             is ThreadRowAction.NewGroupWithThread -> namingGroupFor = NewGroupTarget(row, action.environmentId)
             is ThreadRowAction.MoveToGroup, is ThreadRowAction.RemoveFromGroup -> groups?.perform(action, row.thread, access)
@@ -56,6 +58,13 @@ internal fun ThreadsOrganizeSheets(
             viewModel.performRowAction(ThreadRowAction.SetParent(parentId), source)
         },
     )
+    organize.movingToProject?.let { row ->
+        val metadata = state.metadataByThreadId[row.thread.id]
+        ThreadProjectMoveSheet(
+            row, metadata?.projectId, ThreadProjectMove.blockedReason(row.thread, metadata), access, coreClient,
+            onMoved = viewModel::noteInteraction, onDismiss = { organize.movingToProject = null },
+        )
+    }
     organize.namingGroupFor?.let { target ->
         GroupTitleInputDialog(
             title = stringResource(R.string.b22_list_new_group_with_thread),

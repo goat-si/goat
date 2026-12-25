@@ -247,6 +247,7 @@ internal fun openInAppMarkdownLink(
             contextThreadId = scope.threadId,
             refs = scope.host.heldThreadRefs(),
             placeTurnThread = scope.placeTurnThread,
+            codexThreads = scope.host::threadsOnCodexSession,
         )
         if (target !is ThreadLinkTarget.Thread) {
             onThreadUnavailable(target)

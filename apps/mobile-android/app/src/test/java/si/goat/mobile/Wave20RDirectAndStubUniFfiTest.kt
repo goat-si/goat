@@ -82,7 +82,7 @@ class Wave20RDirectAndStubUniFfiTest {
         val wave20 = gradleExports("wave20")
         val wave21 = gradleExports("wave21")
         assertEquals(63, wave20.size)
-        assertEquals(55, wave21.size)
+        assertEquals(56, wave21.size)
         val rust = modules.keys.flatMap(::rustExports).map { it.marker }
         assertEquals("Every Wave 20-R export is still in Rust", emptySet<String>(), wave20.toSet() - rust.toSet())
         assertEquals("Every newer export of these modules is in the gate", emptySet<String>(), rust.toSet() - (wave20 + wave21).toSet())

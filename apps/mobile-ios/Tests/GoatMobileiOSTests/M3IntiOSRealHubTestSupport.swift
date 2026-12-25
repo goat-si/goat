@@ -638,3 +638,12 @@ final class NoOpBgTaskRunner: SuspensionBackgroundTaskRunner, @unchecked Sendabl
     func begin(name: String, expiration: @escaping @Sendable () -> Void) -> Int? { 1 }
     func end(_ taskID: Int) {}
 }
+
+extension FakeNativeClientBridge {
+    /// What a host says first on every connection. The phone asks for cards after it.
+    func sayHello(environmentID: String, socketID: String, capabilities: [String] = []) {
+        emitInboundFrame(environmentID: environmentID, socketID: socketID, rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+            "type": "phone_hello", "environmentId": environmentID, "hello": ["capabilities": capabilities],
+        ]))
+    }
+}

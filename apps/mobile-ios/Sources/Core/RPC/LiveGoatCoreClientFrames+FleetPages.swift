@@ -147,6 +147,10 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
     func supportsZeroIdle(for environmentID: String) -> Bool {
         lock.withLock { statesByEnv[environmentID]?.announced.contains(GoatFleetCardPagesCapability.zeroIdleBootstrap) ?? false }
     }
+    /// Whether the host named the capability in its last hello.
+    func announces(_ capability: String, environmentID: String) -> Bool {
+        lock.withLock { statesByEnv[environmentID]?.announced.contains(capability) ?? false }
+    }
     /// False only when the host said on this connection that it does not count groups. Without a hello its last counts stand.
     func mayCountGroups(for environmentID: String) -> Bool { !hasNegotiatedHello(for: environmentID) || supportsZeroIdle(for: environmentID) }
 
