@@ -155,6 +155,7 @@
   "pullRequestPanel.issueRefreshList": "刷新议题",
   "pullRequestPanel.issueReopen": "重新打开议题",
   "pullRequestPanel.issueRepository": "仓库",
+  "pullRequestPanel.issueRepositoryUnavailable": "此仓库目前不可用。它重新出现在列表中后即可继续，你也可以选择其他仓库。",
   "pullRequestPanel.issueSave": "保存更改",
   "pullRequestPanel.issueSearchCandidates": "搜索标签和负责人",
   "pullRequestPanel.issueTextTruncated": "文本已缩短。",

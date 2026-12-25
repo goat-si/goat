@@ -155,6 +155,7 @@
   "pullRequestPanel.issueRefreshList": "Issueを更新",
   "pullRequestPanel.issueReopen": "Issue を再オープン",
   "pullRequestPanel.issueRepository": "リポジトリ",
+  "pullRequestPanel.issueRepositoryUnavailable": "このリポジトリは現在利用できません。一覧に戻れば続けられます。別のリポジトリを選ぶこともできます。",
   "pullRequestPanel.issueSave": "変更を保存",
   "pullRequestPanel.issueSearchCandidates": "ラベルと担当者を検索",
   "pullRequestPanel.issueTextTruncated": "テキストを省略しました。",
