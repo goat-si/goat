@@ -793,7 +793,7 @@ function LocalGitActionsControl({
           if (!open) resetDialogState();
         }}
       >
-        <DialogPopup>
+        <DialogPopup className="max-w-xl">
           <DialogHeader>
             <DialogTitle>
               {dialogCopy.title}
@@ -939,7 +939,7 @@ function LocalGitActionsControl({
               </div>
             ) : null}
           </DialogPanel>
-          <DialogFooter variant="bare">
+          <DialogFooter variant="bare" className="sm:flex-wrap">
             <Button variant="outline" size="sm" onClick={resetDialogState}>
               {t("settings.archived.cancel")}
             </Button>
