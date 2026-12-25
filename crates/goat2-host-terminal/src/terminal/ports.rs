@@ -4,7 +4,9 @@
 //! descendants. A program that left both (a daemon) is not counted. Linux reads /proc, macOS asks ps and lsof for
 //! ids and ports only, never for arguments. On other systems the ports are not known.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+use std::collections::HashSet;
 use std::time::Duration;
 
 /// Ports reported for one terminal, lowest first.
@@ -12,6 +14,7 @@ const MAX_PORTS: usize = 64;
 /// A machine that cannot answer in this time has no answer.
 const LIMIT: Duration = Duration::from_secs(5);
 
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 struct Process {
     pid: u32,
     parent: u32,
@@ -20,6 +23,7 @@ struct Process {
 }
 
 /// The processes of the terminal whose first process is root.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn programs(table: &[Process], root: u32) -> HashSet<u32> {
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
     for process in table {
