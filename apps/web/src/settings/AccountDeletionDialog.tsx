@@ -1,6 +1,6 @@
 // Dedicated C4 step-by-step Account Deletion Confirmation Dialog (App Store 5.1.1(v) & Play Policy).
-// Zero useEffect hooks, zero raw hex literals (semantic tokens only), full keyboard & ARIA support.
-import { useId, useState, type CSSProperties, type KeyboardEvent } from "react";
+// Zero raw hex literals (semantic tokens only), full keyboard & ARIA support.
+import { useEffect, useEffectEvent, useId, useRef, useState, type CSSProperties } from "react";
 import { TriangleAlertIcon, XIcon } from "../solarEntry.ts";
 
 function TrashSvg() {
@@ -19,6 +19,8 @@ import {
   type DeleteAccountStep,
 } from "../auth/cloudAccountManage.ts";
 import { useWebT } from "../i18n/index.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { attachModalFocusTrap } from "../ui-state/modalFocusTrap.ts";
 import { INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import {
   INPUT_STYLE,
@@ -52,6 +54,7 @@ const DIALOG_STYLE: CSSProperties = {
   display: "flex",
   flexDirection: "column",
   gap: 14,
+  outline: "none",
 };
 const HEADER_ROW: CSSProperties = {
   display: "flex",
@@ -161,6 +164,23 @@ export function AccountDeletionDialog({
   const [typedEmail, setTypedEmail] = useState("");
   const [typedPhrase, setTypedPhrase] = useState("");
 
+  const dialog = useRef<HTMLDivElement | null>(null);
+  const onKey = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== "Escape" || isImeComposingEvent(event)) return;
+    // The Settings page closes on an Escape nobody took.
+    event.preventDefault();
+    event.stopPropagation();
+    if (!busy) onClose();
+  });
+  // oxlint-disable-next-line goat/react-effect-budget -- Escape and the keyboard belong to the open dialog.
+  useEffect(() => {
+    if (!open) return;
+    const detach = dialog.current ? attachModalFocusTrap(dialog.current) : undefined;
+    const listen = (event: KeyboardEvent) => onKey(event);
+    window.addEventListener("keydown", listen, true);
+    return () => { window.removeEventListener("keydown", listen, true); detach?.(); };
+  }, [open]);
+
   if (!open) return null;
 
   const trimmedExpectedEmail = (email ?? "").trim();
@@ -170,13 +190,6 @@ export function AccountDeletionDialog({
   const phraseMatches = typedPhrase === DELETE_ACCOUNT_CONFIRM_PHRASE;
   const canSubmit = !busy && !inFlight && acknowledged && emailMatches && phraseMatches;
   const hasActiveRuns = typeof activeRunsCount === "number" && activeRunsCount > 0;
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape" && !busy) {
-      event.stopPropagation();
-      onClose();
-    }
-  };
 
   const handleSubmit = () => {
     if (!canSubmit) return;
@@ -190,13 +203,14 @@ export function AccountDeletionDialog({
     <div
       role="presentation"
       data-account-delete-overlay=""
-      onKeyDown={handleKeyDown}
       onClick={(event) => {
         if (event.target === event.currentTarget && !busy) onClose();
       }}
       style={OVERLAY_STYLE}
     >
       <div
+        ref={dialog}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
