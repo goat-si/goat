@@ -439,7 +439,7 @@ struct OverlayCommandReducer {
     allowRestoreSameSequence = false
   }
 
-  /// Called when the 2s resting idle timer hides the overlay so a subsequent show at the same
+  /// Called when the resting idle timer (OverlayRestDelay) hides the overlay so a subsequent show at the same
   /// sequence can redraw cleanly without appearing stale.
   mutating func markIdleHidden() {
     allowRestoreSameSequence = true
@@ -816,6 +816,7 @@ final class OverlayFollowController {
   private let onSteady: () -> Void
   private let onBorder: (Bool) -> Void
   private let onIdle: () -> Void
+  private let restDelay: TimeInterval
   private var generation = 0
   private var idleGeneration = 0
   private var target: CGWindowID?
@@ -829,6 +830,7 @@ final class OverlayFollowController {
   /// `missLimit` ticks. `onSteady` runs on a tick whose frame did not change, so the caller can
   /// repair stacking without placing the panel again.
   init(
+    restDelay: TimeInterval = OverlayRestDelay.standard,
     scheduler: OverlayScheduling,
     frame: @escaping (CGWindowID) -> CGRect?,
     onFrame: @escaping (CGRect?) -> Void,
@@ -836,6 +838,7 @@ final class OverlayFollowController {
     onBorder: @escaping (Bool) -> Void,
     onIdle: @escaping () -> Void = {}
   ) {
+    self.restDelay = restDelay
     self.scheduler = scheduler
     self.frame = frame
     self.onFrame = onFrame
@@ -867,7 +870,7 @@ final class OverlayFollowController {
     if phase == .resting {
       let owner = generation
       let idleOwner = idleGeneration
-      idle = scheduler.schedule(every: 2, repeats: false) { [weak self] in
+      idle = scheduler.schedule(every: restDelay, repeats: false) { [weak self] in
         guard let self, self.generation == owner, self.idleGeneration == idleOwner,
           self.target == windowId
         else { return }
@@ -981,6 +984,31 @@ func writeAllToFileDescriptor(_ fd: Int32, data: Data) -> (ok: Bool, errorCode: 
     data,
     writeChunk: { Darwin.write(fd, $0, $1) },
     lastError: { errno })
+}
+
+/// How long a resting cursor stays parked where the agent last acted before it hides (`--rest-ms <n>` or `--rest-ms=<n>`,
+/// passed by a host whose operator set one). The value is cosmetic, so an absent, malformed, repeated or out-of-range flag
+/// means the standard delay.
+enum OverlayRestDelay {
+  static let flag = "--rest-ms"
+  static let standard: TimeInterval = 2
+  static let rangeMs = 250...10_000
+
+  static func resolve(arguments: [String]) -> TimeInterval {
+    var values: [String] = []
+    var rest = arguments.prefix { $0 != "--" }
+    while let argument = rest.popFirst() {
+      if argument == flag {
+        values.append(rest.popFirst() ?? "")
+      } else if argument.hasPrefix(flag + "=") {
+        values.append(String(argument.dropFirst(flag.count + 1)))
+      }
+    }
+    guard values.count == 1, let raw = values.first, let ms = Int(raw), String(ms) == raw, rangeMs.contains(ms) else {
+      return standard
+    }
+    return TimeInterval(ms) / 1000
+  }
 }
 
 /// Resolves the overlay/safety Unix socket descriptor passed by the host (`--overlay-fd <n>` or

@@ -49,6 +49,7 @@ export async function seedCrossPlatformRepo(
 
   await writeFile(join(repoRoot, "LICENSE"), "MIT\n");
   await writeFile(join(repoRoot, "NOTICE"), "Notice\n");
+  await writeFile(join(repoRoot, "build", "THIRD-PARTY-NOTICES.txt"), "notices\n");
   await writeFile(join(repoRoot, "apps", "desktop", "dist", "main.js"), "console.log('ok');\n");
   await writeFile(join(repoRoot, "apps", "desktop", "scripts", "pack-app-asar.ts"), "// stub\n");
   await writeFile(join(repoRoot, "apps", "web", "dist", "index.html"), "<html></html>\n");

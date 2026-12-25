@@ -261,6 +261,7 @@ final class AgentOverlay {
   /// confirmHidden fails closed as visible.
   private var everOrderedOnScreen = false
   private lazy var follow = OverlayFollowController(
+    restDelay: OverlayRestDelay.resolve(arguments: Array(CommandLine.arguments.dropFirst())),
     scheduler: OverlayTimerScheduler(),
     frame: { overlayWindowFrame($0) },
     onFrame: { [weak self] frame in
