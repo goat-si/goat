@@ -220,6 +220,34 @@ final class Build33FastRecoveryTests: XCTestCase {
         model.cancelAllTasks()
     }
 
+    /// A read from before a reconnect can be answered after the read that followed it. The next page then starts further on than the
+    /// chat reaches, and nothing may hide that lines between are missing.
+    func testAnOvertakenAnswerLeavesNoHiddenHole() {
+        let model = Build31BotHost.model(Build31SyncCalls())
+        func page(_ lines: ClosedRange<Int>) -> GoatBotChatSnapshot {
+            var page = GoatBotChatSnapshot(
+                botID: Build31BotHost.botID, chatID: Build31BotHost.chatID,
+                rows: lines.map { line in
+                    var row = GoatBotChatRow(id: "\(line)", kind: .bot, text: "\(line)", createdAt: Date(timeIntervalSince1970: Double(line)))
+                    row.origin = GoatBotRowOrigin(seq: UInt64(line))
+                    return row
+                },
+                hasMoreHistory: true, oldestSeq: UInt64(lines.lowerBound)
+            )
+            page.isWindow = true
+            page.newestSeq = UInt64(lines.upperBound)
+            return page
+        }
+        model.apply(snapshot: page(1...12))
+        model.apply(snapshot: page(10...50))
+        XCTAssertEqual(model.rows.map(\.text), (1...50).map(String.init))
+        model.apply(snapshot: page(1...12))
+        XCTAssertEqual(model.rows.map(\.text), (1...12).map(String.init))
+        model.apply(snapshot: page(44...50))
+        XCTAssertEqual(model.rows.map(\.text), (44...50).map(String.init), "Not 12 followed by 44. Scrolling up reads the rest")
+        XCTAssertTrue(model.hasOlderHistory)
+    }
+
     /// The computer works, only its page takes long. The chat keeps its connection.
     func testASlowPageOfAWorkingComputerKeepsTheConnection() async throws {
         let host = Build31BotHost()

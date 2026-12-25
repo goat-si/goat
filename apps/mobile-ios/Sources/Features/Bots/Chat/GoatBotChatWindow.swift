@@ -44,10 +44,13 @@ extension GoatBotFullViewModel {
     }
 
     /// Shows the window and notes where it starts and ends.
-    func take(window page: GoatBotChatSnapshot, rows next: [GoatBotChatRow]) {
+    func take(window page: GoatBotChatSnapshot, rows next: [GoatBotChatRow], isOlder: Bool = false) {
         guard !page.hasNoLines else { return }
         // Until the missing lines are here, what was read before them ends where it did.
-        if !page.isGapClosing, let newest = page.newestSeq { newestSeq = max(newest, newestSeq ?? 0) }
+        if !page.isGapClosing, let newest = page.newestSeq {
+            // An answer that was overtaken takes the chat back to its own last line. A page the reader asked for keeps the later rows.
+            newestSeq = isOlder ? max(newest, newestSeq ?? 0) : newest
+        }
         // Rows left out for their number are read again from the first one that stays.
         guard !replaceRows(next) else { return }
         if hasMoreHistory != page.hasMoreHistory { hasMoreHistory = page.hasMoreHistory }
