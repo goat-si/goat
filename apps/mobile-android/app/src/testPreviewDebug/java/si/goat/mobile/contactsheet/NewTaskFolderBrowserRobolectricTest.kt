@@ -152,7 +152,7 @@ class NewTaskFolderBrowserRobolectricTest {
         val client = FolderClient()
         val session = open(client, dark = false, machine = FleetClient.STUDIO)
         ui.click("Folder path")
-        ui.assertShows("This phone cannot list the folders on")
+        ui.assertShows("This phone cannot list or check the folders on")
         ui.typeInto("Full folder path", "~/app")
         ui.click("Start here · app")
         ui.assertShows("Enter the full path, starting with /")
