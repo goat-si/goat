@@ -314,6 +314,12 @@ impl Mesh {
                     client_request_id: Some("launch-board-worker".into()),
                     bot_work_kind: None,
                     attachments: None,
+                    parent_thread_id: None,
+                    job_id: None,
+                    job_key: None,
+                    session_key: None,
+                    job_title: None,
+                    agent: None,
                 },
             )
             .await;
@@ -1431,6 +1437,12 @@ async fn remote_board_join_auto_creates_missing_owner_board_and_launch_returns_b
                 client_request_id: Some("launch-auto-board-join".into()),
                 bot_work_kind: None,
                 attachments: None,
+                parent_thread_id: None,
+                job_id: None,
+                job_key: None,
+                session_key: None,
+                job_title: None,
+                agent: None,
             },
         )
         .await;
@@ -1569,6 +1581,12 @@ async fn remote_board_join_auto_creates_missing_owner_board_and_launch_returns_b
                 client_request_id: Some("launch-auto-board-enroll-2".into()),
                 bot_work_kind: None,
                 attachments: None,
+                parent_thread_id: None,
+                job_id: None,
+                job_key: None,
+                session_key: None,
+                job_title: None,
+                agent: None,
             },
         )
         .await;

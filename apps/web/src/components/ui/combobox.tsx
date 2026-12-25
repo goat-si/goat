@@ -1,5 +1,5 @@
-import { Combobox as ComboboxPrimitive } from "~/popup/base-ui/combobox.ts";
-import { ChevronsUpDownIcon, SearchIcon, XIcon } from "~/components/solar";
+import { Combobox as ComboboxPrimitive } from "~/lib/base-ui/combobox.ts";
+import { ChevronsUpDownIcon, SearchIcon, XIcon } from "~/lib/solar";
 import * as React from "react";
 
 import { cn } from "~/lib/utils";

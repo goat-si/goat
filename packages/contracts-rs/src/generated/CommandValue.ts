@@ -47,6 +47,9 @@ import type { DesktopAppsListing } from "./DesktopAppsListing.ts";
 import type { DevImportReport } from "./DevImportReport.ts";
 import type { DirectoryBrowse } from "./DirectoryBrowse.ts";
 import type { DirectoryBrowseEntry } from "./DirectoryBrowseEntry.ts";
+import type { ExternalJobActionResult } from "./ExternalJobActionResult.ts";
+import type { ExternalJobDetail } from "./ExternalJobDetail.ts";
+import type { ExternalJobListPage } from "./ExternalJobListPage.ts";
 import type { FleetUpdateApplyResult } from "./FleetUpdateApplyResult.ts";
 import type { FleetUpdateCheckResult } from "./FleetUpdateCheckResult.ts";
 import type { ForgeGithubAppStatus } from "./ForgeGithubAppStatus.ts";
@@ -817,6 +820,18 @@ sideChat?: ThreadSideChatCreateResult,
  * Result of `pre_compact_fork` / `thread.pre_compact_fork`.
  */
 preCompactFork?: PreCompactForkResult,
+/**
+ * Result of `external_job_list`.
+ */
+externalJobList?: ExternalJobListPage,
+/**
+ * Result of `external_job_detail`.
+ */
+externalJobDetail?: ExternalJobDetail,
+/**
+ * Result of `external_job_mark_read`, `external_job_stop_running` and `external_job_archive`.
+ */
+externalJobAction?: ExternalJobActionResult,
 /**
  * Result of `codex_hooks` (`list` or `update`).
  */

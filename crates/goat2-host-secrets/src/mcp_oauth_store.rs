@@ -37,6 +37,7 @@ use crate::store::{FileSecretStore, SecretStore, StoreError};
 use crate::vault::VaultError;
 use crate::vault::records::{RECORD_SUFFIX, VaultCore};
 
+mod connector_secrets;
 mod injected_key;
 mod older_version;
 mod store_lock;

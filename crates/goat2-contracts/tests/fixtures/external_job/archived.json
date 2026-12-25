@@ -1,0 +1,24 @@
+{
+  "jobId": "job_00000000000000000000000000000002",
+  "jobKey": "default",
+  "grouping": "default",
+  "title": "laptop · General",
+  "originClient": {
+    "key": "oc_00000000000000000000000000000002",
+    "label": "laptop",
+    "kind": "other",
+    "transport": "cli"
+  },
+  "createdAt": "2026-12-24T09:00:00Z",
+  "updatedAt": "2026-12-24T09:30:00Z",
+  "active": false,
+  "totalThreads": 1,
+  "runningThreads": 0,
+  "needsYouThreads": 0,
+  "doneThreads": 1,
+  "failedThreads": 0,
+  "unreadThreads": 0,
+  "prCount": 0,
+  "artifactCount": 0,
+  "archivedAt": "2026-12-24T10:00:00Z"
+}

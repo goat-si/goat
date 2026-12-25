@@ -22,6 +22,7 @@ pub const ONE_TIME_RECEIPT_TTL_MS: i64 = 60 * 60 * 1000;
 pub enum ExternalSendClassification {
     None,
     PermanentEmailDeletion,
+    /// Sending mail through Gmail or Outlook: only an approved draft.
     GmailDraftToSend,
     ExternalMessageOrInvite,
     HighRiskOneShot,
@@ -79,6 +80,56 @@ impl EffectiveEmailPayload {
     }
 }
 
+/// Argument names the approval policy reads as the recipient of a call, in this order.
+pub const TARGET_ARGUMENT_NAMES: [&str; 6] = [
+    "channel",
+    "channelId",
+    "recipient",
+    "to",
+    "fileId",
+    "calendarId",
+];
+
+/// A host name in the one form names are compared in: lower case, without the closing dot.
+pub fn normalized_host(host: &str) -> String {
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Whether a connector reads and sends Outlook mail. Teams and OneNote share Microsoft Graph's host, so any other name
+/// on that host counts as mail.
+pub fn is_outlook_source(
+    connector_id: &str,
+    upstream_url: Option<&str>,
+    catalog_preset_id: Option<&str>,
+) -> bool {
+    use crate::declarative::builtin::{ONENOTE, OUTLOOK, TEAMS};
+    let on_graph = upstream_url
+        .and_then(|u| url::Url::parse(u).ok())
+        .and_then(|u| u.host_str().map(normalized_host))
+        .is_some_and(|host| host == "graph.microsoft.com");
+    connector_id.to_ascii_lowercase().contains("outlook")
+        || catalog_preset_id == Some(OUTLOOK)
+        || (on_graph && !matches!(catalog_preset_id, Some(TEAMS | ONENOTE)))
+}
+
+/// The arguments an approved draft is sent with: its ID, and for Outlook the shared mailbox it is in. Anything else a
+/// caller added is dropped.
+pub fn draft_send_arguments(
+    connector_id: &str,
+    upstream_url: Option<&str>,
+    catalog_preset_id: Option<&str>,
+    draft_id: &str,
+    given: &Value,
+) -> Value {
+    let mut out = json!({ "draftId": draft_id });
+    if is_outlook_source(connector_id, upstream_url, catalog_preset_id)
+        && let Some(mailbox) = given.get("mailbox").filter(|m| !m.is_null())
+    {
+        out["mailbox"] = mailbox.clone();
+    }
+    out
+}
+
 /// Labels external sends, permanent email deletions, and high-risk one-shot effects fail-closed.
 pub struct ExternalSendLabeler;
 
@@ -109,7 +160,9 @@ impl ExternalSendLabeler {
             || preset == "gmail"
             || url_host == "gmailmcp.googleapis.com"
             || url_host.ends_with(".gmailmcp.googleapis.com");
+        let is_outlook = is_outlook_source(connector_id, upstream_url, catalog_preset_id);
         let is_mail = is_gmail
+            || is_outlook
             || conn.contains("mail")
             || preset.contains("mail")
             || conn == "apple-apps"
@@ -127,8 +180,8 @@ impl ExternalSendLabeler {
             return ExternalSendClassification::PermanentEmailDeletion;
         }
 
-        // 2. Gmail Draft->Send (enforced even at FullAccess, regardless of alias connector ID).
-        if is_gmail
+        // 2. Gmail and Outlook Draft->Send (enforced even at FullAccess, regardless of alias connector ID).
+        if (is_gmail || is_outlook)
             && (tool.contains("send_message")
                 || tool.contains("send_draft")
                 || tool.contains("reply_message")
@@ -411,6 +464,18 @@ impl StandingGrantStore {
             created_at_ms: now_ms,
             label,
         })
+    }
+
+    /// Drops every grant and receipt of one connector.
+    pub fn forget_connector(&self, connector_id: &str) -> Result<(), PolicyStoreError> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let before = guard.grants.len() + guard.receipts.len();
+        guard.grants.retain(|g| g.connector_id != connector_id);
+        guard.receipts.retain(|_, r| r.connector_id != connector_id);
+        if guard.grants.len() + guard.receipts.len() == before {
+            return Ok(());
+        }
+        self.persist_locked(&guard)
     }
 
     pub fn revoke_grant(&self, grant_id: &str) -> Result<bool, PolicyStoreError> {

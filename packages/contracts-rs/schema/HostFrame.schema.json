@@ -8849,6 +8849,18 @@
           "$ref": "#/$defs/DirectoryBrowseEntry",
           "description": "`create_directory`: the folder that was made, by name and full path."
         },
+        "externalJobAction": {
+          "$ref": "#/$defs/ExternalJobActionResult",
+          "description": "Result of `external_job_mark_read`, `external_job_stop_running` and `external_job_archive`."
+        },
+        "externalJobDetail": {
+          "$ref": "#/$defs/ExternalJobDetail",
+          "description": "Result of `external_job_detail`."
+        },
+        "externalJobList": {
+          "$ref": "#/$defs/ExternalJobListPage",
+          "description": "Result of `external_job_list`."
+        },
         "fleetRouting": {
           "description": "`fleet_routing`: that machine's Remote MCP Connect JSON for that step."
         },
@@ -12310,6 +12322,297 @@
         }
       ]
     },
+    "ExternalJob": {
+      "description": "One external job with its counts at the time it was served.",
+      "properties": {
+        "active": {
+          "description": "`runningThreads > 0 || needsYouThreads > 0`: the job belongs with the active work.",
+          "type": "boolean"
+        },
+        "archivedAt": {
+          "description": "When the person archived the job. A new launch into it clears this. It never hides work: a job with a\nrunning or waiting thread is active whatever this says.",
+          "type": "string"
+        },
+        "artifactCount": {
+          "description": "Artifacts the job's threads made on this machine.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "createdAt": {
+          "description": "RFC 3339 UTC.",
+          "type": "string"
+        },
+        "doneThreads": {
+          "description": "Neither running nor waiting, and the last run did not fail.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failedThreads": {
+          "description": "Neither running nor waiting, and the last run failed.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "grouping": {
+          "$ref": "#/$defs/ExternalJobGrouping"
+        },
+        "jobId": {
+          "$ref": "#/$defs/ExternalJobId"
+        },
+        "jobKey": {
+          "description": "The key that joins launches into this job, unique for one client and [Self::grouping].",
+          "type": "string"
+        },
+        "needsYouThreads": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "originClient": {
+          "$ref": "#/$defs/OriginClient"
+        },
+        "prCount": {
+          "description": "Different pull requests linked to the job's threads.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "repo": {
+          "description": "The repository, as `owner/name` or `host/owner/name`.",
+          "type": "string"
+        },
+        "runningThreads": {
+          "description": "Threads with an active or queued run. One that also needs a person counts in both.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "description": "At most [EXTERNAL_JOB_TITLE_MAX_CHARS] characters.",
+          "type": "string"
+        },
+        "totalThreads": {
+          "description": "Every thread of the job, also [Self::unavailable_threads].",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unavailableThreads": {
+          "description": "Threads on another machine whose cards this host does not hold now. They are in `totalThreads` and in no\nother count, and a detail leaves them out. Omitted when 0.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unreadThreads": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "updatedAt": {
+          "description": "RFC 3339 UTC: the last launch into the job or change to it, not its threads' activity.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "jobId",
+        "jobKey",
+        "grouping",
+        "title",
+        "originClient",
+        "createdAt",
+        "updatedAt",
+        "active",
+        "totalThreads",
+        "runningThreads",
+        "needsYouThreads",
+        "doneThreads",
+        "failedThreads",
+        "unreadThreads",
+        "prCount",
+        "artifactCount"
+      ],
+      "type": "object"
+    },
+    "ExternalJobActionFailure": {
+      "description": "A thread a job action could not change.",
+      "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "message": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ExternalJobActionResult": {
+      "description": "What `external_job_mark_read`, `external_job_stop_running` or `external_job_archive` did.",
+      "properties": {
+        "affected": {
+          "description": "Threads the action changed; for `external_job_archive`, 1 when the job changed and 0 when it already was so.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "description": "Threads it could not change. Omitted when there are none.",
+          "items": {
+            "$ref": "#/$defs/ExternalJobActionFailure"
+          },
+          "type": "array"
+        },
+        "jobId": {
+          "$ref": "#/$defs/ExternalJobId"
+        }
+      },
+      "required": [
+        "jobId",
+        "affected"
+      ],
+      "type": "object"
+    },
+    "ExternalJobDetail": {
+      "description": "One job with what its dashboard shows. A request with `completedCursor` fills only `job`,\n`completedThreads` and `completedNextCursor`.",
+      "properties": {
+        "activeThreads": {
+          "description": "Threads that run or need a person, newest activity first, at most [EXTERNAL_JOB_ACTIVE_THREADS_MAX].",
+          "items": {
+            "$ref": "#/$defs/ThreadCard"
+          },
+          "type": "array"
+        },
+        "activeTruncated": {
+          "description": "True when more threads are active than `activeThreads` holds. Omitted when false.",
+          "type": "boolean"
+        },
+        "artifacts": {
+          "description": "Artifacts on this machine, newest first, at most [EXTERNAL_JOB_LINKS_MAX].",
+          "items": {
+            "$ref": "#/$defs/ArtifactRecord"
+          },
+          "type": "array"
+        },
+        "completedNextCursor": {
+          "type": "string"
+        },
+        "completedThreads": {
+          "description": "The other threads, newest activity first, [EXTERNAL_JOB_PAGE_DEFAULT] a page.",
+          "items": {
+            "$ref": "#/$defs/ThreadCard"
+          },
+          "type": "array"
+        },
+        "job": {
+          "$ref": "#/$defs/ExternalJob"
+        },
+        "pullRequests": {
+          "description": "One entry per pull request, at most [EXTERNAL_JOB_LINKS_MAX].",
+          "items": {
+            "$ref": "#/$defs/ExternalJobPullRequest"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "job",
+        "activeThreads",
+        "completedThreads",
+        "pullRequests",
+        "artifacts"
+      ],
+      "type": "object"
+    },
+    "ExternalJobGrouping": {
+      "anyOf": [
+        {
+          "enum": [
+            "explicit",
+            "session",
+            "branch",
+            "default"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ExternalJobId": {
+      "description": "An external job's id (`job_` and 32 hex digits), made by the host that keeps it.",
+      "type": "string"
+    },
+    "ExternalJobListPage": {
+      "description": "One page of `external_job_list`.",
+      "properties": {
+        "jobs": {
+          "items": {
+            "$ref": "#/$defs/ExternalJob"
+          },
+          "type": "array"
+        },
+        "nextCursor": {
+          "type": "string"
+        },
+        "total": {
+          "description": "Every job in the asked state, on all pages.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "jobs",
+        "total"
+      ],
+      "type": "object"
+    },
+    "ExternalJobPullRequest": {
+      "description": "A pull request linked to one of a job's threads.",
+      "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "The machine the thread runs on; absent for the host that keeps the job."
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/ThreadCardPullRequest"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "pullRequest"
+      ],
+      "type": "object"
+    },
     "FallbackKind": {
       "anyOf": [
         {
@@ -13744,6 +14047,10 @@
             }
           ],
           "description": "Outcome of the last finished run, for the `failed` status after later events."
+        },
+        "lastSettledTurnId": {
+          "$ref": "#/$defs/RunId",
+          "description": "The run `lastRunOutcome` belongs to: the newest turn that finished, whatever its outcome,\nrestart settlement included. Absent-only; null is invalid; checkpoints and card files\nwritten before this field read as absent, which means unknown."
         },
         "nativeAgents": {
           "description": "Store contract (implemented by the thread-store fold, goat2 2e8997e5efd):\nnative history, keyed by (driver, subagentId). Each item.completed, including late\nitems after run.finished, updates itemId, itemOrdinal, runId, status, title, task, model,\nchildThreadId and last seq/at; firstItemId and first seq/at stay fixed. On run.finished the run's\nnon-terminal entries become interrupted.\nKeep the newest 256 by lastSeq; count evictions saturating in nativeAgentsTruncated.\nThe history lives in the in-memory fold and card.json, not the startup card index; the store\nrestores it on first touch. A checkpoint line may carry it (stores up to lane A's\ncheckpoint change) or leave it out; readers take the history from the fold, card.json or\nthread_caught_up, never from a checkpoint line, and a store that resumes from a checkpoint\nwithout it (nativeAgents, nativeAgentsTruncated and nativeAgentsFrom all absent) tracks\nfrom the next folded line (nativeAgentsFrom = that seq). Old data reads empty with\nnativeAgentsFrom absent. Tracking starts at the applied seq when first folded by the\nimplementing store, or 1 for new threads. UI history is partial if nativeAgentsFrom is\nabsent or > 1, or nativeAgentsTruncated > 0.",
@@ -22610,6 +22917,68 @@
           "enum": [
             "timed_out",
             "stream_lost"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "OriginClient": {
+      "description": "The outside client that started a thread. For display and grouping only: no field is a credential and none is\nread by an access check.",
+      "properties": {
+        "agentHint": {
+          "description": "What the client says it is: the `agent` argument, else its header, else MCP `clientInfo.name`.\nUnverified, at most [ORIGIN_AGENT_HINT_MAX_CHARS] characters.",
+          "type": "string"
+        },
+        "key": {
+          "description": "Opaque id of the client token on the host that keeps the job (`oc_` and 32 hex digits). Compare it for\nequality only. It is not the token, its id or a hash either can be recovered from.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/OriginClientKind"
+        },
+        "label": {
+          "description": "The client token's name.",
+          "type": "string"
+        },
+        "transport": {
+          "$ref": "#/$defs/OriginClientTransport"
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "kind",
+        "transport"
+      ],
+      "type": "object"
+    },
+    "OriginClientKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "claude_code",
+            "codex",
+            "cursor",
+            "gemini",
+            "opencode",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "OriginClientTransport": {
+      "anyOf": [
+        {
+          "enum": [
+            "mcp",
+            "cli"
           ],
           "type": "string"
         },
@@ -38520,6 +38889,10 @@
           "$ref": "#/$defs/ExecutionFence",
           "description": "B-08: how far this thread's runs may reach ([crate::bot_api::ExecutionFence]). Durable,\nwritten by the host with `thread.changed` when an external API call starts the thread, and\nsticky: the fold never lowers it. Absent = none."
         },
+        "externalJobId": {
+          "$ref": "#/$defs/ExternalJobId",
+          "description": "The external job ([crate::ExternalJob]) this thread belongs to, always a job of the host that serves this\ncard, also when `machine` names another machine. A client that knows `host_status.externalJobs` lists the\nthread under its job. Absent when it has none; the job may be gone, and then the thread stands alone."
+        },
         "fenced": {
           "$ref": "#/$defs/ThreadFence",
           "description": "Wire-only. Never written to card.json, a checkpoint, goat.jsonl or the card index (the\nstore strips it). The host publishes it (lane E, goat2 49a5cb333fc): after a failed log\nwrite it republishes the card at the same `cardSeq` with `fenced` set, and every later\ncards snapshot (resume and overflow catch-up included) carries it until the host restarts.\n\nContract for the host: set it only when the thread actor trips its fence after a failed\nlog write. The fence lives in memory, so a host restart clears it. Tripping writes\nnothing, so cardSeq does not move: republish the card at the same cardSeq (like the\nread-state refresh, CardUpdate::Refreshed) and include fenced in every later snapshot\nuntil restart.\n\nContract for clients: replace a card that arrives at the same cardSeq; the cards resume\ncursor stays at the last written cardSeq. While fenced is present, show the thread as\nstopped and drop its live run, queue and starting rows. The card's other fields reflect\nthe last written state."
@@ -38666,6 +39039,10 @@
             "string",
             "null"
           ]
+        },
+        "originClient": {
+          "$ref": "#/$defs/OriginClient",
+          "description": "The outside MCP client that started this thread ([crate::OriginClient]). Display only, durable, written by\nthe host with `thread.changed`. Absent for every other thread and on a card from an older host."
         },
         "parent": {
           "anyOf": [
@@ -38989,6 +39366,10 @@
           ],
           "description": "B-08: fence the thread ([crate::bot_api::ExecutionFence]). Host-written only; the fold\nraises a card's fence and never lowers it."
         },
+        "externalJobId": {
+          "$ref": "#/$defs/ExternalJobId",
+          "description": "The external job the thread was put in; the fold copies it to `ThreadCard.externalJobId`. Host-written only."
+        },
         "followUpMode": {
           "anyOf": [
             {
@@ -39062,6 +39443,10 @@
             "string",
             "null"
           ]
+        },
+        "originClient": {
+          "$ref": "#/$defs/OriginClient",
+          "description": "The outside MCP client that started the thread; the fold copies it to `ThreadCard.originClient`.\nHost-written only."
         },
         "parent": {
           "anyOf": [
@@ -44948,6 +45333,10 @@
           "description": "This host stores `settings.defaultExecutionMachine` and `BotProfile.defaultWorkMachineId`\n(#6216): `update_settings` and `update_bot` apply those fields. Clients show those\ncontrols only for a host that says so; an older host ignores the fields.",
           "type": "boolean"
         },
+        "externalJobs": {
+          "description": "This host keeps external jobs and serves `subscribe_external_jobs` and the `external_job_*` frames\n(capability [crate::EXTERNAL_JOBS_CAPABILITY]). Omitted when false, which is also what a host\nbefore it sends.",
+          "type": "boolean"
+        },
         "fleetThreadPages": {
           "description": "[crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`. Omitted when false.",
           "type": "boolean"
@@ -45760,6 +46149,63 @@
       "type": "object"
     },
     {
+      "description": "This host's external jobs, for `subscribe_external_jobs`: sent on subscribe and after a job's counts,\ntitle or state change (a burst sends one frame). Every frame replaces the one before it and holds no\nchild card.",
+      "properties": {
+        "active": {
+          "description": "Jobs with a running or waiting thread, latest launch first, at most\n[crate::EXTERNAL_JOBS_ACTIVE_MAX].",
+          "items": {
+            "$ref": "#/$defs/ExternalJob"
+          },
+          "type": "array"
+        },
+        "activeTotal": {
+          "description": "Every active job, also those `active` has no room for.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "archivedTotal": {
+          "description": "Archived jobs with nothing running or waiting (`external_job_list` with `archived`).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "changedJobIds": {
+          "description": "Jobs that changed since this subscription's last frame, or were removed: ask again for an open\n`external_job_detail` or a loaded page that shows one. Empty on a subscription's first frame, which\nsays nothing about what changed before it: ask again for everything open then.",
+          "items": {
+            "$ref": "#/$defs/ExternalJobId"
+          },
+          "type": "array"
+        },
+        "pastTotal": {
+          "description": "Jobs with nothing running or waiting and not archived (`external_job_list` with `past`).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "external_jobs",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "active",
+        "activeTotal",
+        "pastTotal",
+        "archivedTotal",
+        "changedJobIds"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef",
@@ -46327,6 +46773,10 @@
         },
         "inheritedHistory": {
           "$ref": "#/$defs/InheritedHistory"
+        },
+        "lastSettledTurnId": {
+          "$ref": "#/$defs/RunId",
+          "description": "The newest turn that finished, exactly as of `cursor` like the native history\n([crate::Fold::last_settled_turn_id]): a client that resumed from kept lines, or\ngot a truncated replay, knows it without older lines. Absent when no turn has\nfinished, when unknown, and on older hosts."
         },
         "machine": {
           "$ref": "#/$defs/MachineRef",

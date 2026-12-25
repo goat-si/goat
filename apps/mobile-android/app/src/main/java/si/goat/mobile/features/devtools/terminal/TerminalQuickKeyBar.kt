@@ -70,6 +70,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import si.goat.mobile.core.ffi.DirectTerminalErgonomicsUniFfi
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -131,32 +132,43 @@ sealed interface TerminalBarAction {
     data object Paste : TerminalBarAction
     data object Clear : TerminalBarAction
     data object Compose : TerminalBarAction
+    data object Browse : TerminalBarAction
 }
 
-/**
- * Key order of RN `buildTerminalToolbarActions` (TerminalOverlayControls.tsx:43-101). Ctrl+C is Android's own key and
- * keeps its place after tab.
- */
-fun terminalKeyBarActions(platform: TerminalHostPlatform): List<TerminalBarAction> = buildList {
-    fun send(vararg keys: TerminalQuickKey) = keys.forEach { add(TerminalBarAction.Send(it)) }
-    send(TerminalQuickKey.ARROW_UP, TerminalQuickKey.ARROW_DOWN, TerminalQuickKey.ARROW_LEFT, TerminalQuickKey.ARROW_RIGHT, TerminalQuickKey.ESCAPE)
-    if (platform == TerminalHostPlatform.MAC) {
-        add(TerminalBarAction.Modify(TerminalModifier.META, "CMD"))
-        add(TerminalBarAction.Modify(TerminalModifier.CTRL, "CTRL"))
-    } else {
-        add(TerminalBarAction.Modify(TerminalModifier.CTRL, "CTRL"))
-        add(TerminalBarAction.Modify(TerminalModifier.META, "ALT"))
-    }
-    send(TerminalQuickKey.TAB, TerminalQuickKey.CTRL_C)
-    add(TerminalBarAction.Paste)
-    add(TerminalBarAction.Clear)
-    send(
-        TerminalQuickKey.TILDE, TerminalQuickKey.PIPE, TerminalQuickKey.SLASH, TerminalQuickKey.DASH,
-        TerminalQuickKey.HOME, TerminalQuickKey.END, TerminalQuickKey.PAGE_UP, TerminalQuickKey.PAGE_DOWN,
-        TerminalQuickKey.SHIFT_TAB, TerminalQuickKey.SHIFT_LEFT,
-    )
-    add(TerminalBarAction.Compose)
+/** The bar's own name and look for each key of the shared core (terminal_ergonomics.rs), which gives their order. */
+private fun terminalBarAction(id: String): TerminalBarAction? = when (id) {
+    "up" -> TerminalQuickKey.ARROW_UP
+    "down" -> TerminalQuickKey.ARROW_DOWN
+    "left" -> TerminalQuickKey.ARROW_LEFT
+    "right" -> TerminalQuickKey.ARROW_RIGHT
+    "escape" -> TerminalQuickKey.ESCAPE
+    "tab" -> TerminalQuickKey.TAB
+    "ctrl_c" -> TerminalQuickKey.CTRL_C
+    "tilde" -> TerminalQuickKey.TILDE
+    "pipe" -> TerminalQuickKey.PIPE
+    "slash" -> TerminalQuickKey.SLASH
+    "dash" -> TerminalQuickKey.DASH
+    "home" -> TerminalQuickKey.HOME
+    "end" -> TerminalQuickKey.END
+    "page_up" -> TerminalQuickKey.PAGE_UP
+    "page_down" -> TerminalQuickKey.PAGE_DOWN
+    "shift_tab" -> TerminalQuickKey.SHIFT_TAB
+    "shift_left" -> TerminalQuickKey.SHIFT_LEFT
+    else -> null
+}?.let(TerminalBarAction::Send) ?: when (id) {
+    "cmd" -> TerminalBarAction.Modify(TerminalModifier.META, "CMD")
+    "alt" -> TerminalBarAction.Modify(TerminalModifier.META, "ALT")
+    "ctrl" -> TerminalBarAction.Modify(TerminalModifier.CTRL, "CTRL")
+    "paste" -> TerminalBarAction.Paste
+    "clear" -> TerminalBarAction.Clear
+    "compose" -> TerminalBarAction.Compose
+    "browse" -> TerminalBarAction.Browse
+    else -> null
 }
+
+/** The keys from left to right. The same on iOS. */
+fun terminalKeyBarActions(platform: TerminalHostPlatform): List<TerminalBarAction> =
+    DirectTerminalErgonomicsUniFfi.keyBar(platform == TerminalHostPlatform.MAC).mapNotNull { terminalBarAction(it.id) }
 
 /**
  * Turns edits of the hidden input field into the exact keys the PTY needs, so typing reaches the shell at once
@@ -298,6 +310,7 @@ fun TerminalQuickKeysRow(
     onPaste: () -> Unit,
     onClear: () -> Unit,
     onOpenCompose: () -> Unit,
+    onBrowse: () -> Unit,
     onDismissKeyboard: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -339,6 +352,7 @@ fun TerminalQuickKeysRow(
                         TerminalBarAction.Paste -> TerminalAccessoryKeyButton(stringResource(R.string.b25_a4_paste), stringResource(R.string.b25_a4_paste_a11y), enabled, onClick = onPaste)
                         TerminalBarAction.Clear -> TerminalAccessoryKeyButton(stringResource(R.string.b25_a4_clear), stringResource(R.string.b25_a4_clear_a11y), enabled, onClick = onClear)
                         TerminalBarAction.Compose -> TerminalAccessoryKeyButton(stringResource(R.string.b25_a4_compose), stringResource(R.string.b25_a4_compose_a11y), enabled, onClick = onOpenCompose)
+                        TerminalBarAction.Browse -> stringResource(R.string.b25_a4_browse).let { TerminalAccessoryKeyButton(it, it, enabled, onClick = onBrowse) }
                     }
                 }
             }
@@ -452,8 +466,9 @@ internal class TerminalFontSizeController(
         readStored()?.let { sizePt = TerminalFontSize.effective(it.terminalCustomFont, it.terminalFontPt) }
     }
 
-    fun step(direction: Int) {
-        val next = TerminalFontSize.step(sizePt, direction)
+    fun step(direction: Int) = set(TerminalFontSize.step(sizePt, direction))
+
+    fun set(next: Double) {
         if (next == sizePt) return
         sizePt = next
         saveJob?.cancel()

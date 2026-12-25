@@ -204,13 +204,15 @@ branch does not touch it.
 
 ### Merges for PR #7335
 
-`goat2` went on, so the branch took it in again at `abccdd52f9`, `c9e2feb783` and `039284051d`.
+`goat2` went on, so the branch took it in again at `abccdd52f9`, `c9e2feb783`, `039284051d` and `35f7f0c3a7`.
 
 - `command_receipts.rs` lost its tests to a file of their own. This change's one line moved with them.
 - `goat2` made the same cleanup of machine names in `ui_control.rs`. The table is gone again. The refusals of `goat2` moved word for word
   to `goat2-host-peer/src/client/outdated.rs`, beside the capabilities they ask about, which keeps `goat2-host-core/src` from growing.
 - The scheduler now reads the `test_gate_script` command itself, for the same reason.
 - `goat2` fixed the two `goat2-client-core` tests named above (#7337).
+- The external jobs of #7302 stop whatever a job's threads do now, so their Stop names no run. Their new store
+  (`goat2-host-ports/src/external_jobs/db.rs`) still uses a write-ahead log on shared folders: one more open gap.
 
 The independent review covers the code up to `454c6ac7dd`. What came later had no second reader: the draft step, the conflict resolutions,
 the move of the refusals, the shorter path of the gate test and a test helper without `expect`.

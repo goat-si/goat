@@ -48,6 +48,23 @@ const summary = (boardId: string): BoardUpdate => ({
   },
 });
 
+describe("a feed that joins later", () => {
+  it("opens at once on an open connection, takes its own frames and names a subscription like the others", () => {
+    const { client, sent, deliver } = setup();
+    const opened = vi.fn();
+    const taken = vi.fn((frame: HostFrame) => "subId" in frame && frame.subId === "late-1");
+    client.joinFeed((send, nextSubId) => ({
+      onOpen: () => { opened(); send({ type: "unsubscribe", subId: nextSubId("late") }); },
+      onClosed: () => {},
+      onFrame: taken,
+    }));
+    if (opened.mock.calls.length === 0) throw new Error("the feed did not open");
+    expect((sent.at(-1) as { subId: string }).subId).toMatch(/^late-\d+$/);
+    deliver({ type: "external_jobs", subId: "late-1" });
+    expect(taken).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("board watch", () => {
   it("subscribes with the resume cursor, routes updates to their board and unsubscribes once", async () => {
     const { client, sent, deliver } = setup();

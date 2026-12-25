@@ -118,6 +118,26 @@ struct TerminalKeyBar: View {
 
 }
 
+/// The text size a pinch would lead to. The accessible way to the same setting is the menu with A- and A+.
+struct TerminalPinchSizeLabel: View {
+    @Environment(\.goatPalette) private var palette
+    let size: Double
+    let theme: TerminalThemeSpec
+
+    var body: some View {
+        Text(SettingsAppearanceMath.pointsLabel(size, fractionDigits: 1))
+            .font(.system(size: 15, weight: .medium))
+            .monospacedDigit()
+            .foregroundStyle(theme.foregroundColor.color)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 36)
+            .background(theme.backgroundColor.color, in: Capsule())
+            .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
 /// RN TerminalComposeSheet.tsx:18-44,50-98 sends one bracketed paste.
 struct TerminalComposeView: View {
     @Environment(\.goatPalette) private var palette

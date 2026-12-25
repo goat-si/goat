@@ -2,7 +2,8 @@
 // panel watches. The pure transitions and resets live in @goat2/client connectionLifecycle.ts.
 import { LOST_BEFORE_ANSWER, connectionTransition, detachWatches, failPendingCommands, foldFullSyncFrame, freshThreadSubscriptions, resumeViewsAwaitingMachine, reviseThreadViews, settlePendingWaiters, startCardsSubscription, syncDeferredPanelWatches } from "../connectionLifecycle.ts";
 import { emptyState, emptyThread } from "../hostStore.ts";
-import type { HostFrame, MachineRef, ProjectCardRequest, ThreadCard } from "@goat2/contracts-rs";
+import type { ClientFrame, HostFrame, MachineRef, ProjectCardRequest, ThreadCard } from "@goat2/contracts-rs";
+import type { JoinedFeed } from "./platform.ts";
 import type { HostAccessRefusal, HostConnectionState } from "../connectionLifecycle.ts";
 import { type HostSnapshot, NO_STORAGE_CLEANUP, REMOTE_MACHINE_UNAVAILABLE } from "../clientSharedTypes.ts";
 import { HostClientForge } from "./forge.ts";
@@ -45,6 +46,7 @@ export abstract class HostClientConnection extends HostClientForge {
     if (this.snapshot.connection !== "open") return;
     const flags = this.hostFlags;
     this.projectPages.setFleetListSupport(flags.fleetThreadPages);
+    this.projectPages.foldJobs = flags.externalJobs;
     if (flags.push && !this.pushEnabled) {
       this.pushEnabled = true;
       // Desktop already batches renders per animation frame; 100 ms is the minimum host window.
@@ -110,6 +112,7 @@ export abstract class HostClientConnection extends HostClientForge {
         ...(paging >= PAGING.launches ? { launchChildren: true } : {}),
         ...(paging >= PAGING.fleetLaunches ? { crossMachineLaunchChildren: true } : {}),
         ...(paging >= PAGING.descendants ? { foldDescendants: true } : {}),
+        ...(this.projectPages.foldJobs ? { foldExternalJobs: true } : {}),
         ...(archivedPages ? { archivedPages: true } : {}),
       },
     });
@@ -119,7 +122,7 @@ export abstract class HostClientConnection extends HostClientForge {
   private resubscribeCards(paging: CardsPaging) {
     const previous = this.snapshot.state.cardsSubId;
     if (previous) this.send({ type: "unsubscribe", subId: previous });
-    const subId = `cards-${++this.subCounter}`;
+    const subId = this.nextSubId("cards");
     this.pageReads.cancel(false);
     this.pageAnswers.length = 0;
     this.setState({ ...this.snapshot.state, cardsSubId: subId, cardsCaughtUp: false });
@@ -189,7 +192,7 @@ export abstract class HostClientConnection extends HostClientForge {
   }
 
   protected readonly pageReads = new ProjectReads(
-    frame => this.send(frame), this.platform.timers, () => `project-page-${++this.subCounter}`,
+    this.sendFrame, this.platform.timers, () => this.nextSubId("project-page"),
   );
   protected readonly pageAnswers: Extract<HostFrame, { type: "card_page" }>[] = [];
   readonly projectPages = new ProjectCardPager(
@@ -253,7 +256,15 @@ export abstract class HostClientConnection extends HostClientForge {
 
   /** The feeds that follow the connection themselves: onOpen subscribes again, onClosed forgets the subscription. */
   private connectionFeeds(): ReadonlyArray<{ onOpen(): void; onClosed(): void }> {
-    return [this.phonesFeed, this.pullRequestRefreshesFeed, this.artifactsFeed, this.memoryFeed, this.fleetUsageFeed, this.attentionFeed, this.remoteProjectsFeed, this.threadGroupsFeed, this.hostStatusFeed, this.remoteSettingsFeeds];
+    return [this.phonesFeed, this.pullRequestRefreshesFeed, this.artifactsFeed, this.memoryFeed, this.fleetUsageFeed, this.attentionFeed, this.remoteProjectsFeed, this.threadGroupsFeed, this.hostStatusFeed, this.remoteSettingsFeeds, ...this.joinedFeeds];
+  }
+
+  /** Adds a feed whose code loads after the client. It opens, closes and hears frames like the client's own feeds. */
+  joinFeed<F extends JoinedFeed>(make: (send: (frame: ClientFrame) => void, nextSubId: (prefix: string) => string) => F): F {
+    const feed = make(this.sendFrame, this.nextSubId);
+    this.joinedFeeds.push(feed);
+    if (this.snapshot.connection === "open") feed.onOpen();
+    return feed;
   }
 
   protected onState(s: HostConnectionState) {
@@ -276,10 +287,10 @@ export abstract class HostClientConnection extends HostClientForge {
   private resubscribeAfterOpen(prev: HostSnapshot) {
     this.resubscribingThreads = true;
     if (prev.state.cardsCaughtUp && !prev.fromCache) this.rememberUnfencedWatched(prev.state.cards);
-    const cardsSubId = `cards-${++this.subCounter}`;
+    const cardsSubId = this.nextSubId("cards");
     // Resubscribe every watched thread from its cursor with a fresh subId (older frames become stale).
     this.resumedSubs.clear();
-    const threads = freshThreadSubscriptions(this.snapshot.state.threads, this.watched.keys(), (id) => emptyThread(id, null), () => `thread-${++this.subCounter}`);
+    const threads = freshThreadSubscriptions(this.snapshot.state.threads, this.watched.keys(), (id) => emptyThread(id, null), () => this.nextSubId("thread"));
     const state = { ...this.snapshot.state, cardsSubId, cardsCaughtUp: false, threads };
     this.setState(state);
     // The host behind this address may have changed: launch pages wait for this connection's own host_status.
@@ -292,6 +303,8 @@ export abstract class HostClientConnection extends HostClientForge {
     this.archivedRefused = false;
     const { after, fullSync } = startCardsSubscription(cardsSubId, this.snapshot.fromCache || this.projectPages.partial, state.cardCursor);
     this.fullSync = fullSync;
+    // The host behind this address may not know the field: its own host_status turns it on again.
+    this.projectPages.foldJobs = false;
     // includeRemote (R-D): remote machines' cards too; a machine-scoped cards_reset then resets that machine only
     // (store.ts). A host without remote cards ignores it and serves local cards.
     if (after === null && !this.cardsWaitForStatus) {

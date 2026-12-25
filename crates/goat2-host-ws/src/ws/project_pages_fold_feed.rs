@@ -166,7 +166,7 @@ impl ProjectFeed {
             return false;
         }
         let refs: Vec<&ThreadCard> = local_cards.iter().collect();
-        let (hidden, pages) = project_root_pages(&refs, self.order, None, family);
+        let (hidden, pages) = project_root_pages(&refs, self.order, None, family, self.fold_jobs);
         for card in &refs {
             if ordinary(card)
                 && card.project_id.is_some()
@@ -195,13 +195,15 @@ impl ProjectFeed {
         }
         let family = fleet_family_ids(&all, self.local_node_id.as_deref());
         let refs: Vec<&ThreadCard> = local_cards.iter().collect();
-        let (local_hidden, local_pages) = project_root_pages(&refs, self.order, None, &family);
+        let (local_hidden, local_pages) =
+            project_root_pages(&refs, self.order, None, &family, self.fold_jobs);
         let mut remote_hidden: HashMap<String, HashSet<ThreadId>> = HashMap::new();
         self.remote_project_pages.clear();
         for m in remote_machines.iter() {
             let node = m.cursor.node_id.clone();
             let refs: Vec<&ThreadCard> = m.changes.iter().filter_map(changed).collect();
-            let (hidden, pages) = project_root_pages(&refs, self.order, Some(&node), &family);
+            let (hidden, pages) =
+                project_root_pages(&refs, self.order, Some(&node), &family, self.fold_jobs);
             self.remote_project_pages.insert(node.clone(), pages);
             remote_hidden.insert(node, hidden);
         }
@@ -270,7 +272,8 @@ impl ProjectFeed {
         let refs: Vec<&ThreadCard> = changes.iter().filter_map(changed).collect();
         all.extend(refs.iter().map(|card| (Some(node), *card)));
         let family = fleet_family_ids(&all, self.local_node_id.as_deref());
-        let (roots, pages) = project_root_pages(&refs, self.order, Some(node), &family);
+        let (roots, pages) =
+            project_root_pages(&refs, self.order, Some(node), &family, self.fold_jobs);
         let mut revealed = Vec::new();
         if let Some(mut fold) = self.hidden.fold() {
             revealed = fold.project(&all, Some(Some(node)), omitted);

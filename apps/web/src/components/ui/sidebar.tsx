@@ -1,5 +1,5 @@
 import { usePrefersReducedMotion } from "~/hooks/usePrefersReducedMotion.ts";
-import { PanelLeftCloseIcon, PanelLeftIcon } from "~/components/solar";
+import { PanelLeftCloseIcon, PanelLeftIcon } from "~/lib/solar";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
 import { cva, type VariantProps } from "class-variance-authority";

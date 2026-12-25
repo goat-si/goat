@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// Includes the mounted route before its session list arrives (terminalMenu.ts:67-80,
 /// packages/goat2-client/src/shared/terminalLabels.ts:3-6,29-40).
@@ -71,37 +74,26 @@ public func terminalCloseCopy(labels: [String], locale: Locale = GoatL10n.active
     return (TerminalL10n.format(.closeManyTitle, locale: locale, Int64(labels.count)), TerminalL10n.format(.closeManyMessage, locale: locale, names))
 }
 
-/// RN key order, including host-specific modifiers (TerminalOverlayControls.tsx:36-69).
-public func terminalToolbarKeys(isMac: Bool) -> [String] {
-    ["↑", "↓", "←", "→", "esc"] + (isMac ? ["cmd", "ctrl"] : ["ctrl", "alt"]) +
-    ["tab", "paste", "clear", "~", "|", "/", "-", "home", "end", "pgup", "pgdn", "compose", "browse"]
-}
+/// What the bar writes on the keys of the shared core (`terminal_ergonomics.rs`), which gives their order and their bytes.
+private let terminalKeyLabels = [
+    "up": "↑", "down": "↓", "left": "←", "right": "→", "escape": "esc", "tab": "tab", "ctrl_c": "Ctrl+C",
+    "ctrl": "ctrl", "alt": "alt", "cmd": "cmd", "paste": "paste", "clear": "clear", "compose": "compose", "browse": "browse",
+    "tilde": "~", "pipe": "|", "slash": "/", "dash": "-", "home": "home", "end": "end", "page_up": "pgup", "page_down": "pgdn",
+    "shift_tab": "⇧tab", "shift_left": "⇧←",
+]
 
-/// The keys the bar shows: the base order with RN's shifted quick keys before compose (TerminalOverlayControls.tsx:73-86).
+private let terminalKeyBytes: [String: String] = Dictionary(uniqueKeysWithValues: terminalKeyBar(isMac: false).compactMap { key in
+    guard let label = terminalKeyLabels[key.id], let bytes = key.bytes else { return nil }
+    return (label, bytes)
+})
+
+/// The keys the bar shows, from left to right. The same on Android.
 public func terminalKeyBarKeys(isMac: Bool) -> [String] {
-    var keys = terminalToolbarKeys(isMac: isMac)
-    keys.insert(contentsOf: ["⇧tab", "⇧←"], at: keys.firstIndex(of: "compose") ?? keys.endIndex)
-    return keys
+    terminalKeyBar(isMac: isMac).compactMap { terminalKeyLabels[$0.id] }
 }
 
-/// The bytes a key sends, as xterm does (terminalInput.ts:18-30). A plain character sends itself.
-public func terminalKeySequence(_ key: String) -> String {
-    switch key {
-    case "↑": "\u{1b}[A"
-    case "↓": "\u{1b}[B"
-    case "→": "\u{1b}[C"
-    case "←": "\u{1b}[D"
-    case "esc": "\u{1b}"
-    case "tab": "\t"
-    case "home": "\u{1b}[H"
-    case "end": "\u{1b}[F"
-    case "pgup": "\u{1b}[5~"
-    case "pgdn": "\u{1b}[6~"
-    case "⇧tab": "\u{1b}[Z"
-    case "⇧←": "\u{1b}[1;2D"
-    default: key
-    }
-}
+/// The bytes a key sends, as xterm does. A plain character sends itself.
+public func terminalKeySequence(_ key: String) -> String { terminalKeyBytes[key] ?? key }
 
 /// RN names the two symbol keys for VoiceOver (TerminalOverlayControls.tsx:77,82).
 public func terminalKeyAccessibilityLabel(_ key: String, locale: Locale = GoatL10n.activeLocale) -> String {

@@ -4188,6 +4188,25 @@
       ],
       "type": "object"
     },
+    "ExternalJobId": {
+      "description": "An external job's id (`job_` and 32 hex digits), made by the host that keeps it.",
+      "type": "string"
+    },
+    "ExternalJobListState": {
+      "anyOf": [
+        {
+          "enum": [
+            "active",
+            "past",
+            "archived"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "FleetRoutingRequest": {
       "description": "One Fleet > Routing step on the machine named by the frame.",
       "oneOf": [
@@ -7283,6 +7302,10 @@
               "description": "Also hold back finished subagents and quiet launched threads whose descendants are all\nquiet ([DESCENDANT_PAGES_CAPABILITY]). Implies `crossMachineLaunchChildren`. Running and\nwaiting threads, unread failures and everything above them are always sent. Omitted when false.",
               "type": "boolean"
             },
+            "foldExternalJobs": {
+              "description": "Leave quiet threads of an external job ([crate::ThreadCard::external_job_id]) out of the first answer and its\ncounts: the client lists them under their job. Send it only to a host with `host_status.externalJobs`: an\nolder host refuses the field. Omitted when false.",
+              "type": "boolean"
+            },
             "kind": {
               "const": "initial",
               "type": "string"
@@ -7315,6 +7338,10 @@
                 "string",
                 "null"
               ]
+            },
+            "foldExternalJobs": {
+              "description": "Leave quiet threads of an external job ([crate::ThreadCard::external_job_id]) out of the page and its\ncounts: the client lists them under their job. Send it only to a host with `host_status.externalJobs`: an\nolder host refuses the field. Omitted when false.",
+              "type": "boolean"
             },
             "kind": {
               "const": "next",
@@ -19674,6 +19701,181 @@
       "required": [
         "type",
         "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Subscribe to this host's external jobs (host status `externalJobs`): `external_jobs` now, then again after\neach change.",
+      "properties": {
+        "subId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_external_jobs",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "One page of this host's external jobs, latest launch first. Answer: `value.externalJobList`.",
+      "properties": {
+        "cursor": {
+          "type": "string"
+        },
+        "limit": {
+          "description": "1..=[crate::EXTERNAL_JOB_PAGE_MAX]; absent means [crate::EXTERNAL_JOB_PAGE_DEFAULT].",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/ExternalJobListState"
+        },
+        "type": {
+          "const": "external_job_list",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "state"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "One external job with its threads, pull requests and artifacts. `completedCursor` asks for the next page of\ncompleted threads only. Answer: `value.externalJobDetail`, or `job_not_found`.",
+      "properties": {
+        "completedCursor": {
+          "type": "string"
+        },
+        "jobId": {
+          "$ref": "#/$defs/ExternalJobId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "external_job_detail",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "jobId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Mark every thread of an external job read, on whichever machine each runs. Answer: `value.externalJobAction`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "jobId": {
+          "$ref": "#/$defs/ExternalJobId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "external_job_mark_read",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "jobId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Stop the current run of every running thread of an external job, as `stop_thread` does for each. Answer:\n`value.externalJobAction`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "jobId": {
+          "$ref": "#/$defs/ExternalJobId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "external_job_stop_running",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "jobId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Archive an external job or bring it back. Its threads are not archived. Answer: `value.externalJobAction`.",
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "jobId": {
+          "$ref": "#/$defs/ExternalJobId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "external_job_archive",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "jobId",
+        "archived"
       ],
       "type": "object"
     },
