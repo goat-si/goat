@@ -255,7 +255,7 @@ internal class LiveThreadOpenLoader(
         return Outcome(isFresh = true, olderBefore = page.oldestSeq?.takeIf { page.hasMore && it > 1L && !keptOlder })
     }
 
-    private fun fail(scoped: HostScopedThreadId, failure: CoreValueResult.Failure) {
+    private fun fail(scoped: HostScopedThreadId, failure: CoreValueResult.Failure, retries: Boolean = true) {
         val connected = sync.isMachineConnected(scoped.environmentId)
         val problem = problemOf(failure, connected)
         ThreadOpenStore.failed(scoped.compositeId, problem, failure.message)
@@ -264,7 +264,7 @@ internal class LiveThreadOpenLoader(
             // Only the connection says whether the computer is offline. A slow answer does not.
             current.copy(isOffline = !connected, loadError = if (isEmpty && connected) failure.message else current.loadError)
         }
-        runtime?.threadRetry?.failed(scoped, problem)
+        if (retries) runtime?.threadRetry?.failed(scoped, problem)
     }
 
     private suspend fun fillOlder(scoped: HostScopedThreadId, before: Long) {
@@ -320,7 +320,9 @@ internal class LiveThreadOpenLoader(
                     // It stays open and says so. A refresh, or the next time the thread is followed, reads it again.
                     hole.isLeft = true
                     if (coverage.isOpen(key, hole)) sync.markGaps(key, hole, isStuck = true)
-                    if (coverage.isOpen(key, hole)) fail(scoped, result as? CoreValueResult.Failure ?: CoreValueResult.Failure("read_page answer"))
+                    // Not by itself: the newest page would arrive, find the same lines missing and start all of this again without end.
+                    val failure = result as? CoreValueResult.Failure ?: CoreValueResult.Failure("read_page answer")
+                    if (coverage.isOpen(key, hole)) fail(scoped, failure, retries = false)
                     return
                 }
                 delay(1_000L * failures)

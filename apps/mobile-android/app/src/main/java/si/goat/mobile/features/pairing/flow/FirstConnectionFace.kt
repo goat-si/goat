@@ -187,7 +187,8 @@ internal fun FirstConnectionHero(state: PairingRouteUiState, isUsingPage: Boolea
     }
 }
 
-private const val GOAT_DOWNLOAD_URL = "https://trygoat.ai/download/"
+/** Opens on the apps for computers. Without the query the page offers an Android phone an APK of the app it already has. */
+private const val GOAT_DOWNLOAD_URL = "https://trygoat.ai/download/?os=mac"
 
 /**
  * For someone who has no computer to connect yet: where to get GOAT for one, and the demo when the app has one. It stays below the

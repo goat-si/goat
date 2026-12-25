@@ -169,6 +169,26 @@ class Beta33ThreadHistoryGapTest : Beta22ThreadSteerSyncHarness() {
         assertEquals(0, client.now().gaps.size)
     }
 
+    /** The newest page arrives each time, so a reload by itself would find the same gap and ask for it again without end. */
+    @Test
+    fun aGapThatCannotBeReadIsNotAskedForForever() = open { bridge, client ->
+        loaded(bridge)
+        val controller = ThreadFeedController(thread, client, backgroundScope)
+        client.runtime.screenThreads[thread] = true
+        refresh(bridge, page(1_171..1_200))
+        val before = bridge.reads().size
+        repeat(600) {
+            for (read in bridge.reads().filter { it.requestId !in answered }) {
+                if (read.before() > 1_000_000L) bridge.answer(read, page(1_171..1_200)) else bridge.refuse(read, "internal_error")
+            }
+            advanceTimeBy(1_000)
+            runCurrent()
+        }
+        assertTrue("${bridge.reads().size - before} reads in ten minutes", bridge.reads().size - before <= 6)
+        assertTrue("The row stays and says so", controller.uiState.value.rows.any { "history-gap" in it.key })
+        assertEquals((1_200 downTo 1_171).map { "Line $it" }, client.texts().take(30))
+    }
+
     @Test
     fun aLineTheComputerCannotReadDoesNotEndAGap() = open { bridge, client ->
         loaded(bridge)

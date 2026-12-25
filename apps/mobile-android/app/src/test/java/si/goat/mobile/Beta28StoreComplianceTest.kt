@@ -53,6 +53,7 @@ import si.goat.mobile.features.settings.pages.SettingsActionEffect
 import si.goat.mobile.features.settings.pages.SettingsControl
 import si.goat.mobile.features.settings.pages.SettingsPageUi
 import si.goat.mobile.features.settings.pages.SettingsPages
+import si.goat.mobile.features.threads.ReportAiOutputHost
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.detail.ThreadControlCoordinator
@@ -271,9 +272,11 @@ class Beta28StoreComplianceTest {
     @Test
     fun anAnswerOfABotCanBeReported() {
         screen({
-            GoatBotProseRow(
-                text = "Hi", botName = "GOAT", tone = GoatBotBotTone.REPLY, proactive = false, position = GoatBotGroupPosition.SINGLE, entryId = "b1",
-            )
+            ReportAiOutputHost {
+                GoatBotProseRow(
+                    text = "Hi", botName = "GOAT", tone = GoatBotBotTone.REPLY, proactive = false, position = GoatBotGroupPosition.SINGLE, entryId = "b1",
+                )
+            }
         }) {
             accessibilityAction(REPORT)
             assertTrue("${texts()}", has(INTRO))

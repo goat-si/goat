@@ -56,7 +56,7 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.richcontent.selection.LocalMessageQuote
 import si.goat.mobile.features.richcontent.selection.MessageSelectionContainer
-import si.goat.mobile.features.threads.ReportAiOutputDialog
+import si.goat.mobile.features.threads.LocalAiReportOpener
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -144,7 +144,7 @@ internal fun GoatBotProseRow(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var selectTextOpen by remember(entryId, text) { mutableStateOf(false) }
-    var isReporting by remember(entryId) { mutableStateOf(false) }
+    val openReport = LocalAiReportOpener.current
     val messageActions = remember(text, isStreaming, canQuote, onQuote) {
         GoatBotMessageActionsResolver.actionsForBotMessage(
             text = text,
@@ -169,7 +169,7 @@ internal fun GoatBotProseRow(
                 }
             }
             GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(GoatBotMessageActionsResolver.quoteExcerpt(InlineMarkScanner.strip(text)))
-            GoatBotMessageActionKind.REPORT -> isReporting = true
+            GoatBotMessageActionKind.REPORT -> openReport()
             else -> Unit
         }
     }
@@ -179,7 +179,6 @@ internal fun GoatBotProseRow(
             onDismiss = { selectTextOpen = false },
         )
     }
-    if (isReporting) ReportAiOutputDialog(onDismiss = { isReporting = false })
     val spokenActions = messageActions.map { it to stringResource(it.label) }
     val quote = onQuote.takeIf { canQuote && !isStreaming }
     val showsTime = !isStreaming &&

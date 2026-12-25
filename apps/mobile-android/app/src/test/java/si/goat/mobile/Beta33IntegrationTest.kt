@@ -1,9 +1,16 @@
 package si.goat.mobile
 
 import android.app.Application
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import java.io.ByteArrayInputStream
@@ -31,6 +38,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -56,7 +64,9 @@ import si.goat.mobile.features.threads.AiReportSender
 import si.goat.mobile.features.threads.AiReportServer
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.LocalAiReportOpener
 import si.goat.mobile.features.threads.MAX_AI_REPORT_DETAILS
+import si.goat.mobile.features.threads.ReportAiOutputHost
 import si.goat.mobile.features.threads.ReportAiOutputSheet
 import si.goat.mobile.features.threads.aiReportProvider
 
@@ -168,7 +178,7 @@ class Beta33IntegrationTest {
             click("I agree to share this report with the GOAT team.")
             click("Send report")
             assertTrue("${texts()}", has("The report was not sent. Try again, or send it by email."))
-            save("report-failed")
+            click("Something else")
             click("Send report")
             assertEquals("A retry counts once", inbox.reports[0], inbox.reports[1])
 
@@ -183,7 +193,6 @@ class Beta33IntegrationTest {
             inbox.works = true
             click("Send report")
             assertTrue("${texts()}", has("Thank you. GOAT received your report.") && !has("Send report"))
-            save("report-sent")
             assertNotEquals(inbox.reports[1].clientReportId, inbox.reports[2].clientReportId)
             assertEquals(AiReportReason.MISLEADING, inbox.reports[2].reason)
         }
@@ -195,7 +204,35 @@ class Beta33IntegrationTest {
         click("I agree to share this report with the GOAT team.")
         click("Send report")
         click("Send by email")
-        assertTrue("${texts()}", texts().any { AI_REPORT_EMAIL in it } && has("Copy report"))
+        assertTrue("${texts()}", texts().any { AI_REPORT_EMAIL in it })
+        click("Copy report")
+        assertTrue(has("Report copied"))
+        val clipboard = RuntimeEnvironment.getApplication().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        assertEquals(
+            "Report AI output\nReason: Something else\nAI provider: Claude\nGOAT for Android ${BuildConfig.VERSION_NAME}",
+            clipboard.primaryClip!!.getItemAt(0).text.toString(),
+        )
+    }
+
+    /** New messages push a reply out of the list while somebody writes about it. */
+    @Test
+    fun aReportOutlivesTheRowItWasOpenedFrom() {
+        var isRowThere by mutableStateOf(true)
+        val screen = Beta25TestScreen {
+            GoatNativeTheme { ReportAiOutputHost { if (isRowThere) Text("Reply", Modifier.clickable(onClick = LocalAiReportOpener.current)) } }
+        }
+        try {
+            screen.click("Reply")
+            screen.click("Something else")
+            screen.type("My words")
+            isRowThere = false
+            screen.settle()
+            assertFalse(screen.has("Reply"))
+            assertTrue("${screen.texts()}", "Something else" in screen.chosenRows())
+            assertFalse("The words are still there", screen.has("Optional. Describe the problem."))
+        } finally {
+            screen.close()
+        }
     }
 
     @Test
@@ -209,6 +246,28 @@ class Beta33IntegrationTest {
             answer.complete(true)
             settle()
             assertTrue(has("Thank you. GOAT received your report."))
+        }
+    }
+
+    @Test
+    fun rendersTheReportInLightAndDark() {
+        assumeTrue("set AND_B31_RENDER_DIR to write the renders", !System.getenv("AND_B31_RENDER_DIR").isNullOrBlank())
+        for (look in listOf("notnight", "night")) {
+            RuntimeEnvironment.setQualifiers("+$look")
+            sheet(Inbox(works = false), {}) {
+                click("False or misleading")
+                type("It names a file that does not exist.")
+                click("I agree to share this report with the GOAT team.")
+                save("report-form-$look")
+                click("Send report")
+                save("report-failed-$look")
+            }
+            sheet(Inbox(works = true), {}) {
+                click("False or misleading")
+                click("I agree to share this report with the GOAT team.")
+                click("Send report")
+                save("report-sent-$look")
+            }
         }
     }
 
@@ -240,7 +299,7 @@ class Beta33IntegrationTest {
             }
             try {
                 screen.click("Get GOAT for your computer")
-                assertEquals(listOf("https://trygoat.ai/download/"), opened)
+                assertEquals(listOf("https://trygoat.ai/download/?os=mac"), opened)
                 assertEquals(hasDemo, screen.has("Explore demo"))
                 assertEquals(hasDemo, screen.has("Look around with sample data. No computer needed."))
             } finally {

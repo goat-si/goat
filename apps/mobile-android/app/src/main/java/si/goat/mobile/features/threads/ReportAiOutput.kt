@@ -25,12 +25,14 @@ import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -75,6 +77,17 @@ private fun mailLink(subject: String, body: String): String =
 
 private enum class ReportPhase { WRITING, SENDING, FAILED, SENT, COPYING }
 
+/** Opens a report from a row of a [ReportAiOutputHost]. The report is not part of the row, which goes when the chat scrolls on. */
+internal val LocalAiReportOpener = staticCompositionLocalOf<() -> Unit> { { error("No ReportAiOutputHost") } }
+
+@Composable
+internal fun ReportAiOutputHost(content: @Composable () -> Unit) {
+    var isReporting by rememberSaveable { mutableStateOf(false) }
+    val open = remember { { isReporting = true } }
+    CompositionLocalProvider(LocalAiReportOpener provides open, content = content)
+    if (isReporting) ReportAiOutputDialog(onDismiss = { isReporting = false })
+}
+
 /** The name the message menus know it by. */
 @Composable
 internal fun ReportAiOutputDialog(onDismiss: () -> Unit) {
@@ -96,14 +109,21 @@ internal fun ReportAiOutputSheet(provider: String?, onDismiss: () -> Unit, sende
     var agrees by rememberSaveable { mutableStateOf(false) }
     var phase by rememberSaveable { mutableStateOf(ReportPhase.WRITING) }
     var reportId by rememberSaveable { mutableStateOf(AiOutputReport.newId()) }
+    /** What was sent under [reportId]. */
+    var tried by rememberSaveable { mutableStateOf("") }
     val context = LocalContext.current
     val mail = LocalUriHandler.current
     val chosen = reason
-    // The server answers a known id with the first report, so changed words need a new one.
     fun edit(change: () -> Unit) {
         change()
-        reportId = AiOutputReport.newId()
         phase = ReportPhase.WRITING
+    }
+    // The server answers a known id with the first report, so changed words need a new one.
+    fun send(about: AiReportReason) {
+        val words = "${about.wire} ${reportNote(details)}"
+        if (tried.isNotEmpty() && tried != words) reportId = AiOutputReport.newId()
+        tried = words
+        phase = ReportPhase.SENDING
     }
     // A phone that is turned meanwhile sends the same report again, and it counts once.
     LaunchedEffect(phase) {
@@ -132,7 +152,7 @@ internal fun ReportAiOutputSheet(provider: String?, onDismiss: () -> Unit, sende
                     details = details, onDetails = { edit { details = it.takeCodePoints(MAX_AI_REPORT_DETAILS) } },
                     agrees = agrees, onAgrees = { agrees = it },
                     onCancel = onDismiss,
-                    onSend = { if (chosen != null && agrees) phase = ReportPhase.SENDING },
+                    onSend = { if (chosen != null && agrees) send(chosen) },
                     onMail = {
                         if (chosen != null) {
                             val link = mailLink(context.getString(R.string.b28_report_action), aiReportText(context, chosen, details, provider))

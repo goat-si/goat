@@ -499,6 +499,28 @@ class Beta33FastRecoveryTest {
         assertTrue(download.await().isFailure)
     }
 
+    /** The computer makes the picture or video whatever happens to the connection, and the answer comes on a way of its own. */
+    @Test
+    fun aMediaStudioJobOutlivesItsConnectionAndIsNoUpload() = runTest {
+        val host = PersistedPairedHost(HUB, "Mac", "node", "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=", "dev", listOf("wss://relay.example"), emptyList(), ConnectionRouteKind.PEN_RELAY)
+        var socket = "one"
+        var tracked = 0
+        val answer = CompletableDeferred<JSONObject>()
+        val http = LivePenHttp(
+            PenChannel.DEV, { host }, { PenPhoneIdentityRecord("phone", "", "", "key") }, { socket }, UnconfinedTestDispatcher(testScheduler),
+            transfers = { _, _, _, transfer -> tracked += 1; transfer() }, execute = { _, _ -> answer.await() },
+        )
+        val video = async { runCatching { http.post(HUB, "/api/media-gen/generate-video", "application/json", ByteArray(2)) } }
+        val upload = async { runCatching { http.post(HUB, "/api/media-gen/inputs", "image/png", ByteArray(2)) } }
+        runCurrent()
+        assertEquals("Only the upload holds back a check of the connection", 1, tracked)
+        socket = "two"
+        answer.complete(JSONObject().put("status", 200).put("body", "{}"))
+        runCurrent()
+        assertEquals(200, video.await().getOrThrow().first)
+        assertTrue("An upload belongs to its connection", upload.await().isFailure)
+    }
+
     // ---- Harness ----
 
     private fun phone(body: suspend TestScope.(Phone) -> Unit) = runTest(UnconfinedTestDispatcher()) {

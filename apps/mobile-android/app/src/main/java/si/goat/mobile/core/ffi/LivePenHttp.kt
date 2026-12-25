@@ -384,16 +384,20 @@ internal class LivePenHttp private constructor(
                 check(id.isNotBlank() && host.environmentId == id)
                 val request = buildNodeRequestJson(host, path, configure)
                 check(socket == socketFor(id) && host == hostFor(id))
+                val isJob = isGeneration(path)
                 val result = checkNotNull(
                     withTimeoutOrNull(requestTimeoutMs(path) + TIMEOUT_MARGIN_MS) {
                         val transfer: suspend () -> JSONObject = { execute?.invoke(request, body) ?: defaultService.execute(request, body) }
+                        // Minutes of waiting for a picture or video are no upload that a check of the connection has to make room for.
+                        if (isJob) return@withTimeoutOrNull transfer()
                         // Its result would be thrown away below, and whoever wants the same file next would wait behind it.
                         transfers.track(id, socket, body != null) {
                             if (body == null) whileConnected({ socketFor(id) == socket }, transfer) else transfer()
                         }
                     },
                 )
-                check(socket == socketFor(id) && host == hostFor(id))
+                // The computer finishes a job whatever happens to the connection, and the answer comes on a way of its own.
+                check((isJob || socket == socketFor(id)) && host == hostFor(id))
                 result
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -425,8 +429,9 @@ internal class LivePenHttp private constructor(
         private val GENERATION_PATHS = setOf("/api/media-gen/generate-image", "/api/media-gen/edit-image", "/api/media-gen/generate-video")
 
         /** A computer answers a Media Studio job only once the picture or video is made. */
-        internal fun requestTimeoutMs(path: String): Long =
-            if (path.substringBefore('?') in GENERATION_PATHS) GENERATION_TIMEOUT_MS else REQUEST_TIMEOUT_MS
+        internal fun requestTimeoutMs(path: String): Long = if (isGeneration(path)) GENERATION_TIMEOUT_MS else REQUEST_TIMEOUT_MS
+
+        private fun isGeneration(path: String): Boolean = path.substringBefore('?') in GENERATION_PATHS
 
         const val MAX_AVATAR_BYTES = 5 * 1024 * 1024
         const val MAX_JSON_BYTES = 16L * 1024L * 1024L
