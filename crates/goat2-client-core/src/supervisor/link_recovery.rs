@@ -494,7 +494,12 @@ impl ConnectionSupervisor {
                 *last_activity_at_ms = (*last_activity_at_ms).max(last_byte_ms);
             }
             if let Some(probe) = &mut entry.probe {
+                let was_over = probe.has_run_out(now_ms);
                 probe.on_progress(last_byte_ms, uplink_busy, now_ms);
+                if !was_over && probe.has_run_out(now_ms) {
+                    // A tick at this deadline did not know it yet.
+                    self.ticked_at_ms = None;
+                }
             }
         }
         SocketEventDisposition::Applied

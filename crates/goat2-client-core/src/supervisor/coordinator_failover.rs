@@ -466,6 +466,8 @@ impl ConnectionSupervisor {
             self.governor
                 .set_home_host(next.active_hub_id.clone(), &mut effects);
             self.absorb_effects(effects);
+            // The new Hub may have waited for a slot, and has one now.
+            self.ticked_at_ms = None;
             self.syncing_hub_failover = prev_syncing;
             if next.failed_over && next.active_hub_id.is_some() {
                 self.failovers_triggered = self.failovers_triggered.saturating_add(1);

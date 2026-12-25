@@ -371,3 +371,44 @@ async fn a_check_during_a_check_waits_for_an_answer_to_its_own_ping() {
         }
     }
 }
+
+/// One slow host asked every link with a long wait, then a wake asks with a short one: that one counts from its own ping.
+#[tokio::test(start_paused = true)]
+async fn a_short_check_that_joins_a_long_one_gets_its_whole_time() {
+    for (recovers, ends_at) in [(true, None), (false, Some(7_500))] {
+        let liveness = Liveness::new(clock());
+        liveness.set_mode(LivenessMode::Foreground);
+        let mut l = running(&liveness, NO_DELAY).await;
+        l.peer.answers.store(false, Ordering::Relaxed);
+        liveness.probe(PROBE_ANSWER_CAUTIOUS);
+        pass(secs(4)).await;
+        // The network comes back right when the second check starts.
+        l.peer.answers.store(recovers, Ordering::Relaxed);
+        liveness.probe(PROBE_ANSWER_MIN);
+        let ended = l.ends_before(secs(9)).await.map(|(at, _)| at.as_millis());
+        assert_eq!(ended, ends_at, "recovers: {recovers}");
+    }
+    // The long one keeps its end.
+    let liveness = Liveness::new(clock());
+    liveness.set_mode(LivenessMode::Foreground);
+    let mut l = running(&liveness, NO_DELAY).await;
+    l.peer.answers.store(false, Ordering::Relaxed);
+    liveness.probe(PROBE_ANSWER_CAUTIOUS);
+    pass(secs(9)).await;
+    liveness.probe(PROBE_ANSWER_MIN);
+    let (at, _) = l.ends_before(secs(60)).await.expect("ends");
+    assert_eq!(at.as_secs(), 10);
+}
+
+/// The writer may still hold the signal of a check when the app already left the front.
+#[tokio::test(start_paused = true)]
+async fn no_check_begins_once_the_app_left_the_front() {
+    let liveness = Liveness::new(clock());
+    let stats = LinkStats::new();
+    stats.follow_check(&liveness, 1, PROBE_ANSWER_MIN, 0);
+    stats.check_after_sleep(&liveness);
+    assert_eq!(stats.snapshot().probing_ms, None);
+    liveness.set_mode(LivenessMode::Foreground);
+    stats.follow_check(&liveness, 1, PROBE_ANSWER_MIN, 0);
+    assert_eq!(stats.snapshot().probing_ms, Some(0));
+}

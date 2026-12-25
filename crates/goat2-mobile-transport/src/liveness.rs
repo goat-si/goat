@@ -225,6 +225,8 @@ struct Check {
     answer_min: Duration,
     /// How often the wait doubles, as known at the start: links of one check must not lengthen each other's wait.
     doublings: u32,
+    /// A check with a shorter wait joined: when its own ping was written, and that wait. The earlier end holds.
+    joined: Option<(Option<Instant>, Duration)>,
     /// An older ping still waited then: the next pong may belong to that one.
     older_ping: bool,
 }
@@ -310,9 +312,14 @@ impl LinkStats {
             st.ping_written_at = Some(now);
             st.since_ping = 0;
         }
-        if let Some(check) = st.check.as_mut().filter(|c| c.written.is_none()) {
-            check.written = Some(now);
-            check.older_ping |= older_ping;
+        if let Some(check) = &mut st.check {
+            if check.written.is_none() {
+                check.written = Some(now);
+                check.older_ping |= older_ping;
+            }
+            if let Some((written @ None, _)) = &mut check.joined {
+                *written = Some(now);
+            }
             drop(st);
             self.recheck.notify_one();
         }
@@ -345,10 +352,13 @@ impl LinkStats {
 impl StatsState {
     fn begin_check(&mut self, answer_min: Duration, doublings: u32) {
         match &mut self.check {
-            // The running check keeps its start; the shorter wait holds. Its ping is an older one now: the path may have
-            // changed since.
+            // The running check keeps its end, unless a shorter wait from the new ping ends before. Its ping is an older
+            // one now: the path may have changed since.
             Some(check) => {
-                check.answer_min = check.answer_min.min(answer_min);
+                let shortest = check.joined.map_or(check.answer_min, |(_, wait)| wait);
+                if answer_min < shortest {
+                    check.joined = Some((None, answer_min));
+                }
                 check.older_ping = true;
             }
             None => {
@@ -357,6 +367,7 @@ impl StatsState {
                     written: None,
                     answer_min,
                     doublings,
+                    joined: None,
                     older_ping: false,
                 });
             }
@@ -582,14 +593,21 @@ impl Watchdog {
         let Some((check, written)) = st.check.and_then(|c| Some((c, c.written?))) else {
             return silent;
         };
-        let answer = if busy {
-            UPLINK_BUSY_ANSWER
-        } else {
-            let measured = Duration::from_millis(st.smoothed_x8.map_or(0, |v| v / 8) * 3)
-                .clamp(PROBE_ANSWER_MIN, PROBE_ANSWER_MAX);
-            (measured.max(check.answer_min) * (1 << check.doublings)).min(PROBE_ANSWER_REPEATED_MAX)
+        let end = |written: Instant, answer_min: Duration| {
+            let answer = if busy {
+                UPLINK_BUSY_ANSWER
+            } else {
+                let measured = Duration::from_millis(st.smoothed_x8.map_or(0, |v| v / 8) * 3)
+                    .clamp(PROBE_ANSWER_MIN, PROBE_ANSWER_MAX);
+                (measured.max(answer_min) * (1 << check.doublings)).min(PROBE_ANSWER_REPEATED_MAX)
+            };
+            written.max(st.last_inbound) + answer
         };
-        silent.min(written.max(st.last_inbound) + answer)
+        let own = silent.min(end(written, check.answer_min));
+        match check.joined {
+            Some((Some(written), answer_min)) => own.min(end(written, answer_min)),
+            _ => own,
+        }
     }
 }
 

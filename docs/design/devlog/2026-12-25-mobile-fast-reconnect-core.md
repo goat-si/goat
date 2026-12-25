@@ -172,7 +172,7 @@ record FfiPenSocketLinkHealth { socket_id: String, generation: u64, path: PenPat
 Contract for the apps: `now_ms` is the same clock as for every other method of the handle. `on_foreground_wake` also sets the lifecycle to
 Active. `on_network_path_change` is called when a usable path exists; it sets connectivity Online, forgets relay winners, retires all
 tunnels and closes idle HTTP sessions. Both queue commands: call `take_commands` after them. A timer at `next_deadline_ms` calls `tick`; without that
-timer the short timeouts cannot fire on time. 
+timer the short timeouts cannot fire on time.
 `pen_forget_paths` and `note_network_changed` on the hint cache stay valid.
 
 ## File map
@@ -251,7 +251,7 @@ Found while building, each with a test that failed first:
   the handshake is complete, so the fake does now too.
 
 ## Code review (2026-12-26)
-Round 1 on d1c18008b3 (Opus 5.6, high): 0 P0, 1 P1, 4 P2, 4 P3. Each fix below has a test that failed before it.
+Round 1 on d1c18008b3 (Opus 5.6, high): 0 P0, 1 P1, 4 P2, 4 P3. Each P1 and P2 fix has a test that failed before it, and so do the first two P3 fixes. The mode check has a test that was written with the fix.
 
 - **P1. A host could stop redialing.** The jitter of a retry can be 0, so the redial was due in the same tick that closed the socket, and `next_deadline_ms` counted it as already
   seen. `tick` now sets that mark first, and what it changes clears it. The test runs 2000 seeds.
@@ -261,3 +261,10 @@ Round 1 on d1c18008b3 (Opus 5.6, high): 0 P0, 1 P1, 4 P2, 4 P3. Each fix below h
 - **P2.** `on_network_path_change` checked no link when no lifecycle call had come before it. The links now follow the lifecycle of the handle.
 - **P3, fixed.** An expired check without another dial is due at once. While offline, the deadline follows what `tick` does. A check no longer begins when the app left the front meanwhile.
 - **P3, open.** No test runs `run_race_once` with refused relays and a direct address that never answers. The timer, the count of relay legs and the dial that gives up are tested one by one.
+
+Round 2 on c651be5a7a: PASS, 0 P0, 0 P1, 2 P2, 2 P3. All four were fixed after it, so no reviewer has seen these fixes. The first three have a test that failed before.
+
+- **P2.** A host that became the Hub got a free slot, and `next_deadline_ms` did not say so until the next ping.
+- **P2.** A short check that joined a longer one counted from the ping of the longer one and could end a link at once. It now counts from its own ping, and the longer one keeps its end.
+- **P3.** Progress reported after a `tick` makes a close due at once.
+- **P3.** The mode check has a test, and the sentence above is corrected.

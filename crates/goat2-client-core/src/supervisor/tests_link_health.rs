@@ -557,3 +557,77 @@ fn an_expired_check_without_another_dial_is_due_now() {
             .any(|c| matches!(c, SupervisorCommand::CloseSocket { .. }))
     );
 }
+
+/// A change of the Hub gives the new one the slot of the Hub. A host that waited for a slot can be dialed then.
+#[test]
+fn a_host_that_becomes_the_hub_is_due_at_once() {
+    let mut sup = ConnectionSupervisor::with_default_config();
+    for id in ["home", "b", "d"] {
+        sup.upsert_host(host(id)).expect("host");
+    }
+    let hub = |id: &str| HubCandidate {
+        environment_id: id.into(),
+        desktop_class: true,
+        standby: true,
+    };
+    sup.set_hub_failover_candidates(Some("home".into()), vec![hub("home"), hub("b")], 1_000)
+        .expect("hubs");
+    let connect = |sup: &mut ConnectionSupervisor, id: &str| {
+        let socket = sup
+            .request_connect(id, vec![], 1_000)
+            .expect("dial")
+            .remove(0);
+        sup.on_socket_connected(id, &socket, None, 1_000);
+        socket
+    };
+    let home = connect(&mut sup, "home");
+    let b = sup
+        .request_connect("b", vec![], 1_000)
+        .expect("dial")
+        .remove(0);
+    sup.on_socket_closed("b", &b, Some(1006), "gone".into(), 1_100);
+    connect(&mut sup, "d");
+    sup.on_socket_closed("home", &home, Some(1006), "gone".into(), 5_000);
+    let _ = sup.take_commands();
+    let mut now = 5_000;
+    for _ in 0..100 {
+        now = sup.next_deadline_ms(now).expect("something is due");
+        sup.tick(now);
+        for command in sup.take_commands() {
+            if let SupervisorCommand::DialSocket {
+                environment_id,
+                socket_id,
+                ..
+            } = command
+            {
+                if environment_id == "b" {
+                    assert_eq!(now, 15_000, "when it became the Hub");
+                    return;
+                }
+                sup.on_socket_closed(&environment_id, &socket_id, Some(1006), "gone".into(), now);
+            }
+        }
+    }
+    panic!("the timer spins at {now}");
+}
+
+#[test]
+fn a_report_after_the_tick_makes_the_close_due_once() {
+    let (mut sup, socket) = connected(1_000);
+    sup.set_parallel_replacement_enabled(false, 1_000);
+    sup.on_foreground_wake(3_000);
+    let _ = sup.take_commands();
+    sup.tick(6_500);
+    assert!(
+        sup.take_commands().is_empty(),
+        "it knows nothing about bytes yet"
+    );
+    sup.on_inbound_progress("home", &socket, 3_510, false, 6_510);
+    assert_eq!(sup.next_deadline_ms(6_510), Some(6_510));
+    sup.tick(6_510);
+    assert!(
+        sup.take_commands()
+            .iter()
+            .any(|c| matches!(c, SupervisorCommand::CloseSocket { .. }))
+    );
+}
