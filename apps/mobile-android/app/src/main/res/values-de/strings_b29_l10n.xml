@@ -1106,5 +1106,9 @@
         <item>„{0}“ wird auf dem zugehörigen Rechner gelöscht. Nur dieser Rechner kann den Thread wiederherstellen, und zwar aus der Liste „Zuletzt gelöscht“, falls er eine führt.</item>
         <item>{0} ist nur über {1} erreichbar und wird deshalb samt Entwürfen und nicht gesendeten Nachrichten ebenfalls entfernt.</item>
         <item>{0} sind nur über {1} erreichbar und werden deshalb samt Entwürfen und nicht gesendeten Nachrichten ebenfalls entfernt.</item>
+        <item>Für dieses Projekt wurde kein unterstütztes Git-Remote gefunden.</item>
+        <item>Für dieses Projekt wurde kein unterstütztes Git-Remote gefunden.</item>
+        <item>Dieser Computer hat das Gerät entfernt. Kopple es erneut.</item>
+        <item>Es ist kein gekoppelter Computer verbunden.</item>
     </string-array>
 </resources>

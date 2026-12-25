@@ -211,7 +211,7 @@
 
     <!-- Pull Requests -->
     <string name="pr_title">Пул-реквесты</string>
-    <string name="pr_status_open">Открыть</string>
+    <string name="pr_status_open">Открыт</string>
     <string name="pr_status_merged">Слит</string>
     <string name="pr_status_closed">Закрыт</string>
     <string name="pr_status_draft">Черновик</string>

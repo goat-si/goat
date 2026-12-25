@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b34_open_files">Dateien öffnen</string>
+    <string name="b34_close_files">Dateien schließen</string>
+    <string name="b34_open_terminal_running">Terminal öffnen (%1$d aktiv)</string>
+    <string name="b34_open_git">Git-Aktionen öffnen</string>
+    <string name="b34_merge_back">In die Quelle zurückführen</string>
+    <string name="b34_return_to_chat">Zurück zum Chat</string>
+    <string name="b34_side_chat">Nebenchat</string>
+    <string name="b34_back_to_main">Zurück zum Hauptthread</string>
+    <string name="b34_archive_side_chat">Nebenchat archivieren</string>
+    <string name="b34_restore_workspace">Arbeitsbereich wiederherstellen</string>
+    <string name="b34_goal_pause">Ziel pausieren</string>
+    <string name="b34_goal_resume">Ziel fortsetzen</string>
+    <string name="b34_resume_queue">Warteschlange fortsetzen</string>
+    <string name="b34_resume_run">Lauf fortsetzen</string>
+    <string name="b34_ask_follow">Bot folgen lassen…</string>
+    <string name="b34_run_script">%1$s ausführen</string>
+    <string name="b34_more_actions">Weitere Aktionen</string>
+    <string name="b34_voice_start">Live-Sprache starten</string>
+    <string name="b34_voice_open">Live-Sprache öffnen</string>
+    <string name="b34_bot_no_model">Auf %1$s gibt es kein Modell für einen neuen Bot</string>
+</resources>

@@ -43,7 +43,7 @@
     <string name="b23_mem_filter_reverts">Reverts</string>
     <string name="b23_mem_kind_revert">Revert</string>
     <string name="b23_mem_kind_edit">Edit</string>
-    <string name="b23_mem_retention_never">Never</string>
+    <string name="b23_mem_retention_never">Never delete</string>
     <string name="b23_mem_retention_30">30 days</string>
     <string name="b23_mem_retention_90">90 days</string>
     <string name="b23_mem_group_core">Core</string>

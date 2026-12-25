@@ -36,6 +36,16 @@ data class BotRosterEntry(
 
 enum class BotRosterPhase { PENDING, READY, FAILED, REFUSED }
 
+/** Why a connected computer takes no new bot now. NOT_KNOWN: it has not said yet what it allows and which models it has. */
+enum class BotCreateBlock { NOT_KNOWN, NO_PERMISSION, NO_MODEL }
+
+internal val BotCreateBlock.refusal: String
+    get() = when (this) {
+        BotCreateBlock.NOT_KNOWN -> "Syncing your bots and recent activity."
+        BotCreateBlock.NO_PERMISSION -> "You don't have permission to add bots on this computer."
+        BotCreateBlock.NO_MODEL -> "No bot model is available."
+    }
+
 data class BotRosterSnapshot(
     val entries: List<BotRosterEntry> = emptyList(),
     val phase: BotRosterPhase = BotRosterPhase.PENDING,
@@ -43,6 +53,7 @@ data class BotRosterSnapshot(
     val computerLabel: String? = null,
     val connected: Boolean = false,
     val canCreate: Boolean = false,
+    val createBlock: BotCreateBlock? = null,
     val supportsMembers: Boolean = false,
     val membersUnknown: Boolean = false,
     val catalogLoading: Boolean = false,
@@ -63,6 +74,7 @@ data class BotCreationAvailability(
     val targetEnvironmentId: String? = null,
     val selectableDirectEnvironmentIds: Set<String>? = null,
     val poolTarget: PoolBotCreationTarget = PoolBotCreationTarget.Standalone,
+    val block: BotCreateBlock? = null,
 )
 
 data class BotCreationResult(val id: String, val sessionThreadId: String)
@@ -188,15 +200,20 @@ fun botTapAction(bot: BotRosterEntry, error: String?, environmentId: String?): B
 fun newBotUnavailable(roster: BotRosterSnapshot): String? {
     val computer = roster.computerLabel ?: "its computer"
     return when {
-        roster.phase == BotRosterPhase.PENDING || roster.displayOnlyRefresh || (roster.reading && !roster.canCreate) ->
-            "Syncing your bots and recent activity."
+        roster.awaitsNewBotAnswer -> "Syncing your bots and recent activity."
         roster.environmentId == null -> "Unavailable until a computer with GOAT Bot connects"
         !roster.connected -> "Unavailable while $computer is offline"
         !roster.supportsMembers && !roster.membersUnknown -> "Update GOAT on $computer to add bots"
-        !roster.canCreate -> "You don't have permission to add bots on $computer"
-        else -> null
+        roster.canCreate -> null
+        roster.createBlock == BotCreateBlock.NO_MODEL -> "$computer has no model for a new bot"
+        else -> "You don't have permission to add bots on $computer"
     }
 }
+
+/** True while the computer has not answered whether a bot can be added there. That is neither a yes nor a no. */
+val BotRosterSnapshot.awaitsNewBotAnswer: Boolean
+    get() = phase == BotRosterPhase.PENDING || displayOnlyRefresh ||
+        (!canCreate && (reading || (connecting && !connected) || (connected && createBlock == BotCreateBlock.NOT_KNOWN)))
 
 private const val SILENT_MARKER = "[SILENT]"
 private const val SILENT_WRAPPING = "`\"'()*[]<>_.-—–!…。"

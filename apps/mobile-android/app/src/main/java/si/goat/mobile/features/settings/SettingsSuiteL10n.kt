@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settings
 
+import android.content.res.Resources
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -25,6 +26,13 @@ internal fun localizedSettingsText(canonical: String): String {
     }
     val filled = remember(canonical) { SettingsTextCatalog.template(canonical) } ?: return canonical
     return stringResource(filled.textRes, *filled.values.toTypedArray())
+}
+
+/** [localizedSettingsText] outside composition. */
+internal fun settingsText(resources: Resources, canonical: String): String {
+    SettingsTextCatalog.exact(canonical)?.let { return resources.getString(it) }
+    val filled = SettingsTextCatalog.template(canonical) ?: return canonical
+    return resources.getString(filled.textRes, *filled.values.toTypedArray())
 }
 
 /** [localizedSettingsText] for a row's second line, whose facts are joined with " · " or put on lines of their own. */

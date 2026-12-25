@@ -160,5 +160,6 @@
         <item>新しいメッセージ</item>
         <item>開始しています</item>
         <item>{0} を開始しています</item>
+        <item>プロバイダーから、この上限がリセットされる時刻の通知はありません。</item>
     </string-array>
 </resources>

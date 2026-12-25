@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -112,6 +113,20 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
     fun boundsOf(label: String): Rect = nodes().first { it.shows(label) }.boundsInWindow.let {
         val density = activity.resources.displayMetrics.density
         Rect(it.left / density, it.top / density, it.right / density, it.bottom / density)
+    }
+
+    /** True for a text that did not fit and ends early. */
+    fun isCut(label: String): Boolean {
+        val layouts = mutableListOf<TextLayoutResult>()
+        nodes().first { it.shows(label) && it.config.getOrNull(SemanticsActions.GetTextLayoutResult) != null }.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
+        return layouts.single().let { it.isLineEllipsized(0) || it.getLineRight(0) > it.size.width + 1f }
+    }
+
+    /** Every line of the text is there, however many it takes. */
+    fun isWhole(label: String): Boolean {
+        val layouts = mutableListOf<TextLayoutResult>()
+        nodes().first { it.shows(label) && it.config.getOrNull(SemanticsActions.GetTextLayoutResult) != null }.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
+        return layouts.single().let { !it.multiParagraph.didExceedMaxLines && it.getLineEnd(it.lineCount - 1) == it.layoutInput.text.length }
     }
 
     /** False for a text that its layout left out. */

@@ -203,7 +203,7 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
             target == null -> stringResource(R.string.bot_roster_no_computer)
             target.status != FleetStatus.ONLINE -> stringResource(R.string.bot_roster_computer_offline, target.label)
             availability?.canCreate == false && effectiveTargetId == roster.environmentId -> localizedNewBotUnavailable(roster)
-            else -> availability?.reason
+            else -> availability?.block?.let { localizedCreateBlock(it, target.label) } ?: availability?.reason
         }
         BotsNewBotSheet(initialName = generatedBotName(roster.entries.map { it.name }, stringResource(R.string.b31_bot_new_name)),
             machineName = target?.label ?: roster.computerLabel ?: stringResource(R.string.bot_roster_its_computer),

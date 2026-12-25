@@ -222,6 +222,39 @@ class Beta25SettingsScreensTest {
     }
 
     @Test
+    fun aChangedFileAsksBeforeItsTextIsThrownAway() {
+        val (_, viewModel) = memory()
+        fun editor() = viewModel.uiState.value.memoryV2Editor
+        show("memory-discard") { SettingsMemoryV2Screen(viewModel, "env-studio") }
+        viewModel.openMemoryV2Editor("env-studio", "projects/apollo.md")
+        idle()
+        click("Cancel")
+        assertEquals("Nothing was changed yet", null, editor())
+        val question = "Discard changes?"
+        val waysOut = mapOf(
+            "Cancel" to { click("Cancel") },
+            "Back" to { activity.onBackPressedDispatcher.onBackPressed(); idle() },
+            "another file" to { click("people/ana.md") },
+        )
+        for ((name, leave) in waysOut) {
+            viewModel.openMemoryV2Editor("env-studio", "projects/apollo.md")
+            idle()
+            viewModel.updateMemoryV2DraftContent("my words")
+            idle()
+            leave()
+            assertTrue("$name asks: ${allWords()}", question in allWords())
+            if (name == "Cancel") save("memory-discard-asked")
+            click("Keep editing")
+            assertHidden(question)
+            assertEquals(name, "my words", editor()?.content)
+            leave()
+            click("Discard")
+            assertHidden(question)
+            assertEquals(name, if (name == "another file") "people/ana.md" else null, editor()?.path)
+        }
+    }
+
+    @Test
     fun aLargeCutAndAConflictAreAsked() {
         val (service, viewModel) = memory()
         show("memory-dark", dark = true) { SettingsMemoryV2Screen(viewModel, "env-studio") }

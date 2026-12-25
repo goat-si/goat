@@ -1106,5 +1106,9 @@
         <item>« {0} » est supprimé sur sa machine. Seule cette machine peut le restaurer, depuis sa liste des éléments supprimés récemment si elle en conserve une.</item>
         <item>{0} n’est accessible que par {1} et sera donc aussi retiré, avec ses brouillons et messages non envoyés.</item>
         <item>{0} ne sont accessibles que par {1} et seront donc aussi retirés, avec leurs brouillons et messages non envoyés.</item>
+        <item>Aucun dépôt Git distant pris en charge pour ce projet.</item>
+        <item>Aucun dépôt Git distant pris en charge pour ce projet.</item>
+        <item>Cet ordinateur a retiré l’accès de cet appareil. Associez-le de nouveau.</item>
+        <item>Aucun ordinateur associé n’est connecté.</item>
     </string-array>
 </resources>
