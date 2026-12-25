@@ -1,8 +1,11 @@
 //! Autolinks: `<scheme:...>`, `<user@host>`, GFM extended autolinks (`http(s)://`, `www.`) and bare
-//! `goat-thread://v1/<id>`. Every scan stops at whitespace or `<`, so a run of candidates stays linear.
+//! `goat-thread://v1/<id>` and `codex://threads/<uuid>`. Every scan stops at whitespace or `<`, so a run of candidates stays linear.
 
 use super::{BACKTICK, LinkDraft, Nk, Parser};
+use crate::links::{LinkTarget, classify_link};
 use crate::model::LinkKind;
+
+const CODEX_THREADS: &str = "codex://threads/";
 
 impl Parser<'_> {
     pub(super) fn push_autolink(
@@ -48,12 +51,27 @@ impl Parser<'_> {
         true
     }
 
-    /// GFM extended autolinks and bare `goat-thread://v1/<id>`.
+    /// GFM extended autolinks, bare `goat-thread://v1/<id>` and bare `codex://threads/<uuid>`.
     pub(super) fn extended_autolink(&mut self) -> bool {
         let at = self.pos;
         let rest = &self.b[at..];
         let starts =
             |p: &str| rest.len() >= p.len() && rest[..p.len()].eq_ignore_ascii_case(p.as_bytes());
+        if starts(CODEX_THREADS) {
+            // Only a whole session id is a link, so `codex://threads/new` stays text.
+            let end = at + CODEX_THREADS.len() + 36;
+            let Some(text) = self.t.get(at..end).map(str::to_string) else {
+                return false;
+            };
+            let goes_on = self.b.get(end).is_some_and(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/' | b'?' | b'#')
+            });
+            if goes_on || !matches!(classify_link(&text), LinkTarget::Thread { .. }) {
+                return false;
+            }
+            self.push_autolink(text.clone(), text, at, end);
+            return true;
+        }
         if starts("goat-thread://v1/") {
             let id_start = at + "goat-thread://v1/".len();
             let mut end = id_start;

@@ -403,6 +403,8 @@ extension RustRichMarkdownBridge {
             case "goat-thread", "t3-thread":
                 let tid = URL(string: trimmed)?.lastPathComponent ?? rest
                 return tid.isEmpty ? .blocked(isDangerous: false) : .thread(threadID: tid)
+            case "codex":
+                return CodexThreadLink.threadID(ofLink: trimmed).map { .thread(threadID: $0) } ?? .blocked(isDangerous: false)
             case "thread", "goat2", "goat":
                 if let target = MarkdownAppLinkFallback.target(scheme: scheme, rest: rest, href: trimmed) { return target }
                 if case .file(let path, let line) = ThreadFeedLink.classify(trimmed) { return .file(path: path, line: line) }

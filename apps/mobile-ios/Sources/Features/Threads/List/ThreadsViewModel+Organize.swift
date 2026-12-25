@@ -19,6 +19,8 @@ extension ThreadsViewModel {
         context.canSetParent = client is any GoatThreadQueueBackfillClientProtocol && !thread.isPinned
             && ThreadParentRules.isParentRow(thread)
         context.hasDisplayParent = ThreadParentRules.hasDisplayParent(thread)
+        context.canMoveToProject = row.lifecycle.canOperate && ThreadProjectMove.isMovable(thread)
+            && (client as? any ThreadProjectMoveClient)?.offersProjectMove(threadID: thread.id) == true
         context.groups = store.groupOptions(for: thread, client: client)
         context.canCreateGroup = store.groupEnvironmentID(for: thread, client: client) != nil
         // A thread behind another computer forks there, and only a host that says so can do it.

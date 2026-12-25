@@ -56,6 +56,8 @@ use crate::worktree::git::{Git, GitFailureReason, GroupGuard};
 mod gitea;
 #[path = "issue_validation.rs"]
 mod issue_validation;
+#[path = "pr_batch_reads.rs"]
+mod pr_batch_reads;
 #[path = "pr_checkout.rs"]
 mod pr_checkout;
 #[path = "pr_reads.rs"]

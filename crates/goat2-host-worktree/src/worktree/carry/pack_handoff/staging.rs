@@ -43,9 +43,11 @@ struct Meta {
 }
 
 /// A whole pack whose size and SHA-256 match its manifest; only [`HandoffStaging::finish`] makes one.
+/// A clone shares the bytes.
+#[derive(Clone)]
 pub struct VerifiedPack {
     manifest: HandoffManifest,
-    bytes: Vec<u8>,
+    bytes: std::sync::Arc<Vec<u8>>,
 }
 
 impl VerifiedPack {
@@ -265,6 +267,8 @@ impl HandoffStaging {
     /// that went bad on disk is dropped (it becomes missing again); a pack whose chunks all match
     /// but whose whole SHA-256 does not is refused and its staging removed.
     pub fn finish(self, now: SystemTime) -> Result<VerifiedPack, HandoffError> {
+        #[cfg(test)]
+        crate::worktree::blocking::step_probe::hit("pack chunks", &self.dir);
         self.live(now)?;
         let missing = self.missing();
         if !missing.is_empty() {
@@ -289,7 +293,7 @@ impl HandoffStaging {
         }
         let pack = VerifiedPack {
             manifest: self.manifest,
-            bytes,
+            bytes: std::sync::Arc::new(bytes),
         };
         let verified = pack.verify();
         // Finished or refused for good: the chunks have no further use.

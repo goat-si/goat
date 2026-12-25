@@ -112,6 +112,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var markReadBackpressureRetryDelaysNs: [UInt64] = [150_000_000, 350_000_000]
     /// Machines that refused `mark_read_many`, as host and machine id: they get single marks while the app runs.
     var unbatchedReadMarkRoutes: Set<String> = []
+    let heldFirstCards = HeldFirstCards()
     var subscriptionRetryDelaysNs: [UInt64] = [250_000_000, 500_000_000, 1_000_000_000]
 
     /// Shows the least until the saved choice arrives at app start (SettingsNotificationPrivacySync).

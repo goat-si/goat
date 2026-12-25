@@ -162,6 +162,16 @@ fn link_targets_are_classified_after_decoding() {
             thread_id: "thr_abc".into()
         }
     );
+    assert_eq!(
+        target("[t](codex://threads/019A2B3C-4d5e-7f60-8a9b-0c1d2e3f4a5b)"),
+        LinkTarget::Thread {
+            thread_id: "codex-019a2b3c-4d5e-7f60-8a9b-0c1d2e3f4a5b".into()
+        }
+    );
+    for other in ["[t](codex://threads/new)", "[t](codex://settings)"] {
+        let blocked = matches!(target(other), LinkTarget::Blocked { .. });
+        assert!(blocked, "{other}");
+    }
     assert!(matches!(
         target("[u](file://server/share/a.txt)"),
         LinkTarget::File { network: true, .. }

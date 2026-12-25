@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads
 
 import org.json.JSONObject
+import si.goat.mobile.core.models.CodexThreadLink
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
@@ -222,6 +223,7 @@ internal object LiveThreadCardParser {
             isSettled = isSettled,
             snoozedUntilEpochMs = snoozedUntilMs,
             providerId = providerId,
+            codexSessionId = CodexThreadLink.sessionOfEngine(obj.optJSONObject("engineRef")),
             externalJob = obj.optNonNullString("externalJobId").trim().ifEmpty { null }?.let { ExternalJobRef(environmentId, it) },
             face = faceFacts(obj, envId, rawStatus, isFenced || isFailedStartHold, localNodeIdToEnvId),
         ) to rawProjectId

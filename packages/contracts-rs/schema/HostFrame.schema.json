@@ -28393,6 +28393,148 @@
       ],
       "type": "object"
     },
+    "PullRequestArtifact": {
+      "additionalProperties": false,
+      "properties": {
+        "createdAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expired": {
+          "type": "boolean"
+        },
+        "expiresAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "runId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sizeBytes": {
+          "description": "The size of the archive.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "runId",
+        "name",
+        "sizeBytes",
+        "expired"
+      ],
+      "type": "object"
+    },
+    "PullRequestArtifactEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "isDirectory": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        },
+        "sizeBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "sizeBytes",
+        "isDirectory"
+      ],
+      "type": "object"
+    },
+    "PullRequestArtifactText": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "text": {
+          "description": "With known secret patterns masked.",
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "text",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "PullRequestArtifactView": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/PullRequestArtifact"
+        },
+        "detail": {
+          "description": "Why the archive or the named entry is not shown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/PullRequestArtifactEntry"
+          },
+          "type": "array"
+        },
+        "entryCount": {
+          "description": "All entries of the archive, also those `entries` leaves out.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestArtifactText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "artifact",
+        "entries",
+        "entryCount",
+        "truncated"
+      ],
+      "type": "object"
+    },
     "PullRequestAssigneeCandidate": {
       "properties": {
         "avatarUrl": {
@@ -28544,6 +28686,16 @@
         "reviewers"
       ],
       "type": "object"
+    },
+    "PullRequestChangeType": {
+      "enum": [
+        "change",
+        "rename-pure",
+        "rename-changed",
+        "new",
+        "deleted"
+      ],
+      "type": "string"
     },
     "PullRequestCheck": {
       "properties": {
@@ -28944,6 +29096,47 @@
       ],
       "type": "object"
     },
+    "PullRequestDiffFile": {
+      "additionalProperties": false,
+      "description": "One changed file of a `patchesDeferred` read.",
+      "properties": {
+        "additions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "changeType": {
+          "$ref": "#/$defs/PullRequestChangeType"
+        },
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "patchDeferred": {
+          "description": "`patch` does not hold this file.",
+          "type": "boolean"
+        },
+        "path": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "previousPath": {
+          "description": "The old path of a renamed file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "changeType",
+        "additions",
+        "deletions",
+        "patchDeferred"
+      ],
+      "type": "object"
+    },
     "PullRequestDiffFileContentsResult": {
       "additionalProperties": false,
       "properties": {
@@ -28963,6 +29156,12 @@
     "PullRequestDiffResult": {
       "additionalProperties": false,
       "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/PullRequestDiffFile"
+          },
+          "type": "array"
+        },
         "mergeProof": {
           "$ref": "#/$defs/PullRequestMergeProof",
           "description": "The merge hazard report for this page, when the read asked for it (`mergeProof`)."
@@ -28982,6 +29181,14 @@
         },
         "patch": {
           "type": "string"
+        },
+        "patchesCursor": {
+          "description": "Send it as `cursor` with `paths` to read the patches this page left out.",
+          "type": "string"
+        },
+        "patchesDeferred": {
+          "description": "For a `patchesDeferred` read: whether `patch` leaves out any of `files`. Absent when the\nforge has no file list, and `patch` is then an ordinary page.",
+          "type": "boolean"
         },
         "revision": {
           "$ref": "#/$defs/PullRequestDiffRevision"
@@ -30369,6 +30576,17 @@
     "PullRequestWorkflowRuns": {
       "additionalProperties": false,
       "properties": {
+        "artifact": {
+          "$ref": "#/$defs/PullRequestArtifactView",
+          "description": "The contents of the one artifact the read named."
+        },
+        "artifacts": {
+          "description": "The build artifacts of the pull request's runs, when the read asked for them.",
+          "items": {
+            "$ref": "#/$defs/PullRequestArtifact"
+          },
+          "type": "array"
+        },
         "jobs": {
           "items": {
             "$ref": "#/$defs/WorkflowJob"

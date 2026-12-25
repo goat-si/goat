@@ -451,6 +451,7 @@ final class Build16SoakMemoryLeakKillerTests: XCTestCase {
         // First register initial host subscriptions on sock-b16-1 so `rpcSession.hasRetainedSubscriptions`
         // is true and reconnect exercises the `replayed` branch in `emitInitialHostSubscriptions`.
         client.emitInitialHostSubscriptions(environmentID: "env-b16", socketID: "sock-b16-1")
+        client.sendHeldFirstCards(environmentID: "env-b16", socketID: "sock-b16-1") // The wait for the hello is over.
         XCTAssertTrue(client.frames.rpcSession.hasRetainedSubscriptions(for: "env-b16"))
 
         let cards: [[String: Any]] = (0..<10).map { i in
@@ -480,6 +481,7 @@ final class Build16SoakMemoryLeakKillerTests: XCTestCase {
         // Simulate reconnect on sock-b16-2 via the `replayed` branch; must send `after` cursor
         // and strip `projectPage` so the host streams only deltas instead of all 9,630 cards.
         client.emitInitialHostSubscriptions(environmentID: "env-b16", socketID: "sock-b16-2")
+        client.sendHeldFirstCards(environmentID: "env-b16", socketID: "sock-b16-2") // The wait for the hello is over.
 
         let cardSubs = bridge.subscribed.filter { $0.topic == "subscribe_cards" && $0.socketID == "sock-b16-2" }
         XCTAssertEqual(cardSubs.count, 1)

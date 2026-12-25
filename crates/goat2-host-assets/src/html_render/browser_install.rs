@@ -332,12 +332,54 @@ impl PoolProfile {
 #[cfg(unix)]
 impl Drop for PoolProfile {
     fn drop(&mut self) {
-        let mut active = ACTIVE_PROFILES.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = std::fs::remove_dir_all(&self.0);
-        if let Some(active) = active.as_mut() {
-            active.remove(&self.0);
+        // The profile stays registered until it is gone. Removing it takes long: not on an async worker (#7116).
+        let path = std::mem::take(&mut self.0);
+        let remove = move || {
+            #[cfg(test)]
+            tests::note_removal(&path);
+            let _ = std::fs::remove_dir_all(&path);
+            let mut active = ACTIVE_PROFILES.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(active) = active.as_mut() {
+                active.remove(&path);
+            }
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(remove)),
+            Err(_) => remove(),
         }
     }
+}
+
+/// Removes a folder unless a running host owns it. The lock covers only the check: a pool profile is made under a
+/// new random name, so a folder that is not in use here never comes into use.
+fn remove_unless_in_use(path: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    tests::note_removal(path);
+    #[cfg(unix)]
+    if path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix("pool-"))
+        .and_then(|rest| rest.split_once('-'))
+        .and_then(|(pid, _)| pid.parse::<libc::pid_t>().ok())
+        .filter(|pid| *pid > 0)
+        .is_some_and(|pid| {
+            // Unknown errors are treated as alive; only ESRCH proves the owner is gone.
+            (unsafe { libc::kill(pid, 0) }) == 0
+                || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+        })
+    {
+        return Ok(());
+    }
+    let in_use = ACTIVE_PROFILES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|profiles| profiles.contains(path));
+    if in_use {
+        return Ok(());
+    }
+    std::fs::remove_dir_all(path)
 }
 
 /// Remove only old directories; never follow symlinks or remove recent or active work.
@@ -357,30 +399,11 @@ pub async fn remove_stale_dirs(root: &Path, prefix: &str) -> std::io::Result<()>
         }
         let age = if prefix == ".install-" { 3600 } else { 900 };
         if metadata.modified()?.elapsed().unwrap_or_default() > Duration::from_secs(age) {
+            // Deleting an old browser or profile takes long: not on an async worker (#7116).
             let path = entry.path();
-            let active = ACTIVE_PROFILES.lock().unwrap_or_else(|e| e.into_inner());
-            #[cfg(unix)]
-            if entry
-                .file_name()
-                .to_str()
-                .and_then(|name| name.strip_prefix("pool-"))
-                .and_then(|rest| rest.split_once('-'))
-                .and_then(|(pid, _)| pid.parse::<libc::pid_t>().ok())
-                .filter(|pid| *pid > 0)
-                .is_some_and(|pid| {
-                    // Unknown errors are treated as alive; only ESRCH proves the owner is gone.
-                    (unsafe { libc::kill(pid, 0) }) == 0
-                        || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-                })
-            {
-                continue;
-            }
-            if !active
-                .as_ref()
-                .is_some_and(|profiles| profiles.contains(&path))
-            {
-                std::fs::remove_dir_all(path)?;
-            }
+            tokio::task::spawn_blocking(move || remove_unless_in_use(&path))
+                .await
+                .map_err(std::io::Error::other)??;
         }
     }
     Ok(())

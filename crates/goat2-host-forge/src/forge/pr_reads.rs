@@ -19,12 +19,23 @@ impl ForgeHost {
             )),
         }
     }
-    async fn pr_read(
+    pub(super) async fn pr_read(
         &self,
         cwd: PathBuf,
         reference: goat2_contracts::PullRequestRef,
         params: PrReadParams,
     ) -> Result<ForgeRead, ForgeHostError> {
+        self.pr_read_typed(cwd, reference, params)
+            .await?
+            .map_err(Into::into)
+    }
+    /// [Self::pr_read] with the forge's own error, for a caller that acts on it.
+    pub(super) async fn pr_read_typed(
+        &self,
+        cwd: PathBuf,
+        reference: goat2_contracts::PullRequestRef,
+        params: PrReadParams,
+    ) -> Result<Result<ForgeRead, ForgeError>, ForgeHostError> {
         if !cwd.is_absolute()
             || reference.host.trim().is_empty()
             || reference.repository.trim().is_empty()
@@ -61,7 +72,7 @@ impl ForgeHost {
         } else {
             service.read_pr_fake(request, params).await
         };
-        result.map_err(Into::into)
+        Ok(result)
     }
     pub async fn issue_get(
         &self,
@@ -288,6 +299,14 @@ impl ForgeHost {
                 .map_err(|_| ForgeHostError::InvalidRequest("invalid diff arguments".into()))?,
         )
         .map_err(|_| ForgeHostError::InvalidRequest("invalid diff arguments".into()))?;
+        if !args.options_agree() {
+            return Err(ForgeHostError::InvalidRequest(
+                "invalid diff arguments".into(),
+            ));
+        }
+        if args.is_batch() {
+            return self.pull_request_diff_batch(cwd, args).await;
+        }
         // The merge proof is the host's own scan of the page (forge/merge_proof.rs); a report a
         // backend sent along is never passed on.
         let merge_proof = args.merge_proof == Some(true);

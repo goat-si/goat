@@ -117,7 +117,7 @@ pub(super) fn is_special(b: u8) -> bool {
 }
 
 pub(super) fn is_autolink_letter(b: u8) -> bool {
-    matches!(b, b'h' | b'H' | b'w' | b'W' | b'g' | b'G')
+    matches!(b, b'h' | b'H' | b'w' | b'W' | b'g' | b'G' | b'c' | b'C')
 }
 
 /// Decodes backslash escapes and entities (link destinations and titles, code info strings).
