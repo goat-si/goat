@@ -1,0 +1,295 @@
+import UniformTypeIdentifiers
+import XCTest
+@testable import GoatMobileiOSCore
+
+/// Build 33, P1-1 and P1-3: a photo that is still on its way from iCloud belongs to the message, and to the chat it was picked in.
+@MainActor
+final class Build33PickedPhotoTests: XCTestCase {
+    /// A library whose files arrive when the test says so.
+    @MainActor
+    private final class SlowLibrary {
+        private var waiting: [String: CheckedContinuation<URL?, any Error>] = [:]
+        private var asked: [String: CheckedContinuation<Void, Never>] = [:]
+        private(set) var given: [URL] = []
+
+        func pick(_ name: String, isVideo: Bool = false) -> ComposerPickedFile {
+            ComposerPickedFile(isVideo: isVideo) {
+                try await withCheckedThrowingContinuation {
+                    self.waiting[name] = $0
+                    self.asked.removeValue(forKey: name)?.resume()
+                }
+            }
+        }
+
+        func untilAsked(for name: String) async {
+            if waiting[name] == nil { await withCheckedContinuation { asked[name] = $0 } }
+        }
+
+        func arrive(_ name: String) async throws {
+            await untilAsked(for: name)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("b33-\(UUID().uuidString).txt")
+            try Data(name.utf8).write(to: url)
+            given.append(url)
+            waiting.removeValue(forKey: name)?.resume(returning: url)
+        }
+
+        func fail(_ name: String, _ error: (any Error)?) async {
+            await untilAsked(for: name)
+            let copy = waiting.removeValue(forKey: name)
+            if let error { copy?.resume(throwing: error) } else { copy?.resume(returning: nil) }
+        }
+    }
+
+    private struct NotDownloaded: LocalizedError { var errorDescription: String? { "The photo could not be downloaded." } }
+
+    private let library = SlowLibrary()
+
+    private func thread() async -> ThreadDetailViewModel {
+        let model = ThreadDetailViewModel(
+            threadID: "thr-ios-scaffold", machineID: "mac-studio", client: PreviewGoatCoreClient().settlingPendingQuestions()
+        )
+        await model.load()
+        model.draftText = "Look at this"
+        XCTAssertTrue(model.canSendDraft)
+        return model
+    }
+
+    private func words(of item: ComposerAttachmentItem) throws -> String {
+        try String(contentsOf: XCTUnwrap(URL(string: item.localURI)), encoding: .utf8)
+    }
+
+    // MARK: Threads
+
+    func testAThreadMessageWaitsForAPhotoFromICloud() async throws {
+        let model = await thread()
+        let copying = model.importPickedFiles([library.pick("photo")])
+        // Nothing has run yet: this is the state in which the picker closes.
+        XCTAssertFalse(model.canSendDraft)
+        XCTAssertEqual(model.pendingAttachmentImports.count, 1, "a placeholder stands for the photo")
+        let sentEarly = await model.sendDraft()
+        XCTAssertFalse(sentEarly)
+        await model.queueCurrentDraftToOutbox()
+        XCTAssertEqual(model.draftText, "Look at this", "the words did not leave alone")
+
+        try await library.arrive("photo")
+        await copying?.value
+        XCTAssertEqual(try model.stagedAttachments.map(words), ["photo"])
+        XCTAssertEqual(model.pendingAttachmentImports, [])
+        XCTAssertTrue(model.canSendDraft)
+        XCTAssertFalse(library.given.contains { FileManager.default.fileExists(atPath: $0.path) }, "the temporary copy is gone")
+        let sent = await model.sendDraft()
+        XCTAssertTrue(sent)
+    }
+
+    func testAPhotoAloneShowsSendAndNotAnEmptyComposer() async throws {
+        let model = await thread()
+        model.draftText = ""
+        let copying = model.importPickedFiles([library.pick("photo")])
+        XCTAssertFalse(model.trailingControlInput.draftIsEmpty)
+        XCTAssertFalse(model.canSendDraft)
+        try await library.arrive("photo")
+        await copying?.value
+        XCTAssertTrue(model.canSendDraft)
+    }
+
+    func testAFailedPhotoIsNamedAlsoWhenTheNextOneArrives() async throws {
+        let model = await thread()
+        let copying = model.importPickedFiles([library.pick("lost"), library.pick("empty"), library.pick("kept")])
+        await library.fail("lost", NotDownloaded())
+        await library.fail("empty", nil)
+        XCTAssertFalse(model.canSendDraft, "one more is on its way")
+        try await library.arrive("kept")
+        await copying?.value
+        XCTAssertEqual(try model.stagedAttachments.map(words), ["kept"])
+        XCTAssertEqual(model.sendErrorMessage, "The photo could not be downloaded.")
+        XCTAssertTrue(model.canSendDraft)
+    }
+
+    func testAPhotoThatNeverArrivesCanBeRemoved() async throws {
+        let model = await thread()
+        let copying = model.importPickedFiles([library.pick("stuck"), library.pick("next")])
+        await library.untilAsked(for: "stuck")
+        model.attachmentImports.cancel(try XCTUnwrap(model.pendingAttachmentImports.first).id)
+        XCTAssertEqual(model.pendingAttachmentImports.count, 1)
+        // It arrives after all, and nobody wants it any more.
+        try await library.arrive("stuck")
+        try await library.arrive("next")
+        await copying?.value
+        XCTAssertEqual(try model.stagedAttachments.map(words), ["next"])
+        XCTAssertFalse(library.given.contains { FileManager.default.fileExists(atPath: $0.path) })
+        XCTAssertTrue(model.canSendDraft)
+    }
+
+    func testPicksKeepTheirOrder() async throws {
+        let model = await thread()
+        model.importPickedFiles([library.pick("a"), library.pick("b")])
+        let last = model.importPickedFiles([library.pick("c")])
+        XCTAssertEqual(model.attachmentSlotsInUse, 3)
+        for name in ["a", "b", "c"] { try await library.arrive(name) }
+        await last?.value
+        XCTAssertEqual(try model.stagedAttachments.map(words), ["a", "b", "c"])
+    }
+
+    // MARK: The copy itself
+
+    func testACopyFromTheLibraryIsReadAndDoesNotLookOld() async throws {
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("b33-source-\(UUID().uuidString).mov")
+        try Data("clip".utf8).write(to: source)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: source.path)
+        defer { try? FileManager.default.removeItem(at: source) }
+        let provider = NSItemProvider()
+        provider.registerFileRepresentation(forTypeIdentifier: UTType.quickTimeMovie.identifier, fileOptions: [], visibility: .all) { give in
+            give(source, false, nil)
+            return nil
+        }
+        XCTAssertTrue(ComposerAttachmentPickers.pickedFile(provider).isVideo)
+        let answer = try await ComposerAttachmentPickers.copyPickerItemToTemp(provider)
+        let copy = try XCTUnwrap(answer)
+        defer { try? FileManager.default.removeItem(at: copy) }
+        XCTAssertEqual(try Data(contentsOf: copy), Data("clip".utf8))
+        let date = try XCTUnwrap(copy.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+        XCTAssertGreaterThan(date, Date(timeIntervalSinceNow: -250), "the sweep of old copies would delete it")
+    }
+
+    func testCancellingADownloadThatNeverAnswersReturns() async throws {
+        let provider = NSItemProvider()
+        let started = expectation(description: "the library was asked")
+        provider.registerFileRepresentation(forTypeIdentifier: UTType.jpeg.identifier, fileOptions: [], visibility: .all) { _ in
+            started.fulfill()
+            return Progress(totalUnitCount: 1)
+        }
+        let copy = Task { try await ComposerAttachmentPickers.copyPickerItemToTemp(provider) }
+        await fulfillment(of: [started], timeout: 10)
+        copy.cancel()
+        let result = await copy.result
+        XCTAssertThrowsError(try result.get())
+    }
+
+    /// Both pickers hand their photos over first and close after that.
+    func testBothPickersStartTheImportBeforeTheyClose() throws {
+        let features = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Features", isDirectory: true)
+        for (file, closing) in [
+            ("Threads/Detail/ComposerAttachmentMenu.swift", "isPhotoPickerPresented = false"),
+            ("Bots/Chat/GoatBotComposerViews.swift", "showsPhotos = false"),
+        ] {
+            let source = try String(contentsOf: features.appendingPathComponent(file), encoding: .utf8)
+            let picker = try XCTUnwrap(source.range(of: ") { results in")).upperBound
+            let start = try XCTUnwrap(source.range(of: "importPicked(results)", range: picker..<source.endIndex), file)
+            let close = try XCTUnwrap(source.range(of: closing, range: picker..<source.endIndex), file)
+            XCTAssertLessThan(start.lowerBound, close.lowerBound, file)
+        }
+    }
+
+    // MARK: Bot Chat
+
+    func testABotMessageWaitsForAPhotoFromICloud() async throws {
+        let service = ScriptedGoatBotService(), model = await GoatBotFullTestHarness.loaded(service)
+        model.composerText = "Look at this"
+        XCTAssertTrue(model.canSubmit)
+        let copying = model.importPickedFiles([library.pick("photo")])
+        XCTAssertFalse(model.canSubmit)
+        XCTAssertEqual(model.pendingAttachmentImports.count, 1)
+        model.sendWithComposerTriggers()
+        XCTAssertEqual(model.composerText, "Look at this", "the words did not leave alone")
+
+        try await library.arrive("photo")
+        await copying?.value
+        XCTAssertEqual(try model.attachments.map(words), ["photo"])
+        XCTAssertTrue(model.canSubmit)
+        model.sendWithComposerTriggers()
+        await service.arrived("send")
+        let sent = await service.sent
+        XCTAssertEqual(sent.map(\.attachments), [1], "one message, with its photo")
+    }
+
+    func testAFailedBotPhotoIsNamedAndFreesSend() async throws {
+        let model = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        model.composerText = "Look at this"
+        let copying = model.importPickedFiles([library.pick("lost")])
+        await library.fail("lost", NotDownloaded())
+        await copying?.value
+        XCTAssertEqual(model.attachmentAlert?.message, "The photo could not be downloaded.")
+        XCTAssertTrue(model.canSubmit)
+    }
+
+    /// The chat changes while the photo is still on its way. It neither blocks nor joins the other chat.
+    func testALatePhotoGoesToTheChatItWasPickedIn() async throws {
+        let model = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        let copying = model.importPickedFiles([library.pick("early"), library.pick("late")])
+        model.selectChat("chat-release")
+        model.composerText = "Another chat"
+        XCTAssertEqual(model.pendingAttachmentImports, [])
+        XCTAssertTrue(model.canSubmit, "the other chat does not wait")
+        try await library.arrive("early")
+        await library.untilAsked(for: "late")
+        XCTAssertTrue(model.attachments.isEmpty)
+
+        model.selectChat("chat-main")
+        XCTAssertEqual(try model.attachments.map(words), ["early"])
+        XCTAssertEqual(model.pendingAttachmentImports.count, 1)
+        XCTAssertFalse(model.canSubmit, "its own chat waits again")
+        try await library.arrive("late")
+        await copying?.value
+        XCTAssertEqual(try model.attachments.map(words), ["early", "late"])
+        await GoatBotFullTestHarness.settle(model)
+    }
+
+    /// A camera photo is larger than a message takes, so it is made smaller first. It exists nowhere else.
+    func testAPhotoBeingMadeSmallerStaysWithItsChat() async throws {
+        let model = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        model.attachmentsBeingFitted = 1
+        let main = model.openAttachmentHome
+        model.selectChat("chat-release")
+        XCTAssertEqual(model.attachmentsBeingFitted, 0)
+        model.fittingEnded(in: main)
+        model.add(photo("camera"), to: main)
+        XCTAssertTrue(model.attachments.isEmpty)
+        model.selectChat("chat-main")
+        XCTAssertEqual(model.attachmentsBeingFitted, 0)
+        XCTAssertEqual(model.attachments, [photo("camera")])
+        await GoatBotFullTestHarness.settle(model)
+    }
+
+    private func photo(_ id: String) -> ComposerAttachmentItem {
+        ComposerAttachmentItem(id: id, fileName: "\(id).jpg", mimeType: "image/jpeg", sizeLabel: "1 KB", localURI: "file:///none/\(id).jpg")
+    }
+
+    /// The bot is another one before the chat changes. The files still belong to the first bot's chat.
+    func testPhotosStayWithTheirBot() async throws {
+        let bots = ["main", "ops"].map { id in
+            GoatBotFullBot(
+                id: "env::\(id)", name: id, machineName: "Studio", machineID: "env", isConnected: true,
+                chats: [GoatBotChat(id: "thr_\(id)", title: id)], chatTabsSupported: true, isMain: id == "main"
+            )
+        }
+        let model = GoatBotFullViewModel(service: ScriptedGoatBotService(bots: bots))
+        await model.start()
+        await GoatBotFullTestHarness.settle(model)
+        model.attachments = [photo("main")]
+        model.open(botID: "env::ops")
+        XCTAssertEqual(model.attachments, [])
+        model.attachments = [photo("ops")]
+        model.open(botID: "env::main")
+        XCTAssertEqual(model.attachments, [photo("main")])
+        model.open(botID: "env::ops")
+        XCTAssertEqual(model.attachments, [photo("ops")])
+        await GoatBotFullTestHarness.settle(model)
+        model.cancelAllTasks()
+    }
+
+    /// The app's store outlives the bot's screen.
+    func testFilesOfAnotherChatOutliveTheScreen() async throws {
+        let store = BotChatTabSelectionStore()
+        let first = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        first.attachmentHomes.store = store
+        first.attachments = [photo("kept")]
+        first.selectChat("chat-release")
+        await GoatBotFullTestHarness.settle(first)
+
+        let second = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        second.attachmentHomes.store = store
+        second.bringBackText(from: store)
+        XCTAssertEqual(second.attachments, [photo("kept")])
+    }
+}

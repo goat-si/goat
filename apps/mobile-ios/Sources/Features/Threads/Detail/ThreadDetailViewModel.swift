@@ -53,7 +53,10 @@ public final class ThreadDetailViewModel {
 
     public internal(set) var isSending: Bool = false
     public internal(set) var isStoppingRun: Bool = false
-    public internal(set) var isStagingAttachments: Bool = false
+    /// Photos and files that are not in the draft yet. Send waits for them.
+    public var isStagingAttachments: Bool { activeStagingOperationCount > 0 || !attachmentImports.items.isEmpty }
+    /// Photos and videos the picker handed over that are still being copied.
+    let attachmentImports = ComposerAttachmentImports()
     public internal(set) var isLoadingOlderHistory: Bool = false
     public internal(set) var olderHistoryError: String?
     @ObservationIgnored var olderPages = ThreadOlderPagesState()

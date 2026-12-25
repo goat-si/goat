@@ -59,6 +59,9 @@ public final class GoatBotFullViewModel {
     public internal(set) var attachments: [ComposerAttachmentItem] = []
     /// Photos being made small enough to send. They are part of the draft.
     var attachmentsBeingFitted = 0
+    /// Photos and videos the picker handed over that are still being copied, of every chat of this screen.
+    let attachmentImports = ComposerAttachmentImports()
+    @ObservationIgnored let attachmentHomes = GoatBotAttachmentHomes()
     public internal(set) var attachmentAlert: GoatBotAlertMessage?
     public internal(set) var alert: GoatBotAlertMessage?
     public internal(set) var pendingMemoryReset = false
@@ -423,6 +426,7 @@ public final class GoatBotFullViewModel {
 
     /// Opens this bot (two machines can list the same id; the roster's machine picks between them).
     func open(bot target: GoatBotFullBot) {
+        putAttachmentsAside()
         bot = target
         chats = target.chats
         activeModelState = target.modelState
@@ -467,6 +471,7 @@ public final class GoatBotFullViewModel {
     }
 
     func switchChat(to id: String?, clearRows: Bool) {
+        putAttachmentsAside()
         generation += 1
         recovery.reset()
         loadTask?.cancel()
@@ -523,11 +528,10 @@ public final class GoatBotFullViewModel {
         snoozeOpenKey = nil
         briefingShowsAllItems = false
         pendingCloseChatID = nil
-        // Every chat has its own draft. Staged copies go with the chat (RN useGoatBotDraftOwner.ts:40-66).
+        // Every chat has its own words and files (RN useGoatBotDraftOwner.ts:40-66, which deletes the files).
         showStoredDraft()
         takeDictatedDraft()
-        discardStagedAttachments()
-        attachmentsBeingFitted = 0
+        bringAttachmentsBack()
         sentAttachmentsByKey = [:]
         optimisticBaselineUserCountByKey = [:]
         optimisticNewestSeqByKey = [:]

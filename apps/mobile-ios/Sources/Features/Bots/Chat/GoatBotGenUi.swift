@@ -95,7 +95,7 @@ extension GoatBotFullViewModel {
     /// Puts a card's command in an empty message box. What the person is writing or attached stays, and they hear why
     /// (RN GoatBotComposerPane.tsx draft, Android tryApplyDraft).
     private func draftCommand(_ command: String) {
-        guard composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, attachments.isEmpty else {
+        guard composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, attachmentSlotsInUse == 0 else {
             let locale = GoatL10n.activeLocale
             alert = GoatBotAlertMessage(title: BotL10n.messageStillInBox(locale), message: BotL10n.sendOrClearFirst(locale))
             return

@@ -99,6 +99,8 @@ final class FileDraftStore {
     func removeDrafts(environmentID: String) {
         for (key, editor) in editors where key.scope.environmentId == environmentID { editor.discard() }
         disk?.removeAll(environmentID: environmentID)
+        // Unsaved note text goes with the computer too. The app's own store is the one that hears of it.
+        if self === Self.shared { NoteTypingStore.shared.removeAll(environmentID: environmentID) }
     }
 
     /// Everything typed so far is on disk when this returns.

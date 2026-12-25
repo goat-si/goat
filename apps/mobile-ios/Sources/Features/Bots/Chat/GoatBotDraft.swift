@@ -11,7 +11,7 @@ final class GoatBotDraftState {
 }
 
 /// Unsent words of a bot chat. They are kept in the composer's draft file under the bot and the chat, so they are still there
-/// after another tab, another chat or a restart. Photos are not kept: a chat deletes its staged files when it is left.
+/// after another tab, another chat or a restart. Photos stay with their chat until the app ends (GoatBotAttachmentHomes.swift).
 extension GoatBotFullViewModel {
     /// Where the words are kept. Nil keeps them only as long as the chat is open. The route hands over the app's store.
     var draftStore: ComposerDraftStore? {

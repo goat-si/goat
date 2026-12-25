@@ -19,7 +19,7 @@ final class BotChatTabSelectionStore {
         var typed = ""
     }
 
-    /// What was typed in a chat before a link moved the screen to another chat of the same bot.
+    /// What was typed or attached in a chat before the screen showed another one.
     struct HeldDraft {
         let text: String
         let attachments: [ComposerAttachmentItem]
@@ -67,4 +67,16 @@ final class BotChatTabSelectionStore {
 
     func hold(_ draft: HeldDraft, for chat: String) { held[chat] = draft }
     func takeDraft(for chat: String) -> HeldDraft? { held.removeValue(forKey: chat) }
+
+    /// Files of a chat that is not open, beside what is already held for it.
+    func keep(_ files: [ComposerAttachmentItem], for chat: String) {
+        guard !files.isEmpty else { return }
+        held[chat] = HeldDraft(text: held[chat]?.text ?? "", attachments: (held[chat]?.attachments ?? []) + files)
+    }
+
+    func takeAttachments(for chat: String) -> [ComposerAttachmentItem] {
+        guard let draft = held[chat] else { return [] }
+        held[chat] = draft.text.isEmpty ? nil : HeldDraft(text: draft.text, attachments: [])
+        return draft.attachments
+    }
 }

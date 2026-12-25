@@ -541,7 +541,9 @@ struct ThreadMarkdownVideoUnavailableCard: View {
 struct ComposerMediaAwareAttachmentStripView: View {
     @Environment(\.goatPalette) private var palette
     let attachments: [ComposerAttachmentItem]
+    var imports: [ComposerAttachmentImports.Item] = []
     let onRemove: (String) -> Void
+    var onCancelImport: (UUID) -> Void = { _ in }
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -562,6 +564,9 @@ struct ComposerMediaAwareAttachmentStripView: View {
                     } else {
                         filePill(item)
                     }
+                }
+                ForEach(imports) { item in
+                    ComposerImportingTile(isVideo: item.isVideo) { onCancelImport(item.id) }
                 }
             }
             .padding(.horizontal, ComposerCapsuleStyle.expandedEditorHorizontalPadding)

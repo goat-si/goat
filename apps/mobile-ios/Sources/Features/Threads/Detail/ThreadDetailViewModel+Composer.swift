@@ -33,7 +33,7 @@ extension ThreadDetailViewModel {
 
     public var trailingControlInput: ComposerTrailingControlInput {
         ComposerTrailingControlInput(
-            draftIsEmpty: draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && stagedAttachments.isEmpty && composerSecretChips.isEmpty,
+            draftIsEmpty: draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachmentSlotsInUse == 0 && composerSecretChips.isEmpty,
             isStopping: isStoppingRun,
             run: runState,
             followUp: effectiveFollowUp,
@@ -146,7 +146,7 @@ extension ThreadDetailViewModel {
             }
             return 0
         }
-        let remaining = ComposerAttachmentMenuModel.remainingSlots(staged: stagedAttachments.count)
+        let remaining = ComposerAttachmentMenuModel.remainingSlots(staged: attachmentSlotsInUse)
         guard remaining > 0 else {
             sendErrorMessage = ComposerAttachmentMenuModel.attachmentLimitMessage()
             return 0

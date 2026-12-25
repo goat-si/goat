@@ -88,7 +88,7 @@ public struct NoteDetailView: View {
         .scrollDismissesKeyboard(.interactively)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        // Back and swipe-back would drop typing that is stored nowhere; Cancel asks first.
+        // The way out of an open edit is Save or Cancel, which asks first.
         .noteLeaveGuard(isBlocked: viewModel.shouldPreventLeave)
         .background(palette.sheet.color.ignoresSafeArea())
         .navigationTitle(viewModel.title)
@@ -130,6 +130,8 @@ public struct NoteDetailView: View {
                 viewModel.cancelEditing()
                 undoHistory.reset(to: viewModel.body)
                 isPreviewingMarkdown = false
+                // Typing from an earlier visit started from an older copy of the note.
+                Task { await viewModel.load() }
             }
         } message: {
             Text(NotesL10n.unsavedNoteMessage(locale: effectiveLocale))
@@ -511,7 +513,8 @@ public struct NoteDetailRouteScreen: View {
         _viewModel = State(initialValue: NoteDetailViewModel(
             environmentID: environmentID,
             path: path,
-            client: workspace.client
+            client: workspace.client,
+            typing: .shared
         ))
     }
 
@@ -539,5 +542,11 @@ public struct NoteDetailRouteScreen: View {
             workspace: workspace
         )
         .notesOutboxWorker(workspace: workspace)
+        .onAppear {
+            let note = viewModel
+            workspace.navigator.askBeforeLeaving(.note(environmentId: environmentID, path: path), owner: note) { [weak note] in
+                note?.storeTypingBeforeLeaving() ?? true
+            }
+        }
     }
 }

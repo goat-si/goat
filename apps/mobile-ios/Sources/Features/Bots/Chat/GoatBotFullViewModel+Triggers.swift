@@ -230,7 +230,7 @@ extension GoatBotFullViewModel {
             Task { await resetSession() }
             return
         }
-        if recipient == nil, attachments.isEmpty, canOfferModelSlashCommand, trimmed.lowercased() == "/model" {
+        if recipient == nil, attachmentSlotsInUse == 0, canOfferModelSlashCommand, trimmed.lowercased() == "/model" {
             composerText = ""
             state.unknownHandle = nil
             presentModelPicker()
@@ -275,7 +275,7 @@ extension GoatBotFullViewModel {
             return
         }
         guard ComposerSecretState.shared.allowsText(composerText.trimmingCharacters(in: .whitespacesAndNewlines), in: secretScope) else { return }
-        guard attachmentsBeingFitted == 0, !text.isEmpty || !attachments.isEmpty, enqueueMessage(text, attachments: attachments, to: target) else { return }
+        guard attachmentsBeingPrepared == 0, !text.isEmpty || !attachments.isEmpty, enqueueMessage(text, attachments: attachments, to: target) else { return }
         composerText = ""
         attachments = []
         clearAddressedBotTarget()
@@ -327,7 +327,7 @@ extension GoatBotFullViewModel {
 
     /// RN send intercept: exactly "/clear" with no attachments resets the session and sends nothing.
     func interceptsClear(_ text: String) -> Bool {
-        canClearSession && attachments.isEmpty && text.lowercased() == "/clear"
+        canClearSession && attachmentSlotsInUse == 0 && text.lowercased() == "/clear"
     }
 
     private static func key(_ trigger: ComposerTrigger) -> String { "\(trigger.kind.rawValue):\(trigger.rangeStart)" }

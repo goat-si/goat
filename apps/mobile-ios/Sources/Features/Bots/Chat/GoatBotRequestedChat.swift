@@ -9,8 +9,8 @@ extension GoatBotFullViewModel {
         }
     }
 
-    /// The request this chat screen can answer now. Nil before the screen started, and while its photos are being prepared or a queued
-    /// message is edited, since a change of chat would drop them.
+    /// The request this chat screen can answer now. Nil before the screen started, and while its photos are being made smaller or a
+    /// queued message is edited.
     func requestedChat(in store: BotChatTabSelectionStore) -> BotChatTabSelectionStore.Request? {
         guard let bot, loadPhase != .idle, attachmentsBeingFitted == 0, queuedEdit == nil else { return nil }
         return store.request(forBot: bot.id, on: bot.machineID, screen: self)
@@ -86,9 +86,9 @@ extension GoatBotFullViewModel {
 
     /// Puts back what was typed in this chat before a link left it. The draft store brings the words back by itself.
     func restoreHeldDraft(from store: BotChatTabSelectionStore = .shared) {
-        guard let key = chatDraftKey, draftStore != nil || composerText.isEmpty, attachments.isEmpty, let draft = store.takeDraft(for: key) else { return }
+        guard let key = chatDraftKey, draftStore != nil || composerText.isEmpty, let draft = store.takeDraft(for: key) else { return }
         if draftStore == nil { composerText = draft.text }
-        attachments = draft.attachments
+        attachments = draft.attachments + attachments
     }
 
     private func holdDraft(in store: BotChatTabSelectionStore) {
