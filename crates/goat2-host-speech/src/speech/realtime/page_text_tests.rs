@@ -23,7 +23,7 @@ impl CodexRealtimeStarter for Codex {
     ) -> Result<StartedCodexSession, CodexRealtimeError> {
         self.0.lock().unwrap().push(request.initial_items.len());
         Ok(StartedCodexSession {
-            sdp_answer: "v=0".into(),
+            sdp_answer: SDP.into(),
             realtime_session_id: None,
             voices: vec![],
             bridge: None,
