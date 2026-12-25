@@ -364,6 +364,7 @@ async fn scheduled_run(lab: &Lab) -> Caller {
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     ask(&lab.host, &id, |tx| Msg::Input(input, tx))
         .await

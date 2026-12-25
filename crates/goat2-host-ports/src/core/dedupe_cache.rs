@@ -22,6 +22,8 @@ pub struct RebuiltInput {
     pub project_id: Option<goat2_contracts::ProjectId>,
     /// `input.accepted.modelOverride`: a resend with another override (or none) is not this send.
     pub model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
+    /// `input.accepted.quotedMessage`, compared by [same_words].
+    pub quoted_message: Option<Box<goat2_contracts::QuotedMessage>>,
 }
 /// A remembered command result. `args: None` = rebuilt from the log at startup (checked via
 /// `rebuilt` when recovered from `input.accepted`).
@@ -49,10 +51,11 @@ impl DedupeEntry {
                     attachments,
                     context_records,
                     model_override,
+                    quoted_message,
                     ..
                 } => {
                     (*thread_id == rebuilt.thread_id || addresses_a_bot(context_records))
-                        && *text == rebuilt.text
+                        && same_words(quoted_message.as_deref(), text, rebuilt)
                         && *model_override == rebuilt.model_override
                         && same_sent_attachments(
                             attachments.as_deref().unwrap_or(&[]),
@@ -82,6 +85,29 @@ impl DedupeEntry {
             };
         }
         true
+    }
+}
+
+/// A resent send_input's text and quote against the logged ones. The first attempt can have gone out
+/// before this host knew quotes (or through a machine that did not), with the quote written into the
+/// text: the same message in its older form is this send, not another one.
+fn same_words(
+    quote: Option<&goat2_contracts::QuotedMessage>,
+    text: &str,
+    logged: &RebuiltInput,
+) -> bool {
+    match (quote, logged.quoted_message.as_deref()) {
+        (Some(quote), None) => goat2_contracts::fallback_text(quote, text) == logged.text,
+        (None, Some(quote)) => text == goat2_contracts::fallback_text(quote, &logged.text),
+        // The host fills in the thread a rerouted quote came from.
+        (Some(quote), Some(kept)) => {
+            text == logged.text
+                && goat2_contracts::QuotedMessage {
+                    source_thread_id: kept.source_thread_id.clone(),
+                    ..quote.clone()
+                } == *kept
+        }
+        (None, None) => text == logged.text,
     }
 }
 

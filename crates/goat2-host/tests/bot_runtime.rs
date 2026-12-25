@@ -201,6 +201,7 @@ async fn say(t: &T, id: &ThreadId, key: &str, text: &str) {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -227,6 +228,7 @@ async fn say_default(t: &T, id: &ThreadId, key: &str, text: &str) {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     });
     t.host.command(frame).await.unwrap();
 }

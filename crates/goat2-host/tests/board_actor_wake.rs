@@ -2004,6 +2004,7 @@ async fn an_urgent_board_wake_does_not_race_ahead_of_a_pending_followup() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();

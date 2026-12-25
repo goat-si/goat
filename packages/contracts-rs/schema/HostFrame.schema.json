@@ -17260,6 +17260,17 @@
           ],
           "description": "`send_input.modelOverride`: this input's reply runs on that model, alone in its run."
         },
+        "quotedMessage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuotedMessage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The message this input quotes. The host gives the model its whole text at delivery; `text` stays what the\nperson wrote. Absent on inputs without a quote."
+        },
         "requestHash": {
           "description": "Keyed digest of canonical source, target and requested run arguments.",
           "pattern": "^[0-9a-f]{64}$",
@@ -29905,6 +29916,17 @@
           ],
           "description": "Copied from `input.accepted.modelOverride` and kept with the entry like the sender note."
         },
+        "quotedMessage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuotedMessage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The message this input quotes. The host gives the model its whole text at delivery; `text` stays what the\nperson wrote. Absent on inputs without a quote."
+        },
         "senderThreadId": {
           "$ref": "#/$defs/ThreadId"
         },
@@ -29949,6 +29971,89 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "QuoteAuthorKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "person",
+            "bot",
+            "agent"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "QuotedMessage": {
+      "description": "A quoted message. Text limits count Unicode scalar values.",
+      "properties": {
+        "authorBotId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "authorKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAuthorKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "authorLabel": {
+          "description": "The author's name when the message was quoted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "excerpt": {
+          "description": "Plain text for the quote block, at most [QUOTE_EXCERPT_MAX_CHARS].",
+          "type": "string"
+        },
+        "messageId": {
+          "description": "The host's own id of the original: an `inputId`, an assistant `messageId` or item `id`, or\n`notify:<seq>` for a `user.notified` line. Absent when the original can no longer be named.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "selectedText": {
+          "description": "The part the person selected, when they quoted a part. At most [QUOTE_SELECTION_MAX_CHARS].",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceMachineId": {
+          "description": "The machine [QuotedMessage::source_thread_id] is on, when it is not the receiving host. Thread\nids are unique per machine only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceThreadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread the original is in, when it is not the thread this input goes to."
+        }
+      },
+      "required": [
+        "excerpt"
+      ],
       "type": "object"
     },
     "ReadMarkFailure": {
@@ -45386,6 +45491,10 @@
         },
         "push": {
           "description": "The push budget ([crate::PUSH_CAPABILITY]: `set_push`, `subscribe_cards.options`). Omitted when false.",
+          "type": "boolean"
+        },
+        "quotedReply": {
+          "description": "This host takes `send_input.quotedMessage` and `rewind_branch.editedInputId`\n([crate::QUOTED_REPLY_CAPABILITY]). Omitted when false.",
           "type": "boolean"
         },
         "remoteArtifactLibrary": {

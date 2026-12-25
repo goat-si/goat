@@ -84,6 +84,7 @@ fn input(bot: &BotProfile, text: &str, expected: Option<&PoolOwner>) -> ClientFr
             })
         }),
         model_override: None,
+        quoted_message: None,
     }
 }
 

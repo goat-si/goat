@@ -179,6 +179,7 @@ async fn person_send(
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
 }
@@ -212,6 +213,7 @@ fn input(from: InputSource, created_by: Option<goat2_contracts::Actor>) -> NewIn
         mode: Some(InputMode::Followup),
         client_request_id: "non-person".into(),
         model_override: None,
+        quoted_message: None,
     }
 }
 

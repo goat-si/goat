@@ -581,7 +581,8 @@ pub fn tail(host: &Host, thread: &ThreadId, exclude: &[goat2_contracts::InputId]
     let push_line = |event: LogEvent, newest_first: &mut Vec<Said>, used: &mut usize| -> bool {
         let said = match event {
             LogEvent::InputAccepted(i) if i.from.is_human() && !exclude.contains(&i.input_id) => {
-                Said::Person(i.text)
+                let quote = i.quoted_message.as_deref();
+                Said::Person(goat2_contracts::transcript_text(quote, &i.text))
             }
             // The watchdog's stall notice is the host's, not the bot's words.
             LogEvent::UserNotified(n)

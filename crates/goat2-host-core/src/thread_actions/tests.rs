@@ -95,6 +95,7 @@ fn queued(id: &str, source: InputSource) -> QueuedInput {
         source,
         attachments: Vec::new(),
         model_override: None,
+        quoted_message: None,
     }
 }
 
@@ -2248,6 +2249,7 @@ mod promote_and_delete_receipt_tests {
                     caller_run: None,
                     target_boundary: None,
                     model_override: None,
+                    quoted_message: None,
                 },
                 tx,
             )

@@ -190,6 +190,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         }),
         bot_model_policy: false,
         bot_chat_tabs: false,
+        quoted_reply: false,
         remote_bot_revision: None,
     };
     let status_json = serde_json::to_value(&status_frame).unwrap();

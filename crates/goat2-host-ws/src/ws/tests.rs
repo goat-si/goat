@@ -3128,6 +3128,7 @@ async fn a_large_live_line_reaches_a_client_that_keeps_up_without_a_reset() {
                 client_request_id: "large".into(),
                 starts_run: false,
                 model_override: None,
+                quoted_message: None,
             })],
         )
         .unwrap();
@@ -10109,6 +10110,7 @@ async fn branched_fresh_replay_includes_old_active_branch_after_twelve_newer_run
                         sender_thread_id: None,
                         creation_source: Some(CreationSource::Web),
                         model_override: None,
+                        quoted_message: None,
                     }),
                     LogEvent::RunStarted(RunStarted {
                         run_id: RunId::new(run),
@@ -10283,6 +10285,7 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
                         sender_thread_id: None,
                         creation_source: Some(CreationSource::Web),
                         model_override: None,
+                        quoted_message: None,
                     }),
                     LogEvent::RunStarted(RunStarted {
                         run_id: RunId::new(run),
@@ -10547,6 +10550,7 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
                     sender_thread_id: None,
                     creation_source: None,
                     model_override: None,
+                    quoted_message: None,
                 }),
             ],
         )
@@ -10651,6 +10655,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
                     sender_thread_id: None,
                     creation_source: Some(CreationSource::Web),
                     model_override: None,
+                    quoted_message: None,
                 }),
                 LogEvent::RunStarted(RunStarted {
                     run_id: RunId::new("rA"),
@@ -10734,6 +10739,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
             sender_thread_id: None,
             creation_source: Some(CreationSource::Web),
             model_override: None,
+            quoted_message: None,
         }),
         LogEvent::RunStarted(RunStarted {
             run_id: RunId::new("rB"),

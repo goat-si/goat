@@ -1035,6 +1035,7 @@ async fn pull_request_unwatch_cancels_queued_and_rejects_inflight_wake() {
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     hold_queue(&host, &tid).await;
     let ack = crate::core::commands::ask(&host, &tid, |tx| Msg::Wake(input(), tx))
@@ -1117,6 +1118,7 @@ async fn pull_request_stop_cancels_a_final_wake_after_watch_ended() {
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     hold_queue(&host, &tid).await;
     let ack = crate::core::commands::ask(&host, &tid, |tx| Msg::Wake(input, tx))
@@ -1240,6 +1242,7 @@ async fn pull_request_watch_skips_archived_and_refuses_done_admission() {
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     assert!(
         crate::core::commands::ask(&host, &tid, |tx| Msg::Wake(input, tx))
@@ -1601,6 +1604,7 @@ async fn queue_list_read_edit_reorder_cancel_and_resume() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -1783,6 +1787,7 @@ async fn self_targeted_queue_write_does_not_deadlock_with_concurrent_stop() {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -2123,6 +2128,7 @@ async fn computer_use_request_auto_admits_person_runs_on_full_access_bot_thread_
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
     let (_, agent_caller) = bot_thread_caller(&host, &codex, "bot-agent", Some(agent_sent)).await;
     assert!(!caller_person_started(&host, &agent_caller).await);
@@ -3564,6 +3570,7 @@ async fn approval_required_gates_all_extra_write_paths_without_mutating_until_ap
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -5107,6 +5114,7 @@ async fn pr_link_watch_and_detail_refuse_missing_worktree_and_wiring_checks_prep
             context_records: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .expect_err("SendInput must refuse when the worktree folder is missing");

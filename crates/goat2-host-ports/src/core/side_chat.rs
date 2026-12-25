@@ -272,7 +272,10 @@ pub fn read_parent(
                             seq,
                             role: "user",
                             at: line.at,
-                            text: edit.unwrap_or(input.text),
+                            text: goat2_contracts::transcript_text(
+                                input.quoted_message.as_deref(),
+                                edit.as_deref().unwrap_or(&input.text),
+                            ),
                             streaming: false,
                         });
                     }

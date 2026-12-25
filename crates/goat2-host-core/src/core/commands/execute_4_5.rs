@@ -103,6 +103,7 @@ pub(super) async fn resolve_escalation_request(
             request_hash: None,
             target_boundary: None,
             model_override: None,
+            quoted_message: None,
         };
         let grant = crate::bot::escalation::grant(&pending.digest);
         let admitted = ask(host, &pending.recipient, |tx| {

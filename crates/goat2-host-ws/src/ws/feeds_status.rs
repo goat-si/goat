@@ -624,6 +624,7 @@ pub(super) async fn host_status(
                         },
                         bot_model_policy: host.bot_model_policy(),
                         bot_chat_tabs: true,
+                        quoted_reply: true,
                         remote_bot_revision: value.pool_main.as_ref().map(|_| revision),
                     },
                 );

@@ -496,6 +496,7 @@ impl McpSurface {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         };
         let reply = crate::core::commands::handle_merge_back_for(
             self,

@@ -954,6 +954,7 @@ async fn send(
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap()
@@ -1153,6 +1154,7 @@ async fn compact_guard_keeps_other_steers_and_non_codex_behavior() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -1870,6 +1872,7 @@ async fn commands_are_deduped_by_client_request_id() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap_err();
@@ -2096,6 +2099,7 @@ async fn restart_settles_runs_and_wakes_parents() {
                         request_hash: None,
                         starts_run: false,
                         model_override: None,
+                        quoted_message: None,
                     })],
                 )
                 .unwrap();
@@ -2450,6 +2454,7 @@ async fn refused_steer_fails_closed_and_unknown_steer_asks_a_person() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap_err();
@@ -2970,6 +2975,7 @@ async fn recovery_tells_apart_two_results_of_the_same_child() {
                             request_hash: None,
                             starts_run: false,
                             model_override: None,
+                            quoted_message: None,
                         }),
                     ],
                 )
@@ -6126,6 +6132,7 @@ fn send_frame(id: &ThreadId, key: &str, mode: InputMode) -> ClientFrame {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     }
 }
 
@@ -6299,6 +6306,7 @@ async fn a_failed_log_write_fences_the_thread() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -6662,6 +6670,7 @@ async fn a_session_signin_left_by_a_restart_is_closed() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await;
     eventually("stale sign-in closed", || {
@@ -7533,6 +7542,7 @@ async fn antigravity_auth_switch_barrier_holds_admission_and_recycles_active_on_
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -7575,6 +7585,7 @@ async fn antigravity_auth_switch_barrier_holds_admission_and_recycles_active_on_
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -7621,6 +7632,7 @@ async fn antigravity_auth_switch_barrier_holds_admission_and_recycles_active_on_
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -12026,6 +12038,7 @@ async fn rebuilt_dedupe_across_restart_replays_matching_send_and_rejects_mismatc
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap_err();

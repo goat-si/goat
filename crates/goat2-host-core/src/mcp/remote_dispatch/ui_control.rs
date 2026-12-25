@@ -213,6 +213,24 @@ pub(crate) async fn ui_thread_control(
             format!("{label} does not run one-reply model overrides; send the message without one"),
         ));
     }
+    if !client.supports_quoted_reply {
+        match &mut frame {
+            // It would refuse the field: it gets the quote written above the text instead.
+            goat2_contracts::ClientFrame::SendInput {
+                text,
+                quoted_message,
+                ..
+            } => {
+                if let Some(quote) = quoted_message.take() {
+                    *text = goat2_contracts::fallback_text(&quote, text);
+                }
+            }
+            goat2_contracts::ClientFrame::RewindBranch {
+                edited_input_id, ..
+            } => *edited_input_id = None,
+            _ => {}
+        }
+    }
     // Normalize empty contextRecords so older peers without `contextRecords` in their closed
     // `send_input` allowlist are never sent an empty `"contextRecords": []` key.
     if let goat2_contracts::ClientFrame::SendInput {

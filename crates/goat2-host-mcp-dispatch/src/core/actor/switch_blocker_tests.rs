@@ -630,6 +630,7 @@ async fn goal_control_clears_pending_state_on_cancel_switch_and_allows_held_cold
         mode: InputMode::Followup,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
         workspace_strategy: None,
         context_records: None,
         attachments: None,
@@ -789,6 +790,7 @@ async fn deferred_bot_switch_interaction_mode_survives_provider_disable() {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();

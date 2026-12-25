@@ -256,6 +256,25 @@ pub(super) fn finish_upload_binding(
     }
 }
 
+/// The quote of a person's send: its limits checked, the chat it was typed in named when the message
+/// went to another bot's chat, and none for a slash command (the engine gets no quote with one, so
+/// the message must not show one).
+pub(super) fn admit_quote(
+    quote: Option<Box<goat2_contracts::QuotedMessage>>,
+    text: &str,
+    typed_in: &ThreadId,
+    goes_to: &ThreadId,
+) -> Result<Option<Box<goat2_contracts::QuotedMessage>>, String> {
+    let Some(mut quote) = quote.filter(|_| !goat2_contracts::is_slash_command(text)) else {
+        return Ok(None);
+    };
+    quote.validate()?;
+    if typed_in != goes_to && quote.source_thread_id.is_none() {
+        quote.source_thread_id = Some(typed_in.clone());
+    }
+    Ok(Some(quote))
+}
+
 /// Shared pre-admission checks for user sends and edit-and-rewind turns before any upload binding
 /// or irreversible side effect: context records, archived bot, worktree cwd, and raw text cap.
 pub(super) async fn prevalidate_user_send(
@@ -326,6 +345,7 @@ pub(super) async fn send_with_attachments(
     client_request_id: String,
     caller_run: Option<CallerRun>,
     model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
+    quoted_message: Option<Box<goat2_contracts::QuotedMessage>>,
     ui: Option<crate::core::actor::UiSend>,
 ) -> Executed {
     prevalidate_user_send(
@@ -389,6 +409,7 @@ pub(super) async fn send_with_attachments(
             mode: Some(mode),
             client_request_id: client_request_id.clone(),
             model_override,
+            quoted_message,
         },
         ui,
     )
@@ -472,6 +493,7 @@ pub(super) async fn execute_send_for(
         workspace_strategy,
         context_records,
         model_override,
+        quoted_message,
         ..
     } = frame
     else {
@@ -481,6 +503,13 @@ pub(super) async fn execute_send_for(
         return Err(command_error(
             Reason::NotAvailable,
             "an agent run cannot override the model of a reply",
+        )
+        .into());
+    }
+    if quoted_message.is_some() {
+        return Err(command_error(
+            Reason::NotAvailable,
+            "an agent run cannot quote a message yet",
         )
         .into());
     }
@@ -500,6 +529,7 @@ pub(super) async fn execute_send_for(
         context_records.unwrap_or_default(),
         client_request_id,
         Some(caller_run),
+        None,
         None,
         None,
     )

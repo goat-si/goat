@@ -268,6 +268,7 @@ pub async fn open_peer_rpc(
         supports_ui_remote_memory: has(crate::peer::MESH_CAP_UI_REMOTE_MEMORY),
         supports_ui_remote_bots: has(crate::peer::MESH_CAP_UI_REMOTE_BOTS),
         supports_ui_remote_secrets: has(crate::peer::MESH_CAP_UI_REMOTE_SECRETS),
+        supports_quoted_reply: has(goat2_contracts::QUOTED_REPLY_CAPABILITY),
         supports_ui_mark_read,
         supports_ui_attachments,
         supports_ui_thread_commands,

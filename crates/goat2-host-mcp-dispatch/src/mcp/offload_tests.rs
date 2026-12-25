@@ -182,6 +182,7 @@ async fn say(host: &Host, thread: &ThreadId, text: &str) {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     };
     WsHost::command(host, frame).await.unwrap();
     let end = std::time::Instant::now() + Duration::from_secs(10);

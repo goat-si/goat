@@ -132,6 +132,7 @@ fn send(f: &Fixture, id: &ThreadId, input: &str, text: &str, files: Vec<ChatAtta
         client_request_id: format!("c-{input}"),
         starts_run: false,
         model_override: None,
+        quoted_message: None,
     });
     let started = LogEvent::RunStarted(RunStarted {
         run_id: RunId::from(format!("run-{input}").as_str()),

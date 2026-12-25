@@ -1329,6 +1329,8 @@ export type * from "./PullRequestWorkflowRuns.ts";
 export type * from "./PushSealKeyMaterial.ts";
 export type * from "./QueuedInput.ts";
 export type * from "./QuietHoursSettings.ts";
+export type * from "./QuoteAuthorKind.ts";
+export type * from "./QuotedMessage.ts";
 export type * from "./ReadMark.ts";
 export type * from "./ReadMarkFailure.ts";
 export type * from "./RemoteCardCursor.ts";

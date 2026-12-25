@@ -137,6 +137,7 @@ fn restart_holds_accepted_and_pending_steers_once() {
             request_hash: None,
             starts_run: false,
             model_override: None,
+            quoted_message: None,
         })
     };
     let (store, _) = Store::open(dir.path(), StoreOptions::default()).unwrap();
@@ -241,6 +242,7 @@ fn restart_with_twenty_read_steers_one_unread_and_one_pending_resends_only_unrea
             request_hash: None,
             starts_run: false,
             model_override: None,
+            quoted_message: None,
         })
     };
     let (store, _) = Store::open(dir.path(), StoreOptions::default()).unwrap();

@@ -9078,6 +9078,89 @@
       },
       "type": "object"
     },
+    "QuoteAuthorKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "person",
+            "bot",
+            "agent"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "QuotedMessage": {
+      "description": "A quoted message. Text limits count Unicode scalar values.",
+      "properties": {
+        "authorBotId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "authorKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAuthorKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "authorLabel": {
+          "description": "The author's name when the message was quoted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "excerpt": {
+          "description": "Plain text for the quote block, at most [QUOTE_EXCERPT_MAX_CHARS].",
+          "type": "string"
+        },
+        "messageId": {
+          "description": "The host's own id of the original: an `inputId`, an assistant `messageId` or item `id`, or\n`notify:<seq>` for a `user.notified` line. Absent when the original can no longer be named.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "selectedText": {
+          "description": "The part the person selected, when they quoted a part. At most [QUOTE_SELECTION_MAX_CHARS].",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceMachineId": {
+          "description": "The machine [QuotedMessage::source_thread_id] is on, when it is not the receiving host. Thread\nids are unique per machine only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceThreadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread the original is in, when it is not the thread this input goes to."
+        }
+      },
+      "required": [
+        "excerpt"
+      ],
+      "type": "object"
+    },
     "ReadMark": {
       "additionalProperties": false,
       "description": "One thread's read position, as mark_read carries it.",
@@ -20499,6 +20582,17 @@
           ],
           "description": "This one reply runs on another model ([crate::ReplyModelOverride]); send it only to a\nhost whose `host_status.botModelPolicy` (or hello capability\n[crate::BOT_MODEL_POLICY_CAPABILITY]) is on. A host with the policy off refuses it with\n`not_available`; one that cannot run it refuses with `CommandError.details` a\n[crate::ModelUnavailable]. The input never steers a running turn: it starts its own run."
         },
+        "quotedMessage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuotedMessage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The message this input quotes. Send it only to a host with `host_status.quotedReply` (or\nhello capability [crate::QUOTED_REPLY_CAPABILITY]); an older host refuses the frame, and\ngets [crate::fallback_text] as `text` instead. Over a limit it is refused with\n`invalid_request`."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -21264,6 +21358,10 @@
             "$ref": "#/$defs/ComposerContextRecord"
           },
           "type": "array"
+        },
+        "editedInputId": {
+          "$ref": "#/$defs/InputId",
+          "description": "The message whose text `newText` replaces: one run can carry several. Its quote goes with\nthe new text. Send it only to a host with [crate::QUOTED_REPLY_CAPABILITY]."
         },
         "expectedPlanHash": {
           "maxLength": 64,

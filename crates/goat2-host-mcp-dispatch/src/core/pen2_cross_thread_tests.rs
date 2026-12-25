@@ -310,6 +310,7 @@ pub(super) async fn send_person_turn(
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         },
     )
     .await
@@ -370,6 +371,7 @@ fn input_accepted(
         request_hash: None,
         starts_run: true,
         model_override: None,
+        quoted_message: None,
     }
 }
 

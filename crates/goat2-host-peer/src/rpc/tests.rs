@@ -764,6 +764,9 @@ fn remote_send_input_round_trips_all_serializable_fields_and_rejects_unknown_fie
                 },
                 consent: None,
             })),
+            quoted_message: Some(Box::new(
+                serde_json::from_value(serde_json::json!({ "excerpt": "quoted" })).unwrap(),
+            )),
         };
         let request = PeerRpcRequest::new(
             "rpc-send-1",
@@ -792,6 +795,7 @@ fn remote_send_input_round_trips_all_serializable_fields_and_rejects_unknown_fie
                         expected_pool_owner,
                         context_records,
                         model_override,
+                        quoted_message,
                         machine,
                         ..
                     },
@@ -805,6 +809,7 @@ fn remote_send_input_round_trips_all_serializable_fields_and_rejects_unknown_fie
                 assert_eq!(owner.node_id, "hub");
                 assert!(machine.is_none());
                 assert_eq!(context_records.as_ref().map(Vec::len), Some(4));
+                assert_eq!(quoted_message.map(|q| q.excerpt).as_deref(), Some("quoted"));
                 assert_eq!(
                     model_override
                         .as_ref()

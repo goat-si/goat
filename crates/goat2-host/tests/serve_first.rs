@@ -166,6 +166,7 @@ async fn a_failed_recovery_keeps_the_listener_serving_reads_and_refusing_writes(
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .expect_err("a write is refused while recovery failed");

@@ -115,6 +115,7 @@ fn input_accepted_context_records_fold_into_queued_input_and_round_trip() {
             request_hash: None,
             starts_run: false,
             model_override: None,
+            quoted_message: None,
         }),
     );
     apply(&mut card, &mut fold, &line);
@@ -151,6 +152,7 @@ fn input_accepted_context_records_fold_into_queued_input_and_round_trip() {
             request_hash: None,
             starts_run: false,
             model_override: None,
+            quoted_message: None,
         }),
     );
     apply(&mut card, &mut fold, &plain_line);
@@ -272,4 +274,40 @@ fn preparing_worktree_card_omits_effective_cwd_until_ready_while_local_keeps_roo
     );
     apply(&mut wt_card, &mut wt_fold, &ready);
     assert_eq!(wt_card.effective_cwd.as_deref(), Some("/worktrees/t-wt"));
+}
+
+#[test]
+fn a_quote_stays_with_its_queued_input_also_when_the_text_is_edited() {
+    let created = sample_created();
+    let (id, epoch) = (ThreadId::new("t-quote"), Epoch::new("ep-1"));
+    let (mut card, mut fold) = initial(&id, &created, &epoch, 1, "2026-12-02T00:00:00Z");
+    let quote =
+        serde_json::json!({ "excerpt": "The table", "messageId": "msg_1", "authorLabel": "GOAT" });
+    for (seq, event) in [
+        (
+            2,
+            serde_json::json!({
+                "type": "input.accepted", "inputId": "in-1", "from": { "kind": "user" }, "mode": "followup",
+                "text": "why?", "clientRequestId": "cr-1", "quotedMessage": quote,
+            }),
+        ),
+        (
+            3,
+            serde_json::json!({ "type": "input.changed", "inputId": "in-1", "text": "why row two?" }),
+        ),
+    ] {
+        let event: LogEvent = serde_json::from_value(event).unwrap();
+        apply(
+            &mut card,
+            &mut fold,
+            &LogLine::new(seq, "2026-12-02T00:00:01Z", event),
+        );
+        let kept = serde_json::to_value(&fold).unwrap();
+        assert_eq!(
+            kept["queuedInputs"][0]["quotedMessage"], quote,
+            "after line {seq}"
+        );
+        assert_eq!(serde_json::from_value::<Fold>(kept).unwrap(), fold);
+    }
+    assert_eq!(fold.queued_inputs[0].text, "why row two?");
 }

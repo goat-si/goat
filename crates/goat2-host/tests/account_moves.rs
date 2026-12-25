@@ -835,6 +835,7 @@ async fn a_queued_message_runs_after_the_moved_work() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();

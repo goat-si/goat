@@ -244,6 +244,7 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                     attachments: e.attachments.clone(),
                     context_records: e.context_records.clone(),
                     model_override: e.model_override.clone(),
+                    quoted_message: e.quoted_message.clone(),
                 });
                 if e.starts_run {
                     fold.starting_input_ids.push(e.input_id.clone());

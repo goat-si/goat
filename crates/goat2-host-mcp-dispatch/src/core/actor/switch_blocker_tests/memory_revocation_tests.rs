@@ -91,6 +91,7 @@ async fn engine_start_injects_goat_scratch_into_launch_env() {
                 caller_run: None,
                 target_boundary: None,
                 model_override: None,
+                quoted_message: None,
             },
             tx,
         )
@@ -188,6 +189,7 @@ async fn a_bot_brief_drops_its_notes_when_memory_is_turned_off_before_the_send()
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -269,6 +271,7 @@ async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memor
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -353,6 +356,7 @@ async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memor
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -502,6 +506,7 @@ async fn memory_turned_off_before_the_send_is_not_sent() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -701,6 +706,7 @@ kind: project
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();

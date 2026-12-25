@@ -1000,6 +1000,7 @@ async fn execute_single_step(
         request_hash: None,
         target_boundary: None,
         model_override: None,
+        quoted_message: None,
     };
 
     let (tx, rx) = oneshot::channel();

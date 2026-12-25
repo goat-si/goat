@@ -61,6 +61,7 @@ pub mod queue_policy;
 /// Durable monotonic `queueRevision` CAS store and queue snapshots.
 pub mod queue_revision;
 /// Redaction of approval items and tool outputs (moved from goat2-host-core, host free).
+pub mod quoted_message;
 pub mod redaction;
 /// Pure repository-key cache and folder probes (moved from goat2-host-core, host free).
 pub mod repository_keys;

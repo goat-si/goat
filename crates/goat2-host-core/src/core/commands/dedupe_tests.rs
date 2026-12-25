@@ -1725,6 +1725,7 @@ fn a_recovered_start_matches_only_the_same_attachments() {
             first_input: true,
             project_id: None,
             model_override: None,
+            quoted_message: None,
         }),
         reply: Ok(CommandValue::default()),
         rerun: false,
@@ -1744,6 +1745,71 @@ fn a_recovered_start_matches_only_the_same_attachments() {
     assert!(entry(vec![file("a")]).matches(&start(Some(vec![file("a")])), &args));
     assert!(!entry(vec![file("a")]).matches(&start(Some(vec![file("b")])), &args));
     assert!(!entry(vec![file("a")]).matches(&start(None), &args));
+}
+
+/// A first attempt can have gone out before this host knew quotes, with the quote written into the
+/// text. Its retry in the new form is the same message; another quote or text is not.
+#[test]
+fn a_recovered_send_matches_its_quote_in_either_form() {
+    let quote = |excerpt: &str| serde_json::json!({ "excerpt": excerpt, "messageId": "m1" });
+    let entry = |text: &str, quoted: Option<serde_json::Value>| DedupeEntry {
+        args: None,
+        rebuilt: Some(RebuiltInput {
+            thread_id: "t".into(),
+            text: text.into(),
+            attachments: Vec::new(),
+            context_records: Vec::new(),
+            first_input: false,
+            project_id: None,
+            model_override: None,
+            quoted_message: quoted.map(|q| serde_json::from_value(q).unwrap()),
+        }),
+        reply: Ok(CommandValue::default()),
+        rerun: false,
+    };
+    let send = |text: &str, quoted: Option<serde_json::Value>| -> Command {
+        let mut v = serde_json::json!({"type":"send_input","reqId":"r","clientRequestId":"k",
+                "threadId":"t","text":text,"mode":"followup"});
+        if let Some(quoted) = quoted {
+            v["quotedMessage"] = quoted;
+        }
+        serde_json::from_value(v).unwrap()
+    };
+    let args = serde_json::Value::Null;
+    let same = |entry: DedupeEntry, frame: Command| entry.matches(&frame, &args);
+    let old = "> one\n\nwhy?";
+    assert!(same(
+        entry("why?", Some(quote("one"))),
+        send("why?", Some(quote("one")))
+    ));
+    assert!(same(entry(old, None), send("why?", Some(quote("one")))));
+    assert!(same(entry("why?", Some(quote("one"))), send(old, None)));
+    // A command went out bare in both forms.
+    assert!(same(
+        entry("/goal pause", None),
+        send("/goal pause", Some(quote("one")))
+    ));
+    let mut part = quote("one");
+    part["selectedText"] = "the part".into();
+    assert!(same(
+        entry("> the part\n\nwhy?", None),
+        send("why?", Some(part))
+    ));
+    // The host names the chat a rerouted message was typed in.
+    let mut routed = quote("one");
+    routed["sourceThreadId"] = "typed-in".into();
+    assert!(same(
+        entry("why?", Some(routed)),
+        send("why?", Some(quote("one")))
+    ));
+
+    assert!(!same(
+        entry("why?", Some(quote("one"))),
+        send("why?", Some(quote("two")))
+    ));
+    assert!(!same(entry("why?", Some(quote("one"))), send("why?", None)));
+    assert!(!same(entry(old, None), send("why?", Some(quote("two")))));
+    assert!(!same(entry(old, None), send("how?", Some(quote("one")))));
 }
 
 /// Debug async frames on the command path hold CommandValue by value about 180 times
@@ -2056,6 +2122,7 @@ fn rebuilt_dedupe_entry_matches_original_send_and_rejects_mismatched_args() {
             first_input: true,
             project_id: None,
             model_override: None,
+            quoted_message: None,
         }),
         reply: Ok(CommandValue {
             thread_id: Some(thread_id.clone()),
@@ -2076,6 +2143,7 @@ fn rebuilt_dedupe_entry_matches_original_send_and_rejects_mismatched_args() {
         context_records: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     };
     let diff_text = Command::SendInput {
         machine: None,
@@ -2089,6 +2157,7 @@ fn rebuilt_dedupe_entry_matches_original_send_and_rejects_mismatched_args() {
         context_records: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     };
     let diff_cmd = Command::StopThread {
         machine: None,

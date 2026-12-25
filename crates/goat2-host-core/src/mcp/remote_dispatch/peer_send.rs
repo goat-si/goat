@@ -523,6 +523,7 @@ pub(super) async fn handle_remote_send(
             )
         }),
         model_override: None,
+        quoted_message: None,
     };
     // Where to look for this input's line afterwards (`baselineSeq`).
     let before_send = host.inner.store.card(&card.id).map_or(0, |c| c.applied_seq);

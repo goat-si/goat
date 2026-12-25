@@ -134,6 +134,7 @@ import type { PullRequestThreadReplyWireInput } from "./PullRequestThreadReplyWi
 import type { PullRequestThreadResolutionWireInput } from "./PullRequestThreadResolutionWireInput.ts";
 import type { PullRequestUpdateWireInput } from "./PullRequestUpdateWireInput.ts";
 import type { PullRequestWatchPolicy } from "./PullRequestWatchPolicy.ts";
+import type { QuotedMessage } from "./QuotedMessage.ts";
 import type { ReadMark } from "./ReadMark.ts";
 import type { RemoteLiveAccessPatch } from "./RemoteLiveAccessPatch.ts";
 import type { RemoteVaultAction } from "./RemoteVaultAction.ts";
@@ -1355,7 +1356,14 @@ attachments?: Array<ChatAttachmentInput>, workspaceStrategy?: WorkspaceStrategy,
  * `not_available`; one that cannot run it refuses with `CommandError.details` a
  * [crate::ModelUnavailable]. The input never steers a running turn: it starts its own run.
  */
-modelOverride?: ReplyModelOverride, } | { "type": "fork_thread",
+modelOverride?: ReplyModelOverride,
+/**
+ * The message this input quotes. Send it only to a host with `host_status.quotedReply` (or
+ * hello capability [crate::QUOTED_REPLY_CAPABILITY]); an older host refuses the frame, and
+ * gets [crate::fallback_text] as `text` instead. Over a limit it is refused with
+ * `invalid_request`.
+ */
+quotedMessage?: QuotedMessage, } | { "type": "fork_thread",
 /**
  * Optional ceiling captured on the new fork.
  */
@@ -1465,7 +1473,12 @@ expectedDigest: string, } | { "type": "clear_session", reqId: string, clientRequ
 /**
  * The thread's machine when it runs on another one: this host forwards the command there.
  */
-machine?: MachineRef, } | { "type": "rewind_branch", reqId: string, clientRequestId: string, threadId: ThreadId, targetRunId: RunId, newText?: string, attachments?: Array<ChatAttachment>, contextRecords?: Array<ComposerContextRecord>, restoreCheckpointTurn?: number, expectedPlanHash?: string, machine?: MachineRef, } | { "type": "switch_branch", reqId: string, clientRequestId: string, threadId: ThreadId, targetRunId: RunId, machine?: MachineRef, } | { "type": "settle_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+machine?: MachineRef, } | { "type": "rewind_branch", reqId: string, clientRequestId: string, threadId: ThreadId, targetRunId: RunId, newText?: string, attachments?: Array<ChatAttachment>, contextRecords?: Array<ComposerContextRecord>, restoreCheckpointTurn?: number, expectedPlanHash?: string, machine?: MachineRef,
+/**
+ * The message whose text `newText` replaces: one run can carry several. Its quote goes with
+ * the new text. Send it only to a host with [crate::QUOTED_REPLY_CAPABILITY].
+ */
+editedInputId?: InputId, } | { "type": "switch_branch", reqId: string, clientRequestId: string, threadId: ThreadId, targetRunId: RunId, machine?: MachineRef, } | { "type": "settle_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).

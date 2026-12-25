@@ -79,6 +79,7 @@ async fn a_resend_the_session_gate_refuses_restarts_the_session_without_memory()
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -250,6 +251,7 @@ async fn memory_off_restarts_a_session_with_frozen_memory_before_its_next_turn()
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     };
     host.command(send(
         "withdraw-in-1",
@@ -470,6 +472,7 @@ async fn a_ceiling_change_restarts_the_session_with_memory_built_afresh() {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     };
     host.command(send("ceiling-in-1")).await.unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
