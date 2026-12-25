@@ -34,9 +34,17 @@ Baseline `origin/goat2` 8d09bebbef (2026-12-25).
   a sign-in or a signed-out answer came first. Otherwise it is dropped, as before.
 - An earlier draft and newly typed text for one thread are joined, the earlier one first, with the pastes, chips and
   files of both. The recipient is the newer draft's.
+- A draft or a kept question over 16 KiB loads from IndexedDB. Until it is there the question dock takes, gives back and
+  writes nothing, and typed text waits to be joined to it. Files whose write the disk refused stay the draft in memory.
+- The app quit while a question held the composer: a late confirmation keeps the message set aside, joins the message
+  typed meanwhile to it, and never puts either into the answer.
+- Someone who chose local use has given no answer about the account, so the cold start rule covers them.
+- `presentOwner` and `onSameOwner` in `apps/web/src/host/ownerHandover.ts` tell stores that keep text per client when
+  the same owner's next client is there. The commit dialog and the other forms are to use them in their own lanes.
 - Drafts under credential scopes name no provable owner: they are not adopted and nothing is deleted. Text ages out of
   the store's bounds (50 drafts, 1.5 M characters). Old file records stay in IndexedDB, desktop adds none per restart.
-- The queue over an app quit is a separate decision. No text may claim it.
+- The queue over an app quit is a separate decision. No text may claim it: the
+  disconnect banner now says messages wait while the window is open, the update question that conversations are kept.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -44,11 +52,13 @@ Baseline `origin/goat2` 8d09bebbef (2026-12-25).
 | `fix/keep-text-over-host-restart` | drafts and queue over a host restart | apps/web | see the lane report (2026-12-25) |
 
 ## Verification Proofs
-- `vitest run --project unit src/host/hostRestart.test.tsx`: 21 of 39 fail with the baseline's sources, all pass after.
+- `vitest run --project unit src/host/hostRestart.test.tsx`: 47 pass. Of the first 39, 21 failed with the baseline's
+  sources. The later ones failed before their fix or with their rule removed.
   The isolation tests also pass on the baseline. Each was shown to fail with its rule removed (owner comparison, the
   authoritative answer, the sign-in in between, the `?host=` limit).
 - `vitest run --project browser src/host/hostRestart.browser.test.tsx`: the real thread, remote thread and bot chat, and
-  files through IndexedDB. All fail with the baseline's sources, all pass after.
+  files through IndexedDB failed with the baseline's sources and pass after. So do four for the review's findings.
+- Independent review of 1cf77f8dad (Codex): one P1 and three P2, each reproduced by a failing test, then fixed.
 - No test of #6023 or #6223 was changed.
 - NOT RUN: the packaged desktop app with a real host and Pen.
 

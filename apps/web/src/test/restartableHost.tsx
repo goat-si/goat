@@ -48,12 +48,12 @@ export class RestartableHost {
         this.fake = new FakeHost(host.world, { connect: "never", startDelayMs: 60_000 });
         if (host.uploads) host.takeUploads(this.fake);
         this.fake.onFrame((frame: HostFrame) => { if (this.readyState === 1 && !this.muted) this.onmessage?.({ data: JSON.stringify(frame) }); });
-        setTimeout(() => {
+        queueMicrotask(() => {
           if (this.readyState !== 0) return;
           this.readyState = 1;
           (this.fake as unknown as { setState(state: "open"): void }).setState("open");
           this.onopen?.();
-        }, 0);
+        });
       }
       send(raw: string) {
         const frame = JSON.parse(raw) as ClientFrame | { type: "transport_negotiate" };

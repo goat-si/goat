@@ -47,7 +47,7 @@ const storedHere = new Map<string, string>();
 export function useDockLoading(draftKey: string | null | undefined): boolean {
   return useSyncExternalStore(
     (changed) => (draftKey && composerDraftLoading(draftKey) ? whenComposerDraftLoaded(draftKey, changed) : () => {}),
-    () => Boolean(draftKey) && composerDraftLoading(draftKey!),
+    () => (draftKey ? composerDraftLoading(draftKey) : false),
     () => false,
   );
 }

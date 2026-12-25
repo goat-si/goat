@@ -131,8 +131,12 @@ it("brings a draft's files back after a host restart and uploads them to the new
   host.stop();
   host.start();
   await expect.poll(() => uploads!.available, { timeout: 10_000 }).toBe(true);
-  await new Promise((resolve) => setTimeout(resolve, 300));
   expect(uploads!.items).toEqual([]);
+  // Their own file went through the same store and an upload: nothing of the owner's came in meanwhile.
+  uploads!.add([new File(["theirs"], "theirs.txt", { type: "text/plain" })]);
+  await expect.poll(() => uploads!.items.map((item) => [item.name, item.status])).toEqual([["theirs.txt", "ready"]]);
+  await flushDraftPersistence();
+  expect(uploads!.items.map((item) => item.name)).toEqual(["theirs.txt"]);
   await __releaseComposerAttachmentDraftsForTests();
 });
 it("hands the next client a file whose write is not on disk yet", async () => {
