@@ -12,6 +12,7 @@ interface Place {
   readonly mode: UiState["mode"];
   readonly botId: string;
   readonly threadId: string | null;
+  readonly externalJobId?: string | null;
   readonly nativeAgent?: UiState["nativeAgent"];
   readonly panelThreadId: string | null;
   readonly splitThreadId: string | null;
@@ -21,7 +22,7 @@ interface Place {
 }
 
 const placeOf = (s: UiState): Place => ({
-  mode: s.mode, botId: s.botId, threadId: s.threadId, nativeAgent: s.nativeAgent ?? null, panelThreadId: s.panelThreadId, splitThreadId: s.splitThreadId ?? null, panelOpen: s.panelOpen, settingsPath: s.settingsPath ?? null, settingsSearch: s.settingsSearch ?? {},
+  mode: s.mode, botId: s.botId, threadId: s.threadId, externalJobId: s.externalJobId ?? null, nativeAgent: s.nativeAgent ?? null, panelThreadId: s.panelThreadId, splitThreadId: s.splitThreadId ?? null, panelOpen: s.panelOpen, settingsPath: s.settingsPath ?? null, settingsSearch: s.settingsSearch ?? {},
 });
 const keyOf = (p: Place) => JSON.stringify(p);
 const onlyPanelOpenChanged = (from: Place, to: Place) => keyOf({ ...from, panelOpen: to.panelOpen }) === keyOf(to);
@@ -101,7 +102,7 @@ export function bindUiHistory(store: UiStore): () => void {
   function restore(place: Place) {
     restoring = true;
     store.set({
-      mode: place.mode, botId: place.botId, threadId: place.threadId, nativeAgent: place.nativeAgent ?? null,
+      mode: place.mode, botId: place.botId, threadId: place.threadId, externalJobId: place.externalJobId ?? null, nativeAgent: place.nativeAgent ?? null,
       panelThreadId: place.panelThreadId ?? null, splitThreadId: place.splitThreadId ?? null, ...(place.panelOpen !== undefined ? { panelOpen: place.panelOpen } : {}),
       settingsPath: place.settingsPath ?? undefined, settingsSearch: { ...place.settingsSearch },
     });

@@ -1021,11 +1021,11 @@ class Wave7EM4ADevSurfacesQualityTest {
             }
         }
 
-        val terminalScreen = File(root, "devtools/terminal/TerminalScreen.kt").readText()
-        assertFalse("Terminal input must not force KeyboardType.Ascii (breaks Korean/CJK IME)", terminalScreen.contains("KeyboardType.Ascii"))
-        assertTrue("Terminal input must disable autoCorrect", terminalScreen.contains("autoCorrectEnabled = false"))
-        assertTrue("Terminal input must set ImeAction.Send", terminalScreen.contains("ImeAction.Send"))
-        assertTrue("Terminal input must wire KeyboardActions", terminalScreen.contains("onSend"))
+        val terminalInput = File(root, "devtools/terminal").listFiles { file -> file.extension == "kt" }.orEmpty().joinToString("\n") { it.readText() }
+        assertFalse("Terminal input must not force KeyboardType.Ascii (breaks Korean/CJK IME)", terminalInput.contains("KeyboardType.Ascii"))
+        assertTrue("Terminal input must disable autoCorrect", terminalInput.contains("autoCorrectEnabled = false"))
+        assertTrue("Terminal input must set ImeAction.Send", terminalInput.contains("ImeAction.Send"))
+        assertTrue("Terminal input must wire KeyboardActions", terminalInput.contains("onSend"))
     }
 
     private fun contrastRatio(a: Color, b: Color): Double {

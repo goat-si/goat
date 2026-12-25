@@ -6,7 +6,7 @@ use goat2_contracts::{
     is_valid_connector_account_id,
 };
 use goat2_host_ports::connectors::ConnectorService;
-use goat2_host_ports::connectors::catalog::starter_catalog;
+use goat2_host_ports::connectors::catalog::{declarative_templates, starter_catalog};
 use serde_json::{Value, json};
 
 use super::*;
@@ -55,6 +55,8 @@ impl McpSurface {
                 });
                 if include_catalog {
                     payload["catalog"] = json!(starter_catalog());
+                    // Installed by a person with an address of their own (POST /api/connectors/install).
+                    payload["templates"] = json!(declarative_templates());
                 }
                 SurfaceResult::ok(payload)
             }

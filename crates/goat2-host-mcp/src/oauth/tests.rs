@@ -26,6 +26,7 @@ use super::flow::pkce_challenge;
 use super::{GatewaySession, McpOAuthBroker, McpOAuthScope, NetGuard, gateway_router};
 
 mod challenge;
+mod declarative;
 mod hardening;
 mod issuer;
 mod lifecycle;
@@ -2502,6 +2503,7 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
             false,
             "https://evil.example.com/mcp",
             "draft-1",
+            None,
         )
         .await;
     assert!(mismatched.is_none());

@@ -29,6 +29,21 @@ pub struct Discovered {
     pub policy: EndpointPolicy,
 }
 
+impl Discovered {
+    /// The token authentication to register with: `none` (a public client) wherever the server allows it or does not
+    /// say, else the first method GOAT can use that the server lists.
+    pub(super) fn registration_auth_method(&self) -> &'static str {
+        let lists = |method: &str| self.token_auth_methods.iter().any(|m| m == method);
+        if self.token_auth_methods.is_empty() || lists("none") {
+            return "none";
+        }
+        ["client_secret_post", "client_secret_basic"]
+            .into_iter()
+            .find(|method| lists(method))
+            .unwrap_or("none")
+    }
+}
+
 fn guard_error(err: FetchError) -> McpOAuthErrorCode {
     match err {
         FetchError::Guard(

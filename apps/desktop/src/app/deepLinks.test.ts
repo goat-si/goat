@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
+  DESKTOP_OAUTH_CALLBACK_SCHEMES,
   buildOAuthCallbackAppUrl,
   classifyIncomingDeepLink,
   describeIncomingDeepLink,
@@ -11,6 +13,16 @@ import {
   resolveProtocolRegistrationSchemes,
   validateOpenFilePath,
 } from "./deepLinks.ts";
+
+/** The schemes the mobile apps register for OAuth returns, read from the Rust contract that owns the list. */
+function mobileOAuthSchemes(): readonly string[] {
+  const source = readFileSync(new URL("../../../../crates/goat2-contracts/src/connector.rs", import.meta.url), "utf8");
+  const list = /pub const CONNECTOR_MOBILE_SCHEMES: \[&str; (\d+)\] = \[([^\]]*)\];/.exec(source);
+  assert.ok(list?.[1] && list[2], "CONNECTOR_MOBILE_SCHEMES is in connector.rs");
+  const schemes = [...list[2].matchAll(/"([^"]+)"/g)].map((match) => match[1] ?? "");
+  assert.equal(schemes.length, Number(list[1]));
+  return schemes;
+}
 
 describe("deepLinks", () => {
   it("parses valid goat-thread://v1/<threadId> links and rejects malformed or encoded-traversal ones", () => {
@@ -221,7 +233,6 @@ describe("deepLinks", () => {
     // Reject untrusted schemes, wrong hosts/paths, fragments, userinfo, missing/duplicate params
     for (const bad of [
       "https://oauth/callback?state=s&handoff=h",
-      "goat://oauth/callback?state=s&handoff=h",
       "goat2-other://oauth/callback?state=s&handoff=h",
       "goat2://oauth/other?state=s&handoff=h",
       "goat2://oauth/callback/extra?state=s&handoff=h",
@@ -237,6 +248,25 @@ describe("deepLinks", () => {
     ]) {
       assert.equal(parseOAuthCallbackDeepLink(bad), null, `expected null for ${bad}`);
       assert.equal(classifyIncomingDeepLink(bad, "goat2://app/"), null, `expected null classification for ${bad}`);
+    }
+  });
+
+  it("accepts a shipped mobile OAuth scheme only when it is also this app's own scheme", () => {
+    const mobile = mobileOAuthSchemes();
+    const desktop: readonly string[] = DESKTOP_OAUTH_CALLBACK_SCHEMES;
+    // The native apps' own schemes and the retired GOAT 1 scheme never reach a desktop app.
+    assert.deepEqual(mobile.filter((scheme) => !desktop.includes(scheme)), ["goat2-native", "goat2-native-dev"]);
+    assert.ok(!mobile.includes("goat"), "the retired scheme is not shipped");
+    for (const scheme of [...mobile, "goat"]) {
+      const raw = `${scheme}://oauth/callback?state=st_123&handoff=hd_456`;
+      assert.equal(parseOAuthCallbackDeepLink(raw)?.scheme, desktop.includes(scheme) ? scheme : undefined, raw);
+      // The connector return belongs to the phone app that started the sign-in.
+      const connector = `${scheme}://oauth/connector-callback?state=st_123`;
+      for (const app of desktop) {
+        const kind = classifyIncomingDeepLink(raw, `${app}://app/`)?.kind;
+        assert.equal(kind, scheme === app ? "oauth_callback" : undefined, `${raw} in ${app}`);
+        assert.equal(classifyIncomingDeepLink(connector, `${app}://app/`), null, `${connector} in ${app}`);
+      }
     }
   });
 

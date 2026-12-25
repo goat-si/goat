@@ -1,6 +1,7 @@
 // GOAT 2 (no v1 counterpart): a pull request watch update (goat2-host-core core/pr_watch.rs) as one quiet event row.
 // The host sends it to the agent as thread input; people see a one-line summary that opens to each pull request's
 // status, its failing checks and comments with their links, and never the agent's instructions.
+import "../../i18n/groups/prWatch.ts";
 import { use, useState, type MouseEvent } from "react";
 import {
   freshPrWatchEvents,

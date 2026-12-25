@@ -276,6 +276,12 @@ async fn managed_worktree_diff_rollback_and_terminal_use_the_same_directory() {
             )
             .await;
             assert_eq!(diff["diff"]["state"], "unavailable", "{diff}");
+            if scope == "tool-call" {
+                assert_eq!(
+                    diff["diff"]["message"], "This host does not support the tool-call diff scope.",
+                    "{diff}"
+                );
+            }
         }
     }
     let patch = ask(

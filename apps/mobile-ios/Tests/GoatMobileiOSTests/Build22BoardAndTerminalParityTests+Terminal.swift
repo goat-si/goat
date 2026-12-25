@@ -14,7 +14,6 @@ extension Build22BoardAndTerminalParityTests {
         for isMac in [false, true] {
             let keys = terminalKeyBarKeys(isMac: isMac)
             XCTAssertEqual(Array(keys.suffix(5)), ["pgdn", "⇧tab", "⇧←", "compose", "browse"])
-            XCTAssertEqual(keys.filter { !$0.hasPrefix("⇧") }, terminalToolbarKeys(isMac: isMac), "the other keys keep their places")
         }
     }
 

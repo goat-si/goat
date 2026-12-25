@@ -42,11 +42,14 @@ export function resetLaunchGroupShowMore() {
 
 export type LaunchGroupsWithShowMore<T> = Pick<LaunchGroups<T>, "isExpanded" | "toggle" | "showAll" | "shownChildren">;
 
+/** page: a group with its own page size also lists that many first (an external job). */
+type GroupSummary = { readonly attention: number; readonly page?: number };
+
 function launchPages<T extends LaunchFoldThread>(
   fold: Pick<LaunchFold<T>, "childrenByParentKey">,
   groups: LaunchGroups<T>,
   pages: ReadonlyMap<string, number>,
-  summaries: ReadonlyMap<string, { readonly attention: number }>,
+  summaries: ReadonlyMap<string, GroupSummary>,
   routeThreadKey: string | null,
 ) {
   // Subscription hints, the virtual model and the plain renderer share one
@@ -62,7 +65,7 @@ function launchPages<T extends LaunchFoldThread>(
     // cached attention count covers the whole exempt prefix in display order.
     const routeCount = ancestors.has(parentKey) ? groups.shownChildren(parentKey).length : 0;
     const shortList = Math.max(routeCount, summaries.get(parentKey)?.attention ?? 0);
-    const limit = launchGroupPageLimit(shortList, pages.get(parentKey) ?? 0);
+    const limit = launchGroupPageLimit(shortList, pages.get(parentKey) ?? 0, summaries.get(parentKey)?.page);
     const page = shownLaunchChildrenWithAttention(children, {
       expanded: true, limit, attentionPrefix: summaries.get(parentKey)?.attention ?? 0,
     });
@@ -78,7 +81,7 @@ function launchPages<T extends LaunchFoldThread>(
 export function useLaunchGroupShowMore<T extends LaunchFoldThread>(
   fold: Pick<LaunchFold<T>, "childrenByParentKey" | "parentKeyByKey">,
   routeThreadKey: string | null,
-  summaries: ReadonlyMap<string, { readonly attention: number }>,
+  summaries: ReadonlyMap<string, GroupSummary>,
   /** Asks the host for more of a group's launched threads (launch_pages/1) when the loaded ones run short. */
   loadMore?: (parentKey: string) => void,
 ): LaunchGroupsWithShowMore<T> {
@@ -99,7 +102,7 @@ export function useLaunchGroupShowMore<T extends LaunchFoldThread>(
     },
     showAll: (parentKey) => {
       const children = fold.childrenByParentKey.get(parentKey) ?? [];
-      if (children.length - shownChildren(parentKey).length < LAUNCH_GROUP_PAGE_COUNT) loadMore?.(parentKey);
+      if (children.length - shownChildren(parentKey).length < (summaries.get(parentKey)?.page ?? LAUNCH_GROUP_PAGE_COUNT)) loadMore?.(parentKey);
       const next = new Map(pagesShown);
       const count = (next.get(parentKey) ?? 0) + 1;
       next.delete(parentKey);
@@ -117,6 +120,6 @@ export function useLaunchGroupShowMore<T extends LaunchFoldThread>(
 }
 
 /** How many launched threads an open group lists: its short list (the open thread's child kept) plus the pages added. */
-export function launchGroupPageLimit(shortListLength: number, extraPages: number): number {
-  return Math.max(shortListLength, LAUNCH_GROUP_CHILD_LIMIT) + extraPages * LAUNCH_GROUP_PAGE_COUNT;
+export function launchGroupPageLimit(shortListLength: number, extraPages: number, page?: number): number {
+  return Math.max(shortListLength, page ?? LAUNCH_GROUP_CHILD_LIMIT) + extraPages * (page ?? LAUNCH_GROUP_PAGE_COUNT);
 }

@@ -3,7 +3,7 @@ import { isMacPlatform } from "@goat2/shared/keybindings";
 import { type CxOptions, cx } from "class-variance-authority";
 import * as Hex from "effect/encoding/Hex";
 import { extendTailwindMerge } from "tailwind-merge";
-import { DraftId } from "../composerDraftStore";
+import { DraftId } from "./draftIdentity";
 import { uiText } from "./uiText.ts";
 
 // Register extra font sizes, background images, z-index layers and durations so tailwind-merge
