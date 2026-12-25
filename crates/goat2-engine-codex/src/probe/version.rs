@@ -101,7 +101,7 @@ pub(crate) async fn cli_version(
     launch.cwd = Some(cwd.to_path_buf());
     launch.kill_grace = FORCE_KILL_AFTER;
     launch.env_set.extend(options.env_set.iter().cloned());
-    let mut child = match ChildProcess::spawn(&launch) {
+    let mut child = match ChildProcess::start(&launch).await {
         Ok(child) => child,
         Err(error) if command_missing(&error, binary_path, cwd) => return Err(()),
         Err(_) => return Ok(None),

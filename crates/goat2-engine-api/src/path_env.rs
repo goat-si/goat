@@ -223,7 +223,7 @@ pub(crate) fn runnable(path: &Path) -> Option<bool> {
 }
 
 #[cfg(not(unix))]
-fn runnable(path: &Path) -> Option<bool> {
+pub(crate) fn runnable(path: &Path) -> Option<bool> {
     Some(path.is_file())
 }
 

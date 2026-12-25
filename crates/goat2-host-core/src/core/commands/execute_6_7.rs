@@ -175,7 +175,8 @@ pub(super) async fn execute_6(
             ..
         } => {
             let id = instance_id.to_string();
-            host.inner
+            let provider_notice = host
+                .inner
                 .providers
                 .set_instance_with_auth_barrier(
                     host,
@@ -199,7 +200,10 @@ pub(super) async fn execute_6(
                 });
                 host.track(&task);
             }
-            Ok(CommandValue::default())
+            Ok(CommandValue {
+                provider_notice,
+                ..CommandValue::default()
+            })
         }
         Command::DeleteProviderInstance { instance_id, .. } => {
             host.inner

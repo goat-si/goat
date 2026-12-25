@@ -38,6 +38,7 @@ pub mod phone;
 mod phones_feed;
 mod preview;
 mod project_pages;
+mod project_pages_rollups;
 mod push;
 mod push_seal;
 pub mod remote_app;

@@ -199,11 +199,16 @@ pub enum AzureCredentialProblem {
     Failed {
         host: String,
     },
+    /// The Vault fence is why az did not start.
+    Fenced {
+        reason: String,
+    },
 }
 
 impl AzureCredentialProblem {
     pub fn message(&self) -> String {
         match self {
+            Self::Fenced { reason } => reason.clone(),
             Self::NotApplicable => {
                 "No forge credential is configured for this Azure DevOps host.".to_owned()
             }
@@ -434,6 +439,7 @@ impl AzureCredentials {
             &program,
             &args,
             self.child_env(&program),
+            None,
             self.config.timeout.unwrap_or(CLI_TIMEOUT),
         )
         .await
@@ -442,6 +448,7 @@ impl AzureCredentials {
             RunError::Failed | RunError::TimedOut => {
                 AzureCredentialProblem::Failed { host: host() }
             }
+            RunError::Fenced(reason) => AzureCredentialProblem::Fenced { reason },
         })?;
         if !output.success {
             return Err(AzureCredentialProblem::NotSignedIn { host: host() });

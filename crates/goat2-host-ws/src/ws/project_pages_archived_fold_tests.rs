@@ -27,7 +27,12 @@ fn seed(host: &Fake) {
 /// The same threads on a linked machine.
 fn peer_seed(host: &Fake) -> Vec<ThreadCard> {
     seed(host);
-    let cards = host.store.cards().into_iter().filter(|card| card.id.0 != "t").collect::<Vec<_>>();
+    let cards = host
+        .store
+        .cards()
+        .into_iter()
+        .filter(|card| card.id.0 != "t")
+        .collect::<Vec<_>>();
     for card in &cards {
         host.store.delete(&card.id).unwrap();
     }
@@ -53,7 +58,10 @@ fn left(frames: &[(Value, usize)], owner: &str) -> Option<u64> {
 async fn update(ws: &mut Socket) -> Vec<(Value, usize)> {
     let frames = until_type(ws, "card_page").await;
     let last = &frames.last().unwrap().0;
-    assert_eq!((&last["update"], &last["subId"]), (&json!(true), &json!("live")));
+    assert_eq!(
+        (&last["update"], &last["subId"]),
+        (&json!(true), &json!("live"))
+    );
     frames
 }
 
@@ -77,7 +85,11 @@ async fn the_first_answer_leaves_out_archived_threads_and_finished_subagents_tog
     assert_eq!(shown(&first), set_of(&["t", "live"]));
     assert_eq!(archived_pages(&first)[0]["remaining"], 21);
     assert_eq!(left(&first, "live"), Some(3));
-    assert_eq!(left(&first, "main"), None, "a count for a thread the client was not sent");
+    assert_eq!(
+        left(&first, "main"),
+        None,
+        "a count for a thread the client was not sent"
+    );
     silent(&mut ws, QUIET).await;
 
     // The page brings the thread, then the live feed brings the count of what it owns, once.
@@ -85,7 +97,12 @@ async fn the_first_answer_leaves_out_archived_threads_and_finished_subagents_tog
     assert_eq!(shown(&page), set_of(FAMILY));
     assert_eq!(left(&update(&mut ws).await, "main"), Some(5));
     silent(&mut ws, QUIET).await;
-    let read = one_shot(&mut ws, "s", json!({"kind":"children","parentThreadId":"main","before":null,"subagents":true})).await;
+    let read = one_shot(
+        &mut ws,
+        "s",
+        json!({"kind":"children","parentThreadId":"main","before":null,"subagents":true}),
+    )
+    .await;
     assert_eq!(shown(&read).len(), 5);
     assert_eq!(left(&read, "main"), Some(0));
 }
@@ -114,14 +131,25 @@ async fn unarchiving_brings_the_count_of_held_subagents_with_the_thread() {
 async fn a_subagent_that_wakes_brings_its_archived_owner() {
     let (_dir, host, url) = push_host().await;
     seed(&host);
-    create(&host, "deep", |t| t.parent = Some(goat2_contracts::ParentRef::new("main-sub-1".into(), "item".into())));
+    create(&host, "deep", |t| {
+        t.parent = Some(goat2_contracts::ParentRef::new(
+            "main-sub-1".into(),
+            "item".into(),
+        ))
+    });
     let mut ws = connect(&url).await;
     let first = subscribe(&mut ws, None, both()).await;
     assert_eq!(shown(&first), set_of(&["t", "live"]));
-    let pin = ThreadChanged { pinned_at: Some(Some(ARCHIVED.into())), ..Default::default() };
+    let pin = ThreadChanged {
+        pinned_at: Some(Some(ARCHIVED.into())),
+        ..Default::default()
+    };
     broadcast(&host, change(&host, "deep", pin));
     let frames = update(&mut ws).await;
-    assert_eq!(shown(&frames), set_of(&["main", "side", "main-sub-1", "deep"]));
+    assert_eq!(
+        shown(&frames),
+        set_of(&["main", "side", "main-sub-1", "deep"])
+    );
     assert_eq!(left(&frames, "main"), Some(4));
     broadcast(&host, rename(&host, "main", "live from here on"));
     assert_eq!(read(&mut ws).await["card"]["title"], "live from here on");
@@ -137,7 +165,9 @@ async fn a_gap_keeps_both_rules() {
     rename(&host, "old-0000", "changed in the gap");
     rename(&host, "live-sub-0", "changed in the gap");
     set_archived(&host, "main", None);
-    host.cards.send(CardUpdate::Reset(ResetReason::TooFarBehind)).unwrap();
+    host.cards
+        .send(CardUpdate::Reset(ResetReason::TooFarBehind))
+        .unwrap();
     let mut frames = until_type(&mut ws, "cards_caught_up").await;
     if left(&frames, "main").is_none() {
         frames.extend(update(&mut ws).await);
@@ -147,14 +177,22 @@ async fn a_gap_keeps_both_rules() {
     // A full reset starts both over: nothing archived, and no count for what is archived again.
     set_archived(&host, "main", Some(ARCHIVED));
     host.store.delete(&"old-0001".into()).unwrap();
-    host.cards.send(CardUpdate::Reset(ResetReason::ThreadMissing)).unwrap();
+    host.cards
+        .send(CardUpdate::Reset(ResetReason::ThreadMissing))
+        .unwrap();
     let mut frames = until_type(&mut ws, "cards_caught_up").await;
     // The pages sent again after the first gap come before the reset, which drops them.
-    let reset = frames.iter().position(|(f, _)| f["type"] == "cards_reset").unwrap();
+    let reset = frames
+        .iter()
+        .position(|(f, _)| f["type"] == "cards_reset")
+        .unwrap();
     let frames = frames.split_off(reset);
     assert_eq!(shown(&frames), set_of(&["t", "live"]));
     assert_eq!(archived_pages(&frames)[0]["remaining"], 3);
-    assert_eq!((left(&frames, "main"), left(&frames, "live")), (None, Some(3)));
+    assert_eq!(
+        (left(&frames, "main"), left(&frames, "live")),
+        (None, Some(3))
+    );
 }
 
 /// A linked machine follows both rules, whether it was there at connect or syncs later.
@@ -180,10 +218,22 @@ async fn a_linked_machine_is_folded_and_its_archive_left_out() {
         } else {
             subscribe(&mut ws, None, both()).await
         };
-        assert!(shown(&first).is_subset(&set_of(&["t", "live"])), "late {late}: {:?}", shown(&first));
+        assert!(
+            shown(&first).is_subset(&set_of(&["t", "live"])),
+            "late {late}: {:?}",
+            shown(&first)
+        );
         let count = archived_pages(&first);
-        assert_eq!((&count[0]["nodeId"], &count[0]["remaining"]), (&json!("remote"), &json!(1)), "late {late}");
-        assert_eq!((left(&first, "main"), left(&first, "live")), (None, Some(3)), "late {late}");
+        assert_eq!(
+            (&count[0]["nodeId"], &count[0]["remaining"]),
+            (&json!("remote"), &json!(1)),
+            "late {late}"
+        );
+        assert_eq!(
+            (left(&first, "main"), left(&first, "live")),
+            (None, Some(3)),
+            "late {late}"
+        );
 
         let mut seq = far.iter().map(|card| card.card_seq).max().unwrap() + 100;
         let mut change = |id: &str, edit: &dyn Fn(&mut ThreadCard)| {
@@ -198,7 +248,11 @@ async fn a_linked_machine_is_folded_and_its_archive_left_out() {
         silent(&mut ws, QUIET).await;
         change("main-sub-1", &|card| card.pinned_at = Some(ARCHIVED.into()));
         let frames = update(&mut ws).await;
-        assert_eq!(shown(&frames), set_of(&["main", "side", "main-sub-1"]), "late {late}");
+        assert_eq!(
+            shown(&frames),
+            set_of(&["main", "side", "main-sub-1"]),
+            "late {late}"
+        );
         assert_eq!(left(&frames, "main"), Some(4), "late {late}");
         change("main", &|card| card.archived_at = None);
         assert!(read(&mut ws).await["card"]["archivedAt"].is_null());

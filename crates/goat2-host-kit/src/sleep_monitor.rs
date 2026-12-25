@@ -267,6 +267,7 @@ mod linux_hook {
     use tokio::process::Command;
 
     fn spawn_monitor_cmd(program: &str, args: &[&str]) -> std::io::Result<tokio::process::Child> {
+        let program = goat2_engine_api::vault_fence::program::unchangeable(program)?;
         let mut cmd = Command::new(program);
         goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
         cmd.args(args)

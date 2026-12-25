@@ -5001,6 +5001,7 @@ async fn live_antigravity_defuses_untrusted_goal_while_preserving_authored_goal(
         external_mcp_servers: Vec::new(),
         native_subagent_limit: None,
         prompt_suggestions: false,
+        vault_fence: None,
         skills: Default::default(),
     };
 

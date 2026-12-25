@@ -330,6 +330,8 @@ pub(crate) async fn run_command(
             Some(env) => crate::probe::support::env_get(env, name).map(std::ffi::OsString::from),
             None => std::env::var_os(name),
         };
+        goat2_engine_api::vault_fence::refuse_unasked()
+            .map_err(|error| RegistryError::new(Reason::InstallFailed, error.to_string()))?;
         let (program, lead_args) =
             crate::process::resolve_launch(std::path::Path::new(command), &child_var, None)
                 .map_err(|_| could_not_run())?;

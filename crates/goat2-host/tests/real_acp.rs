@@ -65,6 +65,7 @@ async fn one_turn(factory: &dyn EngineFactory, driver: &str, model: String) {
         external_mcp_servers: Vec::new(),
         native_subagent_limit: None,
         prompt_suggestions: false,
+        vault_fence: None,
         skills: Default::default(),
     };
     let mut handle = factory.start(spec).await.expect("start");

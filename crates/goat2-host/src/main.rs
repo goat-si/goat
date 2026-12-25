@@ -218,6 +218,9 @@ fn main() {
     // All changes here precede runtime threads. The collector's address and credentials leave the environment before
     // the login shell or anything else can inherit them.
     let otlp = otlp::take_env();
+    // Before the login shell runs.
+    let accounts = goat2_host::server::vault_fence_accounts(&cfg, &cfg.data_dir);
+    goat2_host_projects::vault_fence::start_early(&cfg.data_dir, cfg.port, accounts);
     shell_environment::hydrate();
     #[cfg(unix)]
     // SAFETY: setpgid(0, 0) puts this process in its own group so the shell can stop the whole

@@ -14,6 +14,8 @@ pub mod board_wake;
 pub mod client;
 pub mod framing;
 pub mod hello;
+/// What a window reaches on another machine.
+pub mod machine_surface;
 pub mod overflow;
 pub mod peer;
 pub mod peer_mux;

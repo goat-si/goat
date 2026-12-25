@@ -30,8 +30,15 @@ impl Default for RealProcessSpawner {
 impl ProcessSpawner for RealProcessSpawner {
     fn spawn(&self, config: &SupervisorConfig) -> Result<Box<dyn PenProcess>, String> {
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
-        let mut cmd = tokio::process::Command::new(&config.binary);
+        use goat2_engine_api::vault_fence::program;
+        // Pen runs without the Vault fence and looks up tailscale and ssh itself.
+        let binary = program::unchangeable(&config.binary)
+            .map_err(|err| format!("failed to spawn {}: {err}", config.binary.display()))?;
+        let mut cmd = tokio::process::Command::new(binary);
         cmd.no_console_window();
+        if let Some(path) = program::unchangeable_path() {
+            cmd.env("PATH", path);
+        }
         if self.pen_subcommand {
             cmd.args(["up", "--foreground", "--service", "--zero-relay-anonymous"]);
             // Seeds a relay-less node with the channel's relays (P0 2026-12-09); an env var so older binaries start.

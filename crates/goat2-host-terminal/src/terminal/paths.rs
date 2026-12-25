@@ -108,9 +108,21 @@ fn config_socket(text: &str) -> Option<String> {
 
 /// The `hc` program: `GOAT2_HC_BIN`, else the one bundled with GOAT 2 (beside `goat2-host`, in
 /// `resources/bin`, in the app's `Contents/Resources/bin`, or in `bin`), else `hc` / `herdr-core`
-/// on PATH.
+/// on PATH. While the Vault fence is on, one that agents can change does not count.
 pub fn hc_program(env: &dyn Env, exe: Option<&Path>) -> Option<PathBuf> {
-    hc_program_for(env, exe, cfg!(windows))
+    let program = hc_program_for(env, exe, cfg!(windows))?;
+    // It starts every terminal without the fence.
+    check_hc(&program)
+        .inspect_err(|error| {
+            goat2_host_kit::fenced_start::log_refusal("hc", error);
+            tracing::warn!(target: "goat2_host_terminal::terminal::service", program = %program.display(), %error, "terminals have no hc");
+        })
+        .ok()
+}
+
+/// `program`, when agents behind the Vault fence cannot change it. Without a fence it always is.
+pub fn check_hc(program: &Path) -> std::io::Result<PathBuf> {
+    goat2_engine_api::vault_fence::program::find(program, None, None).map(|found| found.path)
 }
 
 fn hc_program_for(env: &dyn Env, exe: Option<&Path>, windows: bool) -> Option<PathBuf> {

@@ -570,8 +570,10 @@ async fn run_attempt(
         launch.env_set.push((OsString::from(k), OsString::from(v)));
     }
 
-    let mut child = ChildProcess::spawn(&launch)
-        .map_err(|_| EngineError::StartFailed("Failed to spawn Claude CLI process.".into()))?;
+    crate::fence::finish_args(&mut launch.args);
+    let not_started = |_| EngineError::StartFailed("Failed to spawn Claude CLI process.".into());
+    launch.fence = crate::fence::kind(launch_opts).await.map_err(not_started)?;
+    let mut child = ChildProcess::start(&launch).await.map_err(not_started)?;
     let stdin = child.take_stdin();
     let stdout_pipe = child.take_stdout();
     let mut stderr_closed = child.stderr_closed();

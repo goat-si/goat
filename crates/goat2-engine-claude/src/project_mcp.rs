@@ -129,6 +129,10 @@ fn project_gate(
     if names.is_empty() {
         return ProjectMcpGate::Open;
     }
+    // A person approves a name, and an agent behind a Vault fence can change what it starts.
+    if crate::fence::is_on() {
+        return ProjectMcpGate::Disable(names.into_iter().collect());
+    }
     if let Some(settings) = launch_settings {
         approved.add(settings);
     }
@@ -272,7 +276,22 @@ fn untracked_local_settings(dir: &Path) -> Option<Map<String, Value>> {
 /// repository, git missing, no answer within [GIT_CHECK_TIMEOUT]) counts as tracked. `path` is
 /// relative to `dir` and matched literally.
 fn git_says_untracked(dir: &Path, path: &Path) -> bool {
-    let mut command = Command::new("git");
+    use goat2_engine_api::vault_fence::{FenceScope, FencedCommand, program};
+    // Behind the Vault fence like every git of GOAT, because a repository can make git run something.
+    let scope = FenceScope::Work {
+        folder: dir,
+        private_folders: &[],
+    };
+    let Ok(found) = program::find("git", None, Some(scope)) else {
+        return false;
+    };
+    let mut fenced = (found.fence).map(|request| FencedCommand::discarded(request, &found.path));
+    let mut plain = std::process::Command::new(&found.path);
+    plain.no_console_window();
+    let command = match &mut fenced {
+        Some(fenced) => fenced.as_std_mut(),
+        None => &mut plain,
+    };
     command
         .no_console_window()
         // Never a repository laid out in the folder itself: a sandboxed program can make one, and
@@ -287,12 +306,22 @@ fn git_says_untracked(dir: &Path, path: &Path) -> bool {
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_GLOB_PATHSPECS")
         .env_remove("GIT_ICASE_PATHSPECS")
-        .env("GIT_LITERAL_PATHSPECS", "1")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    start(&mut command)
-        .is_ok_and(|(child, tree)| exit_code_within(child, &tree, GIT_CHECK_TIMEOUT) == Some(1))
+        .env("GIT_LITERAL_PATHSPECS", "1");
+    let started = match fenced {
+        // The launcher made a session for it. There is no fence on Windows, so its tree is empty.
+        Some(fenced) => fenced
+            .spawn_std()
+            .and_then(goat2_engine_api::vault_fence::StartingStdChild::confirm_blocking)
+            .map(|child| (child, ProcessTree::default())),
+        None => {
+            plain
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            start(&mut plain)
+        }
+    };
+    started.is_ok_and(|(child, tree)| exit_code_within(child, &tree, GIT_CHECK_TIMEOUT) == Some(1))
 }
 
 /// Git with everything it starts: on Windows git on PATH is a wrapper around the real one.

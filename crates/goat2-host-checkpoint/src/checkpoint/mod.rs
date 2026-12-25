@@ -23,6 +23,7 @@ pub mod diff;
 pub mod git;
 #[cfg(test)]
 mod git_probe;
+mod index_files;
 mod index_store;
 mod lifecycle;
 mod lists;

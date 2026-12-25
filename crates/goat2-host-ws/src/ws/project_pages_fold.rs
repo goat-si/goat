@@ -686,6 +686,7 @@ impl Fold {
             node_id,
             project_id: None,
             parent_thread_id: Some(owner),
+            group_key: None,
             before: (remaining > 0).then(|| self.encode(group, &state.before)),
             total_count: state.total,
             remaining,

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use goat2_contracts::{ChatAttachment, ThreadId};
+use goat2_host_kit::fenced_files::FencedCaller;
 use tokio::io::AsyncReadExt;
 
 use crate::api::{Caller, ErrorCode, SurfaceResult};
@@ -136,6 +137,19 @@ pub fn hold_roots(host: &impl AttachmentHost, candidates: &[RootCandidate]) -> R
     Roots::hold(candidates, &policy)
 }
 
+/// [hold_roots] for a sender that may run behind the Vault fence.
+fn hold_roots_for(
+    host: &impl AttachmentHost,
+    candidates: &[RootCandidate],
+    fenced: Option<&FencedCaller>,
+) -> Result<Roots, AdmitError> {
+    let roots = hold_roots(host, candidates);
+    Ok(match fenced {
+        None => roots,
+        Some(caller) => roots.behind_fence(&caller.files().map_err(AdmitError::Fence)?),
+    })
+}
+
 /// The refusal for a path that cannot be sent.
 pub fn admit_refusal(raw: &str, error: AdmitError) -> SurfaceResult {
     let code = match error {
@@ -144,9 +158,11 @@ pub fn admit_refusal(raw: &str, error: AdmitError) -> SurfaceResult {
         | AdmitError::Empty
         | AdmitError::TooLarge { .. } => ErrorCode::InvalidRequest,
         AdmitError::NotFound => ErrorCode::NotFound,
-        AdmitError::Outside | AdmitError::Symlink | AdmitError::Secret | AdmitError::HostFile => {
-            ErrorCode::PermissionDenied
-        }
+        AdmitError::Outside
+        | AdmitError::Symlink
+        | AdmitError::Secret
+        | AdmitError::HostFile
+        | AdmitError::Fence(_) => ErrorCode::PermissionDenied,
         AdmitError::Unreadable => ErrorCode::FailedPrecondition,
     };
     refusal(
@@ -183,11 +199,13 @@ pub async fn admit_for_caller(
             false,
         ));
     }
+    let fenced = FencedCaller::of(caller.thread_id.as_str());
     let candidates = thread_root_candidates(host, &caller.thread_id).await;
     let owned = host.clone();
     let paths = paths.to_vec();
     tokio::task::spawn_blocking(move || {
-        let roots = hold_roots(&owned, &candidates);
+        let roots = hold_roots_for(&owned, &candidates, fenced.as_ref());
+        let roots = roots.map_err(|e| admit_refusal(&paths[0], e))?;
         paths
             .iter()
             .map(|raw| admit(raw, &roots, None).map_err(|e| admit_refusal(raw, e)))
@@ -212,12 +230,14 @@ pub async fn admit_in_thread(
     raw: &str,
     max_bytes: u64,
 ) -> Result<AdmittedFile, SurfaceResult> {
+    let fenced = FencedCaller::of(thread.as_str());
     let candidates = thread_root_candidates(host, thread).await;
     let owned = host.clone();
     let raw = raw.to_owned();
     tokio::task::spawn_blocking(move || {
-        let roots = hold_roots(&owned, &candidates);
-        admit(&raw, &roots, Some(max_bytes)).map_err(|e| admit_refusal(&raw, e))
+        hold_roots_for(&owned, &candidates, fenced.as_ref())
+            .and_then(|roots| admit(&raw, &roots, Some(max_bytes)))
+            .map_err(|e| admit_refusal(&raw, e))
     })
     .await
     .unwrap_or_else(|_| {

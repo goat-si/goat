@@ -392,6 +392,7 @@ fn thousand_detach_cycles_lose_no_completed_card_and_publish_no_left() {
             match event {
                 RemoteEvent::Left { .. } => lefts += 1,
                 RemoteEvent::Changes { .. } => changes += 1,
+                RemoteEvent::Watched { .. } => panic!("nothing is watched here"),
                 RemoteEvent::Reachable { .. } => {}
             }
         }

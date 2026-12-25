@@ -10,6 +10,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
+use goat2_engine_api::vault_fence::FenceScope;
 
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_VERSION_BYTES: usize = 4096;
@@ -202,7 +203,22 @@ fn probe_version_line(path: &Path, within: Duration) -> Option<String> {
     };
     #[cfg(not(windows))]
     let mut cmd = version_probe_command(path);
-    let mut child = spawn_locked(|| cmd.spawn()).ok()?;
+    // Nobody knows yet what it is, so with a Vault fence it runs behind it.
+    let scope = FenceScope::Provider {
+        home: None,
+        folder: None,
+    };
+    let mut child = match goat2_engine_api::vault_fence::decide(scope)
+        .request()
+        .ok()?
+    {
+        None => spawn_locked(|| cmd.spawn()).ok()?,
+        Some(request) => {
+            let program = PathBuf::from(cmd.get_program());
+            let fenced = goat2_host_kit::fenced_start::fenced_like(request, &program, false, &cmd);
+            fenced.spawn_std().ok()?.confirm_blocking().ok()?
+        }
+    };
     let stdout_rx = child.stdout.take().map(spawn_bounded_reader);
     let stderr_rx = child.stderr.take().map(spawn_bounded_reader);
     let deadline = Instant::now() + within;

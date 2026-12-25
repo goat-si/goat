@@ -2510,6 +2510,10 @@
       "additionalProperties": false,
       "description": "What a `subscribe_cards` asks for beyond today's cards stream (capability [PUSH_CAPABILITY]).\nEvery field is absent-only (null is invalid); an empty object asks for nothing.",
       "properties": {
+        "groupRollups": {
+          "description": "A linked host asks for this host's `group_rollups` beside its cards. Sent only to a peer whose hello lists\nthe mesh capability `group_rollups/1`: an older one refuses the field. Omitted when false.",
+          "type": "boolean"
+        },
         "known": {
           "$ref": "#/$defs/KnownCards",
           "description": "Resume a cursorless subscription from the card versions the client holds."
@@ -4600,6 +4604,27 @@
         "off"
       ],
       "type": "string"
+    },
+    "GroupPageFilter": {
+      "description": "Which of a group's threads a `projectPage.group` read answers.",
+      "oneOf": [
+        {
+          "enum": [
+            "all"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "active",
+          "description": "Running, queued or needing the person.",
+          "type": "string"
+        },
+        {
+          "const": "completed",
+          "description": "Everything else.",
+          "type": "string"
+        }
+      ]
     },
     "HostNotificationSettings": {
       "description": "Host-owned cross-surface notification policy persisted in `<dataDir>/settings.json`.",
@@ -7402,6 +7427,13 @@
               "description": "Leave quiet threads of an external job ([crate::ThreadCard::external_job_id]) out of the first answer and its\ncounts: the client lists them under their job. Send it only to a host with `host_status.externalJobs`: an\nolder host refuses the field. Omitted when false.",
               "type": "boolean"
             },
+            "initialBudget": {
+              "description": "Most cards that are not active in the first answer (default\n[crate::ZERO_IDLE_BUDGET_DEFAULT]). Only with `zeroIdleChildren`.",
+              "format": "uint32",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            },
             "kind": {
               "const": "initial",
               "type": "string"
@@ -7415,10 +7447,62 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "zeroIdleChildren": {
+              "description": "Send no idle thread beyond `initialBudget`: active cards, a recent window and\n`group_rollups` ([crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]). Not together with the\nlaunch, descendant, external job or archived fields, nor with a `sort` other than updated_at. Omitted when\nfalse.",
+              "type": "boolean"
             }
           },
           "required": [
             "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One group's threads on one machine, newest update first\n([crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]).",
+          "properties": {
+            "before": {
+              "description": "Opaque page cursor from the group's last `card_page`.",
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "filter": {
+              "$ref": "#/$defs/GroupPageFilter",
+              "description": "Defaults to `all`."
+            },
+            "groupKey": {
+              "description": "`groupKey` of the group's row.",
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "const": "group",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Page size (default [crate::GROUP_PAGE_DEFAULT]).",
+              "format": "uint32",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "nodeId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "groupKey",
+            "before"
           ],
           "type": "object"
         },
@@ -14399,6 +14483,10 @@
           "const": "update_settings",
           "type": "string"
         },
+        "vaultFenceEnabled": {
+          "description": "Sets [crate::HostSettings::vault_fence_enabled]. Absent leaves it; null is invalid.\nA person's setting. Linked machines, web sessions and browsers that the host cannot\nplace are refused.",
+          "type": "boolean"
+        },
         "worktreeCleanup": {
           "anyOf": [
             {
@@ -15938,6 +16026,53 @@
         "clientRequestId",
         "threadId",
         "seq"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Marks one group's threads read up to a rollup sequence (capability\n[crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]). Only direct members on that machine whose newest news is at\nor below `untilSeq` change; a thread with later news stays unread. Another epoch, an unknown group or an\n`untilSeq` above the current sequence is refused and changes nothing. Never repeat a refused frame\nwith a newer row's sequence unless the person asks again: that row can cover news nobody saw.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "epoch": {
+          "$ref": "#/$defs/Epoch",
+          "description": "`epoch` of the frame that carried the row."
+        },
+        "groupKey": {
+          "description": "`groupKey` of the row.",
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Machine of the row; omitted for this host."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "mark_group_read",
+          "type": "string"
+        },
+        "untilSeq": {
+          "description": "`latestSeq` of the row the person saw.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "groupKey",
+        "untilSeq",
+        "epoch"
       ],
       "type": "object"
     },

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::engine::fake::{FakeEngine, FakeScript};
+use goat2_engine_api::vault_fence::{AccountFiles, FILES_UNKNOWN, VaultFenceSupport};
 
 fn spec() -> SessionSpec {
     let mut spec = SessionSpec::new(
@@ -141,4 +142,72 @@ async fn the_launch_rechecks_the_stamp_for_every_api_thread() {
         Err(EngineError::NotAllowed(_))
     ));
     assert_eq!(fake.confined_starts().len(), before);
+}
+
+/// A driver that answers per account, as the real ones do.
+struct Fenceable(FakeEngine);
+
+#[async_trait]
+impl EngineFactory for Fenceable {
+    async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
+        self.0.start(spec).await
+    }
+
+    fn capabilities(&self) -> goat2_contracts::ProviderCapabilities {
+        self.0.capabilities()
+    }
+
+    fn vault_fence_support(&self, target: &ProviderTarget) -> VaultFenceSupport {
+        match target.home {
+            Some(_) => VaultFenceSupport::Supported,
+            None => VaultFenceSupport::KeychainSignIn,
+        }
+    }
+
+    fn account_files(&self, target: &ProviderTarget) -> Result<AccountFiles, String> {
+        Ok(AccountFiles {
+            settings: Vec::new(),
+            settings_unknown: None,
+            paths: target.home.iter().cloned().collect(),
+            runs_fenced: false,
+        })
+    }
+}
+
+/// Full access API threads can run behind the Vault fence like any other. A confined session never has full access.
+#[test]
+fn the_gate_passes_on_what_the_driver_says_about_the_vault_fence() {
+    let account = |home: Option<&str>| ProviderTarget {
+        instance_id: "codex".into(),
+        launch: None,
+        home: home.map(Into::into),
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let gate = Arc::new(ApiGateFactory {
+        inner: Arc::new(Fenceable(FakeEngine::new(FakeScript::default()))),
+        data_dir: dir.path().to_path_buf(),
+        card: stamped_card(dir.path(), true),
+    });
+    let confined = ConfinedFactory::new(gate.clone());
+    let (own, system) = (account(Some("/accounts/2")), account(None));
+    assert_eq!(gate.vault_fence_support(&own), VaultFenceSupport::Supported);
+    assert_eq!(
+        gate.vault_fence_support(&system),
+        VaultFenceSupport::KeychainSignIn
+    );
+    for target in [&own, &system] {
+        assert_eq!(
+            confined.vault_fence_support(target),
+            VaultFenceSupport::Unsupported
+        );
+    }
+    let files = gate.account_files(&own).unwrap();
+    assert_eq!(files.paths, [std::path::PathBuf::from("/accounts/2")]);
+    assert_eq!(confined.account_files(&own), Ok(files));
+    // A driver that says nothing is refused.
+    let silent = FakeEngine::new(FakeScript::default()).account_files(&own);
+    assert_eq!(silent, Err(FILES_UNKNOWN.to_owned()));
 }

@@ -39,6 +39,8 @@ pub use super::script_lifecycle::ScriptEpochs;
 use super::script_lifecycle::{ScriptEpochTable, TrackedChildTarget, reap_if_exited};
 
 // The observed-checks ledger and the script runner, split out of this file (Wave B).
+#[cfg(unix)]
+mod fenced;
 mod ledger;
 mod runner;
 
@@ -105,6 +107,9 @@ pub struct TrackedScriptProcess {
     pub reaped: Arc<AtomicBool>,
     /// Set by the stops (thread stop, delete, settle), unlike [Self::reaped] after a natural exit.
     pub stopped: Arc<AtomicBool>,
+    /// For a start behind the Vault fence.
+    #[cfg(unix)]
+    launching: Option<Arc<fenced::Launching>>,
     _sandbox_temp_dir: Option<crate::sandbox::SandboxTempDir>,
     #[cfg(windows)]
     _windows_job_guard: Option<goat2_sandbox::WindowsJobGuard>,
@@ -124,7 +129,20 @@ impl TrackedScriptProcess {
     }
 
     fn try_reap_if_exited(&self) -> bool {
+        #[cfg(unix)]
+        if (self.launching.as_ref()).is_some_and(|launching| !launching.is_over()) {
+            return false;
+        }
         reap_if_exited(&self.child, &self.reaped).is_some()
+    }
+
+    /// A stop of the thread took it out of the registry.
+    fn mark_stopped(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        #[cfg(unix)]
+        if let Some(launching) = &self.launching {
+            launching.stop();
+        }
     }
 }
 
@@ -428,7 +446,7 @@ impl ProjectScripts {
                 }
                 continue;
             }
-            entry.stopped.store(true, Ordering::SeqCst);
+            entry.mark_stopped();
             if !(skip_exited && entry.try_reap_if_exited()) {
                 taken.push((entry.child, entry.pgid, entry.reaped));
             }
@@ -575,6 +593,11 @@ impl ProjectScripts {
         secret_env: goat2_host_secrets::ProjectSecretEnv,
     ) -> std::io::Result<TrackedScriptHandle> {
         let wt_path = PathBuf::from(&worktree_path);
+        let request = goat2_host_kit::fenced_start::work_request(&wt_path)
+            .await
+            .inspect_err(|error| {
+                goat2_host_kit::fenced_start::log_refusal("project script", error);
+            })?;
 
         let home = goat2_engine_api::home::home_dir();
         let data_dir = self.checks_path.parent().unwrap_or(project_root);
@@ -591,11 +614,12 @@ impl ProjectScripts {
             scratch_dir: scratch_dir.as_deref(),
             home: home.as_deref(),
         };
-        let mut env_overrides = crate::worktree::setup_script::setup_script_env_with_options(
+        let mut env_overrides = crate::worktree::setup_script::setup_script_env_off_runtime(
             project_root,
             Some(&wt_path),
             &env_opts,
-        );
+        )
+        .await?;
         // Secrets last, so the project's own variables cannot replace them; zeroed after the spawn.
         let plain_vars = env_overrides.len();
         env_overrides.extend(secret_env.vars().map(|(k, v)| (k.to_owned(), v.to_owned())));
@@ -610,6 +634,40 @@ impl ProjectScripts {
             None => crate::sandbox::HostSandboxConfig::from_env()
                 .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?,
         };
+        if let Some(request) = request {
+            // One of the two would be left out: macOS puts up no second sandbox inside the first.
+            if sandbox_cfg.mode.is_enabled() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "GOAT2_SANDBOX_MODE and the Vault fence do not work together, so the script was not started; turn one of them off",
+                ));
+            }
+            #[cfg(unix)]
+            return self
+                .spawn_behind_the_fence(fenced::FencedScript {
+                    request,
+                    since,
+                    thread_id,
+                    worktree_path,
+                    script_id,
+                    shell,
+                    command,
+                    project_root,
+                    data_dir,
+                    stop_on_settle,
+                    file_script,
+                    vars: env_overrides,
+                    live_secrets,
+                })
+                .await;
+            #[cfg(not(unix))]
+            {
+                drop(request);
+                return Err(std::io::Error::other(
+                    "this system has no Vault fence, so the script was not started",
+                ));
+            }
+        }
         let mut sandbox_temp_dir = None;
         let mut sandboxed = if sandbox_cfg.mode.is_enabled() {
             let temp_dir = crate::sandbox::SandboxTempDir::create()
@@ -758,6 +816,8 @@ impl ProjectScripts {
                 child: child_arc.clone(),
                 reaped: reaped.clone(),
                 stopped: stopped.clone(),
+                #[cfg(unix)]
+                launching: None,
                 _sandbox_temp_dir: sandbox_temp_dir,
                 #[cfg(windows)]
                 _windows_job_guard: windows_job_guard,
@@ -859,7 +919,7 @@ impl ProjectScripts {
                 let should_stop =
                     entry.stop_on_settle || stop_script_ids.contains(&entry.script_id);
                 if belongs && should_stop {
-                    entry.stopped.store(true, Ordering::SeqCst);
+                    entry.mark_stopped();
                     matched.push(entry);
                 } else {
                     remaining.push(entry);

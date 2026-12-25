@@ -19,6 +19,7 @@ use super::api::{bind, normalize_destination};
 use super::transport::{Clock, Ctx, GhSocketProbe, GhVersionProbe, Shared, system_clock};
 use super::{rpc, wire};
 use crate::forge::credentials::CredentialIdentity;
+use crate::forge::fenced_starts;
 use crate::forge::native::{ForgeHttpConfig, NativeContext, NativeForgeBackend};
 use crate::forge::quota::{QuotaBucket, QuotaReport, QuotaSeen, Refusal};
 use crate::forge::{
@@ -45,29 +46,56 @@ impl std::fmt::Debug for GitHubBackend {
     }
 }
 
+/// What gh says to `args` within `limit`. None when it did not run or took longer.
+async fn gh_answer(
+    args: &[&str],
+    cwd: Option<&std::path::Path>,
+    env: &[(&str, &str)],
+    limit: Duration,
+) -> Option<std::process::Output> {
+    let configure = |command: &mut std::process::Command| {
+        command
+            .args(args)
+            .env("GH_PROMPT_DISABLED", "1")
+            .envs(env.iter().copied())
+            .no_console_window();
+        if let Some(cwd) = cwd {
+            command.current_dir(cwd);
+        }
+    };
+    if !fenced_starts::is_on() {
+        let mut command = std::process::Command::new("gh");
+        command.no_console_window();
+        configure(&mut command);
+        let mut command = tokio::process::Command::from(command);
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let output = goat2_engine_api::spawn_guard::tokio_output(&mut command);
+        return tokio::time::timeout(limit, output).await.ok()?.ok();
+    }
+    let folder = cwd.map_or_else(fenced_starts::anywhere, std::path::Path::to_path_buf);
+    let program = std::path::Path::new("gh");
+    let no_plain_start = |_: &mut tokio::process::Command| {
+        Err(std::io::Error::other("the Vault fence went off meanwhile"))
+    };
+    let started = fenced_starts::start(program, &folder, &[], false, configure, no_plain_start)
+        .await
+        .ok()?
+        .ignore_errors();
+    let output = tokio::time::timeout(limit, started.child.wait_with_output());
+    output.await.ok()?.ok()
+}
+
 /// `gh --version` through the process boundary: no environment credential or gh auth is read.
 fn gh_version_probe() -> GhVersionProbe {
     Arc::new(|cwd: Option<std::path::PathBuf>| {
         async move {
-            let mut command = tokio::process::Command::new("gh");
-            command
-                .arg("--version")
-                .env("GH_PROMPT_DISABLED", "1")
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .no_console_window();
-            if let Some(cwd) = cwd.filter(|cwd| cwd.is_dir()) {
-                command.current_dir(cwd);
-            }
-            let output = tokio::time::timeout(
-                Duration::from_secs(5),
-                goat2_engine_api::spawn_guard::tokio_output(&mut command),
-            )
-            .await
-            .ok()?
-            .ok()?;
+            let cwd = cwd.filter(|cwd| cwd.is_dir());
+            let output =
+                gh_answer(&["--version"], cwd.as_deref(), &[], Duration::from_secs(5)).await?;
             if !output.status.success() {
                 return None;
             }
@@ -84,23 +112,10 @@ fn gh_version_probe() -> GhVersionProbe {
 fn gh_socket_probe() -> GhSocketProbe {
     Arc::new(|| {
         async {
-            let mut command = tokio::process::Command::new("gh");
-            command
-                .args(["config", "get", "http_unix_socket"])
-                .env("GH_DEBUG", "")
-                .env("GH_PROMPT_DISABLED", "1")
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .no_console_window();
-            match tokio::time::timeout(
-                Duration::from_secs(10),
-                goat2_engine_api::spawn_guard::tokio_output(&mut command),
-            )
-            .await
-            {
-                Ok(Ok(output)) if output.status.success() => {
+            let args = ["config", "get", "http_unix_socket"];
+            let limit = Duration::from_secs(10);
+            match gh_answer(&args, None, &[("GH_DEBUG", "")], limit).await {
+                Some(output) if output.status.success() => {
                     !String::from_utf8_lossy(&output.stdout).trim().is_empty()
                 }
                 _ => false,
