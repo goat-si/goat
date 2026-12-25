@@ -8,7 +8,7 @@ use std::time::Duration;
 use goat2_engine_api::private_fs::create_private_dir_all;
 use goat2_engine_api::vault_fence::{
     AccountChange, FenceDecision, FenceRequest, FenceScope, FenceStartError, FolderList, HostFence,
-    InstallHold, PrivateFolder, ProgramRefusal, SignInCheck, UnfencedStart, open_host_folders,
+    InstallHold, PrivateFolder, ProgramRefusal, SignInCheck, UnfencedStart,
 };
 use goat2_sandbox::{FenceUnavailable, VaultFencePolicy};
 
@@ -451,7 +451,7 @@ impl HostFence for VaultFence {
         let [worktrees, projects, repositories] =
             ["worktrees", "projects", policy::REPOSITORIES].map(below);
         // GOAT must not open for an agent what the policy hides from it.
-        private.extend(open_host_folders());
+        private.extend(self.config.env.open_host_folders());
         FolderList {
             worktrees,
             projects,

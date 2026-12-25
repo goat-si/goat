@@ -39,6 +39,9 @@ pub struct HostEnv {
     pub op_config_dir: Option<PathBuf>,
     /// A fenced agent can make a file at a protected name that is free. The fence on Linux covers only what exists.
     pub missing_names_stay_open: bool,
+    /// Asks for the folders of GOAT's helpers outside the data folder. The whole process shares that list, so a test that is
+    /// not about them leaves this out.
+    pub host_folders: Option<fn() -> Vec<PathBuf>>,
 }
 
 impl HostEnv {
@@ -62,7 +65,12 @@ impl HostEnv {
             aws_credentials_file: path("AWS_SHARED_CREDENTIALS_FILE"),
             op_config_dir: path("OP_CONFIG_DIR"),
             missing_names_stay_open: !cfg!(target_os = "macos"),
+            host_folders: Some(goat2_engine_api::vault_fence::open_host_folders),
         }
+    }
+
+    pub(super) fn open_host_folders(&self) -> Vec<PathBuf> {
+        self.host_folders.map(|ask| ask()).unwrap_or_default()
     }
 
     /// Where a program that GOAT starts without the fence looks for its settings.

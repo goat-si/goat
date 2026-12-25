@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use goat2_engine_api::vault_fence::{FenceStartError, open_host_folders};
+use goat2_engine_api::vault_fence::FenceStartError;
 use goat2_sandbox::{FENCE_WRITABLE_DIRS, FenceInputs, FenceRefusal, VaultFencePolicy};
 
 use super::homes::NotedHomes;
@@ -111,7 +111,7 @@ pub(super) fn build(
         thread_dir: places.thread_dir.as_deref(),
         session_dirs: &session_dirs,
         session_read_only_dirs: &places.readable,
-        extra_hidden_sockets: &open_host_folders(),
+        extra_hidden_sockets: &env.open_host_folders(),
         workspaces: &places.workspaces,
         zdotdir: env.zdotdir.as_deref(),
         settings_paths: &settings,

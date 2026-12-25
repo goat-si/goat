@@ -397,9 +397,8 @@ fn the_folders_and_ports_for_everything_the_host_opens_itself() {
     assert_eq!(fence.denied_ports(), [4100]);
     let folders = fence.folders();
     let release = host.home.join(".goat2-release");
-    // After these come the folders of helpers that this process has open.
     assert_eq!(
-        folders.private[..3],
+        folders.private,
         [
             host.data.clone(),
             host.home.join(".goat2-dev"),
@@ -431,7 +430,8 @@ fn the_names_of_the_data_folders_are_those_the_fence_hides() {
 /// Neither an agent nor GOAT on its behalf opens what lies in the folder of a helper that ran before the fence.
 #[test]
 fn the_folder_of_a_helper_is_hidden_by_every_policy_and_from_goats_own_tools() {
-    let host = Host::new();
+    let mut host = Host::new();
+    host.env.host_folders = super::super::HostEnv::of_this_process().host_folders;
     let helper = HostFolder::new("g2p-").unwrap();
     let path = helper.path().to_path_buf();
     let fence = host.fence();
