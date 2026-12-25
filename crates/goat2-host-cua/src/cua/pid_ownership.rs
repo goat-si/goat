@@ -582,6 +582,10 @@ pub fn is_host_owned_pid(target_pid: u32) -> bool {
         if let Some(pid) = host_pid {
             owners.insert(pid);
         }
+        // Before any inspection: Linux has no inspector, and GOAT itself is excluded there too.
+        if owners.contains(&target_pid) {
+            return true;
+        }
         let ref_exe = std::env::current_exe()
             .ok()
             .and_then(|p| std::fs::canonicalize(&p).ok().or(Some(p)))
@@ -744,6 +748,12 @@ mod tests {
             classify_pid_ownership(600, &owners, None, None, &cyclic).kind,
             PidOwnershipKind::Foreign
         );
+    }
+
+    #[test]
+    fn this_process_is_host_owned_on_every_platform() {
+        assert!(is_host_owned_pid(std::process::id()));
+        assert!(!is_host_owned_pid(0));
     }
 
     #[cfg(target_os = "macos")]
