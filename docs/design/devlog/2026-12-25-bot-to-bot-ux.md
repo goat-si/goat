@@ -27,6 +27,8 @@ Baseline `e1b432fe3f` (`goat2`, 2026-12-25). Findings were read in the code at t
 | E12 | `waitForReply` needs the `history` permission, which is separate from `chats`. | `crates/goat2-host-mcp-dispatch/src/core/cross_thread_access.rs` |
 | E13 | `run.finished` is written before the bot hook runs, so a waiter can answer before the hook. | `crates/goat2-host-core/src/core/actor/finish.rs` |
 | E14 | `ReplyWatch` follows one input through declined steers, dropped inputs and resends to the run that consumed it. | `crates/goat2-host-api/src/api/run_watch.rs` |
+| E15 | A `completion` process ends after 30 minutes by default and 2 hours at most, and sends one final wake. A `monitor` process ends after at most 30 minutes. | `crates/goat2-host-kit/src/process_bg.rs` |
+| E16 | The run id is made after the input is accepted. | `crates/goat2-host-core/src/core/actor/begin_run.rs` |
 
 Work class C4: wire and disk contracts, permissions, persisted state.
 
@@ -44,35 +46,56 @@ Conversation flows and their workers are stored in `<dataDir>/bot-exchanges.json
 `bot-board-flows.json`. An older host treats every flow and worker it reads as internal and would hide the replies, so it
 must never read a conversation one. If either file cannot be read, nothing is handed on, as today.
 
-The rule that a run may not message another conversation of its own bot stays for internal flows only. Applying it to
-conversation flows would take away something that works today.
+The rule that a run may not message another conversation of its own bot stays for internal flows only. In a conversation
+flow such a message is allowed, as today, and counts as a hand-off.
 
-### D2. A run's place is saved on its input
+### D2. Every piece of work remembers where it came from
 
-`input.accepted` gets an optional host-only `exchange` field with the exchange id, request id, hop and visibility. This is
-the run's place. The target actor sets it when it accepts an input, so every path passes one point. No caller can supply it.
+A place is one of two things.
+
+- A **root place** says that a person started this work. It holds an exchange id made from the person's input id, and hop
+  0. The exchange is created only when the first hand-off happens.
+- A **request place** says that this work serves one request. It holds the exchange id, request id, hop and visibility.
+
+**How it is set.** The host records the place in the ledger under the thread and key of the coming input, or under the kind
+and id of the work, before that input or work is created. This is the way internal marks already work. The target actor
+looks it up when it accepts the input and writes it to a host-only `exchange` field on `input.accepted`. No tool, client or
+peer argument can set it, and the callers' input type does not change.
 
 | Input | Place |
 |---|---|
-| A person's message | Root of a possible new exchange, hop 0. The id comes from the run, so workers started before the first hand-off already belong to it |
+| A person's message | Root |
 | A checked hand-off | The request made for it |
-| A worker's first task and later messages | The place of the run that sent them |
-| A worker's report | The place its task had |
-| Usage-limit retry or resend | The place of the original input |
-| Process, wait, watch, answer to a question, other host wake | The place of the thread's previous run |
-| Routine a person created | Root, hop 0 |
-| Routine a bot created, or one whose creator is unknown | The place of the thread's previous run |
+| Any other agent message, including the first task of a worker or launched thread and a message to an ordinary thread | The place of the sending run |
+| A worker's report, a remote completion | The place its task had |
+| Wake from a process, wait or pull request watch | The place saved when that work was created |
+| Routine | The place saved when it was created. One made by a person, or in a run a person started, is a root |
+| Usage-limit retry, resend, continuation, answer to a question | The place of the input it continues |
 | Bot message without a place, from an outdated machine or accepted before the update | Hop 1 of a new exchange |
+| Host wake without a record, for example from before the update | Hop 1 of a new exchange, at most 20 in 5 minutes for each bot |
 
-Because a wake keeps the previous run's place, only a person can bring a bot back to hop 0.
+The saved place uses the highest hop the creating run had reached (D3). A process started after an answer came back
+therefore cannot return to hop 0. A test lists every call that sends a wake, so a new kind without a place is noticed.
 
-**What counts as a hand-off.** Any send into a bot's conversation by a run whose place came from another thread or from an
-exchange, whoever sends it. That includes a bot's worker and an ordinary thread. Messages between a worker and its direct
-parent keep their current rules and carry the place along.
+**A run with several inputs.** An internal place wins (D1). Otherwise the request place with the highest hop decides where
+the run's hand-offs belong, also when a person's message is in the same run. A person's message that starts its own run
+is a root again. Each request in the run is still settled by its own input.
 
-**Lost exchanges.** If an input names an exchange the ledger no longer has, its hand-offs are refused. A hop 0 place may
-open a new one, because it leads back to a person. Exchanges with open requests are never evicted. When 256 are open, a new
-one is refused.
+**What counts as a hand-off.** Every agent message into a bot's conversation counts, whoever sends it and also between two
+conversations of one bot. The only exception is a message between a worker and its direct parent. The first hand-off of a
+run a person started is hop 1.
+
+**Who takes part.** A worker counts as the bot that owns it. An ordinary thread counts as itself, by thread id. Two
+conversations of one bot are told apart by thread id. The ring and crossing checks compare these participants.
+
+**Where the card goes.** The card is in the bot conversation where the exchange started, or in the conversation of the bot
+whose worker started it. An exchange that starts in an ordinary thread is counted and limited, but it has no card. That
+thread keeps the rows of #7148, and a refusal is answered to the sending run with its reason.
+
+**Lost exchanges.** If a request place names an exchange the ledger no longer has, its hand-offs are refused. A root place
+whose exchange has aged out opens a new one with a new id. If its exchange was stopped, its hand-offs are refused and the
+person's next message starts a new one. Exchanges with open requests are never evicted. When 256 are open, a new one is
+refused.
 
 **Paths that must pass the check.** Local `thread.send` with or without attachments, sends to another machine, approved
 escalations, board posts (unchanged and internal), and sends by workers and ordinary threads. If no mesh card says what a
@@ -86,13 +109,17 @@ hop is refused.
 
 ### D4. One result per request
 
-**When a request settles.** `ReplyWatch` follows the request's own input in the target log, so a declined steer or a second
-request in the same run cannot settle it with someone else's answer. When the run that consumed it ends, the request stays
-open while that run has an open question or approval, a usage-limit retry, a wait, an open child request, or a worker of the
-exchange still at work. The next run with the same request id then answers it.
+**When a request settles.** `ReplyWatch` follows the request's own input in the target log. When the run that consumed it
+ends, the request is held while any of these is open for the same request id, in whichever run it began.
 
-Processes, pull request watches and schedules do not hold a request open. A development server or a watch that lasts a week
-would hold back an answer the bot has already given.
+- a question or an approval
+- a usage-limit retry or a wait
+- a child request, or a worker
+- a `completion` process
+
+It settles at the end of the run that leaves none of them open. If that run gives no answer, the latest earlier answer is
+used. An unrelated wake cannot settle it, because the test looks at the request and not at one run. `monitor` processes,
+pull request watches and routines do not hold a request. They can go on long after the answer.
 
 | Ending | Request state |
 |---|---|
@@ -102,45 +129,68 @@ would hold back an answer the bot has already given.
 | Delivery unknown, held for a person to resend | `waiting_person` |
 | Approval declined or expired | `not_sent`, `permission` |
 | Target thread or bot deleted or archived | `not_sent` before a run took it, else `ended_without_answer`, `bot_unavailable` |
+| Sent to a machine that cannot report results | `sent` with `remote_outdated`. This is final and does not count as open |
 | Exchange stopped | `stopped` |
 
-Host start replays the target log for every open request and applies the same table. That repairs a stop between
-`run.finished` and the save.
+Host start replays the target log for every open request and applies the same table. A process that did not survive the
+restart no longer holds anything.
+
+**A message back to the asker.** The target may answer with `thread.send` before its run ends.
+
+| Purpose | Effect |
+|---|---|
+| `answer` | Is the result and settles the request at once |
+| `question` | A new request with its own result. Never settles the first one |
+| `status` | Delivered as a note, settles nothing |
+| `handoff` or missing | Is the result if the request settles at the end of this run and the run used no other tool after sending it. Otherwise it was a note, and the final answer is the result |
+
+`answer` is a fourth purpose that the specification does not have. Without it, "Started, I will report" would be returned
+as the result, or a real answer would be sent twice. An `answer` owes no result itself. If the hop limit refuses it, the
+automatic wake delivers it.
 
 **Returning it.** `return` is `none`, `owed`, `done` or `dropped`.
 
-1. The end state, the answer and `owed` are written in one save.
-2. Every reader takes the result through one step in the ledger: `waitForReply`, `thread.wait` on that input, a wait that
-   moved to the background, and the automatic wake. The first one gets it. A waiter may take it before the hook has settled
-   the request, and settlement then sends no wake.
-3. A result taken inside a run is held in memory and saved as `done` when that run ends. If the host stops first, that run
-   is lost as well, and the result is still `owed`.
-4. The automatic wake is a new host-only actor message. The actor looks up its key in the thread log before it accepts, so
+1. The end state, a reference to the answer and `owed` are written in one save.
+2. `waitForReply` registers its waiter before the message is sent, and `thread.wait` on that input registers when it
+   starts. Settlement offers the result to a live waiter first and sends the automatic wake only when there is none.
+3. Readers take the result through one step in the ledger, which applies the settle test above. While the request is held
+   it answers "still working" and nothing is taken.
+4. A wait that moves to the background gives up its claim. The automatic wake delivers, and the separate background wake is
+   not sent for exchange requests.
+5. A result taken inside a run is held in memory and saved as `done` when that run ends. Any failed delivery, and a wait
+   that ends without delivering, puts it back to `owed`. If the host stops first, that run is lost as well and the result
+   is still `owed`.
+6. The automatic wake is a new host-only actor message. The actor looks up its key in the thread log before it accepts, so
    a second send after a restart finds the first (corrects E6).
-5. A message the target sends back to the asker counts as the result when its purpose is `handoff` or missing. It owes
-   nothing itself. A `question` back is a new request with its own result and never settles the first one. `status`
-   settles nothing. If the hop limit refuses such a message, the automatic wake still delivers the answer.
 
 **Permission.** The host checks the asker's `history` permission when it delivers. Without it the asker gets the end state
 and no text, as `waitForReply` already refuses it (E12). The private-output mark is carried from the target to the asker.
-The result is framed as quoted material from the other bot.
+The result is framed as quoted material from the other bot. The ledger keeps a reference and no answer text. The card's one
+line is redacted before it is cut, and left out when the target thread holds private connector output.
 
 ### D5. Stop is decided in the target actor
 
-1. Stop saves its flag. Admission reads the same ledger, so later hand-offs are refused.
-2. The actor refuses an input whose exchange is stopped when it accepts it, and drops such inputs again before it writes
-   `run.started`. Retries and wakes carry the place, so they are caught too.
-3. Stop then sends one withdraw message to the actor of every thread in the exchange. The actor cancels queued inputs of
-   the exchange and interrupts a run only when all its inputs belong to it. A run that also carries a person's message goes
-   on, and its hand-offs are refused.
-4. An input accepted just before the flag was saved is ahead of the withdraw message, so it is withdrawn. One that comes
-   later sees the flag.
-5. Workers of the exchange are stopped, and owed results are `dropped`. A late result is kept in the record and wakes
-   nobody.
-6. The state is `stopping` until every actor and machine has confirmed, then `stopped`.
+Stop works on request places only. Work with a root place belongs to the person. It loses its hand-offs in this exchange
+and otherwise goes on, retries included. It has its own stop button.
 
-No lock is held across an actor call or a network call. The run the person started is left alone and has its own stop
-button. Ids of stopped exchanges are kept for 7 days, at most 1,024, so a late message cannot reopen one.
+1. Stop saves its flag. Admission reads the same ledger, so later hand-offs are refused.
+2. The actor refuses an input with a request place in a stopped exchange when it accepts it, and drops such inputs again
+   before it writes `run.started`. Retries and wakes carry the place, so they are caught too.
+3. Stop then sends one withdraw message to the actor of every thread that has a request place in the exchange. The actor
+   cancels such inputs in the queue and interrupts the run by its id when all its inputs have one. A run that also carries
+   other work goes on, and its hand-offs are refused.
+4. An input accepted just before the flag was saved is ahead of the withdraw message, so it is withdrawn. A run between its
+   start check and `run.started` is interrupted by the same message, which is handled next.
+5. Workers and `completion` processes of the exchange's requests are stopped, and owed results are `dropped`. A late result
+   is kept in the record and wakes nobody.
+6. On another machine the peer saves a stop marker, bound to the authenticated sender, before it confirms. It does so also
+   for an exchange it does not know, so a message that arrives after the stop is refused. The sender repeats the stop when
+   a receipt arrives late.
+7. The state is `stopping` until every actor and machine has confirmed, then `stopped`. A run may still be ending while it
+   says `stopping`. Once it says `stopped`, no run that works only for the exchange exists and none can start.
+
+No lock is held across an actor call or a network call. Ids of stopped exchanges are kept for 7 days, at most 1,024. Markers
+from one machine for unknown exchanges are limited to 256.
 
 ### D6. Continue and send again
 
@@ -152,9 +202,15 @@ A refused hand-off is stored as `not_sent` with its reason. The ring, crossing a
 are kept per exchange.
 
 `resend` sends one `not_sent` or `delivery_unknown` request again with its original key, after every send check has run
-again. The host keeps the full text in the exchange folder for that purpose, up to 24 hours. It is offered only when the
-cause can go away (machine offline, bot unavailable, unknown delivery) and the message had no attachments. A message with
-attachments shows the reason without the button.
+again. It is offered only when the cause can go away (machine offline, bot unavailable, unknown delivery) and the host
+still has the text. Otherwise the card shows the reason without the button.
+
+The host keeps the full text of such a request in `<dataDir>/bot-exchange-text/`, with folder mode 0700 and file mode 0600
+like the approval store.
+
+- It is deleted when the request is sent or stopped, after 24 hours, and when either thread or bot is deleted.
+- It is not kept when the sending thread holds private connector output, when redaction would change the text, or when the
+  message had attachments.
 
 ### D7. States are derived in one place
 
@@ -189,12 +245,13 @@ says `active` is shown as `attention`.
 ### D9. Wire
 
 Capability `bot_exchanges/1`, sent in host status. Frames `bot_exchange_list`, `bot_exchange_read` (pages of at most 50),
-`bot_exchange_action` (`stop`, `continue`, `resend`) and `quote_source_resolve`. Actions need `clientRequestId`. They are person
-actions on the app connection and are not agent tools. They are relayed to the machine that owns the exchange.
+`bot_exchange_action` (`stop`, `continue`, `resend`) and `quote_source_resolve`. Actions need `clientRequestId`. They are
+person actions on the app connection and are not agent tools. They are relayed to the machine that owns the exchange.
 
-`thread.send` takes optional `purpose` (`question`, `handoff`, `status`) and `subject` (one line, 120 characters). Without a
-purpose it is `question` with `waitForReply` and `handoff` otherwise. Text is redacted before it is cut. Ids, hop, machine,
-bot and state come from the host only.
+`thread.send` takes optional `purpose` (`question`, `handoff`, `status`, `answer`) and `subject` (one line, 120
+characters). The first three are from the specification and `answer` is added (D4). Without a purpose it is `question` with
+`waitForReply` and `handoff` otherwise. Text is redacted before it is cut. Ids, hop, machine, bot and state come from the
+host only.
 
 ### D10. Other machines
 
@@ -282,11 +339,28 @@ Round 1, independent reviewer (`claude-opus-5-6`, high), 2026-12-25, on `db9c8c6
 | P1-9 Send again had no request | D6 `resend` |
 | P2-1 to P2-5 | D1 file, D1 own conversation, D8 position, D8 agent reads, D7 `attention` |
 
+Round 2, the same reviewer, 2026-12-25, on `454996d650`. FAIL with 1 P0 and 7 P1 open. 11 of the 16 earlier findings were
+resolved.
+
+| Finding | Answer |
+|---|---|
+| N0, N6 messages through ordinary threads and the first hand-off had no rule | D2 table, counting rule and participants |
+| N1 a wake took the place of an unrelated run | D2, the place is saved when the work is created |
+| N2 Stop reached the person's own run | D2 root and request places, D5 |
+| N3 an interim answer could replace the real one | D4 settle test by request, D4 step 3 |
+| N4 a result could be lost or miss its waiter | D4 steps 2, 4 and 5 |
+| N5 a remote stop could overtake the message | D5 step 6 |
+| N7 processes must hold a request | Accepted for `completion`. The reason given in the second version was wrong (E15) |
+| N8 the run id does not exist yet | D2, the id comes from the person's input id (E16) |
+| N9 requests to outdated machines fill the ledger | D4 endings |
+| N10 kept text | D6 rules, D4 keeps a reference only |
+| N11 an acknowledgement became the result | D4 message back to the asker, purpose `answer` |
+
 ## Active Branches/SHAs
 
 | Branch | Scope | Tip |
 |---|---|---|
-| `goat/20dafff8` | This entry | Plan, revised after audit round 1 |
+| `goat/20dafff8` | This entry | Plan, revised after audit round 2 |
 
 ## Verification Proofs
 
