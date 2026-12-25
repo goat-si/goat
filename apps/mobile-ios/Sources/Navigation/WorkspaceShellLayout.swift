@@ -50,12 +50,29 @@ public final class WorkspaceKeyboardState {
 
     public init() {}
 
-    public func handle(_ event: Event) {
+    /// `endFrame` is where a show says the keyboard ends up, `screen` the bounds of that screen, and `isTyping` whether
+    /// something that takes typing has the focus. Once the keyboard has been used, UIKit posts a show on every turn of the
+    /// phone even while the keyboard is down, with no hide after it, so a show counts only while someone types and its frame
+    /// is on the screen. A show that does not say its frame or screen counts by the focus alone.
+    public func handle(_ event: Event, endFrame: CGRect? = nil, screen: CGRect? = nil, isTyping: Bool = true) {
+        let next: Bool
         switch event {
         case .willShow, .didShow:
-            isVisible = true
+            if let endFrame, let screen {
+                next = isTyping && Self.isDocked(endFrame, on: screen)
+            } else {
+                next = isTyping
+            }
         case .didHide, .enteredBackground:
-            isVisible = false
+            next = false
         }
+        if next != isVisible { isVisible = next }
+    }
+
+    /// An iPhone keyboard on the screen reaches its bottom edge. The shows without a keyboard have an empty frame at that
+    /// edge, or the frame from before the turn, which lies in the middle of the screen. On a very small screen that old frame
+    /// can reach the edge too, which is why the focus counts as well.
+    static func isDocked(_ frame: CGRect, on screen: CGRect) -> Bool {
+        !frame.isEmpty && frame.intersects(screen) && frame.maxY >= screen.maxY - 1
     }
 }

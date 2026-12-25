@@ -164,11 +164,10 @@ interface ActiveProjectionController {
   readonly hasUnwatchedRun: (snapshot: HostSnapshotLike) => boolean;
   readonly project: (snapshot: HostSnapshotLike) => ActiveProjection;
   readonly getCursors: () => readonly Cursor[];
+  /** A subscribed consumer counts as mounted: the first one starts the controller, the last one stops it. */
   readonly subscribeCursors: (listener: () => void) => () => void;
   /** Drops the cursors of ended runs and watches the running threads that matter most. */
   readonly sync: () => void;
-  /** Counts one mounted consumer; the returned function takes it off. The first starts the controller, the last stops it. */
-  readonly retain: () => () => void;
 }
 
 /**
@@ -254,6 +253,24 @@ function createActiveProjectionController(client: HostClient): ActiveProjectionC
     else if (reason === "window-hidden" || document.visibilityState === "hidden") client.evictClosedThreads(CLOSED_THREADS_KEPT_HIDDEN);
   };
 
+  const retain = () => {
+    if (holders++ === 0) stops = [client.subscribeAgentCursor(onCursor), client.subscribeAgentCursorReset(onCursorReset), registerIdleReclaimer(reclaim)];
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      if (--holders > 0) return;
+      for (const stop of [...stops, ...held.values()]) stop();
+      stops = [];
+      held.clear();
+      unwatched = new Set();
+      unreported = new Set();
+      cursors = NO_CURSORS;
+      // The last result holds the running threads' lines.
+      projection = createActiveProjection(isStale);
+    };
+  };
+
   return {
     hasUnwatchedRun: (snapshot) => {
       const local = projection(snapshot).cards.filter((card) => !card.machine);
@@ -263,26 +280,13 @@ function createActiveProjectionController(client: HostClient): ActiveProjectionC
     getCursors: () => cursors,
     subscribeCursors: (listener) => {
       listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    },
-    sync,
-    retain: () => {
-      if (holders++ === 0) stops = [client.subscribeAgentCursor(onCursor), client.subscribeAgentCursorReset(onCursorReset), registerIdleReclaimer(reclaim)];
-      let done = false;
+      const release = retain();
       return () => {
-        if (done) return;
-        done = true;
-        if (--holders > 0) return;
-        for (const stop of [...stops, ...held.values()]) stop();
-        stops = [];
-        held.clear();
-        unwatched = new Set();
-        unreported = new Set();
-        cursors = NO_CURSORS;
-        // The last result holds the running threads' lines.
-        projection = createActiveProjection(isStale);
+        listeners.delete(listener);
+        release();
       };
     },
+    sync,
   };
 }
 

@@ -7,9 +7,9 @@ use std::panic::AssertUnwindSafe;
 
 use goat2_client_core::links::{
     ApprovalQrScan, ApprovalQrTarget, ApprovalTranscriptError, MeshJoinApproveV1,
-    MeshJoinQrPayload, TempWebGrantV1, TempWebQrPayload, classify_approval_qr,
-    mesh_join_approve_v1_transcript, phone_bind_pair_v1_transcript,
-    phone_bind_session_v1_transcript, temp_web_grant_v1_transcript,
+    MeshJoinQrPayload, TempWebGrantV1, TempWebQrPayload, check_temp_web_origin,
+    classify_approval_qr, is_blocked_approval_link, mesh_join_approve_v1_transcript,
+    phone_bind_pair_v1_transcript, phone_bind_session_v1_transcript, temp_web_grant_v1_transcript,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -118,6 +118,21 @@ pub fn classify_approval_qr_payload(raw: String, now_ms: u64) -> FfiApprovalQrSc
     .unwrap_or_else(|_| FfiApprovalQrScan::Invalid {
         reason: "QR payload could not be read".into(),
     })
+}
+
+/// Whether a link from outside the app asks for an approval, which the app refuses. A failure counts as yes.
+#[uniffi::export]
+pub fn is_blocked_approval_deep_link(raw: String) -> bool {
+    std::panic::catch_unwind(AssertUnwindSafe(|| is_blocked_approval_link(&raw))).unwrap_or(true)
+}
+
+/// Why a temporary login may not name this web origin, or `None` when it may. `allow_loopback` is for tests only.
+#[uniffi::export]
+pub fn approval_temp_web_origin_refusal(origin: String, allow_loopback: bool) -> Option<String> {
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        check_temp_web_origin(&origin, allow_loopback).err()
+    }))
+    .unwrap_or_else(|_| Some("Origin could not be read".into()))
 }
 
 /// The bytes a phone signs to approve a computer joining its mesh.

@@ -55,6 +55,7 @@ import si.goat.mobile.designsystem.components.GoatWorkspaceSearchField
 import si.goat.mobile.designsystem.components.fleet.FleetSwitcherSheet
 import si.goat.mobile.designsystem.components.fleet.MachinePill
 import si.goat.mobile.features.pairing.flow.openAddEnvironment
+import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
@@ -244,7 +245,7 @@ internal fun ThreadsFilterRow(
             onClose = { fleetSheetOpen = false },
             onSelect = onSelectMachine,
             onPair = if (canOpenPairing) {
-                { navigator.openAddEnvironment() }
+                { navigator.openAddEnvironment(ConnectHubIntent.ADD_SERVER) }
             } else {
                 null
             },

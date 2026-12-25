@@ -7,6 +7,7 @@ import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
 import { type PluggableList, unified } from "unified";
 import { VFile } from "vfile";
+import { HTML_PARSER_MISSING } from "@goat2/shared/markdownPipeline";
 
 import { remarkParseWithoutUnusedSyntax } from "./markdownSyntaxGates";
 
@@ -21,26 +22,48 @@ interface MarkdownRendererOptions {
 
 // Elements are immutable, so a remount (a thread switch, a row scrolled back into view)
 // reuses one instead of parsing again. Parsing is most of the cost of rendering markdown.
-// An element and the hast it keeps hold about 20 bytes per source character, so ~10 MB.
-const MAX_CACHED_CHARS = 500_000;
-const rendered = new Map<string, ReactElement>();
-let cachedChars = 0;
+// React keeps the elements of text on screen anyway, so only text nobody shows counts against the limits.
+const MAX_UNMOUNTED_ENTRIES = 64;
+const MAX_UNMOUNTED_BYTES = 4 * 1024 * 1024;
+// An element and the hast it keeps hold about 20 bytes per source character, and a short block still holds a whole tree.
+const BYTES_PER_CHAR = 20;
+const ENTRY_OVERHEAD_BYTES = 4_000;
+const entryBytes = (key: string) => key.length * BYTES_PER_CHAR + ENTRY_OVERHEAD_BYTES;
+
+const mounted = new Map<string, { readonly element: ReactElement; users: number }>();
+/** The least recently used first. */
+const unmounted = new Map<string, ReactElement>();
+let unmountedBytes = 0;
 let nextRendererId = 0;
 
-// A short block still holds a whole element tree.
-const ENTRY_OVERHEAD_CHARS = 200;
-const entrySize = (key: string) => key.length + ENTRY_OVERHEAD_CHARS;
+function forget(key: string) {
+  if (unmounted.delete(key)) unmountedBytes -= entryBytes(key);
+}
 
-function remember(key: string, element: ReactElement) {
+function keepUnmounted(key: string, element: ReactElement) {
   // One huge message would otherwise evict everything else.
-  if (entrySize(key) > MAX_CACHED_CHARS / 4) return;
-  rendered.set(key, element);
-  cachedChars += entrySize(key);
-  for (const oldest of rendered.keys()) {
-    if (cachedChars <= MAX_CACHED_CHARS) break;
-    rendered.delete(oldest);
-    cachedChars -= entrySize(oldest);
+  if (entryBytes(key) > MAX_UNMOUNTED_BYTES / 2) return;
+  forget(key);
+  unmounted.set(key, element);
+  unmountedBytes += entryBytes(key);
+  for (const oldest of unmounted.keys()) {
+    if (unmounted.size <= MAX_UNMOUNTED_ENTRIES && unmountedBytes <= MAX_UNMOUNTED_BYTES) break;
+    forget(oldest);
   }
+}
+
+/** What the cache holds for text nobody shows. */
+export function unmountedMarkdownForTest(): { readonly entries: number; readonly bytes: number } {
+  return { entries: unmounted.size, bytes: unmountedBytes };
+}
+
+// Elements drawn before the HTML parser arrived (@goat2/shared/markdownHtmlParser): never cached, drawn again after it.
+const provisional = new WeakSet<ReactElement>();
+export const isProvisionalMarkdown = (element: ReactElement): boolean => provisional.has(element);
+/** Marks what stands in for a message until it can be drawn, so that retain never keeps it. */
+export function provisionalMarkdown(element: ReactElement): ReactElement {
+  provisional.add(element);
+  return element;
 }
 
 /** Renders markdown as react-markdown does, with one processor per plugin set. */
@@ -85,17 +108,19 @@ export function createMarkdownRenderer({
 
   const render = (text: string): ReactElement => {
     const key = keyPrefix + text;
-    const cached = rendered.get(key);
+    const shown = mounted.get(key);
+    if (shown) return shown.element;
+    const cached = unmounted.get(key);
     if (cached !== undefined) {
       // Refresh its place in the eviction order.
-      rendered.delete(key);
-      rendered.set(key, cached);
+      unmounted.delete(key);
+      unmounted.set(key, cached);
       return cached;
     }
     const file = new VFile(text);
     const tree = processor.runSync(processor.parse(file), file) as Root;
     prepare(tree);
-    return toJsxRuntime(tree, {
+    const element = toJsxRuntime(tree, {
       Fragment,
       components,
       ignoreInvalidStyle: true,
@@ -104,12 +129,31 @@ export function createMarkdownRenderer({
       passKeys: true,
       passNode: true,
     });
+    if (file.data[HTML_PARSER_MISSING] === true) provisional.add(element);
+    return element;
   };
 
   return Object.assign(render, {
-    remember(text: string, element: ReactElement) {
+    /** Keeps the element of text while a component shows it. The returned function ends that. */
+    retain(text: string, element: ReactElement): () => void {
+      if (provisional.has(element)) return () => undefined;
       const key = keyPrefix + text;
-      if (!rendered.has(key)) remember(key, element);
+      let entry = mounted.get(key);
+      if (!entry) {
+        forget(key);
+        mounted.set(key, (entry = { element, users: 0 }));
+      }
+      const shown = entry;
+      shown.users += 1;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        shown.users -= 1;
+        if (shown.users > 0) return;
+        mounted.delete(key);
+        keepUnmounted(key, shown.element);
+      };
     },
   });
 }

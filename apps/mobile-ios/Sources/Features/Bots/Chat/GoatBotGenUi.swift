@@ -32,24 +32,21 @@ struct GoatBotReplyPart: Identifiable, Equatable {
 
 struct GoatBotCardReply: View {
     let parts: [GoatBotReplyPart]
-    let ink: Color
     let host: GenUiHostActions
-    var isFailure: Bool = false
+    /// The colour of the words of a reply that failed.
+    var ink: GoatHexColor? = nil
     var onOpenThreadReference: ((String) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(parts) { part in
                 switch part.content {
-                case .prose(let blocks):
-                    if isFailure {
-                        GoatBotMarkdownBlocksView(blocks: blocks, ink: ink)
-                    } else {
-                        ThreadMarkdownRendererView(
-                            parsedDocument: GoatBotReplyDocument.document(part.text, isStreaming: part.isStreaming),
-                            onOpenThreadReference: onOpenThreadReference
-                        )
-                    }
+                case .prose:
+                    ThreadMarkdownRendererView(
+                        parsedDocument: GoatBotReplyDocument.document(part.text, isStreaming: part.isStreaming),
+                        onOpenThreadReference: onOpenThreadReference
+                    )
+                    .environment(\.threadProseInk, ink)
                 case .card(let code, let isFinal, let title):
                     GenUiCardView(code: code, isFinal: isFinal, title: title) {
                         GoatBotCodeBlockView(code: code)

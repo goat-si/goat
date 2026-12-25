@@ -167,6 +167,8 @@ pub enum EngineEvent {
     /// forwarding host (P3-R builds it; lane B emits this from Codex `item/started`; until then the host
     /// drops it): show it live as `HostFrame::ItemStarted` until [EngineEvent::ItemCompleted] with the same
     /// item id supersedes it. Output streams as [EngineEvent::ContentDelta] (`command_output`).
+    /// An `assistant_message` comes here only when the engine already knows that it is commentary or
+    /// a partial answer (Codex): it shows no row, and a bot thread leaves its live text out.
     ItemStarted {
         turn_id: String,
         item: Box<TurnItem>,

@@ -72,8 +72,10 @@ class PullRequestInlineCommentStateHolderTest {
         runCurrent()
 
         assertFalse(holder.uiState.value.canSave)
+        assertFalse(holder.uiState.value.unsaved)
         holder.updateBody("First attempt")
         assertTrue(holder.uiState.value.canSave)
+        assertTrue("Closing now would lose it", holder.uiState.value.unsaved)
 
         holder.save()
         runCurrent()

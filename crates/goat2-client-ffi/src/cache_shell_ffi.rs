@@ -183,17 +183,6 @@ impl CacheShellHandle {
         guard_result(|| self.kv_get_impl(generation, class, &namespace, &key, now_ms))
     }
 
-    pub fn kv_get_batch(
-        &self,
-        generation: u64,
-        class: CacheReadClass,
-        namespace: String,
-        keys: Vec<String>,
-        now_ms: i64,
-    ) -> Result<Vec<FfiKvEntry>, CacheShellError> {
-        guard_result(|| self.kv_get_batch_impl(generation, class, &namespace, &keys, now_ms))
-    }
-
     pub fn kv_set(
         &self,
         generation: u64,
@@ -201,15 +190,6 @@ impl CacheShellHandle {
         write: FfiKvWrite,
     ) -> Result<(), CacheShellError> {
         guard_result(|| self.kv_set_impl(generation, class, write))
-    }
-
-    pub fn kv_set_batch(
-        &self,
-        generation: u64,
-        class: CacheWriteClass,
-        writes: Vec<FfiKvWrite>,
-    ) -> Result<u64, CacheShellError> {
-        guard_result(|| self.kv_set_batch_impl(generation, class, writes))
     }
 
     pub fn kv_delete(
@@ -220,15 +200,6 @@ impl CacheShellHandle {
         key: String,
     ) -> Result<bool, CacheShellError> {
         guard_result(|| self.kv_delete_impl(generation, class, namespace, key))
-    }
-
-    pub fn kv_delete_namespace(
-        &self,
-        generation: u64,
-        class: CacheWriteClass,
-        namespace: String,
-    ) -> Result<u64, CacheShellError> {
-        guard_result(|| self.kv_delete_namespace_impl(generation, class, namespace))
     }
 
     pub fn kv_prefix_scan(
@@ -251,6 +222,89 @@ impl CacheShellHandle {
         class: CacheWriteClass,
     ) -> Result<u64, CacheShellError> {
         guard_result(|| self.kv_clear_volatile_impl(generation, class))
+    }
+
+    pub fn cards_query_page(
+        &self,
+        generation: u64,
+        class: CacheReadClass,
+        query: FfiShellCardPageQuery,
+    ) -> Result<FfiShellCardPage, CacheShellError> {
+        guard_result(|| self.cards_query_page_impl(generation, class, query))
+    }
+
+    pub fn cards_counts(
+        &self,
+        generation: u64,
+        class: CacheReadClass,
+        filter: FfiShellCardCountFilter,
+    ) -> Result<FfiShellCardCounts, CacheShellError> {
+        guard_result(|| self.cards_counts_impl(generation, class, filter))
+    }
+
+    pub fn cards_sync_environment(
+        &self,
+        generation: u64,
+        class: CacheWriteClass,
+        environment_id: String,
+        kind_filter: Option<String>,
+        cards: Vec<FfiShellCard>,
+    ) -> Result<FfiShellCardSyncReport, CacheShellError> {
+        guard_result(|| {
+            self.cards_sync_environment_impl(generation, class, environment_id, kind_filter, cards)
+        })
+    }
+
+    // ---- Legacy import ----
+
+    pub fn legacy_import_status(
+        &self,
+        generation: u64,
+        class: CacheReadClass,
+        now_ms: i64,
+    ) -> Result<FfiMigrationReport, CacheShellError> {
+        guard_result(|| self.legacy_import_status_impl(generation, class, now_ms))
+    }
+
+    pub fn legacy_import_run(
+        &self,
+        generation: u64,
+        sources: FfiLegacyImportSources,
+        now_ms: i64,
+    ) -> Result<FfiMigrationReport, CacheShellError> {
+        guard_result(|| self.legacy_import_run_impl(generation, sources, now_ms))
+    }
+}
+
+/// Not called by an app today, so not exported.
+impl CacheShellHandle {
+    pub fn kv_get_batch(
+        &self,
+        generation: u64,
+        class: CacheReadClass,
+        namespace: String,
+        keys: Vec<String>,
+        now_ms: i64,
+    ) -> Result<Vec<FfiKvEntry>, CacheShellError> {
+        guard_result(|| self.kv_get_batch_impl(generation, class, &namespace, &keys, now_ms))
+    }
+
+    pub fn kv_set_batch(
+        &self,
+        generation: u64,
+        class: CacheWriteClass,
+        writes: Vec<FfiKvWrite>,
+    ) -> Result<u64, CacheShellError> {
+        guard_result(|| self.kv_set_batch_impl(generation, class, writes))
+    }
+
+    pub fn kv_delete_namespace(
+        &self,
+        generation: u64,
+        class: CacheWriteClass,
+        namespace: String,
+    ) -> Result<u64, CacheShellError> {
+        guard_result(|| self.kv_delete_namespace_impl(generation, class, namespace))
     }
 
     pub fn kv_purge_expired(
@@ -303,24 +357,6 @@ impl CacheShellHandle {
         guard_result(|| self.cards_delete_impl(generation, class, environment_id, thread_id))
     }
 
-    pub fn cards_query_page(
-        &self,
-        generation: u64,
-        class: CacheReadClass,
-        query: FfiShellCardPageQuery,
-    ) -> Result<FfiShellCardPage, CacheShellError> {
-        guard_result(|| self.cards_query_page_impl(generation, class, query))
-    }
-
-    pub fn cards_counts(
-        &self,
-        generation: u64,
-        class: CacheReadClass,
-        filter: FfiShellCardCountFilter,
-    ) -> Result<FfiShellCardCounts, CacheShellError> {
-        guard_result(|| self.cards_counts_impl(generation, class, filter))
-    }
-
     pub fn cards_apply_delta(
         &self,
         generation: u64,
@@ -328,19 +364,6 @@ impl CacheShellHandle {
         delta: FfiShellCardDelta,
     ) -> Result<FfiShellCardSyncReport, CacheShellError> {
         guard_result(|| self.cards_apply_delta_impl(generation, class, delta))
-    }
-
-    pub fn cards_sync_environment(
-        &self,
-        generation: u64,
-        class: CacheWriteClass,
-        environment_id: String,
-        kind_filter: Option<String>,
-        cards: Vec<FfiShellCard>,
-    ) -> Result<FfiShellCardSyncReport, CacheShellError> {
-        guard_result(|| {
-            self.cards_sync_environment_impl(generation, class, environment_id, kind_filter, cards)
-        })
     }
 
     // ---- FTS5 ----
@@ -368,26 +391,6 @@ impl CacheShellHandle {
         class: CacheWriteClass,
     ) -> Result<(), CacheShellError> {
         guard_result(|| self.fts_verify_integrity_impl(generation, class))
-    }
-
-    // ---- Legacy import ----
-
-    pub fn legacy_import_status(
-        &self,
-        generation: u64,
-        class: CacheReadClass,
-        now_ms: i64,
-    ) -> Result<FfiMigrationReport, CacheShellError> {
-        guard_result(|| self.legacy_import_status_impl(generation, class, now_ms))
-    }
-
-    pub fn legacy_import_run(
-        &self,
-        generation: u64,
-        sources: FfiLegacyImportSources,
-        now_ms: i64,
-    ) -> Result<FfiMigrationReport, CacheShellError> {
-        guard_result(|| self.legacy_import_run_impl(generation, sources, now_ms))
     }
 
     pub fn legacy_import_confirm_cleanup(

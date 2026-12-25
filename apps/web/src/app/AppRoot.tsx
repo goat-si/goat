@@ -18,7 +18,6 @@ import { configureCloudAccountFakeScene, isAuthGateFakeScene } from "../auth/clo
 import { configureFleetRuntimeFakeMode } from "../fleet/fleetRuntimeClient.ts";
 import { configureRemoteMcpFakeMode } from "../fleet/remoteMcpClient.ts";
 import { bootstrapHostedAuthIfNeeded } from "../hosted/hostedAuth.ts";
-import { configureHostedQrFakeScene } from "../hosted/hostedQrAuth.ts";
 import { configureHostedFakeScene, extractAndStripPairingFragment, isHostedBrowserOrigin, isHostedFakeScene } from "../hosted/hostedRuntime.ts";
 import { DesktopRestartCoordinator } from "../desktop/RestartCoordinators.tsx";
 import { mountPrivacyMask } from "../privacy/privacyMaskController.ts";
@@ -45,7 +44,8 @@ export function applyHostedOriginSceneGate(scene: string | null, hostedOrigin = 
   }
   if (isHostedFakeScene(scene)) {
     configureHostedFakeScene(scene);
-    configureHostedQrFakeScene(scene === "hosted-qr" ? "hosted-qr" : null);
+    // The QR sign-in with its key crypto is the sign-in gate's chunk; only its own scene needs it here.
+    if (scene === "hosted-qr") void import("../hosted/hostedQrAuth.ts").then((m) => m.configureHostedQrFakeScene("hosted-qr"));
   }
   return scene;
 }

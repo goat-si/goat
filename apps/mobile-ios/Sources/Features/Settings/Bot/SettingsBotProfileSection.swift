@@ -77,11 +77,11 @@ struct SettingsBotProfileSection: View {
                                 TextField("Name", text: $name)
                                     .onChange(of: name) { _, value in if value.count > 64 { name = String(value.prefix(64)) } }
                                 Text("Changes reach the bot when it starts its next conversation session.").font(.footnote)
-                                Picker("Runtime mode", selection: $runtimeMode) {
-                                    Text("Supervised").tag("approval-required")
-                                    Text("Auto-accept edits").tag("auto-accept-edits")
-                                    Text("Auto").tag("auto")
-                                    Text("Full access").tag("full-access")
+                                Picker(GoatL10n.sourceText("Runtime mode"), selection: $runtimeMode) {
+                                    Text(ComposerRuntimeMode.approvalRequired.label).tag("approval-required")
+                                    Text(ComposerRuntimeMode.autoAcceptEdits.label).tag("auto-accept-edits")
+                                    Text(ComposerRuntimeMode.auto.label).tag("auto")
+                                    Text(ComposerRuntimeMode.fullAccess.label).tag("full-access")
                                 }
                                 Toggle("Final confirmation before external actions", isOn: $finalConfirm)
                                 Text("Off by default: follows through end-to-end. On: pauses once to ask before sending, posting, purchasing, deleting, or submitting.").font(.footnote)

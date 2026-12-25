@@ -75,7 +75,6 @@ pub struct MediaSpillSinkConfig {
 }
 
 /// Default sink configuration targeting `relative_target_path` inside `cache_root`.
-#[uniffi::export]
 pub fn default_media_spill_sink_config(
     transfer_id: String,
     cache_root: String,

@@ -40,6 +40,8 @@ data class PullRequestInlineCommentUiState(
     val draftError: String? = null,
     val isEditing: Boolean = false,
     val body: String = "",
+    /** [body] differs from the saved draft. */
+    val unsaved: Boolean = false,
     val stale: Boolean = false,
     val canInlineComment: Boolean = false,
     val canSave: Boolean = false,
@@ -187,6 +189,7 @@ class PullRequestInlineCommentStateHolder(
             draftError = draftState.error,
             isEditing = existing != null,
             body = body,
+            unsaved = body != existing?.body.orEmpty(),
             stale = stale,
             canInlineComment = permissions.canInlineComment,
             canSave = canSave,

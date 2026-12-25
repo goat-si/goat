@@ -48,7 +48,7 @@ mod open;
 mod record;
 mod resize;
 use record::Owner;
-pub use record::{TerminalForeground, TerminalInfo};
+pub use record::{TerminalActivity, TerminalForeground, TerminalInfo};
 use resize::queue_resize_frame;
 mod screen;
 mod sessions;

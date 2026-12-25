@@ -76,5 +76,6 @@ windows-sys = { workspace = true, features = [
 [dev-dependencies]
 # A Vault fence with fixed answers (vault_fence::FixedFence).
 goat2-engine-api = { workspace = true, features = ["test-support"] }
+goat2-host-kit = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true

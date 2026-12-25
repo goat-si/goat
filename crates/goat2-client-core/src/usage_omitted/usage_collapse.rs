@@ -214,7 +214,7 @@ pub(crate) fn format_grouped_u64(value: u64) -> String {
 pub fn format_omitted_machines_notice(count: u64, locale_tag: Option<&str>) -> String {
     let formatted = format_grouped_u64(count);
     if is_korean_locale(locale_tag) {
-        format!("조회하지 않은 머신: {formatted}대")
+        format!("조회하지 않은 기기: {formatted}대")
     } else {
         format!("Machines not asked: {formatted}")
     }
@@ -352,7 +352,7 @@ pub fn collapse_usage_limit_peers(
         } else {
             format!("{count_str} machines without limit readings")
         };
-        let s_ko = format!("한도 정보 없는 머신 {count_str}대");
+        let s_ko = format!("한도 정보 없는 기기 {count_str}대");
         let (d_en, d_ko) = if collapsed_online_count > 0 && collapsed_offline_count > 0 {
             let on = format_grouped_u64(u64::from(collapsed_online_count));
             let off = format_grouped_u64(u64::from(collapsed_offline_count));

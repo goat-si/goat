@@ -225,3 +225,15 @@ fn a_transfer_brings_the_route_and_a_rollback_drops_it_without_revoking() {
         [PublicRouteTask::Register(moved)]
     );
 }
+
+#[test]
+fn a_shared_folder_gets_a_rollback_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    goat2_host_kit::sqlite_journal::testing::opens_in_rollback(
+        dir.path(),
+        "gateway.sqlite",
+        |dir| {
+            GatewayStore::open(dir.join("gateway.sqlite")).unwrap();
+        },
+    );
+}

@@ -427,14 +427,15 @@ NOT RUN:
 - Real sign-ins of `gh` in the Keychain, and real installs and updates of providers with the fence on. The tests use programs that stand in.
 - Linux on aarch64, kernels with Landlock below 6, real container and display services.
 
-## 8. Merge of goat2 at 79b3a94b03 (2026-12-25)
+## 8. Merges of goat2 at 79b3a94b03 and 9232afecb7 (2026-12-25)
 
 - The Android recording tool of Phone Use starts `adb` and `xcrun` for a while. It now asks the fence like the other device commands, so an
   `adb` that agents can change runs behind it.
 - Both branches had moved the start of on-demand MCP servers out of `goat2-host-core`. The one in `goat2-host-engines` stays, because it knows the
   folder of a fenced session.
 - `goat2-host-core` was at 88,408 lines after the merge. The proof of a Fleet Hub request moved to `goat2-host-ports`, and the list of what a
-  window reaches on another machine to `goat2-host-peer`, both without a change in what they do. It is at 87,945 of 88,000.
+  window reaches on another machine to `goat2-host-peer`, both without a change in what they do. After the second merge the reasons why a Pool
+  replica is not kept went to `goat2-host-ports` too.
 
 On macOS: Clippy of the whole workspace with `-D warnings`, format, ratchets, parity, discipline and layers. The unit tests of the crates where
 the two branches meet, ten test files of `goat2-host`, and with the real launcher 185 tests in `goat2-host-projects` and 51 in the test files of

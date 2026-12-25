@@ -118,6 +118,7 @@ internal fun PullRequestEditSheetBody(
         subtitle = state.subtitle,
         onClose = onClose,
         busy = state.busy,
+        dirty = !state.unchanged,
         footer = {
             PullRequestPrimaryButton(
                 label = if (state.busy) tr("Saving…") else tr("Save"),

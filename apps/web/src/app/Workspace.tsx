@@ -892,11 +892,11 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const initialAccountPending = authGateEligible && cloudAccountSnap.phase === "loading" && cloudAccountSnap.data === null;
   const authGateDismissed = authGateDismissedForKey === authGateKey && (isForcedAuthGate || cloudAccountSnap.skippedLocal === true);
   const setAuthGateDismissed = (dismissed: boolean) => setAuthGateDismissedForKey(dismissed ? authGateKey : null);
-  const authGateBlocking =
-    hostedAuthBlocking ||
-    (!authGateDismissed && authGateEligible && shouldShowCloudAuthGate(cloudAccountSnap, isForcedAuthGate));
+  const localAuthGateBlocking = !authGateDismissed && authGateEligible && shouldShowCloudAuthGate(cloudAccountSnap, isForcedAuthGate);
+  const authGateBlocking = hostedAuthBlocking || localAuthGateBlocking;
+  // Once shown, the local gate stays mounted through its own steps. The hosted gate mounts from its snapshot alone.
   const [authGateMounted, setAuthGateMounted] = useState(false);
-  if (authGateBlocking && !authGateMounted) setAuthGateMounted(true);
+  if (localAuthGateBlocking && !authGateMounted) setAuthGateMounted(true);
   else if ((!authGateEligible || authGateDismissed) && authGateMounted) setAuthGateMounted(false);
 
   const runtimeProfile = resolveRuntimeSurfaceProfile({ isDesktopElectron: desktop });

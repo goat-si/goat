@@ -22,7 +22,7 @@ private final class PullRequestCompletionState {
                 self.items = res.items; self.isLoading = false
             } catch {
                 guard gen == self.generation else { return }
-                self.errorMessage = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: "Could not load suggestions."); self.isLoading = false
+                self.errorMessage = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: GoatL10n.sourceText("Could not load suggestions.")); self.isLoading = false
             }
         }
     }
@@ -230,7 +230,7 @@ internal final class PullRequestRouteDetailLoader {
             guard gen == generation else { return }
             loadError = ReviewAndDecisionsFormatting.actionErrorMessage(
                 error,
-                fallback: "Could not load pull request details."
+                fallback: GoatL10n.sourceText("Could not load pull request details.")
             )
         }
     }

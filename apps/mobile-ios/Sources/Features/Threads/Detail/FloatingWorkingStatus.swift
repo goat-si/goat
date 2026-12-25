@@ -65,7 +65,6 @@ struct FloatingWorkingStatusInput {
     var availableWidth: Double = 0
     var showScrollToEnd = false
     var agentsLabel: String?
-    var queuedCount = 0
     var devicePreviewCount = 0
     var browserTabCount = 0
 }
@@ -175,11 +174,10 @@ struct FloatingWorkingStatus: Equatable {
         let scroll = input.showScrollToEnd ? 76.0 : 16.0
         let stop = input.stopping ? 96.0 : 62.0
         let agents = input.agentsLabel.map { 40.0 + Double($0.utf16.count * 7) } ?? 0
-        let queue = input.queuedCount > 0 ? 44.0 + ceil(Double("\(input.queuedCount) queued".utf16.count) * 6.5) : 0
         let preview = Double((input.devicePreviewCount > 0 ? 44 : 0) + (input.browserTabCount > 0 ? 44 : 0))
         let pi = input.piTexts.isEmpty ? "" : "Pi · " + input.piTexts.joined(separator: " · ")
         let extensionWidth = pi.isEmpty ? 0 : min(input.availableWidth * 0.5, 24 + ceil(Double(pi.utf16.count) * 6.5))
-        return input.availableWidth - scroll - stop - agents - queue - preview - extensionWidth >= 96
+        return input.availableWidth - scroll - stop - agents - preview - extensionWidth >= 96
     }
 
     /// RN floating-working-status.ts:142–156: Pi is a separate segment only beside these statuses.

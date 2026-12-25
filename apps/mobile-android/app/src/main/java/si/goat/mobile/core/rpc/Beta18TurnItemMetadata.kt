@@ -568,7 +568,8 @@ internal object Beta18NoReplySuppression {
     }
 
     /** Stands in for Rust `sanitize_assistant_reply`: what leaked before the answer or as a block, and while [streaming] the start of a block. */
-    fun visibleWithoutRust(text: String, streaming: Boolean): String {
+    fun visibleWithoutRust(raw: String, streaming: Boolean): String {
+        val text = LeafDirectives.strip(raw, streaming)
         val shown = ThreadRemoteReportsParser.sanitizeLeakedProtocolTags(answerAfterEcho(text) ?: text)
         val lines = shown.lines()
         val last = lines.last().trim()
@@ -576,7 +577,9 @@ internal object Beta18NoReplySuppression {
         return lines.dropLast(1).dropLastWhile { it.isBlank() }.let { if (it.lastOrNull()?.trim() == "user") it.dropLast(1) else it }.joinToString("\n").trimEnd()
     }
 
-    private fun settledWithoutRust(text: String): Boolean {
+    private fun settledWithoutRust(raw: String): Boolean {
+        val text = LeafDirectives.strip(raw, streaming = false)
+        if (text.isBlank() && raw.isNotBlank()) return true
         answerAfterEcho(text)?.let { return settledWithoutRust(it) }
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return false
@@ -600,7 +603,9 @@ internal object Beta18NoReplySuppression {
         return false
     }
 
-    private fun streamingWithoutRust(text: String): Boolean {
+    private fun streamingWithoutRust(raw: String): Boolean {
+        val text = LeafDirectives.strip(raw, streaming = true)
+        if (text.isBlank() && raw.isNotBlank()) return true
         answerAfterEcho(text)?.let { return streamingWithoutRust(it) }
         val trimmed = text.trimStart()
         if (trimmed.isEmpty()) return false

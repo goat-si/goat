@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b33_quote_reply">Mit Zitat antworten</string>
+    <string name="b33_select_text">Text auswählen</string>
+    <string name="b33_copy_markdown">Markdown kopieren</string>
+    <string name="b33_fork_here">Ab hier abzweigen</string>
+    <string name="b33_compact_fork">Komprimieren und abzweigen</string>
+    <string name="b33_model_button">%1$s. %2$s</string>
+    <string name="b33_model_name">Modell %1$s</string>
+    <string name="b33_model_effort">Denkaufwand %1$s</string>
+    <string name="b33_model_mode">Modus %1$s</string>
+    <string name="b33_model_fast">Schnell</string>
+    <string name="b33_model_ultrafast">Ultraschnell</string>
+    <string name="b33_model_change">Modell und Denkaufwand ändern</string>
+</resources>

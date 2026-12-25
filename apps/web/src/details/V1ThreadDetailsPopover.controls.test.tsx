@@ -32,6 +32,7 @@ vi.mock("../components/chat/PanelLayoutControls", () => ({
 import { V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadDetailsPopover, useCloseThreadDetails } from "./V1ThreadDetailsPopover.tsx";
 import { DeferredPreviewSessionStack } from "../preview-sessions/deferredPreviewSessionStack.ts";
 import { NewThreadDetailsToggle } from "../NewThreadDetailsToggle.tsx";
+import GitActionsControl from "../components/GitActionsControl";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -46,6 +47,7 @@ function startedDetails(card: ThreadCard, agents?: React.ReactNode) {
 }
 
 beforeAll(() => DeferredPreviewSessionStack.preload());
+beforeAll(() => GitActionsControl.preload());
 
 beforeEach(() => {
   capturedControls.length = 0;

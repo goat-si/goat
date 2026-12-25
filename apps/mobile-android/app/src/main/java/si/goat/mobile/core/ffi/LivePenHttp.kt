@@ -13,6 +13,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -35,6 +37,11 @@ internal interface PenMediaProxyClient {
     fun unregisterMediaProxyRoute(routeUrl: String)
 }
 
+/** Is told about every transfer while it runs, because a busy link answers late. */
+internal fun interface PenTransfers {
+    suspend fun track(environmentId: String, socketId: String, isSending: Boolean, transfer: suspend () -> JSONObject): JSONObject
+}
+
 /** PenHttpMedia is in the optional generated bindings, like PenPairingService. */
 internal class LivePenHttp private constructor(
     private val channel: PenChannel,
@@ -45,6 +52,7 @@ internal class LivePenHttp private constructor(
     private val execute: (suspend (JSONObject, ByteArray?) -> JSONObject)?,
     private val registerProxyRoute: (suspend (JSONObject) -> String)?,
     private val unregisterProxyRoute: ((String) -> Unit)?,
+    private val transfers: PenTransfers = PenTransfers { _, _, _, transfer -> transfer() },
 ) : PenMediaProxyClient {
     constructor(
         channel: PenChannel,
@@ -52,8 +60,9 @@ internal class LivePenHttp private constructor(
         identityFor: (PersistedPairedHost) -> PenPhoneIdentityRecord,
         socketFor: (String) -> String?,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        transfers: PenTransfers = PenTransfers { _, _, _, transfer -> transfer() },
         execute: (suspend (JSONObject, ByteArray?) -> JSONObject)? = null,
-    ) : this(channel, hostFor, identityFor, socketFor, ioDispatcher, execute, null, null)
+    ) : this(channel, hostFor, identityFor, socketFor, ioDispatcher, execute, null, null, transfers)
 
     private val defaultService by lazy { PenMediaService(channel, ioDispatcher) }
     private val proxyRegistry = PenMediaProxyRouteRegistry()
@@ -357,7 +366,7 @@ internal class LivePenHttp private constructor(
             put("relays", JSONArray(effectiveRelays))
             put("direct", JSONArray(host.direct))
             put("service", LiveGoatCoreClientPairing.PEN_SERVICE_NAME)
-            put("timeoutMs", 120_000)
+            put("timeoutMs", requestTimeoutMs(path))
             put("path", path)
             configure()
         }
@@ -375,12 +384,20 @@ internal class LivePenHttp private constructor(
                 check(id.isNotBlank() && host.environmentId == id)
                 val request = buildNodeRequestJson(host, path, configure)
                 check(socket == socketFor(id) && host == hostFor(id))
+                val isJob = isGeneration(path)
                 val result = checkNotNull(
-                    withTimeoutOrNull(125_000) {
-                        execute?.invoke(request, body) ?: defaultService.execute(request, body)
+                    withTimeoutOrNull(requestTimeoutMs(path) + TIMEOUT_MARGIN_MS) {
+                        val transfer: suspend () -> JSONObject = { execute?.invoke(request, body) ?: defaultService.execute(request, body) }
+                        // Minutes of waiting for a picture or video are no upload that a check of the connection has to make room for.
+                        if (isJob) return@withTimeoutOrNull transfer()
+                        // Its result would be thrown away below, and whoever wants the same file next would wait behind it.
+                        transfers.track(id, socket, body != null) {
+                            if (body == null) whileConnected({ socketFor(id) == socket }, transfer) else transfer()
+                        }
                     },
                 )
-                check(socket == socketFor(id) && host == hostFor(id))
+                // The computer finishes a job whatever happens to the connection, and the answer comes on a way of its own.
+                check((isJob || socket == socketFor(id)) && host == hostFor(id))
                 result
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -392,7 +409,30 @@ internal class LivePenHttp private constructor(
             }
         }
 
+    /** Ends [download] as soon as the connection it was started for is gone. */
+    private suspend fun whileConnected(isConnected: () -> Boolean, download: suspend () -> JSONObject): JSONObject = coroutineScope {
+        val running = async { download() }
+        var result: JSONObject? = null
+        while (result == null) {
+            result = withTimeoutOrNull(CONNECTION_CHECK_MS) { running.await() }
+            if (result == null) check(isConnected())
+        }
+        result
+    }
+
     companion object {
+        private const val CONNECTION_CHECK_MS = 500L
+        private const val REQUEST_TIMEOUT_MS = 120_000L
+        /** The longest the native transport takes (http_pool.rs MAX_HTTP_TIMEOUT_MS). It refuses a request that asks for more. */
+        private const val GENERATION_TIMEOUT_MS = 300_000L
+        private const val TIMEOUT_MARGIN_MS = 5_000L
+        private val GENERATION_PATHS = setOf("/api/media-gen/generate-image", "/api/media-gen/edit-image", "/api/media-gen/generate-video")
+
+        /** A computer answers a Media Studio job only once the picture or video is made. */
+        internal fun requestTimeoutMs(path: String): Long = if (isGeneration(path)) GENERATION_TIMEOUT_MS else REQUEST_TIMEOUT_MS
+
+        private fun isGeneration(path: String): Boolean = path.substringBefore('?') in GENERATION_PATHS
+
         const val MAX_AVATAR_BYTES = 5 * 1024 * 1024
         const val MAX_JSON_BYTES = 16L * 1024L * 1024L
         const val MAX_VIDEO_BYTES = 100L * 1024L * 1024L

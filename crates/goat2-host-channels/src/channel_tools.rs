@@ -57,7 +57,7 @@ pub(crate) async fn read_upload(
             if !canonical.is_file() {
                 return Err("Expected a regular file.");
             }
-            std::fs::File::open(&canonical).map_err(|_| "Cannot open file.")?
+            crate::attachments::open_channel_file(&canonical).map_err(|_| "Cannot open file.")?
         };
         let meta = file.metadata().map_err(|_| "Cannot inspect file.")?;
         if !meta.is_file() || meta.len() > MAX {

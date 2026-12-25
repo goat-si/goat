@@ -5,7 +5,7 @@ public struct NewBotRequest: Sendable, Equatable {
     public var name: String
     public var purpose: String
     public var shapeID: String
-    /// Nil while the person has not chosen one (RN MobileBotProfileSheet.tsx:196-197); the name then decides.
+    /// The colour the sheet shows. Nil, from a caller without a preview, lets the name decide.
     public var colorHex: String?
     /// Nil starts the bot on the main bot's model.
     public var model: SettingsBotModelChoice?

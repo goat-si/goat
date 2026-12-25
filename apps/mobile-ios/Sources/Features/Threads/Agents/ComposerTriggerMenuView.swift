@@ -144,7 +144,7 @@ public struct ComposerTriggerMenuView: View {
                 .contentShape(Rectangle().inset(by: -6))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Dismiss suggestions")
+        .accessibilityLabel(GoatL10n.sourceText("Dismiss suggestions"))
     }
 
     private var emptyRow: some View {
@@ -174,7 +174,7 @@ public struct ComposerTriggerMenuView: View {
 
         var body: some View {
             Button(action: action) {
-                Text("Retry")
+                Text(GoatL10n.sourceText("Retry"))
                     .agentText(size: 12, weight: .medium, relativeTo: .caption)
                     .foregroundStyle(palette.foreground.color)
                     .fixedSize(horizontal: true, vertical: false)
@@ -182,7 +182,7 @@ public struct ComposerTriggerMenuView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Retry search")
+            .accessibilityLabel(GoatL10n.sourceText("Retry search"))
         }
     }
 

@@ -18,8 +18,8 @@ public enum ComposerMentionSource {
             ComposerTriggerCandidate(
                 id: "capability:computer-use",
                 kind: .capability,
-                title: "Computer",
-                subtitle: computerUnavailableReason ?? "See and use apps on this computer for this turn",
+                title: GoatL10n.sourceText("Computer"),
+                subtitle: computerUnavailableReason ?? GoatL10n.sourceText("See and use apps on this computer for this turn"),
                 symbol: "surface:computer",
                 aliases: ["computer", "computer-use", "computer use", "desktop", "cua", "screen", "apps", "컴퓨터"],
                 action: .insert("[Computer](goat-context://v1/capability/capability_computer-use)"),
@@ -29,8 +29,8 @@ public enum ComposerMentionSource {
             ComposerTriggerCandidate(
                 id: "capability:browser",
                 kind: .capability,
-                title: "Browser",
-                subtitle: "Use the built-in browser for this turn",
+                title: GoatL10n.sourceText("Browser"),
+                subtitle: GoatL10n.sourceText("Use the built-in browser for this turn"),
                 symbol: "surface:browser",
                 aliases: ["browser", "web", "preview", "브라우저"],
                 action: .insert("[Browser](goat-context://v1/capability/capability_browser)")
@@ -38,8 +38,8 @@ public enum ComposerMentionSource {
             ComposerTriggerCandidate(
                 id: "capability:phone",
                 kind: .capability,
-                title: "Phone",
-                subtitle: "See and operate a connected device or simulator for this turn",
+                title: GoatL10n.sourceText("Phone"),
+                subtitle: GoatL10n.sourceText("See and operate a connected device or simulator for this turn"),
                 symbol: "surface:phone",
                 aliases: ["phone", "phone-use", "device", "ios", "android", "simulator", "emulator", "mobile", "폰", "휴대폰"],
                 action: .insert("[Phone](goat-context://v1/phone-capability/capability_phone)")
@@ -68,7 +68,6 @@ public enum ComposerMentionSource {
         _ apps: [ComposerDesktopAppItem],
         locale: Locale = GoatL10n.activeLocale
     ) -> [ComposerTriggerCandidate] {
-        let isKo = GoatL10n.isKoreanLocale(locale)
         return apps.compactMap { app in
             guard let ctxID = ComposerContextSerializer.appContextID(forAppID: app.id) else { return nil }
             let safeName = app.name
@@ -77,10 +76,10 @@ public enum ComposerMentionSource {
                 .replacingOccurrences(of: "`", with: "'")
             var subtitleParts: [String] = []
             if app.running {
-                subtitleParts.append(isKo ? "실행 중" : "Running")
+                subtitleParts.append(GoatL10n.sourceText("Running", locale: locale))
             }
             if app.alwaysAllowed {
-                subtitleParts.append(isKo ? "항상 허용" : "Always allowed")
+                subtitleParts.append(GoatL10n.sourceText("Always allowed", locale: locale))
             } else if let bundleID = app.bundleID, !bundleID.isEmpty, bundleID != app.name {
                 subtitleParts.append(bundleID)
             }
@@ -508,9 +507,7 @@ struct ComposerMentionMenu: View {
 
     private var effectiveComputerUnavailableReason: String? {
         if ComposerPlanMode.isEnabled && viewModel.composerConfig.interactionMode == .plan {
-            return GoatL10n.isKoreanLocale(locale)
-                ? "플랜 모드에서는 컴퓨터 사용이 꺼져 있습니다."
-                : "Computer use is off in plan mode."
+            return GoatL10n.sourceText("Computer use is off in plan mode.", locale: locale)
         }
         return search.computerUnavailableReason
     }

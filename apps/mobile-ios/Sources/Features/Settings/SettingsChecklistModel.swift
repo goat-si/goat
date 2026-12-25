@@ -79,20 +79,26 @@ public struct SettingsChecklistItem: Identifiable, Equatable, Sendable {
             return MobileFeatureL10n.string(.settingsChecklistVerifyConnection, locale: locale)
         case .notifications:
             return GoatL10n.string(.notificationsEnable, locale: locale)
-        case .account, .providers, .computerUse:
-            return title
+        case .account:
+            return GoatL10n.sourceText("Sign in to GOAT Account", locale: locale)
+        case .providers:
+            return GoatL10n.sourceText("Connect an AI provider", locale: locale)
+        case .computerUse:
+            return GoatL10n.sourceText("Set up Computer Use", locale: locale)
         }
     }
 
     /// MobileSetupChecklistSection.tsx:45-60.
-    public var description: String {
+    public var description: String { localizedDescription() }
+
+    public func localizedDescription(locale: Locale = GoatL10n.activeLocale) -> String {
         switch step {
-        case .pairMachine: "Scan a QR code or paste a link from GOAT on your computer."
-        case .verifyConnection: "Confirm your paired computer is online and reachable."
-        case .notifications: "Receive alerts when an agent finishes or needs your input."
-        case .account: "Sync paired machines over relay and manage account settings."
-        case .providers: "Configure provider accounts on your connected host."
-        case .computerUse: "Configure desktop automation on your host computer."
+        case .pairMachine: GoatL10n.sourceText("Scan a QR code or paste a link from GOAT on your computer.", locale: locale)
+        case .verifyConnection: GoatL10n.sourceText("Confirm your paired computer is online and reachable.", locale: locale)
+        case .notifications: GoatL10n.sourceText("Receive alerts when an agent finishes or needs your input.", locale: locale)
+        case .account: GoatL10n.sourceText("Sync paired machines over relay and manage account settings.", locale: locale)
+        case .providers: GoatL10n.sourceText("Configure provider accounts on your connected host.", locale: locale)
+        case .computerUse: GoatL10n.sourceText("Configure desktop automation on your host computer.", locale: locale)
         }
     }
 
@@ -141,9 +147,9 @@ public enum SettingsChecklistRecoveryAction: Equatable, Sendable {
         case .none:
             nil
         case .resume:
-            "Previous setup progress was interrupted. Finish remaining steps below or reset progress."
+            GoatL10n.sourceText("Previous setup progress was interrupted. Finish remaining steps below or reset progress.")
         case .escapeHatch:
-            "Setup restarted several times on the same step. You can continue using Settings or reset saved progress."
+            GoatL10n.sourceText("Setup restarted several times on the same step. You can continue using Settings or reset saved progress.")
         }
     }
 

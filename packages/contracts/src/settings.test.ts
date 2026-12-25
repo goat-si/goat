@@ -163,6 +163,8 @@ describe("storage cleanup settings", () => {
       worktreeOnDelete: true,
       worktreeSnapshotChanges: true,
       worktreeSnapshotDays: 30,
+      worktreeBuildOutputHours: 24,
+      worktreeBuildOutputBudgetGib: 50,
       worktreeKeepWhen: "uncommitted-changes",
       worktreeCleanupPreview: false,
     });

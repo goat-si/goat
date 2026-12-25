@@ -260,7 +260,7 @@ public struct PullRequestWorkflowRunsTabView: View {
             }
         } catch {
             guard gen == loadGeneration, !Task.isCancelled else { return }
-            errorMessage = error.localizedDescription
+            errorMessage = PullRequestErrorText.message(error)
         }
     }
 
@@ -285,7 +285,7 @@ public struct PullRequestWorkflowRunsTabView: View {
             try await client.cancelPullRequestWorkflowRun(target: target, headSha: headSha, runID: runID)
             await load()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = PullRequestErrorText.message(error)
         }
     }
 
@@ -298,7 +298,7 @@ public struct PullRequestWorkflowRunsTabView: View {
             try await client.rerunFailedPullRequestChecks(target: target, headSha: headSha)
             await load()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = PullRequestErrorText.message(error)
         }
     }
 }
@@ -582,7 +582,7 @@ public struct PullRequestDeploymentsTabView: View {
             if let caps = await capsTask, gen == loadGeneration { extendedCaps = caps }
         } catch {
             guard gen == loadGeneration, !Task.isCancelled else { return }
-            errorMessage = error.localizedDescription
+            errorMessage = PullRequestErrorText.message(error)
         }
     }
 

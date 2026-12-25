@@ -313,12 +313,12 @@ public enum BotsNewBotGate {
 }
 
 public enum NewBotNaming {
-    /// packages/goat2-client/src/shared/goatBotNames.ts:6-12.
+    /// packages/goat2-client/src/shared/goatBotNames.ts:6-12. The name is in the language of the app and is saved like any typed name.
     public static func generatedName(taken: [String]) -> String {
-        let used = Set(taken)
+        let used = Set(taken), base = GoatL10n.string(.botsNew)
         var number = 1
         while true {
-            let name = number == 1 ? "New bot" : "New bot \(number)"
+            let name = number == 1 ? base : "\(base) \(number)"
             if !used.contains(name) {
                 return name
             }

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.git
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -53,6 +54,9 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.components.DomainButton
 import si.goat.mobile.designsystem.components.DomainButtonTone
+import si.goat.mobile.designsystem.components.GoatDiscardDialog
+import si.goat.mobile.designsystem.components.rememberDiscardGuard
+import si.goat.mobile.navigation.GoatBeforeRemove
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
@@ -67,6 +71,8 @@ data class GitCommitUiState(
 ) {
     val allFiles: List<GitChangedFile> get() = status?.workingTreeFiles.orEmpty()
     val selectedFiles: List<GitChangedFile> get() = allFiles.filterNot { it.path in excludedFiles }
+    /** A message no commit has taken yet, so closing would lose it. */
+    val hasUnsentMessage: Boolean get() = commitMessage.isNotBlank() && !isSubmitting
     val allSelected: Boolean get() = selectedFiles.size == allFiles.size
     val noneSelected: Boolean get() = selectedFiles.isEmpty()
     val selectedInsertions: Int get() = selectedFiles.sumOf { it.insertions }
@@ -208,6 +214,11 @@ fun GitCommitDestination(
     fun isStillFocused(): Boolean =
         active && (navigator.topRoute == null || navigator.topRoute == route)
 
+    val discard = rememberDiscardGuard(isDirty = uiState.hasUnsentMessage, onClose = { navigator.goBack() })
+    BackHandler(enabled = uiState.hasUnsentMessage, onBack = discard::close)
+    GoatBeforeRemove(discard::holds)
+    GoatDiscardDialog(discard)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -216,7 +227,7 @@ fun GitCommitDestination(
         GitModalSheetHeader(
             title = commitTitle,
             subtitle = subtitle,
-            onClose = { navigator.goBack() },
+            onClose = discard::close,
             closeLabel = stringResource(R.string.a8_git_cancel_commit),
         )
 

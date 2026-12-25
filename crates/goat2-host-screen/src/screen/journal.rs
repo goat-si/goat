@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use goat2_contracts::CodeCellCompletedStep;
+use goat2_host_kit::sqlite_journal::Journal;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -465,12 +466,10 @@ impl CellJournalStore {
     fn init_conn(conn: &Connection, durable: bool) -> Result<(), rusqlite::Error> {
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")?;
         if durable {
-            conn.execute_batch(&format!(
-                "PRAGMA auto_vacuum = INCREMENTAL; \
-                 PRAGMA journal_mode = WAL; \
-                 PRAGMA journal_size_limit = {JOURNAL_SIZE_LIMIT_BYTES}; \
-                 PRAGMA synchronous = NORMAL;"
-            ))?;
+            let journal = Journal::prepare(conn, "code-cells")?;
+            conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+            journal.apply(conn, "NORMAL")?;
+            conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)?;
         }
         conn.execute_batch(SCHEMA_SQL)?;
         Ok(())

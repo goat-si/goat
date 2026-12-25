@@ -76,6 +76,9 @@ private val CompactMinEditorWidth = 80.dp
 
 // Expanded: the rail keeps 8pt clear of the action (:313) and the editor at least 36pt (:244).
 private val RailGap = 8.dp
+
+// A rail with less room than this, in split screen or on a cover display, takes the gap for the model name.
+private val NarrowRailWidth = 120.dp
 private val ExpandedMinEditorHeight = 36.dp
 private val ExpandedFieldBottomGap = 4.dp
 private val ComposerFieldVerticalPadding = 8.dp
@@ -175,7 +178,11 @@ private fun ComposerCapsuleLayout(
         // The action first: it always keeps its size. The rail takes what the editor leaves.
         val leadingP = measurables[0].measure(loose)
         val actionP = measurables[2].measure(loose.copy(maxWidth = widthLeft(leadingP.width)))
-        val railReserve = if (expanded) RailGap.roundToPx() else CompactMinEditorWidth.roundToPx()
+        val railReserve = when {
+            !expanded -> CompactMinEditorWidth.roundToPx()
+            widthLeft(leadingP.width, actionP.width) < NarrowRailWidth.roundToPx() -> 0
+            else -> RailGap.roundToPx()
+        }
         val railP = measurables[3].measure(
             loose.copy(maxWidth = widthLeft(leadingP.width, actionP.width, railReserve)),
         )

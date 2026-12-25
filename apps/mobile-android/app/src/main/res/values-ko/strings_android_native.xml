@@ -298,8 +298,8 @@
     <string name="files_add_to_chat">채팅에 추가</string>
     <string name="files_add_to_chat_failed_title">채팅에 파일을 추가하지 못했어요</string>
     <string name="rich_thread_link_unavailable_title">스레드 사용 불가</string>
-    <string name="rich_thread_link_ambiguous">이 ID의 스레드가 있는 머신이 여러 대예요.</string>
-    <string name="rich_thread_link_unplaced">이 스레드가 어느 머신에서 실행되는지 앱에서 알 수 없어요.</string>
+    <string name="rich_thread_link_ambiguous">이 ID의 스레드가 있는 기기가 여러 대예요.</string>
+    <string name="rich_thread_link_unplaced">이 스레드가 어느 기기에서 실행되는지 앱에서 알 수 없어요.</string>
     <string name="bot_profile_face">얼굴</string>
     <string name="bot_profile_generate_ai">AI로 생성</string>
     <string name="bot_profile_upload">업로드</string>

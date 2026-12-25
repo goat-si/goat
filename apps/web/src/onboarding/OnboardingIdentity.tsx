@@ -3,7 +3,7 @@
 // cloud service, which does not run yet, so the screen says what is true today: no account, Tailscale only. A machine
 // name many machines share (an image hostname like Cursor Cloud's "cursor", or another tailnet device's name) is
 // never kept by a plain Continue: the person changes it or keeps it on purpose.
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import type { MachineIdentity } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
 import { HostErrorText } from "../i18n/HostErrorText.tsx";
@@ -23,7 +23,6 @@ import {
   subtitleStyle,
   textInputStyle,
 } from "./onboardingStyles.ts";
-
 import { derivePenMachineSlug, isValidPenMachineName } from "./machineSlug.ts";
 // Pen's owner-name rule: 1 to 64 characters, not blank, no control or format characters.
 const OWNER_FORBIDDEN = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/;
@@ -75,11 +74,11 @@ const errorStyle = { margin: 0, fontSize: 12.5, lineHeight: "18px", color: "var(
 
 export function OnboardingIdentity({ identity, mode, onSave, onCancel, embedded = false }: OnboardingIdentityProps) {
   const webT = useWebT();
-  const previousFocus = useRef(document.activeElement as HTMLElement | null);
-  useEffect(() => {
-    if (embedded) return;
-    return () => previousFocus.current?.focus();
-  }, [embedded]);
+  // The dialog gives the focus back to what had it before, when it goes away.
+  const [returnFocusOnClose] = useState(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    return (dialog: HTMLElement | null) => (dialog ? () => previous?.focus() : undefined);
+  });
   const titleId = useId();
   const ownerId = useId();
   const ownerHintId = useId();
@@ -130,6 +129,7 @@ export function OnboardingIdentity({ identity, mode, onSave, onCancel, embedded 
 
   return (
     <section
+      ref={embedded ? undefined : returnFocusOnClose}
       onKeyDown={(event) => {
         if (!embedded && onCancel && event.key === "Escape" && !isImeComposingEvent(event) && !event.defaultPrevented && (event.target as HTMLElement).closest('[role="dialog"]') === event.currentTarget) { event.preventDefault(); event.stopPropagation(); onCancel(); }
       }}

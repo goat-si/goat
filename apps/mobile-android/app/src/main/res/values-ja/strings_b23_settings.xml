@@ -496,8 +496,6 @@
     <string name="b23_acct_waitlist">早期アクセスの順番待ち</string>
     <string name="b23_acct_relay_active">マネージド E2EE リレーが有効</string>
     <string name="b23_acct_local_direct">ローカルと Tailscale 直接接続</string>
-    <string name="b23_acct_billing_paid">サブスクリプション、支払い方法、請求書は、デスクトップ版または Web 版の GOAT Cloud 設定で管理します。</string>
-    <string name="b23_acct_billing_free">ローカルおよびペアリング済みマシンの利用は無料です。プランのアップグレードと請求は GOAT Desktop または Web で管理します。</string>
     <string name="b23_acct_billing_waitlist">クラウドリレーの利用は順番待ちです。ローカルと Tailscale でのペアリングは引き続きすぐに使えます。</string>
     <string name="b23_acct_runs_paired">ペアリング済みマシンで実行中のエージェント: %1$s 件</string>
     <string name="b23_acct_relay_hold">削除保留のため、再びサインインするまでクラウドリレーは一時停止されます。</string>

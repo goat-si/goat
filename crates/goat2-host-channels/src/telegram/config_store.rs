@@ -428,7 +428,7 @@ impl TelegramConfigStore {
     pub fn record_dedup_keys(
         &self,
         connection_id: &str,
-        update_id: Option<i64>,
+        update_ids: impl IntoIterator<Item = i64>,
         callback_query_id: Option<&str>,
         now_ms: u64,
     ) -> Result<(), TelegramConfigStoreError> {
@@ -436,7 +436,7 @@ impl TelegramConfigStore {
         let expires_i64 = u64_to_i64(now_ms.saturating_add(TELEGRAM_DEDUP_TTL_MS));
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(uid) = update_id {
+        for uid in update_ids {
             tx.execute(
                 "INSERT OR REPLACE INTO telegram_dedup_keys
                  (connection_id, key_kind, key_value, seen_at_ms, expires_at_ms)

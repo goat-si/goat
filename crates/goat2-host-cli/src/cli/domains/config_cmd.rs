@@ -56,6 +56,7 @@ async fn execute_export(data_dir: &Path) -> CliOutcome {
             );
         }
     };
+    val["storageCleanup"] = settings.storage_cleanup.shown();
     crate::control::redact_value(&mut val, &secrets);
     CliOutcome::Applied(json!({ "settings": val }))
 }
