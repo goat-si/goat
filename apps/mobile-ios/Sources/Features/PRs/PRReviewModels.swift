@@ -267,7 +267,7 @@ public enum PRReviewRules {
     public static let summaryHeading = "Summary"
     public static let staleMessage = "The branch changed since you wrote a comment. Choose its current line before submitting."
     public static let notSubmittableMessage = "Add your feedback and check your permissions before submitting."
-    public static let submitFailureFallback = "The provider could not complete this action. Try again."
+    public static var submitFailureFallback: String { GoatL10n.sourceText("The provider could not complete this action. Try again.") }
     public static let draftRowCurrentFooter = "Tap to edit"
     public static let draftRowStaleFooter = "Branch changed · Tap to choose a new line"
     /// RN blocked-line-comments sentence with the forge's change request noun (PullRequestReviewSheet.tsx:258-264).
@@ -297,6 +297,11 @@ public enum PRReviewRules {
 
     /// RN 'PullRequestReadStatus' error title (PullRequestPresentation.tsx:26-31); the error is the detail.
     public static func loadErrorTitle(changeRequestSingular: String) -> String {
-        "Couldn't load this \(changeRequestSingular)"
+        switch changeRequestSingular {
+        case "pull request": GoatL10n.sourceText("Couldn't load this pull request")
+        case "merge request": GoatL10n.sourceText("Couldn't load this merge request")
+        case "change request": GoatL10n.sourceText("Couldn't load this change request")
+        default: "Couldn't load this \(changeRequestSingular)"
+        }
     }
 }

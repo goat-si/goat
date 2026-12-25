@@ -300,6 +300,7 @@ final class Build22LiveVoicePersistenceTests: XCTestCase {
         let voiceWindow = try XCTUnwrap(overlay())
         XCTAssertNotNil(voiceWindow.rootViewController?.presentedViewController, "The call is presented from the voice window")
         XCTAssertTrue(voiceWindow.isKeyWindow, "Its message field can take the keyboard")
+        XCTAssertTrue(window.accessibilityElementsHidden, "VoiceOver stays in the call")
 
         store.minimize()
         await turn { voiceWindow.rootViewController?.presentedViewController == nil && voiceWindow.regions.frames["call"] != nil }
@@ -312,10 +313,12 @@ final class Build22LiveVoicePersistenceTests: XCTestCase {
         XCTAssertNotNil(voiceWindow.hitTest(CGPoint(x: pill.midX, y: pill.midY), with: nil), "The pill takes touches over the sheet")
         XCTAssertNil(voiceWindow.hitTest(CGPoint(x: pill.midX, y: pill.maxY + 200), with: nil), "The rest goes to the app")
         XCTAssertTrue(window.isKeyWindow, "The app has its keyboard back")
+        XCTAssertFalse(window.accessibilityElementsHidden, "And VoiceOver")
 
         await store.endAndDismiss()
         await turn { overlay() == nil }
         XCTAssertNil(overlay())
+        XCTAssertFalse(window.accessibilityElementsHidden)
     }
     #endif
 

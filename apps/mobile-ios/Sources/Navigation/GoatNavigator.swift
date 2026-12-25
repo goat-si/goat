@@ -322,6 +322,16 @@ public final class GoatNavigator {
         }
     }
 
+    /// Leaves the page of a computer that was just removed for the Machines list: the one it was opened from, or a new one in
+    /// place of the stack, whose other pages can belong to that computer too (its Memory page opens this page).
+    /// False when the page is not on this stack.
+    func closeMachinePage(environmentID: String) -> Bool {
+        guard let page = path.firstIndex(of: .settingsEnvironmentDetail(environmentId: environmentID)) else { return false }
+        let list = path[..<page].lastIndex { $0.name == .settingsEnvironments }
+        path = list.map { Array(path[...$0]) } ?? [.settingsPage(.settingsEnvironments, .none)]
+        return true
+    }
+
     public func popToWorkspace() {
         guard !removesGuardedRoute(path: [], presentations: [], from: path, presentations) else { return }
         presentations = []

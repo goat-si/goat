@@ -35,6 +35,16 @@ impl WsHost for Host {
     fn bot_api_data_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())
     }
+    async fn clean_build_outputs(
+        &self,
+        dry_run: bool,
+    ) -> Result<goat2_contracts::BuildOutputCleanup, CommandError> {
+        let cleaned = match &self.inner.opts.worktree_runtime {
+            Some(runtime) => runtime.clean_build_outputs(self, dry_run).await,
+            None => Err("this host has no worktrees".to_owned()),
+        };
+        cleaned.map_err(|why| command_error(Reason::NotAvailable, why))
+    }
     fn codex_hooks_served(&self) -> bool {
         true
     }

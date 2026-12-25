@@ -22,6 +22,8 @@ final class Build30ThreadScreen {
     let vm: ThreadDetailViewModel
     let log: PagedLog
     let screen: Build23Screen
+    /// The header's model, for a screen whose test opens Find.
+    let chrome: ThreadChromeViewModel
     private let host: SlowNetHost
     private var link: CADisplayLink?
     private(set) var frames: [Frame] = []
@@ -37,7 +39,9 @@ final class Build30ThreadScreen {
         self.vm = vm
         await vm.load()
         await vm.waitForLiveRefreshIdle()
-        screen = Build23Screen(NavigationStack { ThreadDetailView(viewModel: vm) })
+        let chrome = ThreadChromeViewModel(threadID: vm.threadID, client: vm.client)
+        self.chrome = chrome
+        screen = Build23Screen(NavigationStack { ThreadDetailView(viewModel: vm, destinations: .none, chrome: chrome) })
         try await settle(1.2)
     }
 
@@ -47,7 +51,9 @@ final class Build30ThreadScreen {
         self.vm = vm
         log = PagedLog()
         seq = 0
-        screen = Build23Screen(NavigationStack { ThreadDetailView(viewModel: vm) })
+        let chrome = ThreadChromeViewModel(threadID: vm.threadID, client: vm.client)
+        self.chrome = chrome
+        screen = Build23Screen(NavigationStack { ThreadDetailView(viewModel: vm, destinations: .none, chrome: chrome) })
         try await settle(1.2)
     }
 

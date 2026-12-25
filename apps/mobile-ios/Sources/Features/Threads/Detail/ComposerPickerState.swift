@@ -403,9 +403,9 @@ public struct ComposerPickerState: Sendable, Equatable {
     public var isSliderDimmed: Bool { !isEffortAvailable || isPersistent }
 
     public var effortTitle: String {
-        if isPersistent { return "Persistent" }
-        guard let index = sliderIndex, effortSteps.indices.contains(index) else { return "Standard" }
-        return effortSteps[index].label
+        if isPersistent { return GoatL10n.sourceText("Persistent") }
+        guard let index = sliderIndex, effortSteps.indices.contains(index) else { return GoatL10n.sourceText("Standard") }
+        return ComposerPickerL10n.hostLabel(effortSteps[index].label)
     }
 
     public var showsDefaultTag: Bool {
@@ -421,8 +421,8 @@ public struct ComposerPickerState: Sendable, Equatable {
 
     public var effortUnavailableNote: String? {
         guard !isEffortAvailable else { return nil }
-        guard let selectedModel else { return "Choose a model to set its reasoning." }
-        return "\(selectedModel.displayName) has no reasoning levels to choose from."
+        guard let selectedModel else { return GoatL10n.sourceText("Choose a model to set its reasoning.") }
+        return GoatL10n.sourceText("\(selectedModel.displayName) has no reasoning levels to choose from.")
     }
 
     /// Commits a step. A commit while Persistent leaves Persistent, like the RN slider.

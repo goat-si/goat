@@ -162,7 +162,7 @@ public struct PullRequestBaseBranchPickerSheet: View {
         do {
             result = try await client.loadPullRequestBaseCandidates(target: target)
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = PullRequestErrorText.message(error)
         }
     }
 
@@ -178,7 +178,7 @@ public struct PullRequestBaseBranchPickerSheet: View {
             dismiss()
         } catch {
             pendingBranch = nil
-            errorMessage = error.localizedDescription
+            errorMessage = PullRequestErrorText.message(error)
         }
     }
 }
