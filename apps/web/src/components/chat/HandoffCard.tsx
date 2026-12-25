@@ -22,12 +22,10 @@ import {
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { cn } from "../../lib/utils";
+import { PHONE_HANDOFF_PATH } from "../../dock/phoneHandoffPath.ts";
 import { QUIET_CARD_BUTTON } from "../../dock/requestCardStyles.ts";
 
 export type HandoffResolveAction = "accept" | "cancel";
-
-/** Target path of a phone authentication wait (Face ID, Touch ID or passcode on a phone the agent drives). */
-export const PHONE_HANDOFF_PATH = "handoff.phone";
 
 export interface HandoffCardProps {
   readonly environmentId: EnvironmentId;

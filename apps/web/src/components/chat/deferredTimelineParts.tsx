@@ -1,5 +1,5 @@
 // Timeline parts a first frame rarely draws, each a chunk of its own (#7115): the body of an expanded tool row, a saved
-// HTML visual and a generated media card. They keep the names of what they stand for, so a row only imports them from
+// HTML visual, a generated media card and a handoff card. They keep the names of what they stand for, so a row only imports them from
 // here. markdownPrewarm.ts loads them when the page is idle; app/startContent.ts loads them before the first render when
 // the thread it opens already holds one.
 import type { ComponentProps } from "react";
@@ -9,6 +9,7 @@ import { deferredSurface } from "../../deferredSurface.ts";
 import type { MediaGenCard as MediaGenCardType } from "../../media-gen/MediaGenCard.tsx";
 import { getSharedWidgetViewportLru } from "../../timeline/widgetViewportLru";
 import type { FileChangeInlineDiff as FileChangeInlineDiffType } from "./FileChangeInlineDiff";
+import type { HandoffCard as HandoffCardType } from "./HandoffCard";
 import type { HtmlRenderFrame as HtmlRenderFrameType } from "./HtmlRenderFrame";
 import type { FetchedToolOutput as FetchedToolOutputType, V2ItemInspector as V2ItemInspectorType } from "./V2ItemInspector";
 
@@ -57,6 +58,11 @@ export const MediaGenCard = deferredSurface<ComponentProps<typeof MediaGenCardTy
   { failed },
 );
 
+export const HandoffCard = deferredSurface<ComponentProps<typeof HandoffCardType>>(
+  () => import("./HandoffCard").then((m) => m.HandoffCard),
+  { failed },
+);
+
 /** The parts a cached thread can show at once, by what its lines hold (app/startContent.ts). */
-export const TIMELINE_VISUAL_PARTS = [HtmlRenderFrame, MediaGenCard];
+export const TIMELINE_VISUAL_PARTS = [HtmlRenderFrame, MediaGenCard, HandoffCard];
 export const TIMELINE_PARTS = [V2ItemInspector, FetchedToolOutput, FileChangeInlineDiff, ...TIMELINE_VISUAL_PARTS];

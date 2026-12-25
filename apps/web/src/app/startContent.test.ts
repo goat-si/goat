@@ -16,6 +16,12 @@ describe("startContentOf", () => {
     expect(startContentOf(threads, { mode: "settings", threadId: "other" })).toEqual({ html: false, visuals: false });
   });
 
+  it("counts a saved visual, generated media and a handoff, not a command", () => {
+    const visuals = (item: object) => startContentOf({ t: thread(item) }, { mode: "threads", threadId: "t" }).visuals;
+    expect(visuals({ type: "human_handoff", handoff: {} })).toBe(true);
+    expect(visuals({ type: "command_execution", command: "ls" })).toBe(false);
+  });
+
   it("finds HTML in messages and plans, not comparisons or arrows", () => {
     const html = (text: string) => startContentOf({ t: thread(answer(text)) }, { mode: "threads", threadId: "t" }).html;
     for (const text of ["<details>", "a <br/> b", "</p>", "<!-- note -->", '<img src="x">']) expect(html(text), text).toBe(true);

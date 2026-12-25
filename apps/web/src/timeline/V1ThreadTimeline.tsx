@@ -89,7 +89,7 @@ import { resolveLocalBranchRunId, useTimelineBranchController } from "./branchAc
 import { isThreadCardForkable } from "../state/v2ItemSupport.ts";
 import { applyCheckpointPlan, redoCheckpointRestore } from "../state/checkpointPlanRestore.ts";
 import { checkpointLoadErrorBanner, currentThreadUndoMarker, executeCheckpointRollback, isUndoStateValidForThread, resolveCheckpointItemRollbackTarget, useCheckpointRollbackStore, useCheckpointPending, useThreadCheckpoints } from "../state/checkpointRollback.ts";
-import { ComputerUseApprovalReceipt, ComputerUseEscStopHistoryLine, type CuaLocale } from "../cua/index.ts";
+import type { CuaLocale } from "../cua/cuaCopy.ts";
 import type { ComputerUseHistoryEntry } from "./cuaReceipts.ts";
 import { findThreadCard, threadKey as machineThreadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import { SetupRefusalContext, setupRefusalActions } from "../worktree/setupRefusalContext.tsx";

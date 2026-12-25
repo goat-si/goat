@@ -9,7 +9,7 @@ import { memo, use, useState } from "react";
 import ChatMarkdown from "../ChatMarkdown";
 import { ChevronDownIcon } from "~/components/solar";
 import { cn } from "~/lib/utils";
-import { V2ItemInspector } from "./deferredTimelineParts";
+import { HandoffCard, V2ItemInspector } from "./deferredTimelineParts";
 import { Collapsible, CollapsibleTrigger, CollapsiblePanel } from "../ui/collapsible";
 import {
   isV2LifecycleItem,
@@ -18,7 +18,6 @@ import {
   V2LifecycleRow,
 } from "./V2LifecycleRow";
 import { SecretRequestCard } from "../../secrets/deferredSecretRequestCard.tsx";
-import { HandoffCard } from "./HandoffCard";
 import { TimelineRowCtx, type TimelineRow } from "./timelineRowContext";
 import { v2EventPresentation, subagentGroupTiming } from "./TimelineV2EventRow.logic";
 import "../../i18n/groups/threadView.ts";

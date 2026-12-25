@@ -8,7 +8,9 @@ import type { MessagesTimelineRow, TimelineLatestRun } from "../components/chat/
 import { TimelineRowCtx } from "../components/chat/timelineRowContext.ts";
 import { screenCellImagesByToolItem } from "./screenCellThumbnails.tsx";
 import type { Goat2RunSummary, Goat2ThreadInput } from "./projectThread.ts";
-import { ComputerUseApprovalReceipt, ComputerUseEscStopHistoryLine, type CuaLocale } from "../cua/index.ts";
+import { ComputerUseApprovalReceipt } from "../cua/ComputerUseApprovalReceipt.tsx";
+import { ComputerUseEscStopHistoryLine } from "../cua/ComputerUseEscStopNotice.tsx";
+import type { CuaLocale } from "../cua/cuaCopy.ts";
 import type { ComputerUseHistoryEntry } from "./cuaReceipts.ts";
 
 export const RUN_STATUS: Record<string, OrchestrationV2RunStatus> = {

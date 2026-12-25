@@ -15,12 +15,14 @@ const PREWARM_FALLBACK_DELAY_MS = 1_000;
 let scheduled = false;
 
 async function prewarmMarkdown(): Promise<void> {
-  const [{ prewarmChatMarkdown }, { TIMELINE_PARTS }] = await Promise.all([
+  const [{ prewarmChatMarkdown }, { TIMELINE_PARTS }, { DOCK_PANELS }, { default: GitActionsControl }] = await Promise.all([
     import("./components/ChatMarkdown.tsx"),
     import("./components/chat/deferredTimelineParts.tsx"),
+    import("./dock/deferredDockPanels.tsx"),
+    import("./components/GitActionsControl.tsx"),
   ]);
-  // A part whose chunk did not load is fetched again when a row draws it.
-  for (const part of TIMELINE_PARTS) part.preload().catch(() => undefined);
+  // A part whose chunk did not load is fetched again when a row, the dock or the thread details draw it.
+  for (const part of [...TIMELINE_PARTS, ...DOCK_PANELS, GitActionsControl]) part.preload().catch(() => undefined);
   await prewarmChatMarkdown();
 }
 

@@ -1,5 +1,5 @@
 // What the first frame's thread already holds (#7115). The HTML parser and the timeline's visual parts are chunks most
-// starts never need, but a start that opens a cached thread with raw HTML, a saved visual or generated media draws them
+// starts never need, but a start that opens a cached thread with raw HTML, a saved visual, generated media or a handoff draws them
 // in its first frame, so main.tsx loads those with the start route. Others load when the page is idle (markdownPrewarm.ts).
 import type { HostClient } from "../host/client.ts";
 import type { LogLine } from "../host/wire.ts";
@@ -7,7 +7,7 @@ import type { UiState } from "../ui-state/uiState.ts";
 
 /** A tag, comment or declaration as an HTML parser reads one. Code spans match too: that only loads the parser early. */
 const RAW_HTML = /<(?:[A-Za-z][^<>\n]*>|\/[A-Za-z]|!)/;
-const VISUAL = /html_render|html\.render|image_gen|imageGen|"media[._]/;
+const VISUAL = /human_handoff|html_render|html\.render|image_gen|imageGen|"media[._]/;
 
 export interface StartContent {
   readonly html: boolean;
