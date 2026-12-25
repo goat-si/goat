@@ -249,8 +249,8 @@ final class SealedPushTests: XCTestCase {
         let e = try XCTUnwrap(SealedPushEnvelope(userInfo: info))
         let opened = try k.open(e)
         for (privacy, language, title, body) in [
-            (SealedPushPrivacy.generic, "en", "GOAT", "Needs your attention"), (.generic, "ko", "GOAT", "확인이 필요합니다"),
-            (.title, "en", "Deploy", "Needs your attention"), (.full, "en", "Deploy", "Ship build 42?"),
+            (SealedPushPrivacy.generic, "en", "GOAT", "Needs you"), (.generic, "ko", "GOAT", "확인이 필요해요"),
+            (.title, "en", "Deploy", "Needs you"), (.full, "en", "Deploy", "Ship build 42?"),
         ] {
             let c = SealedPushContent.content(for: .show(opened), original: original(info), privacy: privacy, words: try words(language))
             XCTAssertEqual([c.title, c.body], [title, body])
@@ -355,7 +355,7 @@ final class SealedPushTests: XCTestCase {
         XCTAssertEqual((info["NSExtension"] as? [String: Any])?["NSExtensionPointIdentifier"] as? String, "com.apple.usernotifications.service")
         XCTAssertTrue(GoatNativeExtensionIdentity.validateIsolation())
         let own = try catalog("Extensions/NotificationService/Localizable.xcstrings"), app = try catalog("Resources/Localizable.xcstrings")
-        XCTAssertEqual(own.count, 5)
+        XCTAssertGreaterThan(own.count, 15)
         for (key, texts) in own {
             XCTAssertEqual(texts, app[key], key)
             XCTAssertEqual(texts.count, 9, key)

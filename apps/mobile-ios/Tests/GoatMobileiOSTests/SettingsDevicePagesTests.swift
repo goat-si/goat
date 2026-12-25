@@ -321,16 +321,20 @@ struct SettingsDevicePagesTests {
         #expect(row(model.sections, "quiet-hours")?.subtitle == "Mute non-urgent alerts during your scheduled quiet window.")
         #expect(row(model.sections, "quiet-hours")?.kind == .toggle(isOn: false))
         #expect(section(model.sections, "delivery")?.rows.map(\.id) == ["quiet-hours", "phone-away"])
-        #expect(row(model.sections, "phone-away")?.title == "Only notify phone when away")
-        #expect(row(model.sections, "phone-away")?.subtitle == "Avoid buzzing your phone while you are actively using GOAT on desktop.")
+        #expect(row(model.sections, "phone-away")?.title == "Only notify my phone when I'm away")
+        #expect(row(model.sections, "phone-away")?.subtitle == "Your phone gets alerts even while your computer is on or in use.")
         #expect(row(model.sections, "phone-away")?.symbol == "iphone")
-        #expect(row(model.sections, "phone-away")?.kind == .toggle(isOn: true))
+        #expect(row(model.sections, "phone-away")?.kind == .toggle(isOn: false))
+        #expect(section(model.sections, "desktop-grace") == nil, "the wait only exists while alerts wait for the person to leave")
         let turns = section(model.sections, "finished-turns")
         #expect(turns?.title == "Finished turns")
         #expect(turns?.rows.map(\.title) == ["Off", "When unfocused", "Long runs only (1m+)", "Always"])
         #expect(row(model.sections, "turn-unfocused")?.kind == .choice(selected: true))
+        await model.perform("phone-away")
+        #expect(host.updates.last?.phoneOnlyWhenAway == true)
+        #expect(row(model.sections, "phone-away")?.subtitle == "Alerts wait while you use your computer and arrive when you step away.")
         let grace = section(model.sections, "desktop-grace")
-        #expect(grace?.title == "Desktop grace before phone alert")
+        #expect(grace?.title == "Wait before sending requests")
         #expect(grace?.rows.map(\.title) == ["Immediate", "15s", "30s", "60s"])
         #expect(row(model.sections, "grace-30")?.kind == .choice(selected: true))
     }
@@ -367,7 +371,7 @@ struct SettingsDevicePagesTests {
     @Test func failedHostSaveRevertsAndShowsTheComputerMessage() async {
         let opened = Opened()
         let host = ScriptedHostNotifications()
-        host.snapshot = HostNotificationSettingsSnapshot(settings: HostNotificationSettings(), canWrite: true)
+        host.snapshot = HostNotificationSettingsSnapshot(settings: HostNotificationSettings(phoneOnlyWhenAway: true), canWrite: true)
         host.nextUpdate = .failed(message: nil)
         let (model, _) = notificationsModel(permission: .enabled, host: host, opened: opened)
         await model.load()
@@ -406,7 +410,7 @@ struct SettingsDevicePagesTests {
         await model.perform("phone-away")
         await model.perform("turn-off")
         #expect(host.updates.isEmpty)
-        #expect(row(model.sections, "phone-away")?.kind == .toggle(isOn: true))
+        #expect(row(model.sections, "phone-away")?.kind == .toggle(isOn: false))
     }
 
     @Test func aboutRowsMatchTheAppSectionAndHideUpdateChecks() {

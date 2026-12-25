@@ -66,13 +66,15 @@ struct SealedPushPayload: Decodable, Equatable, Sendable {
     let title: String?
     let subtitle: String?
     let body: String?
+    let detail: String?
+    let bodyCut: Bool?
     let badgeCount: Int?
     let tsMs: Int64
     let ttlSec: Int64
 
     private static let members: Set<String> = [
         "v", "op", "eventId", "kind", "structuralKey", "environmentId", "threadId", "botId", "requestId",
-        "title", "subtitle", "body", "badgeCount", "tsMs", "ttlSec",
+        "title", "subtitle", "body", "detail", "bodyCut", "badgeCount", "tsMs", "ttlSec",
     ]
 
     static func read(_ data: Data) -> SealedPushPayload? {
@@ -89,13 +91,13 @@ struct SealedPushPayload: Decodable, Equatable, Sendable {
             !s.isEmpty && s.utf8.count <= 256 && !s.unicodeScalars.contains { $0.properties.generalCategory == .control }
         }
         func text(_ s: String?, _ max: Int) -> Bool { (s?.utf8.count ?? 0) <= max }
-        return v == 1 && [eventId, kind, environmentId, threadId].allSatisfy(id) && [botId, requestId].allSatisfy { $0.map(id) ?? true }
+        return v == 1 && [eventId, kind, environmentId, threadId].allSatisfy(id) && [botId, requestId, detail].allSatisfy { $0.map(id) ?? true }
             && SealedPushKeys.isValid(structuralKey)
             && structuralKey.hasPrefix(SealedPushKeys.environmentPart(environmentId) + "/")
             && text(title, 120) && text(subtitle, 120) && text(body, 240)
             && (badgeCount.map { (0...1_000_000).contains($0) } ?? true)
             && tsMs > 0 && (1...Int64(UInt32.max)).contains(ttlSec)
-            && (op == .alert || (title == nil && subtitle == nil && body == nil))
+            && (op == .alert || (title == nil && subtitle == nil && body == nil && detail == nil && bodyCut != true))
     }
 }
 
@@ -106,6 +108,14 @@ enum SealedPushKeys {
     }
 
     static func environmentPart(_ id: String) -> String { "env:" + component(id) }
+
+    /// The key of an alert, as the computer builds it.
+    static func of(environment: String, kind: String, thread: String, bot: String?, request: String?) -> String {
+        let base = environmentPart(environment), thr = "/thr:" + component(thread)
+        if kind == "needs_you", let request { return base + thr + "/req:" + component(request) }
+        if kind == "bot_reply", let bot { return base + "/bot:" + component(bot) + thr }
+        return base + thr
+    }
 
     /// The thread's own key; clearing it clears every alert of the thread.
     static func threadLevel(_ key: String) -> String {

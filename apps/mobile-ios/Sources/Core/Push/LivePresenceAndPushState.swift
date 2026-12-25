@@ -257,6 +257,15 @@ final class LivePresenceAndPushState: @unchecked Sendable {
 
     func pendingPushUnregistrations() -> [PendingPushUnregistration] { lock.withLock { Array(pendingUnregistrationsByAccount.values) } }
 
+    /// Whether this phone's own push token is registered with the relay that computer sends to.
+    func isRegisteredForPush(environmentID: String) -> Bool {
+        lock.withLock {
+            guard let target = pushTargetsByEnv[environmentID] else { return false }
+            let account = Self.accountKey(for: target)
+            return registeredFingerprints[account] != nil && activeRegistrationsByAccount[account]?.environmentIDs.contains(environmentID) == true
+        }
+    }
+
     func markUnregistered(accountKey: String) {
         let removed: (String, String)? = lock.withLock {
             let dev = pendingUnregistrationsByAccount.removeValue(forKey: accountKey)?.deviceID
@@ -381,7 +390,7 @@ final class LivePresenceAndPushState: @unchecked Sendable {
         return true
     }
 
-    private static func accountKey(for target: HostPushTarget) -> String { "\(target.baseURL)\n\(target.accountID)" }
+    static func accountKey(for target: HostPushTarget) -> String { "\(target.baseURL)\n\(target.accountID)" }
 
     static func resolvePairedDeviceID(pairedPhoneID: String?, phoneIdentity: PenPhoneIdentityRecord) -> String {
         if let id = pairedPhoneID?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty, isValidPushDeviceID(id) { return id }

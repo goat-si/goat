@@ -347,7 +347,8 @@ extension LiveGoatCoreClientFrames {
 
     private func handlePhoneAlertFrame(_ root: [String: Any], environmentID: String, socketID: String) {
         guard let event = HostPhoneAlertEvent.parse(from: root, environmentID: environmentID) else { return }
-        let dedupKey = "\(environmentID)\u{0000}\(event.eventID)"
+        // A copy for the phone itself follows a push that failed, under the same event id.
+        let dedupKey = "\(environmentID)\u{0000}\(event.eventID)\u{0000}\(event.viaPush)"
         let (accepted, handler): (Bool, (@Sendable (String, String, HostPhoneAlertEvent) -> Void)?) = lock.withLock {
             guard seenPhoneAlertKeys.insert(dedupKey).inserted else { return (false, nil) }
             seenPhoneAlertOrder.append(dedupKey)
