@@ -105,7 +105,7 @@ describe("AccountJoinDock", () => {
     expect(container.querySelector('[data-admission-action="allow"]')).toBeNull();
     expect(fake.accountJoinCalls).toHaveLength(0);
     const line = container.querySelector<HTMLButtonElement>("[data-join-aside]")!;
-    expect(line.textContent).toBe("1 join request waiting");
+    expect(line.getAttribute("aria-label")).toBe("1 join request waiting");
     act(() => line.click());
     expect(container.querySelector('[data-admission-action="allow"]')).not.toBeNull();
 

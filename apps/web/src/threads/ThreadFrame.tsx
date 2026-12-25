@@ -3,6 +3,7 @@ import { usePanelAnimationRow } from "../panelAnimations.ts";
 import { V1Boundary, workspaceAreaProps } from "../surfaces.ts";
 import { UpdateReadyBanner } from "../desktop/RestartCoordinators.tsx";
 import { HintTooltip } from "../HintTooltip.tsx";
+import { JoinAsidePlace } from "../onboarding/joinAsidePlace.tsx";
 // Thread-mode frame (lane F). Was the generated part ThreadFrame (board 1NEM-1 path 0); the thread boards are now drawn
 // from GOAT v1 code and are a visual check only (docs/DECISIONS.md 2026-11-29), so the frame is GOAT 2 code until v1's
 // AppSidebarLayout is lifted. Change from the generated copy: the title bar control (top 6px, after the traffic lights at
@@ -80,6 +81,8 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
                 </div>
               ) : null}
               <div data-window-controls="" style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: 'var(--chrome-gap-topbar)', flexShrink: 0, height: '40px', marginLeft: '8px' }}>
+                {/* In full view the panel's own title bar has it. */}
+                {chatAway ? null : <JoinAsidePlace />}
                 {stamp}
                 {sideChat}
                 {threadPanel}
