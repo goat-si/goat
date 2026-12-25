@@ -732,7 +732,7 @@ fn per_environment_hydration_covers_all_settings_suite_domains_and_redacts_webho
     assert_eq!(rev_b, 0);
     let env_b: Value = serde_json::from_str(&env_b_json).expect("valid env-b JSON");
     assert_eq!(env_b["providerAccounts"]["hydrated"], false);
-    assert_eq!(env_b["notifications"]["phoneOnlyWhenAway"], true);
+    assert_eq!(env_b["notifications"]["phoneOnlyWhenAway"], false);
 
     assert_eq!(store.list_environments(), vec!["env-a".to_owned()]);
     assert!(store.remove_environment("env-a").expect("remove"));
@@ -757,4 +757,34 @@ fn environment_capacity_cap_enforced() {
         overflow,
         Err(SettingsSuiteDomainError::CapacityExceeded { .. })
     ));
+}
+
+#[test]
+fn phone_delivery_and_its_mirror_always_say_the_same() {
+    let mut state = super::types::NotificationPreferencesState::default();
+    let mut merge = |patch: Value| {
+        super::notifications::merge_notification_patch(&mut state, &patch).unwrap();
+        let sent = serde_json::to_value(&state).unwrap();
+        (
+            sent.get("phoneDelivery").cloned(),
+            sent["phoneOnlyWhenAway"].clone(),
+        )
+    };
+    // A host from before the member: only the older one, and nothing new is sent to it.
+    assert_eq!(
+        merge(json!({ "phoneOnlyWhenAway": true })),
+        (None, json!(true))
+    );
+    // A host that has it.
+    let away = (Some(json!("when_away")), json!(true));
+    let always = (Some(json!("always")), json!(false));
+    assert_eq!(
+        merge(json!({ "phoneDelivery": "always", "phoneOnlyWhenAway": false })),
+        always
+    );
+    // The settings page changes one member.
+    assert_eq!(merge(json!({ "phoneOnlyWhenAway": true })), away);
+    assert_eq!(merge(json!({ "phoneOnlyWhenAway": false })), always);
+    assert_eq!(merge(json!({ "phoneDelivery": "when_away" })), away);
+    assert_eq!(merge(json!({ "awayAfterSecs": 90 })), away);
 }

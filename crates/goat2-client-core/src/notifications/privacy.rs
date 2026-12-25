@@ -35,7 +35,7 @@ pub fn project_notification_prepared(
 
 /// Project an incoming notification under the active privacy contract (`B-18`).
 ///
-/// In [`NotificationPrivacyMode::SafeGeneric`] (default), all user-generated content (`raw_title`,
+/// In [`NotificationPrivacyMode::SafeGeneric`], all user-generated content (`raw_title`,
 /// `raw_subtitle`, `raw_body`) is completely discarded and replaced with fixed safe generic copy.
 /// Only opaque routing identifiers (`event_id`, `environment_id`, `thread_id`, `bot_id`,
 /// `request_id`) are retained so tapping the alert routes accurately after unlock.

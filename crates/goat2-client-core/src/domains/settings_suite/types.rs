@@ -171,7 +171,12 @@ pub struct NotificationPreferencesState {
     pub quiet_hours: Option<QuietHoursState>,
     #[serde(default)]
     pub turn_complete_mode: TurnCompleteNotificationMode,
-    #[serde(default = "default_true")]
+    /// When the computer's alerts come to the phone. None for a host from before this member, which goes by
+    /// [Self::phone_only_when_away] alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone_delivery: Option<goat2_contracts::PhoneDelivery>,
+    /// The mirror of [Self::phone_delivery].
+    #[serde(default)]
     pub phone_only_when_away: bool,
     #[serde(default = "default_away_after_secs")]
     pub away_after_secs: i32,
@@ -203,7 +208,8 @@ impl Default for NotificationPreferencesState {
             agent_scope: None,
             quiet_hours: None,
             turn_complete_mode: TurnCompleteNotificationMode::Unfocused,
-            phone_only_when_away: true,
+            phone_delivery: None,
+            phone_only_when_away: false,
             away_after_secs: DEFAULT_AWAY_AFTER_SECS,
             held_escalation_secs: DEFAULT_HELD_ESCALATION_SECS,
             mute_exempt_needs_you: true,
