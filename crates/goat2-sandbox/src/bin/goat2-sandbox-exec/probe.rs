@@ -1,7 +1,7 @@
 //! Whether this machine can put up the whole Vault fence.
 
 #[cfg(unix)]
-use super::{harden_launcher, put_up_vault_fence, write_all_to_stdout};
+use super::fence::{harden_launcher, put_up_vault_fence, write_all_to_stdout};
 
 /// `--probe-machine`. Exits with 0 only when the whole fence can be put up.
 #[cfg(unix)]

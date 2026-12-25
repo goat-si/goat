@@ -75,8 +75,7 @@ use crate::util;
 /// v1 `ClaudeBackgroundWorkBlocksQueryReplacementError` message (ClaudeQueryRunnerErrors.ts:66).
 const BACKGROUND_WORK_BLOCKS_REOPEN: &str = "Claude is still running background agents or commands, and this model or setting change would end them. Wait for them to finish, or press Stop, then send the message again.";
 
-mod account_files;
-pub(crate) use account_files::settings_of;
+pub(crate) mod account_files;
 mod factory;
 mod io;
 mod requests;

@@ -50,7 +50,7 @@ fn kind_blocking(options: &LaunchOptions) -> io::Result<ProgramFence> {
              in settings that agents can change"
         )));
     }
-    let homes = crate::engine::settings_of(options).map_err(io::Error::other)?;
+    let homes = crate::engine::account_files::settings_of(options).map_err(io::Error::other)?;
     Ok(ProgramFence::Unfenced {
         account: options.account.clone(),
         arguments: Vec::new(),

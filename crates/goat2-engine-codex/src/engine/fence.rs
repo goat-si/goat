@@ -4,15 +4,17 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use goat2_contracts::ProviderInstanceId;
-use goat2_engine_api::ProviderTarget;
-use goat2_engine_api::vault_fence::{ProgramFence, VaultFenceSupport, active};
+use goat2_engine_api::vault_fence::{
+    FenceFailure, FenceStartError, ProgramFence, VaultFenceSupport, active,
+};
+use goat2_engine_api::{ProviderTarget, SessionSpec};
 use serde_json::{Value, json};
 
 use super::account_files::{SYSTEM_FOLDER, account_files};
 use super::factory::instance_layout;
 use super::{CodexEngineOptions, HomeLayout};
 use crate::hooks;
-use crate::process::Launch;
+use crate::process::{ChildProcess, Launch};
 use crate::protocol::methods;
 use crate::transport::Connection;
 
@@ -181,3 +183,32 @@ fn is_project_layer_on(layer: &Value) -> bool {
 #[cfg(all(test, unix))]
 #[path = "fence_tests.rs"]
 mod tests;
+
+/// The fence of a session counts from here on: this process did its handshake, and nothing was sent to it that a session needs.
+pub(super) async fn serves_session(
+    child: &ChildProcess,
+    conn: &Connection,
+    spec: &SessionSpec,
+    launch: &Launch,
+) -> Result<(), (&'static str, String)> {
+    if let Some(session) = &spec.vault_fence {
+        // Without a request of its own the process was not started behind the fence.
+        let attempt = child.fence().cloned().unwrap_or_else(|| session.attempt());
+        return (attempt.record_confirmed())
+            .and_then(|()| session.adopt(&attempt))
+            .map_err(|error| ("vault fence", error.to_string()));
+    }
+    check_project_is_off(conn, launch, &spec.engine.cwd).await
+}
+
+/// Whether the fence is why a program did not start.
+pub(super) fn is_refusal(error: &std::io::Error) -> bool {
+    FenceStartError::of(error).is_some()
+}
+
+/// A process that did its handshake and then opened no session. One that ended before that may get another try.
+pub(super) fn session_did_not_open(spec: &SessionSpec, closed: bool) {
+    if !closed && let Some(session) = &spec.vault_fence {
+        session.record_failed(FenceFailure::Closed.code());
+    }
+}

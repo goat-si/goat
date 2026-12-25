@@ -36,21 +36,20 @@ pub use create_dir::{
 };
 use read_file::{in_git_folder, libc_eloop, libc_enotdir, read_up_to, same_file_state};
 pub(crate) use read_file::{is_git_metadata_name, open_asset_file};
-pub use read_file::{
-    read, read_anchored, read_budget, read_opened, read_with_scope, resolve_asset_file,
-};
+pub use read_file::{read, read_anchored, read_budget, read_with_scope, resolve_asset_file};
 #[cfg(test)]
 pub(crate) use write_file::AFTER_MISSING;
 use write_file::names_dos_device;
 #[cfg(test)]
 use write_file::resolve_write_target_on;
+pub use {read_file::read_opened, write_file::encode};
 // Keeps the crate path this test type had before the W3-2 split; no caller uses it there today.
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use write_file::MissingHook;
 pub use write_file::{
-    canonical_known_root, canonical_workspace_cwd, create, encode, inside_known_root,
-    known_workspace, relative_display, write,
+    canonical_known_root, canonical_workspace_cwd, create, inside_known_root, known_workspace,
+    relative_display, write,
 };
 
 /// v1 `PROJECT_READ_FILE_MAX_BYTES` (WorkspaceFileSystem.ts:70): the most a whole-file read returns.

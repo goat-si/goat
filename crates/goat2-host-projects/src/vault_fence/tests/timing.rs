@@ -308,6 +308,7 @@ fn the_time_of_git_behind_the_fence() {
         let compiled = start(real);
         git(Some(&compiled), &repositories[0], &status);
         while compiled.compiled.is_working() {
+            // discipline-allow: test-fixed-sleep pause between two looks in a measurement that is run by hand
             std::thread::sleep(Duration::from_millis(10));
         }
         each(Some(&compiled), "behind it, compiled before");
