@@ -303,7 +303,7 @@ internal object LiveGoatCoreClientFeedParser {
     private fun ThreadFeedItem.asksSameAs(other: ThreadFeedItem): Boolean {
         val mine = ask ?: return false
         val theirs = other.ask ?: return false
-        if (mine.itemId == null || mine.itemId != theirs.itemId || (mine.askId != mine.itemId && theirs.askId != theirs.itemId)) return false
+        if (mine.itemId == null || mine.itemId != theirs.itemId || (!mine.isItemOnly && !theirs.isItemOnly)) return false
         return if (runId != null && other.runId != null) runId == other.runId else mine.selectedAnswer == null
     }
 
@@ -338,10 +338,11 @@ internal object LiveGoatCoreClientFeedParser {
                 val existingAsk = existing.ask
                 val nextAsk = item.ask
                 // The id of the request, never the one of the item that stood for it.
-                val requestId = existingAsk?.askId?.takeIf { it != existingAsk.itemId } ?: askId
+                val requestId = existingAsk?.takeIf { !it.isItemOnly }?.askId ?: askId
                 val mergedAsk = InlineAskPayload(
                     askId = requestId,
                     itemId = existingAsk?.itemId ?: nextAsk.itemId,
+                    isItemOnly = nextAsk.isItemOnly && existingAsk?.isItemOnly != false,
                     questions = nextAsk.questions.ifEmpty { existingAsk?.questions.orEmpty() },
                     capability = if (existingAsk?.capability == RequestResponseCapability.NOT_RESUMABLE) existingAsk.capability else nextAsk.capability,
                     question = if (nextAsk.question.length > (existingAsk?.question?.length ?: 0) && nextAsk.question != "Input requested") nextAsk.question else existingAsk?.question ?: nextAsk.question,

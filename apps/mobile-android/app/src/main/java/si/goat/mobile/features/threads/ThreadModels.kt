@@ -129,8 +129,10 @@ data class InlineAskPayload(
     val optionIdToLabel: Map<String, String> = emptyMap(),
     /** A decision takes the id of one option or words, and never answers by question. */
     val isDecision: Boolean = false,
-    /** The item of the turn that asks. Until its request is here, [askId] is this id too, and no answer can go to it. */
+    /** The item of the turn that asks. */
     val itemId: String? = null,
+    /** Only the item is here yet. [askId] is then an id of the engine, which the computer takes no answer for. */
+    val isItemOnly: Boolean = false,
     val multiSelect: Boolean = false,
 )
 

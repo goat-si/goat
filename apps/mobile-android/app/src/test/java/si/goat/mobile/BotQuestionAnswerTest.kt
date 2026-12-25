@@ -276,12 +276,12 @@ class BotQuestionAnswerTest {
     private fun live(vararg lines: JSONObject) = emit(
         JSONObject().put("type", "thread_event_batch").put("threadId", "thr-bot").put("lines", JSONArray(lines.toList())),
     )
-    private fun liveItem(itemId: String, vararg questions: JSONObject) = JSONObject().put("id", itemId).put("type", "user_input_request").put("questions", JSONArray(questions.toList()))
+    private fun liveItem(itemId: String, vararg questions: JSONObject) = JSONObject().put("id", itemId).put("requestId", "codex:3:$itemId").put("type", "user_input_request").put("questions", JSONArray(questions.toList()))
     private fun liveRequest(seq: Int, requestId: String, itemId: String, run: String, vararg questions: JSONObject) =
         line(seq, "request.opened").put("requestId", requestId).put("itemId", itemId).put("kind", "question").put("runId", run)
             .put("summary", "Which track?").put("restartQuestions", JSONArray(questions.toList()))
 
-    /** While the chat is open, the item of a question can come before its request or after it. */
+    /** While the chat is open, the item of a question can come before its request or after it. It names the request as the engine does. */
     @Test
     fun aQuestionThatComesInTwoPartsIsOneQuestion() {
         val question = question("track", "Which track?", option("Beta", "b"), option("Nightly", "n")).put("allowCustomAnswer", false)
