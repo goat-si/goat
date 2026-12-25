@@ -130,7 +130,7 @@ Push notifications, `GoatBotPageProjection*.swift`, `GoatBotReplyText.kt`, `apps
   classes ran on the simulator with PNG output on: 20 tests, 0 failed, 32 feed and 90 Settings images written.
 - Android, the six Kotlin stand-ins moved to `src/coreStandIn`. They moved as text, except about ten lines
   of the supervisor that lost their `!!` with the same behaviour. Release sources (`src/main`) against 35f7f0c3a7: 651 lines added, 2,229 removed. Test functions 6,284
-  before and 6,295 after, assertion calls 36,144 and 36,175. `ThreadUiState.kt` 792 lines into 596 and 227, `ThreadsViewModelProjection.kt` 694 into 540 and 172.
+  before and 6,297 after, assertion calls 36,144 and 36,179. `ThreadUiState.kt` 792 lines into 596 and 227, `ThreadsViewModelProjection.kt` 694 into 540 and 172.
 - Android, stubs, whole preview suite after the merge: 5,432 unit tests (24 skipped) and 727 Compose tests (1 skipped), 0 failed.
 - Android with the real library of this Mac, 657 tests around the moved code: 208 fail, 646 with 207 failures on the base sources. No test that passes on the base
   fails here. Almost all of them stop at "vault namespace is already bound": the library keeps one registry per process and these tests open it many times. CI runs
@@ -147,6 +147,12 @@ Push notifications, `GoatBotPageProjection*.swift`, `GoatBotReplyText.kt`, `apps
   library uncompressed, so it shrinks by the same 829,424 bytes.
 - Android dev app with the real library, paired with a scratch host of `mobile-paired-e2e.ts`: pairing, a seeded thread and the ranked composer picker work, Light and Dark.
   GOAT Phone Use refused every read and tap on this emulator (`transport_error`), so `adb` did the input and the captures.
+- iOS dev app with the real library, paired the same way: pairing, a seeded thread and the `@` picker with the shared ranking work, Light and Dark. Its `/` commands
+  still use their own scores, see Open Gaps.
+- After the fixes of the final review: the six shared vector tests pass with the real library and with the stand-ins, the two Rust golden files pass, and the Android
+  preview suite has 5,434 unit tests (24 skipped) and 727 Compose tests (1 skipped), 0 failed. The release APK was started before those fixes, not after.
+
+NOT RUN: a physical phone, Android 7 (API 24), the other three Android ABIs, an APK built from the base code for comparison, the whole iOS suite, `ci:mobile`.
 
 ### What fills the library
 
