@@ -17,7 +17,7 @@ export interface QuoteBlockProps {
 }
 
 // Quieter than the text around it, whatever that is: a bubble's ink or the composer's.
-const QUIET = "text-[color-mix(in_srgb,currentColor_72%,transparent)]";
+const QUIET = "text-current/70";
 
 export function QuoteBlock({ author, excerpt, lines = 3, open, remove, className }: QuoteBlockProps) {
   const body = (

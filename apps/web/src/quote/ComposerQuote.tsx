@@ -24,7 +24,7 @@ export function ComposerQuote({ quote, onRemove }: { readonly quote: QuotedMessa
   });
   if (!quote) return null;
   return (
-    <div ref={listenForEscape} data-composer-quote="" className="px-3 pt-2.5 pb-0.5">
+    <div ref={listenForEscape} data-composer-quote="" className="pb-2">
       <QuoteBlock author={quoteAuthor(quote, t)} excerpt={quote.excerpt} remove={{ label: t("threadView.quoteRemove"), onRemove }} />
     </div>
   );

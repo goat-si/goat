@@ -1257,6 +1257,7 @@
   "src/components/sidebar/SidebarThreadUndoNotice.tsx",
   "src/components/sidebar/SidebarViewToggles.tsx",
   "src/components/sidebar/launchingThreads.ts",
+  "src/quote/QuoteBlock.tsx",
   "src/sidebar/sidebarRowFrame.ts",
   "src/components/sidebar/sidebarHoverSurface.ts",
   "src/components/sidebar/sidebarUndoStore.ts",

@@ -580,6 +580,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.threadGroups !== null ? { threadGroups: true } : {}),
       ...(this.remoteUsageLedgers !== null ? { remoteUsageLedger: true } : {}),
       multiFolderThreads: true,
+      quotedReply: true,
       remoteThreadContext: true } as HostFrame);
   }
   /** bindError: Pen's listener fails to open (a taken port) whenever the switch wants it on. holdListener: Pen has not

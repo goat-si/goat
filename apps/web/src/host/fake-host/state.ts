@@ -539,6 +539,7 @@ export abstract class FakeHostState {
           source: l.from,
           ...(l.attachments ? { attachments: l.attachments } : {}),
           ...(l.contextRecords ? { contextRecords: l.contextRecords } : {}),
+          ...(l.quotedMessage ? { quotedMessage: l.quotedMessage } : {}),
         };
         byId.set(l.inputId, q);
         order.push(l.inputId);
