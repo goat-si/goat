@@ -145,7 +145,7 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
     }
 
     @MainActor
-    private final class MainActorState {
+    final class MainActorState {
         var didAttemptStart = false
         var stopped = false
         var coordinator: LocalAgentActivityCoordinator?
@@ -155,6 +155,9 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
         var lastSnapshot: WorkspaceSnapshot?
         var refreshTask: Task<Void, Never>?
         var refreshPending = false
+        var publishCount = 0
+        /// The last tap on the card, until the app is opened.
+        var lastAction: LiveActivityAction?
 
         nonisolated init() {}
 
@@ -182,9 +185,9 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
     private let liveActivityDriverFactory: @MainActor () -> any LiveActivityDriving
     private let watchDriverFactory: @MainActor () -> (any WatchSessionDriving)?
     private let schedulerFactory: @MainActor () -> any GoatTimerScheduling
-    private let nowProvider: @MainActor () -> Date
+    let nowProvider: @MainActor () -> Date
     private let tokenProvider: @MainActor () -> String
-    private let liveActivitiesEnabledProvider: @MainActor () -> Bool?
+    let liveActivitiesEnabledProvider: @MainActor () -> Bool?
     let clientProvider: @Sendable () -> (any GoatCoreClientProtocol)?
     /// Tests set these two before the runtime starts.
     var actionServiceProvider: @Sendable () async -> (any LiveActivityActionServing)?
@@ -192,7 +195,7 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
         SettingsPreferences.app.isHydrated && SettingsNotificationPrivacySync.mode(.app) == .fullPreview
     }
     let actionLedger = LiveActivityActionLedger()
-    private let mainActorState = MainActorState()
+    let mainActorState = MainActorState()
 
     private var started = false
     private var stopped = false
@@ -361,20 +364,10 @@ public final class BootstrapAgentActivityRuntime: @unchecked Sendable {
     }
 
     @MainActor
-    public func publish(snapshot: WorkspaceSnapshot) async {
-        startOnMainActorIfNeeded()
-        guard let coordinator = mainActorState.coordinator else { return }
-        mainActorState.lastSnapshot = snapshot
-        let input = WorkspaceAgentActivityProjector.makeInput(
-            from: snapshot, liveActivitiesEnabled: liveActivitiesEnabledProvider(), now: nowProvider(), card: await cardContext()
-        )
-        await coordinator.publish(input)
-    }
-
-    @MainActor
     public func handleSceneDidBecomeActiveAsync() async {
         startOnMainActorIfNeeded()
         guard let coordinator = mainActorState.coordinator else { return }
+        mainActorState.lastAction = nil
         if let client = clientProvider(), let fresh = try? await client.loadWorkspaceSnapshot() {
             guard !mainActorState.stopped else { return }
             mainActorState.lastSnapshot = fresh

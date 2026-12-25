@@ -8,6 +8,7 @@ extension BootstrapAgentActivityRuntime {
     /// Each request and each run takes one tap. The card is drawn again afterwards, without the buttons of this one.
     func perform(_ action: LiveActivityAction, timeLimit: Duration = actionTimeLimit) async {
         guard actionLedger.claim(action.key) else { return }
+        await MainActor.run { mainActorState.lastAction = action }
         if let service = await actionServiceProvider() {
             await withTaskGroup(of: Void.self) { group in
                 group.addTask {
@@ -22,14 +23,47 @@ extension BootstrapAgentActivityRuntime {
                 group.cancelAll()
             }
         }
-        await redrawCard()
+        await redrawCard(after: action)
     }
 
-    /// Draws the card from what the client knows now, without the wait that bundles ordinary progress.
+    /// Draws the card from what the client knows now, without the wait that bundles ordinary progress. When the computer cannot
+    /// be reached, the card stays, says that it is out of date, and has no buttons.
     @MainActor
-    func redrawCard() async {
-        if let snapshot = try? await clientProvider()?.loadWorkspaceSnapshot() { await publish(snapshot: snapshot) }
-        await handleSceneDidEnterBackgroundAsync()
+    private func redrawCard(after action: LiveActivityAction) async {
+        if let snapshot = try? await clientProvider()?.loadWorkspaceSnapshot(), await knows(action, snapshot) {
+            await publish(snapshot: snapshot)
+            await handleSceneDidEnterBackgroundAsync()
+        } else {
+            startOnMainActorIfNeeded()
+            await mainActorState.liveActivityBridge?.markOutOfDate()
+        }
+    }
+
+    /// The snapshot is about the computer as it is now. A computer that is still being dialled is listed too.
+    @MainActor
+    private func knows(_ action: LiveActivityAction, _ snapshot: WorkspaceSnapshot) async -> Bool {
+        guard snapshot.threads.contains(where: {
+            $0.machineID == action.environmentID && HostScopedThreadID.rawThreadID(from: $0.id) == action.threadID
+        }) else { return false }
+        return await actionServiceProvider()?.isAttached(environmentID: action.environmentID) ?? false
+    }
+
+    @MainActor
+    public func publish(snapshot: WorkspaceSnapshot) async {
+        startOnMainActorIfNeeded()
+        guard let coordinator = mainActorState.coordinator else { return }
+        mainActorState.lastSnapshot = snapshot
+        // Threads of a computer that is away are not on the card. That must not end a card that someone just tapped: it would
+        // look as if the tap had worked.
+        mainActorState.publishCount += 1
+        let turn = mainActorState.publishCount
+        if let action = mainActorState.lastAction, liveActivitiesEnabledProvider() != false, !(await knows(action, snapshot)) { return }
+        let card = await cardContext()
+        // A newer snapshot came in the meantime.
+        guard turn == mainActorState.publishCount else { return }
+        await coordinator.publish(WorkspaceAgentActivityProjector.makeInput(
+            from: snapshot, liveActivitiesEnabled: liveActivitiesEnabledProvider(), now: nowProvider(), card: card
+        ))
     }
 
     /// The buttons of a card that is drawn now.

@@ -48,10 +48,16 @@ public final class GoatMainTimerScheduler: GoatTimerScheduling {
 public protocol LiveActivityDriving: AnyObject {
     var isSupported: Bool { get }
     func currentActivityIDs() -> [String]
+    /// What a card shows, which may be from an earlier run of the app.
+    func currentContent(_ id: String) -> AgentActivityContent?
     func dismissEnded() async
     func start(_ content: AgentActivityContent, staleDate: Date) -> String?
     func update(_ id: String, content: AgentActivityContent, staleDate: Date) async
     func end(_ id: String, policy: LiveActivityDismissalPolicy) async
+}
+
+extension LiveActivityDriving {
+    public func currentContent(_ id: String) -> AgentActivityContent? { nil }
 }
 
 @MainActor
@@ -165,6 +171,24 @@ public final class GoatLiveActivityBridge: LiveActivityPublishing {
                 self.lastFlushedSignature = nil
                 self.lastFlushedAt = nil
             }
+        }.value
+    }
+
+    /// Keeps the card and takes its buttons away, when nothing newer is known.
+    func markOutOfDate() async {
+        cancelPendingTimer()
+        pendingSnapshot = nil
+        generation += 1
+        let target = generation
+        await enqueue { [self] in
+            guard !self.disposed, target == self.generation, self.driver.isSupported, self.isEnabled() else { return }
+            for id in self.driver.currentActivityIDs() {
+                guard let shown = self.driver.currentContent(id) else { continue }
+                await self.driver.update(id, content: shown.staleProjection(), staleDate: self.now())
+            }
+            self.lastFlushedSignature = nil
+            self.lastFlushedUrgentKey = nil
+            self.lastSubmittedUrgentKey = nil
         }.value
     }
 

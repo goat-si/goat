@@ -2,6 +2,22 @@ import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
 
+/// One card that an earlier run of the app left on the Lock Screen.
+@MainActor
+private final class CardDriver: LiveActivityDriving {
+    var content: AgentActivityContent
+    var ended = 0
+
+    init(_ content: AgentActivityContent) { self.content = content }
+    var isSupported: Bool { true }
+    func currentActivityIDs() -> [String] { ended == 0 ? ["card"] : [] }
+    func currentContent(_ id: String) -> AgentActivityContent? { content }
+    func dismissEnded() async {}
+    func start(_ content: AgentActivityContent, staleDate: Date) -> String? { nil }
+    func update(_ id: String, content: AgentActivityContent, staleDate: Date) async { self.content = content }
+    func end(_ id: String, policy: LiveActivityDismissalPolicy) async { ended += 1 }
+}
+
 /// The buttons of the Live Activity: when a card has them, and what a tap still has to prove before anything is sent.
 @MainActor
 final class LiveActivityActionTests: XCTestCase {
@@ -15,11 +31,11 @@ final class LiveActivityActionTests: XCTestCase {
     private func item(
         id: String = "pending:t:a1", thread: String = "env-1::t", kind: InboxDecisionKind = .approval, title: String = "Run a command",
         summary: String = "make", biometric: Bool = false, machine: String = "env-1", toParent: Bool = false,
-        approval: InboxApprovalRequest? = InboxApprovalRequest(), canOperate: Bool = true, paused: Bool = false, shortened: Bool = false
+        approval: InboxApprovalRequest? = InboxApprovalRequest(), canOperate: Bool = true, paused: Bool = false, incomplete: Bool = false
     ) -> InboxDecisionItem {
         InboxDecisionItem(
             id: id, threadID: thread, kind: kind, title: title, summary: summary, requiresBiometricApproval: biometric, machineID: machine,
-            routedToParent: toParent, approval: approval, canOperate: canOperate, isPaused: paused, isShortened: shortened
+            routedToParent: toParent, approval: approval, canOperate: canOperate, isPaused: paused, isIncomplete: incomplete
         )
     }
 
@@ -37,9 +53,10 @@ final class LiveActivityActionTests: XCTestCase {
     }
 
     func testTextThatCannotBeShownWholeHasNoButtons() {
-        for hidden in ["make\nrm -rf /", "make \u{202E}evil", "make\u{200B}", "\u{200B}make", "make\u{3164}x", "make\u{0}x", "make\u{2028}x"] {
+        for hidden in ["make\rrm -rf /", "make ⏎ x", "make \u{202E}evil", "make\u{200B}", "\u{200B}make", "make\u{3164}x", "make\u{0}x", "make\u{2028}x"] {
             XCTAssertNil(approval([item(summary: hidden)]), hidden.debugDescription)
         }
+        XCTAssertEqual(approval([item(summary: "make\ncwd /srv")])?.text, "Run a command · make ⏎ cwd /srv")
         XCTAssertNotNil(approval([item(title: "가", summary: String(repeating: "나", count: 156))]))
         XCTAssertNil(approval([item(title: "가", summary: String(repeating: "나", count: 157))]), "161 characters")
         XCTAssertNil(approval([item(summary: "e" + String(repeating: "\u{301}", count: 400))]), "marks count too")
@@ -54,7 +71,7 @@ final class LiveActivityActionTests: XCTestCase {
         XCTAssertNil(approval([item(toParent: true)]))
         XCTAssertNil(approval([item(canOperate: false)]))
         XCTAssertNil(approval([item(paused: true)]))
-        XCTAssertNil(approval([item(shortened: true)]))
+        XCTAssertNil(approval([item(incomplete: true)]))
         XCTAssertNil(approval([item(thread: "hub::goat2-remote:env-1:t")]), "reached only through another computer")
         XCTAssertNil(approval([item(approval: InboxApprovalRequest(isLive: false))]))
         XCTAssertNil(approval([item(approval: InboxApprovalRequest(options: [InboxApprovalOption(decision: .accept, label: "Yes")]))]))
@@ -142,11 +159,11 @@ final class LiveActivityActionTests: XCTestCase {
         var items: [[String: Any]]? { get { lock.withLock { value } } set { lock.withLock { value = newValue } } }
     }
 
-    private nonisolated static func request(_ id: String = "a1", prompt: String = "make") -> [String: Any] {
+    private nonisolated static func request(_ id: String = "a1", prompt: String? = "make") -> [String: Any] {
         [
             "id": "pending:\(thread):\(id)", "source": "pending_request", "kind": "approval", "status": "open", "title": "Run a command",
             "from": ["threadId": thread], "createdAt": "2026-12-23T08:00:00Z",
-            "pending": ["threadId": thread, "requestId": id, "kind": "approval", "approval": ["kind": "command", "prompt": prompt]],
+            "pending": ["threadId": thread, "requestId": id, "kind": "approval", "approval": ["kind": "command"].merging(prompt.map { ["prompt": $0] } ?? [:]) { $1 }],
         ]
     }
 
@@ -236,6 +253,14 @@ final class LiveActivityActionTests: XCTestCase {
         }
     }
 
+    func testARequestThatDoesNotSayWhatItIsForGetsNoAnswer() async throws {
+        let phone = try await phone(asked: [Self.request(prompt: nil)]), server = serve(phone)
+        defer { server.cancel() }
+        let shown = AgentActivityApproval(itemID: "pending:\(Self.thread):a1", text: "Run a command")
+        await runtime(phone.client).perform(.answer(environmentID: Self.env, threadID: Self.thread, shown: shown, approve: true))
+        XCTAssertEqual(phone.sent("resolve_request").count, 0)
+    }
+
     func testAComputerThatDoesNotAnswerGetsNothingLater() async throws {
         let phone = try await phone(asked: nil), server = serve(phone)
         defer { server.cancel() }
@@ -254,17 +279,38 @@ final class LiveActivityActionTests: XCTestCase {
         XCTAssertEqual(phone.sent("resolve_request").count, 0)
     }
 
+    func testACardWhoseComputerCannotBeReachedStaysWithoutButtons() async throws {
+        let phone = try await phone(asked: nil, connected: false)
+        let driver = CardDriver(try build([row(Self.thread, approvals: true, approval: AgentActivityApproval(itemID: "i", text: "make"))]))
+        let runtime = BootstrapAgentActivityRuntime(
+            notificationCenter: NotificationCenter(), liveActivityDriverFactory: { driver }, watchDriverFactory: { nil },
+            liveActivitiesEnabledProvider: { true }, clientProvider: { phone.client }
+        )
+        await runtime.perform(answer(), timeLimit: .milliseconds(200))
+        await runtime.publish(snapshot: try await phone.client.loadWorkspaceSnapshot())
+        XCTAssertEqual(driver.ended, 0)
+        XCTAssertEqual(driver.content.activities.map(\.phase), [.stale])
+        XCTAssertNil(driver.content.activities.first?.approval)
+        runtime.stopOnMainActor()
+    }
+
     func testStopNeedsTheRunThatIsStillRunning() async throws {
-        for (current, stops) in [("r1", 1), ("r2", 0)] {
+        func started(_ run: String) -> [String: Any] { ["type": "run.started", "seq": 3, "runId": run] }
+        func items(_ run: String) -> [[String: Any]] { (4..<104).map { ["type": "item.completed", "seq": $0, "runId": run, "item": ["id": "i\($0)"]] } }
+        let finished: [String: Any] = ["type": "run.finished", "seq": 200, "runId": "r1"]
+        for (name, lines, stops) in [
+            ("running", [started("r1")], 1), ("another run", [started("r2")], 0), ("a long run", items("r1"), 1),
+            ("another long run", items("r2"), 0), ("finished", items("r1") + [finished], 0), ("nothing", [], 0),
+        ] {
             let phone = try await phone(asked: nil)
+            let answer = LiveGoatCoreClientProjections.encodeJSON(["page": ["lines": lines]])
             phone.bridge.rpcStructuredResponder = { method, _ in
-                let page: [String: Any] = ["page": ["lines": [["type": "run.started", "seq": 3, "runId": current]]]]
-                return (true, method == "read_page" ? LiveGoatCoreClientProjections.encodeJSON(page) : "{}", nil, nil)
+                (true, method == "read_page" ? answer : "{}", nil, nil)
             }
             let runtime = runtime(phone.client)
             await runtime.perform(.stop(environmentID: Self.env, threadID: Self.thread, runID: "r1"))
             await runtime.perform(.stop(environmentID: Self.env, threadID: Self.thread, runID: "r1"))
-            XCTAssertEqual(phone.sent("stop_thread").count, stops, current)
+            XCTAssertEqual(phone.sent("stop_thread").count, stops, name)
         }
     }
 

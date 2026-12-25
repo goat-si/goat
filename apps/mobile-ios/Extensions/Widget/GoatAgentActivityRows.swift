@@ -58,7 +58,7 @@ private struct GoatAgentActivityActionRow: View {
     @Environment(\.locale) private var locale
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
             GoatAgentActivityTitle(row: row)
             if let approval = row.approval {
                 Text(verbatim: approval.text)
@@ -99,7 +99,7 @@ private struct GoatAgentActivityActionRow: View {
             .minimumScaleFactor(0.8)
             .foregroundStyle(isPrimary ? AnyShapeStyle(.background) : AnyShapeStyle(.primary))
             .padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, minHeight: 36)
+            .frame(maxWidth: .infinity, minHeight: 44)
             .background(isPrimary ? AnyShapeStyle(.primary) : AnyShapeStyle(.quaternary), in: Capsule())
             .contentShape(Capsule())
     }

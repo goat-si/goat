@@ -525,18 +525,20 @@ extension LiveGoatCoreClientFrames {
     private func handleInboxFrame(_ root: [String: Any], environmentID: String, machineNameLookup: (String) -> String) -> Bool {
         let itemsArr = (root["items"] as? [[String: Any]]) ?? []
         let unreadable = root["unreadable"] as? [String: Any]
+        // Two subscriptions can send their parts at the same time.
+        let partsKey = InboxClientMemory.isFreshList(root["subId"] as? String) ? InboxClientMemory.freshPartsKey(environmentID) : environmentID
         let completedItems: [[String: Any]]? = lock.withLock {
-            guard let part = root["part"] as? [String: Any] else { pendingInboxParts.removeValue(forKey: environmentID); return itemsArr }
+            guard let part = root["part"] as? [String: Any] else { pendingInboxParts.removeValue(forKey: partsKey); return itemsArr }
             let snapshotID = (part["snapshotId"] as? String) ?? "", index = (part["index"] as? Int) ?? -1, last = (part["last"] as? Bool) ?? false
             // Only a whole list or the last part may carry `unreadable` (C5-31); anything else is a broken snapshot.
-            guard last || unreadable == nil else { pendingInboxParts.removeValue(forKey: environmentID); return nil }
+            guard last || unreadable == nil else { pendingInboxParts.removeValue(forKey: partsKey); return nil }
             let acc: PendingInboxParts
             if index == 0 { acc = PendingInboxParts(snapshotID: snapshotID, nextIndex: 1, items: itemsArr) }
-            else if var existing = pendingInboxParts[environmentID], existing.snapshotID == snapshotID, existing.nextIndex == index {
+            else if var existing = pendingInboxParts[partsKey], existing.snapshotID == snapshotID, existing.nextIndex == index {
                 existing.items.append(contentsOf: itemsArr); existing.nextIndex = index + 1; acc = existing
-            } else { pendingInboxParts.removeValue(forKey: environmentID); return nil }
-            if last { pendingInboxParts.removeValue(forKey: environmentID); return acc.items }
-            pendingInboxParts[environmentID] = acc; return nil
+            } else { pendingInboxParts.removeValue(forKey: partsKey); return nil }
+            if last { pendingInboxParts.removeValue(forKey: partsKey); return acc.items }
+            pendingInboxParts[partsKey] = acc; return nil
         }
         guard let completedItems, let report = applyInboxList(completedItems, environmentID: environmentID) else { return false }
         let envName = lock.withLock { hostLabelsByEnv[environmentID] } ?? machineNameLookup(environmentID)

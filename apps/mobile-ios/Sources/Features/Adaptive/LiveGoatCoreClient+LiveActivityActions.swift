@@ -11,6 +11,8 @@ extension LiveGoatCoreClient: LiveActivityActionServing {
 
     func hidesInboxRequests(environmentID: String) -> Bool { !frames.inboxFeedGaps(environmentID: environmentID).isEmpty }
 
+    func isAttached(environmentID: String) -> Bool { (try? requireAttachedSocket(for: environmentID)) != nil }
+
     func performLiveActivityAction(_ action: LiveActivityAction, willSend: @Sendable () throws -> Void) async throws {
         switch action {
         case .answer(let environmentID, let threadID, let shown, let approve):
@@ -36,11 +38,11 @@ extension LiveGoatCoreClient: LiveActivityActionServing {
     /// Dials the computer itself. In the background, and for a computer that is not the home one, no other call does that.
     private func connectForLiveActivity(_ environmentID: String) async throws {
         retryMachineHydrationIfNeeded()
-        guard (try? requireAttachedSocket(for: environmentID)) == nil else { return }
+        guard !isAttached(environmentID: environmentID) else { return }
         let (record, isDialing) = lock.withLock { (pairedMachines[environmentID], pendingSocketIDByEnv[environmentID] != nil) }
         guard let record else { throw LiveActivityActionRefusal() }
         if !isDialing { try connectMachineSocket(record, demand: .explicitDirect) }
-        while (try? requireAttachedSocket(for: environmentID)) == nil { try await Task.sleep(for: Self.pollInterval) }
+        while !isAttached(environmentID: environmentID) { try await Task.sleep(for: Self.pollInterval) }
     }
 
     /// The computer's whole Inbox, asked for just now. A list that was already on its way does not count.
@@ -65,6 +67,11 @@ extension LiveGoatCoreClient: LiveActivityActionServing {
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(json) ?? [:]
         let page = root["page"] as? [String: Any] ?? root
-        return Self.activeRunID(in: page["lines"] as? [[String: Any]] ?? [])
+        let lines = page["lines"] as? [[String: Any]] ?? []
+        if lines.contains(where: { Self.runBoundaries.contains($0["type"] as? String ?? "") }) { return Self.activeRunID(in: lines) }
+        // A long run started before this page and has not finished in it: it is the run of the newest line.
+        return lines.reversed().lazy.compactMap { ($0["runId"] ?? ($0["item"] as? [String: Any])?["runId"]) as? String }.first
     }
+
+    private static var runBoundaries: Set<String> { ["run.started", "run.finished", "checkpoint"] }
 }

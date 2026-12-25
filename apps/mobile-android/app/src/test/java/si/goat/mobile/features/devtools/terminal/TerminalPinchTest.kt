@@ -81,6 +81,19 @@ class TerminalPinchTest {
     }
 
     @Test
+    fun aFingerThatComesBackElsewhereDoesNotJump() {
+        show()
+        twoFingersDown()
+        touch(MotionEvent.ACTION_MOVE, 100f, 340f)
+        touch(secondUp, 100f, 340f)
+        touch(secondDown, 100f, 700f)
+        touch(MotionEvent.ACTION_MOVE, 100f, 700f)
+        touch(secondUp, 100f, 700f)
+        touch(MotionEvent.ACTION_UP, 100f)
+        assertEquals(listOf(12.0), sizes)
+    }
+
+    @Test
     fun twoFingersThatScrollStayWithTheTerminal() {
         show()
         twoFingersDown()

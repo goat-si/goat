@@ -19,9 +19,12 @@ final class InboxClientMemory: @unchecked Sendable {
     /// Start of the `subId` of a list that someone waits for.
     static let freshListPrefix = "fresh-inbox-"
 
+    static func isFreshList(_ subID: String?) -> Bool { subID?.hasPrefix(freshListPrefix) == true }
+    static func freshPartsKey(_ environmentID: String) -> String { environmentID + "\u{0}fresh" }
+
     /// A complete list arrived for this subscription.
     func noteList(subID: String) {
-        guard subID.hasPrefix(Self.freshListPrefix) else { return }
+        guard Self.isFreshList(subID) else { return }
         lock.withLock { _ = freshLists.insert(subID) }
     }
 

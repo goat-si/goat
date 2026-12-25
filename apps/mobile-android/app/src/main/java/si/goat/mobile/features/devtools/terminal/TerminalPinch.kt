@@ -82,9 +82,9 @@ private suspend fun PointerInputScope.detectTerminalPinch(size: () -> Double, on
                     val moved = abs(span - startSpan)
                     when {
                         // One finger that rested before the second came is selecting text.
-                        startSpan == 0f -> if (event.changes.maxOf { it.uptimeMillis } - first.uptimeMillis < viewConfiguration.longPressTimeoutMillis) {
+                        startSpan == 0f -> if (pinched != null || event.changes.maxOf { it.uptimeMillis } - first.uptimeMillis < viewConfiguration.longPressTimeoutMillis) {
                             startSpan = span
-                            start = size()
+                            start = pinched ?: size()
                         }
                         pinched != null || (moved > viewConfiguration.touchSlop && moved > startSpan * PINCH_THRESHOLD) -> {
                             pinched = DirectTerminalErgonomicsUniFfi.pinchFontSize(start, (span / startSpan).toDouble())
@@ -92,13 +92,15 @@ private suspend fun PointerInputScope.detectTerminalPinch(size: () -> Double, on
                         }
                     }
                 }
+                // A finger that comes back can land anywhere, so the distance is measured anew.
+                if (fingers.size < 2) startSpan = 0f
                 if (pinched != null) event.changes.forEach { it.consume() }
                 if (fingers.isEmpty()) break
             }
         } finally {
             if (pinched != null) onPreview(null)
         }
-        pinched?.takeIf { !cancelled && it != start }?.let(onSize)
+        pinched?.takeIf { !cancelled && it != size() }?.let(onSize)
     }
 }
 

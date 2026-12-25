@@ -27,6 +27,18 @@ public enum LiveActivityAction: Equatable, Sendable {
         }
     }
 
+    var environmentID: String {
+        switch self {
+        case .answer(let environmentID, _, _, _), .stop(let environmentID, _, _): environmentID
+        }
+    }
+
+    var threadID: String {
+        switch self {
+        case .answer(_, let threadID, _, _), .stop(_, let threadID, _): threadID
+        }
+    }
+
     static func answerKey(environmentID: String, itemID: String) -> String { "answer\u{0}\(environmentID)\u{0}\(itemID)" }
     static func stopKey(environmentID: String, runID: String) -> String { "stop\u{0}\(environmentID)\u{0}\(runID)" }
 }
@@ -57,12 +69,15 @@ enum LiveActivityApprovalPolicy {
         guard waiting.count == 1, let item = waiting.first,
               HostScopedThreadID.environmentID(from: item.threadID) == environmentID,
               item.kind == .approval, let request = item.approval, request.isLive,
-              item.canOperate, !item.isPaused, !item.isShortened, !item.routedToParent, !item.requiresBiometricApproval,
+              item.canOperate, !item.isPaused, !item.isIncomplete, !item.routedToParent, !item.requiresBiometricApproval,
               request.options.contains(where: { $0.decision == .accept }), request.options.contains(where: { $0.decision == .decline }),
               let text = text(of: item)
         else { return nil }
         return (item, AgentActivityApproval(itemID: item.id, text: text))
     }
+
+    /// Stands for a line break, so a second command cannot look like the end of the first.
+    private static let lineBreak: Character = "⏎"
 
     /// Every field a decision needs, or nil when the card cannot show them all as they are.
     static func text(of item: InboxDecisionItem) -> String? {
@@ -74,14 +89,16 @@ enum LiveActivityApprovalPolicy {
             item.approval?.externalSendWarning, item.escalation?.reason,
         ] {
             guard let part = field?.trimmingCharacters(in: blank), !part.isEmpty else { continue }
-            guard part.unicodeScalars.allSatisfy(isVisible) else { return nil }
-            if !parts.contains(part) { parts.append(part) }
+            let lines = part.split(separator: "\n", omittingEmptySubsequences: false)
+            guard !part.contains(lineBreak), lines.allSatisfy({ $0.unicodeScalars.allSatisfy(isVisible) }) else { return nil }
+            let shown = lines.joined(separator: " \(lineBreak) ")
+            if !parts.contains(shown) { parts.append(shown) }
         }
         let text = parts.joined(separator: " · ")
         return text.isEmpty || text.unicodeScalars.count > maxTextLength ? nil : text
     }
 
-    /// Line breaks, control characters, and characters that are not drawn or that turn the reading direction around.
+    /// False for control characters, and for characters that are not drawn or that turn the reading direction around.
     private static func isVisible(_ scalar: Unicode.Scalar) -> Bool {
         if scalar.properties.isDefaultIgnorableCodePoint { return false }
         switch scalar.properties.generalCategory {
@@ -120,6 +137,7 @@ struct LiveActivityCardContext: Sendable {
 protocol LiveActivityActionServing: Sendable {
     func liveActivityRunID(environmentID: String, threadID: String) -> String?
     func hidesInboxRequests(environmentID: String) -> Bool
+    func isAttached(environmentID: String) -> Bool
     /// Asks the computer again and sends the action only when the card still showed the truth. `willSend` runs right before
     /// that and can still stop it.
     func performLiveActivityAction(_ action: LiveActivityAction, willSend: @Sendable () throws -> Void) async throws
