@@ -328,6 +328,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::UnsnoozeThread { .. } => "UnsnoozeThread",
         crate::api::Command::SetAutoSettle { .. } => "SetAutoSettle",
         crate::api::Command::SetThreadParent { .. } => "SetThreadParent",
+        crate::api::Command::SetThreadProject { .. } => "SetThreadProject",
         crate::api::Command::PinThread { .. } => "PinThread",
         crate::api::Command::UnpinThread { .. } => "UnpinThread",
         crate::api::Command::ReorderPinnedThread { .. } => "ReorderPinnedThread",
@@ -435,6 +436,8 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::OpencodexSync { .. } => "OpencodexSync",
         crate::api::Command::ImportFromDev { .. } => "ImportFromDev",
         crate::api::Command::ImportGoat1Threads { .. } => "ImportGoat1Threads",
+        crate::api::Command::ListCodexThreads { .. } => "ListCodexThreads",
+        crate::api::Command::ImportCodexThreads { .. } => "ImportCodexThreads",
         crate::api::Command::DismissDevImportOffer { .. } => "DismissDevImportOffer",
         crate::api::Command::SetClientPresence { .. } => "SetClientPresence",
         crate::api::Command::PushSealKey { .. } => "PushSealKey",
@@ -481,6 +484,11 @@ pub fn runs_off_the_command_lock(frame: &Command) -> bool {
         // Starts the agent and waits up to 25 s for its session/list: never under the command lock.
         | Command::ListAcpRegistrySessions { .. }
         | Command::RescanGlobalSkills { .. }
+        // Reads a Codex home of any size; imports run one at a time under their own lock.
+        | Command::ListCodexThreads { .. }
+        | Command::ImportCodexThreads { .. }
+        // Orders itself per thread (reservations, then each thread's fence).
+        | Command::SetThreadProject { .. }
         | Command::TerminalOpenTui { .. }
         | Command::WorkspaceWriteFile { .. }
         | Command::WorkspaceCreateDirectory { .. }

@@ -24,7 +24,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,10 +34,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
+import si.goat.mobile.designsystem.components.GoatFormSheetBack
 import si.goat.mobile.designsystem.components.GoatMenu
 import si.goat.mobile.designsystem.components.GoatMenuAction
 import si.goat.mobile.designsystem.components.GoatPrimaryButton
 import si.goat.mobile.designsystem.components.GoatSearchField
+import si.goat.mobile.designsystem.components.rememberGoatFormSheet
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.prs.ui.PullRequestSheetHeader
 
@@ -46,24 +47,27 @@ import si.goat.mobile.features.prs.ui.PullRequestSheetHeader
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun IssueEditSheet(editor: IssueEditorState, isSaving: Boolean, locale: Locale, viewModel: IssuesViewModel) {
+    // Swiping away while the answer is on its way would hide whether it was saved.
+    val form = rememberGoatFormSheet(isDirty = editor.hasEdits, isBusy = isSaving, onClose = viewModel::closeEditor)
     ModalBottomSheet(
         onDismissRequest = viewModel::closeEditor,
-        // Swiping away while the answer is on its way would hide whether it was saved.
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !isSaving }),
+        sheetState = form.state,
+        properties = form.properties,
         containerColor = GoatTheme.colors.card,
     ) {
-        IssueEditForm(editor, isSaving, locale, viewModel)
+        GoatFormSheetBack(form)
+        IssueEditForm(editor, isSaving, locale, viewModel, onClose = form.close)
     }
 }
 
 @Composable
-internal fun IssueEditForm(editor: IssueEditorState, isSaving: Boolean, locale: Locale, viewModel: IssuesViewModel) {
+internal fun IssueEditForm(editor: IssueEditorState, isSaving: Boolean, locale: Locale, viewModel: IssuesViewModel, onClose: () -> Unit = viewModel::closeEditor) {
     val colors = GoatTheme.colors
     Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
         PullRequestSheetHeader(
             title = IssuesStrings.editIssue(locale),
             subtitle = "#${editor.original.number}",
-            onClose = viewModel::closeEditor,
+            onClose = onClose,
         )
         Column(
             modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),

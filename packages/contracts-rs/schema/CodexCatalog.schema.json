@@ -1,0 +1,208 @@
+{
+  "$defs": {
+    "CodexCatalogCursor": {
+      "additionalProperties": false,
+      "description": "Where the next catalog page starts: the last row of the page before it.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "updatedAt",
+        "id"
+      ],
+      "type": "object"
+    },
+    "CodexCatalogLeftOut": {
+      "additionalProperties": false,
+      "description": "Session files the catalog leaves out, by reason.",
+      "properties": {
+        "automated": {
+          "description": "`codex exec` runs.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inGoat": {
+          "description": "Sessions a GOAT 2 thread already runs on.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "otherApps": {
+          "description": "Sessions another app drove through Codex.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subagents": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unreadable": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "subagents",
+        "automated",
+        "otherApps",
+        "inGoat",
+        "unreadable"
+      ],
+      "type": "object"
+    },
+    "CodexCatalogProject": {
+      "additionalProperties": false,
+      "description": "A Codex project, or the folder its conversations ran in.",
+      "properties": {
+        "exists": {
+          "description": "The folder is still there. Without it the conversations come without a project.",
+          "type": "boolean"
+        },
+        "folder": {
+          "type": "string"
+        },
+        "key": {
+          "description": "Stable within one Codex home; rows name it in `projectKey`.",
+          "type": "string"
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The GOAT 2 project of the same folder, when there is one already."
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "title",
+        "folder",
+        "exists"
+      ],
+      "type": "object"
+    },
+    "CodexCatalogThread": {
+      "additionalProperties": false,
+      "description": "A Codex conversation that is not in GOAT 2 yet.",
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "projectKey": {
+          "description": "Absent (null) for a conversation without a project.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sizeBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "archived",
+        "updatedAt",
+        "sizeBytes"
+      ],
+      "type": "object"
+    },
+    "ProjectId": {
+      "description": "A project the thread belongs to (card index column).",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One page of `list_codex_threads` (`command_result.value.codexCatalog`), newest first.",
+  "properties": {
+    "alreadyImported": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "homeFound": {
+      "description": "False when this computer has no Codex home.",
+      "type": "boolean"
+    },
+    "leftOut": {
+      "$ref": "#/$defs/CodexCatalogLeftOut"
+    },
+    "next": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CodexCatalogCursor"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Null on the last page."
+    },
+    "projects": {
+      "description": "The projects the rows of this page name.",
+      "items": {
+        "$ref": "#/$defs/CodexCatalogProject"
+      },
+      "type": "array"
+    },
+    "recentlyDeleted": {
+      "description": "Imported before and deleted in GOAT 2 a short time ago: restore these instead.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "threads": {
+      "items": {
+        "$ref": "#/$defs/CodexCatalogThread"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "homeFound",
+    "threads",
+    "projects",
+    "alreadyImported",
+    "recentlyDeleted",
+    "leftOut"
+  ],
+  "title": "CodexCatalog",
+  "type": "object"
+}

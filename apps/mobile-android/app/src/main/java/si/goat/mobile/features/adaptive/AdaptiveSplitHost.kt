@@ -72,6 +72,7 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.features.pairing.flow.openAddEnvironment
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.navigation.LocalThreadBesideList
 import si.goat.mobile.navigation.WorkspaceTab
 
 private const val HOME_KEY = "goat-split-home"
@@ -141,6 +142,7 @@ internal fun AdaptiveSplitHost(
                             CompositionLocalProvider(
                                 LocalLifecycleOwner provides sidebarLifecycleOwner,
                                 LocalOnBackPressedDispatcherOwner provides router.homeOwner,
+                                LocalThreadBesideList provides projection.detail.lastOrNull()?.let { ((it.route as? GoatRoute.Thread)?.target as? GoatThreadTarget.Existing)?.ref },
                             ) {
                                 holder.SaveableStateProvider(HOME_KEY + "-list-" + navigator.selectedTab.route) {
                                     sidebar(navigator.selectedTab)

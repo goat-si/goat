@@ -11,6 +11,7 @@
   "threadMenu.laterUpdate": "今後のアップデートで提供されます",
   "threadMenu.markUnread": "未読にする",
   "threadMenu.markUnreadCount": "未読にする ({count})",
+  "threadMenu.moveToProject": "プロジェクトに移動…",
   "threadMenu.never": "しない",
   "threadMenu.newOnBranch": "{branch} で新しいスレッド",
   "threadMenu.path": "パス",

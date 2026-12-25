@@ -211,7 +211,7 @@
 
     <!-- Pull Requests -->
     <string name="pr_title">拉取请求</string>
-    <string name="pr_status_open">打开</string>
+    <string name="pr_status_open">开放</string>
     <string name="pr_status_merged">已合并</string>
     <string name="pr_status_closed">已关闭</string>
     <string name="pr_status_draft">草稿</string>

@@ -24,6 +24,7 @@ use goat2_contracts::{
     Goat1ImportReport, ItemId, ModelSelection, ParentRef, ProjectId, ProviderInstanceId, ThreadId,
 };
 
+use crate::history_import::{Counts, Staging, store_detail};
 use crate::{StoreError, ThreadStore};
 
 pub use source::{DATABASE_FILE, default_source_dirs};
@@ -258,12 +259,12 @@ pub fn import(
     let staging = if options.dry_run {
         None
     } else {
-        Some(stage::Staging::open(&options.data_dir)?)
+        Some(Staging::open(&options.data_dir, stage::IMPORTER).map_err(Goat1ImportError::Target)?)
     };
     let mut project_of: HashMap<String, (Option<ProjectId>, Option<String>)> = HashMap::new();
     // Projects to create once the source is known to be unchanged: id, title, folder.
     let mut new_projects: Vec<(ProjectId, String, String)> = Vec::new();
-    let mut staged: Vec<(ThreadId, String, stage::Counts, Option<ProjectId>)> = Vec::new();
+    let mut staged: Vec<(ThreadId, String, Counts, Option<ProjectId>)> = Vec::new();
 
     for index in parents_first(&threads, &parents) {
         let thread = &threads[index];
@@ -350,7 +351,7 @@ pub fn import(
                     }
                 }
             }
-            Some(staging) => match stage::stage_thread(staging.store(), &plan, &files) {
+            Some(staging) => match stage::stage_thread(staging, &plan, &files) {
                 Ok(counts) => staged.push((id, thread.id.clone(), counts, project_id)),
                 Err(detail) => {
                     report.threads_failed += 1;
@@ -365,7 +366,7 @@ pub fn import(
     };
     // Nothing is installed from a database that changed while it was read.
     source.verify_unchanged()?;
-    let root = staging.close()?;
+    let root = staging.close().map_err(Goat1ImportError::Target)?;
     // Only now are new projects made. One that was not made keeps its threads out; the next run
     // imports them under whatever project it then finds for the folder.
     let mut unmade: HashSet<ProjectId> = HashSet::new();
@@ -404,10 +405,7 @@ pub fn import(
                 report.threads_failed += 1;
                 report.problem(
                     &v1_id,
-                    format!(
-                        "the thread could not be installed: {}",
-                        stage::store_detail(&e)
-                    ),
+                    format!("the thread could not be installed: {}", store_detail(&e)),
                 );
             }
         }

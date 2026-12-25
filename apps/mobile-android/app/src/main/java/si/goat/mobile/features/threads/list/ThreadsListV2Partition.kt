@@ -654,7 +654,7 @@ internal fun buildThreadRowEntry(
     }
     val folder = extractFolderName(meta?.projectWorkspaceRoot)
         ?: ThreadProjectLabel.folderLabel(null, thread.projectName)
-    val folderAndOrigin = listOfNotNull(folder, meta?.originLabel?.takeIf { it.isNotBlank() }).joinToString(" · ")
+    val folderAndOrigin = listOfNotNull(folder, meta?.originLabel?.takeIf { it.isNotBlank() }).distinct().joinToString(" · ")
     val lastError = if (
         variant == ThreadListV2RowVariant.CARD &&
         searchMatch == null &&

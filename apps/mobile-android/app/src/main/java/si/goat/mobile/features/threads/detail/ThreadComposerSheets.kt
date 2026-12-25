@@ -85,6 +85,7 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatSheetBack
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ComposerModelOption
@@ -177,9 +178,11 @@ internal fun ComposerModelPickerSheet(
         // Back is handled below: Stage 2 folds to Stage 1 before the sheet closes.
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
     ) {
-        BackHandler(enabled = true) {
-            val folded = picker.back()
-            if (folded != null) picker = folded else closeAnimated()
+        GoatSheetBack {
+            BackHandler(enabled = true) {
+                val folded = picker.back()
+                if (folded != null) picker = folded else closeAnimated()
+            }
         }
 
         if (!errorMessage.isNullOrBlank()) {

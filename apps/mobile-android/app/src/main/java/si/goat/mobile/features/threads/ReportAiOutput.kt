@@ -23,7 +23,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -46,10 +45,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.BuildConfig
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatFormSheetBack
 import si.goat.mobile.designsystem.components.GoatModalSheet
 import si.goat.mobile.designsystem.components.GoatPrimaryButton
 import si.goat.mobile.designsystem.components.GoatSecondaryButton
 import si.goat.mobile.designsystem.components.GoatTextField
+import si.goat.mobile.designsystem.components.rememberGoatFormSheet
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatType
@@ -131,11 +132,15 @@ internal fun ReportAiOutputSheet(provider: String?, onDismiss: () -> Unit, sende
         val isReceived = sender.send(AiOutputReport.of(chosen, details, provider, context.resources, reportId))
         phase = if (isReceived) ReportPhase.SENT else ReportPhase.FAILED
     }
+    val isWriting = phase != ReportPhase.SENT && phase != ReportPhase.COPYING
+    val form = rememberGoatFormSheet(isDirty = isWriting && details.isNotBlank(), onClose = onDismiss)
     GoatModalSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = form.state,
+        properties = form.properties,
         title = stringResource(if (phase == ReportPhase.COPYING) R.string.b33_report_ready_title else R.string.b28_report_action),
     ) {
+        GoatFormSheetBack(form)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -151,7 +156,7 @@ internal fun ReportAiOutputSheet(provider: String?, onDismiss: () -> Unit, sende
                     reason = chosen, onReason = { edit { reason = it } },
                     details = details, onDetails = { edit { details = it.takeCodePoints(MAX_AI_REPORT_DETAILS) } },
                     agrees = agrees, onAgrees = { agrees = it },
-                    onCancel = onDismiss,
+                    onCancel = form.close,
                     onSend = { if (chosen != null && agrees) send(chosen) },
                     onMail = {
                         if (chosen != null) {

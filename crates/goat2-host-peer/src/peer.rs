@@ -148,6 +148,8 @@ pub const MESH_CAP_UI_MERGE_RECEIPTS: &str = "ui_thread_control.merge_receipts/1
 pub const MESH_CAP_UI_OFFLOAD: &str = "ui_thread_control.offload/1";
 /// Peer lists and deletes the finished threads below one of its own (`delete_finished_threads`).
 pub const MESH_CAP_UI_DELETE_FINISHED: &str = "ui_thread_control.delete_finished/1";
+/// Peer moves its own thread to one of its projects or out of one (set_thread_project).
+pub const MESH_CAP_UI_SET_PROJECT: &str = "ui_thread_control.set_project/1";
 /// Peer accepts a person's `approve_worktree_script` for its own threads through
 /// [MESH_CAP_UI_THREAD_CONTROL] from a full (owner-trusted) peer ([PeerCapability::ManageThreads]):
 /// only the thread, the refusal's run and the shown digest travel, and this machine records the
@@ -337,6 +339,9 @@ pub const MESH_CAP_UI_REMOTE_MCP_EDIT: &str = "ui_remote_settings.mcp_edit/1";
 /// for global provider settings under `ManageSettings`, and in `PeerRpcBody::UiThreadPanel` for
 /// thread-scoped workspace hooks under `ControlThreads`).
 pub const MESH_CAP_UI_REMOTE_CODEX_HOOKS: &str = "ui_remote_settings.codex_hooks/1";
+/// Peer lists and imports the conversations of its own Codex apps (list_codex_threads and
+/// import_codex_threads in UiSettings) for a peer with [PeerCapability::ManageThreads].
+pub const MESH_CAP_UI_REMOTE_CODEX_IMPORT: &str = "ui_remote_settings.codex_import/1";
 /// Peer applies one account edit at a time to its own account settings (UiPatchProviderAccounts, ManageSettings).
 /// A host sends it only to a peer that advertises this.
 pub const MESH_CAP_MULTI_ACCOUNT_SETTINGS: &str = "multi_account_settings/1";
@@ -504,6 +509,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_MERGE_RECEIPTS,
     MESH_CAP_UI_OFFLOAD,
     MESH_CAP_UI_DELETE_FINISHED,
+    MESH_CAP_UI_SET_PROJECT,
     MESH_CAP_UI_WORKTREE_SCRIPTS,
     MESH_CAP_UI_BRANCH,
     // The owner removes only a checkout whose managed-record folder identity it can verify:
@@ -560,6 +566,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REMOTE_SKILLS_MCP,
     MESH_CAP_UI_REMOTE_MCP_EDIT,
     MESH_CAP_UI_REMOTE_CODEX_HOOKS,
+    MESH_CAP_UI_REMOTE_CODEX_IMPORT,
     MESH_CAP_MULTI_ACCOUNT_SETTINGS,
     MESH_CAP_UI_ATTACHMENTS,
     MESH_CAP_OPENCODEX_CHILD_SYNC,

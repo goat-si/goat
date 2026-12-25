@@ -172,5 +172,6 @@
         <item>Neue Nachrichten</item>
         <item>Startet</item>
         <item>{0} startet</item>
+        <item>Der Anbieter hat nicht mitgeteilt, wann dieses Limit zurückgesetzt wird.</item>
     </string-array>
 </resources>

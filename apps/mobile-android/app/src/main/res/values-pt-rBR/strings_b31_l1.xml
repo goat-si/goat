@@ -172,5 +172,6 @@
         <item>Novas mensagens</item>
         <item>Iniciando</item>
         <item>Iniciando {0}</item>
+        <item>O provedor não informou quando este limite será redefinido.</item>
     </string-array>
 </resources>

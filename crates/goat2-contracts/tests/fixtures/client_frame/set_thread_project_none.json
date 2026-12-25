@@ -1,0 +1,7 @@
+{
+  "type": "set_thread_project",
+  "reqId": "r",
+  "clientRequestId": "key",
+  "threadId": "thr_1",
+  "projectId": null
+}

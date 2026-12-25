@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,6 +40,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -83,89 +85,103 @@ fun ThreadsTabHeaderTitle(
         hasMachines = hasMachines,
     )
 
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
+    val nameStyle = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.72.sp)
+    val measurer = rememberTextMeasurer()
+    val nameWidth = with(LocalDensity.current) { remember(measurer, nameStyle) { measurer.measure("GOAT", nameStyle).size.width }.toDp() }
+    BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
+        // The narrow list beside a thread on an upright tablet has no room for the mark, the name and the connection. The name is
+        // never cut: first the mark goes, and while there is something to say about the connection, that takes the name's place.
+        val markAndName = MarkWidth + 6.dp + nameWidth
+        val hasRoomForMark = maxWidth >= markAndName
+        val showsName = pill == null || maxWidth >= markAndName + ReadablePillWidth
         Row(
-            modifier = Modifier.semantics(mergeDescendants = true) {
-                heading()
-                contentDescription = brandDescription
-            },
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_goat_wordmark),
-                contentDescription = null,
-                tint = colors.foreground,
-                modifier = Modifier.size(width = 26.dp, height = 15.dp),
-            )
-            Text(
-                text = "GOAT",
-                style = MaterialTheme.typography.titleLarge.copy(
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.72.sp,
-                ),
-                color = colors.foreground,
-                maxLines = 1,
-            )
-        }
-
-        if (pill != null) {
-            val label = localizedConnectionPillLabel(pill)
-            val pillSurface: @Composable () -> Unit = {
-                Surface(
-                    shape = CircleShape,
-                    color = colors.groupedCard,
-                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+            if (showsName) {
+                Row(
+                    modifier = Modifier.semantics(mergeDescendants = true) {
+                        heading()
+                        contentDescription = brandDescription
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        if (pill.kind == ThreadsConnectionPillKind.DEGRADED) {
-                            Icon(
-                                imageVector = Icons.Outlined.WifiOff,
-                                contentDescription = null,
-                                tint = colors.foregroundMuted,
-                                modifier = Modifier.size(13.dp),
-                            )
-                        }
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.foregroundMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    if (hasRoomForMark) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_goat_wordmark),
+                            contentDescription = null,
+                            tint = colors.foreground,
+                            modifier = Modifier.size(width = MarkWidth, height = 15.dp),
                         )
                     }
+                    Text(
+                        text = "GOAT",
+                        style = nameStyle,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
             }
 
-            if (canOpenEnvironments) {
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = GoatTokens.MinTouchTarget)
-                        .semantics(mergeDescendants = true) { contentDescription = label }
-                        .clickable(role = Role.Button) { navigator.openSettingsEnvironments() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    pillSurface()
+            if (pill != null) {
+                val label = localizedConnectionPillLabel(pill)
+                val pillSurface: @Composable () -> Unit = {
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.groupedCard,
+                        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            if (pill.kind == ThreadsConnectionPillKind.DEGRADED) {
+                                Icon(
+                                    imageVector = Icons.Outlined.WifiOff,
+                                    contentDescription = null,
+                                    tint = colors.foregroundMuted,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.foregroundMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
-            } else {
-                Box(
-                    modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = label },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    pillSurface()
+
+                if (canOpenEnvironments) {
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = GoatTokens.MinTouchTarget)
+                            .semantics(mergeDescendants = true) { contentDescription = label }
+                            .clickable(role = Role.Button) { navigator.openSettingsEnvironments() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        pillSurface()
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = label },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        pillSurface()
+                    }
                 }
             }
         }
     }
 }
+
+private val MarkWidth = 26.dp
+private val ReadablePillWidth = 88.dp
 
 /**
  * Threads tab trailing header control: "Search threads" when resting, "Cancel search" when open

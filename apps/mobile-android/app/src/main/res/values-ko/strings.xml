@@ -211,7 +211,7 @@
 
     <!-- Pull Requests -->
     <string name="pr_title">풀 리퀘스트</string>
-    <string name="pr_status_open">열기</string>
+    <string name="pr_status_open">열림</string>
     <string name="pr_status_merged">병합됨</string>
     <string name="pr_status_closed">닫힘</string>
     <string name="pr_status_draft">초안</string>

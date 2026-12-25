@@ -8472,6 +8472,206 @@
       ],
       "type": "object"
     },
+    "CodexCatalog": {
+      "additionalProperties": false,
+      "description": "One page of `list_codex_threads` (`command_result.value.codexCatalog`), newest first.",
+      "properties": {
+        "alreadyImported": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "homeFound": {
+          "description": "False when this computer has no Codex home.",
+          "type": "boolean"
+        },
+        "leftOut": {
+          "$ref": "#/$defs/CodexCatalogLeftOut"
+        },
+        "next": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CodexCatalogCursor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null on the last page."
+        },
+        "projects": {
+          "description": "The projects the rows of this page name.",
+          "items": {
+            "$ref": "#/$defs/CodexCatalogProject"
+          },
+          "type": "array"
+        },
+        "recentlyDeleted": {
+          "description": "Imported before and deleted in GOAT 2 a short time ago: restore these instead.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threads": {
+          "items": {
+            "$ref": "#/$defs/CodexCatalogThread"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "homeFound",
+        "threads",
+        "projects",
+        "alreadyImported",
+        "recentlyDeleted",
+        "leftOut"
+      ],
+      "type": "object"
+    },
+    "CodexCatalogCursor": {
+      "additionalProperties": false,
+      "description": "Where the next catalog page starts: the last row of the page before it.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "updatedAt",
+        "id"
+      ],
+      "type": "object"
+    },
+    "CodexCatalogLeftOut": {
+      "additionalProperties": false,
+      "description": "Session files the catalog leaves out, by reason.",
+      "properties": {
+        "automated": {
+          "description": "`codex exec` runs.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inGoat": {
+          "description": "Sessions a GOAT 2 thread already runs on.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "otherApps": {
+          "description": "Sessions another app drove through Codex.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subagents": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unreadable": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "subagents",
+        "automated",
+        "otherApps",
+        "inGoat",
+        "unreadable"
+      ],
+      "type": "object"
+    },
+    "CodexCatalogProject": {
+      "additionalProperties": false,
+      "description": "A Codex project, or the folder its conversations ran in.",
+      "properties": {
+        "exists": {
+          "description": "The folder is still there. Without it the conversations come without a project.",
+          "type": "boolean"
+        },
+        "folder": {
+          "type": "string"
+        },
+        "key": {
+          "description": "Stable within one Codex home; rows name it in `projectKey`.",
+          "type": "string"
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The GOAT 2 project of the same folder, when there is one already."
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "title",
+        "folder",
+        "exists"
+      ],
+      "type": "object"
+    },
+    "CodexCatalogThread": {
+      "additionalProperties": false,
+      "description": "A Codex conversation that is not in GOAT 2 yet.",
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "projectKey": {
+          "description": "Absent (null) for a conversation without a project.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sizeBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "archived",
+        "updatedAt",
+        "sizeBytes"
+      ],
+      "type": "object"
+    },
     "CodexHookErrorInfo": {
       "description": "One error reported by Codex while loading hooks for a working directory.",
       "properties": {
@@ -8757,6 +8957,110 @@
           "type": "string"
         }
       ]
+    },
+    "CodexImportProblem": {
+      "additionalProperties": false,
+      "description": "One conversation the import did not bring over. No path and no message text.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/CodexImportProblemReason"
+        }
+      },
+      "required": [
+        "id",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "CodexImportProblemReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "in_use",
+            "not_found",
+            "too_large",
+            "unreadable",
+            "recently_deleted",
+            "folder_not_responding",
+            "not_written"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CodexImportReport": {
+      "additionalProperties": false,
+      "description": "Answer of `import_codex_threads` (`command_result.value.codexImport`).",
+      "properties": {
+        "alreadyPresent": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "imported": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "itemsImported": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "itemsSkipped": {
+          "description": "Lines and items that could not be read or have no GOAT 2 item.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "notReached": {
+          "description": "Ids the batch stopped before; send them again. The first id is always handled.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "problems": {
+          "description": "At most one for each requested id.",
+          "items": {
+            "$ref": "#/$defs/CodexImportProblem"
+          },
+          "type": "array"
+        },
+        "projectsCreated": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runsImported": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "imported",
+        "alreadyPresent",
+        "projectsCreated",
+        "runsImported",
+        "itemsImported",
+        "itemsSkipped",
+        "problems",
+        "notReached"
+      ],
+      "type": "object"
     },
     "CommandAction": {
       "description": "v1 `OrchestrationV2CommandAction`: what a read-only shell command does.",
@@ -9105,9 +9409,17 @@
           "$ref": "#/$defs/CodeJoinStarted",
           "description": "Result of `code_join_start`."
         },
+        "codexCatalog": {
+          "$ref": "#/$defs/CodexCatalog",
+          "description": "Result of `list_codex_threads`. Absent-only."
+        },
         "codexHooks": {
           "$ref": "#/$defs/CodexHooksResult",
           "description": "Result of `codex_hooks` (`list` or `update`)."
+        },
+        "codexImport": {
+          "$ref": "#/$defs/CodexImportReport",
+          "description": "Result of `import_codex_threads`. Absent-only."
         },
         "computerUseApps": {
           "$ref": "#/$defs/ComputerUseApps",
@@ -40392,6 +40704,15 @@
         },
         "pinnedAt": {
           "description": "Pin timestamp; null clears it (v1 orchestrationV2.ts:2061).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "projectId": {
+          "description": "The project the thread moved to, null for no project (#7315). A changed working folder is\nin workspace, on the same line.",
+          "minLength": 1,
+          "pattern": "\\S",
           "type": [
             "string",
             "null"

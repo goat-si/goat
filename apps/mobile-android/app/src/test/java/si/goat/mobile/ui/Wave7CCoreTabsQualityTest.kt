@@ -346,8 +346,8 @@ class Wave7CCoreTabsQualityTest {
             assertEquals(InboxCountKind.WITH_AGENTS to 1, withAgentsQueueState.count)
             assertNull(InboxQueueState(items = emptyList(), isLoading = false).count)
 
-            // Threads empty state follows RN home-empty-state.ts: Error & AuthExpired expose
-            // "Environment unavailable" with explicit Retry (never swallowed as "No threads yet").
+            // Error and AuthExpired both say "Environment unavailable" (never swallowed as "No threads yet"). An error can be
+            // tried again. A computer that no longer knows this phone needs pairing.
             val threadsErr = deriveThreadsEmptyState(
                 toThreadsCatalogEmptyInput(
                     connectionState = CoreConnectionState.Error("Socket timed out"),
@@ -373,7 +373,7 @@ class Wave7CCoreTabsQualityTest {
                 projectCount = 0,
             )
             assertEquals("Environment unavailable", threadsAuth.title)
-            assertEquals(ThreadsEmptyActionKind.RETRY, threadsAuth.actionKind)
+            assertEquals(ThreadsEmptyActionKind.PAIR, threadsAuth.actionKind)
             assertEquals("Re-authenticate host", threadsAuth.detail)
 
             // Refresh wiring on both InboxViewModel and ThreadsViewModel calls coreClient.refreshWorkspace().
@@ -405,9 +405,9 @@ class Wave7CCoreTabsQualityTest {
             assertFalse("TICKET-09: ThreadsScreen must not render fabricated cached-thread banner", threadsScreen.contains("resolveThreadsConnectionBanner"))
             assertTrue("U1-33: ThreadsScreen must mount RN OfflineHubRecoveryBanner", threadsScreen.contains("OfflineHubRecoveryBanner"))
 
-            // C-Gate P1: Error/AuthExpired keep Retry visible even while isLoading == true (without snapshot).
+            // C-Gate P1: AuthExpired keeps its action visible even while isLoading == true (without snapshot).
             assertEquals(
-                ThreadsEmptyActionKind.RETRY,
+                ThreadsEmptyActionKind.PAIR,
                 deriveThreadsEmptyState(
                     toThreadsCatalogEmptyInput(
                         connectionState = CoreConnectionState.AuthExpired("Mac", "Expired"),
