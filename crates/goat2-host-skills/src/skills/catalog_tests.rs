@@ -2,8 +2,8 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use super::catalog::RootKey;
@@ -81,7 +81,7 @@ impl Fixture {
 
     /// Waits until the watcher has nothing left to do.
     fn wait_quiet(&self) -> u64 {
-        let wakeups = || self.skills.catalog.wakeups.load(Ordering::SeqCst);
+        let wakeups = || self.skills.catalog.kept.wakeups.load(Ordering::SeqCst);
         let until = Instant::now() + Duration::from_secs(20);
         loop {
             let before = wakeups();
@@ -108,12 +108,12 @@ fn an_unchanged_root_is_read_once() {
     wait_until_settled();
     let first = f.list();
     f.wait_quiet();
-    let scans = || f.skills.catalog.scans.load(Ordering::SeqCst);
+    let scans = || f.skills.catalog.kept.scans.load(Ordering::SeqCst);
     let key = RootKey {
         path: f.root(),
         confinement: Some(f.project().canonicalize().unwrap()),
     };
-    assert_eq!(f.skills.catalog.folders(&key).len(), 2);
+    assert_eq!(f.skills.catalog.kept.folders(&key).len(), 2);
     let missing = 5; // The other workspace roots and the data folder's do not exist.
     let before = scans();
     for _ in 0..10 {
@@ -202,15 +202,15 @@ fn an_idle_watcher_takes_no_wakeups_and_ignores_other_files() {
     write(&f.root(), "one", "first");
     f.list();
     let quiet = f.wait_quiet();
-    let scans = f.skills.catalog.scans.load(Ordering::SeqCst);
+    let scans = f.skills.catalog.kept.scans.load(Ordering::SeqCst);
     // Reading a skill, and writing files that are no skill, are no changes.
     fs::read(f.root().join("one/SKILL.md")).unwrap();
     fs::write(f.root().join("one/notes.txt"), "x").unwrap();
     fs::write(f.project().join("README.md"), "x").unwrap();
     // discipline-allow: test-fixed-sleep proving that nothing happens needs a time in which it could
     std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(f.skills.catalog.wakeups.load(Ordering::SeqCst), quiet);
-    assert_eq!(f.skills.catalog.scans.load(Ordering::SeqCst), scans);
+    assert_eq!(f.skills.catalog.kept.wakeups.load(Ordering::SeqCst), quiet);
+    assert_eq!(f.skills.catalog.kept.scans.load(Ordering::SeqCst), scans);
 }
 
 #[test]
@@ -228,7 +228,7 @@ fn links_out_of_the_project_are_neither_listed_nor_watched() {
     write(&outside, "another", "new");
     // discipline-allow: test-fixed-sleep proving that nothing happens needs a time in which it could
     std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(f.skills.catalog.wakeups.load(Ordering::SeqCst), quiet);
+    assert_eq!(f.skills.catalog.kept.wakeups.load(Ordering::SeqCst), quiet);
     assert_eq!(f.told(), 0);
 
     // A folder that becomes a link out of the project is gone from the list.
@@ -255,10 +255,44 @@ fn the_watcher_ends_with_the_last_handle() {
     write(&f.root(), "one", "first");
     f.list();
     let weak = Arc::downgrade(&f.skills.catalog);
+    let threads = Arc::downgrade(&f.skills.catalog.kept);
     let started = Instant::now();
     drop(f.skills);
     assert!(weak.upgrade().is_none());
+    assert!(threads.upgrade().is_none(), "the thread still runs");
     assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn the_last_handle_waits_for_a_watcher_at_work() {
+    let f = Fixture::new();
+    write(&f.root(), "one", "first");
+    f.list();
+    f.wait_quiet();
+    let (entered, at_work) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    f.skills.on_change(move || {
+        let _ = entered.send(());
+        let _ = released.lock().unwrap().recv();
+    });
+    write(&f.root(), "one", "edited");
+    let bound = Duration::from_secs(20);
+    at_work.recv_timeout(bound).expect("the watcher is at work");
+
+    let catalog = Arc::downgrade(&f.skills.catalog);
+    let kept = Arc::downgrade(&f.skills.catalog.kept);
+    let (dropped, ended) = mpsc::channel();
+    let skills = f.skills;
+    let dropping = std::thread::spawn(move || {
+        drop(skills);
+        let _ = dropped.send(catalog.upgrade().is_none() && kept.upgrade().is_none());
+    });
+    let early = ended.recv_timeout(Duration::from_millis(200));
+    assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
+    drop(release);
+    assert_eq!(ended.recv_timeout(bound), Ok(true));
+    dropping.join().unwrap();
 }
 
 /// `cargo test -p goat2-host-skills --release catalog_bench -- --ignored --nocapture`
