@@ -122,12 +122,35 @@ Revision 3, after audit rounds 1 and 2. "F1" to "F22" are round 1 findings, "R2"
 | C | full checks, independent review, screenshots, PR | |
 
 ## Active Branches/SHAs
-| Branch | Scope | Tip |
-|---|---|---|
-| `goat/d7be3981` | all of the above | baseline `e1b432fe3f` |
+| Commit | Scope |
+|---|---|
+| `4d01e1bfd1` | B1 and B2: contract, host lookup and prompt block, purge, archive, dedupe, rewind |
+| `8c055a5f83` | B3: shared rules in Rust and TypeScript, FFI, web outbox |
+| `6ae6060958` | B4: web and desktop, threads and bot chat |
+| `f3518dd2a2` | B4: browser test, demo scenes, tone and position of the block |
+
+B5 (iOS) and B6 (Android) are not committed yet.
 
 ## Verification Proofs
-None yet. NOT RUN: every check, no code has been written.
+| Check | Head | Result |
+|---|---|---|
+| Clippy, workspace, `-D warnings` | `4d01e1bfd1` | pass |
+| `goat2-host-core`, `-bot`, `-mcp-dispatch`, `-ws` tests | `4d01e1bfd1` | 2,857 pass |
+| shared quote vectors, Rust and TypeScript | `6ae6060958` | pass |
+| `@goat2/client` tests | `6ae6060958` | 4,268 pass |
+| web typecheck, ratchets, parity, i18n, regex, layers, lint | `6ae6060958` | pass |
+| `check-web-flat`, entry bundle | `f3518dd2a2` | pass |
+| `e2e/quote-reply.spec.ts`, bot chat and thread, Light and Dark | `f3518dd2a2` | 4 pass |
+| full web unit and perf run | before `6ae6060958` | 15 failed. 2 came from this change and are fixed. 1 passed when run alone. 12 (`AccountMeshJoinPanel.recovery`, `notifications.perf`) fail the same way on the baseline |
+
+NOT RUN: web tests that need the bundled Chromium (it is not installed on this machine), native suites on a committed head, code review.
+
+## Found while building
+- The bot chat's own reply chip is gone. Threads and bot chat use the same block and the same draft.
+- Tailwind scans only the files in `apps/web/v1-lift-manifest.json`, so the block's muted colour did not apply until
+  `QuoteBlock.tsx` was listed there. `check-web-flat` guards this.
+- Web offers Reply on answers and on selected text, as before. The mobile apps also offer it on a person's own message, and
+  the web shows and follows such a quote.
 
 ## Open Gaps
 - `BotChat.tsx` has 999 lines and the limit is 1,000, so B4 moves code out of it first (F17).
