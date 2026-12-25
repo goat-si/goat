@@ -11278,6 +11278,8 @@ export const host_frame__settings = {
     "sourceControlWritingStyle": "repo_conventions",
     "storageCleanup": {
       "worktreeAfterDays": 7,
+      "worktreeBuildOutputBudgetGib": 50,
+      "worktreeBuildOutputHours": 24,
       "worktreeCleanupPreview": true,
       "worktreeKeepRecent": 15,
       "worktreeKeepWhen": "uncommitted-changes",
@@ -12189,6 +12191,8 @@ export const host_settings_file__example = {
     "sourceControlWritingStyle": "repo_conventions",
     "storageCleanup": {
       "worktreeAfterDays": 7,
+      "worktreeBuildOutputBudgetGib": 50,
+      "worktreeBuildOutputHours": 24,
       "worktreeCleanupPreview": true,
       "worktreeKeepRecent": 15,
       "worktreeKeepWhen": "uncommitted-changes",
@@ -12346,6 +12350,8 @@ export const host_settings_file__future_values = {
     "sourceControlWritingStyle": "repo_conventions",
     "storageCleanup": {
       "worktreeAfterDays": 7,
+      "worktreeBuildOutputBudgetGib": 50,
+      "worktreeBuildOutputHours": 24,
       "worktreeCleanupPreview": true,
       "worktreeKeepRecent": 15,
       "worktreeKeepWhen": "uncommitted-changes",
@@ -20260,6 +20266,8 @@ export const storage_cleanup_run__example = {
 
 export const storage_cleanup_settings__example = {
   "worktreeAfterDays": 7,
+  "worktreeBuildOutputBudgetGib": 50,
+  "worktreeBuildOutputHours": 24,
   "worktreeCleanupPreview": true,
   "worktreeKeepRecent": 15,
   "worktreeKeepWhen": "uncommitted-changes",

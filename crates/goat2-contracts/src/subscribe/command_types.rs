@@ -143,6 +143,49 @@ pub struct StorageCompaction {
     pub loose_bytes_removed: u64,
     /// Size of the compacted threads' packs afterwards.
     pub pack_bytes: u64,
+    /// Only for a request with "buildOutputs": what that pass did; the thread totals stay 0.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "BuildOutputCleanup")]
+    pub build_outputs: Option<Box<BuildOutputCleanup>>,
+}
+
+/// Most rows [BuildOutputCleanup] names.
+pub const BUILD_OUTPUT_ROWS_MAX: usize = 200;
+
+/// One pass over the debug output build tools made in this host's idle worktrees.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BuildOutputCleanup {
+    /// Outputs the pass removed, or would remove in a dry run.
+    pub removed: u64,
+    /// Bytes that freed, or would free: files a compiler cache or another folder also has do not count.
+    pub bytes_freed: u64,
+    /// Outputs that stayed.
+    pub kept: u64,
+    /// Outputs due that the pass had no time for.
+    pub remaining: u64,
+    /// The largest first.
+    pub rows: Vec<BuildOutputRow>,
+    /// There were more outputs than rows.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BuildOutputRow {
+    pub path: String,
+    /// Removed, or to be removed in a dry run.
+    pub removed: bool,
+    /// Null when it was not measured in time.
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<u64>")]
+    pub bytes: Option<u64>,
+    pub reason: String,
 }
 
 /// Result of `handoff_take_over` once active agent control on the thread has yielded to the person.

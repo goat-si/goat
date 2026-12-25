@@ -167,6 +167,16 @@ pub trait WsHost: Send + Sync + 'static {
     fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// Removes the debug output build tools made in this host's idle worktrees, or says what would go.
+    async fn clean_build_outputs(
+        &self,
+        _dry_run: bool,
+    ) -> Result<goat2_contracts::BuildOutputCleanup, CommandError> {
+        Err(command_error(
+            Reason::NotAvailable,
+            "this host has no worktrees",
+        ))
+    }
     /// B-08: the data directory whose `bot-api.json` holds this host's bot API keys; None = this
     /// host serves no `bot_api` frames.
     fn bot_api_data_dir(&self) -> Option<std::path::PathBuf> {

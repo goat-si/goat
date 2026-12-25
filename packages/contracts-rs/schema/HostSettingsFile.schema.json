@@ -615,6 +615,8 @@
           "$ref": "#/$defs/StorageCleanupSettings",
           "default": {
             "worktreeAfterDays": 7,
+            "worktreeBuildOutputBudgetGib": 50,
+            "worktreeBuildOutputHours": 24,
             "worktreeCleanupPreview": true,
             "worktreeKeepRecent": 15,
             "worktreeKeepWhen": "uncommitted-changes",
@@ -1492,6 +1494,28 @@
           "format": "uint32",
           "maximum": 3650,
           "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeBuildOutputBudgetGib": {
+          "default": 50,
+          "description": "GiB of such output idle worktrees may hold before the oldest goes sooner; null: no limit.",
+          "format": "uint32",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "worktreeBuildOutputHours": {
+          "default": 24,
+          "description": "Hours a worktree is idle before the debug output a build tool made in it goes (never under 2;\nthe worktree and its files stay); null turns that cleanup off.",
+          "format": "uint32",
+          "maximum": 8760,
+          "minimum": 2,
           "type": [
             "integer",
             "null"

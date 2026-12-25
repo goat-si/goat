@@ -211,6 +211,8 @@ export type * from "./BranchSwitched.ts";
 export type * from "./BranchSwitchedResult.ts";
 export type * from "./BrowserEngine.ts";
 export type * from "./BrowserTabOwner.ts";
+export type * from "./BuildOutputCleanup.ts";
+export type * from "./BuildOutputRow.ts";
 export type * from "./BuiltInSkillName.ts";
 export type * from "./CacheKeepWarmState.ts";
 export type * from "./CacheKeepWarmStatus.ts";
