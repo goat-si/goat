@@ -2597,7 +2597,7 @@ async fn the_sessions_first_message_before_work_is_its_ack_like_v1() {
         &id,
         EngineEvent::ItemCompleted {
             turn_id,
-            item: note,
+            item: Box::new(note),
             locator: None,
         },
     );
@@ -2655,7 +2655,7 @@ async fn an_ack_sent_by_tool_is_not_repeated_by_the_first_message() {
         &id,
         EngineEvent::ItemCompleted {
             turn_id,
-            item: note,
+            item: Box::new(note),
             locator: None,
         },
     );
