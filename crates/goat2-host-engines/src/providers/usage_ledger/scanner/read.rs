@@ -292,6 +292,11 @@ pub(super) fn scan_file(
                 };
 
                 for event in parsed_events {
+                    if let Some(cutoff) = cursor.pruned_before_secs
+                        && event.timestamp.is_some_and(|ts| ts.timestamp() < cutoff)
+                    {
+                        continue;
+                    }
                     let added = match dedup_index.as_mut() {
                         Some(index) => cursor.upsert_event_indexed(event, index),
                         None => cursor.upsert_event(event),
@@ -643,6 +648,11 @@ fn replace_cursor_events_deduped(cursor: &mut FileCursor, incoming: Vec<UsageEve
     let mut fresh = FileCursor::default();
     let mut dedup_index = fresh.build_dedup_index();
     for ev in incoming {
+        if let Some(cutoff) = cursor.pruned_before_secs
+            && ev.timestamp.is_some_and(|ts| ts.timestamp() < cutoff)
+        {
+            continue;
+        }
         fresh.upsert_event_indexed(ev, &mut dedup_index);
     }
 

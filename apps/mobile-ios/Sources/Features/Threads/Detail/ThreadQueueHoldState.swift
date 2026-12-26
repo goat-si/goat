@@ -110,8 +110,8 @@ extension ThreadDetailViewModel {
 
 /// Copy from the web queue strip (`composer.queued.*`).
 public enum ThreadQueueHoldL10n {
-    private static func pick(_ en: String, _ ko: String, _ locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    private static func pick(_ en: GoatL10nSourceText, _ ko: String, _ locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
     public static func holdButton(held: Bool, locale: Locale) -> String {
@@ -129,7 +129,9 @@ public enum ThreadQueueHoldL10n {
     }
 
     public static func queuedCount(_ count: Int, locale: Locale) -> String {
-        pick(count == 1 ? "1 queued message" : "\(count) queued messages", "대기 중인 메시지 \(count)개", locale)
+        count == 1
+            ? pick("1 queued message", "대기 중인 메시지 1개", locale)
+            : pick("\(count) queued messages", "대기 중인 메시지 \(count)개", locale)
     }
 
     static func failedToSend(_ locale: Locale) -> String { GoatL10n.sourceText("Failed to send", locale: locale) }

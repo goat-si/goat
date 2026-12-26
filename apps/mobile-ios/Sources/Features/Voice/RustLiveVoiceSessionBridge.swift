@@ -131,7 +131,7 @@ public final class RustLiveVoiceSessionBridge: @unchecked Sendable {
         } catch let ffiError as GoatClientCore.FfiLiveVoiceError {
             throw Self.mapFfiError(ffiError)
         } catch {
-            throw LiveVoiceV2Error.invalidPayload("Invalid API key for \(provider.displayName).")
+            throw LiveVoiceV2Error.invalidPayload(GoatL10n.sourceText("Invalid API key for \(provider.displayName)."))
         }
         #else
         let trimmed = rawApiKey.trimmingCharacters(in: .whitespacesAndNewlines)

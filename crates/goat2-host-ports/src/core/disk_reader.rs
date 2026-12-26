@@ -104,6 +104,23 @@ impl DiskService {
     }
 }
 
+/// How a volume (free, total) ranks for the pressure monitor: its level, then how full it is.
+pub fn disk_rank(
+    value: (u64, u64),
+    settings: &goat2_host_kit::pressure::Settings,
+) -> (goat2_host_kit::pressure::Level, u64) {
+    let sample = goat2_host_kit::pressure::Sample {
+        disk_available_bytes: Some(value.0),
+        disk_total_bytes: Some(value.1),
+        ..Default::default()
+    };
+    (
+        goat2_host_kit::pressure::classify(&sample, settings, 1.0).0,
+        u64::MAX
+            - ((value.0 as u128 * u64::MAX as u128 / value.1 as u128).min(u64::MAX as u128) as u64),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

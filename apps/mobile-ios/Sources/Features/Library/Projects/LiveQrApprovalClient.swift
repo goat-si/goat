@@ -109,7 +109,7 @@ public final class LiveQrApprovalClient: QrApprovalClient, @unchecked Sendable {
         let (status, raw) = try await penTransport(hostID, "POST", "/api/account/phone/bind-sign-key", body)
         let parsed = LiveGoatCoreClientProjections.parseJSONObject(raw)
         guard (200..<300).contains(status) else {
-            throw Self.parseServerError(status: status, parsed: parsed, fallback: "Approval key binding failed (\(status)).")
+            throw Self.parseServerError(status: status, parsed: parsed, fallback: GoatL10n.sourceText("Approval key binding failed (\(status))."))
         }
         let state = (parsed?["state"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return state == "already_bound_same_key" ? .alreadyBoundSameKey : .pendingOwnerConfirmation
@@ -126,7 +126,7 @@ public final class LiveQrApprovalClient: QrApprovalClient, @unchecked Sendable {
         }
         let ctx = try await phoneContext(targetHostID)
         guard !ctx.accountID.isEmpty else {
-            throw QrApprovalServerError(status: 400, code: "missing_account_id", message: "Sign in to your GOAT account on this computer first.")
+            throw QrApprovalServerError(status: 400, code: "missing_account_id", message: GoatL10n.sourceText("Sign in to your GOAT account on this computer first."))
         }
         let body: [String: Any] = [
             "requestId": payload.requestId,
@@ -138,7 +138,7 @@ public final class LiveQrApprovalClient: QrApprovalClient, @unchecked Sendable {
         let (status, raw) = try await penTransport(targetHostID, "POST", "/api/account/qr/mesh-join/inspect", body)
         let parsed = LiveGoatCoreClientProjections.parseJSONObject(raw)
         guard (200..<300).contains(status) else {
-            throw Self.parseServerError(status: status, parsed: parsed, fallback: "Mesh join inspect failed (\(status)).")
+            throw Self.parseServerError(status: status, parsed: parsed, fallback: GoatL10n.sourceText("Mesh join inspect failed (\(status))."))
         }
         guard let rec = parsed,
               let signPubStr = Self.nonEmpty(rec["newDeviceSignPub"]),
@@ -148,7 +148,7 @@ public final class LiveQrApprovalClient: QrApprovalClient, @unchecked Sendable {
               let noisePub = QrApprovalCrypto.decodeBase64URL(noisePubStr),
               signPub.count == 32,
               noisePub.count == 32 else {
-            throw QrApprovalServerError(status: status, code: "incomplete_inspect_metadata", message: "Host returned incomplete device keys or fingerprint.")
+            throw QrApprovalServerError(status: status, code: "incomplete_inspect_metadata", message: GoatL10n.sourceText("Host returned incomplete device keys or fingerprint."))
         }
         guard QrApprovalCrypto.verifyPubKeyHash(
             signPubBase64URL: signPubStr,
@@ -222,7 +222,7 @@ public final class LiveQrApprovalClient: QrApprovalClient, @unchecked Sendable {
         let (status, raw) = try await penTransport(hostID, "POST", "/api/account/qr/mesh-join/approve", body)
         let parsed = LiveGoatCoreClientProjections.parseJSONObject(raw)
         guard (200..<300).contains(status) else {
-            throw Self.parseServerError(status: status, parsed: parsed, fallback: "Mesh join approval failed (\(status)).")
+            throw Self.parseServerError(status: status, parsed: parsed, fallback: GoatL10n.sourceText("Mesh join approval failed (\(status))."))
         }
     }
 
@@ -243,10 +243,10 @@ public final class LiveQrApprovalClient: QrApprovalClient, @unchecked Sendable {
         let (status, raw) = try await externalTransport(url, body)
         let parsed = LiveGoatCoreClientProjections.parseJSONObject(raw)
         guard (200..<300).contains(status) else {
-            throw Self.parseServerError(status: status, parsed: parsed, fallback: "Temporary web QR inspect failed (\(status)).")
+            throw Self.parseServerError(status: status, parsed: parsed, fallback: GoatL10n.sourceText("Temporary web QR inspect failed (\(status))."))
         }
         guard let rec = parsed else {
-            throw QrApprovalServerError(status: status, code: "malformed_response", message: "Malformed inspect response.")
+            throw QrApprovalServerError(status: status, code: "malformed_response", message: GoatL10n.sourceText("Malformed inspect response."))
         }
         let origin = Self.nonEmpty(rec["origin"]) ?? payload.origin
         let originCheck = validateTempWebOrigin(origin, options: QrTempWebOriginOptions(allowLoopbackForTests: allowLoopbackOriginForTests))
@@ -344,7 +344,7 @@ public final class LiveQrApprovalClient: QrApprovalClient, @unchecked Sendable {
         let (status, raw) = try await externalTransport(url, body)
         let parsed = LiveGoatCoreClientProjections.parseJSONObject(raw)
         guard (200..<300).contains(status) else {
-            throw Self.parseServerError(status: status, parsed: parsed, fallback: "Temporary web login approval failed (\(status)).")
+            throw Self.parseServerError(status: status, parsed: parsed, fallback: GoatL10n.sourceText("Temporary web login approval failed (\(status))."))
         }
     }
 
@@ -418,7 +418,7 @@ extension LiveGoatCoreClient: GoatQrApprovalProviding {
                     throw QrApprovalServerError(
                         status: 400,
                         code: "missing_phone_id",
-                        message: "Phone ID for this computer is not recorded yet. Connect to the computer once and retry."
+                        message: GoatL10n.sourceText("Phone ID for this computer is not recorded yet. Connect to the computer once and retry.")
                     )
                 }
                 let phoneIdentity = try LiveGoatCoreClientPairing.loadPhoneIdentity(
@@ -432,7 +432,7 @@ extension LiveGoatCoreClient: GoatQrApprovalProviding {
                     throw QrApprovalServerError(
                         status: 500,
                         code: "invalid_phone_identity",
-                        message: "This phone's pairing public key is invalid."
+                        message: GoatL10n.sourceText("This phone's pairing public key is invalid.")
                     )
                 }
                 var accountID = self.presenceAndPush.pushTarget(for: envID)?.accountID ?? ""
@@ -475,14 +475,14 @@ extension LiveGoatCoreClient: GoatQrApprovalProviding {
                     throw QrApprovalServerError(
                         status: 400,
                         code: "missing_account_id",
-                        message: "Sign in to your GOAT account on this computer first."
+                        message: GoatL10n.sourceText("Sign in to your GOAT account on this computer first.")
                     )
                 }
                 guard !meshID.isEmpty else {
                     throw QrApprovalServerError(
                         status: 400,
                         code: "missing_mesh_id",
-                        message: "This computer's mesh ID is unavailable. Reconnect and retry."
+                        message: GoatL10n.sourceText("This computer's mesh ID is unavailable. Reconnect and retry.")
                     )
                 }
                 return (

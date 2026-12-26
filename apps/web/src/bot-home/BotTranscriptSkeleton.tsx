@@ -8,8 +8,8 @@ import type { ThreadView } from "../host/store.ts";
 import * as P from "../paper/parts.tsx";
 import { useBotHomeCopy } from "./copy.ts";
 
-/** The last messages of a chat, at the end of the column where the real ones stand: the person's in a bubble, the bot's as
- * lines of text (DESIGN.md 3.4). */
+/** The last messages of a chat, at the end of the column where the real ones stand: the person's in a filled bubble, the
+ * bot's as lines of text in an outlined one (DESIGN.md 3.4). */
 const TRANSCRIPT_MESSAGES: ReadonlyArray<{ readonly bubble: string } | { readonly lines: readonly string[] }> = [
   { bubble: "28%" },
   { lines: ["78%", "72%", "46%"] },

@@ -432,7 +432,7 @@ pub fn code_mode_skill_pointer(skill_path: Option<&Path>) -> String {
 /// Compact browser core section for GOAT 2's live `goat_screen_run` browser API (< 4,000 bytes).
 pub fn browser_skill_core(_listed: impl Fn(&str) -> bool) -> String {
     "<browser>\n\
-Web: `screen.tab()`/`screen.openTab()` in `goat_screen_run` (prefer API/CLI); other browsers only if named or failed twice. `tab.read()` for text, `tab.observe()` for refs. Verdicts: `confirmed`; `unverifiable` (observe, never resend); `refused` (dismiss, re-observe). Claim unclaimed user tabs; secrets only via `tab.fillSecret`/`tab.fillLogin`.\n\
+Use `screen.tab()` in `goat_screen_run` for all page renders (local HTML, dev servers, responsive QA, screenshots). Launch Chrome/Chromium/Playwright/Puppeteer only on explicit request or required project tests. Repeat in child briefs. Never use temp HOME on macOS. `tab.read()`/`tab.observe()`. Secrets only via `tab.fillSecret`/`tab.fillLogin`.\n\
 </browser>"
         .to_owned()
 }

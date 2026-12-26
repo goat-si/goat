@@ -8,16 +8,24 @@ enum GoatUnattachedState: Sendable, Equatable {
     case decisionInbox
 
     var title: String {
+        title(locale: GoatL10n.activeLocale)
+    }
+
+    func title(locale: Locale) -> String {
         switch self {
-        case .goatBot: "GOAT Bot isn't available yet"
-        case .decisionInbox: "Decisions aren't available yet"
+        case .goatBot: GoatL10n.sourceText("GOAT Bot isn't available yet", locale: locale)
+        case .decisionInbox: GoatL10n.sourceText("Decisions aren't available yet", locale: locale)
         }
     }
 
     var message: String {
+        message(locale: GoatL10n.activeLocale)
+    }
+
+    func message(locale: Locale) -> String {
         switch self {
-        case .goatBot: "This version of the app can't reach GOAT Bot on your computer yet."
-        case .decisionInbox: "This version of the app can't read decisions from your computer yet."
+        case .goatBot: GoatL10n.sourceText("This version of the app can't reach GOAT Bot on your computer yet.", locale: locale)
+        case .decisionInbox: GoatL10n.sourceText("This version of the app can't read decisions from your computer yet.", locale: locale)
         }
     }
 
@@ -31,6 +39,7 @@ enum GoatUnattachedState: Sendable, Equatable {
 
 struct GoatUnattachedStateView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let state: GoatUnattachedState
 
     var body: some View {
@@ -39,11 +48,11 @@ struct GoatUnattachedStateView: View {
                 .font(.system(size: 28, weight: .regular))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .accessibilityHidden(true)
-            Text(state.title)
+            Text(state.title(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 .font(.headline)
                 .foregroundStyle(palette.foreground.color)
                 .multilineTextAlignment(.center)
-            Text(state.message)
+            Text(state.message(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)

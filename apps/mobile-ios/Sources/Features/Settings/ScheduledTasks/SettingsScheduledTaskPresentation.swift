@@ -118,6 +118,13 @@ enum ScheduledTaskPresentation {
         return weekdayItems.filter { selected.contains($0.index) }.map(\.shortLabel).joined(separator: ", ")
     }
 
+    /// The phone's own formats, or those of the app's language when the person chose another one, so a weekday and the
+    /// sentence around it are in one language.
+    private static var formatLocale: Locale {
+        let app = GoatL10n.activeLocale
+        return Locale.current.language.languageCode == app.language.languageCode ? .current : app
+    }
+
     static func formatTimeOfDay(_ time: String) -> String {
         let pieces = time.split(separator: ":").compactMap { Int($0) }
         guard pieces.count == 2 else { return time }
@@ -127,6 +134,7 @@ enum ScheduledTaskPresentation {
             return time
         }
         let formatter = DateFormatter()
+        formatter.locale = formatLocale
         formatter.timeZone = calendar.timeZone
         formatter.setLocalizedDateFormatFromTemplate("jm")
         return formatter.string(from: date)
@@ -194,9 +202,14 @@ enum ScheduledTaskPresentation {
             if isMinute { return count == 1 ? GoatL10n.sourceText("Next run in 1 minute") : GoatL10n.sourceText("Next run in \(count) minutes") }
             return count == 1 ? GoatL10n.sourceText("Next run in 1 hour") : GoatL10n.sourceText("Next run in \(count) hours")
         }
-        let time = DateFormatter.localizedString(from: next, dateStyle: .none, timeStyle: .short)
+        let timeFormatter = DateFormatter()
+        timeFormatter.locale = formatLocale
+        timeFormatter.dateStyle = .none
+        timeFormatter.timeStyle = .short
+        let time = timeFormatter.string(from: next)
         if days == 1 { return GoatL10n.sourceText("Next run tomorrow at \(time)") }
         let formatter = DateFormatter()
+        formatter.locale = formatLocale
         if days <= 7 { formatter.setLocalizedDateFormatFromTemplate("EEEE"); return GoatL10n.sourceText("Next run next \(formatter.string(from: next)) at \(time)") }
         formatter.setLocalizedDateFormatFromTemplate(calendar.component(.year, from: now) == calendar.component(.year, from: next) ? "MMM d" : "MMM d y")
         return GoatL10n.sourceText("Next run \(formatter.string(from: next)) at \(time)")

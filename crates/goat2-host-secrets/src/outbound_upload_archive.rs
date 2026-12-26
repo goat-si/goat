@@ -23,29 +23,37 @@ use goat2_secret_redaction::SecretMatchScope;
 use zip::CompressionMethod;
 
 use crate::outbound_upload_binary::{detect_compiled_binary, has_zip_magic, read_u16};
+use crate::outbound_upload_compressed::{
+    detect_uninspectable_compressed_magic, inspect_embedded_compressed_containers,
+    try_inspect_gzip, try_inspect_tar, unsupported_compressed_magic_violation,
+};
 use crate::outbound_upload_guard::{
     ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED, OutboundUploadFindingKind, OutboundUploadLocation,
-    OutboundUploadViolation, is_sensitive_segments, normalized_segments, scan_bytes_in_scope,
+    OutboundUploadViolation, scan_bytes_in_scope,
+};
+use crate::outbound_upload_path::{
+    detect_archive_goat_data_roots, is_sensitive_segments, is_sensitive_under_archive_roots,
+    is_uninspectable_compressed_segments, normalized_segments,
 };
 use crate::outbound_upload_zip_meta::{
-    find_apk_signing_block_start, inspect_central_directory, is_valid_zip64_eocd_metadata,
+    find_apk_signing_block, inspect_central_directory, is_valid_zip64_eocd_metadata,
     locate_eocd_and_cd, tail_has_eocd,
 };
 
-/// Maximum nested archive depth (e.g. APK -> JAR -> nested ZIP). Deeper archives fail closed.
-const MAX_ARCHIVE_DEPTH: usize = 3;
-/// Maximum number of entries in a single ZIP archive before failing closed.
-const MAX_ARCHIVE_ENTRIES: usize = 32_768;
+/// Maximum nested archive depth (e.g. TAR.GZ -> APK -> JAR -> nested ZIP). Deeper archives fail closed.
+pub(crate) const MAX_ARCHIVE_DEPTH: usize = 5;
+/// Maximum number of entries in a single archive before failing closed.
+pub(crate) const MAX_ARCHIVE_ENTRIES: usize = 32_768;
 /// Maximum decompressed size of a single archive member (128 MiB).
 pub(crate) const MAX_ARCHIVE_MEMBER_BYTES: u64 = 128 * 1024 * 1024;
 /// Maximum total decompressed bytes across an archive and its nested members (512 MiB).
-const MAX_ARCHIVE_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+pub(crate) const MAX_ARCHIVE_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 /// Maximum compression ratio allowed once a member exceeds `RATIO_GUARD_MIN_BYTES`.
-const MAX_COMPRESSION_RATIO: u64 = 100;
+pub(crate) const MAX_COMPRESSION_RATIO: u64 = 100;
 /// Minimum decompressed member size before enforcing the compression-ratio bomb check (1 MiB).
-const RATIO_GUARD_MIN_BYTES: u64 = 1024 * 1024;
+pub(crate) const RATIO_GUARD_MIN_BYTES: u64 = 1024 * 1024;
 /// Maximum pre-allocated buffer size when decompressing an archive member.
-const INITIAL_MEMBER_CAP: usize = 64 * 1024;
+pub(crate) const INITIAL_MEMBER_CAP: usize = 64 * 1024;
 
 pub(crate) fn archive_violation(
     kind: OutboundUploadFindingKind,
@@ -185,6 +193,7 @@ pub(crate) fn try_inspect_zip<R: Read + Seek>(
     let archive_offset = archive.offset();
     let entry_count = archive.len();
     let mut entry_metas: Vec<EntryMeta> = Vec::with_capacity(entry_count);
+    let mut member_segments_all: Vec<(String, Vec<String>)> = Vec::with_capacity(entry_count);
 
     for idx in 0..entry_count {
         let (
@@ -334,6 +343,15 @@ pub(crate) fn try_inspect_zip<R: Read + Seek>(
                 "archive member path matches a protected secret or credential file",
             ));
         }
+        if is_uninspectable_compressed_segments(&segments) {
+            return Err(archive_violation(
+                OutboundUploadFindingKind::SensitivePath,
+                "unsupported_compressed_archive",
+                Some(member_label),
+                "archive member carries an uninspectable compressed archive extension",
+            ));
+        }
+        member_segments_all.push((member_label.clone(), segments));
 
         if encrypted {
             return Err(archive_violation(
@@ -383,6 +401,7 @@ pub(crate) fn try_inspect_zip<R: Read + Seek>(
                 compressed_size,
                 expected_crc,
                 &member_label,
+                depth,
                 total_decompressed,
             )?
         } else {
@@ -411,12 +430,30 @@ pub(crate) fn try_inspect_zip<R: Read + Seek>(
         )?;
     }
 
+    // If the archive as a whole contains a GOAT data-folder root (e.g. `custom-data/store.lock` +
+    // `custom-data/generation`, or `host.json` + `pen/`), fail closed on ANY sensitive immediate
+    // child under that root (including unlisted filenames inside `pen/` or `mesh/`).
+    let seg_only: Vec<Vec<String>> = member_segments_all.iter().map(|(_, s)| s.clone()).collect();
+    let archive_roots = detect_archive_goat_data_roots(&seg_only);
+    if !archive_roots.is_empty() {
+        for (label, segs) in &member_segments_all {
+            if is_sensitive_under_archive_roots(segs, &archive_roots) {
+                return Err(archive_violation(
+                    OutboundUploadFindingKind::SensitivePath,
+                    "sensitive_path",
+                    Some(label.clone()),
+                    "archive member lies inside a protected GOAT data-folder store",
+                ));
+            }
+        }
+    }
+
     let mut reader = archive.into_inner();
 
     if archive_offset > 0 {
         let prefix = read_range(&mut reader, 0, archive_offset, parent_archive)?;
         let label = join_member(parent_archive, "<archive-prefix>");
-        scan_bytes_in_scope(&prefix, SecretMatchScope::AllText, Some(&label), 0, true)?;
+        inspect_payload_bytes(&prefix, Some(&label), depth + 1, total_decompressed)?;
     }
 
     let (cd_offset, cd_end, eocd_pos, eocd_end) = locate_eocd_and_cd(
@@ -450,7 +487,7 @@ pub(crate) fn try_inspect_zip<R: Read + Seek>(
             }
             let gap = read_range(&mut reader, cursor, meta.header_start, parent_archive)?;
             let label = join_member(parent_archive, "<archive-gap>");
-            scan_bytes_in_scope(&gap, SecretMatchScope::AllText, Some(&label), cursor, true)?;
+            inspect_payload_bytes(&gap, Some(&label), depth + 1, total_decompressed)?;
         }
 
         let lfh = read_range(
@@ -482,14 +519,33 @@ pub(crate) fn try_inspect_zip<R: Read + Seek>(
             ));
         }
         if local_name_len > 0 {
+            let local_name_bytes = &lfh[30..30 + local_name_len];
             let label = format!("{}#local-name", meta.member_label);
             scan_bytes_in_scope(
-                &lfh[30..30 + local_name_len],
+                local_name_bytes,
                 SecretMatchScope::AllText,
                 Some(&label),
                 meta.header_start + 30,
                 true,
             )?;
+            let local_name_str = String::from_utf8_lossy(local_name_bytes);
+            let local_segs = normalized_segments(Path::new(local_name_str.as_ref()));
+            if is_sensitive_segments(&local_segs) {
+                return Err(archive_violation(
+                    OutboundUploadFindingKind::SensitivePath,
+                    "sensitive_path",
+                    Some(label),
+                    "archive local header name matches a protected secret or credential file",
+                ));
+            }
+            if is_uninspectable_compressed_segments(&local_segs) {
+                return Err(archive_violation(
+                    OutboundUploadFindingKind::SensitivePath,
+                    "unsupported_compressed_archive",
+                    Some(label),
+                    "archive local header name carries an uninspectable compressed archive extension",
+                ));
+            }
         }
         if local_extra_len > 0 {
             let extra_start = 30 + local_name_len;
@@ -518,17 +574,28 @@ pub(crate) fn try_inspect_zip<R: Read + Seek>(
     if cd_offset > cursor {
         let gap = read_range(&mut reader, cursor, cd_offset, parent_archive)?;
         let label = join_member(parent_archive, "<archive-gap>");
-        if let Some(sig_start) = find_apk_signing_block_start(&gap) {
+        if let Some((sig_start, pair_value_ranges)) = find_apk_signing_block(&gap) {
             if sig_start > 0 {
-                scan_bytes_in_scope(
+                inspect_payload_bytes(
                     &gap[..sig_start],
-                    SecretMatchScope::AllText,
                     Some(&label),
-                    cursor,
-                    true,
+                    depth + 1,
+                    total_decompressed,
                 )?;
             }
             let sig_label = join_member(parent_archive, "<apk-signing-block>");
+            // Never allow compressed/archive containers to smuggle secrets inside a spoofed
+            // known-ID APK Signing Block pair value (at offset 0 or after an arbitrary prefix)
+            // before applying HighConfidenceOnly scanning.
+            for (val_start, val_end) in pair_value_ranges {
+                let val = &gap[val_start..val_end];
+                inspect_embedded_compressed_containers(
+                    val,
+                    Some(&sig_label),
+                    depth + 1,
+                    total_decompressed,
+                )?;
+            }
             scan_bytes_in_scope(
                 &gap[sig_start..],
                 SecretMatchScope::HighConfidenceOnly,
@@ -537,36 +604,32 @@ pub(crate) fn try_inspect_zip<R: Read + Seek>(
                 false,
             )?;
         } else {
-            scan_bytes_in_scope(&gap, SecretMatchScope::AllText, Some(&label), cursor, true)?;
+            inspect_payload_bytes(&gap, Some(&label), depth + 1, total_decompressed)?;
         }
     }
 
-    inspect_central_directory(&mut reader, cd_offset, cd_end, entry_count, parent_archive)?;
+    inspect_central_directory(
+        &mut reader,
+        cd_offset,
+        cd_end,
+        entry_count,
+        parent_archive,
+        depth,
+        total_decompressed,
+    )?;
 
     if eocd_pos > cd_end {
         let post_cd = read_range(&mut reader, cd_end, eocd_pos, parent_archive)?;
         if !is_valid_zip64_eocd_metadata(&post_cd, cd_end, archive_offset) {
             let label = join_member(parent_archive, "<archive-gap>");
-            scan_bytes_in_scope(
-                &post_cd,
-                SecretMatchScope::AllText,
-                Some(&label),
-                cd_end,
-                true,
-            )?;
+            inspect_payload_bytes(&post_cd, Some(&label), depth + 1, total_decompressed)?;
         }
     }
 
     if eocd_end < total_len {
         let trailing = read_range(&mut reader, eocd_end, total_len, parent_archive)?;
         let label = join_member(parent_archive, "<archive-trailing>");
-        scan_bytes_in_scope(
-            &trailing,
-            SecretMatchScope::AllText,
-            Some(&label),
-            eocd_end,
-            true,
-        )?;
+        inspect_payload_bytes(&trailing, Some(&label), depth + 1, total_decompressed)?;
     }
 
     Ok(true)
@@ -578,6 +641,7 @@ fn decompress_deflate_strict(
     compressed_size: u64,
     expected_crc: u32,
     member_label: &str,
+    depth: usize,
     total_decompressed: &mut u64,
 ) -> Result<Vec<u8>, OutboundUploadViolation> {
     let mut decoder = DeflateDecoder::new(compressed);
@@ -630,13 +694,11 @@ fn decompress_deflate_strict(
     let trailing_slack = decoder.into_inner();
     if !trailing_slack.is_empty() {
         let slack_label = format!("{member_label}#deflate-slack");
-        let consumed = compressed.len().saturating_sub(trailing_slack.len()) as u64;
-        scan_bytes_in_scope(
+        inspect_payload_bytes(
             trailing_slack,
-            SecretMatchScope::AllText,
             Some(&slack_label),
-            consumed,
-            true,
+            depth + 1,
+            total_decompressed,
         )?;
     }
 
@@ -697,6 +759,12 @@ pub(crate) fn inspect_payload_bytes(
     if bytes.is_empty() {
         return Ok(());
     }
+    if let Some(format) = detect_uninspectable_compressed_magic(bytes) {
+        return Err(unsupported_compressed_magic_violation(
+            format,
+            archive_member,
+        ));
+    }
     if try_inspect_zip(
         std::io::Cursor::new(bytes),
         bytes.len() as u64,
@@ -706,16 +774,29 @@ pub(crate) fn inspect_payload_bytes(
     )? {
         return Ok(());
     }
+    if try_inspect_gzip(bytes, archive_member, depth, total_decompressed)? {
+        return Ok(());
+    }
+    if try_inspect_tar(bytes, archive_member, depth, total_decompressed)? {
+        return Ok(());
+    }
     if let Some(layout) = detect_compiled_binary(bytes) {
+        if depth >= MAX_ARCHIVE_DEPTH {
+            return Err(archive_violation(
+                OutboundUploadFindingKind::SensitivePath,
+                "archive_depth_exceeded",
+                archive_member.map(str::to_owned),
+                "nested binary/archive depth limit exceeded",
+            ));
+        }
         let mut cursor = 0usize;
         for (start, end) in layout.binary_ranges {
             if start > cursor {
-                scan_bytes_in_scope(
+                inspect_payload_bytes(
                     &bytes[cursor..start],
-                    SecretMatchScope::AllText,
                     archive_member,
-                    cursor as u64,
-                    true,
+                    depth + 1,
+                    total_decompressed,
                 )?;
             }
             scan_bytes_in_scope(
@@ -728,12 +809,11 @@ pub(crate) fn inspect_payload_bytes(
             cursor = end;
         }
         if cursor < bytes.len() {
-            scan_bytes_in_scope(
+            inspect_payload_bytes(
                 &bytes[cursor..],
-                SecretMatchScope::AllText,
                 archive_member,
-                cursor as u64,
-                true,
+                depth + 1,
+                total_decompressed,
             )?;
         }
         return Ok(());

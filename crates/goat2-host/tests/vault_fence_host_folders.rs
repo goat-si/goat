@@ -36,7 +36,7 @@ fn fence(home: &Path) -> Arc<VaultFence> {
         env: HostEnv {
             home: Some(home.to_path_buf()),
             missing_names_stay_open: !cfg!(target_os = "macos"),
-            host_folders: Some(goat2_engine_api::vault_fence::open_host_folders),
+            host_folders: Some(goat2_host_projects::vault_fence::HostFolders::OF_THIS_PROCESS),
             ..HostEnv::default()
         },
         host_program: Some(install.join("goat2-host")),

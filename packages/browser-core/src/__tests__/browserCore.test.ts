@@ -42,14 +42,14 @@ function collectTsFiles(dir: string): string[] {
 }
 
 describe("@goat2/browser-core", () => {
-  it("keeps 100% SHA-256 byte parity across all 15 direct_cdp/js page scripts", () => {
+  it("keeps 100% SHA-256 byte parity across all direct_cdp/js page scripts", () => {
     const srcFiles = readdirSync(pageScriptsDir)
       .filter((f) => f.endsWith(".js"))
       .sort();
     const rustFiles = readdirSync(rustJsDir)
       .filter((f) => f.endsWith(".js"))
       .sort();
-    expect(srcFiles).toHaveLength(15);
+    expect(srcFiles).toHaveLength(20);
     expect(srcFiles).toEqual(rustFiles);
     for (const file of srcFiles) {
       expect(sha256(readFileSync(join(pageScriptsDir, file)))).toBe(

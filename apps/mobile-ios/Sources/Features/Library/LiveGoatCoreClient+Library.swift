@@ -39,7 +39,7 @@ extension LiveGoatCoreClient: GoatLibraryClientProtocol {
         } catch {
             // If no explicit bot ID was supplied and the fallback main ID ("goat") returned not-found
             // on a legacy host whose main bot is named "main", retry once with "main".
-            let lower = error.localizedDescription.lowercased()
+            let lower = error.englishDescription.lowercased()
             if explicit.isEmpty, primaryID == "goat",
                lower.contains("not found") || lower.contains("botnotfound") || lower.contains("unknown bot") {
                 return try await listBotNotes(environmentID: machineID, botID: "main")

@@ -192,6 +192,64 @@ fn a_legacy_spool_is_converted_once_and_keeps_its_slots() {
 }
 
 #[test]
+fn clear_and_conditional_clear_reclaim_sender_slot_and_preserve_other_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(DB_NAME);
+    assert!(!Store::exists(dir.path()));
+    let large = vec![5; 64 * CHUNK];
+    let replica = vec![9; CHUNK + 17];
+    let mut db = Store::open(dir.path()).unwrap();
+    assert!(Store::exists(dir.path()));
+    db.save("sender", "op-1", b"meta", &large).unwrap();
+    db.save("replica", "rep-1", b"meta", &replica).unwrap();
+    let full = std::fs::metadata(&path).unwrap().len();
+    assert!(full >= large.len() as u64);
+
+    // Keeping matching op leaves sender untouched and returns Kept.
+    assert_eq!(
+        db.clear_if_not_op("sender", Some("op-1")).unwrap(),
+        ClearOutcome::Kept
+    );
+    assert_eq!(db.load("sender", "op-1").unwrap().1, large);
+
+    // Mismatched expected_op also keeps sender untouched.
+    assert_eq!(
+        db.clear_if_op("sender", "op-other").unwrap(),
+        ClearOutcome::Kept
+    );
+    assert_eq!(db.load("sender", "op-1").unwrap().1, large);
+
+    // Matching expected_op clears sender, shrinks the file via incremental reclaim, and keeps replica.
+    assert_eq!(
+        db.clear_if_op("sender", "op-1").unwrap(),
+        ClearOutcome::Cleared
+    );
+    assert!(db.meta("sender", "op-1").unwrap().is_none());
+    assert_eq!(db.load("replica", "rep-1").unwrap().1, replica);
+    let shrunk = std::fs::metadata(&path).unwrap().len();
+    assert!(
+        shrunk < full / 4,
+        "expected spool to shrink below 25% of {full}, got {shrunk}"
+    );
+
+    // Second clear reports Absent with zero writes.
+    assert_eq!(
+        db.clear_if_not_op("sender", None).unwrap(),
+        ClearOutcome::Absent
+    );
+    assert!(!db.clear("sender").unwrap());
+
+    // Saving again and clearing with clear_if_not_op(different) clears and shrinks again.
+    db.save("sender", "op-2", b"meta", &large).unwrap();
+    assert_eq!(
+        db.clear_if_not_op("sender", Some("op-3")).unwrap(),
+        ClearOutcome::Cleared
+    );
+    assert!(std::fs::metadata(&path).unwrap().len() < full / 4);
+    assert_eq!(db.load("replica", "rep-1").unwrap().1, replica);
+}
+
+#[test]
 fn wal_mode_restores_full_sync_after_non_final_chunks_and_checkpoints_on_completion() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = Store::open(dir.path()).unwrap();

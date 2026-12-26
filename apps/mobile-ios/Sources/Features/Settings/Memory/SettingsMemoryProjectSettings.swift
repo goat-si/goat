@@ -37,12 +37,12 @@ public final class SettingsMemoryProjectSettingsViewModel {
 
     public var statusLabel: String {
         if case .explicit = binding?.projectKey {
-            return "Using a shared project binding"
+            return GoatL10n.sourceText("Using a shared project binding")
         }
         if binding?.repositoryKey != nil {
-            return "Using the repository binding"
+            return GoatL10n.sourceText("Using the repository binding")
         }
-        return "No repository binding available"
+        return GoatL10n.sourceText("No repository binding available")
     }
 
     public func load() async {
@@ -60,7 +60,7 @@ public final class SettingsMemoryProjectSettingsViewModel {
             guard token == generation else { return }
             binding = nil
             onBinding(nil)
-            notice = "Project binding unavailable. Review the latest binding before changing it."
+            notice = GoatL10n.sourceText("Project binding unavailable. Review the latest binding before changing it.")
         }
     }
 
@@ -83,11 +83,11 @@ public final class SettingsMemoryProjectSettingsViewModel {
             if case .explicit(let sharedID) = other.projectKey {
                 await save(action: .setExplicit(sharedProjectId: sharedID))
             } else {
-                notice = "That project has no shared binding. Create a shared binding there first, then select it here."
+                notice = GoatL10n.sourceText("That project has no shared binding. Create a shared binding there first, then select it here.")
             }
         } catch {
             guard token == generation else { return }
-            notice = "That project has no shared binding. Create a shared binding there first, then select it here."
+            notice = GoatL10n.sourceText("That project has no shared binding. Create a shared binding there first, then select it here.")
         }
     }
 
@@ -102,7 +102,7 @@ public final class SettingsMemoryProjectSettingsViewModel {
             try await beforeChange()
         } catch {
             if token == generation {
-                notice = "Could not retire the previous import. Reopen Settings before changing the binding."
+                notice = GoatL10n.sourceText("Could not retire the previous import. Reopen Settings before changing the binding.")
             }
             return
         }
@@ -121,12 +121,12 @@ public final class SettingsMemoryProjectSettingsViewModel {
             guard token == generation else { return }
             binding = result.binding
             onBinding(result.binding)
-            notice = "Project binding updated for future memories. Existing scopes stay unchanged."
+            notice = GoatL10n.sourceText("Project binding updated for future memories. Existing scopes stay unchanged.")
         } catch {
             guard token == generation else { return }
             binding = nil
             onBinding(nil)
-            notice = "Project binding changed or could not be saved. Review the latest binding before trying again."
+            notice = GoatL10n.sourceText("Project binding changed or could not be saved. Review the latest binding before trying again.")
         }
     }
 }
@@ -141,21 +141,21 @@ public struct SettingsMemoryProjectSettingsView: View {
     }
 
     public var body: some View {
-        Section("Project memory binding") {
+        Section(GoatL10n.sourceText("Project memory binding")) {
             SettingsMemoryInlineCopy(model.statusLabel)
-            SettingsMemoryActionRow(label: "Create shared project binding", symbol: "link", disabled: !model.allowed || model.binding == nil || model.busy) {
+            SettingsMemoryActionRow(label: GoatL10n.sourceText("Create shared project binding"), symbol: "link", disabled: !model.allowed || model.binding == nil || model.busy) {
                 Task { await model.saveExplicit() }
             }
             SettingsMemoryProjectPickerView(
                 model: pickerModel,
-                label: "Choose shared binding project…",
-                candidateLabel: "Use shared binding from ",
+                label: GoatL10n.sourceText("Choose shared binding project…"),
+                candidateLabel: { GoatL10n.sourceText("Use shared binding from \($0)") },
                 disabled: !model.allowed || model.binding == nil || model.busy
             )
-            SettingsMemoryActionRow(label: "Use repository binding", symbol: "folder", disabled: !model.allowed || model.binding == nil || model.busy) {
+            SettingsMemoryActionRow(label: GoatL10n.sourceText("Use repository binding"), symbol: "folder", disabled: !model.allowed || model.binding == nil || model.busy) {
                 Task { await model.saveUseRepository() }
             }
-            SettingsMemoryActionRow(label: "Review latest project binding", symbol: "arrow.clockwise", disabled: model.busy) {
+            SettingsMemoryActionRow(label: GoatL10n.sourceText("Review latest project binding"), symbol: "arrow.clockwise", disabled: model.busy) {
                 Task { await model.load() }
             }
             if let notice = model.notice {

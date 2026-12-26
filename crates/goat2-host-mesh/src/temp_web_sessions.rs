@@ -13,7 +13,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -169,8 +168,6 @@ struct State {
     rev_counter: u64,
 }
 
-static TEMP_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
-
 impl State {
     fn prune(&mut self, now: i64) {
         self.active.retain(|_, s| !s.is_expired(now));
@@ -283,7 +280,9 @@ impl TemporaryWebSessions {
     }
 
     /// Persists the authoritative revocation snapshot while caller holds `self.state`.
-    /// Uses a unique `create_new(true)` temp file + `0600` mode + `sync_all` + atomic rename.
+    /// Uses `goat2_host_kit::durable_fs::write_file_atomic_with_mode` (`create_new(0o600)` ->
+    /// `write_all` -> durable file sync -> close -> durable atomic rename -> Unix parent-dir
+    /// fsync). Fails closed (`false`) on any I/O error.
     fn persist_locked(&self, st: &State) -> bool {
         let StoreMode::File(path) = &self.store else {
             return true;
@@ -298,31 +297,7 @@ impl TemporaryWebSessions {
             Ok(b) => b,
             Err(_) => return false,
         };
-        let seq = TEMP_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = parent.join(format!(
-            "temp-web-revocations.{}.{seq}.tmp",
-            std::process::id()
-        ));
-        let write_res = (|| -> std::io::Result<()> {
-            use std::io::Write as _;
-            let mut opts = std::fs::OpenOptions::new();
-            opts.create_new(true).write(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt as _;
-                opts.mode(0o600);
-            }
-            let mut f = opts.open(&tmp)?;
-            f.write_all(&payload)?;
-            f.sync_all()?;
-            std::fs::rename(&tmp, path)?;
-            Ok(())
-        })();
-        if write_res.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-            return false;
-        }
-        true
+        goat2_host_kit::durable_fs::write_file_atomic_with_mode(path, &payload, 0o600).is_ok()
     }
 
     /// Admits a temporary web session connection and emits a real-time alert on first connection.
@@ -798,5 +773,36 @@ mod tests {
         let _g = reloaded
             .connect_at(sample_adm("sess_post_revoke_new_01", t0), t0 + 2000)
             .expect("new session admitted after Pen ack");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn durable_revocation_write_sets_0600_mode_and_leaves_no_temp_files() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let t0 = now_ms();
+        let reg = TemporaryWebSessions::load(dir.path());
+        let outcome = reg.revoke_at("sess_durable_mode_01", t0);
+        assert!(outcome.saved);
+
+        let mesh_dir = dir.path().join("mesh");
+        let rev_path = mesh_dir.join(REVOCATIONS_FILE);
+        let mode = std::fs::metadata(&rev_path)
+            .expect("revocations file metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "revocations file must be mode 0600");
+
+        let entries: Vec<_> = std::fs::read_dir(&mesh_dir)
+            .expect("read mesh dir")
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            entries,
+            vec![REVOCATIONS_FILE.to_owned()],
+            "no stale temp files may remain after atomic durable persist"
+        );
     }
 }

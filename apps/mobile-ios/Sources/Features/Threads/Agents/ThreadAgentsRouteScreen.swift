@@ -15,7 +15,7 @@ public struct ThreadAgentsRouteScreen: View {
     }
 
     private var resolvedNavigationTitle: String {
-        GoatL10n.isKoreanLocale(effectiveLocale) ? "에이전트" : "Agents"
+        GoatL10n.sourceText("Agents", locale: effectiveLocale)
     }
 
     public init(ref: GoatThreadRef, client: any GoatCoreClientProtocol, navigator: GoatNavigator) {
@@ -44,13 +44,13 @@ public struct ThreadAgentsRouteScreen: View {
                 // RN tints the header with the foreground ink (tintColorClassName "accent-foreground").
                 Button { navigator.goBack() } label: { Image(systemName: "xmark") }
                     .tint(palette.foreground.color)
-                    .accessibilityLabel(GoatL10n.isKoreanLocale(effectiveLocale) ? "닫기" : "Close agents")
+                    .accessibilityLabel(GoatL10n.sourceText("Close agents", locale: effectiveLocale))
             }
         }
         .task(id: model.retryID) { await model.listen() }
         .sheet(item: $transcript) { ThreadSubagentTranscriptSheet(model: $0).environment(\.goatPalette, palette) }
         .alert(model.stopFailureTitle, isPresented: Binding(get: { model.stopFailure != nil }, set: { if !$0 { model.stopFailure = nil } })) {
-            Button("OK") { model.stopFailure = nil }
+            Button(GoatL10n.sourceText("OK", locale: effectiveLocale)) { model.stopFailure = nil }
         } message: { Text(model.stopFailure ?? "") }
     }
 
@@ -63,19 +63,18 @@ public struct ThreadAgentsRouteScreen: View {
     }
 
     @ViewBuilder private var content: some View {
-        let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
         switch model.state {
         case .loading:
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         case .empty:
-            Text(isKo ? "이 턴에 실행된 에이전트가 없습니다." : "No agents in this turn.")
+            Text(GoatL10n.sourceText("No agents in this turn.", locale: effectiveLocale))
                 .font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 24)
         case .failed(let message):
             VStack(spacing: 12) {
-                Text(isKo ? "에이전트를 불러올 수 없습니다" : "Could not load agents").font(.headline)
+                Text(GoatL10n.sourceText("Could not load agents", locale: effectiveLocale)).font(.headline)
                 Text(message).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
-                Button(isKo ? "다시 시도" : "Retry") { model.prepareRetry() }
+                Button(GoatL10n.sourceText("Retry", locale: effectiveLocale)) { model.prepareRetry() }
             }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         case .loaded:
             let turn = model.roster.flatMap { deriveAgentTurnRoster(runs: $0.runs, agents: $0.agents) }
@@ -117,7 +116,7 @@ public struct ThreadAgentsRouteScreen: View {
         let recordOpen: (() -> Void)? = agent.isReadOnlyNative && !agent.isWorkflow ? { transcript = model.transcript(for: agent) } : nil
         let ownHint = childOpen == nil && recordOpen != nil ? ThreadConversationL10n.agentOpens(effectiveLocale) : resolved.openHint
         return SubagentRowView(row: resolved.model, elapsed: resolved.elapsedLabel, metadata: resolved.metadata,
-            openHint: workflowOpen == nil ? ownHint : (workflowExpanded == true ? "Collapses the workflow" : "Opens the current phase"),
+            openHint: workflowOpen == nil ? ownHint : (workflowExpanded == true ? GoatL10n.sourceText("Collapses the workflow", locale: effectiveLocale) : GoatL10n.sourceText("Opens the current phase", locale: effectiveLocale)),
             onOpen: workflowOpen ?? childOpen ?? recordOpen, stop: stop, workflowExpanded: workflowExpanded,
             details: model.roster?.rowDetailsByAgentID[agent.id], providerDriver: agent.remoteHost == nil ? agent.driver : nil)
     }
@@ -146,7 +145,7 @@ public struct ThreadAgentsRouteScreen: View {
                 }
             }
             if let selected = selectedPhases[group.workflowID], let phase = group.phases.first(where: { $0.id == selected }) {
-                if phase.members.isEmpty { Text("No agents yet").font(.footnote).foregroundStyle(palette.foregroundMuted.color) }
+                if phase.members.isEmpty { Text(GoatL10n.sourceText("No agents yet", locale: effectiveLocale)).font(.footnote).foregroundStyle(palette.foregroundMuted.color) }
                 ForEach(phase.members) { member in
                     VStack(alignment: .leading, spacing: 0) {
                         row(member, now: now, allowStop: false)

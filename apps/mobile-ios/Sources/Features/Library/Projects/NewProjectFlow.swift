@@ -25,14 +25,13 @@ public enum NewProjectSubmitOutcome: Sendable, Equatable {
 
 public enum NewProjectCopy {
     // RN: apps/mobile/src/features/projects/AddProjectScreen.tsx:780, :794-796, :810-813, :867-869
-    public static let createdWithoutFirstCommit = "Created without a first commit"
+    public static var createdWithoutFirstCommit: String { GoatL10n.sourceText("Created without a first commit") }
     public static func couldNotCreateRepository(provider: String) -> String {
-        "Could not create the \(provider) repository"
+        GoatL10n.sourceText("Could not create the \(provider) repository")
     }
-    public static let notReachedYet =
-        "The project was created but has not reached this device yet. It will appear in the project list once the connection catches up."
+    public static var notReachedYet: String { GoatL10n.sourceText("The project was created but has not reached this device yet. It will appear in the project list once the connection catches up.") }
     public static func createPrivateRepository(provider: String) -> String {
-        "Create private repository on \(provider)"
+        GoatL10n.sourceText("Create private repository on \(provider)")
     }
     /// RN waitForProject timeout (AddProjectScreen.tsx:803).
     public static let waitForProjectTimeoutMs = 15_000

@@ -5,6 +5,56 @@ use super::*;
 use crate::cua::desktop::shot_delivery::capture_args;
 
 impl CuaAppEngine {
+    pub(super) fn invalidate_foreground_lease(&self, inner: &mut Inner, ctx: &AppCallCtx) {
+        inner
+            .foreground_window_leases
+            .retain(|(thread, run, _)| thread != &ctx.thread || run != &ctx.run_id);
+        if inner
+            .foreground_mark
+            .clear_if(|mark| mark.thread == ctx.thread && mark.run == ctx.run_id)
+        {
+            self.publish_activity();
+        }
+    }
+
+    pub(super) fn refusal_clears_foreground(value: &Value) -> bool {
+        let nested = value
+            .get("refusal")
+            .and_then(Value::as_object)
+            .and_then(|refusal| refusal.get("refusalCode").or_else(|| refusal.get("code")))
+            .and_then(Value::as_str);
+        matches!(
+            nested
+                .or_else(|| value.get("refusalCode").and_then(Value::as_str))
+                .or_else(|| driver_refusal_code(value)),
+            Some("window_not_key" | "panel_key_not_bound")
+        )
+    }
+
+    pub(super) fn result_names_sheet(value: &Value) -> bool {
+        let payload = crate::cua::desktop::driver_replies::driver_value(value)
+            .or_else(|| {
+                value
+                    .get("structuredContent")
+                    .filter(|structured| structured.is_object())
+            })
+            .or(Some(value));
+        let Some(payload) = payload else {
+            return false;
+        };
+        payload
+            .get("active_sheet")
+            .is_some_and(|sheet| !sheet.is_null())
+            || payload
+                .get("opened_surfaces")
+                .and_then(Value::as_array)
+                .is_some_and(|surfaces| {
+                    surfaces
+                        .iter()
+                        .any(|surface| surface.get("kind").and_then(Value::as_str) == Some("sheet"))
+                })
+    }
+
     pub(super) async fn input(
         &self,
         inner: &mut Inner,
@@ -62,15 +112,28 @@ impl CuaAppEngine {
         let mut foreground_granted = if wants_foreground || active_foreground_lease {
             let run_key = (ctx.thread.clone(), ctx.run_id.clone());
             // Explicit (non-full-access) foreground approval is relinquished for the rest of the
-            // run when `end_foreground` is called. In a person-started FullAccess turn,
-            // `end_foreground` releases the active foreground lease/focus hold without stripping
-            // the turn's ability to re-enter foreground on a later `bring_to_front`, while still
-            // respecting explicit user decline (`foreground_denied`), pause, stop, and plan mode.
+            // run when `end_foreground` is called. In a FullAccess run, whoever started it (owner
+            // 2026-12-26), `end_foreground` releases the active foreground lease/focus hold without
+            // stripping the run's ability to re-enter foreground on a later `bring_to_front`, while
+            // still respecting explicit user decline (`foreground_denied`), pause, stop, and plan mode.
             let explicit_foreground = !inner.foreground_ended.contains(&run_key)
                 && self.desk.foreground_allowed(&ctx.thread, &ctx.run_id).await;
-            let full_access_foreground = self.desk.full_access_run(&ctx.thread, &ctx.run_id).await
-                && !self.desk.foreground_denied(&ctx.thread, &ctx.run_id).await;
-            explicit_foreground || full_access_foreground
+            if explicit_foreground {
+                true
+            } else if self.desk.foreground_denied(&ctx.thread, &ctx.run_id).await {
+                false
+            } else if self.desk.full_access_run(&ctx.thread, &ctx.run_id).await {
+                true
+            } else {
+                let unattended = self
+                    .desk
+                    .full_access_foreground_run(&ctx.thread, &ctx.run_id)
+                    .await;
+                if unattended {
+                    inner.raised_unattended.insert(target_pid);
+                }
+                unattended
+            }
         } else {
             false
         };
@@ -384,10 +447,19 @@ impl CuaAppEngine {
         if let (Some(pre), Some(new_tok)) = (pre_write_ax.as_mut(), recovered_token) {
             pre.element_token = new_tok;
         }
-        let reply = match dispatch {
+        let mut reply = match dispatch {
             InputDispatch::Envelope(envelope) => envelope,
-            InputDispatch::PassThroughRefusal(refused) => return Ok(refused),
+            InputDispatch::PassThroughRefusal(refused) => {
+                if Self::refusal_clears_foreground(&refused.value) {
+                    self.invalidate_foreground_lease(inner, ctx);
+                }
+                return Ok(refused);
+            }
             InputDispatch::Ambiguous { envelope, error } => {
+                if Self::result_names_sheet(&envelope) || Self::refusal_clears_foreground(&envelope)
+                {
+                    self.invalidate_foreground_lease(inner, ctx);
+                }
                 if crate::cua::driver_outcome::activation_accepted_unverified(
                     tool,
                     driver_value(&envelope),
@@ -407,6 +479,13 @@ impl CuaAppEngine {
                 envelope
             }
         };
+        if tool == "bring_to_front" {
+            crate::cua::driver_outcome::sanitize_bring_to_front_envelope(
+                &mut reply,
+                bound_pid,
+                bound_window_id,
+            );
+        }
         if copies_clipboard {
             let before = inner.clipboard_copy_before.take().flatten();
             let sent = driver_error(&reply, Some(tool), None).is_none();
@@ -421,6 +500,9 @@ impl CuaAppEngine {
                 .finish_copy(before, after);
         }
         let replied = driver_value(&reply);
+        if Self::result_names_sheet(&reply) {
+            self.invalidate_foreground_lease(inner, ctx);
+        }
         let focused = replied.is_some_and(focus_landed);
         if clear_clicked
             && focused
@@ -439,20 +521,35 @@ impl CuaAppEngine {
             && result.category == DispatchCategory::Confirmed
             && replied.and_then(|v| v.get("activated")) == Some(&Value::Bool(true))
         {
-            if inner.foreground_window_leases.len() >= 4096 {
-                inner.foreground_window_leases.clear();
+            let sheet_focus =
+                crate::cua::driver_outcome::active_sheet_targets_window(replied, bound_window_id);
+            let has_active_sheet = replied.is_some_and(|value| {
+                value
+                    .get("active_sheet")
+                    .is_some_and(|sheet| !sheet.is_null())
+            });
+            if !has_active_sheet || sheet_focus == Some(true) {
+                if inner.foreground_window_leases.len() >= 4096 {
+                    inner.foreground_window_leases.clear();
+                }
+                inner.foreground_window_leases.insert((
+                    ctx.thread.clone(),
+                    ctx.run_id.clone(),
+                    bound_window_id,
+                ));
+            } else {
+                self.invalidate_foreground_lease(inner, ctx);
             }
-            inner.foreground_window_leases.insert((
-                ctx.thread.clone(),
-                ctx.run_id.clone(),
-                bound_window_id,
-            ));
-            if let (Some(guard), Ok(pid)) = (raise_guard.take(), u32::try_from(bound_pid)) {
-                guard.confirm(ForegroundWindow {
-                    pid,
-                    window_id: bound_window_id,
-                });
-                self.publish_activity();
+            if sheet_focus == Some(true) || !has_active_sheet {
+                if let (Some(guard), Ok(pid)) = (raise_guard.take(), u32::try_from(bound_pid)) {
+                    guard.confirm(ForegroundWindow {
+                        pid,
+                        window_id: bound_window_id,
+                    });
+                    self.publish_activity();
+                }
+            } else {
+                drop(raise_guard.take());
             }
         }
         drop(raise_guard);

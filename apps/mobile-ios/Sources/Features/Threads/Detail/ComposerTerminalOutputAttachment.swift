@@ -29,11 +29,11 @@ public struct ComposerTerminalOutputPayload: Sendable, Equatable {
     /// RN `TerminalContextSheet.tsx:42-48` display wording.
     public var displayLabel: String {
         let trimmed = terminalLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-        let label = trimmed.isEmpty ? "Terminal" : trimmed
+        let label = trimmed.isEmpty ? GoatL10n.sourceText("Terminal") : trimmed
         if let lineRange {
-            return "\(label) · visible lines \(lineRange.lowerBound)–\(lineRange.upperBound)"
+            return GoatL10n.sourceText("\(label) · visible lines \(lineRange.lowerBound)–\(lineRange.upperBound)")
         }
-        return "\(label) (visible output)"
+        return GoatL10n.sourceText("\(label) (visible output)")
     }
 
     /// Deterministic plain-text filename derived from the terminal label and optional line range
@@ -88,13 +88,13 @@ public enum ComposerTerminalOutputError: LocalizedError, Sendable, Equatable {
     public var errorDescription: String? {
         switch self {
         case .emptyOutput:
-            return "Terminal output is empty."
+            return GoatL10n.sourceText("Terminal output is empty.")
         case .exceedsCharacterLimit:
-            return "Select fewer lines to fit the context limit."
+            return GoatL10n.sourceText("Select fewer lines to fit the context limit.")
         case .attachmentLimitReached(let max):
-            return "You can attach up to \(max) attachments per message."
+            return GoatL10n.sourceText("You can attach up to \(max) attachments per message.")
         case .writeFailed(let detail):
-            return "Could not stage terminal output: \(detail)"
+            return GoatL10n.sourceText("Could not stage terminal output: \(detail)")
         }
     }
 }

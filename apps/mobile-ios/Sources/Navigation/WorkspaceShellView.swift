@@ -11,6 +11,7 @@ import UIKit
 /// quiet status pill beside the Threads wordmark.
 public struct WorkspaceShellView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -156,7 +157,7 @@ public struct WorkspaceShellView: View {
     private var cutoverBlockingView: some View {
         VStack(spacing: 16) {
             BotDrawnFace(drawing: .goat(), size: 40)
-            Text("Keychain cutover required")
+            Text(GoatL10n.sourceText("Keychain cutover required", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 .font(GoatTokens.Typography.headerTitle)
                 .foregroundStyle(palette.foreground.color)
             KeychainCutoverMigrationBanner(state: viewModel.cutoverState) {
@@ -212,10 +213,10 @@ private struct WorkspaceDockBar<Dock: View>: ViewModifier {
             Color.clear
                 #if canImport(UIKit)
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
-                    handleShow(.willShow, note)
+                    keyboard.handleShow(.willShow, note)
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { note in
-                    handleShow(.didShow, note)
+                    keyboard.handleShow(.didShow, note)
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
                     keyboard.handle(.didHide)
@@ -249,32 +250,5 @@ private struct WorkspaceDockBar<Dock: View>: ViewModifier {
             }
         }
     }
-
-    #if canImport(UIKit)
-    /// UIKit sends the screen the keyboard is on as the notification's object, with its bounds already turned.
-    private func handleShow(_ event: WorkspaceKeyboardState.Event, _ note: Notification) {
-        keyboard.handle(
-            event,
-            endFrame: note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
-            screen: (note.object as? UIScreen)?.bounds,
-            isTyping: UIResponder.workspaceFocused() is any UIKeyInput
-        )
-    }
-    #endif
 }
-
-#if canImport(UIKit)
-private extension UIResponder {
-    private static weak var workspaceReported: UIResponder?
-
-    static func workspaceFocused() -> UIResponder? {
-        workspaceReported = nil
-        // An action sent to nil goes to the first responder.
-        UIApplication.shared.sendAction(#selector(workspaceReportFocus), to: nil, from: nil, for: nil)
-        return workspaceReported
-    }
-
-    @objc func workspaceReportFocus() { UIResponder.workspaceReported = self }
-}
-#endif
 

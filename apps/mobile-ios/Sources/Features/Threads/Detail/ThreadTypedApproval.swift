@@ -16,9 +16,7 @@ enum ThreadTypedApproval {
     }
 
     static func needsTapMessage(locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale)
-            ? "이 요청에는 카드의 버튼으로 답해 주세요."
-            : "Answer this request with the buttons on its card."
+        GoatL10n.sourceText("Answer this request with the buttons on its card.", locale: locale)
     }
 }
 

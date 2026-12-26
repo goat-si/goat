@@ -138,12 +138,19 @@ public final class NewTaskDraftStore: @unchecked Sendable {
     private let lock = NSLock()
     private var drafts: [String: NewTaskDraftRecord] = [:]; private var quarantine: [String: DraftJSON] = [:]
     private var sticky: NewTaskStoredConfiguration?; private var project: NewTaskProjectRef?
-    private var scheduled = false, failedHydration = false
+    private var scheduled = false, failedHydration = false, writesPaused = false
     private var deletedFolders: Set<String> = [], discarded: Set<String> = []
-    private var attachmentError, error: String?
+    // Kept as source text, so a change of language also changes an error that is still shown.
+    private var attachmentError, error: GoatL10nSourceText?
 
     public var hydrationFailed: Bool { lock.withLock { failedHydration } }
-    public var lastWriteError: String? { lock.withLock { error ?? attachmentError ?? (quarantine.isEmpty ? nil : "Some new task drafts could not be read and were quarantined.") } }
+    public var lastWriteError: String? {
+        let current: GoatL10nSourceText? = lock.withLock {
+            if let known = error ?? attachmentError { return known }
+            return quarantine.isEmpty ? nil : "Some new task drafts could not be read and were quarantined."
+        }
+        return current.map { GoatL10n.sourceText($0) }
+    }
     public var quarantinedDraftIDs: [String] { lock.withLock { quarantine.keys.sorted() } }
     public var records: [NewTaskDraftRecord] { lock.withLock { drafts.values.sorted { $0.draftId < $1.draftId } } }
     public var stickyConfiguration: NewTaskStoredConfiguration? { lock.withLock { sticky } }
@@ -281,6 +288,7 @@ public final class NewTaskDraftStore: @unchecked Sendable {
 
     private func writeLocked() throws {
         scheduled = false
+        if writesPaused { return }
         do {
             guard !failedHydration else { throw CocoaError(.fileReadCorruptFile) }
             // The file never holds a key. The draft in memory keeps what the person typed.
@@ -302,5 +310,20 @@ public final class NewTaskDraftStore: @unchecked Sendable {
     }
 
     public func flush() { try? flushNow() }
+
+    /// The file belongs to the caller until `reloadAndResumeWrites` (the end of Demo Mode).
+    func pauseWrites() { lock.withLock { writesPaused = true } }
+
+    /// Forgets what is in memory and reads the file again.
+    func reloadAndResumeWrites() {
+        lock.withLock {
+            drafts = [:]; quarantine = [:]; sticky = nil; project = nil; deletedFolders = []; discarded = []
+            scheduled = false; failedHydration = false; attachmentError = nil; error = nil
+            do { if let shape = try Self.readShape(fileURL) { apply(shape) } }
+            catch { failedHydration = true; self.error = "New task drafts could not be read: \(error.localizedDescription)" }
+            writesPaused = false
+        }
+        notify()
+    }
     public func flushNow() throws { do { try lock.withLock { try writeLocked() }; notify() } catch { notify(); throw error } }
 }

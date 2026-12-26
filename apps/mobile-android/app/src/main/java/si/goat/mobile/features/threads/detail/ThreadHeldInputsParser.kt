@@ -418,6 +418,7 @@ internal object ThreadHeldInputsParser {
                                     question = summary.ifEmpty { "Input requested" },
                                     options = fallbackOptions,
                                     allowCustomAnswer = true,
+                                    isFromSummary = true,
                                 ),
                             )
                         }
@@ -425,6 +426,7 @@ internal object ThreadHeldInputsParser {
                             requestId = reqId,
                             questions = questions,
                             dismissible = req.optBoolean("dismissible", false),
+                            isDecision = kind == "decision",
                             responseCapability = if (req.has("responseCapability")) {
                                 req.responseCapability()
                             } else {

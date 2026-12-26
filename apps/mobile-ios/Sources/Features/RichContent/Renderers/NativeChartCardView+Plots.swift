@@ -214,7 +214,7 @@ extension NativeChartCardView {
                                 .foregroundStyle(palette.foreground.color)
                                 .goatTabularDigits()
                                 .lineLimit(1)
-                            Text(selectedIndex.flatMap { idx in idx < spec.labels.count ? spec.labels[idx] : nil } ?? "Total")
+                            Text(selectedIndex.flatMap { idx in idx < spec.labels.count ? spec.labels[idx] : nil } ?? GoatL10n.sourceText("Total", locale: effectiveLocale))
                                 .font(.system(size: 12, weight: .regular))
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .lineLimit(1)
@@ -438,7 +438,7 @@ extension NativeChartCardView {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Toggle \(entry.name)")
+                .accessibilityLabel(GoatL10n.sourceText("Toggle \(entry.name)", locale: effectiveLocale))
                 .accessibilityAddTraits(isHidden ? [] : .isSelected)
             }
         }
@@ -449,12 +449,12 @@ extension NativeChartCardView {
     var streamingSkeletonCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(fallbackTitle ?? "Chart")
+                Text(fallbackTitle ?? GoatL10n.sourceText("Chart", locale: effectiveLocale))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
                 Spacer()
-                Text("Streaming...")
+                Text(GoatL10n.sourceText("Streaming...", locale: effectiveLocale))
                     .font(.system(size: 12, weight: .regular))
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -462,7 +462,7 @@ extension NativeChartCardView {
                 .fill(subSurfaceColor)
                 .frame(height: 196)
                 .overlay(
-                    Text("Preparing chart...")
+                    Text(GoatL10n.sourceText("Preparing chart...", locale: effectiveLocale))
                         .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(palette.foregroundMuted.color)
                 )
@@ -471,13 +471,16 @@ extension NativeChartCardView {
         .frame(maxWidth: .infinity, alignment: .leading)
         .goatCardStyle(palette, radius: GoatTokens.Radius.card)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Loading \(fallbackTitle ?? "chart")")
+        .accessibilityLabel(
+            fallbackTitle.map { GoatL10n.sourceText("Loading \($0)", locale: effectiveLocale) }
+                ?? GoatL10n.sourceText("Loading chart", locale: effectiveLocale)
+        )
     }
 
     func malformedFallbackCard(raw: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(fallbackTitle ?? "Chart JSON")
+                Text(fallbackTitle ?? GoatL10n.sourceText("Chart JSON", locale: effectiveLocale))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(palette.foregroundMuted.color)
                 Spacer()
@@ -488,7 +491,7 @@ extension NativeChartCardView {
                     HStack(spacing: 4) {
                         Image(systemName: didCopyFallback ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 12, weight: .medium))
-                        Text(didCopyFallback ? "Copied" : "Copy")
+                        Text(didCopyFallback ? GoatL10n.sourceText("Copied", locale: effectiveLocale) : GoatL10n.sourceText("Copy", locale: effectiveLocale))
                             .font(.system(size: 12, weight: .medium))
                     }
                     .foregroundStyle(palette.foreground.color)
@@ -496,7 +499,7 @@ extension NativeChartCardView {
                     .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Copy chart JSON")
+                .accessibilityLabel(GoatL10n.sourceText("Copy chart JSON", locale: effectiveLocale))
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -514,7 +517,7 @@ extension NativeChartCardView {
         .frame(maxWidth: .infinity, alignment: .leading)
         .goatCardStyle(palette, radius: GoatTokens.Radius.card)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Chart JSON code fallback")
+        .accessibilityLabel(GoatL10n.sourceText("Chart JSON code fallback", locale: effectiveLocale))
     }
 
     // MARK: - Math & Accessibility Helpers
@@ -622,17 +625,20 @@ extension NativeChartCardView {
     }
 
     func voiceOverSummary(for spec: GoatChartSpec) -> String {
-        let titlePart = spec.title ?? fallbackTitle ?? spec.kind.displayName
+        let locale = effectiveLocale
+        let kind = spec.kind.localizedName(locale: locale)
+        let titlePart = spec.title ?? fallbackTitle ?? kind
         switch spec.kind {
         case .kpi:
             let itemsSummary = spec.kpiItems.map { "\($0.label) \($0.formattedValue)" }.joined(separator: ", ")
             return "\(titlePart), \(itemsSummary)"
         case .table:
-            return "\(titlePart), table with \(spec.tableRows.count) rows and \(spec.tableColumns.count) columns"
+            return GoatL10n.sourceText("\(titlePart), table with \(spec.tableRows.count) rows and \(spec.tableColumns.count) columns", locale: locale)
         case .donut, .pie:
             let values = spec.series.first?.values.compactMap { $0 } ?? []
             let total = values.reduce(0, +)
-            return "\(titlePart), \(spec.kind.displayName), \(spec.labels.count) slices, total \(GoatChartValueFormatter.format(total, unit: spec.unit, format: spec.format))"
+            let totalText = GoatChartValueFormatter.format(total, unit: spec.unit, format: spec.format)
+            return GoatL10n.sourceText("\(titlePart), \(kind), \(spec.labels.count) slices, total \(totalText)", locale: locale)
         case .scatter:
             let points = GoatScatterPlotMath.flattenedData(from: spec.series).map(\.point)
             if let xMin = points.map(\.x).min(), let xMax = points.map(\.x).max(),
@@ -641,17 +647,17 @@ extension NativeChartCardView {
                 let xHi = GoatChartValueFormatter.format(xMax)
                 let yLo = GoatChartValueFormatter.format(yMin, unit: spec.unit, format: spec.format)
                 let yHi = GoatChartValueFormatter.format(yMax, unit: spec.unit, format: spec.format)
-                return "\(titlePart), \(spec.kind.displayName), \(points.count) points, X \(xLo) to \(xHi), Y \(yLo) to \(yHi)"
+                return GoatL10n.sourceText("\(titlePart), \(kind), \(points.count) points, X \(xLo) to \(xHi), Y \(yLo) to \(yHi)", locale: locale)
             }
-            return "\(titlePart), \(spec.kind.displayName)"
+            return "\(titlePart), \(kind)"
         default:
             let allVals = spec.series.flatMap { $0.values.compactMap { $0 } }
             if let minV = allVals.min(), let maxV = allVals.max() {
                 let minText = GoatChartValueFormatter.format(minV, unit: spec.unit, format: spec.format)
                 let maxText = GoatChartValueFormatter.format(maxV, unit: spec.unit, format: spec.format)
-                return "\(titlePart), \(spec.kind.displayName), \(spec.labels.count) data points from \(minText) to \(maxText)"
+                return GoatL10n.sourceText("\(titlePart), \(kind), \(spec.labels.count) data points from \(minText) to \(maxText)", locale: locale)
             }
-            return "\(titlePart), \(spec.kind.displayName)"
+            return "\(titlePart), \(kind)"
         }
     }
 

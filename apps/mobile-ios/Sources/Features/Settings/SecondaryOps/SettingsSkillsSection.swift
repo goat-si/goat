@@ -4,6 +4,7 @@ import SwiftUI
 /// Embedded in Settings > Agent behavior and Settings > Paired hosts > Machine detail.
 public struct SettingsSkillsSection: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable private var model: SettingsSkillsModel
 
     public init(model: SettingsSkillsModel) {
@@ -13,9 +14,9 @@ public struct SettingsSkillsSection: View {
     public var body: some View {
         Section {
             if !model.allSkills.isEmpty {
-                Picker("Skill scope", selection: $model.scopeFilter) {
+                Picker(GoatL10n.sourceText("Skill scope", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), selection: $model.scopeFilter) {
                     ForEach(SettingsSkillsScopeFilter.allCases) { scope in
-                        Text(scope.label).tag(scope)
+                        Text(scope.label(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))).tag(scope)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -25,7 +26,7 @@ public struct SettingsSkillsSection: View {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(palette.iconMuted.color)
                         .accessibilityHidden(true)
-                    TextField("Filter skills by name, slug, or plugin", text: $model.searchQuery)
+                    TextField(GoatL10n.sourceText("Filter skills by name, slug, or plugin", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), text: $model.searchQuery)
                         .autocorrectionDisabled()
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
@@ -38,7 +39,7 @@ public struct SettingsSkillsSection: View {
                                 .foregroundStyle(palette.iconMuted.color)
                         }
                         .buttonStyle(.settingsRowAction)
-                        .accessibilityLabel("Clear skills filter")
+                        .accessibilityLabel(GoatL10n.sourceText("Clear skills filter", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                     }
                 }
                 .listRowBackground(palette.card.color)
@@ -46,10 +47,10 @@ public struct SettingsSkillsSection: View {
 
             if let error = model.errorMessage {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(error)
+                    Text(localizedError(error))
                         .font(.footnote)
                         .foregroundStyle(palette.danger.color)
-                    Button("Retry") {
+                    Button(GoatL10n.sourceText("Retry", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) {
                         Task { await model.rescan() }
                     }
                     .font(.footnote.weight(.semibold))
@@ -64,7 +65,7 @@ public struct SettingsSkillsSection: View {
             if model.isLoading && model.allSkills.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text("Scanning skills on \(model.environmentLabel)…")
+                    Text(GoatL10n.sourceText("Scanning skills on \(model.environmentLabel)…", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -74,8 +75,8 @@ public struct SettingsSkillsSection: View {
                 if model.errorMessage == nil || !model.allSkills.isEmpty {
                     Text(
                         model.allSkills.isEmpty
-                            ? "No built-in or global skills found on \(model.environmentLabel). Tap Rescan to check again."
-                            : "No skills match the current filter."
+                            ? GoatL10n.sourceText("No built-in or global skills found on \(model.environmentLabel). Tap Rescan to check again.", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+                            : GoatL10n.sourceText("No skills match the current filter.", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
                     )
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
@@ -89,12 +90,12 @@ public struct SettingsSkillsSection: View {
             }
         } header: {
             HStack {
-                Text("Built-in & global skills")
+                Text(GoatL10n.sourceText("Built-in & global skills", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .textCase(nil)
                 Spacer()
-                Button(model.isLoading ? "Scanning…" : "Rescan") {
+                Button(model.isLoading ? GoatL10n.sourceText("Scanning…", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : GoatL10n.sourceText("Rescan", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) {
                     Task { await model.rescan() }
                 }
                 .font(.footnote.weight(.medium))
@@ -104,11 +105,11 @@ public struct SettingsSkillsSection: View {
             }
         } footer: {
             if !model.globalSkillsDir.isEmpty {
-                Text("Global skills directory: \(model.globalSkillsDir)")
+                Text(GoatL10n.sourceText("Global skills directory: \(model.globalSkillsDir)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
             } else {
-                Text("Shows built-in skills and global skills installed on \(model.environmentLabel).")
+                Text(GoatL10n.sourceText("Shows built-in skills and global skills installed on \(model.environmentLabel).", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -128,6 +129,17 @@ public struct SettingsSkillsSection: View {
         }
     }
 
+    private func localizedError(_ error: String) -> String {
+        let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        if error == "Skills rescan is unavailable on this client." {
+            return GoatL10n.sourceText("Skills rescan is unavailable on this client.", locale: locale)
+        }
+        if error == "Could not load skills from \(model.environmentLabel)." {
+            return GoatL10n.sourceText("Could not load skills from \(model.environmentLabel).", locale: locale)
+        }
+        return error
+    }
+
     private func skillRow(_ skill: GlobalSkillRecord) -> some View {
         let isBuiltIn = SettingsSkillsModel.isBuiltInScope(skill.scope)
         return Button {
@@ -145,14 +157,14 @@ public struct SettingsSkillsSection: View {
                             .font(.body.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
                             .lineLimit(1)
-                        Text(isBuiltIn ? "Built-in" : "Global")
+                        Text(isBuiltIn ? GoatL10n.sourceText("Built-in", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : GoatL10n.sourceText("Global", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(palette.foregroundMuted.color)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(palette.screen.color, in: Capsule())
                         if !skill.enabled {
-                            Text("Off")
+                            Text(GoatL10n.sourceText("Off", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(palette.foregroundMuted.color)
                         }
@@ -179,12 +191,13 @@ public struct SettingsSkillsSection: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(skill.displayName ?? skill.name), \(isBuiltIn ? "Built-in" : "Global"), \(skill.enabled ? "Enabled" : "Disabled")")
+        .accessibilityLabel("\(skill.displayName ?? skill.name), \(isBuiltIn ? GoatL10n.sourceText("Built-in", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : GoatL10n.sourceText("Global", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))), \(skill.enabled ? GoatL10n.sourceText("Enabled", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : GoatL10n.sourceText("Disabled", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))")
     }
 }
 
 private struct SettingsSkillDetailSheet: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let skill: GlobalSkillRecord
     let onDismiss: () -> Void
 
@@ -197,13 +210,13 @@ private struct SettingsSkillDetailSheet: View {
                     if let slug = skill.slug, !slug.isEmpty {
                         detailRow("Trigger", value: "$\(slug)")
                     }
-                    detailRow("Scope", value: SettingsSkillsModel.isBuiltInScope(skill.scope) ? "Built-in" : skill.scope.capitalized)
-                    detailRow("Status", value: skill.enabled ? "Enabled" : "Disabled")
+                    detailRow("Scope", value: SettingsSkillsModel.isBuiltInScope(skill.scope) ? GoatL10n.sourceText("Built-in", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : skill.scope.capitalized)
+                    detailRow("Status", value: skill.enabled ? GoatL10n.sourceText("Enabled", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : GoatL10n.sourceText("Disabled", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                     if let plugin = skill.pluginName, !plugin.isEmpty {
                         detailRow("Plugin", value: plugin)
                     }
                 } header: {
-                    Text("Skill details")
+                    Text(GoatL10n.sourceText("Skill details", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .textCase(nil)
@@ -216,7 +229,7 @@ private struct SettingsSkillDetailSheet: View {
                             .foregroundStyle(palette.foreground.color)
                             .listRowBackground(palette.card.color)
                     } header: {
-                        Text("Description")
+                        Text(GoatL10n.sourceText("Description", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(palette.foregroundMuted.color)
                             .textCase(nil)
@@ -231,7 +244,7 @@ private struct SettingsSkillDetailSheet: View {
                             .textSelection(.enabled)
                             .listRowBackground(palette.card.color)
                     } header: {
-                        Text("Location")
+                        Text(GoatL10n.sourceText("Location", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(palette.foregroundMuted.color)
                             .textCase(nil)
@@ -247,15 +260,15 @@ private struct SettingsSkillDetailSheet: View {
             .navigationTitle(skill.displayName ?? skill.name)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", action: onDismiss)
+                    Button(GoatL10n.sourceText("Done", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), action: onDismiss)
                 }
             }
         }
     }
 
-    private func detailRow(_ title: String, value: String) -> some View {
+    private func detailRow(_ title: GoatL10nSourceText, value: String) -> some View {
         HStack {
-            Text(title)
+            Text(GoatL10n.sourceText(title, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
             Spacer(minLength: 12)

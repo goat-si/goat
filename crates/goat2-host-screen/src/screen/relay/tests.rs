@@ -1438,6 +1438,8 @@ async fn closed_or_stale_tab_is_refused_pre_send_for_click_and_screenshot() {
         timeout_ms: None,
     };
     let shot = ScreenTabRequest::Screenshot {
+        full_page: None,
+        native_pixels: None,
         tab_ref: tab("env:t", "tab-2", 2),
         region: None,
         format: None,

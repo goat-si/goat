@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "cua-driver-contract"
-version = "0.79.2-goat.4"
+version = "0.79.2-goat.7"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -3917,6 +3917,7 @@ dependencies = [
  "tree-sitter-rust",
  "tree-sitter-swift",
  "tree-sitter-typescript",
+ "zstd",
 ]
 
 [[package]]

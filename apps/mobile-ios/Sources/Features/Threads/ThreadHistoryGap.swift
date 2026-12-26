@@ -13,7 +13,7 @@ struct ThreadLinesBehind {
 extension ThreadParsedPage {
     /// What stands in a hole, in a thread and in a bot chat.
     static var gapNotice: String {
-        GoatL10n.isKoreanLocale(GoatL10n.activeLocale) ? "이 사이의 메시지를 불러오는 중입니다." : "Loading the messages in between."
+        GoatL10n.sourceText("Loading the messages in between.")
     }
 
     var overtaken: ThreadParsedPage {

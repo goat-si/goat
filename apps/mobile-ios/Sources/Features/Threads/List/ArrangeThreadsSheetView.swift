@@ -228,7 +228,7 @@ struct ArrangeThreadsSheetView: View {
         let detail = [thread.projectName, showsMachine ? thread.machineName : ""].filter { !$0.isEmpty }.joined(separator: " · ")
         return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(thread.title).font(.body).foregroundStyle(palette.foreground.color).lineLimit(1)
+                Text(GoatThreadTitle.display(thread.title)).font(.body).foregroundStyle(palette.foreground.color).lineLimit(1)
                 if !detail.isEmpty {
                     Text(detail).font(.footnote).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
                 }
@@ -246,8 +246,8 @@ struct ArrangeThreadsSheetView: View {
             .buttonStyle(.plain)
             .disabled(model.isBusy)
             .accessibilityLabel(pinned
-                ? ThreadOrganizeCopy.text("Unpin \(thread.title)", "\(thread.title) 고정 해제", language)
-                : ThreadOrganizeCopy.text("Pin \(thread.title)", "\(thread.title) 고정", language))
+                ? ThreadOrganizeCopy.text("Unpin \(GoatThreadTitle.display(thread.title))", "\(GoatThreadTitle.display(thread.title)) 고정 해제", language)
+                : ThreadOrganizeCopy.text("Pin \(GoatThreadTitle.display(thread.title))", "\(GoatThreadTitle.display(thread.title)) 고정", language))
         }
         .padding(.vertical, 4)
         .listRowInsets(ThreadOrganizeSheetHeader.rowInsets)

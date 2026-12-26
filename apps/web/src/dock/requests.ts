@@ -14,7 +14,8 @@
 // question / decision accepts cancel (P2-E). Feedback on decline does not reach engines yet: supportsFeedback false.
 // The waiting item is the request's own (a runless engine ask carries it on request.opened) or the item.completed line
 // it names. A request whose item is not loaded yet (an older page) fails closed: it docks with its summary, can only be
-// dismissed, and no answer is built for it (unloaded); the dock loads older pages to find the item.
+// dismissed, and no answer is built for it (unloaded); the dock loads older pages to find the item. An approval whose text
+// may not be whole (approvalText.ts) can only be declined.
 import { RuntimeRequestId, type ProviderApprovalOption, type ProviderRequestKind } from "@goat2/contracts";
 import { isKnownTurnItem, type CodeCellApprovalMeta, type RequestHandoff, type RequestSecret } from "@goat2/contracts-rs";
 import type {
@@ -25,6 +26,7 @@ import type {
 import { webT } from "../i18n/index.ts";
 import type { RequestOpened, TurnItem } from "../host/wire.ts";
 import type { ComputerUseApprovalCategory } from "../cua/cuaCopy.ts";
+import { askText, textEndsInEngine, textWasCut } from "./approvalText.ts";
 
 export type Goat2OpenRequest = RequestOpened & {
   readonly at?: string;
@@ -203,7 +205,7 @@ function extractComputerUseTarget(r: Goat2OpenRequest): { readonly target: strin
   return null;
 }
 
-function knownOptions(
+export function knownOptions(
   options: ReadonlyArray<{ readonly decision: string; readonly label: string }>,
   allowed: ReadonlySet<string> = KNOWN_APPROVAL_DECISIONS,
 ): ReadonlyArray<ProviderApprovalOption> {
@@ -427,6 +429,14 @@ export function dockRequests(
   const handoffRequests = new Map<string, Goat2DockHandoffEntry>();
   const unloaded = new Set<string>();
 
+  // Shown and declinable, never approved: the end of a command can be what matters.
+  const incompleteApproval = (request: Omit<ThreadPendingApproval, "responseCapability" | "options">): ThreadPendingApproval => ({
+    ...request,
+    options: [{ decision: "decline", label: webT("dock.approval.option.decline") }],
+    responseCapability: "live",
+    supportsFeedback: false,
+  });
+
   const notLoaded = (requestId: RuntimeRequestId, createdAt: string, header: string, summary: string) => {
     unloaded.add(requestId);
     userInputs.push({
@@ -538,19 +548,22 @@ export function dockRequests(
               computerUseApprovals.set(r.requestId, cuaMeta);
             }
           }
+          const asked = computerUseApprovals.has(r.requestId) ? { text: r.summary, note: r.context, cut: false } : askText(r.summary, r.context);
+          const shown = { requestId, requestKind: "permission" as ProviderRequestKind, createdAt, detail: asked.text, ...(asked.note ? { reason: asked.note } : {}) };
+          if (asked.cut) {
+            approvals.push(incompleteApproval({ ...shown, incomplete: "cut" }));
+            continue;
+          }
           approvals.push({
-            requestId,
-            requestKind: "permission" as ProviderRequestKind,
-            createdAt,
-            detail: r.summary,
-            ...(r.context ? { reason: r.context } : {}),
+            ...shown,
             options: codeCellMeta ? defaultSingleCallApprovalOptions() : defaultApprovalOptions(),
             responseCapability: "live",
             supportsFeedback: false,
           });
           continue;
         }
-        notLoaded(requestId, createdAt, webT("dock.approval.header"), r.summary);
+        unloaded.add(r.requestId);
+        approvals.push(incompleteApproval({ requestId, requestKind: "permission" as ProviderRequestKind, createdAt, detail: r.summary, ...(r.context ? { reason: r.context } : {}), incomplete: "loadable" }));
         continue;
       }
       const permCombined = `${r.summary} ${a.prompt ?? ""} ${a.reason ?? ""}`;
@@ -577,6 +590,16 @@ export function dockRequests(
       if (cuaMeta) {
         computerUseApprovals.set(r.requestId, cuaMeta);
       }
+      // Without a prompt the summary is all that says what is asked. Codex names only the kind there, as the card does.
+      const asked = cuaMeta || a.prompt?.trim() ? null : askText(r.summary, r.context);
+      const askedText = asked ? (asked.text.trim() === a.requestKind ? "" : asked.text.trim()) : a.prompt;
+      const reason = a.reason || asked?.note;
+      const isItemCut = !cuaMeta && [a.prompt, a.reason].some(textWasCut);
+      if (isItemCut || asked?.cut) {
+        const canLoad = isItemCut && r.itemId && ![a.prompt, a.reason].some(textEndsInEngine);
+        approvals.push(incompleteApproval({ requestId, requestKind: a.requestKind as ProviderRequestKind, createdAt, detail: askedText ?? "", ...(reason ? { reason } : {}), incomplete: canLoad ? "loadable" : "cut" }));
+        continue;
+      }
       const codeCellMeta = r.codeCellApproval;
       if (codeCellMeta) {
         codeCellApprovals.set(r.requestId, codeCellMeta);
@@ -591,8 +614,8 @@ export function dockRequests(
         requestId,
         requestKind: a.requestKind as ProviderRequestKind,
         createdAt,
-        ...(a.prompt !== undefined ? { detail: a.prompt } : {}),
-        ...(a.reason ? { reason: a.reason } : {}),
+        ...(askedText ? { detail: askedText } : {}),
+        ...(reason ? { reason } : {}),
         // Only decisions this client knows are offered: a newer one is never sent. If the engine offered only newer
         // ones, the person can still dismiss (cancel), never approve something the engine did not offer.
         // Code Mode (`goat_run`) approvals strip session/always decisions so approval applies to 1 call only.

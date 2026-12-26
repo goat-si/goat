@@ -75,11 +75,12 @@ fn project(
     if open.is_empty() {
         return Ok(Vec::new());
     }
-    // The log is read only when an item needs it (a question card's body, or an opened time
-    // the fold does not have): the inbox recomputes often, and a long thread's log is costly.
+    // The log is read only when an item needs it (a legacy question/approval card without an
+    // inline `item`, or an opened time the fold does not have): the inbox recomputes often, and a
+    // long thread's log is costly.
     let read_log = open
         .iter()
-        .any(|r| r.item_id.is_some() || r.opened_at.is_none());
+        .any(|r| (r.item_id.is_some() && r.item.is_none()) || r.opened_at.is_none());
     let Some(ctx) = Ctx::new(host, card, read_log)? else {
         return Ok(Vec::new());
     };

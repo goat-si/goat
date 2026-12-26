@@ -6,7 +6,7 @@ import type { ScreenTabViewport } from "./ScreenTabViewport.ts";
 /**
  * A checked emulate request (see [ScreenTabEmulation::new]).
  */
-export type ScreenTabEmulation = { viewport?: ScreenTabViewport, colorScheme?: ScreenTabColorScheme, reducedMotion?: ScreenTabReducedMotion, offline?: boolean, latencyMs?: number,
+export type ScreenTabEmulation = { viewport?: ScreenTabViewport, colorScheme?: ScreenTabColorScheme, reducedMotion?: ScreenTabReducedMotion, offline?: boolean, javaScriptEnabled?: boolean, latencyMs?: number,
 /**
  * Only true, and only alone.
  */

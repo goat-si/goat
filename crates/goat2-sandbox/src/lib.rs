@@ -20,6 +20,8 @@ pub mod linux;
 mod login_shell_script;
 pub mod macos;
 pub mod macos_compiled_profile;
+#[cfg(target_os = "macos")]
+mod macos_fenced_processes;
 pub mod macos_vault_fence;
 pub mod permission_ceiling;
 pub mod policy;
@@ -165,6 +167,8 @@ pub use linux::{apply_linux, apply_linux_in_private_network};
 pub use macos::{apply_seatbelt, apply_seatbelt_for_homes};
 #[cfg(target_os = "macos")]
 pub use macos_compiled_profile::compile_vault_fence;
+#[cfg(target_os = "macos")]
+pub use macos_fenced_processes::{FencedProcess, Unanswered, fenced_processes};
 #[cfg(target_os = "macos")]
 pub use macos_vault_fence::{enter_vault_fence, enter_vault_fence_with};
 #[cfg(windows)]

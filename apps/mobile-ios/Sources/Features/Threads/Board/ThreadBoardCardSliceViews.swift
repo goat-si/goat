@@ -104,13 +104,15 @@ extension View {
 
 struct ThreadBoardComposerFooterView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     @Bindable var viewModel: ThreadBoardViewModel
     let isReadOnly: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if isReadOnly {
-                Text("This board is read-only.")
+                Text(GoatL10n.sourceText("This board is read-only.", locale: effectiveLocale))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -119,7 +121,7 @@ struct ThreadBoardComposerFooterView: View {
                 if !viewModel.visibleComposerRecipients.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(spacing: 6) {
-                            recipientButton(label: "All agents", memberID: nil)
+                            recipientButton(label: GoatL10n.sourceText("All agents", locale: effectiveLocale), memberID: nil)
                             ForEach(viewModel.visibleComposerRecipients) { member in
                                 recipientButton(label: member.displayName, memberID: member.id)
                             }
@@ -127,7 +129,7 @@ struct ThreadBoardComposerFooterView: View {
                                 Button {
                                     viewModel.loadMoreComposerRecipients()
                                 } label: {
-                                    Text("+\(viewModel.hiddenComposerRecipientCount) more")
+                                    Text(GoatL10n.sourceText("+\(viewModel.hiddenComposerRecipientCount) more", locale: effectiveLocale))
                                         .font(GoatTokens.Typography.badge)
                                         .fontWeight(.medium)
                                         .foregroundStyle(palette.foregroundMuted.color)
@@ -140,7 +142,7 @@ struct ThreadBoardComposerFooterView: View {
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel("Show more recipient agents")
+                                .accessibilityLabel(GoatL10n.sourceText("Show more recipient agents", locale: effectiveLocale))
                             }
                         }
                     }
@@ -158,7 +160,7 @@ struct ThreadBoardComposerFooterView: View {
                                     : "exclamationmark.circle"
                             )
                             .font(.system(size: 14, weight: .medium))
-                            Text("Urgent")
+                            Text(GoatL10n.sourceText("Urgent", locale: effectiveLocale))
                                 .font(GoatTokens.Typography.badge)
                         }
                         .foregroundStyle(
@@ -172,10 +174,10 @@ struct ThreadBoardComposerFooterView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Mark post urgent")
+                    .accessibilityLabel(GoatL10n.sourceText("Mark post urgent", locale: effectiveLocale))
                     .accessibilityAddTraits(viewModel.draft.isUrgent ? .isSelected : [])
 
-                    TextField("Post an update or instruction…", text: $viewModel.draft.body)
+                    TextField(GoatL10n.sourceText("Post an update or instruction…", locale: effectiveLocale), text: $viewModel.draft.body)
                         .font(GoatTokens.Typography.body)
                         .foregroundStyle(palette.foreground.color)
                         .textFieldStyle(.plain)
@@ -186,7 +188,7 @@ struct ThreadBoardComposerFooterView: View {
                             Task { _ = await viewModel.submitDraft() }
                         }
                         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                        .accessibilityLabel("Board message")
+                        .accessibilityLabel(GoatL10n.sourceText("Board message", locale: effectiveLocale))
 
                     Button {
                         Task { _ = await viewModel.submitDraft() }
@@ -208,7 +210,7 @@ struct ThreadBoardComposerFooterView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!viewModel.canSubmitDraft)
-                    .accessibilityLabel("Post to board")
+                    .accessibilityLabel(GoatL10n.sourceText("Post to board", locale: effectiveLocale))
                 }
                 .padding(.horizontal, 6)
                 .goatCardStyle(palette, radius: GoatTokens.Radius.card)

@@ -112,26 +112,26 @@ impl Disk {
     }
 
     /// Whether nothing is at `path`, not even a link.
-    fn is_free(&self, path: &Path) -> bool {
+    pub(super) fn is_free(&self, path: &Path) -> bool {
         let error = self.see(path).err();
         error.is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
     }
 
     /// Whether this user can change a file, or what a folder holds. An owner can give itself the permission.
-    fn is_changeable(&self, path: &Path) -> bool {
+    pub(super) fn is_changeable(&self, path: &Path) -> bool {
         let Ok(seen) = self.see(path) else {
             return true;
         };
         *(seen.is_changeable).get_or_init(|| lets_this_user_change(path, &seen.meta))
     }
 
-    fn can_be_replaced(&self, entry: &Path) -> bool {
+    pub(super) fn can_be_replaced(&self, entry: &Path) -> bool {
         entry
             .parent()
             .is_some_and(|folder| self.is_changeable(folder))
     }
 
-    fn has_second_name(&self, path: &Path) -> bool {
+    pub(super) fn has_second_name(&self, path: &Path) -> bool {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -327,6 +327,59 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
         let _ = path;
         None
     }
+}
+
+/// Where something would be made that is made at `path`: a link on the way can lead to nothing. None when the links have no end.
+#[cfg(unix)]
+pub(super) fn end_of_links(path: &Path) -> Option<PathBuf> {
+    let mut path = path.to_path_buf();
+    for _ in 0..MAX_LINKS {
+        let above = (path.ancestors()).find(|above| above.symlink_metadata().is_ok())?;
+        if look_up(above).is_ok() {
+            return Some(path);
+        }
+        let target = std::fs::read_link(above).ok()?;
+        let rest = path.strip_prefix(above).ok()?;
+        path = above
+            .parent()
+            .unwrap_or(Path::new("/"))
+            .join(target)
+            .join(rest);
+    }
+    None
+}
+
+/// Whether this user can make something at `path`, at which nothing is. A link on the way can lead to a disk that is not there.
+#[cfg(unix)]
+pub(super) fn can_appear(path: &Path) -> bool {
+    let end = end_of_links(path);
+    let above = end
+        .as_deref()
+        .and_then(|path| path.ancestors().find(|above| look_up(above).is_ok()));
+    let Some(above) = above else {
+        return true;
+    };
+    let (disk, real) = (Disk::default(), resolved(above));
+    // Below a file nothing can be made, unless somebody puts a folder in its place.
+    let can_change = if real.is_dir() {
+        disk.is_changeable(&real)
+    } else {
+        disk.can_be_replaced(&real)
+    };
+    can_change && !is_read_only_disk(&real)
+}
+
+#[cfg(unix)]
+fn is_read_only_disk(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: the structure is plain numbers, for which zeros are valid.
+    let mut about: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `name` ends with a zero byte, and both outlive the call.
+    let answer = unsafe { libc::statvfs(name.as_ptr(), &mut about) };
+    answer == 0 && about.f_flag & libc::ST_RDONLY != 0
 }
 
 /// The real path, also of something that does not exist yet.

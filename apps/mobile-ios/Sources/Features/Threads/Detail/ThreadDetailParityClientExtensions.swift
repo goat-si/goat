@@ -204,7 +204,7 @@ extension LiveGoatCoreClient: ThreadDetailParityActionsClient, ThreadDetailResen
             throw GoatCoreError.rpcFailure(message: "Request ID cannot be empty.")
         }
         guard !answers.isEmpty else {
-            throw GoatCoreError.rpcFailure(message: "Enter an answer before submitting.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Enter an answer before submitting."))
         }
         let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
         var payload: [String: Any] = [

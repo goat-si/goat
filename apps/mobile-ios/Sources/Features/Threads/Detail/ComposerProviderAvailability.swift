@@ -21,12 +21,11 @@ enum ComposerProviderAvailability: Equatable {
 
     /// The model row's second line.
     func note(provider: String, locale: Locale) -> String? {
-        let isKorean = GoatL10n.isKoreanLocale(locale)
         switch self {
         case .ready: return nil
-        case .notInstalled: return isKorean ? "컴퓨터에 \(provider)이(가) 설치되어 있지 않습니다" : "\(provider) is not installed on the computer"
-        case .signedOut: return isKorean ? "컴퓨터에서 \(provider)에 로그인하세요" : "Sign in to \(provider) on the computer"
-        case .unavailable: return isKorean ? "컴퓨터에서 \(provider)을(를) 사용할 수 없습니다" : "\(provider) is unavailable on the computer"
+        case .notInstalled: return GoatL10n.sourceText("\(provider) is not installed on the computer", locale: locale)
+        case .signedOut: return GoatL10n.sourceText("Sign in to \(provider) on the computer", locale: locale)
+        case .unavailable: return GoatL10n.sourceText("\(provider) is unavailable on the computer", locale: locale)
         }
     }
 }

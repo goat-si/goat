@@ -157,10 +157,7 @@ struct WorkspaceTabStrip: View {
     private func accessibilityLabel(_ slot: WorkspaceSlot) -> String {
         if case .tab(let tab) = slot, tab.showsAttentionDot(needsYouCount: needsYouCount) {
             let tabTitle = tab.localizedTitle(locale: effectiveLocale)
-            if GoatL10n.isKoreanLocale(effectiveLocale) {
-                return "\(tabTitle), \(GoatL10n.format(.adaptivePendingBadge, locale: effectiveLocale, needsYouCount))"
-            }
-            return "\(tabTitle), \(needsYouCount) waiting"
+            return GoatL10n.sourceText("\(tabTitle), \(needsYouCount) waiting", locale: effectiveLocale)
         }
         return title(slot)
     }

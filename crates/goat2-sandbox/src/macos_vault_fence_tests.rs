@@ -41,7 +41,8 @@ fn plan() -> FencePlan {
         host_program: "/Users/a/apps/goat/goat2-host".into(),
         denied_loopback_ports: vec![4100, 4101],
         startup: vec!["/Users/a/.zshrc".into(), "/Users/a/.ssh/config".into()],
-        startup_parents: vec!["/Users/a/.ssh".into()],
+        missing_parents: vec!["/Users/a/.ssh".into()],
+        denied_prefixes: vec!["/private/tmp/goat2-cdp-".into()],
     }
 }
 
@@ -147,6 +148,18 @@ fn the_last_matching_rule_hides_everything_but_the_visible_folders() {
         ("file-write-unlink", "/Users/a/apps", "deny"),
         ("file-write-create", "/Users/a/apps/other", "allow"),
         ("file-write-unlink", "/Users/a/to-disk", "deny"),
+        ("file-clone", "/Users/a/apps/goat/host", "allow"),
+        // The kernel asks once for a whole folder, so a clone of one above shows what is hidden in it.
+        ("file-clone", "/Users/a", "deny"),
+        ("file-clone", "/System/Volumes/Data/Users/a", "deny"),
+        ("file-clone", "/System/Volumes/Data", "deny"),
+        ("file-clone", "/", "deny"),
+        ("file-clone", "/private/var/run", "deny"),
+        ("file-clone", "/private/tmp", "deny"),
+        ("file-clone", "/Users/a/.goat2/provider-homes", "deny"),
+        ("file-clone", "/Users/a/project", "allow"),
+        ("file-clone", "/Users/a/.goat2/worktrees/w", "allow"),
+        ("file-clone", "/Users/a/to-disk", "allow"),
     ] {
         assert_eq!(
             decision(&profile, operation, path),
@@ -194,6 +207,12 @@ fn keychain_services_and_the_host_port_are_denied() {
 
 /// The profile allows by default, so each of these must be there, and nothing after it may allow it again.
 #[test]
+fn an_older_state_of_the_disk_cannot_be_mounted() {
+    let profile = compile_vault_fence_profile(&plan()).unwrap();
+    assert!(profile.contains("\n(deny fs-snapshot-mount)\n"));
+}
+
+#[test]
 fn nothing_starts_outside_the_profile_and_other_processes_stay_closed() {
     let profile = compile_vault_fence_profile(&plan()).unwrap();
     let rules = |name: &str| -> Vec<&str> {
@@ -237,9 +256,11 @@ fn a_linked_data_folder_is_denied_under_both_names_and_odd_paths_cannot_add_rule
     }
 
     let mut quoted = plan();
+    quoted.denied_prefixes = vec!["/y\"))(allow default)".into()];
     quoted.denied = vec!["/x\"))(allow default)".into()];
     let profile = compile_vault_fence_profile(&quoted).unwrap();
     assert!(profile.contains(r#"(subpath "/x\"))(allow default)")"#));
+    assert!(profile.contains(r#"(prefix "/y\"))(allow default)")"#));
     quoted.denied = vec!["/x\n(allow default)".into()];
     assert!(compile_vault_fence_profile(&quoted).is_err());
 }

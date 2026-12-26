@@ -167,12 +167,11 @@ describe("threadPopouts subframe navigation guard (#6835)", () => {
     willRedirect?.({ preventDefault: () => { redirectPrevented = true; }, isMainFrame: false }, "goat2://app/live-visual-shell.html");
     assert.equal(redirectPrevented, true);
 
-    // 4. Subframe window.open from /live-visual-shell.html remains denied.
+    // 4. All window.open calls (including Electron HandlerDetails with no frame/userGesture fields) are denied cleanly
+    // without calling openExternalIfSafe (P2-8).
     const openVerdict = win.windowOpenHandler?.({
       url: "https://evil.example/",
       disposition: "foreground-tab",
-      userGesture: true,
-      frame: { url: "goat2://app/live-visual-shell.html" },
     });
     assert.equal(openVerdict?.action, "deny");
     assert.equal(openedExternal.includes("https://evil.example/"), false);

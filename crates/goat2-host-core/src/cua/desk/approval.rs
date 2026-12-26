@@ -180,9 +180,7 @@ impl ApprovalDesk for HostDesk {
         matches!(
             self.state(thread, &foreground_request_id(thread, run), None)
                 .await,
-            Ok(RequestState::Decided(
-                AppAnswer::AllowOnce | AppAnswer::AlwaysAllow
-            ))
+            Ok(RequestState::Decided(AppAnswer::AllowOnce))
         )
     }
 
@@ -276,25 +274,41 @@ impl ApprovalDesk for HostDesk {
         is_full_access_app_run_with_views(&host, Some(&self.views), thread, run, Some(app)).await
     }
 
+    async fn full_access_foreground_run(&self, thread: &ThreadId, run: &RunId) -> bool {
+        let Some(host) = self.host() else {
+            return false;
+        };
+        is_full_access_app_run_with_views(&host, Some(&self.views), thread, run, None).await
+    }
+
+    async fn ask_foreground(&self, thread: &ThreadId, run: &RunId, why: &str) -> Result<(), ()> {
+        // The card of `computer_use.request({ foreground: true })`, under the same ids.
+        let base = foreground_request_id(thread, run);
+        let Some(attempt) = self.state(thread, &base, None).await?.next_attempt() else {
+            return Ok(());
+        };
+        let host = self.host().ok_or(())?;
+        if self.active_run(thread).as_ref() != Some(run) {
+            return Err(());
+        }
+        let id = attempt_id(&base, attempt);
+        let (card, _) = foreground_card(thread, run, id, why, None, None);
+        let opened = host.append(thread, vec![LogEvent::RequestOpened(card)]);
+        opened.map(|_| ()).map_err(|_| ())
+    }
+
     async fn active_run_full_access_app(&self, thread: &ThreadId, app: &str) -> Option<bool> {
-        let Some(run) = self
-            .host()
-            .and_then(|host| host.runtime_of(thread))
-            .and_then(|rt| rt.active_run)
-        else {
+        let Some(run) = self.active_run(thread) else {
             return Some(false);
         };
         Some(self.full_access_app_run(thread, &run, app).await)
     }
 
     async fn active_run_full_access(&self, thread: &ThreadId) -> Option<bool> {
-        let Some(host) = self.host() else {
+        let Some(run) = self.active_run(thread) else {
             return Some(false);
         };
-        let Some(run) = host.runtime_of(thread).and_then(|rt| rt.active_run) else {
-            return Some(false);
-        };
-        Some(is_full_access_cua_run_with_views(&host, Some(&self.views), thread, &run).await)
+        Some(self.full_access_run(thread, &run).await)
     }
 
     fn take_revocations(&self) -> Vec<(ThreadId, String)> {
@@ -418,14 +432,12 @@ impl ApprovalDesk for HostDesk {
         .await
     }
 
-    /// Resume is the person's Approve (or Always allow) on that request; Decline keeps the pause.
+    /// Resume is the person's Approve on that request; Decline keeps the pause.
     async fn resumed(&self, thread: &ThreadId, run: &RunId, paused_at: i64) -> bool {
         matches!(
             self.state(thread, &resume_request_id(thread, run, paused_at), None)
                 .await,
-            Ok(RequestState::Decided(
-                AppAnswer::AllowOnce | AppAnswer::AlwaysAllow
-            ))
+            Ok(RequestState::Decided(AppAnswer::AllowOnce))
         )
     }
 

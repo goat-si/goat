@@ -19,13 +19,12 @@ public enum RustGithubAlertKind: String, Sendable, Equatable, Hashable {
     public var label: String { label(locale: GoatL10n.activeLocale) }
 
     public func label(locale: Locale) -> String {
-        let isKorean = GoatL10n.isKoreanLocale(locale)
         switch self {
-        case .note: return isKorean ? "참고" : "Note"
-        case .tip: return isKorean ? "팁" : "Tip"
-        case .important: return isKorean ? "중요" : "Important"
-        case .warning: return isKorean ? "경고" : "Warning"
-        case .caution: return isKorean ? "주의" : "Caution"
+        case .note: return GoatL10n.sourceText("Note", locale: locale)
+        case .tip: return GoatL10n.sourceText("Tip", locale: locale)
+        case .important: return GoatL10n.sourceText("Important", locale: locale)
+        case .warning: return GoatL10n.sourceText("Warning", locale: locale)
+        case .caution: return GoatL10n.sourceText("Caution", locale: locale)
         }
     }
 }

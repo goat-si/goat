@@ -21,7 +21,7 @@ extension GoatAppDestinations {
 
         let connectHub: @MainActor () -> Void = { [weak workspace] in
             guard let workspace else { return }
-            workspace.navigator.navigate(.connectionsNew(.none))
+            openPairingSheet(for: workspace)
         }
 
         let openDraft: @MainActor (NewTaskDraftHandoff) -> Void = { [weak workspace] handoff in
@@ -157,6 +157,7 @@ private struct AddProjectStatefulHost<Content: View>: View {
 private struct ThreadQueueRouteSheetView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
     let ref: GoatThreadRef
     let workspace: WorkspaceViewModel
     @State private var detail: ThreadDetailSnapshot?
@@ -170,18 +171,19 @@ private struct ThreadQueueRouteSheetView: View {
     }
 
     var body: some View {
+        let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         Group {
             if isLoading && detail == nil {
-                GoatLoadingSkeletonView(label: "Loading queue", rowCount: 3)
+                GoatLoadingSkeletonView(label: GoatL10n.sourceText("Loading queue", locale: locale), rowCount: 3)
             } else if let errorMessage, detail == nil {
-                GoatErrorStateView(title: "Queue unavailable", message: errorMessage) {
+                GoatErrorStateView(title: GoatL10n.sourceText("Queue unavailable", locale: locale), message: errorMessage) {
                     Task { await reload() }
                 }
             } else if let entries = detail?.outboxEntries, !entries.isEmpty {
                 List {
                     ForEach(entries) { entry in
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(entry.text.isEmpty ? "Queued attachment" : entry.text)
+                            Text(entry.text.isEmpty ? GoatL10n.sourceText("Queued attachment", locale: locale) : entry.text)
                                 .font(.body)
                                 .foregroundStyle(palette.foreground.color)
                                 .lineLimit(4)
@@ -190,7 +192,7 @@ private struct ThreadQueueRouteSheetView: View {
                                     .font(.caption)
                                     .foregroundStyle(palette.foregroundMuted.color)
                                 Spacer()
-                                Button("Retry") {
+                                Button(GoatL10n.sourceText("Retry", locale: locale)) {
                                     Task {
                                         do {
                                             _ = try await workspace.client.retryOutboxMessage(entryID: entry.id)
@@ -202,7 +204,7 @@ private struct ThreadQueueRouteSheetView: View {
                                     }
                                 }
                                 .font(.caption.weight(.medium))
-                                Button("Cancel", role: .destructive) {
+                                Button(GoatL10n.sourceText("Cancel", locale: locale), role: .destructive) {
                                     Task {
                                         do {
                                             try await workspace.client.cancelOutboxMessage(entryID: entry.id)
@@ -227,10 +229,10 @@ private struct ThreadQueueRouteSheetView: View {
                     Image(systemName: "tray")
                         .font(.title2)
                         .foregroundStyle(palette.foregroundMuted.color)
-                    Text("No queued messages")
+                    Text(GoatL10n.sourceText("No queued messages", locale: locale))
                         .font(.headline)
                         .foregroundStyle(palette.foreground.color)
-                    Text("Follow-ups you queue while the agent is busy appear here.")
+                    Text(GoatL10n.sourceText("Follow-ups you queue while the agent is busy appear here.", locale: locale))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .multilineTextAlignment(.center)
@@ -240,13 +242,13 @@ private struct ThreadQueueRouteSheetView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.screen.color.ignoresSafeArea())
-        .navigationTitle("Queued messages")
+        .navigationTitle(GoatL10n.sourceText("Queued messages", locale: locale))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("Done") { dismiss() }
+                Button(GoatL10n.sourceText("Done", locale: locale)) { dismiss() }
             }
         }
         .task { await reload() }

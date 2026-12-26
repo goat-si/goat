@@ -343,7 +343,7 @@ extension NativeChartCardView {
             prefix: datum.valuePrefix,
             suffix: datum.valueSuffix
         )
-        let prefix = datum.point.label ?? (activeSeries.count > 1 ? datum.seriesName : "Point \(idx + 1)")
+        let prefix = datum.point.label ?? (activeSeries.count > 1 ? datum.seriesName : GoatL10n.sourceText("Point \(idx + 1)", locale: effectiveLocale))
         return "\(prefix): X \(xText), Y \(yText)"
     }
 }

@@ -1,9 +1,9 @@
 import Foundation
 
-/// EN/KO copy for board times, reply links and finished attention items.
+/// Copy for board times, reply links and finished attention items.
 public enum ThreadBoardL10n {
-    private static func pick(_ en: String, ko: String, _ locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale) ? ko : en
+    private static func pick(_ en: GoatL10nSourceText, ko: String, _ locale: Locale) -> String {
+        GoatL10n.sourceText(en, ko: ko, locale: locale)
     }
 
     public static func finishedTitle(locale: Locale = GoatL10n.activeLocale) -> String {
@@ -32,6 +32,15 @@ public enum ThreadBoardL10n {
 
     public static func replyUnavailable(locale: Locale = GoatL10n.activeLocale) -> String {
         pick("Reply to an update that is not shown", ko: "표시되지 않은 업데이트에 답장", locale)
+    }
+
+    /// The projectors name the person "You" and the host "System". Every other name is a thread title or an alias.
+    static func author(of post: ThreadBoardPost, locale: Locale) -> String {
+        switch post.authorName {
+        case "You": GoatL10n.sourceText("You", locale: locale)
+        case "System" where post.authorID == "system": GoatL10n.sourceText("System", locale: locale)
+        default: post.authorName
+        }
     }
 
     /// The time today, the date and time before. It does not go stale, so nothing has to redraw it.

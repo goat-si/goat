@@ -1,7 +1,9 @@
 {
   "settings.vaultFence.change.claude": "Claude はプロジェクトのフックと MCP サーバーを無視します。",
-  "settings.vaultFence.change.files": "シェルの起動ファイルと、GOAT が実行するプログラムは変更できません。",
+  "settings.vaultFence.change.files": "シェルの起動ファイル、GOAT が実行するプログラム、Claude と Codex の設定に書かれたスクリプトは変更できません。Linux では、まだ存在しないファイルを作成できます。",
+  "settings.vaultFence.change.mcp": "GOAT の設定にある MCP サーバーは、フェンスなしのセッションでも常にフェンス内で動きます。",
   "settings.vaultFence.change.restart": "オンまたはオフにすると、実行中のセッションは次のターンの前に再起動します。",
+  "settings.vaultFence.change.scripts": "Claude または Codex の設定に書かれたスクリプトを追加または移動した場合、フェンスをオフにしてからもう一度オンにするまで、そのセッションは開始しません。",
   "settings.vaultFence.change.signIns": "git や gh など、システムのパスワード保管庫にあるサインインは使えません。",
   "settings.vaultFence.change.tools": "フェンス内のエージェントは、アプリやスマートフォンの操作、GOAT のターミナル、Docker、他のマシンでの作業ができません。",
   "settings.vaultFence.change.unfenced": "他のプロバイダーと他のアクセスモードはフェンスなしで動きます。",
@@ -10,6 +12,7 @@
   "settings.vaultFence.description": "フルアクセスの Codex セッションが GOAT のデータフォルダーを読めないようにします。フェンスが完全に有効なセッションは、保存済みのシークレットを毎回確認せずに使います。",
   "settings.vaultFence.enforced": "現在フェンスが完全に機能しているセッション: {count}",
   "settings.vaultFence.gaps": "これらのセッションがシークレットを使う前に GOAT が確認します",
+  "settings.vaultFence.limit": "macOS の Claude のようにフェンスなしで動くセッションは、保存したシークレットを引き続き読み取れます。フェンス内のエージェントが変更したファイル（プロジェクト内のファイルなど）をそのセッションが実行すると、そのファイルもシークレットを読み取れます。",
   "settings.vaultFence.saveFailed": "Vault フェンスを変更できませんでした。もう一度お試しください。",
   "settings.vaultFence.secretUse": "エージェントは、Web リクエストでシークレットを使うよう GOAT に依頼できます。GOAT はエージェントに値を見せず、セッションのフェンスが完全に機能している場合を除いて先に確認します。",
   "settings.vaultFence.title": "Vault フェンス"

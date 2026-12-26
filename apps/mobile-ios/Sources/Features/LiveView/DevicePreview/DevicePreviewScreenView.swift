@@ -11,6 +11,8 @@ import SwiftUI
 public struct DevicePreviewScreenView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.locale) private var locale
+    private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     @Bindable public var viewModel: DevicePreviewViewModel
     public let onClose: () -> Void
     public let onMaximize: ((String?) -> Void)?
@@ -77,7 +79,7 @@ public struct DevicePreviewScreenView: View {
             isPresented: Binding(get: { viewModel.alert != nil }, set: { if !$0 { viewModel.alert = nil } }),
             presenting: viewModel.alert
         ) { _ in
-            Button("OK", role: .cancel) { viewModel.alert = nil }
+            Button(GoatL10n.sourceText("OK", locale: language), role: .cancel) { viewModel.alert = nil }
         } message: { alert in
             Text(alert.message)
         }
@@ -112,14 +114,14 @@ public struct DevicePreviewScreenView: View {
     private var embeddedLayout: some View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
-                DevicePreviewBarButton(symbol: "xmark", label: "Close device preview", isEnabled: true, action: onClose)
+                DevicePreviewBarButton(symbol: "xmark", label: GoatL10n.sourceText("Close device preview", locale: language), isEnabled: true, action: onClose)
                 Text(viewModel.selectedPreview?.name ?? DevicePreviewL10n.string(.devices))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityAddTraits(.isHeader)
-                DevicePreviewBarButton(symbol: "arrow.up.left.and.arrow.down.right", label: "Maximize device", isEnabled: true) {
+                DevicePreviewBarButton(symbol: "arrow.up.left.and.arrow.down.right", label: GoatL10n.sourceText("Maximize device", locale: language), isEnabled: true) {
                     onMaximize?(viewModel.selectedPreview?.key)
                 }
             }
@@ -127,7 +129,7 @@ public struct DevicePreviewScreenView: View {
             .padding(.vertical, 8)
             streamArea
             HStack(spacing: 8) {
-                DevicePreviewBarButton(symbol: "house", label: "Home", isEnabled: viewModel.canControl) {
+                DevicePreviewBarButton(symbol: "house", label: GoatL10n.sourceTextInContext("button", "Home", locale: language), isEnabled: viewModel.canControl) {
                     viewModel.press(.home)
                 }
                 DevicePreviewOptionsMenu(viewModel: viewModel)
@@ -166,7 +168,7 @@ public struct DevicePreviewScreenView: View {
                         .foregroundStyle(palette.foregroundMuted.color)
                         .multilineTextAlignment(.center)
                         .textSelection(.enabled)
-                    GoatSecondaryButton("Retry") { Task { await viewModel.load() } }
+                    GoatSecondaryButton(GoatL10n.sourceText("Retry", locale: language)) { Task { await viewModel.load() } }
                 }
             }
         } else if viewModel.selectedPreview == nil {
@@ -177,7 +179,7 @@ public struct DevicePreviewScreenView: View {
                 status: viewModel.streamStatus,
                 // Full screen, the controls layer sits over the stream while it shows (RN dim Pressable).
                 acceptsInput: viewModel.acceptsStreamInput(isEmbedded: isEmbedded),
-                deviceName: viewModel.selectedPreview?.name ?? "Device",
+                deviceName: viewModel.selectedPreview?.name ?? GoatL10n.sourceText("Device", locale: language),
                 stalledMessage: viewModel.stalledMessage,
                 showsActionError: viewModel.actionError,
                 isPhysical: viewModel.selectedPreview?.capabilities.isPhysicalIos == true,
@@ -227,7 +229,7 @@ public struct DevicePreviewScreenView: View {
                         .contentShape(Rectangle())
                         .onTapGesture { viewModel.hideControls() }
                         .accessibilityElement()
-                        .accessibilityLabel("Hide device controls")
+                        .accessibilityLabel(GoatL10n.sourceText("Hide device controls", locale: language))
                         .accessibilityIdentifier("device-preview-controls-backdrop")
                         .accessibilityAddTraits(.isButton)
                         .accessibilityAction { viewModel.hideControls() }
@@ -235,7 +237,7 @@ public struct DevicePreviewScreenView: View {
                         .zIndex(0)
                 }
                 HStack(spacing: 4) {
-                    DevicePreviewBarButton(symbol: "xmark", label: "Close device preview", isEnabled: true, action: onClose)
+                    DevicePreviewBarButton(symbol: "xmark", label: GoatL10n.sourceText("Close device preview", locale: language), isEnabled: true, action: onClose)
                     Text(viewModel.selectedPreview?.name ?? DevicePreviewL10n.string(.devices))
                         .font(.body.weight(.medium))
                         .foregroundStyle(palette.foreground.color)
@@ -243,7 +245,7 @@ public struct DevicePreviewScreenView: View {
                         .minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity)
                         .accessibilityAddTraits(.isHeader)
-                    DevicePreviewBarButton(symbol: "house", label: "Home", isEnabled: viewModel.canControl) {
+                    DevicePreviewBarButton(symbol: "house", label: GoatL10n.sourceTextInContext("button", "Home", locale: language), isEnabled: viewModel.canControl) {
                         viewModel.press(.home)
                     }
                     DevicePreviewOptionsMenu(viewModel: viewModel)
@@ -259,8 +261,8 @@ public struct DevicePreviewScreenView: View {
             .transition(.opacity)
         } else {
             HStack(spacing: 4) {
-                DevicePreviewBarButton(symbol: "xmark", label: "Close device preview", isEnabled: true, action: onClose)
-                DevicePreviewBarButton(symbol: "chevron.down", label: "Show device controls", isEnabled: true) {
+                DevicePreviewBarButton(symbol: "xmark", label: GoatL10n.sourceText("Close device preview", locale: language), isEnabled: true, action: onClose)
+                DevicePreviewBarButton(symbol: "chevron.down", label: GoatL10n.sourceText("Show device controls", locale: language), isEnabled: true) {
                     viewModel.showControls()
                 }
             }

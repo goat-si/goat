@@ -27,6 +27,7 @@ pub mod phone_port;
 pub mod proof_recorder;
 pub mod relay;
 pub mod remote_app;
+pub mod screenshot_save;
 pub mod shot_options;
 pub mod site_notes;
 pub mod supervisor;
