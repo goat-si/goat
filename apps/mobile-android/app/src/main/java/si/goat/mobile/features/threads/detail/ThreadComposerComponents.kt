@@ -67,6 +67,7 @@ import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.InlineDecisionState
 import si.goat.mobile.features.threads.accountIn
 import si.goat.mobile.features.threads.attach.ComposerAttachmentStrip
+import si.goat.mobile.features.threads.attach.rememberComposerAttachmentViewer
 import si.goat.mobile.features.threads.composer.ThreadComposerInlineField
 import si.goat.mobile.features.threads.composer.rememberThreadComposerTokens
 import si.goat.mobile.features.adaptive.adaptiveComposerInput
@@ -428,6 +429,8 @@ private fun ThreadComposerBarContent(
                                         ComposerAttachmentStrip(
                                             attachments = slice.attachments,
                                             onRemove = { id -> if (!slice.isSending) onRemoveAttachment(id) },
+                                            onOpen = rememberComposerAttachmentViewer(slice.attachments),
+                                            canRemove = !slice.isSending,
                                         )
                                     }
                                 }

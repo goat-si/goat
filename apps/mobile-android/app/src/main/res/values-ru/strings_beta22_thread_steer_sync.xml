@@ -48,8 +48,6 @@
     <string name="b22t_fork_new_worktree">Ответвить в новом worktree</string>
     <string name="b22t_context_used">Использовано %1$d%% контекста</string>
     <string name="b22t_model_unavailable">%1$s недоступна на этом компьютере. Выберите другую модель.</string>
-    <string name="b22t_computer_use_active">Агент может управлять этим компьютером</string>
-    <string name="b22t_computer_use_end">Прекратить управление компьютером</string>
     <string name="b22t_child_finished">%1$s: готово</string>
     <string name="b22t_child_failed">%1$s: ошибка</string>
     <string name="b22t_child_stopped">%1$s: остановлено</string>

@@ -48,8 +48,6 @@
     <string name="b22t_fork_new_worktree">In neuem Worktree verzweigen</string>
     <string name="b22t_context_used">%1$d%% des Kontexts belegt</string>
     <string name="b22t_model_unavailable">%1$s ist auf diesem Computer nicht verfügbar. Wähle ein anderes Modell.</string>
-    <string name="b22t_computer_use_active">Der Agent kann diesen Computer bedienen</string>
-    <string name="b22t_computer_use_end">Computernutzung beenden</string>
     <string name="b22t_child_finished">%1$s ist fertig</string>
     <string name="b22t_child_failed">%1$s ist fehlgeschlagen</string>
     <string name="b22t_child_stopped">%1$s wurde gestoppt</string>
