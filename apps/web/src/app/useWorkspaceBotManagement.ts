@@ -66,6 +66,7 @@ export function useWorkspaceBotManagement({
   const rowFor = (botId: string, machine: MachineRef | null): BotRowData | undefined => rowsRef.current.find((candidate) => candidate.botId === botId && rowMachineKey(candidate) === machineKey(machine));
   const isArchivedRow = (row: BotRowData | undefined): boolean => !row || Boolean(row.card?.archivedAt || row.poolProfile?.archivedAt);
   const isLifecycleOmission = (row: BotRowData | undefined): boolean => isArchivedRow(row) || Boolean(row && row.card === null && row.poolProfile === undefined);
+  const isRestoredRow = (row: BotRowData | undefined): boolean => Boolean(row && !isArchivedRow(row) && (row.card !== null || row.poolProfile !== undefined));
   const rowSignatureFor = (source: readonly BotRowData[], botId: string, machine: MachineRef | null): string => {
     const row = source.find((candidate) => candidate.botId === botId && rowMachineKey(candidate) === machineKey(machine));
     if (!row) return "missing";
@@ -103,7 +104,7 @@ export function useWorkspaceBotManagement({
     for (const [key, operation] of lifecycleOperations.current) {
       if (!operation.shouldReturn || !operation.commandConfirmed || !operation.restoreSucceeded) continue;
       const row = rows.find((candidate) => candidate.botId === operation.botId && rowMachineKey(candidate) === machineKey(operation.machine));
-      if (!row || isArchivedRow(row)) continue;
+      if (!isRestoredRow(row)) continue;
       if (!operation.restoreReady) {
         const before = archiveBeforeRoster.current.get(key);
         const signatureChanged = Boolean(before && rowSignatureFor(rows, operation.botId, operation.machine) !== before);
@@ -232,7 +233,7 @@ export function useWorkspaceBotManagement({
     operation.restoreSucceeded = true;
     const row = rowFor(restoredId, machine);
     const before = archiveBeforeRoster.current.get(key);
-    operation.restoreReady = Boolean(row && !isArchivedRow(row) && before && rowSignature(restoredId, machine) !== before);
+    operation.restoreReady = Boolean(isRestoredRow(row) && before && rowSignature(restoredId, machine) !== before);
     setRestoreIntentVersion((version) => version + 1);
   };
   const controller = useBotManagementController({
