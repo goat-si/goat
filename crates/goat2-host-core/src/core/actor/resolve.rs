@@ -3,20 +3,27 @@
 use super::*;
 
 impl Actor {
-    /// Late computer use answers whose input starts `run` ([crate::cua::desk::carry_late_answers]):
-    /// the events for its `run.started` append, and the app Always allows for
-    /// [Actor::carry_always_allows] right after it.
-    pub(super) fn carry_cua_answers(
-        &mut self,
+    /// Non-mutating counterpart to [Self::carry_cua_answers] used when `run.started` is offloaded
+    /// to `spawn_blocking` and may still requeue under pressure/purge gates. Pair with
+    /// [Self::commit_cua_answers] once `run.started` is committed.
+    pub(super) fn peek_cua_answers(
+        &self,
         run: &RunId,
         inputs: &[InputId],
     ) -> crate::cua::desk::LateCarry {
-        let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.carried_cua_answers)
-            .into_iter()
-            .partition(|(input, _, _)| inputs.contains(input));
-        self.carried_cua_answers = later;
-        let answers: Vec<_> = now.into_iter().map(|(_, card, o)| (card, o)).collect();
+        let answers: Vec<_> = self
+            .carried_cua_answers
+            .iter()
+            .filter(|(input, _, _)| inputs.contains(input))
+            .map(|(_, card, o)| (card.clone(), o.clone()))
+            .collect();
         crate::cua::desk::carry_late_answers(&self.id, run, &answers)
+    }
+
+    /// Drain carried computer-use answers whose inputs were committed into `run.started`.
+    pub(super) fn commit_cua_answers(&mut self, inputs: &[InputId]) {
+        self.carried_cua_answers
+            .retain(|(input, _, _)| !inputs.contains(input));
     }
 
     /// Late app Always allows carry into `run` as Allow once in their own append, decided on the
@@ -312,7 +319,7 @@ impl Actor {
                     resolved.outcome = RequestOutcome::Cancel;
                 }
             }
-            self.write_durable(events)?;
+            self.write_durable_async(events).await?;
             self.publish_wait(None);
             self.maybe_start();
             return Ok(());
@@ -597,15 +604,19 @@ impl Actor {
             let answered_engine_question = engine_key.is_some()
                 && request.kind == RequestKind::Question
                 && r.outcome == RequestOutcome::Answered;
-            let refused_request_closed = std::cell::Cell::new(false);
-            self.write_on_card(|card| {
-                let still_open = self.host.inner.store.fold(&self.id).is_some_and(|fold| {
+            let refused_request_closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let refused_flag = Arc::clone(&refused_request_closed);
+            let store = self.host.inner.store.clone();
+            let id = self.id.clone();
+            let resolved_owned = resolved.clone();
+            self.write_on_card_async(move |card| {
+                let still_open = store.fold(&id).is_some_and(|fold| {
                     fold.open_requests
                         .iter()
-                        .any(|q| q.request_id == resolved.request_id)
+                        .any(|q| q.request_id == resolved_owned.request_id)
                 });
                 if !still_open {
-                    refused_request_closed.set(true);
+                    refused_flag.store(true, std::sync::atomic::Ordering::Release);
                     return Vec::new();
                 }
                 let mut events = Vec::new();
@@ -618,11 +629,12 @@ impl Actor {
                         },
                     )));
                 }
-                events.push(LogEvent::RequestResolved(resolved.clone()));
+                events.push(LogEvent::RequestResolved(resolved_owned.clone()));
                 events
             })
+            .await
             .map_err(|err| {
-                if refused_request_closed.get() {
+                if refused_request_closed.load(std::sync::atomic::Ordering::Acquire) {
                     Refusal::new(Reason::RequestNotFound, "request is not open")
                 } else {
                     err
@@ -969,7 +981,7 @@ impl Actor {
                     cancelled: Some(true),
                     ..change(input_id.clone())
                 })];
-                self.write_command(events)?;
+                self.write_command_async(events).await?;
                 // A cancelled continuation is gone: its key is never started.
                 self.continuations.retain(|(id, _)| *id != input_id);
                 // Discarding the last held queued input clears the Stop hold so future wakes
@@ -1043,7 +1055,7 @@ impl Actor {
                 return Ok(());
             }
         };
-        self.write_command(events)?;
+        self.write_command_async(events).await?;
         Ok(())
     }
 

@@ -229,3 +229,353 @@ fn concurrent_appends_publish_in_order() {
     let on_disk = lane_a.raw_store().read(&id, None).unwrap().lines;
     assert_eq!(on_disk.last().map(|l| l.seq), Some(41));
 }
+
+/// Arm `hold_log_syncs` on a dedicated OS thread so `current_thread` tests can await the sync
+/// barrier via a deterministic `oneshot` without borrowing across `spawn_blocking` or sleeping.
+fn hold_sync_until_released(
+    lane_a: &Arc<LaneAStore>,
+) -> (
+    tokio::sync::oneshot::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+    std::thread::JoinHandle<()>,
+) {
+    let (armed_tx, armed_rx) = std::sync::mpsc::channel();
+    let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let store = Arc::clone(lane_a);
+    let handle = std::thread::spawn(move || {
+        let hold = goat2_thread_store::testing::hold_log_syncs(store.raw_store());
+        armed_tx.send(()).unwrap();
+        assert!(
+            hold.wait_for_waiters(1, Duration::from_secs(10)),
+            "append never reached the sync barrier"
+        );
+        let _ = reached_tx.send(());
+        let _ = release_rx.recv();
+        drop(hold);
+    });
+    armed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    (reached_rx, release_tx, handle)
+}
+
+/// Regression (Audit #9 P0-2 / Audit #6 P1-1): an actor's hot log append (e.g., `send_input` ->
+/// `write_accepted`) must offload disk/store I/O onto `tokio::task::spawn_blocking` so:
+/// (a) even on a single-threaded `current_thread` Tokio runtime, concurrent Tokio timers/tasks
+///     make progress while a slow/held disk sync executes in `spawn_blocking`, and
+/// (b) the actor's `PollMeter` does not record an `actor` poll stall (`>= 100ms`) for the disk wait.
+#[test]
+fn actor_write_does_not_block_tokio_worker_or_trigger_actor_poll_stall() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, lane_a) = host_over(dir.path());
+    let id = ThreadId::from("t-actor-stall");
+    host.create(&id, created()).unwrap();
+
+    // Single-threaded runtime: `block_in_place` is a no-op here, so any synchronous disk/mutex wait
+    // inside `Future::poll()` starves concurrent timers until the test times out.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let before = std::time::Instant::now();
+        let (reached_rx, release_tx, holder) = hold_sync_until_released(&lane_a);
+        let send_host = host.clone();
+        let send_id = id.clone();
+        let send_task = tokio::spawn(async move {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            send_host.send(
+                &send_id,
+                actor::Msg::Input(
+                    actor::NewInput {
+                        from: goat2_contracts::InputSource::User,
+                        mode: Some(goat2_contracts::InputMode::Followup),
+                        ..actor::NewInput::system(
+                            "hello non-blocking actor".into(),
+                            "req-nonblock-1".into(),
+                        )
+                    },
+                    tx,
+                ),
+            );
+            rx.await.unwrap()
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), reached_rx)
+            .await
+            .expect("actor append never reached the sync barrier")
+            .unwrap();
+
+        let timer_progressed = tokio::time::timeout(Duration::from_secs(2), async {
+            for _ in 0..8 {
+                // discipline-allow: test-fixed-sleep holds sync barrier past STALL_THRESHOLD (100ms) while ticking Tokio timers on current_thread
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            release_tx.send(()).unwrap();
+        })
+        .await;
+        holder.join().unwrap();
+
+        assert!(
+            timer_progressed.is_ok(),
+            "Tokio runtime stalled while actor append waited at the sync barrier"
+        );
+        let ack = tokio::time::timeout(Duration::from_secs(5), send_task)
+            .await
+            .expect("send task timed out")
+            .unwrap()
+            .expect("input accepted");
+        assert!(!ack.repeated);
+        assert!(host.inner.store.card(&id).unwrap().applied_seq >= 2);
+        // Send a no-op actor message so the actor loop finishes `record_polled` for the first
+        // message before answering this barrier.
+        let (barrier_tx, barrier_rx) = tokio::sync::oneshot::channel();
+        host.send(&id, actor::Msg::ResumeQueue(barrier_tx));
+        tokio::time::timeout(Duration::from_secs(5), barrier_rx)
+            .await
+            .expect("actor barrier timed out")
+            .unwrap()
+            .expect("resume_queue barrier");
+        assert_eq!(
+            host.inner.stall.stalled_ms_since(before),
+            0,
+            "actor write triggered a poll stall despite offloading disk I/O"
+        );
+        host.shutdown().await;
+    });
+}
+
+/// Both `Host::append_async` and `Host::append_decided_async` offload redaction, sealing, and
+/// disk/SQLite I/O onto `spawn_blocking`, so a `current_thread` Tokio runtime keeps driving
+/// concurrent tasks while disk sync is held.
+#[test]
+fn host_append_async_and_append_decided_async_do_not_block_current_thread_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, lane_a) = host_over(dir.path());
+    let id = ThreadId::from("t-host-async");
+    host.create(&id, created()).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        // 1. `append_async`
+        let (reached_rx, release_tx, holder) = hold_sync_until_released(&lane_a);
+        let h1 = host.clone();
+        let id1 = id.clone();
+        let t1 = tokio::spawn(async move { h1.append_async(&id1, filler(1)).await });
+        tokio::time::timeout(Duration::from_secs(5), reached_rx)
+            .await
+            .expect("append_async never reached sync barrier")
+            .unwrap();
+        let (ping_tx, ping_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move { ping_tx.send(()).unwrap() });
+        tokio::time::timeout(Duration::from_secs(2), ping_rx)
+            .await
+            .expect("append_async stalled current_thread runtime")
+            .unwrap();
+        assert!(!t1.is_finished(), "append_async returned past sync barrier");
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        assert_eq!(t1.await.unwrap().unwrap().card.applied_seq, 2);
+
+        // 2. `append_decided_async`
+        let (reached_rx, release_tx, holder) = hold_sync_until_released(&lane_a);
+        let h2 = host.clone();
+        let id2 = id.clone();
+        let t2 =
+            tokio::spawn(async move { h2.append_decided_async(&id2, |_card| filler(1)).await });
+        tokio::time::timeout(Duration::from_secs(5), reached_rx)
+            .await
+            .expect("append_decided_async never reached sync barrier")
+            .unwrap();
+        let (ping_tx, ping_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move { ping_tx.send(()).unwrap() });
+        tokio::time::timeout(Duration::from_secs(2), ping_rx)
+            .await
+            .expect("append_decided_async stalled current_thread runtime")
+            .unwrap();
+        assert!(
+            !t2.is_finished(),
+            "append_decided_async returned past sync barrier"
+        );
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        assert_eq!(t2.await.unwrap().unwrap().unwrap().card.applied_seq, 3);
+        host.shutdown().await;
+    });
+}
+
+/// Cancellation safety + strict per-thread FIFO ordering under concurrent bursts:
+/// dropping an in-flight `append_async` future keeps its per-thread `async_publish_order` gate
+/// held inside `spawn_blocking` until commit+publish finish, so a follow-up `append_async`
+/// strictly lands after it; and a concurrent burst of 30 appends publishes contiguous seqs.
+#[test]
+fn concurrent_append_async_preserves_order_and_cancellation_safety() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, lane_a) = host_over(dir.path());
+    let id = ThreadId::from("t-cancel-order");
+    host.create(&id, created()).unwrap();
+    let (mut live, _) = host.watch(&id);
+    let rt = two_workers();
+
+    rt.block_on(async {
+        let hold = goat2_thread_store::testing::hold_log_syncs(lane_a.raw_store());
+        let h1 = host.clone();
+        let id1 = id.clone();
+        let first = tokio::spawn(async move {
+            h1.append_async(
+                &id1,
+                vec![LogEvent::ThreadChanged(Box::new(
+                    goat2_contracts::ThreadChanged {
+                        title: Some("first-cancelled".into()),
+                        ..Default::default()
+                    },
+                ))],
+            )
+            .await
+        });
+        assert!(
+            hold.wait_for_waiters(1, Duration::from_secs(10)),
+            "first append never reached sync barrier"
+        );
+        // Cancel the first caller future mid-flight!
+        first.abort();
+        let _ = first.await;
+
+        // Immediately start a second append on the same thread; it must queue behind the
+        // in-flight blocking task's `OwnedMutexGuard` and MUST NOT reach the sync barrier yet.
+        let h2 = host.clone();
+        let id2 = id.clone();
+        let second = tokio::spawn(async move {
+            h2.append_async(
+                &id2,
+                vec![LogEvent::ThreadChanged(Box::new(
+                    goat2_contracts::ThreadChanged {
+                        title: Some("second-after-cancel".into()),
+                        ..Default::default()
+                    },
+                ))],
+            )
+            .await
+        });
+        tokio::task::yield_now().await;
+        assert!(
+            !hold.wait_for_waiters(2, Duration::from_millis(50)),
+            "second append overtook a cancelled-but-in-flight append on the same thread"
+        );
+        drop(hold);
+        let second_appended = second.await.unwrap().unwrap();
+        assert_eq!(second_appended.card.applied_seq, 3);
+        assert_eq!(second_appended.card.title, "second-after-cancel");
+
+        // Concurrent burst of 30 async appends on the same thread.
+        let tasks: Vec<_> = (0..30)
+            .map(|_| {
+                let (h, tid) = (host.clone(), id.clone());
+                tokio::spawn(async move { h.append_async(&tid, filler(1)).await.unwrap() })
+            })
+            .collect();
+        for task in tasks {
+            task.await.unwrap();
+        }
+        host.shutdown().await;
+    });
+
+    let mut seqs = Vec::new();
+    while let Ok(update) = live.try_recv() {
+        if let ThreadLive::Line(line) = update {
+            seqs.push(line.seq);
+        }
+    }
+    assert_eq!(seqs, (2..=33).collect::<Vec<_>>());
+    let on_disk = lane_a.raw_store().read(&id, None).unwrap().lines;
+    assert_eq!(on_disk.last().map(|l| l.seq), Some(33));
+    assert!(matches!(
+        &on_disk[1].event,
+        LogEvent::ThreadChanged(c) if c.title.as_deref() == Some("first-cancelled")
+    ));
+    assert!(matches!(
+        &on_disk[2].event,
+        LogEvent::ThreadChanged(c) if c.title.as_deref() == Some("second-after-cancel")
+    ));
+}
+
+/// Rapid queue-touching appends advance in-memory `queue_revision` immediately and monotonically
+/// while coalescing `queue-revisions.json` disk writes and persisting cleanly across restart.
+#[test]
+fn queue_revision_burst_coalesces_disk_writes_and_persists_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = ThreadId::from("t-rev-burst");
+    let rt = two_workers();
+    let rev_path = dir.path().join("queue-revisions.json");
+
+    rt.block_on(async {
+        let (host, _) = host_over(dir.path());
+        host.create(&id, created()).unwrap();
+        assert!(!rev_path.exists());
+
+        for i in 1..=25u64 {
+            let input_id = goat2_contracts::InputId::new(format!("in_{i}"));
+            host.append_async(
+                &id,
+                vec![LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                    input_id,
+                    client_request_id: format!("req_{i}"),
+                    from: goat2_contracts::InputSource::User,
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    text: format!("msg {i}"),
+                    quoted_message: None,
+                    attachments: Vec::new(),
+                    context_records: Vec::new(),
+                    mode: goat2_contracts::InputMode::Followup,
+                    kind: None,
+                    source: None,
+                    model_override: None,
+                    request_hash: None,
+                    starts_run: false,
+                })],
+            )
+            .await
+            .unwrap();
+            assert_eq!(host.queue_revision(&id), i);
+        }
+        // Wait past the 50 ms debounce window and verify disk caught up cleanly.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let loaded =
+                    goat2_host_ports::core::queue_revision::QueueHoldStore::load(dir.path());
+                if loaded.current_revision(&id, 0) == 25 {
+                    break;
+                }
+                // discipline-allow: test-fixed-sleep bounded poll waiting for 50ms debounced queue-revisions.json flush
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("debounced queue-revisions.json never flushed to 25");
+        // One more bump right before shutdown+drop must persist via Drop fallback too.
+        host.append_async(
+            &id,
+            vec![LogEvent::InputChanged(goat2_contracts::InputChanged {
+                input_id: goat2_contracts::InputId::new("in_25"),
+                text: Some("edited".into()),
+                mode: None,
+                cancelled: None,
+                position: None,
+                starts_run: None,
+            })],
+        )
+        .await
+        .unwrap();
+        assert_eq!(host.queue_revision(&id), 26);
+        host.shutdown().await;
+        drop(host);
+    });
+
+    let reloaded = goat2_host_ports::core::queue_revision::QueueHoldStore::load(dir.path());
+    assert_eq!(reloaded.current_revision(&id, 0), 26);
+}
