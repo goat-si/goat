@@ -368,7 +368,7 @@ final class LiveBlindSpotBuild6QAFixesTests: XCTestCase {
         bridge.emitInboundFrame(
             environmentID: envID,
             socketID: "sock-b6-sync",
-            rawJSON: LiveGoatCoreClientProjections.encodeJSON(["type": "cards_caught_up", "subId": "sub-cards"])
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON(["type": "cards_caught_up", "subId": bridge.cardsSubID])
         )
         let afterCaughtUp = try await client.loadWorkspaceSnapshot()
         XCTAssertFalse(afterCaughtUp.isBotsSyncing, "cards_caught_up must flip isBotsSyncing to false")

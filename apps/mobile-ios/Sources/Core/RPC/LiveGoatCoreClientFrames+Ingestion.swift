@@ -19,6 +19,7 @@ extension LiveGoatCoreClientFrames {
         guard let frameType = root["type"] as? String else { return }
         onInboundActivity?(environmentID)
         if groupsAndJobs.takeSheetFrame(frameType, root: root, environmentID: environmentID) { return }
+        if let subID = root["subId"] as? String, subID.hasPrefix(Self.upgradeSubIDPrefix) { beginUpgradeAnswer(subID: subID, environmentID: environmentID) }
         if let stale = fleetPages.checkStaleCardsSubID(frameType: frameType, root: root, environmentID: environmentID), stale.shouldIgnore {
             if let subToUnsub = stale.subIDToUnsubscribe { onFleetPageOneShotCompleted?(environmentID, socketID, subToUnsub) }
             return

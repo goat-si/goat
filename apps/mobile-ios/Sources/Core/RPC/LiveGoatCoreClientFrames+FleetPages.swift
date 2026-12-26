@@ -95,6 +95,8 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
         var activeOneShotReads: [String: LiveFleetThreadListQuery] = [:]
         /// The first cards request of the open socket.
         var sentFirstPage: (socketID: String, pageJSON: String)?, activeLiveCardsSubID: String?
+        /// Asks for more than the request that is open, and may still fail to be sent. Until then that one counts.
+        var pendingUpgrade: (subID: String, isZeroIdle: Bool, replacedPage: (socketID: String, pageJSON: String)?)?
         var unsubscribedStaleSubIDs: Set<String> = []
     }
 
@@ -179,22 +181,55 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
         lock.withLock { guard let c = statesByEnv[environmentID]?.capabilities else { return false }; return c.launchPages && c.crossMachineLaunchPages }
     }
 
-    /// Notes the first cards request of a socket. False when the socket already sent the same one.
-    func noteFirstPage(_ pageJSON: String, environmentID: String, socketID: String) -> Bool {
-        guard !socketID.isEmpty else { return false }
-        return lock.withLock {
-            var s = statesByEnv[environmentID] ?? EnvironmentState()
-            if let sent = s.sentFirstPage, sent == (socketID, pageJSON) { return false }
-            s.sentFirstPage = (socketID, pageJSON); statesByEnv[environmentID] = s; return true
+    /// The page to ask for on this socket, and whether its host then sends only active cards, both from the same hello. The answers to
+    /// a first request count from now on, those to an upgrade once it is sent. An upgrade gets nil when the socket asked for the same
+    /// page before.
+    func claimFirstPage(environmentID: String, socketID: String, upgradeSubID: String?) -> (pageJSON: String, isZeroIdle: Bool)? {
+        guard !socketID.isEmpty else { return nil }
+        while true {
+            let announced = lock.withLock { statesByEnv[environmentID]?.announced ?? [] }
+            let page = initialCardsPageJson(capabilities: announced.sorted())
+            let isZeroIdle = announced.contains(GoatFleetCardPagesCapability.zeroIdleBootstrap)
+            let isClaimed: Bool? = lock.withLock {
+                var s = statesByEnv[environmentID] ?? EnvironmentState()
+                // A hello came meanwhile and allows another page.
+                guard s.announced == announced else { return nil }
+                if upgradeSubID != nil, let sent = s.sentFirstPage, sent == (socketID, page) { return false }
+                if let upgradeSubID {
+                    s.pendingUpgrade = (upgradeSubID, isZeroIdle, s.sentFirstPage)
+                } else {
+                    // The core names the first request. An ID of an earlier connection would make its answer look replaced.
+                    s.activeLiveCardsSubID = nil
+                    s.pendingUpgrade = nil
+                }
+                s.sentFirstPage = (socketID, page)
+                statesByEnv[environmentID] = s
+                return true
+            }
+            if let isClaimed { return isClaimed ? (page, isZeroIdle) : nil }
         }
     }
 
-    func setActiveLiveCardsSubID(_ subID: String?, for environmentID: String) {
+    /// Whether the host sends only active cards for this upgrade. Nil when it is not on its way.
+    func pendingUpgradeIsZeroIdle(subID: String, environmentID: String) -> Bool? {
+        lock.withLock { statesByEnv[environmentID]?.pendingUpgrade.flatMap { $0.subID == subID ? $0.isZeroIdle : nil } }
+    }
+
+    /// From now on only the answers to the upgrade count.
+    func noteUpgradeSent(subID: String, environmentID: String) {
         lock.withLock {
-            var s = statesByEnv[environmentID] ?? EnvironmentState()
-            s.activeLiveCardsSubID = subID
-            if subID == nil { s.sentFirstPage = nil }
-            statesByEnv[environmentID] = s
+            guard statesByEnv[environmentID]?.pendingUpgrade?.subID == subID else { return }
+            statesByEnv[environmentID]?.pendingUpgrade = nil
+            statesByEnv[environmentID]?.activeLiveCardsSubID = subID
+        }
+    }
+
+    /// The upgrade was not sent. The request before it was never replaced.
+    func dropUpgrade(subID: String, environmentID: String) {
+        lock.withLock {
+            guard let pending = statesByEnv[environmentID]?.pendingUpgrade, pending.subID == subID else { return }
+            statesByEnv[environmentID]?.pendingUpgrade = nil
+            statesByEnv[environmentID]?.sentFirstPage = pending.replacedPage
         }
     }
 
@@ -327,6 +362,18 @@ public struct LiveWorkspaceRevisionToken: Equatable, Sendable {
     let activeMachineID: String?, connectedEnvs: Set<String>, remotePoolBotsRefreshInFlight: Bool
 }
 
+extension LiveGoatCoreClientFrames {
+    static let upgradeSubIDPrefix = "cards-upgrade-"
+
+    /// The upgrade was sent: the call returned, or its answer is here already. The new answer begins before the ID counts, so no card
+    /// of it is missed.
+    func beginUpgradeAnswer(subID: String, environmentID: String) {
+        guard let isZeroIdle = fleetPages.pendingUpgradeIsZeroIdle(subID: subID, environmentID: environmentID) else { return }
+        if isZeroIdle { groupsAndJobs.beginAnswer(environmentID: environmentID, subID: subID) }
+        fleetPages.noteUpgradeSent(subID: subID, environmentID: environmentID)
+    }
+}
+
 extension LiveGoatCoreClient {
     func supportsFleetThreadPages(for environmentID: String) -> Bool { frames.fleetPages.supportsFleetThreadPages(for: environmentID) }
 
@@ -362,24 +409,24 @@ extension LiveGoatCoreClient {
     /// means that nothing is missing, except on a host that sends only active cards: it is always asked without one.
     func upgradeFirstCardsRequestIfNeeded(environmentID: String, socketID: String) {
         let sock = socketID.isEmpty ? (lock.withLock { socketIDByEnv[environmentID] } ?? "") : socketID
-        let isZeroIdle = frames.fleetPages.supportsZeroIdle(for: environmentID), page = frames.fleetPages.firstPageJSON(for: environmentID)
+        let isZeroIdle = frames.fleetPages.supportsZeroIdle(for: environmentID)
+        let subID = LiveGoatCoreClientFrames.upgradeSubIDPrefix + UUID().uuidString.lowercased()
         guard !sock.isEmpty, isZeroIdle || frames.cardCursorStore.cursor(for: environmentID) == nil,
-              frames.fleetPages.noteFirstPage(page, environmentID: environmentID, socketID: sock) else { return }
+              let claim = frames.fleetPages.claimFirstPage(environmentID: environmentID, socketID: sock, upgradeSubID: subID) else { return }
         if frames.onFleetPageOneShotCompleted == nil {
             frames.onFleetPageOneShotCompleted = { [weak self] e, s, sub in self?.sendFleetPageOneShotUnsubscribe(environmentID: e, socketID: s, subID: sub) }
         }
         let homeID = socketGovernor.currentHomeEnvironmentID ?? lock.withLock { activeMachineID ?? machineOrder.first }
-        let subID = "cards-upgrade-\(UUID().uuidString.lowercased())"
         let frameJSON = LiveGoatCoreClientProjections.encodeJSON([
             "type": "subscribe_cards", "subId": subID, "after": NSNull(),
             "includeRemote": homeID == nil || homeID == environmentID,
-            "projectPage": LiveGoatCoreClientProjections.parseJSONObject(page) ?? [:],
+            "projectPage": LiveGoatCoreClientProjections.parseJSONObject(claim.pageJSON) ?? [:],
         ])
-        frames.fleetPages.setActiveLiveCardsSubID(subID, for: environmentID)
-        if isZeroIdle { frames.groupsAndJobs.beginAnswer(environmentID: environmentID) }
-        do { try bridge.sendRawText(socketID: sock, text: frameJSON) }
-        catch {
-            frames.fleetPages.setActiveLiveCardsSubID(nil, for: environmentID)
+        do {
+            try bridge.sendRawText(socketID: sock, text: frameJSON)
+            frames.beginUpgradeAnswer(subID: subID, environmentID: environmentID)
+        } catch {
+            frames.fleetPages.dropUpgrade(subID: subID, environmentID: environmentID)
             GoatCoreLog.warning("upgradeFirstCardsRequestIfNeeded failed env=\(environmentID): \(error)")
         }
     }

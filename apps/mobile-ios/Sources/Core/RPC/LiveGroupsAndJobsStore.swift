@@ -29,7 +29,11 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
     }
 
     /// The cards a host sent since it was asked for its whole list, and the machines whose part of that list is complete.
-    private struct Answer { var ids: Set<String> = [], complete: Set<String> = [] }
+    private struct Answer {
+        /// Of the request it belongs to, whose end alone completes it. Nil when the core named that one.
+        var subID: String?
+        var ids: Set<String> = [], complete: Set<String> = []
+    }
 
     private struct Coordinator { var counts = LaunchedGroupCounts(), groups: [CountedGroup] = [] }
 
@@ -88,8 +92,8 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
         if let nodeID { host.groups.clearMachine(nodeId: nodeID) } else { host.groups.clear() }
         let names = nodeID.map { [$0, catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0] }
         lock.withLock {
-            guard hosts[environmentID]?.answer != nil else { return }
-            if let names { hosts[environmentID]?.answer?.complete.subtract(names) } else { hosts[environmentID]?.answer = Answer() }
+            guard let answer = hosts[environmentID]?.answer else { return }
+            if let names { hosts[environmentID]?.answer?.complete.subtract(names) } else { hosts[environmentID]?.answer = Answer(subID: answer.subID) }
         }
         refreshGroups(catalog: catalog)
     }
@@ -140,7 +144,13 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
 
     // MARK: - The first answer of a host that sends only active cards
 
-    func beginAnswer(environmentID: String) { lock.withLock { hosts[environmentID, default: Host()].answer = Answer() } }
+    /// With the ID of its request an answer begins once, however often this is called.
+    func beginAnswer(environmentID: String, subID: String? = nil) {
+        lock.withLock {
+            if let subID, hosts[environmentID]?.answer?.subID == subID { return }
+            hosts[environmentID, default: Host()].answer = Answer(subID: subID)
+        }
+    }
 
     func noteAnswered(_ scopedIDs: @autoclosure () -> [String], environmentID: String) {
         guard let complete = lock.withLock({ hosts[environmentID]?.answer?.complete }) else { return }
@@ -150,9 +160,9 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
     }
 
     /// The cards the answer had so far, and which of these machines are complete only now. Nil when none is.
-    func completeAnswer(environmentID: String, machines: Set<String>) -> (ids: Set<String>, machines: Set<String>)? {
+    func completeAnswer(environmentID: String, machines: Set<String>, subID: String?) -> (ids: Set<String>, machines: Set<String>)? {
         lock.withLock {
-            guard let answer = hosts[environmentID]?.answer else { return nil }
+            guard let answer = hosts[environmentID]?.answer, answer.subID == nil || subID == nil || answer.subID == subID else { return nil }
             let now = machines.subtracting(answer.complete)
             guard !now.isEmpty else { return nil }
             hosts[environmentID]?.answer?.complete.formUnion(now)

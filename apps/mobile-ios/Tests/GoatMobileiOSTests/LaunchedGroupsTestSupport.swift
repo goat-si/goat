@@ -16,7 +16,7 @@ struct LaunchedHost {
     let socketID: String
 
     /// Connected. The host has not said hello.
-    static func connect() async throws -> LaunchedHost {
+    static func connect(preparing prepare: (LiveGoatCoreClient, FakeNativeClientBridge) -> Void = { _, _ in }) async throws -> LaunchedHost {
         let fake = FakeNativeClientBridge()
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
         store.savePairedMachines([PersistedPairedMachineRecord(
@@ -24,6 +24,7 @@ struct LaunchedHost {
             relays: ["wss://relay.goat.si"], direct: [], hostAddress: "wss://relay.goat.si", routeKindRaw: ConnectionRouteKind.penRelay.rawValue
         )])
         let client = LiveGoatCoreClient(bridge: fake, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        prepare(client, fake)
         _ = try await client.loadWorkspaceSnapshot()
         let socketID = fake.openedSockets.first { $0.nodeID == node }?.socketID ?? "sock-\(env)"
         fake.triggerWake(with: NativeChangeBatch(

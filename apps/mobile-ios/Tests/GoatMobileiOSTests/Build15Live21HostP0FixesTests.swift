@@ -1186,6 +1186,11 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
         XCTAssertEqual(homeCardsParams["includeRemote"] as? Bool, true, "Home Hub must subscribe with includeRemote: true")
         XCTAssertEqual(peerCardsParams["includeRemote"] as? Bool, false, "Direct Peer must subscribe with includeRemote: false to prevent O(M^2) duplicate remote cards")
 
+        for environmentID in [homeEnv, peerEnv] {
+            XCTAssertEqual(subs.count { $0.environmentID == environmentID && $0.topic == "subscribe_cards" }, 1, "one list request per socket")
+        }
+        XCTAssertFalse(bridge.sentRawTexts.contains { $0.text.contains("subscribe_cards") }, "and none beside it")
+
         // 3. `set_push` (`coalesceMs: 300`) sent ONCE on Home Hub (`push/1`), ZERO times on Direct Peer (no `push/1`).
         let sentSetPush = bridge.sentRawTexts.compactMap { entry -> (socketID: String, obj: [String: Any])? in
             guard let obj = LiveGoatCoreClientProjections.parseJSONObject(entry.text),
@@ -1496,6 +1501,7 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
                 "capabilities": ["push/1"],
             ])
         )
+        await client.waitForDrainIdle() // Another thread takes the socket over and may send the first requests.
         let promotedCardsParams = try XCTUnwrap(
             bridge.subscribedTopics
                 .last(where: { $0.environmentID == env2 && $0.topic == "subscribe_cards" })?
