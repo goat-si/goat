@@ -1,10 +1,95 @@
 //! Actor methods: Fenced settle, idle, sign-in keys and session drop and memory withdrawal.
 
 use super::*;
+use crate::api::CardUpdate;
 use goat2_host_kit::idle_reclaim::{
     IdleEngine, IdleTtl, IdleVerdict, idle_verdict_for_driver, memory_pressure_active,
 };
 use std::time::Duration;
+use tokio::sync::broadcast;
+
+/// The longest an idle engine may take over a settings change. One that does not answer in this time is
+/// given up, as it would hold up the next turn just the same.
+const IDLE_SETTINGS_BOUND: Duration = if cfg!(test) {
+    Duration::from_millis(500)
+} else {
+    Duration::from_secs(10)
+};
+/// How a refused settings change begins in the thread's log ([Actor::settings_changed_since_turn] reads it).
+const SETTINGS_REFUSED: &str = "The agent did not take this thread's new settings";
+/// Longest engine text kept in that notice.
+const SETTINGS_REFUSED_WHY_BYTES: usize = 400;
+
+/// The card fields a live session can take between two turns.
+fn engine_settings(
+    card: &ThreadCard,
+) -> (
+    &goat2_contracts::ModelSelection,
+    &goat2_contracts::RuntimeMode,
+    Option<&goat2_contracts::ProviderInteractionMode>,
+) {
+    let engine = &card.engine;
+    (
+        &engine.model_selection,
+        &engine.runtime_mode,
+        engine.interaction_mode.as_ref(),
+    )
+}
+
+/// Waits for a change of an idle thread's engine settings, from the card it had when the wait began.
+struct SettingsWatch {
+    cards: broadcast::Receiver<CardUpdate>,
+    host: crate::core::WeakHost,
+    /// The session the settings are for.
+    session: std::sync::Weak<dyn EngineSession>,
+    from: ThreadCard,
+}
+
+impl SettingsWatch {
+    /// True once the settings changed. False when that can no longer be told or matters no more: a run began
+    /// (its end waits anew), the session ended, the thread is gone, or the host closes.
+    async fn changed(mut self) -> bool {
+        loop {
+            let update = self.cards.recv().await;
+            if self.session.strong_count() == 0 {
+                return false;
+            }
+            let card = match update {
+                Ok(CardUpdate::Removed { thread_id, .. }) if thread_id == self.from.id => {
+                    return false;
+                }
+                // Cards were missed: the store has the newest one.
+                Ok(CardUpdate::Reset(_)) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                    let Some(host) = self.host.upgrade() else {
+                        return false;
+                    };
+                    let Some(card) = host.inner.store.card(&self.from.id) else {
+                        return false;
+                    };
+                    Arc::new(card)
+                }
+                Ok(update) => {
+                    let mine = |card: &&Arc<ThreadCard>| {
+                        card.id == self.from.id && card.card_seq > self.from.card_seq
+                    };
+                    let Some(card) = update.cards().iter().find(mine) else {
+                        continue;
+                    };
+                    card.clone()
+                }
+                Err(broadcast::error::RecvError::Closed) => return false,
+            };
+            if card.active_run_id.is_some()
+                || card.latest_run_completed_at != self.from.latest_run_completed_at
+            {
+                return false;
+            }
+            if engine_settings(&card) != engine_settings(&self.from) {
+                return true;
+            }
+        }
+    }
+}
 
 impl Actor {
     /// After the fence tripped: stop the engine (its session sign-ins close with it) and settle
@@ -66,13 +151,194 @@ impl Actor {
     /// mailbox sender, so a pending timer never keeps an evicted actor's mailbox open.
     pub(super) fn arm_idle_in(&mut self, after: Duration) {
         self.idle_gen += 1;
+        self.wake_idle(Some(after));
+    }
+
+    /// Sends the current generation's one [Msg::IdleCheck] after the given time, or as soon as the thread's
+    /// engine settings change while the live session could take them. None: only for such a change.
+    fn wake_idle(&self, after: Option<Duration>) {
+        let watch = self.watch_settings();
+        if after.is_none() && watch.is_none() {
+            return;
+        }
         let (gen_, tx) = (self.idle_gen, self.tx.downgrade());
         tokio::spawn(async move {
-            tokio::time::sleep(after).await;
+            let timer = async {
+                match after {
+                    Some(after) => tokio::time::sleep(after).await,
+                    None => std::future::pending().await,
+                }
+            };
+            let changed = async {
+                match watch {
+                    Some(watch) => watch.changed().await,
+                    None => false,
+                }
+            };
+            tokio::pin!(timer);
+            let changed = tokio::select! {
+                () = &mut timer => true,
+                changed = changed => changed,
+            };
+            if !changed {
+                if after.is_none() {
+                    return;
+                }
+                timer.await;
+            }
             if let Some(tx) = tx.upgrade() {
                 let _ = tx.send(Msg::IdleCheck(gen_));
             }
         });
+    }
+
+    /// Whether the live session's driver takes another model, and another runtime mode, between turns.
+    fn switches_in_session(&self) -> (bool, bool) {
+        let Some(live) = &self.session else {
+            return (false, false);
+        };
+        let caps = live.session.live_capabilities().or_else(|| {
+            let providers = &self.host.inner.providers;
+            providers.capabilities_of(&live.provider_instance_id)
+        });
+        caps.map_or((false, false), |caps| {
+            (
+                caps.sessions.supports_model_switch_in_session,
+                caps.sessions.supports_runtime_mode_switch_in_session,
+            )
+        })
+    }
+
+    fn watch_settings(&self) -> Option<SettingsWatch> {
+        if self.switches_in_session() == (false, false) {
+            return None;
+        }
+        // Subscribed before the card is read: no change falls between the two.
+        let cards = self.host.inner.cards_tx.subscribe();
+        Some(SettingsWatch {
+            cards,
+            host: self.host.downgrade(),
+            session: Arc::downgrade(&self.session.as_ref()?.session),
+            from: self.host.inner.store.card(&self.id)?,
+        })
+    }
+
+    /// Whether the model or its options, and whether a mode, changed after the last turn was accepted and
+    /// after the last refusal the person was told of. The log is the only record: nothing else says which
+    /// settings a session has.
+    fn settings_changed_since_turn(&self, card: &ThreadCard) -> (bool, bool) {
+        /// A change made between two turns is nearly always on the first page.
+        const PAGE: usize = 64;
+        let (mut model, mut mode) = (false, false);
+        let mut before = card.applied_seq.saturating_add(1);
+        while let Ok((lines, older)) = self.host.inner.store.read_page(&self.id, before, PAGE) {
+            for line in lines.iter().rev() {
+                match &line.event {
+                    LogEvent::RunAccepted(_) | LogEvent::ProviderSwitched(_) => {
+                        return (model, mode);
+                    }
+                    LogEvent::UserNotified(told) if told.text.starts_with(SETTINGS_REFUSED) => {
+                        return (model, mode);
+                    }
+                    LogEvent::ThreadChanged(changed) => {
+                        model |= changed.model_selection.is_some();
+                        mode |=
+                            changed.runtime_mode.is_some() || changed.interaction_mode.is_some();
+                    }
+                    _ => {}
+                }
+            }
+            match lines.first() {
+                Some(first) if older => before = first.seq,
+                _ => break,
+            }
+        }
+        (model, mode)
+    }
+
+    /// Hands settings changed since the last turn to the idle session now, so a model or mode it refuses is
+    /// told here and not by the next message. It runs on the actor: no turn can start in between. A change the
+    /// driver cannot take between turns is left to the next turn, which applies it as before.
+    async fn sync_idle_settings(&mut self) {
+        let Some(card) = self.host.inner.store.card(&self.id) else {
+            return;
+        };
+        let (model, mode) = self.settings_changed_since_turn(&card);
+        let (takes_model, takes_mode) = self.switches_in_session();
+        if !(model || mode)
+            || (model && !takes_model)
+            || (mode && !takes_mode)
+            // It takes no further turn.
+            || self.session_memory_withdrawn()
+        {
+            return;
+        }
+        let Some(live) = &self.session else { return };
+        if live.session.is_exited()
+            || live.provider_instance_id != card.engine.provider_instance_id.as_str()
+        {
+            return;
+        }
+        let session = live.session.clone();
+        let settings = TurnSettings {
+            run_id: None,
+            model_selection: card.engine.model_selection.clone(),
+            runtime_mode: card.engine.runtime_mode.clone(),
+            interaction_mode: if self.host.is_thread_in_plan_mode(&self.id) {
+                goat2_contracts::ProviderInteractionMode::Plan
+            } else {
+                goat2_contracts::ProviderInteractionMode::Default
+            },
+        };
+        match tokio::time::timeout(IDLE_SETTINGS_BOUND, session.set_config(&settings)).await {
+            Ok(Ok(())) => {}
+            // Claude's effort, for one: the next turn starts a new process with it.
+            Ok(Err(EngineError::Unsupported(why))) => {
+                tracing::debug!(thread = %self.id, why, "settings change left to the next turn");
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(thread = %self.id, %error, "the idle engine session refused new settings");
+                // An ended process says nothing about the settings, and an idle check of a bot thread may
+                // not write to its log.
+                if !session.is_exited() && !self.bot_conversation {
+                    self.tell_refused_settings(&settings, error).await;
+                }
+            }
+            // No answer is no refusal: the next turn opens a fresh process with these settings.
+            Err(_) if session.is_resumable() && !self.session_holds_work() => {
+                self.retire_unresponsive_session("no answer to a settings change");
+            }
+            Err(_) => {
+                tracing::warn!(thread = %self.id, "the idle engine session did not answer a settings change");
+            }
+        }
+    }
+
+    async fn tell_refused_settings(&self, settings: &TurnSettings, error: EngineError) {
+        let why = match error {
+            EngineError::Unavailable(why)
+            | EngineError::Transport(why)
+            | EngineError::StartFailed(why)
+            | EngineError::NotAllowed(why) => why,
+            other => other.to_string(),
+        };
+        let why = crate::secrets::redact::redact_text(&why);
+        let why = clamp_bytes(why.trim().trim_end_matches('.'), SETTINGS_REFUSED_WHY_BYTES);
+        let text = format!(
+            "{SETTINGS_REFUSED} (model {}, {} mode): {why}. Choose others before your next message, or it can fail the same way.",
+            settings.model_selection.model,
+            settings.runtime_mode.as_str(),
+        );
+        self.append_async(vec![LogEvent::UserNotified(
+            goat2_contracts::UserNotified {
+                run_id: None,
+                kind: goat2_contracts::NotifyKind::Notice,
+                text,
+                source: Some(goat2_contracts::NotificationSource::Fixed),
+                stall: None,
+            },
+        )])
+        .await;
     }
 
     fn idle_ttl(&self) -> IdleTtl {
@@ -86,7 +352,8 @@ impl Actor {
     /// process ([goat2_host_kit::idle_reclaim]): the driver's own background work, or work only
     /// this session can finish ([Self::session_holds_work]: an open sign-in the person may still
     /// complete, a queued continuation). The thread holding the warm slot keeps it longer. After
-    /// the stop the timer is armed for [Self::evict].
+    /// the stop the timer is armed for [Self::evict]. An engine that stays is handed the settings changed
+    /// since its last turn ([Self::sync_idle_settings]).
     pub(super) async fn reclaim_idle_engine(&mut self) {
         let holds_work = self.session_holds_work();
         let card_ref = self
@@ -118,8 +385,12 @@ impl Actor {
                     self.arm_idle_in(after);
                 }
             }
+            // Armed before the settings are read, so a change made meanwhile wakes the next check.
             IdleVerdict::CheckAgainIn(after) => self.arm_idle_in(after),
-            IdleVerdict::Keep => {}
+            IdleVerdict::Keep => self.wake_idle(None),
+        }
+        if verdict != IdleVerdict::Reclaim && !engine.background_work {
+            self.sync_idle_settings().await;
         }
     }
 
@@ -614,3 +885,7 @@ impl Actor {
         self.finish_session_drop();
     }
 }
+
+#[cfg(test)]
+#[path = "session_config_tests.rs"]
+mod config_tests;

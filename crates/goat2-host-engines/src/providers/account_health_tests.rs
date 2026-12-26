@@ -815,3 +815,70 @@ fn a_reading_with_plan_usage_left_ends_a_used_up_quota_but_not_a_request_pause()
     assert!(!book.note_reading("codex", &left, NOW));
     assert_eq!(of(&book), Some(R::RateLimited));
 }
+
+/// Antigravity's bare 401 and 403 pass by themselves, whatever wait the text around them names; a stated
+/// revocation closes the account at once, over a pause and for every model.
+#[test]
+fn an_antigravity_refusal_pauses_a_minute_and_a_revocation_closes_the_account() {
+    for status in [401, 403] {
+        for text in ["", "forbidden", "blocked, try again in 3 hours"] {
+            let got = verdict("antigravity", Some("gemini-4-neon"), Some(status), text).unwrap();
+            assert_eq!(
+                (
+                    got.reason,
+                    got.terminal,
+                    got.official_reset,
+                    got.reset_at_ms
+                ),
+                (R::RateLimited, false, false, NOW + RATE_LIMIT_ESTIMATE_MS),
+                "{status} {text:?}"
+            );
+        }
+    }
+    // A rate limit keeps the wait it states.
+    let limited = verdict("antigravity", None, Some(429), "try again in 3 hours").unwrap();
+    assert_eq!(limited.reset_at_ms, NOW + 3 * HOUR);
+
+    let mut book = CooldownBook::default();
+    let pause = verdict("antigravity", Some("gemini-4-neon"), Some(401), "").unwrap();
+    book.record("antigravity", "antigravity", pause, NOW);
+    let revoked = classify(
+        "antigravity",
+        Some("gemini-4-neon"),
+        &AccountSignal::of(AccountErrorCode::CredentialsRevoked),
+        NOW,
+    )
+    .unwrap();
+    assert!(revoked.terminal);
+    assert!(book.record("antigravity", "antigravity", revoked, NOW));
+    for model in [None, Some("gemini-4-neon"), Some("claude-opus-5-6")] {
+        let health = evaluate(
+            &book,
+            &AccountFacts {
+                model,
+                now_ms: NOW + HOUR,
+                ..facts("antigravity", None)
+            },
+        );
+        assert_eq!(health.status, S::Closed, "{model:?}");
+        assert_eq!(health.closed_reason, Some(R::NeedsReauth), "{model:?}");
+        assert!(!takes_work(&health), "{model:?}");
+    }
+}
+
+/// Spent AI credits stop the models that needed them until a later look, and never the sign-in.
+#[test]
+fn spent_antigravity_credits_are_a_limit_and_not_a_closed_account() {
+    let spent = classify(
+        "antigravity",
+        Some("claude-opus-5-6"),
+        &AccountSignal::of(AccountErrorCode::CreditsDepleted),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(
+        (spent.reason, spent.terminal, spent.bucket.as_str()),
+        (R::QuotaExhausted, false, "3p")
+    );
+    assert_eq!(spent.reset_at_ms, NOW + QUOTA_ESTIMATE_MS);
+}
