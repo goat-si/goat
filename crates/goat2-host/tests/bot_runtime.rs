@@ -2388,6 +2388,7 @@ async fn a_persons_stop_leaves_a_short_line_for_the_report() {
             .any(|n| n.source == Some(goat2_contracts::NotificationSource::Fallback))
     })
     .await;
+    // discipline-allow: test-fixed-sleep proves that no further line follows: an absence has no event to wait for
     tokio::time::sleep(Duration::from_millis(3_200)).await;
     let lines: Vec<_> = notified(&t, &id)
         .into_iter()
@@ -2408,6 +2409,7 @@ async fn a_persons_stop_leaves_a_short_line_for_a_queued_report() {
             .any(|n| n.source == Some(goat2_contracts::NotificationSource::Fallback))
     })
     .await;
+    // discipline-allow: test-fixed-sleep proves that no further line follows: an absence has no event to wait for
     tokio::time::sleep(Duration::from_millis(3_200)).await;
     let lines: Vec<_> = notified(&t, &id)
         .into_iter()

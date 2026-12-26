@@ -71,6 +71,7 @@ fn wakes(t: &T, id: &ThreadId) -> Vec<String> {
 }
 
 async fn past_the_fallback() {
+    // discipline-allow: test-fixed-sleep proves that no further line follows: an absence has no event to wait for
     tokio::time::sleep(Duration::from_millis(2_500)).await;
 }
 
@@ -241,6 +242,7 @@ async fn a_restart_keeps_held_results() {
         if running(&t, &id) {
             t.fake.finish_turn(&id, "NO_REPLY");
         }
+        // discipline-allow: test-fixed-sleep poll interval of a loop bounded by 30 s
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let told = results(&t, &id);
