@@ -5,6 +5,9 @@
 A full-access agent cannot reach GOAT's saved secrets, settings or host port. Only then may GOAT use a saved secret
 without asking a person. Until every item below is closed, no session may report `FenceStatus::Enforced`.
 
+**State on 2026-12-26: done.** All three parts are on `goat2` (#7362, #7403, #7452). A person can turn the fence on, and it is off by default. The boxes that are still open are limits on Linux, where no session
+counts as enforced, or work outside SV-6B. Section 11 has the decision about sessions without the fence and what was not run.
+
 Baseline: `55e680687c`. Paths are below `crates/`, and `dispatch` means `goat2-host-mcp-dispatch/src`. All of it comes from
 reading code, unless it says otherwise.
 
@@ -47,7 +50,7 @@ From the second security review of `9c2ac23346`.
 - [x] A link planted in or as another data folder can still take a folder away: a work folder that `~/.goat2-release` leads
   to is hidden, and one that `~/.goat2-release/skills` leads to is read-only. A person may have moved the folder there, so
   this needs a decision. On Linux a session in the hidden work folder does not start.
-- [ ] **Before Enforced.** Linux: when the disk of a data folder is also mounted elsewhere, for example `/home` as
+- [x] (Done: the fence covers the other name or refuses, `goat2-sandbox/src/linux/vault_fence_mounts.rs`.) **Before Enforced.** Linux: when the disk of a data folder is also mounted elsewhere, for example `/home` as
   `/data/home`, the folder stays readable there (`goat2-sandbox/src/linux/vault_fence_enter.rs:209`, from reading). Read
   `/proc/self/mountinfo`, and refuse or cover the other name too.
 - [x] The launcher trusts `LD_*`, `DYLD_*` and `GLIBC_TUNABLES`. The host has to remove them.
@@ -211,15 +214,16 @@ Open:
 - [x] **Installs and updates by GOAT.** Nothing fenced runs or starts meanwhile, and afterwards the program counts again. A new one
   counts when the person started the install on this computer. This covers the installers of the providers page and the
   update of the command line tools in the fleet updater.
-- [ ] **The command line tool counts as the window of this computer**, because it reads the host's token from `host.json`. A
+- [x] (A limit, by the decision in section 11.) **The command line tool counts as the window of this computer**, because it reads the host's token from `host.json`. A
   fenced agent can read neither that file nor reach the port. An agent without the fence can do both.
-- [ ] An MCP server that a linked machine adds to this one's settings names a command, and nothing checks it. A session of Claude
+- [x] (Done in part 3: such servers run behind the fence, section 11.) An MCP server that a linked machine adds to this one's settings names a command, and nothing checks it. A session of Claude
   on macOS would start it without the fence.
 - [x] What GOAT installs for an ACP agent from the registry is not written down. Those agents do not run without the fence
   once sessions of other providers are refused.
-- [ ] **What the settings files of Codex and Claude name themselves** is not followed: a hook, an MCP server, `notify` or a
+- [x] (Done in part 3 with the limits in section 11.) **What the settings files of Codex and Claude name themselves** is not followed: a hook, an MCP server, `notify` or a
   `-c` launch argument can start a script that lies where agents work. The files are protected, that script is not.
-- [ ] **Git in a start without the fence.** `~/.gitconfig`, `~/.config/git` and `.git/config` in the work folder can name
+- [x] (Section 10: the person's Git settings are read-only and `core.fsmonitor` is off. Other commands that `.git` of the project names
+  stay a limit, as do all project files that a session without the fence runs.) **Git in a start without the fence.** `~/.gitconfig`, `~/.config/git` and `.git/config` in the work folder can name
   commands, and a fenced agent can write all three. Claude on macOS runs git there. This is from reading the policy and has
   not been measured.
 - [x] Nothing asks `account_refusal` yet. Every start of an account without the fence has to, and has to pass on its
@@ -569,9 +573,9 @@ Part 2 is #7403. This work is on top of it.
   written down before. On Linux GOAT does not find them yet.
 - **The setting** is refused by a build that cannot put agents behind the fence. It would come on later with an update.
 
-An independent audit of all open boxes (Opus 5.6, high) at 8b80aafe29 found most of them done. **One decision is open:** what `Enforced` promises while an agent session without the fence, such as
+An independent audit of all open boxes (Opus 5.6, high) at 8b80aafe29 found most of them done. One decision was open then, and section 11 has the answer: what `Enforced` promises while an agent session without the fence, such as
 Claude on macOS, works on the same files. Such a session can run a project file that a fenced agent changed, for example a test script, and no rule of GOAT prevents that. The
-owner was asked on 2026-12-26 to choose between naming the limit in Settings, refusing such sessions, and asking the person each time. These points of the audit wait for it: MCP
+owner was asked on 2026-12-26 to choose between naming the limit in Settings, refusing such sessions, and asking the person each time. These points of the audit waited for it: MCP
 servers of such a session, scripts that settings of Codex and Claude name, files that a shell's startup files load, and programs that a fenced agent leaves running.
 
 That audit read the code at 8b80aafe29 and named the code and a test for each box above that is ticked without a note. It ran no test.
@@ -661,5 +665,9 @@ commands, so no account was used. One thread in full access ran the same script 
 After the setting was turned off again the thread could read the file. On the merged tree: Clippy of the workspace, format, ratchets with unchanged limits (`host-core-src-lines` 87,373 of 88,000), parity,
 discipline, typecheck, 17 test files of `goat2-host` with the ignored ones, 207 tests of the fence in `goat2-host-projects`, 24 live macOS tests in `goat2-sandbox`, and the settings page in Light and Dark.
 
-NOT RUN: the new Linux rules on a real kernel at this commit, the Windows tests at this commit, a saved secret used without asking in a real session, the settings page of a packaged app, an update from one release to the next with the
-fence on, a Claude session beside a fenced one, and older versions of macOS.
+**CI on the merged commit.** `lane=rust` at 88b8a3bd88 (run 51906005131): the job for the fence on Linux passed, with the test on a real kernel that `pidfd_open` and `pidfd_getfd` are denied. The Windows unit tests, lint on all three
+systems and the macOS job passed. Three tests failed in code that #7452 does not change: `paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence`, which does not expect `quoted_reply/1` and fails on `goat2` at
+a58ff678b5 too, and `a_new_picture_renews_its_own_points_and_keys_only` and `a_threads_own_input_never_makes_its_look_old` in `goat2-host-cua`, which were not tried on `goat2`.
+
+NOT RUN: a saved secret used without asking in a real session, the settings page of a packaged app, an update from one release to the next with the fence on, a Claude session beside a fenced one, versions of macOS before 26.6, and
+Linux on aarch64.
