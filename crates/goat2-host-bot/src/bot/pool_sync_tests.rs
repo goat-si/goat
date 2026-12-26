@@ -305,6 +305,7 @@ fn bot_said(desk: &Desk, thread: &ThreadId, text: &str) {
         .append(
             thread,
             vec![LogEvent::UserNotified(UserNotified {
+                work: None,
                 run_id: None,
                 kind: NotifyKind::Result,
                 text: text.into(),

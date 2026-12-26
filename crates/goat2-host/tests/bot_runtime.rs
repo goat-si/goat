@@ -7473,6 +7473,12 @@ async fn scheduled_bot_failed_and_empty_runs_still_report_once() {
     let empty = scheduled_bot_result(Some(""), None).await;
     assert_eq!(empty.len(), 1);
     assert_eq!(empty[0].text, "Scheduled task 'Report' completed.");
+    let work = empty[0]
+        .work
+        .as_ref()
+        .expect("the host's own line names its task");
+    assert_eq!(work.kind, goat2_contracts::NotifiedWorkKind::Schedule);
+    assert_eq!(work.title, "Report");
 }
 
 #[tokio::test]

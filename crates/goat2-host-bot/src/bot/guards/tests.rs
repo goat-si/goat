@@ -28,6 +28,7 @@ fn insert_test_report(host: &Host, input: &InputId, run: &RunId) {
             ChildReport {
                 thread: ThreadId::new("thread"),
                 run: Some(run.clone()),
+                worker: (ThreadId::new("child"), None),
                 title: "worker".into(),
                 status: ChildResultStatus::Completed,
                 summary: "done".into(),
@@ -230,12 +231,32 @@ async fn child_fallback_retries_after_a_transient_append_failure() {
         &InputId::new("wake"),
         None,
     );
-    tokio::time::timeout(Duration::from_secs(5), async {
+    let work = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if host.store().read_after(&thread, 0).unwrap().iter().any(|line| matches!(&line.event, LogEvent::UserNotified(n) if n.source == Some(NotificationSource::Fallback))) { break; }
+            let work = host
+                .store()
+                .read_after(&thread, 0)
+                .unwrap()
+                .into_iter()
+                .find_map(|line| match line.event {
+                    LogEvent::UserNotified(n) if n.source == Some(NotificationSource::Fallback) => {
+                        Some(n.work)
+                    }
+                    _ => None,
+                });
+            if let Some(work) = work {
+                break work;
+            }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }).await.expect("fallback retried after store recovers");
+    })
+    .await
+    .expect("fallback retried after store recovers");
+    let work = work.expect("the line names its work");
+    assert_eq!(work.kind, goat2_contracts::NotifiedWorkKind::Child);
+    assert_eq!(work.title, "worker");
+    assert_eq!(work.state, ChildResultStatus::Completed);
+    assert_eq!(work.thread_id, Some(ThreadId::new("child")));
     host.shutdown().await;
 }
 
@@ -245,7 +266,8 @@ fn child_fallback_redacts_and_clamps_title() {
     let title = format!("{secret} {}", "가".repeat(150));
     let text = format_child_fallback(&title, &ChildResultStatus::Completed, "done");
     assert!(!text.contains(secret), "{text}");
-    assert!(text.chars().count() <= 80 + " finished: done".chars().count());
+    assert!(text.ends_with("… 완료: done"), "{text}");
+    assert!(text.chars().count() <= 80 + " 완료: done".chars().count());
 }
 
 #[test]
@@ -295,7 +317,7 @@ fn promise_chain_nudges_once_then_notices_once() {
 #[test]
 fn child_fallback_redacts_and_clamps_summary() {
     let secret = "ghp_abcdefghijklmnopqrstuvwxyz1234567890ABCD";
-    let summary = format!("{secret} {}", "가".repeat(300));
+    let summary = format!("{secret} {}", "a".repeat(300));
     let text = format_child_fallback(
         "Worker",
         &goat2_contracts::ChildResultStatus::Completed,
@@ -744,6 +766,7 @@ async fn retry_respects_a_scheduled_fallback_but_not_an_earlier_bubble() {
     let run = RunId::new("routine");
     let line = |source| {
         LogEvent::UserNotified(UserNotified {
+            work: None,
             stall: None,
             run_id: Some(run.clone()),
             kind: NotifyKind::Result,

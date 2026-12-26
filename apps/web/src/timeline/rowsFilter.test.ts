@@ -48,6 +48,11 @@ function withoutAdaptation(source: string): string {
   s = cut(s, '      {row.kind === "event" || row.kind === "work" ? <RunEndChangedFilesRow row={row} /> : null}\n', "");
   // ART-UX (owner 2026-12-08): the artifact chip row after a turn's answer (TurnArtifactCards.tsx).
   s = cut(s, 'import { TurnThreadCardsRow } from "./TurnThreadCards";\nimport { TurnArtifactCardsRow } from "./TurnArtifactCards";\n', 'import { TurnThreadCardsRow } from "./TurnThreadCards";\n');
+  // GOAT 2 adaptation: the bot chat's folded work results (timeline/BotWorkRow.tsx).
+  s = cut(s, 'import { BotWorkRow } from "../../timeline/BotWorkRow.tsx";\n', "");
+  s = cut(s, '                row.kind === "bot-work" ||\n', "");
+  s = cut(s, '      data-bot-work-ids={row.kind === "bot-work" ? row.results.map((result) => result.messageId).join(" ") : undefined}\n', "");
+  s = cut(s, '      {row.kind === "bot-work" ? <BotWorkRow row={row} /> : null}\n', "");
   s = cut(s, '                row.kind === "thread-cards" ||\n                row.kind === "artifact-cards" ||\n', '                row.kind === "thread-cards" ||\n');
   s = cut(s, '      {row.kind === "artifact-cards" ? <TurnArtifactCardsRow row={row} /> : null}\n', "");
   // Consecutive unresolved failed tool calls coalesce into one row with a ×N count badge.

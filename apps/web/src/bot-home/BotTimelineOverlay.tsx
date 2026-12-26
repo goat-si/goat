@@ -215,6 +215,17 @@ function placeSlots(
     placeTableSlots(row, answer.key, out);
   }
 
+  const unreadWork = dividerKey === null ? null : workRow(root, dividerKey);
+  for (const row of root.querySelectorAll<HTMLElement>('[data-timeline-row-kind="bot-work"]')) {
+    let divider = childSlot(row, "divider");
+    if (row !== unreadWork) divider?.remove();
+    else {
+      divider ??= makeSlot("divider");
+      if (row.firstElementChild !== divider) row.prepend(divider);
+      push("divider", divider, dividerKey);
+    }
+  }
+
   for (const userRow of root.querySelectorAll<HTMLElement>(USER_ROW)) {
     const body = rowBody(userRow);
     const existing = userRow.querySelector<HTMLElement>('[data-bot-slot="read-receipt"]');
@@ -280,7 +291,12 @@ function answerRow(root: HTMLElement, answer: BotAnswer): HTMLElement | null {
     const row = root.querySelector<HTMLElement>(`[data-timeline-row-kind="message"][data-message-id="${CSS.escape(id)}"]`);
     if (row) return row;
   }
-  return null;
+  return workRow(root, answer.key);
+}
+
+/** The folded work results (timeline/BotWorkRow.tsx) that hold a message. */
+function workRow(root: HTMLElement, messageId: string): HTMLElement | null {
+  return root.querySelector<HTMLElement>(`[data-timeline-row-kind="bot-work"][data-bot-work-ids~="${CSS.escape(messageId)}"]`);
 }
 
 function fill(template: string, values: Readonly<Record<string, string | number>>): string {

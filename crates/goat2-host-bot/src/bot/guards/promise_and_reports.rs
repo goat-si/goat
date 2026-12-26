@@ -244,6 +244,7 @@ pub async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, answer: 
         }
         PromiseAction::Notice => {
             let event = LogEvent::UserNotified(UserNotified {
+                work: None,
                 stall: None,
                 run_id: Some(run.clone()),
                 kind: NotifyKind::Notice,
@@ -258,13 +259,8 @@ pub async fn check_promise(host: &Host, thread: &ThreadId, run: &RunId, answer: 
     }
 }
 
-pub fn format_child_fallback(title: &str, status: &ChildResultStatus, summary: &str) -> String {
-    let state = match status {
-        ChildResultStatus::Completed => "finished",
-        ChildResultStatus::Failed => "failed",
-        ChildResultStatus::Interrupted | ChildResultStatus::InterruptedByRestart => "stopped",
-        _ => "ended",
-    };
+/// The worker's title as the line shows it: redacted, at most 80 characters.
+fn fallback_title(title: &str) -> String {
     let title = goat2_secret_redaction::redact_text(title);
     let mut title_chars = title.chars();
     let mut title: String = title_chars.by_ref().take(80).collect();
@@ -272,6 +268,13 @@ pub fn format_child_fallback(title: &str, status: &ChildResultStatus, summary: &
         title.pop();
         title.push('…');
     }
+    title
+}
+
+/// The line as text, for channels and clients that do not read [UserNotified::work]. Its state
+/// word follows the language of the title and report, as the wait lines follow the person's.
+pub fn format_child_fallback(title: &str, status: &ChildResultStatus, summary: &str) -> String {
+    let title = fallback_title(title);
     let redacted = goat2_secret_redaction::redact_text(summary);
     let mut chars = redacted.chars();
     let mut short: String = chars.by_ref().take(240).collect();
@@ -279,6 +282,7 @@ pub fn format_child_fallback(title: &str, status: &ChildResultStatus, summary: &
         short.pop();
         short.push('…');
     }
+    let state = ReceiptLang::of_message(&format!("{title} {short}")).work_state(status);
     let text = if short.is_empty() {
         format!("{title} {state}.")
     } else {
@@ -338,6 +342,10 @@ pub fn watch_child_report(
             ChildReport {
                 thread: thread.clone(),
                 run,
+                worker: (
+                    outcome.child_thread_id.clone(),
+                    outcome.child_run_id.clone(),
+                ),
                 title: title.to_owned(),
                 status: outcome.status.clone(),
                 summary,
@@ -406,6 +414,14 @@ pub fn watch_child_report(
                 return;
             };
             let event = LogEvent::UserNotified(UserNotified {
+                work: Some(NotifiedWork {
+                    kind: NotifiedWorkKind::Child,
+                    title: fallback_title(&current.title),
+                    state: current.status.clone(),
+                    thread_id: Some(current.worker.0),
+                    run_id: current.worker.1,
+                    task_id: None,
+                }),
                 stall: None,
                 run_id: current.run,
                 kind: NotifyKind::Result,

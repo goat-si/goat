@@ -131,6 +131,7 @@ fn thread_read_page_byte_cap_trims_front_preserving_seamless_before_paging() {
         seq,
         at: "2026-12-01T12:00:00Z".into(),
         event: LogEvent::UserNotified(UserNotified {
+            work: None,
             stall: None,
             run_id: None,
             kind: goat2_contracts::NotifyKind::Ack,

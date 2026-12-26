@@ -223,6 +223,7 @@ async fn a_reply_already_in_the_log_settles_at_start() {
                         engine_ref: None,
                     }),
                     LogEvent::UserNotified(UserNotified {
+                        work: None,
                         stall: None,
                         run_id: Some("run-wake".into()),
                         kind: NotifyKind::Result,

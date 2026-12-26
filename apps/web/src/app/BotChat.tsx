@@ -218,7 +218,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     if (modePending && (modePending.threadId !== bot.threadId || modePending.mode === bot.card?.engine.runtimeMode)) setModePending(null);
   }, [modePending, bot.threadId, bot.card?.engine.runtimeMode]);
   const [modelPickerNonce, setModelPickerNonce] = useState(0);
-  const rowsFilter = useBotChatRowsFilter(bot.botId, bot.card?.machine?.nodeId ?? null);
+  const rowsFilter = useBotChatRowsFilter(bot.botId, bot.card?.machine?.nodeId ?? null, bot.threadId ?? "", view?.lines);
   const canAddressBots = chatAddressesBots(bot);
   const [confirmModel, setConfirmModel] = useState<{ alternateModifier?: boolean; draftSignature: string; sendAfter: boolean } | null>(null);
   useEffect(() => subscribeModelPickerToggle(() => { if (document.activeElement?.closest("[data-split-thread-pane]")) return false; setModelPickerNonce((n) => n + 1); return true; }), []);

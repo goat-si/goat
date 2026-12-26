@@ -62,19 +62,25 @@ internal fun joinGoatBotWorkResults(entries: List<GoatBotEntry>): List<GoatBotEn
     return out
 }
 
+/** The results of each piece of work, oldest first, in the order the work first shows. One worker can report more than once. */
+internal fun goatBotWorks(results: List<GoatBotWorkResult>): List<List<GoatBotWorkResult>> =
+    results.groupBy { result -> if (result.isSchedule) "schedule:${result.title}" else result.threadId?.let { "thread:${it}" } ?: "title:${result.title}" }.values.toList()
+
 /** What a worker or a scheduled task reported, as one line that opens to the report. */
 @Composable
 internal fun GoatBotWorkResultRow(entry: GoatBotEntry.WorkResult, isFound: Boolean = false) {
-    val single = entry.results.singleOrNull()
+    val works = goatBotWorks(entry.results)
+    val single = works.singleOrNull()
     if (single != null) return ResultRow(single, isFound)
     var open by rememberSaveable(entry.id) { mutableStateOf(false) }
     LaunchedEffect(isFound) { if (isFound) open = true }
-    val failed = entry.results.count { it.state == GoatBotWorkResultState.FAILED }
-    val count = entry.results.size
+    val newest = works.map { it.last() }
+    val failed = newest.count { it.state == GoatBotWorkResultState.FAILED }
+    val count = newest.size
     val title = stringResource(
         when {
             failed > 0 -> R.string.b26_work_count
-            entry.results.all { it.state == GoatBotWorkResultState.DONE } -> R.string.b26_work_count_done
+            newest.all { it.state == GoatBotWorkResultState.DONE } -> R.string.b26_work_count_done
             else -> R.string.b26_work_count_ended
         },
         count,
@@ -86,13 +92,15 @@ internal fun GoatBotWorkResultRow(entry: GoatBotEntry.WorkResult, isFound: Boole
             title = title, state = if (failed > 0) stringResource(R.string.b26_work_count_failed, failed) else null, isFailure = failed > 0,
             atMillis = entry.results.last().atMillis, open = open,
         ) { open = it }
-        if (open) Column(Modifier.padding(start = 24.dp)) { entry.results.forEach { ResultRow(it, isFound) } }
+        if (open) Column(Modifier.padding(start = 24.dp)) { works.forEach { ResultRow(it, isFound) } }
     }
 }
 
 @Composable
-private fun ResultRow(result: GoatBotWorkResult, isFound: Boolean) {
-    var open by rememberSaveable(result.id) { mutableStateOf(result.needsAnswer) }
+private fun ResultRow(work: List<GoatBotWorkResult>, isFound: Boolean) {
+    val result = work.last()
+    // Kept under the first result, so the next one of the same work leaves an open report open.
+    var open by rememberSaveable(work.first().id) { mutableStateOf(result.needsAnswer) }
     LaunchedEffect(isFound) { if (isFound) open = true }
     val colors = GoatTheme.colors
     val isFailure = result.state == GoatBotWorkResultState.FAILED
@@ -105,22 +113,33 @@ private fun ResultRow(result: GoatBotWorkResult, isFound: Boolean) {
             },
             tint = if (isFailure) colors.danger else colors.foregroundMuted,
             title = result.title,
-            state = stringResource(
-                when (result.state) {
-                    GoatBotWorkResultState.DONE -> R.string.b22_bot_state_done
-                    GoatBotWorkResultState.FAILED -> R.string.b22_bot_state_failed
-                    GoatBotWorkResultState.STOPPED -> R.string.b22_bot_state_stopped
-                    GoatBotWorkResultState.ENDED -> R.string.b26_work_ended
-                },
-            ),
+            state = stringResource(stateLabel(result.state)),
             isFailure = isFailure, atMillis = result.atMillis, open = open,
         ) { open = it }
-        if (open) Report(result)
+        if (open) {
+            Report(result)
+            work.dropLast(1).asReversed().forEach { earlier ->
+                val time = remember(earlier.atMillis) { formatBotMessageClock(earlier.atMillis) }
+                val label = listOf(stringResource(R.string.b34_work_earlier), stringResource(stateLabel(earlier.state)), time).filter(String::isNotBlank)
+                Text(
+                    label.joinToString(" · "), Modifier.padding(start = 24.dp, top = 4.dp, bottom = 4.dp), style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundMuted,
+                )
+                Report(earlier, opensWork = false)
+            }
+        }
     }
 }
 
+private fun stateLabel(state: GoatBotWorkResultState): Int = when (state) {
+    GoatBotWorkResultState.DONE -> R.string.b22_bot_state_done
+    GoatBotWorkResultState.FAILED -> R.string.b22_bot_state_failed
+    GoatBotWorkResultState.STOPPED -> R.string.b22_bot_state_stopped
+    GoatBotWorkResultState.ENDED -> R.string.b26_work_ended
+}
+
 @Composable
-private fun Report(result: GoatBotWorkResult) {
+private fun Report(result: GoatBotWorkResult, opensWork: Boolean = true) {
     val links = LocalBotLinks.current
     Column(Modifier.fillMaxWidth().padding(start = 24.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (result.body.isBlank()) {
@@ -128,7 +147,7 @@ private fun Report(result: GoatBotWorkResult) {
         } else {
             RoutedMarkdown(result.body, environmentId = null, modifier = Modifier.fillMaxWidth())
         }
-        val address = result.threadId?.let { "goat-thread://v1/${it}" }
+        val address = result.threadId?.takeIf { opensWork }?.let { "goat-thread://v1/${it}" }
         if (address != null && links?.canOpen(address) == true) TextAction(stringResource(R.string.inbox_queue_open_thread)) { links.open(address) }
     }
 }

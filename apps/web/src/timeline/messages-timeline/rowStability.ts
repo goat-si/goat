@@ -1,3 +1,4 @@
+import { sameWorkNotices } from "../../bot-home/botWorkNotices.ts";
 import * as Equal from "effect/Equal";
 import { shallow } from "zustand/vanilla/shallow";
 import type { HandoffTimelineRun } from "@goat2/client/runtime/handoff";
@@ -146,6 +147,9 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
 
     case "artifact-cards":
       return turnArtifactTargetsEqual(a.targets, (b as typeof a).targets);
+
+    case "bot-work":
+      return sameWorkNotices(a.results, (b as typeof a).results);
 
     case "event":
       return (

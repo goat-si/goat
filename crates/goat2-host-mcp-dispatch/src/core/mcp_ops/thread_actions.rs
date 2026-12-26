@@ -56,6 +56,7 @@ impl McpSurface {
         match self.append(
             &caller.thread_id,
             vec![LogEvent::UserNotified(UserNotified {
+                work: None,
                 stall: None,
                 run_id: Some(caller.run_id.clone()),
                 kind: args.kind.clone(),

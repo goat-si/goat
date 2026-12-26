@@ -361,6 +361,7 @@ fn workers_at_work(host: &Host, thread: &ThreadId) -> BTreeSet<ThreadId> {
 /// Write the host's fixed no-reply line on `thread` (for `run`, when one answers).
 fn write_fixed(host: &Host, thread: &ThreadId, run: Option<&RunId>, lang: ReceiptLang) -> bool {
     let event = LogEvent::UserNotified(UserNotified {
+        work: None,
         stall: None,
         run_id: run.cloned(),
         kind: NotifyKind::Result,

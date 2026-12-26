@@ -1,7 +1,7 @@
 //! The run watcher that settles a dispatched firing once its run ends. Split out of
 //! scheduled_tasks/runner.rs (Wave F).
 
-use goat2_contracts::account_move;
+use goat2_contracts::{ChildResultStatus, NotifiedWork, NotifiedWorkKind, account_move};
 
 use super::*;
 use goat2_host_kit::inline_marks::strip_inline_marks;
@@ -373,11 +373,25 @@ async fn finish_watched_run(
     let notification_suppressed = Some(!notify);
 
     if notify && !already_notified && host.store().card(thread_id).is_some() {
+        let reply = reply_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        // The run's own answer is a message. Only the lines written here name the task.
+        let work = (!succeeded || reply.is_none()).then(|| NotifiedWork {
+            kind: NotifiedWorkKind::Schedule,
+            title: firing.task_title.clone(),
+            state: if succeeded {
+                ChildResultStatus::Completed
+            } else {
+                ChildResultStatus::Failed
+            },
+            thread_id: None,
+            run_id: run_id.cloned(),
+            task_id: Some(task_id.to_string()),
+        });
         let text = if succeeded {
-            reply_text
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            reply
                 .map(|s| {
                     if bot {
                         s.to_owned()
@@ -394,6 +408,7 @@ async fn finish_watched_run(
             )
         };
         let event = LogEvent::UserNotified(UserNotified {
+            work,
             stall: None,
             run_id: run_id.cloned(),
             kind: NotifyKind::Result,

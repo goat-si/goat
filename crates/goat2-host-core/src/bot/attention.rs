@@ -190,6 +190,7 @@ mod tests {
             .append(
                 &id,
                 vec![LogEvent::UserNotified(goat2_contracts::UserNotified {
+                    work: None,
                     stall: None,
                     run_id: None,
                     kind: goat2_contracts::NotifyKind::Result,
