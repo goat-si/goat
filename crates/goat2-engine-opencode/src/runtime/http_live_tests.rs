@@ -199,6 +199,48 @@ async fn pumped_streams_count_silence_from_raw_bytes_and_end_cleanly() {
     assert!(silent.next().await.is_none(), "nothing follows an error");
 }
 
+#[tokio::test]
+async fn sse_pump_bounds_queue_and_delivers_all_events_in_order() {
+    use axum::body::Body;
+    use axum::response::Response;
+    use std::time::Duration;
+
+    let total = 32usize;
+    let body: String = (0..total)
+        .map(|i| format!("id: shared\ndata: {{\"n\":{i}}}\n\n"))
+        .collect();
+    let app = axum::Router::new().route(
+        "/burst",
+        get(move || {
+            let body = body.clone();
+            async move {
+                Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from(body))
+                    .unwrap()
+            }
+        }),
+    );
+    let base = serve(app).await;
+    let http = Http::new(&base, None).unwrap();
+    let mut pumped = http
+        .sse_strict(Request::get("/burst"))
+        .await
+        .unwrap()
+        .pump_with_capacity(Some(Duration::from_secs(5)), 2);
+
+    for i in 0..total {
+        let ev = pumped
+            .next()
+            .await
+            .expect("stream event")
+            .expect("valid event");
+        assert_eq!(ev.json().unwrap()["n"], i);
+        assert_eq!(ev.id.as_deref(), Some("shared"));
+    }
+    assert!(pumped.next().await.is_none());
+}
+
 /// A body stream that yields each chunk after its delay (ms).
 fn async_stream_like(
     chunks: Vec<(u64, &'static str)>,
