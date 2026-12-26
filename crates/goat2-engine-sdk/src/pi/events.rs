@@ -400,6 +400,14 @@ impl Translator {
         self.latest_used_tokens = Some(used);
         self.usage_event(turn, used, max)
     }
+    /// The engine's name as a person sees it.
+    pub(super) fn name(&self) -> &'static str {
+        match self.driver {
+            "omo" => "OmO",
+            "mhc" => "mhc",
+            _ => "Pi",
+        }
+    }
     /// Ends the turn as failed with a reason GOAT wrote (fixed text, never Pi's).
     pub(super) fn fail(&mut self, reason: &str) {
         self.failure = Some(reason.to_owned());
@@ -535,6 +543,7 @@ impl Translator {
     }
 }
 
+mod dialogs;
 #[cfg(test)]
 mod mhc_permission_tests;
 #[cfg(test)]
@@ -545,5 +554,8 @@ mod requests;
 mod retry_tests;
 #[cfg(test)]
 mod schema_failure_tests;
-pub(super) use requests::{MHC_ALLOW_ONCE, MHC_DENY};
+pub(super) use dialogs::{
+    PermissionPrompt, Unattended, asked_questions, gate_signal, question_reply, take_call_id,
+    unattended,
+};
 mod translate;

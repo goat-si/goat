@@ -127,47 +127,59 @@ pub(super) fn category(text: &str) -> Option<Category> {
     }
 }
 
-const AUTH_TEXT: &str = "Pi sign-in required: the provider rejected the credentials.";
-const USAGE_TEXT: &str = "Pi usage limit reached.";
-const BILLING_TEXT: &str = "Pi stopped: the provider account needs billing or credits.";
-const MODEL_TEXT: &str = "Pi stopped: the selected model was not found.";
+const AUTH_TEXT: &str = "sign-in required: the provider rejected the credentials.";
+const USAGE_TEXT: &str = "usage limit reached.";
+const BILLING_TEXT: &str = "stopped: the provider account needs billing or credits.";
+const MODEL_TEXT: &str = "stopped: the selected model was not found.";
 
-/// A fixed sentence for Pi's error text: its category's, or `fallback`.
-pub(super) fn safe(text: Option<&str>, fallback: &str) -> String {
-    safe_answer(text, fallback, false)
+/// The names a fixed sentence can start with (PiProfile::name).
+const NAMES: [&str; 3] = ["Pi", "OmO", "mhc"];
+
+/// A fixed sentence for an engine's error text: name, then its category's words or fallback.
+pub(super) fn safe(name: &str, text: Option<&str>, fallback: &str) -> String {
+    safe_answer(name, text, fallback, false)
 }
 
-/// [safe] for an answer that failed, `progress` when the turn already showed text or used a tool.
-pub(super) fn safe_answer(text: Option<&str>, fallback: &str, progress: bool) -> String {
-    match text.and_then(category) {
+/// [safe] for an answer that failed, progress when the turn already showed text or used a tool.
+pub(super) fn safe_answer(
+    name: &str,
+    text: Option<&str>,
+    fallback: &str,
+    progress: bool,
+) -> String {
+    let words = match text.and_then(category) {
         Some(Category::Auth) => AUTH_TEXT,
         Some(Category::UsageLimit) => USAGE_TEXT,
         Some(Category::Billing) => BILLING_TEXT,
         Some(Category::ModelNotFound) => MODEL_TEXT,
         Some(Category::SchemaEnforcement) => {
-            return goat2_engine_api::schema_failure_message("Pi", progress);
+            return goat2_engine_api::schema_failure_message(name, progress);
         }
         None if text.is_some_and(crate::inline_image::too_large) => {
             return crate::inline_image::SizeError::Payload.to_string();
         }
         None => fallback,
-    }
-    .to_owned()
+    };
+    format!("{name} {words}")
 }
 
 /// The typed code of a fixed sentence.
 pub(super) fn code_of(message: &str) -> Option<&'static str> {
-    [true, false]
+    NAMES
         .into_iter()
-        .any(|partial| message == goat2_engine_api::schema_failure_message("Pi", partial))
+        .flat_map(|name| [(name, true), (name, false)])
+        .any(|(name, partial)| message == goat2_engine_api::schema_failure_message(name, partial))
         .then_some(goat2_engine_api::SCHEMA_ENFORCEMENT_FAILED)
 }
 
 /// The failure class of a fixed sentence, and whether it asks the person to sign in.
 pub(super) fn class_of(message: &str) -> (ProviderFailureClass, bool) {
-    match message {
-        USAGE_TEXT => (ProviderFailureClass::UsageLimit, false),
-        AUTH_TEXT => (ProviderFailureClass::ProviderError, true),
+    let words = NAMES
+        .into_iter()
+        .find_map(|name| message.strip_prefix(name)?.strip_prefix(' '));
+    match words {
+        Some(USAGE_TEXT) => (ProviderFailureClass::UsageLimit, false),
+        Some(AUTH_TEXT) => (ProviderFailureClass::ProviderError, true),
         _ if code_of(message).is_some() => (ProviderFailureClass::ValidationError, false),
         _ => (ProviderFailureClass::ProviderError, false),
     }

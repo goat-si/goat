@@ -673,3 +673,20 @@ async fn the_wait_never_holds_back_a_needed_compaction() {
     compact_with(&coordinator, &runner, budget(870_000, 1_000_000, None, 0)).await;
     assert_eq!(runner.call_count(), 2);
 }
+
+#[test]
+fn an_engine_auto_compact_opt_out_disables_pre_compaction() {
+    for name in ["OMO_DISABLE_AUTO_COMPACT", "SENPI_DISABLE_AUTO_COMPACT"] {
+        let enabled = |value: &str| {
+            let env = BTreeMap::from([(name.to_owned(), value.to_owned())]);
+            PreCompactionPolicy::from_launch_with_host_env(&[], &env, |_| None).enabled
+        };
+        assert!(!enabled("1"), "{name}");
+        assert!(enabled("0"), "{name}");
+        let host = |key: &str| (key == name).then(|| "true".into());
+        assert!(
+            !PreCompactionPolicy::from_launch_with_host_env(&[], &BTreeMap::new(), host).enabled,
+            "{name}"
+        );
+    }
+}

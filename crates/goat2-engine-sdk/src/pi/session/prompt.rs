@@ -103,14 +103,15 @@ pub(super) fn watch_start_ack(
             ) {
                 return;
             }
-            if !state.requests.is_empty() {
+            // A question the agent does not wait for holds nothing back.
+            if state.requests.values().any(|request| {
+                !(request.runless && matches!(request.form, Some(Form::Questions(_))))
+            }) {
                 deadline = tokio::time::Instant::now() + TIMEOUT;
                 continue;
             }
-            let process = state.exit(
-                "Pi did not acknowledge the prompt; delivery is unknown",
-                &tx,
-            );
+            let process =
+                state.exit_saying("did not acknowledge the prompt; delivery is unknown", &tx);
             drop(state);
             if let Some(process) = process {
                 process.lock().await.kill_group();
@@ -202,7 +203,7 @@ pub(super) fn retry_probe(
             return;
         }
         if attempt >= PROBE_ATTEMPTS {
-            let process = state.exit("Pi settlement state check failed after retries", &tx);
+            let process = state.exit_saying("settlement state check failed after retries", &tx);
             drop(state);
             if let Some(process) = process {
                 process.lock().await.kill_group();

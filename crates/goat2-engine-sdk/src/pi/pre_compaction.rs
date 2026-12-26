@@ -36,7 +36,12 @@ const MIN_TIMEOUT: Duration = Duration::from_millis(1);
 const MAX_ERROR_SCAN_CHARS: usize = 512;
 
 /// Environment variable names that disable Pi pre-turn compaction when set to a truthy value.
-const OPT_OUT_ENV_VARS: &[&str] = &["GOAT_PI_DISABLE_PRE_COMPACTION", "PI_DISABLE_AUTO_COMPACT"];
+const OPT_OUT_ENV_VARS: &[&str] = &[
+    "GOAT_PI_DISABLE_PRE_COMPACTION",
+    "PI_DISABLE_AUTO_COMPACT",
+    "OMO_DISABLE_AUTO_COMPACT",
+    "SENPI_DISABLE_AUTO_COMPACT",
+];
 
 /// Launch flag names that disable Pi pre-turn compaction unless explicitly set to a falsy value.
 const OPT_OUT_FLAGS: &[&str] = &["--no-auto-compact", "--disable-auto-compact"];
