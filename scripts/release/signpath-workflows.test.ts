@@ -269,6 +269,17 @@ NodeTest.test("goat2-release.yml cannot submit SignPath requests: its run has se
   NodeAssert.match(releaseJobBlock(releaseYml, "desktop_mac"), /\n    runs-on: \[self-hosted, macOS, ARM64, goat, mac-studio\]\n/);
 });
 
+NodeTest.test("promoted Nightly verifier invocations use Node and Windows binds the promoted tag into check-parent", () => {
+  const releaseYml = NodeFS.readFileSync(RELEASE_YML_URL, "utf8");
+  const windowsYml = NodeFS.readFileSync(WINDOWS_YML_URL, "utf8");
+  const calls = [...`${releaseYml}\n${windowsYml}`.matchAll(/verify_args=\(scripts\/release\/verify-nightly-release\.ts[\s\S]*?node "\$\{verify_args\[@\]\}"/g)];
+  NodeAssert.equal(calls.length, 3);
+  NodeAssert.doesNotMatch(`${releaseYml}\n${windowsYml}`, /\n\s+"\$\{verify_args\[@\]\}"/);
+  const prepare = workflowJobs(windowsYml).get("prepare") ?? "";
+  const check = jobSteps(prepare).get("Check the requesting release run") ?? "";
+  NodeAssert.match(check, /PROMOTED_NIGHTLY_TAG: \$\{\{ steps\.request\.outputs\.promoted_nightly_tag \}\}/);
+});
+
 NodeTest.test("goat2-windows-release.yml: dispatch-only, and every job runs on a GitHub-hosted runner", () => {
   const windowsYml = NodeFS.readFileSync(WINDOWS_YML_URL, "utf8");
   NodeAssert.doesNotMatch(windowsYml, /self-hosted|lidge|mac-studio/iu, "no self-hosted runner, label or step anywhere in the file");
@@ -495,6 +506,7 @@ NodeTest.test("the Windows run signs only what a waiting goat2-release.yml run a
   NodeAssert.match(download, /\n          run-id: \$\{\{ steps\.request\.outputs\.parent_run_id \}\}\n/);
   const check = prepareSteps.get("Check the requesting release run") ?? "";
   NodeAssert.match(check, /check-parent --run-json "\$RUNNER_TEMP\/parent-run\.json" \\\n\s+--jobs-json "\$RUNNER_TEMP\/parent-jobs\.json" --request-json "\$RUNNER_TEMP\/request\/windows-signing-request\.json"/);
+  NodeAssert.match(check, /PROMOTED_NIGHTLY_TAG: \$\{\{ steps\.request\.outputs\.promoted_nightly_tag \}\}/);
   const prepareNames = [...prepareSteps.keys()];
   NodeAssert.ok(prepareNames.indexOf("Check the request") < prepareNames.indexOf("Download the release run's signing request"));
 

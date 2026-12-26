@@ -169,6 +169,7 @@ jobs:
           VERSION: ${{ steps.request.outputs.version }}
           CHANNEL: ${{ steps.request.outputs.channel }}
           DRY_RUN: ${{ steps.request.outputs.dry_run }}
+          PROMOTED_NIGHTLY_TAG: ${{ steps.request.outputs.promoted_nightly_tag }}
           PARENT_RUN_ID: ${{ steps.request.outputs.parent_run_id }}
           PARENT_RUN_ATTEMPT: ${{ steps.request.outputs.parent_run_attempt }}
           REQUEST_ID: ${{ steps.request.outputs.request_id }}
@@ -203,7 +204,7 @@ jobs:
           if [ "$REQUIRE_MLDSA65" = "true" ]; then
             verify_args+=(--trusted-mldsa65-public-key-file "$TRUSTED_MLDSA65_PUBLIC_KEY_FILE" --require-mldsa65)
           fi
-          "${verify_args[@]}" > "$result"
+          node "${verify_args[@]}" > "$result"
           web_asset="$(jq -er 'if .webDistAssetName == null then "" elif (.webDistAssetName | type) == "string" then .webDistAssetName else error("invalid webDistAssetName") end' "$result")"
           full_sha="$(jq -er '.commit | select(type == "string" and test("^[0-9a-f]{40}$"))' "$result")"
           [ "$full_sha" = "$SHA" ] || { echo "::error::verified Nightly commit does not match prepared SHA"; exit 1; }

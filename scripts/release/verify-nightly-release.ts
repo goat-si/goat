@@ -12,6 +12,7 @@ import {
   verifyPromotedNightly,
   writeReusableNightlyArtifacts,
   isReusableWebDistAsset,
+  validatePromotedNightlyAssetUrls,
   type NightlyMetadataFiles,
   type PromotedNightlyRelease,
   type PromotedNightlyReleaseAsset,
@@ -90,24 +91,30 @@ function headers(): Record<string, string> {
 }
 
 async function fetchJson(url: string): Promise<unknown> {
-  const response = await fetch(url, { headers: headers(), redirect: "error" });
-  if (!response.ok) fail(`GitHub API ${url} returned HTTP ${response.status}`);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 60_000);
   try {
-    return (await response.json()) as unknown;
-  } catch {
-    fail(`GitHub API ${url} returned invalid JSON`);
+    const response = await fetch(url, { headers: headers(), redirect: "error", signal: controller.signal });
+    if (!response.ok) fail(`GitHub API ${url} returned HTTP ${response.status}`);
+    try {
+      return (await response.json()) as unknown;
+    } catch {
+      fail(`GitHub API ${url} returned invalid JSON`);
+    }
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 async function fetchBytes(asset: PromotedNightlyReleaseAsset): Promise<Uint8Array> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 60_000);
-  const response = await fetch(asset.browserDownloadUrl, {
-    headers: { Accept: "application/octet-stream", "User-Agent": "goat2-release-nightly-verifier" },
-    redirect: "follow",
-    signal: controller.signal,
-  });
   try {
+    const response = await fetch(asset.browserDownloadUrl, {
+      headers: { Accept: "application/octet-stream", "User-Agent": "goat2-release-nightly-verifier" },
+      redirect: "follow",
+      signal: controller.signal,
+    });
     if (!response.ok) fail(`release asset ${asset.name} returned HTTP ${response.status}`);
     const contentLength = Number(response.headers.get("content-length") ?? "0");
     if (contentLength > 16 * 1024 * 1024) fail(`metadata asset ${asset.name} exceeds its byte cap`);
@@ -189,6 +196,7 @@ async function main(): Promise<void> {
     options.repo,
   );
   if (release.tagName !== options.tag) fail(`GitHub returned tag ${release.tagName} for ${options.tag}`);
+  validatePromotedNightlyAssetUrls(release);
 
   let result;
   if (options.resolveOnly) {
@@ -210,6 +218,10 @@ async function main(): Promise<void> {
     const trustedMldsa = options.trustedMldsa65PublicKeyFile
       ? await NodeFS.readFile(options.trustedMldsa65PublicKeyFile, "utf8")
       : undefined;
+    if (options.outDir !== undefined) {
+      await NodeFS.rm(options.outDir, { recursive: true, force: true });
+      await NodeFS.mkdir(options.outDir, { recursive: true });
+    }
     const verification = await verifyPromotedNightly({
       release,
       trustedPublicKeyPem,

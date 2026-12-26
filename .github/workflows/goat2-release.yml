@@ -201,7 +201,7 @@ jobs:
           if [ "$REQUIRE_MLDSA65" = "true" ]; then
             verify_args+=(--trusted-mldsa65-public-key-file "$TRUSTED_MLDSA65_PUBLIC_KEY_FILE" --require-mldsa65)
           fi
-          "${verify_args[@]}" > "$RUNNER_TEMP/promoted-nightly-metadata.json"
+          node "${verify_args[@]}" > "$RUNNER_TEMP/promoted-nightly-metadata.json"
           sha="$(jq -er '.commit | select(type == "string" and test("^[0-9a-f]{40}$"))' "$RUNNER_TEMP/promoted-nightly-metadata.json")"
           printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
 
@@ -579,7 +579,7 @@ jobs:
           if [ "$REQUIRE_MLDSA65" = "true" ]; then
             verify_args+=(--trusted-mldsa65-public-key-file "$TRUSTED_MLDSA65_PUBLIC_KEY_FILE" --require-mldsa65)
           fi
-          "${verify_args[@]}" > "$result"
+          node "${verify_args[@]}" > "$result"
           web_asset="$(jq -er 'if .webDistAssetName == null then "" elif (.webDistAssetName | type) == "string" then .webDistAssetName else error("invalid webDistAssetName") end' "$result")"
           full_sha="$(jq -er '.commit | select(type == "string" and test("^[0-9a-f]{40}$"))' "$result")"
           [ "$full_sha" = "$SHA" ] || { echo "::error::verified Nightly commit does not match prepared SHA"; exit 1; }

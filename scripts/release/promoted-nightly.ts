@@ -104,6 +104,10 @@ function validateAssetUrl(asset: PromotedNightlyReleaseAsset, release: PromotedN
   }
 }
 
+export function validatePromotedNightlyAssetUrls(release: PromotedNightlyRelease): void {
+  for (const asset of release.assets) validateAssetUrl(asset, release);
+}
+
 function parseManifest(bytes: Uint8Array, name: string): ReleaseManifest {
   try {
     const value = JSON.parse(Buffer.from(bytes).toString("utf8")) as unknown;
@@ -216,7 +220,7 @@ export async function verifyPromotedNightly(
   const manifestName = `goat2-release-manifest-nightly-${version}-${shortShaFromTitle}.json`;
   const assetNames = [...new Set(input.release.assets.map((asset) => asset.name))];
   if (assetNames.length !== input.release.assets.length) fail("release contains duplicate asset names");
-  for (const asset of input.release.assets) validateAssetUrl(asset, input.release);
+  validatePromotedNightlyAssetUrls(input.release);
   const metadataAssets = new Map(input.release.assets.map((asset) => [asset.name, asset]));
   const metadataNames = [manifestName, "SHA256SUMS", "SHA256SUMS.sig", "release-public-key.pem"];
   if (metadataAssets.has(SHA256SUMS_MLDSA65_SIG_FILE)) metadataNames.push(SHA256SUMS_MLDSA65_SIG_FILE);
@@ -285,10 +289,10 @@ export async function writeReusableNightlyArtifacts(
   verification: VerifiedPromotedNightly,
   outDir: string,
 ): Promise<{ readonly webDistAssetName?: string }> {
-  await NodeFS.rm(outDir, { recursive: true, force: true });
-  await NodeFS.mkdir(outDir, { recursive: true });
   if (verification.webDistAssetName === undefined) return {};
   if (verification.webDistAssetPath !== undefined) return { webDistAssetName: verification.webDistAssetName };
+  await NodeFS.rm(outDir, { recursive: true, force: true });
+  await NodeFS.mkdir(outDir, { recursive: true });
   const bytes = verification.files.get(verification.webDistAssetName);
   if (!bytes) fail(`verified reusable asset ${verification.webDistAssetName} was not downloaded`);
   const destination = NodePath.join(outDir, verification.webDistAssetName);
