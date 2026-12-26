@@ -342,7 +342,6 @@ export function useBotManagementController({
         try {
           await ensureBotCatalog();
           setDeleteError(null);
-          setDeleteNeedsArchiveConfirmation(false);
           setDeleteTarget({ bot: target, machine, archived: archiveState(target, client) });
         } catch (error) {
           showFailure(copy.deleteFailed, error);
