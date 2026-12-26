@@ -1,4 +1,4 @@
-// The bot chat's calm layout as a person sees it in Chromium: answers are prose, another bot's message is a break between
+// The bot chat's calm layout as a person sees it in Chromium: answers stand in a bubble, another bot's message is a break between
 // two hairlines, an open question has one header row in every language, and the only chat's buttons never cover a message.
 import { act, createElement, Fragment } from "react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -81,11 +81,11 @@ async function shot(name: string) {
   await page.screenshot({ element: document.querySelector<HTMLElement>("[data-shot]")!, path: "../../.vitest/bot-calm-" + name + ".png" });
 }
 
-it.each(["light", "dark"] as const)("draws answers as prose and another bot's message as a break (%s)", async (theme) => {
+it.each(["light", "dark"] as const)("draws answers in bubbles and another bot's message as a break (%s)", async (theme) => {
   await open({ theme });
   for (const answer of answers()) {
     const style = getComputedStyle(answer);
-    expect([style.backgroundColor, style.borderTopWidth, style.boxShadow]).toEqual(["rgba(0, 0, 0, 0)", "0px", "none"]);
+    expect([style.backgroundColor === "rgba(0, 0, 0, 0)", style.borderTopWidth, style.boxShadow]).toEqual([false, "1px", "none"]);
   }
   const row = document.querySelector<HTMLElement>('[data-cross-thread-row="bot"]')!;
   const button = row.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
