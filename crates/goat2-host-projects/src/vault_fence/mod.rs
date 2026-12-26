@@ -64,9 +64,9 @@ pub use {
     switch::{ThreadVaultFence, vault_fence_for_this_thread},
 };
 
-/// Whether the fence is finished. It becomes true with the last part of the feature.
-const VAULT_FENCE_READY: bool = false;
-/// Whether this build may put agents behind the fence. Until then the setting has no effect. There is none on Windows.
+/// Whether the fence is finished.
+const VAULT_FENCE_READY: bool = true;
+/// Whether this build may put agents behind the fence. Without it the setting has no effect. There is none on Windows.
 pub const VAULT_FENCE_OFFERED: bool = VAULT_FENCE_READY && cfg!(unix);
 
 #[cfg(all(test, unix))]

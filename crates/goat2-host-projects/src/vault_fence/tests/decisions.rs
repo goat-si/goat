@@ -133,8 +133,8 @@ fn a_session_is_fenced_only_when_everything_allows_it() {
 }
 
 #[test]
-fn this_build_does_not_fence_yet() {
-    const { assert!(!VAULT_FENCE_OFFERED) };
+fn a_person_can_turn_it_on_and_until_then_there_is_none() {
+    const { assert!(VAULT_FENCE_OFFERED) };
     assert!(current().is_none());
 }
 
