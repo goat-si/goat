@@ -40,7 +40,7 @@ describe("bot management menu", () => {
     expect(menu.textContent).toContain("Pin");
     expect(menu.textContent).toContain("Open bot settings");
     expect(menu.textContent).toContain("Archive bot");
-    expect(menu.textContent).toContain("Delete permanently");
+    expect(menu.textContent).toContain("Delete permanently…");
     dismissContextMenu(false);
 
     const row = q(container, '[data-bot-row="reviewer"]')!;
@@ -52,13 +52,15 @@ describe("bot management menu", () => {
   it("opens the same menu from a pinned tile contextmenu without unpinning", async () => {
     dismissContextMenu(false);
     setUpDom();
-    const { container, store } = await mountBotHome({ pinned: ["reviewer"] });
+    const { container, client } = await mountBotHome();
+    await act(async () => { await client.command({ type: "pin_thread", threadId: "t-reviewer" }); });
+    await waitFor(() => q(container, '[data-tile="reviewer"]'), "Reviewer on the shelf");
     const tile = q(container, '[data-tile="reviewer"]')!;
     act(() => tile.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })));
     const menu = await waitFor(() => q(document.body, '[role="menu"]'), "the pinned tile context menu");
     expect(menu.textContent).toContain("Unpin");
     expect(menu.textContent).toContain("Archive bot");
-    expect(store.get().pinned).toEqual(["reviewer"]);
+    expect(q(container, '[data-tile="reviewer"]')).not.toBeNull();
   });
 
   it("opens from Shift+F10 on the focused bot row", async () => {
@@ -77,7 +79,7 @@ describe("bot management menu", () => {
     const { container } = await mountBotHome({ pinned: ["main"] });
     const menu = await openMenu(q(container, '[data-bot-more="main"]')!, "More actions for GOAT");
     expect(menu.textContent).not.toContain("Archive bot");
-    expect(menu.textContent).not.toContain("Delete permanently");
+    expect(menu.textContent).not.toContain("Delete permanently…");
   });
 
   it("cancels deletion without sending a destructive command", async () => {
@@ -86,7 +88,7 @@ describe("bot management menu", () => {
     const { container, store, host } = await mountBotHome();
     const before = host.received.length;
     const menu = await openMenu(q(container, '[data-bot-more="reviewer"]')!, "More actions for Reviewer");
-    await choose(menu, "Delete permanently");
+    await choose(menu, "Delete permanently…");
     const dialog = await waitFor(() => q(document.body, '[data-delete-bot-dialog]'), "the delete dialog");
     expect(dialog.textContent).toContain("Reviewer");
     await click([...dialog.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Cancel") ?? null, "Cancel");
@@ -95,13 +97,38 @@ describe("bot management menu", () => {
     expect(store.get().botId).toBe("reviewer");
   });
 
+  it("confirms busy archive, moves the active bot to main, and Undo restores the chat", async () => {
+    dismissContextMenu(false);
+    setUpDom();
+    const { container, store, host } = await mountBotHome();
+    const before = host.received.length;
+    const menu = await openMenu(q(container, '[data-bot-more="reviewer"]')!, "More actions for Reviewer");
+    await choose(menu, "Archive bot");
+    const confirm = await waitFor(() => q(document.body, '[data-archive-bot-dialog]'), "the archive confirmation");
+    expect(confirm.textContent).toContain("Reviewer");
+    await click([...confirm.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Cancel") ?? null, "Cancel");
+    expect(host.received.slice(before).some((frame) => frame.type === "archive_bot")).toBe(false);
+
+    const secondMenu = await openMenu(q(container, '[data-bot-more="reviewer"]')!, "More actions for Reviewer");
+    await choose(secondMenu, "Archive bot");
+    const secondConfirm = await waitFor(() => q(document.body, '[data-archive-bot-dialog]'), "the second archive confirmation");
+    await click([...secondConfirm.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Archive Reviewer") ?? null, "Archive Reviewer");
+    await waitFor(() => store.get().botId === "main", "navigation to main after archive");
+    expect(host.received.slice(before).some((frame) => frame.type === "archive_bot")).toBe(true);
+
+    const undo = await waitFor(() => [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Restore bot"), "the archive Undo action");
+    await click(undo, "Restore bot");
+    await waitFor(() => store.get().botId === "reviewer", "return to the restored bot");
+    expect(host.received.slice(before).some((frame) => frame.type === "restore_bot")).toBe(true);
+  }, 30_000);
+
   it("confirms with the exact bot name, archives first, deletes, and navigates to main", async () => {
     dismissContextMenu(false);
     setUpDom();
     const { container, store, host } = await mountBotHome();
     const before = host.received.length;
     const menu = await openMenu(q(container, '[data-bot-more="reviewer"]')!, "More actions for Reviewer");
-    await choose(menu, "Delete permanently");
+    await choose(menu, "Delete permanently…");
     const confirm = await waitFor(() => q(document.body, '[data-delete-bot-dialog]'), "the delete dialog");
     const input = confirm.querySelector<HTMLInputElement>("input")!;
     setInputValue(input, "Reviewer");

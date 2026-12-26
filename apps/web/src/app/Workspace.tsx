@@ -32,6 +32,7 @@ import { resolveV1Navigation } from "../ui-state/v1Navigation.ts";
 import { useWorkspacePanelHost } from "./useWorkspacePanelHost.tsx";
 import { Face } from "../bot-home/Face.tsx";
 import { BotSidebar } from "../bot-home/BotSidebar.tsx";
+import { useWorkspaceBotManagement } from "./useWorkspaceBotManagement.ts";
 import { botThreadKey } from "../host/cardSelectors.ts";
 import { poolMainRows, usePoolMain, usePoolSelection } from "../bot-home/poolMainBot.ts";
 import { BotHomeOwner } from "../bot-home/BotHomeOwner.tsx";
@@ -356,11 +357,12 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     );
   };
   const splitTitle = useCardsSelector((s) => (splitThreadId ? s.state.cards[splitThreadId]?.title ?? null : null), Object.is);
+  const { controller: botManagement, headerManagement } = useWorkspaceBotManagement({ bot, selectedBotId: selectedBot?.botId ?? ui.botId, main, rows, setUi, closeRightPanel: responsiveRightPanel.closeOverlay, closeSidebar: responsiveSidebar.closeOverlay });
   const botTopBar = renderTopBar(
     bot ? <P.TopTitle face={<Face bot={bot} size={20} live />} name={bot.name} button={{}} /> : null,
     <BotTopActions stamp={stamp} splitLabel={webT("split.open")} splitShortcut={paneChordLabel(SPLIT_PICKER_KEYS, navigator.platform)} onSplit={openSplitDialog}
       panelLabel={webT("nav.toggleRightPanel")} panelShortcut={isDefaultKeybindingCommand("rightPanel.toggle") ? modShortcutLabel("\\") : null}
-      panelOpen={responsiveRightPanel.effectiveOpen} onTogglePanel={toggleBotRightPanel} />,
+      panelOpen={responsiveRightPanel.effectiveOpen} onTogglePanel={toggleBotRightPanel} management={headerManagement} />,
   );
 
   const forgeEnabled = useForgeCapability(client);
@@ -569,6 +571,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
           onSelectBot={() => {
             if (responsiveSidebar.overlayOpen) responsiveSidebar.closeOverlay();
           }}
+          botManagement={botManagement}
         />,
       )
     : null;
@@ -990,6 +993,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       {hostedAuthGateSnap ? <DeferredCloudAuthGate forceVisible hideLocalSkip snapshotOverride={hostedAuthGateSnap} onHostedSignIn={(provider) => startHostedProviderSignIn(provider)} />
         : authGateEligible && !authGateDismissed && authGateMounted ? <DeferredCloudAuthGate key={cloudAccountSnap.data?.account?.accountId ?? "anon"} forceVisible={isForcedAuthGate} onUnlocked={() => setAuthGateDismissed(true)} /> : null}
       <WorkspaceCardSync ui={ui} setUi={setUi} rows={rows} />
+      <V1Boundary style={{ display: "contents" }}>{botManagement.dialog}</V1Boundary>
       <LiveVoiceWorkspaceShell client={client} activeThreadId={activeReportThreadId} activeBotId={bot?.botId ?? null} activeBotName={bot?.name ?? null} activeBotChatKey={bot ? botThreadKey(bot) : null} workspaceBlocked={workspaceBlocked} onOpenVoiceSettings={() => { setSettingsHash("#voice"); setUi((s) => ({ mode: "settings", settingsPath: "/settings/general", settingsSearch: withPreservedScope(s.settingsSearch) })); }} onOpenThread={(threadId) => setUi({ mode: "threads", threadId })} />
       <V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
         {sharedSidebarWidth.probe}

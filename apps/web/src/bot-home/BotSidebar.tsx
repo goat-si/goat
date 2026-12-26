@@ -24,6 +24,7 @@ import { rememberBotChat } from "./botChatTabs.ts";
 import { fillCopy } from "./copy.ts";
 import { Face } from "./Face.tsx";
 import { useBotSidebarCopy } from "./sidebarCopy.ts";
+import { useBotManagementController, type BotManagementController } from "./BotManagementMenu.tsx";
 import "./botHome.css";
 import "./botSidebar.css";
 import "../motion/microMotion.css";
@@ -50,6 +51,7 @@ export interface BotSidebarProps {
   readonly appConnections?: ReactNode;
   /** The main bot has a proactive update this window has not shown yet (proactiveAttention.tsx). */
   readonly proactiveUnread?: boolean | undefined;
+  readonly botManagement?: BotManagementController;
 }
 
 const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
@@ -70,9 +72,11 @@ function ClearIcon() {
   );
 }
 
-export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalette, onPrewarm, onSelectBot, onOpenRoom, owner, appConnections, proactiveUnread = false }: BotSidebarProps) {
+export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalette, onPrewarm, onSelectBot, onOpenRoom, owner, appConnections, proactiveUnread = false, botManagement }: BotSidebarProps) {
   const copy = useBotSidebarCopy();
   const client = useClient();
+  const localBotManagement = useBotManagementController({ onOpenSettings: () => {}, onDeleted: () => {} });
+  const managementController = botManagement ?? localBotManagement;
   const { now } = useHostContext();
   const listTitleId = useId();
   const searchInput = useRef<HTMLInputElement>(null);
@@ -190,6 +194,7 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
                   return (
                     <ShelfTile key={r.botId} row={r} selected={isSelected(r.botId)} unread={unread.has(r.botId)} proactive={hasProactive(r)}
                       onOpen={() => select(r.botId)} onUnpin={r.role === "main" ? null : () => void unpin(r.botId)}
+                      management={managementController.triggerFor(r, r.role !== "main", () => { if (r.role !== "main") void unpin(r.botId); }, undefined, { allowPin: r.role !== "main" })}
                       hot={{ ...(thread && !isSelected(r.botId) ? prewarm.propsFor(thread) : {}), ...(r.role === "main" ? {} : dragFrom(r.botId)), ...dropOnShelf(index) }} />
                   );
                 })}
@@ -212,10 +217,14 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
                   const selected = item.kind === "bot" && isSelected(item.row.botId);
                   const thread = item.kind === "bot" ? botThreadKey(item.row) : null;
                   const canPin = item.kind === "bot" && item.row.role !== "main" && rows.length > 1;
+                  const itemManagement = item.kind === "bot"
+                    ? managementController.triggerFor(item.row, pinned.includes(item.row.botId), () => void (pinned.includes(item.row.botId) ? unpin(item.row.botId) : pin(item.row.botId)), undefined, { allowPin: item.row.role !== "main" && rows.length > 1 })
+                    : undefined;
                   return (
                     <HomeRow key={item.key} item={item} now={now()} selected={selected} proactive={item.kind === "bot" && hasProactive(item.row)}
                       unread={item.kind === "bot" ? unread.has(item.row.botId) : item.kind === "chat" ? item.chat.unread : item.unread}
                       onOpen={() => open(item)}
+                      {...(itemManagement ? { management: itemManagement } : {})}
                       pin={!canPin || bot === null ? null : pinned.includes(bot.botId) ? { off: true, act: () => void unpin(bot.botId) } : { off: false, act: () => void pin(bot.botId) }}
                       hot={{ ...(thread && !selected ? prewarm.propsFor(thread) : {}), ...(canPin && bot !== null ? dragFrom(bot.botId) : {}) }} />
                   );
