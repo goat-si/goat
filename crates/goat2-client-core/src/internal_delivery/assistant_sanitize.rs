@@ -716,7 +716,7 @@ pub fn is_suppressed_assistant_message(text: &str, streaming: bool) -> bool {
     }
     let text = &*shown;
     // This entry point also serves ordinary coding threads. Only a bot consumes heartbeats and nested control markup.
-    if crate::mobile_ui_contracts::is_bot_only_control(text) {
+    if !streaming && crate::mobile_ui_contracts::is_bot_only_control(text) {
         return false;
     }
     let start = no_reply_echo_answer_start(text);
@@ -761,11 +761,15 @@ fn is_suppressed_reply_body(text: &str, streaming: bool, after_echo: bool) -> bo
     if sanitized.is_empty() {
         return true;
     }
-    if if streaming {
-        could_be_no_reply_suppressed_prefix(&sanitized)
-    } else {
-        is_no_reply_suppressed(&sanitized)
-    } {
+    // An unchanged body was already checked with its original indentation. Trimming
+    // four spaces from a code example would turn it into a real engine directive.
+    if sanitized != trimmed
+        && if streaming {
+            could_be_no_reply_suppressed_prefix(&sanitized)
+        } else {
+            is_no_reply_suppressed(&sanitized)
+        }
+    {
         return true;
     }
 
