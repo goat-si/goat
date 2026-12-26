@@ -32,6 +32,8 @@ browser. Asked for by the owner on 2026-12-26.
 - **A running recording goes private in the same turn** a fill starts or the setting changes, until its masks are in place.
 - **PDFs follow the same rule.** The document's own origin decides there too, and in the headless browser the page is
   checked for known secrets as it prints, with text that stylesheets add.
+- **Every settings message carries the mode**, the default too: a message without it means the host is too old for the
+  setting. Three startup wire budgets went up by 16 to 32 bytes for it.
 - **Hibernation posters ignore the setting.** They are stored, and a sensitive page has none.
 - **A value from a newer build** reads as `all` in the settings file and is refused in an update.
 - **Phones show the setting and cannot change it**, like the blocked hosts: `phone_policy.rs` takes both only from the
