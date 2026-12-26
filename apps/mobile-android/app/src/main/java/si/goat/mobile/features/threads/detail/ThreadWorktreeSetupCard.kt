@@ -94,7 +94,7 @@ fun WorktreePreparingHeader(modifier: Modifier = Modifier) {
 
 /**
  * Worktree setup progress card (`B18-THR-01`, matching RN `worktree-setup-card.tsx`):
- * renders the full progress header card before agent handoff, a compact `"Background setup"` chip
+ * renders the full progress header card before agent handoff, a compact background setup chip (`l10n_wt_background`)
  * while running after handoff, or a failure summary row if setup went wrong.
  */
 @Composable
