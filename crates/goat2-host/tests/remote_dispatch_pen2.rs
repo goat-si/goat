@@ -8292,6 +8292,112 @@ async fn a_launcher_lists_reads_and_answers_its_remote_workers_decision() {
     b.host.shutdown().await;
 }
 
+/// A worker's question that is only its summary is answered from another machine: by a person whose
+/// phone sends the words under the request's id, without text or with the same words as text, and by
+/// the agent that launched the worker. The worker and its machine's history get the words once, and
+/// the agent's reason as a note.
+#[tokio::test]
+async fn an_answer_from_another_machine_to_a_question_without_questions_arrives_as_words() {
+    use goat2_host::api::{AskKind, RequestAskArgs};
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer);
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
+    dialer_b.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(dialer_b);
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "words-coord",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let (tid, _) = remote_launch_running(&a, &b, &coord, "remote-words-1").await;
+    let cases = [
+        // (key, a phone's text, an agent's reason, the answer, who answered)
+        ("phone", None, None, "Canary", "the person"),
+        ("both", Some("Canary"), None, "Canary", "the person"),
+        (
+            "agent",
+            None,
+            Some("It is the first one"),
+            "Canary\n- note: It is the first one",
+            "Coordinator on peer-a",
+        ),
+    ];
+    for (key, text, reason, words, by) in cases {
+        let worker = wait_for_active_caller(&b.host, &b.fake, &tid).await;
+        let summary = format!("What should it be called ({key})?");
+        let asked = b
+            .host
+            .mcp()
+            .request_ask(
+                &worker,
+                RequestAskArgs {
+                    kind: AskKind::Question,
+                    summary: summary.clone(),
+                    detail: None,
+                    options: Vec::new(),
+                    recommended: None,
+                    questions: Vec::new(),
+                    expires_at: None,
+                    non_blocking: None,
+                    client_request_id: Some(format!("words-ask-{key}")),
+                },
+            )
+            .await;
+        let SurfaceResult::NeedsHuman { handoff, .. } = asked else {
+            panic!("{asked:?}")
+        };
+        let request_id = handoff.handoff_id;
+        if let Some(reason) = reason {
+            let answer = serde_json::from_value(serde_json::json!({
+                "id": format!("pending:{tid}:{request_id}"),
+                "answers": {"name": "Canary"}, "reason": reason,
+            }))
+            .unwrap();
+            unwrap_ok(a.host.mcp().decision_answer(&coord, answer).await);
+        } else {
+            let mut answer = serde_json::json!({
+                "type": "resolve_request", "reqId": "r", "clientRequestId": format!("words-{key}"),
+                "threadId": tid, "machine": {"nodeId": "peer-b", "name": "peer-b"},
+                "requestId": request_id, "outcome": "answered",
+                "answers": {request_id.as_str(): "Canary"},
+            });
+            if let Some(text) = text {
+                answer["text"] = text.into();
+            }
+            a.host
+                .command(serde_json::from_value(answer).unwrap())
+                .await
+                .unwrap();
+        }
+        b.fake.finish_turn(&tid, "asked");
+        let told = format!(
+            "Decision answered: {summary}\nDecision id: pending:{tid}:{request_id}\nAnswer: {words}\nAnswered by: {by}"
+        );
+        let start = Instant::now();
+        while !b.fake.turn_texts(&tid).iter().any(|x| x.contains(&told)) {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{key}: the worker never got the words: {:?}",
+                b.fake.turn_texts(&tid).last()
+            );
+            // discipline-allow: test-fixed-sleep poll of a bounded wait
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let card = b.host.store().card(&tid).unwrap();
+        let history = goat2_host::bot::decisions::closed(&b.host, &card).unwrap();
+        let item = history.iter().find(|i| i.title == summary).unwrap();
+        assert_eq!(item.answer.as_deref(), Some(words), "{key}: the history");
+    }
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
 /// Lane goat2_decision_free_text: a machine before remote_dispatch.decisions/1 takes neither a
 /// person's typed decision answer nor an agent's decision.read / decision.answer, and its
 /// decisions are listed as unavailable: refused here, nothing sent.
