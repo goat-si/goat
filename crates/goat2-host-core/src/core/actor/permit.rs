@@ -942,6 +942,11 @@ impl Actor {
                         has_goat_tools,
                         &spec.external_mcp_servers,
                     ));
+                    let servers = crate::projects::vault_fence::fence_servers(&mut spec).await;
+                    let fence_refusal = fence_refusal.or_else(|| servers.as_ref().err().cloned());
+                    let fence = started_caps.vault_fence.take();
+                    started_caps.vault_fence =
+                        fence.map(|fence| fence.with_servers(servers.ok().flatten()));
                     // PERF-P0-09: after telemetry took the real launches, opted-in stdio servers go
                     // through the lazy proxy (started on the first call, stopped when idle).
                     crate::core::mcp_lazy::apply(
@@ -1086,6 +1091,7 @@ impl Actor {
                                             ..Default::default()
                                         };
                                     }
+                                    let mut servers = Ok(None);
                                     if caps.personal_vaults
                                         && let Ok(store) = host.inner.mcp.mcp_servers()
                                     {
@@ -1097,6 +1103,9 @@ impl Actor {
                                             .await;
                                         spec.external_mcp_servers = resolved.servers;
                                         approval_guards = resolved.approval_guards;
+                                        servers =
+                                            crate::projects::vault_fence::fence_servers(&mut spec)
+                                                .await;
                                         crate::core::mcp_lazy::apply(
                                             &host.inner.opts.data_dir,
                                             &host.inner.settings.get(),
@@ -1104,9 +1113,11 @@ impl Actor {
                                             &mut spec,
                                         );
                                     }
+                                    let fenced = fenced.and_then(|fence| Ok((fence, servers?)));
                                     let fence_refusal = match fenced {
-                                        Ok(fence) => {
-                                            started_caps.vault_fence = fence;
+                                        Ok((fence, servers)) => {
+                                            started_caps.vault_fence =
+                                                fence.map(|fence| fence.with_servers(servers));
                                             None
                                         }
                                         Err(reason) => Some(reason),
