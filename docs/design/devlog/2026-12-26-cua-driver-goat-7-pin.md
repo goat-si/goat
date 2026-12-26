@@ -77,5 +77,24 @@ sheet, refusal and window-identity semantics through GOAT 2.
 
 ## Delivery
 
+## Follow-up: activation replies without a code
+
+- CI `lane=full` run `51928217199` (macOS lint & tests) failed 12 `goat2-host-cua` tests and then hung for
+  50 minutes in `a_restore_during_a_placement_wins`. It reproduced on every run at `82d78a06ff`.
+- Cause: `sanitize_bring_to_front_envelope` turned `effect: "confirmed"` with `activated: true` into
+  `unverifiable` when the reply had no `code`. No foreground lease was granted, `stage_place` answered
+  `not_held` before its first helper read, and the test waited for a read that never started. The locks and
+  the wakeups in `stage_place` and `stage_restore` were correct.
+- Reach: the goat.7 macOS driver sends a verified code with every activation, so its replies were judged
+  correctly. The rejected reply shape comes from the fake drivers in the tests.
+- Fix: a reply without a code stands on its explicit confirmed effect, and must not carry another status, pid
+  or window. A code that is present must still be a verified one. The placement test now fails at once when
+  the placement ends before its first read.
+- PASS on macOS: `cargo test --locked -p goat2-host-cua --lib`, 1268 passed, 0 failed, 7 ignored.
+- PASS on macOS: the placement test and its eight siblings, 100 runs each at 1 and at 8 test threads.
+- NOT RUN: the live goat.7 driver on macOS, Windows or Linux.
+
+## Delivery of the pin
+
 The final section will add the independent code-review verdict, exact final
 head, PR URL and any remaining `NOT RUN:` lines before the lane reports DONE.
