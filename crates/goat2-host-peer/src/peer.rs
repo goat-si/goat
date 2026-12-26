@@ -591,6 +591,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_BOARD_V2,
     MESH_CAP_BOARD_RESOLVE,
     MESH_CAP_HUB_PROACTIVE,
+    MESH_CAP_HUB_TRANSFER_ZSTD,
 ];
 
 /// Peer serves thread boards across machines on `/mesh/rpc` (Board W2 C05): `board_call` (a thread this
@@ -609,6 +610,11 @@ pub const MESH_CAP_BOARD_RESOLVE: &str = "board/resolve";
 /// request, so it is not sent one and its own settings apply.
 pub const MESH_CAP_HUB_PROACTIVE: &str = "hub/proactive";
 
+/// Peer accepts base64+zstd encoded Hub transfer blocks (`Request::BlockEncoded`) in addition to
+/// legacy `Request::Block`. Older peers decode `Request` with `deny_unknown_fields`, so a sender
+/// uses `BlockEncoded` only when the peer advertises this capability.
+pub const MESH_CAP_HUB_TRANSFER_ZSTD: &str = "hub/transfer_zstd/1";
+
 /// What a Hub peer's hello says it can receive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HubFeatures {
@@ -616,6 +622,7 @@ pub struct HubFeatures {
     /// would open the copy read-only, so all three board capabilities are needed.
     pub boards: bool,
     pub proactive: bool,
+    pub transfer_zstd: bool,
 }
 
 pub fn hub_features(supports: impl Fn(&str) -> bool) -> HubFeatures {
@@ -624,6 +631,7 @@ pub fn hub_features(supports: impl Fn(&str) -> bool) -> HubFeatures {
             .into_iter()
             .all(&supports),
         proactive: supports(MESH_CAP_HUB_PROACTIVE),
+        transfer_zstd: supports(MESH_CAP_HUB_TRANSFER_ZSTD),
     }
 }
 

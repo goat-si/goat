@@ -105,6 +105,9 @@ struct Fake {
     search: std::sync::Mutex<Option<Arc<crate::search::SearchIndex>>>,
     /// Optional fleet snapshot for `subscribe_fleet` / `subscribe_fleet_summary` tests.
     fleet_snapshot: std::sync::Mutex<Option<Result<goat2_contracts::FleetSnapshot, String>>>,
+    fleet_calls: std::sync::atomic::AtomicUsize,
+    offload_facts:
+        std::sync::Mutex<HashMap<String, goat2_host_service::offload_fleet::OffloadTargetFacts>>,
     /// What [WsHost::fleet_usage] answers (lane goat2_p6_fleet_usage); None: not served.
     fleet_usage: std::sync::Mutex<Option<Result<Vec<goat2_contracts::FleetMachineUsage>, String>>>,
     host_status_tick: tokio::sync::watch::Sender<u64>,
@@ -296,7 +299,14 @@ impl WsHost for Fake {
         Some(self.lan_tick.subscribe())
     }
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
+        self.fleet_calls.fetch_add(1, Ordering::SeqCst);
         self.fleet_snapshot.lock().unwrap().clone()
+    }
+    fn offload_target_facts(
+        &self,
+        node_id: &str,
+    ) -> Option<goat2_host_service::offload_fleet::OffloadTargetFacts> {
+        self.offload_facts.lock().unwrap().get(node_id).copied()
     }
     fn fleet_usage(&self) -> Option<Result<Vec<goat2_contracts::FleetMachineUsage>, String>> {
         self.fleet_usage.lock().unwrap().clone()
@@ -612,6 +622,8 @@ async fn setup_with_pause(
         store_override: std::sync::Mutex::new(None),
         search: Default::default(),
         fleet_snapshot: std::sync::Mutex::new(None),
+        fleet_calls: std::sync::atomic::AtomicUsize::new(0),
+        offload_facts: std::sync::Mutex::new(HashMap::new()),
         fleet_usage: std::sync::Mutex::new(None),
         host_status_tick: tokio::sync::watch::channel(0).0,
         lan_connections: std::sync::Mutex::new(None),
@@ -4682,6 +4694,8 @@ async fn setup_served(
         store_override: std::sync::Mutex::new(None),
         search: Default::default(),
         fleet_snapshot: std::sync::Mutex::new(None),
+        fleet_calls: std::sync::atomic::AtomicUsize::new(0),
+        offload_facts: std::sync::Mutex::new(HashMap::new()),
         fleet_usage: std::sync::Mutex::new(None),
         host_status_tick: tokio::sync::watch::channel(0).0,
         lan_connections: std::sync::Mutex::new(None),
@@ -11043,4 +11057,289 @@ async fn subscriptions_waiting_for_room_sleep_until_the_client_reads() {
     assert!(wait.poll_unpin(&mut cx).is_pending());
     drop(rx);
     assert!(wait.poll_unpin(&mut cx).is_ready());
+}
+
+#[tokio::test]
+async fn fleet_cache_shares_arc_per_tick_reuses_arc_on_unchanged_tick_and_bypasses_gen_zero() {
+    let (_dir, host, _url) = setup().await;
+    let make = |running: u32| goat2_contracts::FleetSnapshot {
+        machines: vec![test_fleet_machine("node-a", "Node A", running, 0, 10)],
+        alerts: Vec::new(),
+        control_plane: None,
+        home: None,
+        relay: None,
+    };
+    *host.fleet_snapshot.lock().unwrap() = Some(Ok(make(1)));
+    let cache = FleetCache::default();
+
+    // gen == 0 bypasses cache so mutations without ticking stay fresh.
+    host.fleet_calls.store(0, Ordering::SeqCst);
+    let g0_a = cache.get(host.as_ref(), 0, false).unwrap().unwrap();
+    *host.fleet_snapshot.lock().unwrap() = Some(Ok(make(2)));
+    let g0_b = cache.get(host.as_ref(), 0, false).unwrap().unwrap();
+    assert_ne!(*g0_a, *g0_b);
+    assert_eq!(host.fleet_calls.load(Ordering::SeqCst), 2);
+
+    // gen == 1 builds once and shares the exact Arc across summary & full subscribers.
+    host.fleet_calls.store(0, Ordering::SeqCst);
+    let s1 = cache.get(host.as_ref(), 1, false).unwrap().unwrap();
+    let s2 = cache.get(host.as_ref(), 1, false).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&s1, &s2));
+    let p1 = cache.get(host.as_ref(), 1, true).unwrap().unwrap();
+    let p2 = cache.get(host.as_ref(), 1, true).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&p1, &p2));
+    assert_eq!(
+        host.fleet_calls.load(Ordering::SeqCst),
+        1,
+        "multiple fleet/summary subscribers at same status_gen must call host.fleet() once"
+    );
+
+    // gen == 2 with value-identical snapshot advances gen and reuses the exact same Arc.
+    let s3 = cache.get(host.as_ref(), 2, false).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&s1, &s3));
+    let p3 = cache.get(host.as_ref(), 2, true).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&p1, &p3));
+
+    // gen == 3 with unchanged `base` but changed `offload_target_facts` refreshes `with_plans`
+    // while keeping `base` Arc reused for summary subscribers (Review P1-3).
+    let mut overloaded = test_fleet_machine("node-a", "Node A", 10, 0, 10);
+    if let Some(sample) = overloaded.sample.as_mut() {
+        sample.pressure.level = goat2_contracts::HostPressureLevel::Critical;
+        sample.load_per_core = Some(4.0);
+    }
+    let mut target = test_fleet_machine("node-b", "Node B", 0, 0, 10);
+    if let Some(sample) = target.sample.as_mut() {
+        sample.load_per_core = Some(0.1);
+        sample.disk.available_bytes = 200_u64 * 1_073_741_824;
+    }
+    *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
+        machines: vec![overloaded, target],
+        alerts: Vec::new(),
+        control_plane: None,
+        home: None,
+        relay: None,
+    }));
+    {
+        let mut facts = host.offload_facts.lock().unwrap();
+        facts.insert(
+            "node-b".into(),
+            goat2_host_service::offload_fleet::OffloadTargetFacts {
+                drain_state: goat2_fleet::admission::DrainState::Active,
+                provider_ready: true,
+            },
+        );
+    }
+    let base_before = cache.get(host.as_ref(), 3, false).unwrap().unwrap();
+    let plan_before = cache.get(host.as_ref(), 3, true).unwrap().unwrap();
+    // Flip node-b to Draining without modifying `fleet_snapshot` (base stays value-identical).
+    {
+        let mut facts = host.offload_facts.lock().unwrap();
+        facts.insert(
+            "node-b".into(),
+            goat2_host_service::offload_fleet::OffloadTargetFacts {
+                drain_state: goat2_fleet::admission::DrainState::Draining,
+                provider_ready: true,
+            },
+        );
+    }
+    let base_after = cache.get(host.as_ref(), 4, false).unwrap().unwrap();
+    let plan_after = cache.get(host.as_ref(), 4, true).unwrap().unwrap();
+    assert!(
+        Arc::ptr_eq(&base_before, &base_after),
+        "unchanged base still reuses Arc for fleet_summary"
+    );
+    assert!(
+        !Arc::ptr_eq(&plan_before, &plan_after),
+        "changed offload_target_facts on unchanged base must refresh with_plans"
+    );
+    assert_ne!(
+        plan_before.machines[0]
+            .sample
+            .as_ref()
+            .and_then(|s| s.offload_plan.as_ref()),
+        plan_after.machines[0]
+            .sample
+            .as_ref()
+            .and_then(|s| s.offload_plan.as_ref()),
+    );
+    // Tick again with no further change: `with_plans` reuses `plan_after` Arc cleanly.
+    let plan_same = cache.get(host.as_ref(), 5, true).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&plan_after, &plan_same));
+
+    // gen == 6 with changed snapshot updates the Arc; stale gen == 1 call never overwrites gen == 6.
+    *host.fleet_snapshot.lock().unwrap() = Some(Ok(make(5)));
+    let s4 = cache.get(host.as_ref(), 6, false).unwrap().unwrap();
+    assert!(!Arc::ptr_eq(&s1, &s4));
+    let _stale = cache.get(host.as_ref(), 1, false).unwrap().unwrap();
+    let after_stale = cache.get(host.as_ref(), 6, false).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&s4, &after_stale));
+}
+
+#[tokio::test]
+async fn send_child_keys_and_resumed_cards_answer_avoid_redundant_full_store_scans() {
+    struct CountingStore {
+        inner: Arc<LaneAStore>,
+        full_cards: AtomicUsize,
+        by_ids: AtomicUsize,
+        after_none: AtomicUsize,
+    }
+    impl ThreadStore for CountingStore {
+        fn create(
+            &self,
+            id: &ThreadId,
+            c: ThreadCreated,
+        ) -> crate::store::StoreResult<crate::store::Appended> {
+            self.inner.create(id, c)
+        }
+        fn append(
+            &self,
+            id: &ThreadId,
+            e: Vec<LogEvent>,
+        ) -> crate::store::StoreResult<crate::store::Appended> {
+            self.inner.append(id, e)
+        }
+        fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
+            self.inner.card(id)
+        }
+        fn fold(&self, id: &ThreadId) -> Option<goat2_contracts::Fold> {
+            self.inner.fold(id)
+        }
+        fn cards(&self) -> Vec<ThreadCard> {
+            self.full_cards.fetch_add(1, Ordering::SeqCst);
+            self.inner.cards()
+        }
+        fn cards_by_ids(&self, ids: &[ThreadId]) -> Vec<ThreadCard> {
+            self.by_ids.fetch_add(1, Ordering::SeqCst);
+            self.inner.cards_by_ids(ids)
+        }
+        fn cards_after(&self, a: Option<&CardCursor>) -> crate::store::CardsAfter {
+            if a.is_none() {
+                self.after_none.fetch_add(1, Ordering::SeqCst);
+            }
+            self.inner.cards_after(a)
+        }
+        fn subscribe_cards(
+            &self,
+            a: Option<&CardCursor>,
+        ) -> (
+            crate::store::CardsAfter,
+            std::sync::mpsc::Receiver<crate::store::StoreCardUpdate>,
+        ) {
+            self.inner.subscribe_cards(a)
+        }
+        fn delete(&self, id: &ThreadId) -> crate::store::StoreResult<()> {
+            self.inner.delete(id)
+        }
+        fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
+            self.inner.thread_epoch(id)
+        }
+        fn last_seq(&self, id: &ThreadId) -> Option<u64> {
+            self.inner.last_seq(id)
+        }
+        fn read_after(&self, id: &ThreadId, after: u64) -> crate::store::StoreResult<Vec<LogLine>> {
+            self.inner.read_after(id, after)
+        }
+        fn read_page(
+            &self,
+            id: &ThreadId,
+            before: u64,
+            limit: usize,
+        ) -> crate::store::StoreResult<(Vec<LogLine>, bool)> {
+            self.inner.read_page(id, before, limit)
+        }
+        fn read_blob(
+            &self,
+            id: &ThreadId,
+            b: &goat2_contracts::BlobRef,
+        ) -> crate::store::StoreResult<Vec<u8>> {
+            self.inner.read_blob(id, b)
+        }
+        fn latest_checkpoint_seq(&self, id: &ThreadId) -> crate::store::StoreResult<Option<u64>> {
+            self.inner.latest_checkpoint_seq(id)
+        }
+        fn index_epoch(&self) -> Epoch {
+            self.inner.index_epoch()
+        }
+        fn latest_run_started(
+            &self,
+            id: &ThreadId,
+        ) -> crate::store::StoreResult<Option<goat2_contracts::RunId>> {
+            self.inner.latest_run_started(id)
+        }
+        fn flush(&self) -> crate::store::StoreResult<()> {
+            self.inner.flush()
+        }
+    }
+
+    let (_dir, host, _url) = setup().await;
+    let mut ids = Vec::new();
+    for i in 0..5 {
+        let tid = ThreadId::from(format!("child-{i}"));
+        let mut c = created();
+        c.title = format!("Child {i}");
+        host.store.create(&tid, c).unwrap();
+        ids.push(tid);
+    }
+    let cursor = host.store.cards_after(None).cursor;
+    let counting = Arc::new(CountingStore {
+        inner: host.store.clone(),
+        full_cards: AtomicUsize::new(0),
+        by_ids: AtomicUsize::new(0),
+        after_none: AtomicUsize::new(0),
+    });
+    *host.store_override.lock().unwrap() = Some(counting.clone());
+    let ws_host: Arc<dyn WsHost> = host.clone();
+
+    // 1. send_child_keys_raw uses targeted cards_by_ids (0 full cards() scans).
+    let (sender, mut rx) = mpsc::unbounded_channel();
+    let tx = Tx::new(sender, 64 << 20).for_subscription();
+    cards_remote::send_child_keys_raw(
+        &ws_host,
+        None,
+        &tx.unbounded(),
+        "sub1",
+        vec![(None, ids[3].clone()), (None, ids[1].clone())],
+    );
+    assert_eq!(counting.full_cards.load(Ordering::SeqCst), 0);
+    assert_eq!(counting.by_ids.load(Ordering::SeqCst), 1);
+    let mut got = Vec::new();
+    while let Ok(out) = rx.try_recv() {
+        let v: Value = serde_json::from_str(&out.into_text()).unwrap();
+        got.push(v["card"]["id"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(got, vec!["child-1".to_owned(), "child-3".to_owned()]);
+
+    // 2. Repeated resumed cards_answer calls run the cold unread full-store scan at most once.
+    let warmed = AtomicBool::new(false);
+    for attempt in 0..3 {
+        let (sender, _rx) = mpsc::unbounded_channel();
+        let tx = Tx::new(sender, 64 << 20).for_subscription();
+        let mut client = CardsClient {
+            local_management: true,
+            cursor: Some(cursor.clone()),
+            bots: HashSet::new(),
+            policy: None,
+            pages: None,
+            held: push::HeldCards::default(),
+            local_sent: None,
+            known: None,
+            whole_next: true,
+            pages_due: None,
+        };
+        cards_answer(
+            &ws_host,
+            &tx.unbounded(),
+            &format!("sub-{attempt}"),
+            &mut client,
+            None,
+            Some(&warmed),
+        )
+        .await;
+    }
+    assert!(warmed.load(Ordering::Acquire));
+    assert_eq!(
+        counting.after_none.load(Ordering::SeqCst),
+        1,
+        "cold unread full-store scan must run at most once across repeated resumed reconnects"
+    );
 }
