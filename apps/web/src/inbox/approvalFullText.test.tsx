@@ -12,7 +12,8 @@ import { memoryStorage } from "../host/outbox.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { loadDeferredSurfaces } from "../surfaces.ts";
 import { InboxScreen } from "./InboxScreen.tsx";
-import { installGoat2InboxPort, setGoat2InboxSource, type Goat2InboxResolve } from "./source.ts";
+import { inboxPendingRequestsForThread } from "./feed.ts";
+import { installGoat2InboxPort, setGoat2InboxSource, type Goat2InboxResolve, type Goat2InboxSource } from "./source.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -106,6 +107,19 @@ describe("a long command in the Inbox", () => {
     const host = await open(listed(), { withItem: false });
     expect(detail(host)).toBe(COMMAND);
     expect(action(host, "accept")?.disabled).toBe(false);
+  });
+
+  it("is listed whole while its thread is read without the request's item", () => {
+    const request = { requestId: "req-app", runId: "r1", itemId: "it-1", kind: "approval", summary: SUMMARY, at: AT };
+    const source = { connected: true, waiting: [], cards: {}, threads: { "t-app": { open: [request], items: {}, caughtUp: true } }, inbox: { loaded: true, items: [listed()], unavailable: null } };
+    const [approval] = inboxPendingRequestsForThread(source as unknown as Goat2InboxSource, "t-app")?.approvals ?? [];
+    expect([approval?.detail, approval?.incomplete]).toEqual([COMMAND, undefined]);
+  });
+
+  it("keeps the panel of a hook notice while its item is not loaded", async () => {
+    const host = await open(listed({ context: "" }, { approval: { kind: "codex-hooks" } }), { withItem: false });
+    expect(host.querySelector("[data-codex-hooks-inbox]")).not.toBeNull();
+    expect(action(host, "decline")).toBeNull();
   });
 
   it("cannot be approved when neither the list nor its thread has the item", async () => {
