@@ -274,7 +274,7 @@ fn a_server_behind_the_fence_answers_and_reads_no_other_sessions_folder() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let held = runtime.block_on(fence_servers(&mut open)).unwrap();
+    let held = runtime.block_on(fence_servers(&mut open, &work)).unwrap();
     assert!(held.is_some() && has_fenced_servers("t1"));
     apply(&data, &HostSettings::default(), "claudeAgent", &mut open);
     assert_eq!(ask(&open, &work), "no no no no");

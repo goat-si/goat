@@ -74,7 +74,10 @@ async fn programs_go_behind_the_fence_and_count_as_running_until_the_session_end
         "servers-1",
         vec![web(), program("npx", &["-y", "notes"])],
     );
-    let held = fence_servers(&mut spec).await.unwrap().unwrap();
+    let held = fence_servers(&mut spec, &host.home.join("work"))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(spec.external_mcp_servers[0].transport, web());
     let ExternalMcpTransport::Stdio { command, args, env } =
         &spec.external_mcp_servers[1].transport
@@ -107,7 +110,12 @@ async fn nothing_changes_without_a_fence_or_behind_it() {
     let programs = || vec![program("npx", &["notes"])];
     let mut plain = spec(&host, "servers-2", programs());
     let before = plain.external_mcp_servers.clone();
-    assert!(fence_servers(&mut plain).await.unwrap().is_none());
+    assert!(
+        fence_servers(&mut plain, &host.home.join("work"))
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(plain.external_mcp_servers, before);
 
     let fence = host.fence();
@@ -115,10 +123,20 @@ async fn nothing_changes_without_a_fence_or_behind_it() {
     // The agent starts them, so they have its fence.
     let request = FenceRequest::new("/launcher", *b"{}");
     let mut fenced = spec(&host, "servers-2", programs()).with_vault_fence(Some(request));
-    assert!(fence_servers(&mut fenced).await.unwrap().is_none());
+    assert!(
+        fence_servers(&mut fenced, &host.home.join("work"))
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(fenced.external_mcp_servers, before);
     let mut remote = spec(&host, "servers-2", vec![web()]);
-    assert!(fence_servers(&mut remote).await.unwrap().is_none());
+    assert!(
+        fence_servers(&mut remote, &host.home.join("work"))
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -129,7 +147,11 @@ async fn a_machine_that_cannot_fence_starts_them_as_before_and_a_failure_says_wh
     let fence = host.fence();
     let answer = {
         let _installed = installed(&fence);
-        fence_servers(&mut spec(&host, "servers-3", programs())).await
+        fence_servers(
+            &mut spec(&host, "servers-3", programs()),
+            &host.home.join("work"),
+        )
+        .await
     };
     let cannot = matches!(
         fence.for_session(&super::session("t")),
@@ -144,9 +166,12 @@ async fn a_machine_that_cannot_fence_starts_them_as_before_and_a_failure_says_wh
     let host = Host::new();
     host.answers(Err("timed_out"));
     let _installed = installed(&host.fence());
-    let error = fence_servers(&mut spec(&host, "servers-3", programs()))
-        .await
-        .unwrap_err();
+    let error = fence_servers(
+        &mut spec(&host, "servers-3", programs()),
+        &host.home.join("work"),
+    )
+    .await
+    .unwrap_err();
     assert!(
         error.contains("MCP servers") && error.contains("Vault fence"),
         "{error}"
@@ -175,7 +200,7 @@ async fn the_real_launcher_keeps_such_a_server_out_of_the_data_folder() {
         let mut child = Command::new(command)
             .args(args)
             .envs(env)
-            .current_dir(&spec.engine.cwd)
+            .current_dir(host.home.join("work"))
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -188,7 +213,10 @@ async fn the_real_launcher_keeps_such_a_server_out_of_the_data_folder() {
         run(&spec).contains("canary"),
         "without the fence it reads the file"
     );
-    let _held = fence_servers(&mut spec).await.unwrap().unwrap();
+    let _held = fence_servers(&mut spec, &host.home.join("work"))
+        .await
+        .unwrap()
+        .unwrap();
     for _ in 0..2 {
         assert_eq!(run(&spec), "hello value\n");
     }

@@ -186,9 +186,11 @@ fn scripts_that_the_settings_run_count_for_both_kinds_of_accounts() {
         script("hook.sh"),
         script("own.sh"),
     );
+    // Its sessions behind the fence write to this home.
+    let in_home = person.shared.join("in-home.sh");
     let settings = "notify = [\"python3\", \"~/notify.py\"]\n[mcp_servers.a]\ncommand = \"node\"\n\
          args = [\"$HOME/server.js\"]\n[projects.\"/work\"]\ntrust_level = \"trusted\"\n";
-    let hooks = serde_json::json!({"hooks": {"Stop": [{"command": hook}]}});
+    let hooks = serde_json::json!({"hooks": {"Stop": [{"command": hook}, {"command": in_home}]}});
     std::fs::write(person.shared.join("hooks.json"), hooks.to_string()).unwrap();
     let argument = format!("notify=[\"{}\"]", chosen.display());
     let args = ["-c", argument.as_str()];
@@ -203,6 +205,7 @@ fn scripts_that_the_settings_run_count_for_both_kinds_of_accounts() {
         for script in [&notify, &server, &hook, &chosen] {
             assert!(files.settings.contains(script), "{script:?} {runs_fenced}");
         }
+        assert_eq!(files.settings.contains(&in_home), runs_fenced);
     }
 }
 

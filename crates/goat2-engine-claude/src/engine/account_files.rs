@@ -97,10 +97,8 @@ fn scripts_of(settings: &[PathBuf], home: Option<&Path>) -> NamedFiles {
         serde_json::from_slice::<serde_json::Value>(&std::fs::read(path).ok()?).ok()
     });
     let read: Vec<_> = read.collect();
-    let mut scripts = files_in_settings(&read, COMMANDS, home);
     // What lies in a home stays as it is with the home.
-    (scripts.files).retain(|script| !settings.iter().any(|path| script.starts_with(path)));
-    scripts
+    files_in_settings(&read, COMMANDS, home, settings)
 }
 
 /// The files and folders with settings that launch arguments name. Settings written out in an argument need none.

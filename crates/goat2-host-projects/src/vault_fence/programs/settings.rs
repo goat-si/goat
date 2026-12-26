@@ -92,6 +92,15 @@ impl Programs {
             if is_moved {
                 return refused(super::cannot_protect(path, super::MOVED));
             }
+            // In a home that a fenced session writes to, only the names can be kept.
+            let is_in_open_home = (state.opened(&self.data_dir).iter())
+                .any(|home| path.starts_with(home) || resolved(path).starts_with(resolved(home)));
+            if !is_in_open_home
+                && !parts.keep.is_empty()
+                && let Err(refusal) = super::check_kept(path, std::slice::from_ref(path))
+            {
+                return refused(refusal);
+            }
             if self.running.let_change(&to_keep(&parts)) {
                 return refused(ProgramRefusal::AgentsRunning {
                     program: path.clone(),

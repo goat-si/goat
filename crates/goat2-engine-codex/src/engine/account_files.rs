@@ -95,7 +95,9 @@ pub(super) fn account_files(
         paths.extend(system.exists().then(|| system.to_path_buf()));
         paths.extend(leads_to(&paths, DATA)?);
     }
-    let scripts = scripts_of(&own, &paths);
+    // Behind the fence a session writes to its homes, so a script in one needs a rule of its own.
+    let closed = if is_in_store { &paths[..] } else { &[] };
+    let scripts = scripts_of(&own, &paths, closed);
     let settings = if is_in_store {
         Vec::new()
     } else {
@@ -116,7 +118,7 @@ pub(super) fn account_files(
 }
 
 /// The scripts that the settings in `homes` and in the launch arguments run. Codex says itself when it cannot read a file.
-fn scripts_of(options: &CodexEngineOptions, homes: &[PathBuf]) -> NamedFiles {
+fn scripts_of(options: &CodexEngineOptions, homes: &[PathBuf], closed: &[PathBuf]) -> NamedFiles {
     let mut read: Vec<serde_json::Value> = Vec::new();
     let of_toml = |text: &str| -> Option<serde_json::Value> {
         serde_json::to_value(toml::from_str::<toml::Table>(text).ok()?).ok()
@@ -132,9 +134,7 @@ fn scripts_of(options: &CodexEngineOptions, homes: &[PathBuf]) -> NamedFiles {
         of_toml(word.strip_prefix("--config=").unwrap_or(&word))
     }));
     let home = crate::state_volume::home_dir(options);
-    let mut scripts = files_in_settings(&read, COMMANDS, home.as_deref());
-    (scripts.files).retain(|script| !homes.iter().any(|home| script.starts_with(home)));
-    scripts
+    files_in_settings(&read, COMMANDS, home.as_deref(), closed)
 }
 
 /// The settings in `homes`, there or not. Files that only a pattern

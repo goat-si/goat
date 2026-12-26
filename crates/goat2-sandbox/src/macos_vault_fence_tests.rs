@@ -148,7 +148,7 @@ fn the_last_matching_rule_hides_everything_but_the_visible_folders() {
         ("file-write-unlink", "/Users/a/apps", "deny"),
         ("file-write-create", "/Users/a/apps/other", "allow"),
         ("file-write-unlink", "/Users/a/to-disk", "deny"),
-        ("file-clone", "/Users/a/apps/goat/host", "deny"),
+        ("file-clone", "/Users/a/apps/goat/host", "allow"),
         // The kernel asks once for a whole folder, so a clone of one above shows what is hidden in it.
         ("file-clone", "/Users/a", "deny"),
         ("file-clone", "/System/Volumes/Data/Users/a", "deny"),

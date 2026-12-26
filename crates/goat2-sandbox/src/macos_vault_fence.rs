@@ -131,9 +131,9 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
                 allow_lookup(plan, path, &mut rule)?;
             }
             FenceMount::Protect { path } => {
-                // A hard link would give the file a second name, which these rules do not cover. A clone is a file of its own and
-                // is denied as in the other places that agents only read.
-                for operation in ["file-write*", "file-link", "file-clone"] {
+                // A hard link would give the file a second name, which these rules do not cover. A clone is a file of its own, and
+                // some programs copy with one.
+                for operation in ["file-write*", "file-link"] {
                     rule("deny", operation, "subpath", path)?;
                 }
                 pinned.extend(folders_above(path));

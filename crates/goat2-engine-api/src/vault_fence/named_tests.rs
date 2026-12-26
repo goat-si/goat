@@ -10,7 +10,12 @@ fn file(path: &Path, text: &str) -> PathBuf {
 
 /// The files that `settings` name below `hooks`, `servers` and `notify`, from `home` on.
 fn named(home: &Path, settings: serde_json::Value) -> Vec<String> {
-    let found = files_in_settings(&[settings], &["hooks", "servers", "notify"], Some(home));
+    let found = files_in_settings(
+        &[settings],
+        &["hooks", "servers", "notify"],
+        Some(home),
+        &[],
+    );
     assert!(!found.is_cut);
     let of_home = |path: &PathBuf| path.strip_prefix(home).unwrap().display().to_string();
     found.files.iter().map(of_home).collect()
@@ -45,6 +50,14 @@ fn a_hook_names_its_scripts_in_every_usual_way() {
         "~/bin/tool >> ~/hooks.txt 2>&1",
         "~/bin/tool &> ~/hooks.txt",
         "~/bin/tool ~/hooks.log",
+        // Quotes alone, without anything that splits the text.
+        r#""$HOME/bin/tool""#,
+        r#""$HOME"/bin/tool"#,
+        "~/'bin'/tool",
+        r#"bash -c '"$HOME/bin/tool"'"#,
+        "D=~/bin; $D/tool",
+        "node -r$HOME/bin/tool",
+        "node --import file://$HOME/bin/tool",
     ] {
         assert_eq!(in_hook(home, command), ["bin/tool"], "{command}");
     }
@@ -59,7 +72,7 @@ fn a_hook_names_its_scripts_in_every_usual_way() {
     }
     let unknown = json!({"hooks": "~/bin/tool"});
     assert!(
-        files_in_settings(&[unknown], &["hooks"], None)
+        files_in_settings(&[unknown], &["hooks"], None, &[])
             .files
             .is_empty()
     );
@@ -72,7 +85,34 @@ fn a_script_that_is_missing_counts_because_an_agent_could_make_it() {
     file(&home.join("bin/tool"), "");
     assert_eq!(in_hook(home, "[ -x ~/bin/new ] && ~/bin/new"), ["bin/new"]);
     assert_eq!(in_hook(home, "cd ~/bin && ./new.sh"), ["bin/new.sh"]);
-    assert!(in_hook(home, "~/bin/../new").is_empty());
+}
+
+/// A policy cannot name such a path, and whoever puts a link in the place of the folder decides where it leads.
+#[test]
+fn a_path_that_climbs_is_resolved_and_its_folder_stays_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = &dir.path().canonicalize().unwrap();
+    file(&home.join("server/index.js"), "");
+    std::fs::create_dir_all(home.join("app/config")).unwrap();
+    let kept = |folder: &str| format!("{folder}/{KEEPS_ITS_FOLDER}");
+    let found = in_hook(home, "node ~/app/config/../../server/index.js");
+    assert_eq!(
+        found,
+        [kept("app"), kept("app/config"), "server/index.js".into()]
+    );
+    let app = home.join("app").display().to_string();
+    let server = json!({"command": "node", "args": ["../server/index.js"], "cwd": app});
+    let found = named(home, json!({"servers": {"a": server}}));
+    assert_eq!(found, [kept("app"), "server/index.js".into()]);
+    // Nothing is reached before somebody makes the first folder.
+    assert_eq!(in_hook(home, "~/new/../x.sh"), ["new"]);
+    let start = file(
+        &home.join(".zshrc"),
+        "source ~/app/../shared.zsh
+",
+    );
+    let loaded = loaded_by_shells(&[start], home).files;
+    assert_eq!(loaded, [home.join(kept("app")), home.join("shared.zsh")]);
 }
 
 #[test]
@@ -149,10 +189,14 @@ fn only_what_runs_something_is_read_and_not_its_data() {
 fn more_scripts_than_a_policy_holds_are_not_left_out_in_silence() {
     let names =
         |count: usize| -> Vec<String> { (0..count).map(|at| format!("/new/{at}")).collect() };
-    let ask = |count| files_in_settings(&[json!({"hooks": names(count)})], &["hooks"], None);
+    let ask = |count| files_in_settings(&[json!({"hooks": names(count)})], &["hooks"], None, &[]);
     assert!(!ask(MOST_FILES).is_cut);
     let more = ask(MOST_FILES + 1);
     assert!(more.is_cut && more.files.len() == MOST_FILES);
+    // What stays as it is anyway needs no place.
+    let settings = [json!({"hooks": names(MOST_FILES + 1)})];
+    let closed = files_in_settings(&settings, &["hooks"], None, &["/new".into()]);
+    assert_eq!(closed, NamedFiles::default());
 }
 
 #[test]

@@ -645,6 +645,7 @@ impl Actor {
                     let home_dir = host.inner.opts.skills_home_dir.clone();
                     let cwd_path = (!spec.engine.cwd.is_empty())
                         .then(|| std::path::PathBuf::from(&spec.engine.cwd));
+                    let folder = cwd_path.clone().unwrap_or_default();
                     let disabled_built_in = settings.disabled_built_in_skills.clone();
                     let active_source = crate::skills::skill_source_for_driver(&driver);
                     let capability_fence = host.inner.secrets.memory().send_fence_read().await;
@@ -942,7 +943,8 @@ impl Actor {
                         has_goat_tools,
                         &spec.external_mcp_servers,
                     ));
-                    let servers = crate::projects::vault_fence::fence_servers(&mut spec).await;
+                    let servers =
+                        crate::projects::vault_fence::fence_servers(&mut spec, &folder).await;
                     let fence_refusal = fence_refusal.or_else(|| servers.as_ref().err().cloned());
                     let fence = started_caps.vault_fence.take();
                     started_caps.vault_fence =
@@ -1103,9 +1105,10 @@ impl Actor {
                                             .await;
                                         spec.external_mcp_servers = resolved.servers;
                                         approval_guards = resolved.approval_guards;
-                                        servers =
-                                            crate::projects::vault_fence::fence_servers(&mut spec)
-                                                .await;
+                                        servers = crate::projects::vault_fence::fence_servers(
+                                            &mut spec, &folder,
+                                        )
+                                        .await;
                                         crate::core::mcp_lazy::apply(
                                             &host.inner.opts.data_dir,
                                             &host.inner.settings.get(),

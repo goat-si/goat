@@ -5,6 +5,7 @@
 //! also covers a server that a linked machine added.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use goat2_engine_api::vault_fence::{FenceRequest, PrivateFolder};
@@ -60,8 +61,11 @@ fn is_program(transport: &ExternalMcpTransport) -> bool {
 }
 
 /// Put the servers of `spec` behind the fence when its session is not. The error is for the person, and then the session must not
-/// start with them.
-pub async fn fence_servers(spec: &mut SessionSpec) -> Result<Option<Arc<FencedServers>>, String> {
+/// start with them. `folder` is where the session works.
+pub async fn fence_servers(
+    spec: &mut SessionSpec,
+    folder: &Path,
+) -> Result<Option<Arc<FencedServers>>, String> {
     let has_programs = (spec.external_mcp_servers.iter()).any(|one| is_program(&one.transport));
     let Some(fence) = goat2_engine_api::vault_fence::installed() else {
         return Ok(None);
@@ -73,7 +77,7 @@ pub async fn fence_servers(spec: &mut SessionSpec) -> Result<Option<Arc<FencedSe
     {
         use goat2_engine_api::vault_fence::{FenceDecision, FenceScope};
 
-        let folder = std::path::PathBuf::from(&spec.engine.cwd);
+        let folder = folder.to_path_buf();
         let asked = tokio::task::spawn_blocking(move || {
             let scope = FenceScope::Work {
                 folder: &folder,
@@ -111,7 +115,7 @@ pub async fn fence_servers(spec: &mut SessionSpec) -> Result<Option<Arc<FencedSe
     }
     #[cfg(not(unix))]
     {
-        let _ = fence;
+        let _ = (fence, folder);
         Ok(None)
     }
 }

@@ -624,18 +624,22 @@ opens is closed.
 - **Files that settings of Claude and Codex name**, in hooks, MCP servers, `notify` and helpers, and files that the startup files of a shell load, are read-only for agents. One that is missing counts
   too, because an agent could make it. Arguments of a list are whole words, so a path with a space is found, and names without a folder are looked for in `cwd` and in folders that
   the command names. Places for output and data files (such as `.log`, `.db`, `.jsonl`) stay open. More than 48 such files refuse the account with a reason.
-- **Limits.** Not found is what a script loads by itself, a script in a folder that is given as a whole, a name that a shell works out, and a program that a startup file looks up by its name. When a named
+- **Limits.** Not found is what a script loads by itself, a script in a folder that is given as a whole, a name that a shell works out, and a program that a setting or a startup file gives by its bare name, such as a tool in `~/.local/bin`. When a named
   script is new or moves, sessions without the fence do not start until the fence is turned off and on again, and the page says so. On Linux agents can still make a missing file.
 - **Windows.** A folder is known by its number on the drive, so a data folder that was moved stays hidden. Network and FAT drives have no such number, and there the path counts as before. The
   Windows unit tests passed in CI at 5914121c46.
 
 A review (Opus 5.6, high) of 5914121c46 found two P1 in how these files were found: paths with spaces and missing files. Both are fixed, and so are its four P2.
 
+A second review (same reviewer) at 68db552b7f found no P0 and two more P1 in the same place, both fixed: a path in quotes without a space was not found, and one with `..` was written down but left out of the policy. Now such a path is
+resolved, and the folder before each `..` can be neither moved nor replaced. Also fixed: a script whose file has a second name is refused, and hooks inside a home that is closed anyway no longer count towards the 48. Found while fixing it: a script inside the
+home of a Codex account that runs behind the fence was not protected, although agents write to that home. It is now.
+
 **Findings of another audit of the sandbox**, each tried with the real launcher where this Mac allows it:
 
 | Finding | Result |
 |---|---|
-| `clonefile` | **P0, fixed.** The kernel asks about the folder that is named and not about what is in it. A program behind the fence cloned the home folder and read a hidden file in the copy. Now no folder above a hidden one can be cloned |
+| `clonefile` | **P0, fixed.** The kernel asks about the folder that is named and not about what is in it. A program behind the fence cloned the home folder and read a hidden file in the copy. Now no folder above a hidden one can be cloned. A clone of a protected file is still allowed, because it is a file of its own and some programs copy that way |
 | A missing folder above a socket | **P1, fixed.** An agent could make `~/.docker` a link and so decide where Docker puts its socket later. The missing folders cannot be made, and existing ones cannot be moved away. GOAT makes `~/.config` and `~/.local/share` itself, because many programs need them |
 | `pidfd_open`, `pidfd_getfd` (Linux) | **P1, fixed.** Both are denied |
 | Other spellings of a missing name, such as `~/.ZSHRC` | **Not reproduced** on macOS 26.6.2 with APFS. The kernel compares `subpath` and `literal` as the disk does, also for letters outside ASCII. There is a test. NOT RUN on older versions of macOS |

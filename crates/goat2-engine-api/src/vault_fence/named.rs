@@ -171,10 +171,7 @@ fn look_at(path: &Path) -> At {
     match path.metadata() {
         Ok(meta) if meta.is_file() => At::File,
         Ok(meta) if meta.is_dir() => At::Folder,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let goes_up = path.components().any(|part| part == Component::ParentDir);
-            if goes_up { At::Other } else { At::Nothing }
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => At::Nothing,
         _ => At::Other,
     }
 }
@@ -199,6 +196,29 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
+/// A name that nobody uses. Kept free in a folder, it keeps the folder and those above it where they are.
+const KEEPS_ITS_FOLDER: &str = ".goat2-keeps-this-folder";
+
+/// `path` without `..`, which a policy cannot name, and what keeps the folders before each `..` in place: a link there would lead
+/// elsewhere. When such a folder is missing, that is the answer, because nothing can be reached before somebody makes it.
+fn without_climbs(path: &Path) -> (PathBuf, Vec<PathBuf>) {
+    let (mut out, mut kept) = (PathBuf::new(), Vec::new());
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => match out.canonicalize() {
+                Ok(real) => {
+                    kept.push(out.join(KEEPS_ITS_FOLDER));
+                    out = real.parent().unwrap_or(&real).to_path_buf();
+                }
+                Err(_) => break,
+            },
+            part => out.push(part),
+        }
+    }
+    (out, kept)
+}
+
 /// What settings name.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct NamedFiles {
@@ -210,26 +230,37 @@ pub struct NamedFiles {
 
 /// One command with everything that belongs to it.
 struct Command<'a> {
-    variables: &'a Variables,
+    variables: Variables,
     files: &'a mut BTreeSet<PathBuf>,
     folders: Vec<PathBuf>,
     relative: Vec<String>,
 }
 
+/// Whether a shell reads `text` as it is.
+fn is_plain(text: &str) -> bool {
+    !text.contains(|letter| ends_a_word(letter) || matches!(letter, '\'' | '"' | '\\'))
+}
+
 impl Command<'_> {
-    fn add(&mut self, path: &Path) {
-        if !has_ending(path, DATA) || is_executable(path) {
-            self.files.insert(path.components().collect());
+    fn add(&mut self, path: PathBuf, kept: Vec<PathBuf>) {
+        if !has_ending(&path, DATA) || is_executable(&path) {
+            self.files.insert(path);
+            self.files.extend(kept);
         }
     }
 
-    /// `text` is one word when nothing splits it any more, such as an argument in a list.
+    /// `is_word`: no shell splits `text` any more, such as an argument in a list. It can still hold a command for another shell.
     fn read(&mut self, text: &str, is_word: bool, depth: usize) {
-        let is_plain = !text.contains(ends_a_word);
+        let is_plain = is_plain(text);
+        if let Some((name, value)) = text.split_once('=').filter(|_| is_plain) {
+            set_variable(name, value, &mut self.variables);
+        }
         if is_word || is_plain {
             // An option or a variable can bring its value with it.
             let value = text.split_once('=').map(|(_, value)| value);
-            for named in [Some(text), value].into_iter().flatten() {
+            let attached =
+                (text.strip_prefix('-')).and_then(|_| Some(&text[text.find(['/', '$'])?..]));
+            for named in [Some(text), value, attached].into_iter().flatten() {
                 if self.is_done(named, is_plain) {
                     return;
                 }
@@ -248,20 +279,22 @@ impl Command<'_> {
 
     /// Whether `text` is a full path and nothing else.
     fn is_done(&mut self, text: &str, is_plain: bool) -> bool {
-        let Some(path) = expand(text, self.variables).map(PathBuf::from) else {
+        let text = text.strip_prefix("file://").unwrap_or(text);
+        let Some(given) = expand(text, &self.variables).map(PathBuf::from) else {
             return false;
         };
-        if !path.is_absolute() {
+        if !given.is_absolute() {
             return false;
         }
+        let (path, kept) = without_climbs(&given);
         match look_at(&path) {
-            At::File => self.add(&path),
-            At::Folder => self.folders.push(path),
-            At::Nothing if is_plain => self.add(&path),
+            At::File => self.add(path, kept),
+            At::Folder => self.folders.push(given),
+            At::Nothing if is_plain => self.add(path, kept),
             At::Nothing => {
                 // It can be a path with a space as well as a whole command.
                 if path.parent().is_some_and(Path::is_dir) {
-                    self.add(&path);
+                    self.add(path, kept);
                 }
                 return false;
             }
@@ -272,17 +305,26 @@ impl Command<'_> {
 
     /// Names without a folder are looked for in those that the command names, as in `uv --directory /tools run it.py`.
     fn finish(mut self) {
+        let relative = std::mem::take(&mut self.relative);
         for folder in std::mem::take(&mut self.folders) {
-            for name in &std::mem::take(&mut self.relative) {
-                let path = folder.join(name);
+            for name in &relative {
+                let (path, kept) = without_climbs(&folder.join(name));
                 match look_at(&path) {
-                    At::File => self.add(&path),
-                    At::Nothing if has_ending(&path, SCRIPTS) => self.add(&path),
+                    At::File => self.add(path, kept),
+                    At::Nothing if has_ending(Path::new(name), SCRIPTS) => self.add(path, kept),
                     _ => {}
                 }
-                self.relative.push(name.clone());
             }
         }
+    }
+}
+
+fn set_variable(name: &str, value: &str, variables: &mut Variables) {
+    let is_name = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    if let Some(value) = expand(value, variables)
+        && name.bytes().all(is_name)
+    {
+        variables.insert(name.to_owned(), value);
     }
 }
 
@@ -299,12 +341,12 @@ impl Reader<'_> {
         folder: Option<&str>,
     ) {
         let mut command = Command {
-            variables: &self.variables,
+            variables: self.variables.clone(),
             files: &mut self.files,
             folders: Vec::new(),
             relative: Vec::new(),
         };
-        let folder = folder.and_then(|folder| expand(folder, command.variables));
+        let folder = folder.and_then(|folder| expand(folder, &command.variables));
         command.folders.extend(
             folder
                 .map(PathBuf::from)
@@ -358,8 +400,13 @@ impl Reader<'_> {
 }
 
 /// The files that commands below the keys `names`, wherever those are in `settings`, name by a full path, below the home folder
-/// or in a folder that the command names.
-pub fn files_in_settings(settings: &[Value], names: &[&str], home: Option<&Path>) -> NamedFiles {
+/// or in a folder that the command names. Those in the folders `closed` are left out, because all of that stays as it is.
+pub fn files_in_settings(
+    settings: &[Value],
+    names: &[&str],
+    home: Option<&Path>,
+    closed: &[PathBuf],
+) -> NamedFiles {
     let mut reader = Reader {
         names,
         variables: home.map(variables).unwrap_or_default(),
@@ -368,6 +415,8 @@ pub fn files_in_settings(settings: &[Value], names: &[&str], home: Option<&Path>
     for value in settings {
         reader.read(value, false);
     }
+    let is_open = |file: &PathBuf| !closed.iter().any(|folder| file.starts_with(folder));
+    reader.files.retain(is_open);
     NamedFiles {
         is_cut: reader.files.len() > MOST_FILES,
         files: reader.files.into_iter().take(MOST_FILES).collect(),
@@ -428,14 +477,14 @@ fn loads(file: &Path, variables: &mut Variables) -> Vec<PathBuf> {
             if word == "source" || word == "." {
                 let named = words.get(at + 1).and_then(|next| expand(next, variables));
                 let named = named.map(PathBuf::from).filter(|path| path.is_absolute());
-                out.extend(named.filter(|path| matches!(look_at(path), At::File | At::Nothing)));
-            } else if let Some((name, value)) = word.split_once('=')
-                && let Some(value) = expand(value, variables)
-                && name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-            {
-                variables.insert(name.to_owned(), value);
+                if let Some((path, kept)) = named.map(|path| without_climbs(&path))
+                    && matches!(look_at(&path), At::File | At::Nothing)
+                {
+                    out.push(path);
+                    out.extend(kept);
+                }
+            } else if let Some((name, value)) = word.split_once('=') {
+                set_variable(name, value, variables);
             }
         }
     }
