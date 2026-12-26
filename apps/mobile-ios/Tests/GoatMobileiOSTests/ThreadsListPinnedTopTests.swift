@@ -252,6 +252,7 @@ final class ThreadsListPinnedTopTests: XCTestCase {
         XCTAssertEqual(pinnedOnly, ["pinned-header", "row:pin"])
     }
 
+    @MainActor
     func testPendingInsertionGoesUnderThePinnedSection() {
         let items = layout([F.thread("pin", pinned: true)]).items
         let placed = ThreadsTabView.pendingInsertion(in: items, hasPending: true)
