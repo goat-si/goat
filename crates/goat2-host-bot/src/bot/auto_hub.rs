@@ -53,6 +53,9 @@ pub(crate) struct Coordinator {
     gates: std::sync::OnceLock<Arc<dyn std::any::Any + Send + Sync>>,
     standby: transfer::Standby,
     replacement: replacement::Attempts,
+    /// Computers this leader last told to join without their bots. They retire them on that answer,
+    /// so a Grant of theirs that is still on its way must not be committed. Used under transitions.
+    refused: std::sync::Mutex<BTreeSet<String>>,
     #[cfg(test)]
     test_mesh: std::sync::OnceLock<tests::TestMesh>,
     #[cfg(test)]
@@ -224,6 +227,7 @@ impl Mesh {
                 boards: current,
                 proactive: current,
                 transfer_zstd: current,
+                adoption_receipt: current,
             };
             return Ok((
                 serde_json::from_value(response).map_err(|e| e.to_string())?,
@@ -282,6 +286,7 @@ impl TransferSession {
                 boards: current,
                 proactive: current,
                 transfer_zstd: current,
+                adoption_receipt: current,
             };
             return Ok(Self {
                 device: device_id.to_owned(),
@@ -635,6 +640,14 @@ async fn refresh_owner(
             pool_brain::keep_auto(host, n.clone()).await;
         }
         *previous = Some(key);
+    } else if hub.ready() && leader_ok && host.bot_runtime().bot_writes_frozen(host) {
+        // The key says nothing about what else recovery waits for, such as a grant that was called
+        // off between two passes. Without another try the bots here stay closed until a restart.
+        formation::recover_admission(host, n, hub).await?;
+        if !host.bot_runtime().bot_writes_frozen(host) {
+            pool_brain::resume_auto(host);
+            pool_brain::keep_auto(host, n.clone()).await;
+        }
     }
     Ok(())
 }

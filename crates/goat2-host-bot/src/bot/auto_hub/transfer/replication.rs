@@ -54,13 +54,14 @@ pub(super) async fn probe(
 pub(super) fn solo(v: &View) -> bool {
     // A Raft learner cannot receive Hub writes until admitted and
     // format-compatible. An unprotected revision has no copy to seal.
+    // A grant changes nothing before its computer is a member: it may never
+    // join, and once it does its move starts with a new revision.
     v.members.len() == 1
         && v.members.contains(&v.me)
         && v.voters.len() == 1
         && v.voters.contains(&v.me)
         && v.me == v.hub.owner
         && v.hub.ready()
-        && v.hub.grant.is_none()
         && v.hub.clean.is_none()
         && v.hub.dirty.as_ref().is_none_or(|d| d.replicas.is_empty())
 }
@@ -427,10 +428,11 @@ pub(super) async fn snapshot(host: &Host, v: &View) -> Outcome<(Manifest, Vec<u8
     gates.export.record(v.hub.roster.clone(), &exported);
     let (body, boards) = exported?;
     capacity(host, body.len())?;
+    let since = adoption::granted_at(host, &v.hub).await?;
     let manifest = Manifest {
         cluster: v.node.lineage().id.clone(),
         owner: v.me.clone(),
-        rank: rank::activity(host, v.hub.roster.clone()).await?,
+        rank: rank::activity_since(host, v.hub.roster.clone(), since).await?,
         revision: v.hub.revision,
         dirty: v.hub.dirty.clone().ok_or("missing Hub revision")?,
         bytes: body.len(),

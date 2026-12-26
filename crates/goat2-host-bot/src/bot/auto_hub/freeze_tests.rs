@@ -351,6 +351,400 @@ async fn lost_grant_reply_survives_restart_and_a_failed_seal_retry() {
     stop(second).await;
 }
 
+/// The person writes to the bot on this computer.
+fn person_writes(host: &Host, id: &str) {
+    let thread = host
+        .bot(&goat2_contracts::BotId::from("goat"))
+        .unwrap()
+        .session_thread_id;
+    host.store()
+        .append(
+            &thread,
+            vec![goat2_contracts::LogEvent::UserNotified(
+                goat2_contracts::UserNotified {
+                    run_id: None,
+                    kind: goat2_contracts::NotifyKind::Result,
+                    text: id.into(),
+                    source: Some(goat2_contracts::NotificationSource::Session),
+                    stall: None,
+                },
+            )],
+        )
+        .unwrap();
+}
+
+/// A new desktop hands its bots over and then goes away before it joins. The Hub's owner still
+/// holds the only copy of its bots under a live lease, so they keep answering.
+#[tokio::test]
+async fn owner_keeps_writing_while_a_granted_desktop_never_joins() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let first = solo(a.path(), "first", true).await;
+    let second = solo(b.path(), "second", false).await;
+    let record = assign(&first, &second).await;
+    pool_brain::keep_auto(&second, node(&second).unwrap()).await;
+    *first.bot_services().auto_hub.lose_reply.lock().unwrap() = Some("grant");
+    let err = join(&first, &mesh(&first, &second), &record, "second")
+        .await
+        .unwrap_err();
+    assert_eq!(err, "lost Hub reply");
+    stop(first).await;
+    let hub = state(&second).await.unwrap();
+    assert!(hub.grant.is_some() && hub.ready() && hub.owner == "second");
+
+    let write = second.bot_runtime().begin_bot_write(&second).await;
+    write
+        .expect("the owner's bots answer")
+        .finish(&second)
+        .await
+        .unwrap();
+    let mut claimed = false;
+    transfer::claim_timers(&second, &mut || claimed = true, &mut |why| {
+        panic!("timer released: {why}")
+    })
+    .await
+    .expect("timer claim");
+    assert!(claimed);
+    assert_eq!(
+        state(&second).await.unwrap().grant,
+        hub.grant,
+        "the desktop can still finish joining"
+    );
+
+    stop(second).await;
+}
+
+/// The same lost answer, and the person kept writing to the owner's bot. Its history is newer now,
+/// but the grant is committed: the desktop still finishes joining and opens again.
+#[tokio::test]
+async fn a_committed_grant_is_finished_after_the_owner_became_more_active() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let first = solo(a.path(), "first", true).await;
+    let second = solo(b.path(), "second", false).await;
+    let record = assign(&first, &second).await;
+    let link = mesh(&first, &second);
+    pool_brain::keep_auto(&second, node(&second).unwrap()).await;
+    *first.bot_services().auto_hub.lose_reply.lock().unwrap() = Some("grant");
+    join(&first, &link, &record, "second").await.unwrap_err();
+    person_writes(&second, "newer");
+
+    let err = join(&first, &link, &record, "second").await.unwrap_err();
+    assert!(!err.contains("unresolved"), "{err}");
+    assert_eq!(node(&first).unwrap().lineage().id, record.cluster);
+    stop(first).await;
+    stop(second).await;
+}
+
+/// A session clear on this computer, by a person or by a routine that starts fresh.
+fn clears(host: &Host, by: goat2_contracts::Actor) {
+    let thread = host
+        .bot(&goat2_contracts::BotId::from("goat"))
+        .unwrap()
+        .session_thread_id;
+    let cleared = goat2_contracts::SessionCleared {
+        reason: goat2_contracts::SessionClearReason::UserClear,
+        cleared_by: Some(by),
+    };
+    let event = goat2_contracts::LogEvent::SessionCleared(cleared);
+    host.store().append(&thread, vec![event]).unwrap();
+}
+
+/// The owner answers a person while a granted desktop is away, and the person clears that chat. The
+/// desktop then comes back and joins, but its older bots do not replace what happened since.
+#[tokio::test]
+async fn an_older_seal_never_replaces_what_the_owner_accepted_and_cleared_since() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let first = solo(a.path(), "first", true).await;
+    let second = solo(b.path(), "second", false).await;
+    let record = assign(&first, &second).await;
+    let link = mesh(&first, &second);
+    let hosts = BTreeMap::from([
+        ("first".to_owned(), first.clone()),
+        ("second".to_owned(), second.clone()),
+    ]);
+    // A short lease, so the move does not wait two minutes for its end.
+    let n = node(&second).unwrap();
+    let lease = async || {
+        let lease = goat2_control::Command::PoolBrainAcquire {
+            machine: "second".into(),
+            node: n.id(),
+            ttl_ms: 15_000,
+            wall_ms: n.now_ms(),
+            waited_ms: 0,
+        };
+        n.propose(lease).await.unwrap();
+    };
+    lease().await;
+    *first.bot_services().auto_hub.lose_reply.lock().unwrap() = Some("grant");
+    join(&first, &link, &record, "second").await.unwrap_err();
+    let write = transfer::begin(&second).await.unwrap();
+    person_writes(&second, "accepted after the grant");
+    clears(&second, goat2_contracts::Actor::User);
+    drop(write);
+
+    tests::route(&hosts);
+    join(&first, &link, &record, "second").await.unwrap();
+    node(&first).unwrap().record_entry_format().await.unwrap();
+    let _peers = tests::connect_from(&hosts, "second");
+    let lock = second.bot_services().auto_hub.transitions.lock().await;
+    lease().await;
+    let mut last = Ok(());
+    let hub = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let hub = state(&second).await.unwrap();
+            if hub.grant.is_none() {
+                return hub;
+            }
+            let voters = n.metrics_view().voters;
+            assert_eq!(voters, ["second"], "the older bots took the Hub");
+            last = async {
+                if hub.ready() {
+                    transfer::adopt(&second, "first").await?;
+                }
+                transfer::tick(&second).await
+            }
+            .await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the adoption ends: {last:?}"));
+    assert_eq!(hub.owner, "second", "the newer bots stay");
+    assert!(hub.ready() && hub.generation == 1);
+    drop(lock);
+    stop(first).await;
+    stop(second).await;
+}
+
+#[tokio::test]
+async fn only_a_person_makes_a_hub_with_a_pending_grant_more_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = solo(dir.path(), "first", false).await;
+    let roster = state(&host).await.unwrap().roster;
+    let latest = async |since| {
+        let rank = rank::activity_since(&host, roster.clone(), since).await;
+        rank.unwrap().latest
+    };
+    let system = goat2_contracts::Actor::System;
+    person_writes(&host, "before the grant");
+    clears(&host, system.clone());
+    let granted = pool_brain::now_ms() + 1;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    clears(&host, system.clone());
+    assert_eq!(latest(Some(granted)).await, 0, "a routine is no person");
+    person_writes(&host, "after the grant");
+    clears(&host, system);
+    assert!(latest(Some(granted)).await >= granted);
+    assert_eq!(latest(None).await, 0);
+    clears(&host, goat2_contracts::Actor::User);
+    assert!(latest(Some(granted)).await >= granted);
+    assert_eq!(
+        latest(None).await,
+        0,
+        "without a grant a clear still counts"
+    );
+    stop(host).await;
+}
+
+/// The leader told the desktop to join without its bots. A Grant it sent before that answer arrives
+/// late, when the leader's own bots were cleared and rank lower again.
+#[tokio::test]
+async fn a_grant_that_arrives_after_its_refusal_is_not_committed() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let first = solo(a.path(), "first", true).await;
+    let second = solo(b.path(), "second", false).await;
+    let record = assign(&first, &second).await;
+    let link = mesh(&first, &second);
+    pool_brain::keep_auto(&first, node(&first).unwrap()).await;
+    let invite = async || {
+        let n = node(&first).unwrap();
+        let roster = state(&first).await.unwrap().roster;
+        let ask = Request::Reserve {
+            assignment: record.clone(),
+            source: n.lineage().id.clone(),
+            rank: rank::activity(&first, roster).await.unwrap(),
+        };
+        let invite: Invitation = link.ask(&first, "second", ask).await.unwrap();
+        invite
+    };
+    let invited = invite().await;
+    assert!(invited.adopt);
+    barrier::freeze(&first).await.unwrap();
+    let destination = LineageId {
+        n: 1,
+        id: record.cluster.clone(),
+    };
+    let grant = transfer::seal(&first, destination, 1, invited.node, "delayed")
+        .await
+        .unwrap();
+    person_writes(&second, "newer");
+    assert!(!invite().await.adopt);
+    clears(&second, goat2_contracts::Actor::User);
+    let late = async || {
+        let request = Request::Grant {
+            assignment: record.clone(),
+            grant: Box::new(grant.clone()),
+        };
+        link.ask::<transfer::Adoption>(&first, "second", request)
+            .await
+    };
+    assert_eq!(late().await.unwrap_err(), "adoption was refused");
+    assert!(state(&second).await.unwrap().grant.is_none());
+    // Asked again before it retired its record, the desktop is the more active one and may adopt.
+    assert!(invite().await.adopt);
+    assert_eq!(late().await.unwrap(), grant);
+    stop(first).await;
+    stop(second).await;
+}
+
+/// The bots are sealed, but the Hub never recorded the grant and its own bots are newer now. A
+/// leader that says so lets this computer join as any other. An older one cannot, so it stays shut.
+#[tokio::test]
+async fn a_seal_without_a_grant_joins_plainly_only_if_the_leader_can_tell() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let first = solo(a.path(), "first", true).await;
+    let second = solo(b.path(), "second", false).await;
+    let record = assign(&first, &second).await;
+    let link = mesh(&first, &second);
+    pool_brain::keep_auto(&first, node(&first).unwrap()).await;
+    pool_brain::keep_auto(&second, node(&second).unwrap()).await;
+    barrier::freeze(&first).await.unwrap();
+    let destination = LineageId {
+        n: 1,
+        id: record.cluster.clone(),
+    };
+    transfer::seal(&first, destination, 1, 42, "lost before the leader")
+        .await
+        .unwrap();
+    assert!(!unsealed(&first).await.unwrap());
+    person_writes(&second, "newer");
+
+    let older = &second.bot_services().auto_hub.legacy_archive;
+    older.store(true, std::sync::atomic::Ordering::Relaxed);
+    let err = join(&first, &link, &record, "second").await.unwrap_err();
+    assert_eq!(err, "Previous Hub adoption is unresolved");
+    assert!(first.bot_runtime().bot_writes_frozen(&first));
+    assert_ne!(node(&first).unwrap().lineage().id, record.cluster);
+
+    older.store(false, std::sync::atomic::Ordering::Relaxed);
+    let _ = join(&first, &link, &record, "second").await;
+    assert_eq!(node(&first).unwrap().lineage().id, record.cluster);
+    assert!(state(&second).await.unwrap().grant.is_none());
+    assert!(
+        first.bot_runtime().bot_writes_frozen(&first),
+        "closed until it is a member of the Hub it joined"
+    );
+    stop(first).await;
+    stop(second).await;
+}
+
+/// What recovery waits for can change while the Hub's owner, generation and roster stay the same.
+#[tokio::test]
+async fn a_refused_recovery_is_tried_again_on_the_next_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = solo(dir.path(), "first", false).await;
+    let lock = first.bot_services().auto_hub.transitions.lock().await;
+    let n = node(&first).unwrap();
+    barrier::freeze(&first).await.unwrap();
+    let hub = state(&first).await.unwrap();
+    let mut previous = None;
+    refresh_owner(&first, &n, &hub, true, &mut previous)
+        .await
+        .unwrap();
+    assert!(
+        first.bot_runtime().bot_writes_frozen(&first),
+        "nothing proves yet that the bots were not handed over"
+    );
+    pin(
+        &first,
+        "first",
+        Assignment {
+            mesh: "fixture".into(),
+            founder: "first".into(),
+            origin: "second".into(),
+            cluster: Uuid::new_v4().to_string(),
+            operation: Uuid::new_v4().to_string(),
+        },
+    )
+    .unwrap();
+    refresh_owner(&first, &n, &hub, true, &mut previous)
+        .await
+        .unwrap();
+    assert!(!first.bot_runtime().bot_writes_frozen(&first));
+    assert!(pool_brain::held(&first).is_some());
+    drop(lock);
+    stop(first).await;
+}
+
+/// The target confirmed its copy and then went away. The bots stay closed while the move is
+/// pending, and the owner gets them back once the target has been silent for long enough.
+#[tokio::test]
+async fn a_certified_move_is_called_off_when_its_target_stays_away() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let hosts = BTreeMap::from([
+        ("first".into(), solo(a.path(), "first", false).await),
+        ("second".into(), solo(b.path(), "second", false).await),
+    ]);
+    let (locks, _) = tests::join_learners(&hosts).await;
+    let _peers = tests::connect_learner(&hosts);
+    let owner = &hosts["first"];
+    let n = node(owner).unwrap();
+    // A short lease, so the move does not wait two minutes for its end.
+    let lease = goat2_control::Command::PoolBrainAcquire {
+        machine: "first".into(),
+        node: n.id(),
+        ttl_ms: 15_000,
+        wall_ms: n.now_ms(),
+        waited_ms: 0,
+    };
+    n.propose(lease).await.unwrap();
+    drop(transfer::begin(owner).await.unwrap());
+    tests::clean(owner).await;
+    transfer::switch(owner, "second", false).await.unwrap();
+    tests::clean(owner).await;
+    let hub = state(owner).await.unwrap();
+    assert!(hub.transfer.is_some() && hub.dirty.is_none());
+
+    tests::reach_all_but(&hosts, &["second"]).await;
+    let away = tokio::time::timeout(Duration::from_secs(40), async {
+        loop {
+            // Until the lease ends the pass only waits.
+            match transfer::tick(owner).await {
+                Ok(()) => tokio::time::sleep(Duration::from_millis(100)).await,
+                Err(error) => return error,
+            }
+        }
+    })
+    .await
+    .expect("the move notices that its target is gone");
+    assert_eq!(away, "Hub target not caught up");
+    transfer::tick(owner).await.unwrap_err();
+    assert!(state(owner).await.unwrap().transfer.is_some());
+    let refused = owner.bot_runtime().begin_bot_write(owner).await;
+    assert!(refused.is_err(), "a pending move still closes the bots");
+
+    transfer::failing_since(owner, Duration::from_secs(60));
+    transfer::tick(owner).await.unwrap_err();
+    let hub = state(owner).await.unwrap();
+    assert!(hub.ready() && hub.transfer.is_none() && hub.owner == "first");
+    pool_brain::keep_auto(owner, n.clone()).await;
+    let write = owner.bot_runtime().begin_bot_write(owner).await;
+    write
+        .expect("the bots answer again")
+        .finish(owner)
+        .await
+        .unwrap();
+    drop(locks);
+    for host in hosts.into_values() {
+        stop(host).await;
+    }
+}
+
 #[tokio::test]
 async fn idle_copy_yields_to_the_owners_first_write() {
     let a = tempfile::tempdir().unwrap();

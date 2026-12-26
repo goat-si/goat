@@ -2,6 +2,7 @@
 //! prevents an in-flight quorum reply from reinstalling a permit after a freeze or retirement.
 use super::*;
 use crate::bot::{pool, pool_sync, pool_view};
+use goat2_host_ports::bot::brain_fence::{HUB_NO_ANSWER, HUB_NO_LEADER};
 
 /// Manual entries retain the original gate semantics. An auto permit is usable only on
 /// the exact record and roster for which the quorum confirmed it.
@@ -82,6 +83,7 @@ enum Gap {
     Inactive(&'static str),
     Frozen,
     NoQuorum,
+    NoAnswer,
     Transfer,
     NotOwner(String),
     Worker,
@@ -98,7 +100,8 @@ impl From<Gap> for BrainRefusal {
         let detail = match gap {
             Gap::Inactive(why) => why,
             Gap::Frozen => "Hub bot writes are frozen",
-            Gap::NoQuorum => "no Hub leader with a fresh quorum",
+            Gap::NoQuorum => HUB_NO_LEADER,
+            Gap::NoAnswer => HUB_NO_ANSWER,
             Gap::Transfer => "Hub transfer is in progress",
             Gap::NotOwner(holder) => {
                 return Self::NotHolder {
@@ -286,7 +289,7 @@ async fn renew(node: &Arc<ControlNode>, machine: &str) -> Result<u64, Gap> {
         record.acquire(machine, node.id(), AUTO_BRAIN_TTL_MS, 0),
     )
     .await
-    .map_err(|_| Gap::NoQuorum)?
+    .map_err(|_| Gap::NoAnswer)?
     .map_err(Gap::Unconfirmed)?;
     match answer {
         Response::PoolBrain {

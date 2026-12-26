@@ -4,6 +4,7 @@
 use goat2_contracts::{ExpectedPoolOwner, PoolOwner, PoolOwnerPhase, ThreadId, ThreadKind};
 
 use super::{Host, Reason, Refusal, WsHost};
+use goat2_host_ports::bot::brain_fence::HubNow;
 
 fn matches_owner(owner: &PoolOwner, expected: &ExpectedPoolOwner, destination: &str) -> bool {
     owner.v == 1
@@ -13,6 +14,21 @@ fn matches_owner(owner: &PoolOwner, expected: &ExpectedPoolOwner, destination: &
         && owner.cluster_id == expected.cluster_id
         && owner.generation == expected.generation
         && owner.roster_revision == expected.roster_revision
+}
+
+/// [unavailable] for a chat whose Hub is known: a Hub that moves or is locked says so. The mailbox
+/// logs the refusals that got past here.
+fn not_ready(host: &Host) -> Refusal {
+    let now = host.hub_now();
+    tracing::warn!(
+        ?now,
+        waited_ms = 0,
+        "Hub refused a person's message to a bot"
+    );
+    match now {
+        HubNow::Ready => unavailable(),
+        now => Refusal::passing(Reason::NotAvailable, now.refusal("")),
+    }
 }
 
 fn unavailable() -> Refusal {
@@ -68,7 +84,7 @@ pub(in crate::core) fn check_send_owner(
         || card.is_none_or(|c| c.kind != ThreadKind::Bot || c.bot_id.as_ref() != Some(&bot.bot_id))
         || bot.archived_at.is_some()
     {
-        return Err(unavailable());
+        return Err(not_ready(host));
     }
     Ok(())
 }

@@ -36,6 +36,8 @@ use migration::*;
 pub(super) use migration::{adopt, cancel, switch};
 use replication::*;
 pub(super) use standby::Standby;
+#[cfg(test)]
+pub(super) use standby::failing_since;
 use standby::{ranked, standby_count, standbys};
 use store::{CHUNK, Store, hash};
 pub(super) use wire::receive;
@@ -368,6 +370,7 @@ async fn reserve_write(host: &Host, g: &Gates, ordinary: bool) -> Outcome<()> {
         v = View::read(host).await?;
     }
     require(v.me == v.hub.owner && v.hub.ready(), "Hub is not writable")?;
+    adoption::mark_granted(host, &v.hub).await?;
     let paused = standby::paused(host, &v);
     if paused && v.hub.dirty.is_none() {
         if ordinary
@@ -681,6 +684,7 @@ pub(super) async fn tick(host: &Host) -> Outcome<()> {
         }
     }
     if v.me != v.hub.owner
+        && v.hub.dirty.is_some()
         && let Some(t) = &v.hub.transfer
     {
         let reachable = v.online.contains(&t.target) && v.online.contains(&v.hub.owner);
@@ -718,7 +722,13 @@ pub(super) async fn tick(host: &Host) -> Outcome<()> {
         v = View::read(host).await?;
     }
     if v.me == v.leader && !v.hub.ready() && v.hub.dirty.is_none() {
-        advance(host, &v).await?;
+        match advance(host, &v).await {
+            Ok(()) => standby::went_on(host),
+            Err(error) => {
+                standby::give_up(host, &v, true).await?;
+                return Err(error);
+            }
+        }
     }
     Ok(())
 }

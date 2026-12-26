@@ -269,6 +269,40 @@ pub(in crate::bot::auto_hub) async fn grant(
     )
 }
 
+const GRANTED: &str = "granted";
+
+fn grant_key(hub: &HubState) -> Option<String> {
+    let grant = hub.grant.as_ref()?;
+    Some(format!("{}:{}", grant.generation, grant.operation))
+}
+
+/// Remembers, before the first write under a pending grant, when that was (see [granted_at]).
+pub(super) async fn mark_granted(host: &Host, hub: &HubState) -> Outcome<()> {
+    let Some(key) = grant_key(hub) else {
+        return Ok(());
+    };
+    let now = crate::bot::pool_brain::now_ms().to_be_bytes();
+    spool(host, move |db| {
+        if db.meta(GRANTED, &key)?.is_none() {
+            db.replace(GRANTED, &key, &now, b"v1")?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// When this Hub first wrote under its pending grant. What a person did since then is newer than the
+/// bots that grant brings, whatever was cleared afterwards.
+pub(super) async fn granted_at(host: &Host, hub: &HubState) -> Outcome<Option<u64>> {
+    let Some(key) = grant_key(hub) else {
+        return Ok(None);
+    };
+    let meta = spool(host, move |db| db.meta(GRANTED, &key)).await?;
+    meta.map(|m| m.try_into().map(u64::from_be_bytes))
+        .transpose()
+        .map_err(|_| "corrupt Hub grant time".into())
+}
+
 pub(super) async fn verified(
     host: &Host,
     operation: &str,

@@ -3,6 +3,8 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use goat2_host_ports::bot::brain_fence::HubNow;
+
 pub const ASSIGNMENT: &str = "fleet-assignment.json";
 const MARKER: &str = "hub-writes.frozen";
 
@@ -20,6 +22,31 @@ pub struct Admission {
 }
 
 impl super::Host {
+    /// What the Hub's record shows now, for the text of a refused message.
+    pub(crate) fn hub_now(&self) -> HubNow {
+        if self.hub_unavailable() {
+            return HubNow::Away;
+        }
+        if self
+            .bot_admission()
+            .enter(&self.options().data_dir)
+            .is_err()
+        {
+            return HubNow::Locked;
+        }
+        let Some(node) = self.control_plane_slot().get().and_then(|cp| cp.node()) else {
+            return HubNow::Ready;
+        };
+        let view = node.metrics_view();
+        match node.read_applied(|s| s.hub.as_ref().map(|h| h.ready())) {
+            Some(_) if view.leader.is_none() || (view.leading && !view.quorum_fresh) => {
+                HubNow::Away
+            }
+            Some(false) => HubNow::Moving,
+            _ => HubNow::Ready,
+        }
+    }
+
     /// The assignment is committed before a desktop can join or retire. An
     /// absent, disabled or broken node cannot turn that record into a solo.
     pub fn hub_managed(&self) -> bool {
@@ -56,7 +83,9 @@ impl Admission {
             !matches!(std::fs::symlink_metadata(root.join(MARKER)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound)
         }) {
-            return Err("Bot writes are frozen during Hub transfer".into());
+            return Err(
+                "Hub bot writes are frozen on this computer until it finishes joining".into(),
+            );
         }
         Ok(self.tickets.clone())
     }
