@@ -76,6 +76,25 @@ final class BotReplyArtifactTests: XCTestCase {
         XCTAssertEqual(refs(after).count, 1)
     }
 
+    /// The card knows only the id of the bot's computer.
+    func testTheViewerNamesTheComputerAndNeverShowsItsID() {
+        let id = "86234cbf-b32b-4be6-afbe-7e24b639459a", english = Locale(identifier: "en")
+        func computer(_ name: String) -> MachineSummary {
+            MachineSummary(id: id, name: name, transportLabel: "", status: .online, activeThreadCount: 0)
+        }
+        func label(_ passed: String, _ machines: [MachineSummary]) -> String {
+            ArtifactViewerDestination.machineLabel(
+                for: ArtifactViewerRoute(machineID: id, machineLabel: passed, artifactID: artifact), machines: machines, locale: english
+            )
+        }
+        XCTAssertEqual(label(id, [computer("jun’s MacBook Pro")]), "jun’s MacBook Pro")
+        XCTAssertEqual(label("", [computer("jun’s MacBook Pro")]), "jun’s MacBook Pro")
+        XCTAssertEqual(label("Studio", []), "Studio")
+        for unknown in [label(id, []), label("", []), label(id, [computer("")]), label(id, [computer(id)])] {
+            XCTAssertEqual(unknown, BotL10n.pairedMachine(english))
+        }
+    }
+
     func testTheCoreVectors() throws {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../../../crates/goat2-client-core/tests/fixtures/reply-artifacts.json")

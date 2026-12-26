@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="b34_artifact_unavailable">Plus disponible</string>
+    <string name="b34_artifact_change_create">création</string>
+    <string name="b34_artifact_change_patch">modification</string>
+    <string name="b34_artifact_change_replace">remplacement</string>
+    <string name="b34_artifact_change_restore">restauration</string>
 </resources>

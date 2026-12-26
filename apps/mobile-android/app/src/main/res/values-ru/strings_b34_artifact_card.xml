@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="b34_artifact_unavailable">Больше недоступно</string>
+    <string name="b34_artifact_change_create">создание</string>
+    <string name="b34_artifact_change_patch">правка</string>
+    <string name="b34_artifact_change_replace">замена</string>
+    <string name="b34_artifact_change_restore">восстановление</string>
 </resources>

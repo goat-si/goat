@@ -1,8 +1,10 @@
-#if !canImport(GoatClientCore)
+#if canImport(GoatClientCore)
+import GoatClientCore
+#else
 import Foundation
 
 // Stands in for reply_artifacts_ffi.rs where the Rust core is not linked, which is only "swift test" on a Mac. The app never
-// compiles this part. ReplyArtifactCardTests holds it to the vectors of the core.
+// compiles this part. BotReplyArtifactTests holds it to the vectors of the core.
 
 enum FfiReplyArtifactEntry {
     case reply(id: String, runId: String?, markdown: String)

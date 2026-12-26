@@ -12,10 +12,12 @@ final class GoatBotBubbleGroupTests: XCTestCase {
         GoatBotChatRow(id: id, kind: kind, text: text ?? "Words of \(id)", createdAt: GoatBotFullFixtures.referenceDate.addingTimeInterval(seconds))
     }
 
-    private func lastBubbles(_ rows: [GoatBotChatRow], unread: String? = nil) -> Set<String> {
+    private func lastBubbles(_ rows: [GoatBotChatRow], unread: String? = nil) -> Set<String> { footers(rows, unread: unread).bubbles }
+
+    private func footers(_ rows: [GoatBotChatRow], unread: String? = nil) -> GoatBotReplyFooters {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
-        return goatBotLastBubbleIDs(goatBotChatListItems(rows, calendar: calendar, unreadFirstRowID: unread, unreadCount: unread == nil ? 0 : 1))
+        return goatBotReplyFooters(goatBotChatListItems(rows, calendar: calendar, unreadFirstRowID: unread, unreadCount: unread == nil ? 0 : 1))
     }
 
     func testOnlyTheLastBubbleOfAGroupHasTheEllipsis() {
@@ -28,9 +30,29 @@ final class GoatBotBubbleGroupTests: XCTestCase {
         XCTAssertEqual(lastBubbles([row("a", .bot, 0, nil), row("b", .bot, 9, nil)], unread: "b"), ["b"], "the New line does not end a group")
     }
 
-    func testACardAfterTheLastBubbleLeavesTheEllipsisWithTheBubble() {
-        let rows = [Self.row("a", after: 0), Self.row("b", after: 9), Self.row("card", .artifact(GoatBotFullFixtures.artifact), after: 18)]
-        XCTAssertEqual(lastBubbles(rows), ["b"])
+    private static func card(_ id: String, after seconds: TimeInterval) -> GoatBotChatRow {
+        row(id, .artifact(GoatBotArtifactRef(artifactID: "art_" + id, title: "Plan " + id, machineLabel: "", kind: "markdown", host: "peer")), after: seconds)
+    }
+
+    func testTheFooterOfAReplyGoesUnderItsLastArtifactCard() {
+        let a = Self.row("a", after: 0), b = Self.row("b", after: 9)
+        XCTAssertEqual(footers([a, b, Self.card("one", after: 9)]), GoatBotReplyFooters(cards: ["one": b]))
+        XCTAssertEqual(footers([a, Self.card("one", after: 0), Self.card("two", after: 0)]), GoatBotReplyFooters(cards: ["two": a]))
+        XCTAssertEqual(footers([a, Self.card("one", after: 0), b]), GoatBotReplyFooters(bubbles: ["b"]), "the last bubble has it")
+        XCTAssertEqual(footers([Self.card("one", after: 0)]), GoatBotReplyFooters(), "a card without a reply")
+        XCTAssertEqual(footers([a, Self.row("u", .user, after: 9), Self.card("one", after: 18)]).bubbles, ["a"], "another speaker is between")
+    }
+
+    func testAPageAfterTheLastBubbleLeavesTheEllipsisWithTheBubble() {
+        let page = Self.row("page", .htmlRender(GoatBotHtmlRenderRef(attachmentID: "h", title: "Page", height: nil)), after: 9)
+        XCTAssertEqual(footers([Self.row("a", after: 0), page, Self.card("one", after: 18)]), GoatBotReplyFooters(bubbles: ["a"]))
+    }
+
+    func testAnArtifactCardStandsCloserToItsReplyThanANewGroup() {
+        let card = Self.card("one", after: 0), reply = Self.row("a", after: 0)
+        XCTAssertEqual([.middle, .last].map(card.gap(at:)), [8, 8])
+        XCTAssertEqual([.single, .first].map(card.gap(at:)), [16, 16])
+        XCTAssertEqual([.single, .first, .middle, .last].map(reply.gap(at:)), [16, 16, 4, 4])
     }
 
     #if canImport(UIKit)
@@ -73,6 +95,23 @@ final class GoatBotBubbleGroupTests: XCTestCase {
         XCTAssertEqual(three.minY - two.maxY, 24, accuracy: 1.5)
         XCTAssertEqual(ellipses(in: screen).count, 1)
         XCTAssertGreaterThan(try XCTUnwrap(ellipses(in: screen).first).accessibilityFrame.midY, three.maxY)
+    }
+
+    func testArtifactCardsStandUnderTheirReplyAboveOneFooter() async throws {
+        let (_, screen) = try await chat([Self.row("one", after: 0), Self.card("first", after: 0), Self.card("second", after: 0)])
+        let bubble = frame(try words("Words of one", in: screen)).maxY + 10
+        func card(_ id: String) throws -> CGRect {
+            try XCTUnwrap(screen.elements.first { $0.accessibilityLabel == "Open Plan " + id }, id).accessibilityFrame
+        }
+        let first = try card("first"), second = try card("second")
+        XCTAssertEqual(first.minY - bubble, 8, accuracy: 1.5)
+        XCTAssertEqual(second.minY - first.maxY, 8, accuracy: 1.5)
+        XCTAssertEqual(ellipses(in: screen).count, 1)
+        let ellipsis = try XCTUnwrap(ellipses(in: screen).first).accessibilityFrame
+        let times = screen.elements.filter { $0.accessibilityLabel?.hasPrefix("Sent at") == true }
+        XCTAssertEqual(times.count, 1)
+        XCTAssertGreaterThan(ellipsis.midY, second.maxY)
+        XCTAssertEqual(try XCTUnwrap(times.first).accessibilityFrame.midY, ellipsis.midY, accuracy: 6)
     }
 
     func testTheEditMenuOfAMessageWithoutAnEllipsisHasItsOwnActions() async throws {

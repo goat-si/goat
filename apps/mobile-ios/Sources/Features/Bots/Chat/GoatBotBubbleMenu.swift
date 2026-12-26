@@ -3,26 +3,45 @@ import SwiftUI
 import UIKit
 #endif
 
-/// The replies with the ellipsis under them, which is the last bubble of each group. The other bubbles of a group stand close together,
-/// and their actions open on a long press. Cards and results after a bubble do not count, because they have no such menu.
-func goatBotLastBubbleIDs(_ items: [GoatBotChatListItem]) -> Set<String> {
-    var last: Set<String> = [], open: String?
-    func begin(_ position: GoatBotGroupPosition) {
-        guard position == .first || position == .single else { return }
-        if let open { last.insert(open) }
+/// Where the footers of a chat stand: the time and the ellipsis menu of a reply.
+struct GoatBotReplyFooters: Equatable {
+    /// The replies with the footer right under their bubble.
+    var bubbles: Set<String> = []
+    /// The replies whose artifact cards follow them. The footer is under the last card, by the id of that card.
+    var cards: [String: GoatBotChatRow] = [:]
+}
+
+/// The last bubble of each group has a footer. The other bubbles of a group stand close together, and their actions open on a long press.
+/// The artifact cards right after a bubble belong to it, so its footer goes under them. Other cards and results do not count.
+func goatBotReplyFooters(_ items: [GoatBotChatListItem]) -> GoatBotReplyFooters {
+    var footers = GoatBotReplyFooters(), open: (reply: GoatBotChatRow, card: String?, isClosed: Bool)?
+    func end() {
+        guard let reply = open else { return }
+        if let card = reply.card { footers.cards[card] = reply.reply } else { footers.bubbles.insert(reply.reply.id) }
         open = nil
+    }
+    func begin(_ position: GoatBotGroupPosition) {
+        if position.startsGroup { end() }
     }
     for item in items {
         switch item {
         case .dayStamp, .unreadDivider: break
-        case .workResults(_, let position): begin(position)
+        case .workResults(_, let position):
+            begin(position)
+            open?.isClosed = true
         case .row(let row, let position):
             begin(position)
-            if row.kind == .bot { open = row.id }
+            if row.kind == .bot {
+                open = (row, nil, false)
+            } else if case .artifact = row.kind {
+                if open?.isClosed == false { open?.card = row.id }
+            } else {
+                open?.isClosed = true
+            }
         }
     }
-    if let open { last.insert(open) }
-    return last
+    end()
+    return footers
 }
 
 /// The actions of a message without an ellipsis. They open from the menu of its selected words and from the rest of its bubble.

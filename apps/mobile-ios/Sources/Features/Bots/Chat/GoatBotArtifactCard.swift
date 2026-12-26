@@ -137,3 +137,44 @@ struct GoatBotArtifactRowView: View {
         .accessibilityValue(subtitle)
     }
 }
+
+extension GoatBotChatRow {
+    /// The space above the row.
+    func gap(at position: GoatBotGroupPosition) -> CGFloat {
+        if case .artifact = kind { position.cardGap } else { position.rowGap }
+    }
+}
+
+/// The time under the last artifact card of a reply, and the ellipsis menu of that reply.
+struct GoatBotCardFooterModifier: ViewModifier {
+    let row: GoatBotChatRow
+    let position: GoatBotGroupPosition
+    let viewModel: GoatBotFullViewModel
+
+    func body(content: Content) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            content
+            if let reply = viewModel.replyFooters.cards[row.id] {
+                let text = GoatBotBotReplyView.actionText(of: reply, in: viewModel)
+                // The menu stands apart from the card, so VoiceOver does not offer to copy the reply on the card.
+                Color.clear.frame(height: 0).accessibilityHidden(true)
+                    .goatBotMessageActions(
+                        text, of: reply.id,
+                        actions: GoatBotMessageActionsResolver.actionsForBotMessage(
+                            text: text, isStreaming: reply.isStreaming, canQuote: viewModel.canQuoteReply
+                        ),
+                        alignment: .leading, in: viewModel
+                    ) { time }
+            } else {
+                time.padding(.top, 6)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var time: some View {
+        if position.showsTime {
+            GoatBotTimeCaption(date: row.createdAt, clock: viewModel.clock).padding(.leading, 8)
+        }
+    }
+}

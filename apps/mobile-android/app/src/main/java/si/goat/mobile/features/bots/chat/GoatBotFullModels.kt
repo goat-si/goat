@@ -262,6 +262,8 @@ sealed interface GoatBotChatRow {
         val showReceipt: Boolean,
         /** Whether the time and the "..." stand under this bubble, see [goatBotShownRows]. */
         val hasFooter: Boolean = true,
+        /** On the last artifact card of a reply: the reply, whose time and "..." stand under this card. */
+        val footerReply: GoatBotEntry.Bot? = null,
     ) : GoatBotChatRow {
         override val key: String
             get() = entry.rowKey

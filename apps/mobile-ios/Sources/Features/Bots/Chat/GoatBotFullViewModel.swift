@@ -31,7 +31,7 @@ public final class GoatBotFullViewModel {
     /// Full chat list items including the `"New"` unread divider item (RN `GoatBotChatItem`).
     public internal(set) var chatListItems: [GoatBotChatListItem] = []
     /// The replies with the ellipsis under them. Every reply on screen reads this, so it is only written when it changes.
-    var lastBubbleIDs: Set<String> = []
+    var replyFooters = GoatBotReplyFooters()
     /// Only replies containing cards need a segmented presentation during streaming.
     var cardReplies: [String: [GoatBotReplyPart]] = [:]
     /// Ordinary replies use the existing block cache once streaming finishes.

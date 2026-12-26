@@ -209,7 +209,7 @@ extension GoatBotChatListItem {
         case .unreadDivider: return 40
         case .workResults(_, let position): return 44 + position.rowGap
         case .row(let row, let position):
-            let caption: CGFloat = position.rowGap + (position.showsTime ? 20 : 0)
+            let caption: CGFloat = row.gap(at: position) + (position.showsTime ? 20 : 0)
             // Near enough to `GoatBotBubbleCollapseRules`, which reads the whole text several times.
             if row.kind == .bot, !row.isStreaming, row.text.utf8.count > GoatBotBubbleCollapseRules.maxChars {
                 return caption + 20 + GoatBotBubbleCollapseRules.maxCollapsedHeight + 48

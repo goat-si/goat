@@ -57,7 +57,6 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.richcontent.selection.LocalMessageQuote
 import si.goat.mobile.features.richcontent.selection.MessageSelectionContainer
-import si.goat.mobile.features.threads.LocalAiReportOpener
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -145,44 +144,16 @@ internal fun GoatBotProseRow(
     hasFooter: Boolean = true,
 ) {
     val colors = GoatTheme.colors
-    val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
-    var selectTextOpen by remember(entryId, text) { mutableStateOf(false) }
-    val openReport = LocalAiReportOpener.current
-    val messageActions = remember(text, isStreaming, canQuote, onQuote) {
-        GoatBotMessageActionsResolver.actionsForBotMessage(
-            text = text,
-            isStreaming = isStreaming,
-            canQuote = canQuote && onQuote != null,
-        )
-    }
-    val performAction: (GoatBotMessageActionKind) -> Unit = { action ->
-        when (action) {
-            GoatBotMessageActionKind.COPY -> {
-                if (copyBotMessageToClipboard(context, if (failureDetail == null) text else "$text\n\n$failureDetail")) {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onCopyFeedback?.invoke(GoatBotMessageActionsCopy.COPIED)
-                } else {
-                    onActionError?.invoke(GoatBotMessageActionsCopy.COPY_FAILED)
-                }
-            }
-            GoatBotMessageActionKind.SELECT_TEXT -> selectTextOpen = true
-            GoatBotMessageActionKind.SHARE -> {
-                if (!shareBotMessage(context, text)) {
-                    onActionError?.invoke(GoatBotMessageActionsCopy.SHARE_FAILED)
-                }
-            }
-            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(null)
-            GoatBotMessageActionKind.REPORT -> openReport()
-            else -> Unit
-        }
-    }
-    if (selectTextOpen) {
-        GoatBotSelectTextSheet(
-            text = text,
-            onDismiss = { selectTextOpen = false },
-        )
-    }
+    val (messageActions, performAction) = rememberGoatBotReplyActions(
+        text = text,
+        entryId = entryId,
+        failureDetail = failureDetail,
+        isStreaming = isStreaming,
+        canQuote = canQuote,
+        onQuote = onQuote,
+        onCopyFeedback = onCopyFeedback,
+        onActionError = onActionError,
+    )
     val spokenActions = messageActions.map { it to stringResource(it.label) }
     val quote = onQuote.takeIf { canQuote && !isStreaming }
     val showsTime = !isStreaming &&
