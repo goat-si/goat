@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b34_question_choices">Варианты</string>
+    <string name="b34_question_other">Другое</string>
+    <string name="b34_question_other_hint">Введите свой ответ</string>
+    <string name="b34_question_answered">Ваш ответ: %1$s</string>
+    <string name="b34_question_send_own">Отправить ответ</string>
+    <string name="b34_question_already_answered">На этот вопрос уже ответили.</string>
+</resources>

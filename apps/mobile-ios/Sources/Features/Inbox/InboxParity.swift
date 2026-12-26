@@ -255,7 +255,7 @@ public func inboxActionLabels(for item: InboxDecisionItem) -> [String] {
 public func inboxItemTitle(_ item: InboxDecisionItem, locale: Locale = GoatL10n.activeLocale) -> String {
     switch item.kind {
     case .approval:
-        return item.approval?.appName ?? item.approval?.detail ?? GoatL10n.string(.inboxApprovalNeeded, locale: locale)
+        return item.approval?.localizedAppName(locale) ?? item.approval?.detail ?? GoatL10n.string(.inboxApprovalNeeded, locale: locale)
     case .userInput:
         return item.questions.first?.question ?? GoatL10n.sourceText("Question waiting", locale: locale)
     case .decision:

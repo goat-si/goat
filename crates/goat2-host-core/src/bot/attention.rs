@@ -199,6 +199,7 @@ mod tests {
                 })],
             )
             .unwrap();
+        // With `thread_marks` seeded by the store, cold snapshots resolve unread without scanning.
         host.inner
             .bot
             .state()
@@ -206,6 +207,29 @@ mod tests {
             .lock()
             .unwrap()
             .clear_news_cache(&id);
+        let (seeded, seeded_unknown) = host.serve_snapshot_card(host.store().card(&id).unwrap());
+        assert!(!seeded_unknown);
+        assert!(seeded.unread);
+        host.store().flush().unwrap();
+        host.shutdown().await;
+        drop(host);
+
+        // Simulate a legacy index predating `thread_marks` (`through == 0 < applied_seq`).
+        let db = rusqlite::Connection::open(dir.path().join("cards.sqlite")).unwrap();
+        db.execute_batch("DROP TABLE thread_marks; DROP TABLE group_rollups;")
+            .unwrap();
+        drop(db);
+
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 2, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
         let (initial, unknown) = host.serve_snapshot_card(host.store().card(&id).unwrap());
         assert!(unknown);
         assert!(!initial.unread);
@@ -228,5 +252,6 @@ mod tests {
                 .0
                 .unread
         );
+        host.shutdown().await;
     }
 }

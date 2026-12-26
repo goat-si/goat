@@ -1,8 +1,8 @@
 import SwiftUI
 
 enum ThreadChildRequestCopy {
-    private static func pick(_ locale: Locale, _ english: String, _ korean: String) -> String {
-        ThreadResendCardCopy.isKorean(locale) ? korean : english
+    private static func pick(_ locale: Locale, _ english: GoatL10nSourceText, _ korean: String) -> String {
+        GoatL10n.sourceText(english, ko: korean, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     static func approvalFrom(_ title: String, _ locale: Locale) -> String {

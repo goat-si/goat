@@ -155,13 +155,7 @@ impl Actor {
         Ok(())
     }
 
-    /// Writes an accepted input in one append on the current card: v1 dispatchMessage's leaving
-    /// Done and (for a non-automatic input) the snooze, decided on the card the batch commits on
-    /// (the auto-settle sweep or a pin may write in between), and with `title_candidate` a person's
-    /// first message's title request, whose job starts once the append is on disk. The title
-    /// running set is held across the write, as a regeneration holds it, so the two never both
-    /// start.
-    pub(super) fn write_accepted(
+    pub(super) async fn write_accepted_async(
         &self,
         pre: &[LogEvent],
         accepted: &InputAccepted,
@@ -170,79 +164,114 @@ impl Actor {
         runtime_mode_ceiling: Option<&goat2_contracts::RuntimeMode>,
         on_refused: OnRefused,
     ) -> Result<(), Refusal> {
-        // No await while holding this lock. Contention leaves the persisted wake pending for a
-        // later sweep; successful admission and unwatch are serialized around the log append.
-        let _watch_guard = if automatic && accepted.client_request_id.starts_with("pr-watch:") {
-            let guard = self
-                .host
-                .inner
-                .forge
-                .try_lock_pr_watch()
-                .map_err(|_| Refusal::new(Reason::NotAvailable, crate::core::pr_watch::BUSY))?;
-            if !crate::core::pr_watch::pending_wake(
-                &self.host,
-                &self.id,
-                &accepted.client_request_id,
-            )
-            .map_err(|_| Refusal::new(Reason::Internal, "could not read pull request watches"))?
-            {
-                return Err(Refusal::new(
-                    Reason::NotAllowed,
-                    "pull request watch has ended",
-                ));
-            }
-            Some(guard)
-        } else {
-            None
-        };
+        if self.is_fenced() {
+            return Err(fenced_refusal());
+        }
+        let pr_watch = automatic && accepted.client_request_id.starts_with("pr-watch:");
+        // Lock DAG: pr_watch_lock -> async_publish_order(id) -> title_running -> publish_order(id).
+        let _watch_guard =
+            if pr_watch {
+                Some(
+                    self.host.inner.forge.try_lock_pr_watch().map_err(|_| {
+                        Refusal::new(Reason::NotAvailable, crate::core::pr_watch::BUSY)
+                    })?,
+                )
+            } else {
+                None
+            };
         let title_request = title_candidate.then(|| {
             (
                 RequestId::new(format!("title_{}", uuid::Uuid::new_v4().simple())),
                 crate::thread_actions::format_ms(crate::thread_actions::now_ms()),
             )
         });
-        let mut title_jobs = title_request
-            .as_ref()
-            .map(|_| {
-                self.host
-                    .inner
-                    .text_jobs
-                    .title_running
-                    .lock()
-                    .expect("title jobs")
-            })
-            .filter(|running| !running.contains(&self.id));
-        let title_started: std::cell::RefCell<Option<String>> = Default::default();
-        let refused_watch = std::cell::Cell::new(false);
-        let refused_archived = std::cell::Cell::new(false);
-        let refused_ceiling: std::cell::RefCell<Option<goat2_contracts::RuntimeMode>> =
-            Default::default();
-        let appended = self
-            .write_on_card_with(
-                |card| {
-                    // This check and the input append share the card's write lock. A sweep's earlier
-                    // snapshot cannot protect against an archive, settle, or runtime-mode raise racing
-                    // with this admission.
-                    if let Some(ceiling) = runtime_mode_ceiling
-                        && crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode)
+        let guard = self.host.async_publish_order(&self.id).lock_owned().await;
+        let (host, id, pre, accepted_owned, ceiling, title_req) = (
+            self.host.clone(),
+            self.id.clone(),
+            pre.to_vec(),
+            accepted.clone(),
+            runtime_mode_ceiling.cloned(),
+            title_request.clone(),
+        );
+        let outcome = goat2_host_ports::core::queue_revision::run_blocking_with_deadline(
+            guard,
+            "write_accepted",
+            move || {
+                if pr_watch {
+                    match crate::core::pr_watch::pending_wake(
+                        &host,
+                        &id,
+                        &accepted_owned.client_request_id,
+                    ) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            return Ok(Err(Refusal::new(
+                                Reason::NotAllowed,
+                                "pull request watch has ended",
+                            )));
+                        }
+                        Err(_) => {
+                            return Ok(Err(Refusal::new(
+                                Reason::Internal,
+                                "could not read pull request watches",
+                            )));
+                        }
+                    }
+                }
+                let mut title_jobs = title_req
+                    .as_ref()
+                    .map(|_| {
+                        host.inner
+                            .text_jobs
+                            .title_running
+                            .lock()
+                            .expect("title jobs")
+                    })
+                    .filter(|running| !running.contains(&id));
+                let (
+                    mut title_started,
+                    mut refused_watch,
+                    mut refused_archived,
+                    mut refused_request_closed,
+                ) = (None, false, false, false);
+                let mut refused_ceiling: Option<goat2_contracts::RuntimeMode> = None;
+                let appended = host.append_decided_blocking(&id, |card| {
+                    if let Some(c) = &ceiling
+                        && crate::bot::routing::exceeds(c, &card.engine.runtime_mode)
                     {
-                        *refused_ceiling.borrow_mut() = Some(card.engine.runtime_mode.clone());
+                        refused_ceiling = Some(card.engine.runtime_mode.clone());
                         return Vec::new();
                     }
-                    // An agent's send (every ceiling admission) never reaches an archived thread
-                    // (GOAT 1 ThreadManagementService.ts:1320, docs/lanes/MCP-T3.md section 1).
-                    if runtime_mode_ceiling.is_some() && card.archived_at.is_some() {
-                        refused_archived.set(true);
+                    if ceiling.is_some() && card.archived_at.is_some() {
+                        refused_archived = true;
                         return Vec::new();
                     }
-                    if automatic
-                        && accepted.client_request_id.starts_with("pr-watch:")
-                        && !crate::core::pr_watch::eligible(Some(card))
-                    {
-                        refused_watch.set(true);
+                    if pr_watch && !crate::core::pr_watch::eligible(Some(card)) {
+                        refused_watch = true;
                         return Vec::new();
                     }
-                    let mut events = pre.to_vec();
+                    // Re-verify under the thread's write lock that any request resolved in `pre`
+                    // is still open (closes the reverse TOCTOU race against `handoff.withdraw`).
+                    let pre_resolves: Vec<&RequestId> = pre
+                        .iter()
+                        .filter_map(|event| match event {
+                            LogEvent::RequestResolved(r) => Some(&r.request_id),
+                            _ => None,
+                        })
+                        .collect();
+                    if !pre_resolves.is_empty() {
+                        let still_open = host.inner.store.fold(&id).is_some_and(|fold| {
+                            pre_resolves
+                                .iter()
+                                .all(|rid| fold.open_requests.iter().any(|r| &r.request_id == *rid))
+                        });
+                        if !still_open {
+                            refused_request_closed = true;
+                            return Vec::new();
+                        }
+                    }
+                    let mut events = pre.clone();
                     if let Some(change) = crate::thread_actions::on_input_accepted(
                         card,
                         automatic,
@@ -250,51 +279,66 @@ impl Actor {
                     ) {
                         events.push(LogEvent::ThreadChanged(Box::new(change)));
                     }
-                    events.push(LogEvent::InputAccepted(accepted.clone()));
-                    *title_started.borrow_mut() = None;
-                    if let (Some(_), Some((request_id, now))) = (&title_jobs, &title_request)
+                    events.push(LogEvent::InputAccepted(accepted_owned.clone()));
+                    title_started = None;
+                    if let (Some(_), Some((request_id, now))) = (&title_jobs, &title_req)
                         && let Some(change) = crate::thread_actions::title::initial_title_request(
-                            card, accepted, request_id, now,
+                            card,
+                            &accepted_owned,
+                            request_id,
+                            now,
                         )
                     {
-                        *title_started.borrow_mut() = change
+                        title_started = change
                             .title_regeneration
                             .is_some()
                             .then(|| card.title.clone());
                         events.push(LogEvent::ThreadChanged(Box::new(change)));
                     }
                     events
-                },
-                on_refused,
-            )
-            .map_err(|error| {
-                if let Some(actual) = refused_ceiling.into_inner() {
-                    let ceiling_str = runtime_mode_ceiling.map_or("unknown", |c| c.as_str());
-                    Refusal::new(
-                        Reason::RuntimeModeEscalationDenied,
-                        format!(
-                            "Thread {} runs in {} mode, above caller ceiling {}.",
-                            self.id,
-                            actual.as_str(),
-                            ceiling_str
-                        ),
-                    )
-                } else if refused_archived.get() {
-                    Refusal::new(Reason::NotAllowed, "the thread is archived")
-                } else if refused_watch.get() {
-                    Refusal::new(
-                        Reason::NotAllowed,
-                        "pull request watch target is archived or done",
-                    )
-                } else {
-                    error
-                }
-            })?;
-        if let (Some(mut running), Some((request_id, _)), Some(start_title)) =
-            (title_jobs.take(), title_request, title_started.into_inner())
-        {
-            running.insert(self.id.clone());
-            drop(running);
+                })?;
+                let Some(appended) = appended else {
+                    let refusal = if let Some(actual) = refused_ceiling {
+                        Refusal::new(
+                            Reason::RuntimeModeEscalationDenied,
+                            format!(
+                                "Thread {} runs in {} mode, above caller ceiling {}.",
+                                id,
+                                actual.as_str(),
+                                ceiling.as_ref().map_or("unknown", |c| c.as_str())
+                            ),
+                        )
+                    } else if refused_archived {
+                        Refusal::new(Reason::NotAllowed, "the thread is archived")
+                    } else if refused_watch {
+                        Refusal::new(
+                            Reason::NotAllowed,
+                            "pull request watch target is archived or done",
+                        )
+                    } else if refused_request_closed {
+                        Refusal::new(Reason::RequestNotFound, "request is not open")
+                    } else {
+                        Refusal::new(Reason::Internal, "nothing to write")
+                    };
+                    return Ok(Err(refusal));
+                };
+                let spawned = match (title_jobs.take(), title_started) {
+                    (Some(mut running), Some(start_title)) => {
+                        running.insert(id.clone());
+                        Some(start_title)
+                    }
+                    _ => None,
+                };
+                Ok(Ok((appended, spawned)))
+            },
+        )
+        .await;
+        let (appended, spawned_title) = match outcome {
+            Ok(Ok(ok)) => ok,
+            Ok(Err(refusal)) => return Err(refusal),
+            Err(err) => return Err(self.write_failed(&err, on_refused)),
+        };
+        if let (Some((request_id, _)), Some(start_title)) = (title_request, spawned_title) {
             let start_seq = appended.lines.last().map_or(0, |l| l.seq);
             self.host.spawn_initial_title(
                 &self.id,
@@ -905,14 +949,15 @@ impl Actor {
                     origin_tid,
                 );
             }
-            self.write_accepted(
+            self.write_accepted_async(
                 &pre,
                 &accepted,
                 automatic,
                 title_candidate,
                 runtime_mode_ceiling.as_ref(),
                 on_refused,
-            )?;
+            )
+            .await?;
             crate::send_trace::mark("write_accepted_done");
         }
         // Install before steering: the engine may send a result before steer() answers.

@@ -152,7 +152,7 @@ extension LiveGoatCoreClient {
     ) async throws -> ComposerDispatchResult {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else {
-            throw GoatCoreError.rpcFailure(message: "Message text cannot be empty.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Message text cannot be empty."))
         }
         let target = try resolveDispatchMediaTarget(scopedOrRawThreadID: threadID)
         let envID = target.transportEnvironmentID

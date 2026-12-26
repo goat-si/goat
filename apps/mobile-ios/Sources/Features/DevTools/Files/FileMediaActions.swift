@@ -401,7 +401,31 @@ public final class FileMediaActionsModel {
 
 /// Reusable alert presenter for any view hosting a `FileMediaActionsModel` context menu or toolbar menu.
 public struct FileMediaActionsAlertModifier: ViewModifier {
+    @Environment(\.locale) private var locale
     let model: FileMediaActionsModel?
+
+    private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
+    private func localizedTitle(_ title: String) -> String {
+        switch title {
+        case "Could not copy image": return GoatL10n.sourceText("Could not copy image", locale: language)
+        case "Could not share file": return GoatL10n.sourceText("Could not share file", locale: language)
+        default: return title
+        }
+    }
+
+    private func localizedMessage(_ message: String) -> String {
+        switch message {
+        case "The image could not be loaded. Reconnect and try again.":
+            return GoatL10n.sourceText("The image could not be loaded. Reconnect and try again.", locale: language)
+        case "The file could not be loaded. Reconnect and try again.":
+            return GoatL10n.sourceText("The file could not be loaded. Reconnect and try again.", locale: language)
+        case "Could not prepare the attachment for sharing.":
+            return GoatL10n.sourceText("Could not prepare the attachment for sharing.", locale: language)
+        case "Try again.": return GoatL10n.sourceText("Try again.", locale: language)
+        default: return message
+        }
+    }
 
     public func body(content: Content) -> some View {
         let isPresented = Binding<Bool>(
@@ -411,15 +435,15 @@ public struct FileMediaActionsAlertModifier: ViewModifier {
             }
         )
         content.alert(
-            model?.alert?.title ?? "",
+            localizedTitle(model?.alert?.title ?? ""),
             isPresented: isPresented,
             actions: {
-                Button("OK", role: .cancel) {
+                Button(GoatL10n.sourceText("OK", locale: language), role: .cancel) {
                     model?.dismissAlert()
                 }
             },
             message: {
-                Text(model?.alert?.message ?? "")
+                Text(localizedMessage(model?.alert?.message ?? ""))
             }
         )
     }

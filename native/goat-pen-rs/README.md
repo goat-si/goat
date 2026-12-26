@@ -40,10 +40,13 @@ package-scoped commands of the scripts: a workspace build can unify features wit
 
 ## Linking
 
-- **iOS:** one static framework per slice, prelinked with `ld -r` so that only the functions `GoatClientCoreFFI.h` declares are
+- **iOS:** one static library per slice, prelinked with `ld -r` so that only the functions `GoatClientCoreFFI.h` declares are
   global. Rust's std, compiler-builtins and the bundled SQLite become local symbols, so they cannot clash with another copy
   in the app. The build fails when a slice exports anything else, leaves a UniFFI or SQLite symbol undefined, carries LLVM
   bitcode or loses `MH_SUBSECTIONS_VIA_SYMBOLS`.
+- **iOS crash symbols:** the library becomes part of the app's binary, so the app's dSYM covers it. It has Rust file names and lines when Xcode
+  archives on the Mac that built the core, and function names otherwise. A static framework would leave a placeholder binary in the app that
+  never has a dSYM. `apps/mobile-ios/scripts/check-archive-symbols.sh <archive>` checks an archive before the upload.
 - **Android:** `libgoat2_client_ffi.so` for `armeabi-v7a`, `arm64-v8a`, `x86` and `x86_64` (`GOAT_PEN_RS_ANDROID_ABIS` narrows it), linked
   with `-z max-page-size=16384`. The build fails unless every 64-bit library has 16 KB `PT_LOAD` alignment
   (`scripts/elf-page-align.cjs`), exports the UniFFI functions and exports no `sqlite3_*`.

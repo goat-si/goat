@@ -31,7 +31,7 @@ struct VerifiedSubtree {
     dirs: usize,
 }
 
-fn check_flock_unlocked(
+pub(crate) fn check_flock_unlocked(
     parent_fd: libc::c_int,
     name: &CStr,
     expected_st: &libc::stat,
@@ -72,7 +72,7 @@ fn check_flock_unlocked(
     Ok(())
 }
 
-fn map_open_error(err: io::Error) -> (CleanupOutcome, String) {
+pub(crate) fn map_open_error(err: io::Error) -> (CleanupOutcome, String) {
     match err.raw_os_error() {
         Some(libc::ENOENT) => (
             CleanupOutcome::SkippedMissing,
@@ -200,7 +200,7 @@ fn verify_subtree_confined(
 
 /// Non-destructive restore of a quarantined entry back to `leaf` inside `parent_fd`.
 /// Never overwrites a newly created sibling at `leaf`: falls back to `.storage-kept-<uuid>`.
-pub(super) fn restore_quarantined_non_destructively(
+pub(crate) fn restore_quarantined_non_destructively(
     parent_fd: libc::c_int,
     quarantine: &CStr,
     leaf: &CStr,
@@ -275,7 +275,7 @@ pub(super) fn restore_quarantined_non_destructively(
     Some(quarantine.to_string_lossy().into_owned())
 }
 
-fn unlink_confined_tree(
+pub(crate) fn unlink_confined_tree(
     parent_fd: libc::c_int,
     name: &CStr,
     boundary: &MountBoundary,
@@ -299,6 +299,11 @@ fn unlink_confined_tree(
             boundary,
         )
         .map_err(|e| format!("open dir for unlink failed: {e}"))?;
+        let opened_st = fstat_fd(dir_fd.as_raw_fd())
+            .map_err(|e| format!("fstat dir for unlink failed: {e}"))?;
+        if opened_st.st_ino != st.st_ino || opened_st.st_dev != boundary.device {
+            return Err("directory identity changed during unlink".to_owned());
+        }
         let children = read_dir_entries(dir_fd.as_raw_fd())
             .map_err(|e| format!("readdir during unlink failed: {e}"))?;
         for child in children {
@@ -313,7 +318,7 @@ fn unlink_confined_tree(
             ));
         }
         Ok(())
-    } else {
+    } else if ftype == libc::S_IFREG {
         // SAFETY: `parent_fd` is valid and `name` is a verified regular file beneath it.
         if unsafe { libc::unlinkat(parent_fd, name.as_ptr(), 0) } != 0 {
             return Err(format!(
@@ -322,6 +327,8 @@ fn unlink_confined_tree(
             ));
         }
         Ok(())
+    } else {
+        Err("refusing non-regular file during unlink".to_owned())
     }
 }
 

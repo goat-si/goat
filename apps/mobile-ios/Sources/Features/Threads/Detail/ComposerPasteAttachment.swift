@@ -85,22 +85,19 @@ extension ThreadDetailViewModel {
                 && stagedAttachments.count < Self.maxAttachmentsPerMessage
                 && Int64(bytes) <= min(capabilities.maxUploadBytes.map(Int64.init) ?? Self.maxFileAttachmentBytes, Self.maxFileAttachmentBytes)
         }
-        let isKorean = GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
         switch plan {
         case .inline:
             return hidesKey ? .replace(text) : .insert
         case .tooLarge:
-            sendErrorMessage = isKorean
-                ? "붙여넣은 글이 이 메시지에 넣기에 너무 큽니다. 글이나 첨부 파일을 줄인 뒤 다시 붙여넣으세요."
-                : "Pasted text is too large for this message. Remove some text or an attachment, then paste again."
+            sendErrorMessage = GoatL10n.sourceText(
+                "Pasted text is too large for this message. Remove some text or an attachment, then paste again.")
             return .refused
         case .attach(let clean):
             do {
                 try attachPastedText(clean)
                 return .attached
             } catch {
-                sendErrorMessage = (isKorean ? "붙여넣은 글을 첨부할 수 없습니다: " : "Could not attach pasted text: ")
-                    + error.localizedDescription
+                sendErrorMessage = GoatL10n.sourceText("Could not attach pasted text: \(error.localizedDescription)")
                 return .refused
             }
         }

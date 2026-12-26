@@ -8,10 +8,10 @@ import UIKit
 import AppKit
 #endif
 
-/// Copy for the attachment viewers. Korean lives here because it is read outside SwiftUI's string catalog, as in GitL10n.
+/// Copy for the attachment viewers.
 enum AttachmentViewerL10n {
-    static func pick(_ en: String, _ ko: String) -> String {
-        GoatL10n.isKoreanLocale(GoatL10n.activeLocale) ? ko : en
+    static func pick(_ en: GoatL10nSourceText, _ ko: String) -> String {
+        GoatL10n.sourceText(en, ko: ko)
     }
 
     /// Bytes below one kilobyte stay bytes, where the shared formatter rounds a small file to 0.0 KB.

@@ -6,22 +6,26 @@ public enum SettingsHubAccessNoticeKind: Equatable, Sendable {
     case hubOff
     case noAccess
 
-    public var title: String {
+    public var title: String { title(locale: nil) }
+
+    func title(locale: Locale?) -> String {
         switch self {
-        case .updateHub: "Update GOAT on the hub"
-        case .hubOff: "Hub access is off"
-        case .noAccess: "This phone needs hub access"
+        case .updateHub: GoatL10n.sourceText("Update GOAT on the hub", locale: locale)
+        case .hubOff: GoatL10n.sourceText("Hub access is off", locale: locale)
+        case .noAccess: GoatL10n.sourceText("This phone needs hub access", locale: locale)
         }
     }
 
-    public func body(hubLabel: String) -> String {
+    public func body(hubLabel: String) -> String { body(hubLabel: hubLabel, locale: nil) }
+
+    func body(hubLabel: String, locale: Locale?) -> String {
         switch self {
         case .updateHub:
-            "\(hubLabel) runs a GOAT that cannot open its devices for this phone. Update GOAT there, then pair again with hub access."
+            GoatL10n.sourceText("\(hubLabel) runs a GOAT that cannot open its devices for this phone. Update GOAT there, then pair again with hub access.", locale: locale)
         case .hubOff:
-            "Turn on Hub on \(hubLabel) in Settings on desktop or web to reach its devices from this phone."
+            GoatL10n.sourceText("Turn on Hub on \(hubLabel) in Settings on desktop or web to reach its devices from this phone.", locale: locale)
         case .noAccess:
-            "Scan a new pairing QR code from \(hubLabel) with hub access enabled to manage its devices here."
+            GoatL10n.sourceText("Scan a new pairing QR code from \(hubLabel) with hub access enabled to manage its devices here.", locale: locale)
         }
     }
 

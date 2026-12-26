@@ -17,6 +17,7 @@ public struct ThreadWorktreeSetupCardView: View {
     var onWorkLocally: (() -> Void)? = nil
     var workspaceActions: ThreadWorkspaceActionState?
     @Environment(\.locale) private var locale
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     public init(
         snapshot: WorktreeSetupSnapshot,
@@ -61,10 +62,10 @@ public struct ThreadWorktreeSetupCardView: View {
 
     private var headerTitle: String {
         switch snapshot.phase {
-        case .running: return "Setting up worktree…"
-        case .cancelled: return "Worktree setup cancelled"
-        case .failed: return "Worktree setup failed"
-        case .done: return hasFailure ? "Setup script failed" : "Worktree ready"
+        case .running: return GoatL10n.sourceText("Setting up worktree…", locale: effectiveLocale)
+        case .cancelled: return GoatL10n.sourceText("Worktree setup cancelled", locale: effectiveLocale)
+        case .failed: return GoatL10n.sourceText("Worktree setup failed", locale: effectiveLocale)
+        case .done: return hasFailure ? GoatL10n.sourceText("Setup script failed", locale: effectiveLocale) : GoatL10n.sourceText("Worktree ready", locale: effectiveLocale)
         }
     }
 
@@ -84,7 +85,7 @@ public struct ThreadWorktreeSetupCardView: View {
             EmptyView()
         } else if WorktreeSetupLogic.handedOff(snapshot, turnStarted: turnStarted) {
             if isRunning {
-                compactSummaryRow(title: "Setting up worktree…", failed: false)
+                compactSummaryRow(title: GoatL10n.sourceText("Setting up worktree…", locale: effectiveLocale), failed: false)
             } else if WorktreeSetupLogic.wentWrong(snapshot) {
                 compactSummaryRow(title: headerTitle, failed: hasFailure)
             }
@@ -132,7 +133,7 @@ public struct ThreadWorktreeSetupCardView: View {
                             ProgressView()
                                 .controlSize(.mini)
                         } else {
-                            Text("Cancel")
+                            Text(GoatL10n.sourceText("Cancel", locale: effectiveLocale))
                                 .font(.caption.weight(.medium))
                         }
                     }
@@ -141,12 +142,12 @@ public struct ThreadWorktreeSetupCardView: View {
                     .disabled(isCancelling || isSwitching)
                     .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                     .padding(.horizontal, 4)
-                    .accessibilityLabel("Cancel worktree setup")
+                    .accessibilityLabel(GoatL10n.sourceText("Cancel worktree setup", locale: effectiveLocale))
                 }
 
                 Button(action: onOpenDetails) {
                     HStack(spacing: 4) {
-                        Text("Details")
+                        Text(GoatL10n.sourceText("Details", locale: effectiveLocale))
                             .font(.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                         Image(systemName: "chevron.right")
@@ -157,7 +158,7 @@ public struct ThreadWorktreeSetupCardView: View {
                     .padding(.leading, 4)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Worktree setup details")
+                .accessibilityLabel(GoatL10n.sourceText("Worktree setup details", locale: effectiveLocale))
             }
             .padding(.horizontal, 12)
             .overlay(alignment: .bottom) {
@@ -211,7 +212,7 @@ public struct ThreadWorktreeSetupCardView: View {
         .padding(.bottom, 6)
         .threadFeedTapExcluded()
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Worktree setup")
+        .accessibilityLabel(GoatL10n.sourceText("Worktree setup", locale: effectiveLocale))
     }
 
     private var workLocallyButton: some View {
@@ -248,7 +249,7 @@ public struct ThreadWorktreeSetupCardView: View {
                     .foregroundStyle(failed ? palette.danger.color : palette.foregroundMuted.color)
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                Text("Details")
+                Text(GoatL10n.sourceText("Details", locale: effectiveLocale))
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                 Image(systemName: "chevron.right")
@@ -267,13 +268,15 @@ public struct ThreadWorktreeSetupCardView: View {
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .padding(.bottom, 6)
         .threadFeedTapExcluded()
-        .accessibilityLabel("Worktree setup details")
+        .accessibilityLabel(GoatL10n.sourceText("Worktree setup details", locale: effectiveLocale))
     }
 }
 
 /// Full Worktree Setup detail sheet (`worktree-setup-sheet.tsx` + `worktree-setup-card.tsx` `WorktreeSetupDetails`).
 /// Stage rows sit directly on the recessed sheet canvas so `WorktreeSetupOutputTailView` is the sole bordered well (`PHIL-01`).
 public struct ThreadWorktreeSetupSheetView: View {
+    @Environment(\.locale) private var locale
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     @Environment(\.goatPalette) private var palette
     public let snapshot: WorktreeSetupSnapshot
     public let isCancelling: Bool
@@ -307,13 +310,13 @@ public struct ThreadWorktreeSetupSheetView: View {
                 }
             }
             .background(palette.screen.color.ignoresSafeArea())
-            .navigationTitle("Worktree setup")
+            .navigationTitle(GoatL10n.sourceText("Worktree setup", locale: effectiveLocale))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", action: onClose)
+                    Button(GoatL10n.sourceText("Done", locale: effectiveLocale), action: onClose)
                 }
             }
         }
@@ -327,13 +330,13 @@ public struct ThreadWorktreeSetupSheetView: View {
                 if snapshot.branch != nil || snapshot.baseRef != nil || snapshot.worktreePath != nil {
                     VStack(alignment: .leading, spacing: 6) {
                         if let branch = snapshot.branch {
-                            metadataRow(label: "Branch", value: branch)
+                            metadataRow(label: GoatL10n.sourceText("Branch", locale: effectiveLocale), value: branch)
                         }
                         if let baseRef = snapshot.baseRef {
-                            metadataRow(label: "Base", value: baseRef)
+                            metadataRow(label: GoatL10n.sourceText("Base", locale: effectiveLocale), value: baseRef)
                         }
                         if let path = snapshot.worktreePath {
-                            metadataRow(label: "Worktree", value: path)
+                            metadataRow(label: GoatL10n.sourceText("Worktree", locale: effectiveLocale), value: path)
                         }
                     }
                     .padding(12)
@@ -390,7 +393,7 @@ public struct ThreadWorktreeSetupSheetView: View {
                                     ProgressView()
                                         .controlSize(.small)
                                 }
-                                Text(isCancelling ? "Cancelling…" : "Cancel setup")
+                                Text(isCancelling ? GoatL10n.sourceText("Cancelling…", locale: effectiveLocale) : GoatL10n.sourceText("Cancel setup", locale: effectiveLocale))
                                     .font(.subheadline.weight(.medium))
                             }
                             .padding(.horizontal, 14)
@@ -399,7 +402,7 @@ public struct ThreadWorktreeSetupSheetView: View {
                         .buttonStyle(.bordered)
                         .tint(palette.danger.color)
                         .disabled(isCancelling)
-                        .accessibilityLabel("Cancel worktree setup")
+                        .accessibilityLabel(GoatL10n.sourceText("Cancel worktree setup", locale: effectiveLocale))
                     }
                     .padding(.top, 4)
                 }
@@ -424,6 +427,8 @@ public struct ThreadWorktreeSetupSheetView: View {
 }
 
 private struct WorktreeSetupStageRowView: View {
+    @Environment(\.locale) private var locale
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     @Environment(\.goatPalette) private var palette
     let stage: WorktreeSetupStage
     let scriptName: String?
@@ -435,7 +440,7 @@ private struct WorktreeSetupStageRowView: View {
         if stage.id == .setupScript, let scriptName, !scriptName.isEmpty {
             return scriptName
         }
-        return stage.id.defaultLabel
+        return stage.id.localizedLabel(locale: effectiveLocale)
     }
 
     private var detailText: String? {
@@ -443,11 +448,22 @@ private struct WorktreeSetupStageRowView: View {
         case .pending:
             return nil
         case .skipped:
-            return stage.detail ?? "skipped"
+            return stage.detail ?? GoatL10n.sourceText("skipped", locale: effectiveLocale)
         case .running where stage.id == .checkout && stage.percent != nil:
             return "\(stage.percent ?? 0)%"
         default:
             return stage.detail
+        }
+    }
+
+    private var localizedStatus: String {
+        switch stage.status {
+        case .pending: GoatL10n.sourceText("pending", locale: effectiveLocale)
+        case .running: GoatL10n.sourceText("running", locale: effectiveLocale)
+        case .done: GoatL10n.sourceText("done", locale: effectiveLocale)
+        case .skipped: GoatL10n.sourceText("skipped", locale: effectiveLocale)
+        case .warning: GoatL10n.sourceText("warning", locale: effectiveLocale)
+        case .failed: GoatL10n.sourceText("failed", locale: effectiveLocale)
         }
     }
 
@@ -509,11 +525,13 @@ private struct WorktreeSetupStageRowView: View {
         .frame(minHeight: compact ? 30 : GoatTokens.Layout.minTouchTarget)
         .opacity(stage.status == .pending ? 0.4 : 1.0)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(label), \(stage.status.rawValue)")
+        .accessibilityLabel("\(label), \(localizedStatus)")
     }
 }
 
 private struct WorktreeSetupOutputTailView: View {
+    @Environment(\.locale) private var locale
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     @Environment(\.goatPalette) private var palette
     let lines: [String]
     let failed: Bool
@@ -548,6 +566,6 @@ private struct WorktreeSetupOutputTailView: View {
         )
         .padding(.leading, 30)
         .padding(.bottom, 6)
-        .accessibilityLabel("Setup script output")
+        .accessibilityLabel(GoatL10n.sourceText("Setup script output", locale: effectiveLocale))
     }
 }

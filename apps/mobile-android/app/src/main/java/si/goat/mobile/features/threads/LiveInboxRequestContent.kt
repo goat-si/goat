@@ -1,6 +1,5 @@
 package si.goat.mobile.features.threads
 
-import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectInboxUniFfi
 import si.goat.mobile.core.ffi.InboxAction
@@ -58,7 +57,7 @@ internal fun InboxOpenRequest.fill(card: InboxQueueItem, heldTexts: List<String>
                 approvalRequestKind = InboxApprovalRequestKind.valueOf(body.kind.name),
             )
         }
-        InboxKind.QUESTION -> shown.copy(questions = questions(line, item))
+        InboxKind.QUESTION -> shown.copy(questions = questions(line))
         InboxKind.DECISION -> shown.copy(
             decisionOptions = line.decisionOptions().ifEmpty { card.decisionOptions }, decisionRecommended = line.text("recommended").ifEmpty { card.decisionRecommended },
         )
@@ -109,9 +108,13 @@ internal val ProviderApprovalDecision.wireName: String
         ProviderApprovalDecision.CANCEL -> "cancel"
     }
 
+/** The questions the computer sent. Empty when it sent only a summary. */
+internal fun InboxOpenRequest.askedQuestions(): List<UserInputQuestion> =
+    itemJson?.let(::JSONObject)?.questionDetails().orEmpty().ifEmpty { JSONObject(openedJson).questionDetails() }
+
 /** A request that lists no questions asks one, in its own words. */
-private fun InboxOpenRequest.questions(line: JSONObject, item: JSONObject?): List<InboxQuestion> {
-    val asked = item?.questionDetails().orEmpty().ifEmpty { JSONObject().put("questions", line.optJSONArray("restartQuestions") ?: JSONArray()).questionDetails() }
+private fun InboxOpenRequest.questions(line: JSONObject): List<InboxQuestion> {
+    val asked = askedQuestions()
     if (asked.isEmpty()) {
         val words = listOf(line.text("summary"), line.text("context")).filter { it.isNotEmpty() }.distinct().joinToString("\n\n")
         return listOf(InboxQuestion(requestId, words, line.decisionOptions().map { InboxQuestionOption(it.label, it.id, it.consequence) }))

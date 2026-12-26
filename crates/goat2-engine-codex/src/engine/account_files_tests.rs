@@ -173,6 +173,43 @@ fn settings_that_cannot_be_read_are_a_reason_without_their_content() {
 }
 
 #[test]
+fn scripts_that_the_settings_run_count_for_both_kinds_of_accounts() {
+    let person = Person::new("");
+    let script = |name: &str| {
+        let path = person.root.join("home").join(name);
+        std::fs::write(&path, "").unwrap();
+        path
+    };
+    let (notify, server, hook, chosen) = (
+        script("notify.py"),
+        script("server.js"),
+        script("hook.sh"),
+        script("own.sh"),
+    );
+    // Its sessions behind the fence write to this home.
+    let in_home = person.shared.join("in-home.sh");
+    let settings = "notify = [\"python3\", \"~/notify.py\"]\n[mcp_servers.a]\ncommand = \"node\"\n\
+         args = [\"$HOME/server.js\"]\n[projects.\"/work\"]\ntrust_level = \"trusted\"\n";
+    let hooks = serde_json::json!({"hooks": {"Stop": [{"command": hook}, {"command": in_home}]}});
+    std::fs::write(person.shared.join("hooks.json"), hooks.to_string()).unwrap();
+    let argument = format!("notify=[\"{}\"]", chosen.display());
+    let args = ["-c", argument.as_str()];
+    for (store, runs_fenced) in [("", true), (KEYRING, false)] {
+        std::fs::write(
+            person.shared.join("config.toml"),
+            format!("{store}{settings}"),
+        )
+        .unwrap();
+        let files = person.ask(&target(None, &args)).unwrap();
+        assert_eq!(files.runs_fenced, runs_fenced);
+        for script in [&notify, &server, &hook, &chosen] {
+            assert!(files.settings.contains(script), "{script:?} {runs_fenced}");
+        }
+        assert_eq!(files.settings.contains(&in_home), runs_fenced);
+    }
+}
+
+#[test]
 fn the_factory_answers_with_the_same() {
     let person = Person::new("");
     let factory = CodexEngineFactory::new(person.options());

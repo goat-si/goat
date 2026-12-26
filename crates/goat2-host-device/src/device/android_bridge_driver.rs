@@ -206,6 +206,11 @@ impl PhoneDriver for AndroidBridgeDriver {
         self.observation(screen)
     }
 
+    async fn peek_observation(&self, _device_id: &str) -> Result<Observation, PhoneError> {
+        let screen = self.session.peek_screen().await.map_err(|e| refusal(&e))?;
+        self.observation(screen)
+    }
+
     async fn send_command(
         &self,
         _device_id: &str,

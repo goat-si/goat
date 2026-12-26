@@ -82,8 +82,8 @@ public final class SystemLocalNotificationCenter: LocalNotificationControlling {
 
     public func sendTestNotification() async -> Bool {
         let content = UNMutableNotificationContent()
-        content.title = SettingsTestNotification.title
-        content.body = SettingsTestNotification.body
+        content.title = GoatL10n.sourceText("GOAT test notification")
+        content.body = GoatL10n.sourceText("Alerts from your computers will look like this.")
         content.userInfo = ["kind": SettingsTestNotification.kind]
         let request = UNNotificationRequest(identifier: SettingsTestNotification.identifier, content: content, trigger: nil)
         do {

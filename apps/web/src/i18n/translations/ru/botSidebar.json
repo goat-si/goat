@@ -1,6 +1,8 @@
 {
   "botSidebar.appConnections": "Подключения приложений",
   "botSidebar.appConnectionsNeedsLogin": "Подключения приложений. В одном приложении нужно войти снова.",
+  "botSidebar.appConnectionsNeedsLoginDetail": "В одном приложении нужно войти снова.",
+  "botSidebar.appConnectionsShort": "Прил.",
   "botSidebar.botsHeader": "Чаты",
   "botSidebar.botsLoading": "Загрузка ботов",
   "botSidebar.botsOffline": "Не удаётся подключиться к хосту. Боты появятся здесь после переподключения.",

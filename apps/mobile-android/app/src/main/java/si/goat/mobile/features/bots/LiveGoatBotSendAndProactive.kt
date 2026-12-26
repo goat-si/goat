@@ -1,9 +1,16 @@
 package si.goat.mobile.features.bots
 
+import si.goat.mobile.features.threads.answeredWith
+import si.goat.mobile.core.rpc.LiveRequestWire
+import si.goat.mobile.features.threads.asRequest
+import si.goat.mobile.features.threads.InlineAskPayload
+import si.goat.mobile.features.threads.isMyAnswerInLog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.media.LiveAttachmentUpload
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.rpc.QuotedReplies
@@ -266,28 +273,27 @@ internal object LiveGoatBotSendAndProactive {
         .put("approvedTextSha256", sha256HexUtf8(text))
         .apply { if (!expectedThreadTs.isNullOrBlank()) put("expectedThreadTs", expectedThreadTs) }
 
-    fun buildQuestionAnswerParams(
-        route: BotTargetRoute,
-        rawTid: String,
-        messageId: String,
-        optionIndex: Int?,
-        freeformText: String?,
-        runtime: LiveGoatCoreClientRuntime,
-    ): JSONObject? {
-        val scopedKey = si.goat.mobile.core.models.HostScopedThreadId.format(route.effectiveEnvId, rawTid)
-        val ask = runtime.threadFlows[scopedKey]?.value?.items
-            ?.firstOrNull { it.id == messageId || it.ask?.askId == messageId }?.ask
-        val realRequestId = ask?.askId?.takeIf { it.isNotBlank() } ?: messageId
-        val questionId = ask?.questionId?.takeIf { it.isNotBlank() } ?: realRequestId
-        val answerText = (freeformText?.trim()?.takeIf { it.isNotEmpty() }
-            ?: optionIndex?.let { ask?.options?.getOrNull(it) ?: it.toString() }).orEmpty()
-        if (answerText.isBlank()) return null
-        return JSONObject()
-            .put("threadId", rawTid)
-            .put("requestId", realRequestId)
-            .put("outcome", "answered")
-            .put("text", answerText)
-            .put("answers", JSONObject().put(questionId, answerText))
-            .withRoute(route, runtime, includeExpectedPoolOwner = false)
+    /** Sends nothing when the question or the option is not there: only what the person chose or wrote is an answer. Null when it was sent. */
+    suspend fun sendAnswer(
+        route: BotTargetRoute, rawTid: String, messageId: String, isOwnWords: Boolean, runtime: LiveGoatCoreClientRuntime, cid: String,
+        answersTo: (InlineAskPayload) -> Map<String, List<String>>?,
+    ): M4CResult.Failure? {
+        val flow = runtime.threadFlows[HostScopedThreadId.format(route.effectiveEnvId, rawTid)]
+        val ask = flow?.value?.items?.firstOrNull { it.id == messageId || it.ask?.askId == messageId }?.ask
+        val answers = ask?.takeUnless { it.isItemOnly }?.let(answersTo) ?: return M4CResult.Failure(M4CServiceError.NotFound("Question"))
+        val answer = ask.asRequest().answeredWith(answers, isOwnWords)
+        val params = LiveRequestWire.answer(rawTid, ask.askId, answer).withRoute(route, runtime, includeExpectedPoolOwner = false)
+        val sent = runtime.performCanonicalRpc(route.transportEnvId, LiveGoatCoreClient.METHOD_RESOLVE_REQUEST, params, cid)
+        if (sent is CoreValueResult.Failure) return when (flow.value.isMyAnswerInLog(ask.askId, params)) {
+            true -> null
+            false -> M4CResult.Failure(M4CServiceError.ValidationFailed(runtime.alreadyAnsweredError()))
+            null -> sent.toM4c()
+        }
+        // The card stays closed until the log brings the answer. A fresh load replaces this row with what the log has.
+        val shownAnswer = answers.values.flatten().joinToString(", ")
+        flow.update { shown ->
+            shown?.copy(items = shown.items.map { if (it.ask?.askId == ask.askId && it.ask.selectedAnswer == null) it.copy(ask = it.ask.copy(selectedAnswer = shownAnswer)) else it })
+        }
+        return null
     }
 }

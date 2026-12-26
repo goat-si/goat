@@ -1,5 +1,8 @@
+#[path = "status_meta_cache.rs"]
+mod meta_cache;
 use super::restat_index;
 use super::*;
+use meta_cache::{RepoDirs, cached_base_ref, remember_base_ref, resolve_repo_meta};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
@@ -16,7 +19,8 @@ static WORKTREES: LazyLock<Mutex<HashMap<PathBuf, Arc<WorktreeSlot>>>> =
     LazyLock::new(Mutex::default);
 static REPO_PATHS: LazyLock<Mutex<HashMap<PathBuf, RepoPaths>>> = LazyLock::new(Mutex::default);
 
-/// What `git rev-parse --git-path index --show-toplevel` said for a folder inside a repository.
+/// What `git rev-parse --git-path index --show-toplevel --git-common-dir` said for a folder inside
+/// a repository.
 #[derive(Clone)]
 struct RepoPaths {
     /// The index path as Git printed it (relative to the folder, or absolute).
@@ -29,6 +33,8 @@ struct RepoPaths {
     dot_git: DotGit,
     /// The folder holding the index (the repository's or the worktree's git dir), absolute.
     git_dir: Option<PathBuf>,
+    /// The shared repository git common dir (`--git-common-dir`), canonicalized.
+    common_dir: Option<PathBuf>,
     looked_up: Instant,
 }
 
@@ -175,13 +181,18 @@ struct ReadPermit {
     _global: SemaphorePermit<'static>,
 }
 
+struct ScanTarget {
+    root_path: Option<String>,
+    index: Option<PathBuf>,
+    repo_dirs: Option<RepoDirs>,
+}
+
 impl WorktreeSlot {
     async fn read(
         self: &Arc<Self>,
         git: &Git,
         root: &Path,
-        root_path: Option<String>,
-        index: Option<PathBuf>,
+        target: ScanTarget,
         requested: Instant,
         fresh: bool,
     ) -> Result<Arc<Snapshot>, GitActionError> {
@@ -212,11 +223,17 @@ impl WorktreeSlot {
         tokio::spawn(async move {
             let started = Instant::now();
             let mut slow_without_copy = None;
+            let ScanTarget {
+                root_path,
+                index,
+                repo_dirs,
+            } = target;
             let snapshot = scan(
                 &git,
                 &root,
                 root_path,
                 index.as_deref(),
+                repo_dirs.as_ref(),
                 Arc::clone(&permit),
                 &mut slow_without_copy,
             )
@@ -298,16 +315,31 @@ pub(crate) async fn read_status_for_request(
         ));
     }
 
-    // Index lock check + repository root in one spawn (v1 GitVcsDriverCore.ts:1490-1497,2049-2084),
-    // reused across warm reads while the folder still belongs to that repository.
-    let (index_rel, root_path) = match cached_repo_paths(cwd) {
-        Some(paths) => (paths.index_rel, Some(paths.root_path)),
+    // Index lock check + repository root + common dir in one spawn (v1
+    // GitVcsDriverCore.ts:1490-1497,2049-2084), reused across warm reads while the folder still
+    // belongs to that repository.
+    let (index_rel, root_path, repo_dirs) = match cached_repo_paths(cwd) {
+        Some(paths) => (
+            paths.index_rel,
+            Some(paths.root_path),
+            Some(RepoDirs {
+                physical_root: paths.physical_root,
+                git_dir: paths.git_dir,
+                common_dir: paths.common_dir,
+            }),
+        ),
         None => {
             let rev_out = git
                 .run(
                     "git_actions.status.index_path",
                     cwd,
-                    &["rev-parse", "--git-path", "index", "--show-toplevel"],
+                    &[
+                        "rev-parse",
+                        "--git-path",
+                        "index",
+                        "--show-toplevel",
+                        "--git-common-dir",
+                    ],
                     GitOptions {
                         allow_non_zero_exit: true,
                         env: non_interactive_env(),
@@ -333,6 +365,21 @@ pub(crate) async fn read_status_for_request(
                 .next()
                 .map(|s| s.trim_end_matches(['\r', '\n']).to_owned())
                 .filter(|s| !s.is_empty());
+            // Git prints `--git-common-dir` relative to `cwd` (not `root`).
+            let common_dir = rev_lines
+                .next()
+                .map(|s| s.trim_end_matches(['\r', '\n']))
+                .filter(|s| !s.is_empty())
+                .map(|raw| {
+                    let p = Path::new(raw);
+                    let abs = if p.is_absolute() {
+                        p.to_path_buf()
+                    } else {
+                        cwd.join(p)
+                    };
+                    std::fs::canonicalize(&abs).unwrap_or(abs)
+                });
+            let mut repo_dirs = None;
             // Only a repository with a work tree and an index path is remembered: a plain folder
             // may become a repository at any time.
             if let Some(root) = root_path.as_ref()
@@ -344,9 +391,15 @@ pub(crate) async fn read_status_for_request(
                 } else {
                     cwd.join(index)
                 };
+                let git_dir = index.parent().map(Path::to_path_buf);
                 if let Ok(physical_root) = std::fs::canonicalize(root)
                     && let Some(dot_git) = dot_git(&physical_root)
                 {
+                    repo_dirs = Some(RepoDirs {
+                        physical_root: physical_root.clone(),
+                        git_dir: git_dir.clone(),
+                        common_dir: common_dir.clone(),
+                    });
                     remember_repo_paths(
                         cwd,
                         RepoPaths {
@@ -354,13 +407,14 @@ pub(crate) async fn read_status_for_request(
                             root_path: root.clone(),
                             physical_root,
                             dot_git,
-                            git_dir: index.parent().map(Path::to_path_buf),
+                            git_dir,
+                            common_dir,
                             looked_up: Instant::now(),
                         },
                     );
                 }
             }
-            (index_rel, root_path)
+            (index_rel, root_path, repo_dirs)
         }
     };
     let index_rel = index_rel.as_str();
@@ -392,7 +446,17 @@ pub(crate) async fn read_status_for_request(
     });
     let slot = slot_for(root);
     let snapshot = slot
-        .read(git, root, root_path.clone(), index, requested, fresh)
+        .read(
+            git,
+            root,
+            ScanTarget {
+                root_path: root_path.clone(),
+                index,
+                repo_dirs,
+            },
+            requested,
+            fresh,
+        )
         .await?;
     let mut result = snapshot.status.clone();
     if options.include_branch_changes && result.is_repo {
@@ -515,6 +579,7 @@ async fn scan(
     cwd: &Path,
     root_path: Option<String>,
     index: Option<&Path>,
+    repo_dirs: Option<&RepoDirs>,
     permit: Arc<ReadPermit>,
     slow_without_copy: &mut Option<Duration>,
 ) -> Result<Snapshot, GitActionError> {
@@ -523,7 +588,7 @@ async fn scan(
     // Run independent local reads concurrently (v1 GitVcsDriverCore.ts:1535-1580).
     // Pass `--untracked-files=normal` explicitly so user gitconfig (`status.showUntrackedFiles=all`)
     // never forces recursive crawls through large untracked directories.
-    let ((status_res, copy, elapsed), remotes_res, default_branch) = tokio::join!(
+    let ((status_res, copy, elapsed), meta_res) = tokio::join!(
         async {
             let started = Instant::now();
             let first = porcelain(git, cwd, copy.as_ref().map(|c| c.path()), &permit).await;
@@ -546,8 +611,7 @@ async fn scan(
                 (copy, _) => (first, copy, started.elapsed()),
             }
         },
-        list_remotes(git, cwd),
-        resolve_default_branch(git, cwd),
+        resolve_repo_meta(git, cwd, repo_dirs),
     );
     drop(permit);
     let status_out = status_res?;
@@ -710,7 +774,7 @@ async fn scan(
         })
         .collect();
 
-    let remotes = remotes_res?;
+    let (remotes, default_branch, source_control_provider) = meta_res?;
     let has_primary_remote = !remotes.is_empty();
     let primary_remote = crate::worktree::default_branch::resolve_primary_remote(&remotes);
     // v1 gitPushDestinationChecks.ts:50-56 and GitVcsDriverCore.ts:1678-1710 @ 064e2b2814d.
@@ -721,26 +785,40 @@ async fn scan(
         default_branch.as_deref() == Some(b)
             || (default_branch.is_none() && matches!(b, "main" | "master"))
     });
-    let (base_ahead, source_control_provider) = tokio::join!(
-        async {
-            if let Some(branch) = ref_name
-                .as_deref()
-                .filter(|_| !is_default_ref || upstream_ref.is_none())
-            {
-                upstream::ahead_against_base(
-                    git,
-                    cwd,
+    let base_ahead = if let Some(branch) = ref_name
+        .as_deref()
+        .filter(|_| !is_default_ref || upstream_ref.is_none())
+    {
+        let resolved_base = if let Some(dirs) = repo_dirs
+            && let Some(hit) =
+                cached_base_ref(dirs, branch, primary_remote, default_branch.as_deref())
+        {
+            hit
+        } else {
+            let (base, probed) = upstream::resolve_base_with_probes(
+                git,
+                cwd,
+                branch,
+                primary_remote,
+                default_branch.as_deref(),
+            )
+            .await;
+            if let Some(dirs) = repo_dirs {
+                remember_base_ref(
+                    dirs,
                     branch,
                     primary_remote,
                     default_branch.as_deref(),
-                )
-                .await
-            } else {
-                0
+                    base.clone(),
+                    probed,
+                );
             }
-        },
-        provider::resolve_source_control_provider(git, cwd, &remotes),
-    );
+            base
+        };
+        upstream::ahead_against_resolved_base(git, cwd, resolved_base.as_deref()).await
+    } else {
+        0
+    };
     if upstream_ref.is_none() && ref_name.is_some() {
         ahead_count = base_ahead;
         behind_count = 0;

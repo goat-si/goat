@@ -91,12 +91,9 @@ public enum ProviderAccentPalette {
 
     /// Spoken names of the swatches; a custom colour is read as its hex value.
     static func name(_ hex: String, locale: Locale) -> String {
-        let names: [(en: String, ko: String)] = [
-            ("Blue", "파란색"), ("Violet", "보라색"), ("Pink", "분홍색"), ("Red", "빨간색"),
-            ("Orange", "주황색"), ("Yellow", "노란색"), ("Green", "초록색"), ("Cyan", "청록색"),
-        ]
+        let names: [GoatL10nSourceText] = ["Blue", "Violet", "Pink", "Red", "Orange", "Yellow", "Green", "Cyan"]
         guard let index = swatches.firstIndex(where: { $0.hexString == hex }) else { return hex }
-        return SettingsL10n.pair(en: names[index].en, ko: names[index].ko, locale: locale)
+        return GoatL10n.sourceText(names[index], locale: locale)
     }
 
     /// The same id always starts at the same swatch, on every launch (FNV-1a; `Hasher` is seeded per process).

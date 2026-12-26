@@ -665,7 +665,10 @@
             account_verified: true,
         };
         let stored = || h.host.settings_store().get().vault_fence_enabled;
-        for (client, reason) in [(web, Some("not_authorized")), (h.paired.clone(), None)] {
+        // The phone of the person may, where this build can put agents behind the fence at all.
+        let is_offered = goat2_host_projects::vault_fence::is_offered();
+        let own = (!is_offered).then_some("not_allowed");
+        for (client, reason) in [(web, Some("not_authorized")), (h.paired.clone(), own)] {
             let (client_io, server_io) = tokio::io::duplex(1 << 16);
             h.streams
                 .send((peer_io(Vec::new(), server_io), client))

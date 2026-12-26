@@ -104,14 +104,22 @@ enum LaunchedText {
 
     /// The chip shows the number and an icon. This says the rest.
     static func pullRequest(_ pull: FfiJobPullRequest, _ locale: Locale) -> String {
-        let state: Key = switch pull.state.lowercased() {
+        pullRequest(Int(pull.number), pullRequestState(pull.state, isDraft: pull.isDraft, locale), locale) + ", " + pull.title
+    }
+
+    static func pullRequest(_ number: Int, _ state: String, _ locale: Locale) -> String {
+        fill(text(.pullRequest, locale), String(number), state)
+    }
+
+    static func pullRequestState(_ state: String?, isDraft: Bool, _ locale: Locale) -> String {
+        let key: Key = switch state?.lowercased() {
         case "merged": .pullRequestMerged
         case "closed": .pullRequestClosed
-        case _ where pull.isDraft: .pullRequestDraft
+        case _ where isDraft: .pullRequestDraft
         case "open": .pullRequestOpen
         default: .pullRequestPending
         }
-        return fill(text(.pullRequest, locale), String(pull.number), text(state, locale)) + ", " + pull.title
+        return text(key, locale)
     }
 
     static func artifact(_ artifact: FfiJobArtifact, _ locale: Locale) -> String {

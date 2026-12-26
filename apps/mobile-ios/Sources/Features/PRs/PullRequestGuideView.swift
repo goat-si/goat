@@ -135,8 +135,8 @@ public struct PullRequestGuideTabContentView: View {
 
     private func guideOutline(_ guide: PullRequestReviewGuide) -> some View {
         let uniqueFileCount = max(guide.fileCount, Set(guide.stops.flatMap(guideStopPaths)).count)
-        let stopsLabel = "\(guide.stops.count) \(guide.stops.count == 1 ? "stop" : "stops")"
-        let filesLabel = "through \(uniqueFileCount) \(uniqueFileCount == 1 ? "file" : "files")"
+        let stopsLabel = guide.stops.count == 1 ? GoatL10n.sourceText("1 stop") : GoatL10n.sourceText("\(guide.stops.count) stops")
+        let filesLabel = uniqueFileCount == 1 ? GoatL10n.sourceText("through 1 file") : GoatL10n.sourceText("through \(uniqueFileCount) files")
 
         return VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .center, spacing: 8) {

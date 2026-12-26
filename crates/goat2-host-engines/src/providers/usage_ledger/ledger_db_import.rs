@@ -1,9 +1,9 @@
-//! Legacy cursor file import and checkpoint export for the SQLite usage ledger (PERF-P1-02).
+//! Legacy cursor file import and opt-in checkpoint export for the SQLite usage ledger (PERF-P1-02).
 //!
 //! `usage-ledger-cursor.json` (the [`CursorStore`] serde format) is streamed in one [`FileCursor`] at a
-//! time, so importing a large history never holds it all. The same format is written back as the
-//! rollback checkpoint whenever archived history changes: an older build reads it as its own cursor
-//! file, and everything newer than it can be re-read from the source logs.
+//! time, so importing a large history never holds it all. Legacy JSON export is disabled by default
+//! (gated behind `GOAT2_USAGE_LEDGER_LEGACY_EXPORT=1`) and stale migrated legacy files are unlinked
+//! after SQLite commit.
 
 use std::collections::HashMap;
 use std::fmt;

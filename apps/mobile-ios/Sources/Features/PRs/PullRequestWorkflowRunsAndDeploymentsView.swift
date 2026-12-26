@@ -148,7 +148,7 @@ public struct PullRequestWorkflowRunsTabView: View {
                             .font(GoatTokens.Typography.rowTitle)
                             .foregroundStyle(palette.foreground.color)
                             .lineLimit(1)
-                        Text(verbatim: "#\(run.runNumber) · \(run.event) · \(run.conclusion ?? run.status)")
+                        Text(verbatim: "#\(run.runNumber) · \(run.event) · \(PullRequestExtendedL10n.runState(run.conclusion ?? run.status, locale: effectiveLocale))")
                             .font(GoatTokens.Typography.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .goatTabularDigits()
@@ -187,7 +187,7 @@ public struct PullRequestWorkflowRunsTabView: View {
                                     .foregroundStyle(palette.foreground.color)
                                     .lineLimit(1)
                                 Spacer(minLength: 4)
-                                Text(job.conclusion ?? job.status)
+                                Text(PullRequestExtendedL10n.runState(job.conclusion ?? job.status, locale: effectiveLocale))
                                     .font(GoatTokens.Typography.badge)
                                     .foregroundStyle(palette.foregroundMuted.color)
                             }
@@ -272,7 +272,7 @@ public struct PullRequestWorkflowRunsTabView: View {
             let loaded = try await client.loadPullRequestWorkflowRuns(target: target, runID: runID, includeWorkflows: false)
             jobsByRunID[runID] = loaded.jobs
         } catch {
-            jobErrorsByRunID[runID] = error.localizedDescription
+            jobErrorsByRunID[runID] = PullRequestErrorText.message(error)
         }
     }
 
@@ -469,7 +469,7 @@ public struct PullRequestDeploymentsTabView: View {
                 Text(environment.name)
                     .font(GoatTokens.Typography.rowTitle)
                     .foregroundStyle(palette.foreground.color)
-                Text(verbatim: "Run #\(runId)")
+                Text(GoatL10n.sourceText("Run #\(runId)", locale: effectiveLocale))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .goatTabularDigits()
@@ -603,7 +603,7 @@ public struct PullRequestDeploymentsTabView: View {
             pendingReviewSelection = nil
             await load()
         } catch {
-            reviewErrorMessage = error.localizedDescription
+            reviewErrorMessage = PullRequestErrorText.message(error)
         }
     }
 }

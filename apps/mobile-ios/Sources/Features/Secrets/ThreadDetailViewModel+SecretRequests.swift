@@ -139,7 +139,7 @@ extension ThreadDetailViewModel {
 
     func sealingSetup(hubID: String, hub: String?) -> SealingSetupModel? {
         guard let keys = (client as? any GoatQrApprovalProviding)?.makeQrApprovalClient() else { return nil }
-        return SealingSetupModel(hub: hub ?? SecretVaultL10n.pick("이 허브", "this hub"), hubID: hubID, owner: DeviceOwnerAuthorizer()) { generation in
+        return SealingSetupModel(hub: hub, hubID: hubID, owner: DeviceOwnerAuthorizer()) { generation in
             let result = try await keys.requestKeyBinding(hostID: hubID, pairingGen: generation)
             if result == .alreadyBoundSameKey { SecretRouteStore.shared.noteHubHasKey(hubID) }
             return result

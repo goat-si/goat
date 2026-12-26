@@ -136,7 +136,7 @@ public struct DecisionsRouteScreen: View {
                     .font(.system(size: 14))
                     .foregroundStyle(palette.danger.color)
                     .accessibilityAddTraits(.isStaticText)
-                muted(message, size: 14)
+                muted(GoatCoreErrorText.shown(message), size: 14)
                 GoatCardActionButton(
                     GoatL10n.string(.actionRetry, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
                 ) { Task { await workspace.refresh() } }
@@ -196,7 +196,7 @@ public struct DecisionsRouteScreen: View {
                 presentation: .decisions
             )
             if let error = viewModel.itemErrors[item.id] {
-                Text(error)
+                Text(InboxRequestCopy.error(error, GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                     .font(.system(size: 14))
                     .foregroundStyle(palette.danger.color)
             }
@@ -206,7 +206,7 @@ public struct DecisionsRouteScreen: View {
             }
             // Go to thread can stop on an ambiguous machine; say why, as the Inbox tab does.
             if let error = viewModel.actionErrorMessage {
-                Text(error)
+                Text(InboxRequestCopy.error(error, GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
                     .font(.system(size: 12))
                     .foregroundStyle(palette.danger.color)
             }

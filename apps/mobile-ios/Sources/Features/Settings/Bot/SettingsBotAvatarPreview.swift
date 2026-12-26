@@ -2,6 +2,8 @@ import SwiftUI
 
 // RN: useMobileBotAvatarActions.ts:180-244; MobileBotProfileSheet.tsx:323-343,489-500.
 struct SettingsBotAvatarPreview: View {
+    @Environment(\.locale) private var locale
+    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     let model: SettingsBotProfileModel
     let path: String
     let size: CGFloat
@@ -12,7 +14,7 @@ struct SettingsBotAvatarPreview: View {
     var body: some View {
         Group {
             if let picture { picture.swiftUIImage.resizable().scaledToFill() }
-            else if failed { Text("Image unavailable") }
+            else if failed { Text(GoatL10n.sourceText("Image unavailable", locale: copyLocale)) }
             else { ProgressView() }
         }
         .frame(width: size, height: size)

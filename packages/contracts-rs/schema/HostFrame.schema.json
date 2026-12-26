@@ -33882,6 +33882,9 @@
         "colorScheme": {
           "$ref": "#/$defs/ScreenTabColorScheme"
         },
+        "javaScriptEnabled": {
+          "type": "boolean"
+        },
         "latencyMs": {
           "format": "uint32",
           "maximum": 10000,
@@ -33907,6 +33910,7 @@
         "colorScheme",
         "reducedMotion",
         "offline",
+        "javaScriptEnabled",
         "latencyMs",
         "reset"
       ],
@@ -34682,6 +34686,12 @@
           "properties": {
             "format": {
               "$ref": "#/$defs/ScreenTabImageFormat"
+            },
+            "fullPage": {
+              "type": "boolean"
+            },
+            "nativePixels": {
+              "type": "boolean"
             },
             "op": {
               "const": "screenshot",

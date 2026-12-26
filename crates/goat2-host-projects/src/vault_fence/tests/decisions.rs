@@ -10,7 +10,7 @@ use goat2_engine_api::vault_fence::{
 };
 
 use super::super::fence::Able;
-use super::super::{SessionFence, SessionInput, VAULT_FENCE_READY, for_session};
+use super::super::{SessionFence, SessionInput, VAULT_FENCE_OFFERED, for_session};
 use super::super::{current, vault_fence_for_this_thread};
 use super::{Host, file, link, policy_of, session};
 
@@ -133,8 +133,8 @@ fn a_session_is_fenced_only_when_everything_allows_it() {
 }
 
 #[test]
-fn this_build_does_not_fence_yet() {
-    const { assert!(!VAULT_FENCE_READY) };
+fn a_person_can_turn_it_on_and_until_then_there_is_none() {
+    const { assert!(VAULT_FENCE_OFFERED) };
     assert!(current().is_none());
 }
 
@@ -449,6 +449,138 @@ fn the_folder_of_a_helper_is_hidden_by_every_policy_and_from_goats_own_tools() {
     );
     drop(helper);
     assert_eq!(hides(), [false, false]);
+}
+
+/// GOAT opens no file for an agent while it cannot say which folders of helpers there are, and the fence closes them by name.
+#[test]
+fn what_is_known_of_the_helpers_folders_reaches_the_policy_and_goats_own_tools() {
+    use super::super::HostFolders;
+
+    let mut host = Host::new();
+    let known = |knows_all| HostFolders {
+        open: Vec::new,
+        for_policy: || vec!["/tmp/g2p-left".into()],
+        knows_all: if knows_all { || true } else { || false },
+        names: || vec!["/tmp/g2p-".into()],
+    };
+    host.env.host_folders = Some(known(true));
+    let fence = host.fence();
+    let policy = policy_of(&fence, &session("t1"));
+    assert!(policy.hidden_sockets.contains(&"/tmp/g2p-left".into()));
+    assert_eq!(
+        policy.hidden_prefixes,
+        [std::path::PathBuf::from("/tmp/g2p-")]
+    );
+    assert!(!fence.folders().is_incomplete);
+
+    host.env.host_folders = Some(known(false));
+    assert!(host.fence().folders().is_incomplete);
+}
+
+/// Git and a person's browser use these without the fence.
+#[test]
+fn agents_only_read_gits_settings_and_where_the_browser_saves_their_downloads() {
+    let mut host = Host::new();
+    let config = host.home.join("settings");
+    host.env.config_home = Some(config.clone());
+    file(
+        &config.join("user-dirs.dirs"),
+        r#"XDG_MUSIC_DIR="$HOME/Musik"
+XDG_DOWNLOAD_DIR="$HOME/Geladen""#,
+    );
+    let policy = policy_of(&host.fence(), &session("t1"));
+    let downloads = if cfg!(target_os = "macos") {
+        "Downloads"
+    } else {
+        "Geladen"
+    };
+    let downloads = host.home.join(downloads).join("goat-downloads");
+    for path in [
+        host.home.join(".gitconfig"),
+        host.home.join(".config/git"),
+        config.join("git"),
+        downloads.clone(),
+    ] {
+        assert!(policy.startup_paths.contains(&path), "{path:?}");
+    }
+    // On Linux a missing folder could not be protected.
+    let is_made = cfg!(target_os = "linux");
+    assert_eq!(downloads.is_dir(), is_made);
+    assert_eq!(config.join("git").is_dir(), is_made);
+}
+
+#[test]
+fn agents_only_read_what_the_startup_files_of_a_shell_load() {
+    let host = Host::new();
+    file(
+        &host.home.join(".zshrc"),
+        "source ~/.aliases\n[ -f ~/.new ] && . ~/.new\n",
+    );
+    file(&host.home.join(".aliases"), "");
+    let policy = policy_of(&host.fence(), &session("t1"));
+    // The second one is not there, and an agent must not make it.
+    for name in [".aliases", ".new"] {
+        assert!(
+            policy.startup_paths.contains(&host.home.join(name)),
+            "{name}"
+        );
+    }
+}
+
+/// As on Linux, where an agent could make what is missing.
+#[test]
+fn what_could_not_be_protected_while_it_is_missing_is_made_before_a_start() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut host = Host::new();
+    host.env.missing_names_stay_open = true;
+    let starts = |host: &Host| host.fence().decide(FenceScope::Startup).request().map(drop);
+    starts(&host).unwrap();
+    assert!(host.home.join(".config/git").is_dir());
+    if cfg!(not(target_os = "macos")) {
+        let named = std::fs::read_to_string(host.home.join(".config/user-dirs.dirs")).unwrap();
+        assert_eq!(named, "XDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\n");
+    }
+    let made = host.home.join("Downloads/goat-downloads");
+    assert!(made.is_dir());
+
+    // The person's own folder that lets nobody in now could let an agent in later.
+    std::fs::remove_dir(&made).unwrap();
+    let mode = |mode| {
+        let folder = host.home.join("Downloads");
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o500);
+    let refused = starts(&host);
+    mode(0o700);
+    assert!(refused.is_err());
+
+    // Nobody can make anything on a disk that is not there, so an agent cannot either.
+    let gone = |name: &str| {
+        let place = host.home.join(name);
+        std::fs::remove_dir_all(&place).unwrap();
+        link(&place, Path::new("/not-mounted/disk"));
+    };
+    host.env.config_home = Some("/dev/null".into());
+    starts(&host).unwrap();
+    host.env.config_home = None;
+    gone("Downloads");
+    starts(&host).unwrap();
+    gone(".config/git");
+    starts(&host).unwrap();
+    assert!(!super::super::reach::can_appear(
+        &host.home.join("Downloads/goat-downloads")
+    ));
+    assert!(super::super::reach::can_appear(
+        &host.home.join("new/folder")
+    ));
+
+    // What a link of the person leads to is made too, because an agent could make it.
+    let git = host.home.join(".config/git");
+    std::fs::remove_file(&git).unwrap();
+    link(&git, Path::new("../dotfiles/git"));
+    starts(&host).unwrap();
+    assert!(host.home.join("dotfiles/git").is_dir());
 }
 
 /// An agent can keep GOAT from finding its own installation, for example with the permissions of a folder above it.

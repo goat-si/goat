@@ -61,10 +61,10 @@ public enum DecisionHistoryStatus: String, CaseIterable, Sendable, Equatable, Ha
     /// RN 'decisionStatusLabel' (SettingsDecisionInboxRouteScreen.tsx:24-35).
     public var label: String {
         switch self {
-        case .open: return "Open"
-        case .answered: return "Answered"
-        case .expired: return "Expired"
-        case .withdrawn: return "Withdrawn"
+        case .open: return GoatL10n.sourceTextInContext("state", "Open")
+        case .answered: return GoatL10n.sourceText("Answered")
+        case .expired: return GoatL10n.sourceText("Expired")
+        case .withdrawn: return GoatL10n.sourceText("Withdrawn")
         }
     }
 }
@@ -216,29 +216,29 @@ public enum DecisionHistoryRules {
     /// RN 'decisionProfileLabel' (SettingsDecisionInboxRouteScreen.tsx:37-58).
     public static func profileLabel(_ profile: String) -> String {
         switch profile.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "owner": return "Owner"
-        case "worker": return "Worker"
-        case "operator": return "Operator"
-        case "reviewer": return "Reviewer"
-        case "admin": return "Admin"
-        case "member": return "Member"
-        case "maintainer": return "Maintainer"
-        case "readonly", "read-only": return "Read-only"
-        default: return "Answer as: \(profile)"
+        case "owner": return GoatL10n.sourceTextInContext("role", "Owner")
+        case "worker": return GoatL10n.sourceTextInContext("role", "Worker")
+        case "operator": return GoatL10n.sourceTextInContext("role", "Operator")
+        case "reviewer": return GoatL10n.sourceTextInContext("role", "Reviewer")
+        case "admin": return GoatL10n.sourceTextInContext("role", "Admin")
+        case "member": return GoatL10n.sourceTextInContext("role", "Member")
+        case "maintainer": return GoatL10n.sourceTextInContext("role", "Maintainer")
+        case "readonly", "read-only": return GoatL10n.sourceText("Read-only")
+        default: return GoatL10n.sourceText("Answer as: \(profile)")
         }
     }
 
     /// RN status line (SettingsDecisionInboxRouteScreen.tsx:200-204).
     public static func statusLine(_ item: DecisionHistoryItem) -> String {
         var line = "\(item.status.label) · \(profileLabel(item.requiredProfile))"
-        if item.humanRequired { line += " · Human response required" }
+        if item.humanRequired { line += " · \(GoatL10n.sourceText("Human response required"))" }
         if let host = item.host, !host.isEmpty { line += " · \(host)" }
         return line
     }
 
     /// RN option line (SettingsDecisionInboxRouteScreen.tsx:219-228).
     public static func optionLine(_ option: DecisionHistoryOption, recommendedOptionID: String?) -> String {
-        let label = recommendedOptionID == option.id ? "\(option.label) (recommended)" : option.label
+        let label = recommendedOptionID == option.id ? GoatL10n.sourceText("\(option.label) (recommended)") : option.label
         guard let consequence = option.consequence, !consequence.isEmpty else { return label }
         return "\(label): \(consequence)"
     }
@@ -257,7 +257,7 @@ public enum DecisionHistoryRules {
     public static func answeredLine(_ item: DecisionHistoryItem) -> String? {
         guard let answer = item.answer, !answer.isEmpty else { return nil }
         let label = item.options.first { $0.id == answer }?.label ?? answer
-        var line = "Answered: \(label)"
+        var line = GoatL10n.sourceText("Answered: \(label)")
         if let by = item.answeredByLabel ?? item.answeredBy, !by.isEmpty { line += " · \(by)" }
         return line
     }
@@ -268,7 +268,7 @@ public enum DecisionHistoryRules {
         var style = Date.FormatStyle(date: .numeric, time: .standard)
         style.locale = locale
         style.timeZone = timeZone
-        return "Expires \(expiresAt.formatted(style))"
+        return GoatL10n.sourceText("Expires \(expiresAt.formatted(style))")
     }
 
     public static func unavailableHostLine(_ failure: DecisionHistoryUnavailableHost) -> String {
@@ -276,29 +276,31 @@ public enum DecisionHistoryRules {
     }
 
     public static func toggleTitle(includeClosed: Bool) -> String {
-        includeClosed ? "Show open only" : "Show answered and expired"
+        includeClosed ? GoatL10n.sourceText("Show open only") : GoatL10n.sourceText("Show answered and expired")
     }
 
     /// RN empty copy (SettingsDecisionInboxRouteScreen.tsx:174-185).
     public static func emptyTitle(includeClosed: Bool) -> String {
-        includeClosed ? "No decisions yet." : "No open decisions."
+        includeClosed ? GoatL10n.sourceText("No decisions yet.") : GoatL10n.sourceText("No open decisions.")
     }
 
     public static func emptyDetail(includeClosed: Bool) -> String {
         includeClosed
-            ? "Decisions requested by agents on this machine will appear here."
-            : "When an agent needs a choice or approval, it appears here and in the Inbox tab."
+            ? GoatL10n.sourceText("Decisions requested by agents on this machine will appear here.")
+            : GoatL10n.sourceText("When an agent needs a choice or approval, it appears here and in the Inbox tab.")
     }
 
-    public static let title = "Decision inbox"
-    public static let intro = "Decisions your agents asked for. Answer open decisions in the Inbox tab."
-    public static let unpairedMessage = "Pair a machine to see the decisions its agents ask for."
-    public static let pairMachineTitle = "Pair a machine"
-    public static let disconnectedMessage = "Decisions show here when a paired machine is connected."
-    public static let refreshTitle = "Refresh"
-    public static let loadErrorFallback = "Could not load decisions. Try Refresh."
-    public static let loadingMessage = "Loading decisions…"
-    public static let truncatedMessage = "Some decisions are not shown."
+    public static var title: String { GoatL10n.sourceText("Decision inbox") }
+    public static var intro: String { GoatL10n.sourceText("Decisions your agents asked for. Answer open decisions in the Inbox tab.") }
+    public static var unpairedMessage: String { GoatL10n.sourceText("Pair a machine to see the decisions its agents ask for.") }
+    public static var pairMachineTitle: String { GoatL10n.sourceText("Pair a machine") }
+    public static var disconnectedMessage: String { GoatL10n.sourceText("Decisions show here when a paired machine is connected.") }
+    public static var refreshTitle: String { GoatL10n.sourceText("Refresh") }
+    public static var loadErrorFallback: String { GoatL10n.sourceText("Could not load decisions. Try Refresh.") }
+    /// What a section keeps for a failure without words of its own, so it follows a change of language.
+    static let storedLoadError = "Could not load decisions. Try Refresh."
+    public static var loadingMessage: String { GoatL10n.sourceText("Loading decisions…") }
+    public static var truncatedMessage: String { GoatL10n.sourceText("Some decisions are not shown.") }
 }
 
 public protocol DecisionHistoryService: Sendable {

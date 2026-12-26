@@ -308,7 +308,7 @@ public final class ThreadChromeViewModel {
             do { _ = try await client.closeTerminalSession(sessionID: session.id) } catch { closedAll = false }
         }
         if !closedAll {
-            alert = ThreadChromeAlert(title: "Couldn't close terminal", message: "Check the connection and try again.")
+            alert = ThreadChromeAlert(title: GoatL10n.sourceText("Couldn't close terminal"), message: GoatL10n.sourceText("Check the connection and try again."))
         }
         await load()
     }
