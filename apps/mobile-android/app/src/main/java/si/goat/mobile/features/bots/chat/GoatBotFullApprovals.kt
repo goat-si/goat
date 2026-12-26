@@ -32,6 +32,10 @@ data class GoatBotApprovalRequest(
     val reason: String = "",
     val options: List<GoatBotApprovalOption> = emptyList(),
     val requiresBiometric: Boolean = true,
+    /** The end of [detail] may be missing, so [options] has nothing that allows it. */
+    val isTextCut: Boolean = false,
+    /** The rest can be read from the computer. */
+    val canLoadWhole: Boolean = false,
 ) {
     val presentation: GoatBotApprovalPresentation
         get() = GoatBotApprovalOptions.presentation(this)

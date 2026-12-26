@@ -16,12 +16,13 @@ import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
 import si.goat.mobile.features.threads.WorkStallNoticePayload
 import si.goat.mobile.features.threads.asRequest
-import si.goat.mobile.features.threads.approvalDetails
 import si.goat.mobile.features.threads.detail.ThreadHeldInputsParser
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
 import si.goat.mobile.features.threads.detail.usageLimitContext
 import si.goat.mobile.features.threads.detail.withDelivery
+import si.goat.mobile.features.threads.joinedRequest
+import si.goat.mobile.features.threads.openedApproval
 import si.goat.mobile.features.threads.questionDetails
 import si.goat.mobile.features.threads.responseCapability
 
@@ -316,22 +317,35 @@ internal object LiveGoatCoreClientFeedParser {
         return mine.selectedAnswer == null && theirs.selectedAnswer == null && mine.words() == theirs.words()
     }
 
+    /** The item of an approval and its request, in any order. Only the turn and the item together name it: every turn counts its items anew. */
+    private fun ThreadFeedItem.approvesSameAs(other: ThreadFeedItem): Boolean {
+        val mine = approval ?: return false
+        val theirs = other.approval ?: return false
+        if (!mine.isItemOnly && !theirs.isItemOnly || runId == null || runId != other.runId) return false
+        return mine.itemId != null && mine.itemId.removeSuffix("@$runId") == theirs.itemId?.removeSuffix("@$runId")
+    }
+
     fun insertOrDeduplicateDecisionItem(item: ThreadFeedItem, target: MutableList<ThreadFeedItem>, prepend: Boolean) {
         item.approval?.approvalId?.let { apprId ->
-            val idx = target.indexOfFirst { it.approval?.approvalId == apprId }
+            val idx = target.indexOfFirst { it.approval?.approvalId == apprId || it.approvesSameAs(item) }
             if (idx >= 0) {
                 val existing = target[idx]
                 val existingAppr = existing.approval
                 val nextAppr = item.approval
+                // The id of the request, never the one of the item that stood for it.
+                val requestId = existingAppr?.takeIf { !it.isItemOnly }?.approvalId ?: apprId
                 val mergedAppr = InlineApprovalPayload(
-                    approvalId = apprId,
-                    request = nextAppr.request ?: existingAppr?.request,
+                    approvalId = requestId,
+                    itemId = nextAppr.itemId ?: existingAppr?.itemId,
+                    isItemOnly = nextAppr.isItemOnly && existingAppr?.isItemOnly != false,
+                    request = (existingAppr?.joinedRequest(nextAppr) ?: nextAppr.request)?.copy(requestId = requestId),
                     title = existingAppr?.title?.takeIf { it.isNotBlank() && it != "Approval requested" } ?: nextAppr.title,
                     command = if ((existingAppr?.command?.length ?: 0) >= nextAppr.command.length) existingAppr?.command ?: nextAppr.command else nextAppr.command,
                     riskLabel = existingAppr?.riskLabel ?: nextAppr.riskLabel,
                     decisionState = if (nextAppr.decisionState != InlineDecisionState.PENDING) nextAppr.decisionState else existingAppr?.decisionState ?: InlineDecisionState.PENDING,
                 )
                 target[idx] = existing.copy(
+                    id = if (existing.id == existingAppr?.approvalId) requestId else existing.id,
                     body = if (existing.body.length >= item.body.length) existing.body else item.body,
                     approval = mergedAppr,
                     runId = existing.runId ?: item.runId,
@@ -446,6 +460,7 @@ internal object LiveGoatCoreClientFeedParser {
                         ThreadFeedItem(
                             itemId, ThreadMessageKind.ASSISTANT, "Assistant", text, timestampLabel, runId = runId, createdAtEpochMs = tsMs, seq = itemSeq,
                             isNotificationAck = notifyKind == "ack", source = source, work = obj.optJSONObject("work")?.let(::notifiedWork),
+                            hostMessageId = if (seq > 0L) "notify:$seq" else null,
                         )
                     }
                 }
@@ -542,7 +557,7 @@ internal object LiveGoatCoreClientFeedParser {
                         approval = InlineApprovalPayload(
                             approvalId = reqId, title = summary.ifEmpty { "Approval requested" }, command = cmd,
                             riskLabel = providerReqKind.ifEmpty { "Review required" }, decisionState = InlineDecisionState.PENDING,
-                            request = (nestedItem ?: obj).approvalDetails(reqId, cmd),
+                            request = obj.openedApproval(reqId), itemId = obj.optNonNullString("itemId").trim().ifEmpty { null },
                         ),
                         runId = runId, createdAtEpochMs = tsMs, seq = itemSeq,
                     )

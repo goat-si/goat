@@ -224,6 +224,7 @@ pub(super) fn create_remote_launched(
                     created_at: "2026-12-14T00:00:00Z".into(),
                     completion_seq: None,
                     personal_origin,
+                    inside_origin: false,
                 },
             );
     }
@@ -310,6 +311,7 @@ pub(super) async fn send_person_turn(
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         },
     )
     .await
@@ -370,6 +372,7 @@ fn input_accepted(
         request_hash: None,
         starts_run: true,
         model_override: None,
+        quoted_message: None,
     }
 }
 

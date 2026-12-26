@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.list
 
+import si.goat.mobile.core.rpc.ThreadItemIds
 import si.goat.mobile.features.threads.launched.CoordinatorCounts
 import si.goat.mobile.features.threads.launched.GroupRead
 import si.goat.mobile.features.threads.launched.ThreadReadPlan
@@ -91,7 +92,7 @@ internal fun messageMatchesByListedId(
 
 /** The message to open the thread at, or null when the host named none: its reader then fills in "hit-" and a number. */
 internal fun matchedMessageId(match: ThreadMessageSearchMatch): String? =
-    match.messageId.takeUnless { it.isBlank() || it.startsWith("hit-") || match.source == "title" }
+    match.messageId.takeUnless { it.isBlank() || it.startsWith("hit-") || match.source == "title" }?.let { ThreadItemIds.wanted(it, match.runId) }
 
 internal fun resolveRawStatus(thread: ThreadSummary, meta: ThreadListItemMetadata?): ThreadListStatus =
     ThreadsLiveStatusReconciler.resolveLiveRawStatus(thread, meta)

@@ -30,6 +30,8 @@ data class ThreadMessageSearchMatch(
     val hits: Int? = null,
     /** ISO-8601 creation time of the message, when the host sends it. */
     val messageCreatedAt: String? = null,
+    /** The turn of an answer. A later turn can use the id of a message again. */
+    val runId: String? = null,
 )
 
 /** The not-attached failure the palette host calls return until the live client (M3-INT) implements them. */

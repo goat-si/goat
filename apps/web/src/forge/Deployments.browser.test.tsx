@@ -2,6 +2,10 @@ import "../app.css";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { HostClient } from "../host/client.ts";
+import { HostProvider } from "../host/HostProvider.tsx";
+import { memoryStorage } from "../host/outbox.ts";
+import { OfflineTransport } from "../host/transport.ts";
 import { Deployments } from "./Deployments.tsx";
 
 let root: ReturnType<typeof createRoot> | undefined;
@@ -124,4 +128,55 @@ it("shows a review refusal inside the confirmation dialog", async () => {
   await userEvent.keyboard("{Enter}");
   root.render(<Deployments load={load} review={review} message="Review was refused" />);
   await expect.element(page.getByRole("alert")).toHaveTextContent("Review was refused");
+});
+
+it("keeps a review comment for its environment and answer when the question is closed by accident", async () => {
+  const load = async () => ({ deployments: [], pendingReviews: [{ runId: 7, environments: [{ id: 4, name: "production" }], canApprove: true }], truncated: false });
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+  const show = (head: string) => root!.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><Deployments key={head} place="pr-1" load={load} review={async () => true} /></HostProvider>);
+  const comment = page.getByRole("textbox", { name: "Comment (optional)" });
+  show("a");
+  await page.getByText("Deployments", { exact: true }).click();
+  await page.getByRole("button", { name: "Approve" }).click();
+  await comment.fill("After the freeze");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(comment).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Reject" }).click();
+  await expect.element(comment).toHaveValue("");
+  (page.getByRole("button", { name: "Cancel" }).element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(comment).not.toBeInTheDocument();
+  // A new commit mounts the section anew.
+  show("b");
+  await page.getByText("Deployments", { exact: true }).click();
+  await page.getByRole("button", { name: "Approve" }).click();
+  await expect.element(comment).toHaveValue("After the freeze");
+  client.close();
+});
+
+it("keeps a comment that was written after a review was sent", async () => {
+  let done = (_ok: boolean) => {};
+  const load = vi.fn(async () => ({ deployments: [], pendingReviews: [{ runId: 7, environments: [{ id: 4, name: "production" }], canApprove: true }], truncated: false }));
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+  const show = (head: string) => root!.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><Deployments key={head} place="pr-1" load={load} review={() => new Promise((resolve) => { done = resolve; })} /></HostProvider>);
+  const comment = page.getByRole("textbox", { name: "Comment (optional)" });
+  const open = async (head: string) => {
+    show(head);
+    await page.getByText("Deployments", { exact: true }).click();
+    await page.getByRole("button", { name: "Approve" }).click();
+  };
+  await open("a");
+  await comment.fill("Sent");
+  (page.getByRole("button", { name: "Confirm approval" }).element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
+  await open("b");
+  await comment.fill("Written later");
+  // The end of a review reads the list again, after it dealt with the comment.
+  const reads = load.mock.calls.length;
+  done(true);
+  await expect.poll(() => load.mock.calls.length).toBe(reads + 1);
+  await expect.element(comment).toHaveValue("Written later");
+  client.close();
 });

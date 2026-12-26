@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads
 
+import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.core.media.TurnArtifactTarget
 import si.goat.mobile.features.threads.detail.CrossThreadCall
 
@@ -104,7 +105,13 @@ data class InlineApprovalPayload(
     val requestKind: String = "permission",
     val reason: String? = null,
     val allowsSessionApproval: Boolean = true,
-)
+    /** The item of the turn that asks. */
+    val itemId: String? = null,
+    /** Only the item is here. [approvalId] is then an id of the engine, which the computer takes no answer for. */
+    val isItemOnly: Boolean = false,
+) {
+    val isOpen: Boolean get() = decisionState == InlineDecisionState.PENDING && !isItemOnly
+}
 
 data class WorkStallNoticePayload(
     val threadId: String,
@@ -283,6 +290,10 @@ data class OutboxMessageItem(
     val routedBotName: String? = null,
     /** Waits for a turn of its own model, so it cannot join the turn that runs now. */
     val hasModelOverride: Boolean = false,
+    /** What the message quotes. [text] is only what the person wrote. */
+    val quote: QuotedMessage? = null,
+    /** What the computer calls the message, or the request that sent it while it has no name there yet. */
+    val hostMessageId: String? = null,
 ) {
     /** Whether this message could join a running turn. The turn has to take it too. */
     val canSteerNow: Boolean get() = !intent.isSteer && !hasModelOverride
@@ -348,6 +359,10 @@ data class ThreadFeedItem(
     val source: String? = null,
     /** The finished work this notification is about, when the computer names it. */
     val work: ThreadNotifiedWork? = null,
+    /** What the computer calls this message in its log. [id] can be spelled in other ways. Null when the log names none. */
+    val hostMessageId: String? = null,
+    /** What a message of the person quotes. [body] is only what the person wrote. */
+    val quote: QuotedMessage? = null,
 ) {
     /** Stable composite key for 120Hz LazyColumn reuse without ID collisions across item kinds. */
     val compositeKey: String get() = "${kind.wireName}:$id"

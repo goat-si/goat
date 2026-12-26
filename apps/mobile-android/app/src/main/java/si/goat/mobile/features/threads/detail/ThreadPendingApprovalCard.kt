@@ -127,6 +127,8 @@ internal fun ThreadPendingApprovalCard(
     compact: Boolean = false,
     /** The request is a saved one, and whether it is still open is being asked. */
     isChecking: Boolean = false,
+    /** Reads the whole text of a request that came without its item. */
+    onLoadWhole: (suspend () -> Boolean)? = null,
 ) {
     val colors = GoatTheme.colors
     val canRespond = approval.responseCapability == RequestResponseCapability.LIVE
@@ -161,6 +163,7 @@ internal fun ThreadPendingApprovalCard(
                 }
                 warning?.let { Text(it, style = PendingNoteStyle, color = colors.warning) }
             }
+            if (approval.isTextCut && !closed) CutApprovalNote(approval.requestId, onLoadWhole.takeIf { approval.canLoadWhole })
             if (closed) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(4.dp),

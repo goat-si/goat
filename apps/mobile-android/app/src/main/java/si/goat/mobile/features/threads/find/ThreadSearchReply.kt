@@ -62,6 +62,7 @@ internal class ThreadSearchReply(val matches: List<ThreadMessageSearchMatch>, va
             quality = if (hit.isNull("quality")) null else hit.optDouble("quality"),
             hits = if (hit.isNull("hits")) null else hit.optInt("hits"),
             messageCreatedAt = hit.text("messageCreatedAt").ifBlank { null },
+            runId = hit.text("runId").trim().ifEmpty { null },
         )
 
         private fun JSONObject.text(key: String): String = if (isNull(key)) "" else optString(key, "")

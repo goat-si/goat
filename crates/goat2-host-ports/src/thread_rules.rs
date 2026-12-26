@@ -586,6 +586,7 @@ mod board_wake_tests {
             sender_thread_id: None,
             creation_source: Some(goat2_contracts::CreationSource::Server),
             model_override: None,
+            quoted_message: None,
         };
         assert!(is_board_wake(&row));
         row
@@ -603,6 +604,7 @@ mod board_wake_tests {
             sender_thread_id: None,
             creation_source: None,
             model_override: None,
+            quoted_message: None,
         }
     }
 

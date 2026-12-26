@@ -12,4 +12,7 @@
     <string name="b34_question_dismissed">Verworfen</string>
     <string name="b34_question_declined">Abgelehnt</string>
     <string name="b34_questions_answered">Fragen beantwortet</string>
+    <string name="b34_approval_cut">Dieser Text ist möglicherweise unvollständig. Du kannst zustimmen, sobald die ganze Anfrage angezeigt wird.</string>
+    <string name="b34_approval_load">Ganze Anfrage laden</string>
+    <string name="b34_approval_load_failed">Die ganze Anfrage konnte nicht geladen werden. Öffne sie auf deinem Computer.</string>
 </resources>

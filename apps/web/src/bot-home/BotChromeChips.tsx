@@ -50,15 +50,6 @@ export function PinChromeIcon({ off = false, size = 12 }: { readonly off?: boole
   );
 }
 
-/** Static 3-bar activity pulse glyph for a bot row in Working state (no spinning noise in the roster). */
-export function WorkingPulseIcon({ size = 12 }: { readonly size?: number }) {
-  return (
-    <ChromeSvg size={size}>
-      <path d="M4 14v-4M9 17V7M14 15V9M19 13v-2" />
-    </ChromeSvg>
-  );
-}
-
 export function ComputerChromeIcon({ size = 15 }: { readonly size?: number }) {
   return (
     <ChromeSvg size={size}>

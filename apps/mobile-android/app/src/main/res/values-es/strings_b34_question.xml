@@ -12,4 +12,7 @@
     <string name="b34_question_dismissed">Descartada</string>
     <string name="b34_question_declined">Rechazada</string>
     <string name="b34_questions_answered">Preguntas respondidas</string>
+    <string name="b34_approval_cut">Puede que este texto esté incompleto. Podrás aprobarlo cuando se muestre la solicitud completa.</string>
+    <string name="b34_approval_load">Cargar la solicitud completa</string>
+    <string name="b34_approval_load_failed">No se pudo cargar la solicitud completa. Ábrela en tu ordenador.</string>
 </resources>

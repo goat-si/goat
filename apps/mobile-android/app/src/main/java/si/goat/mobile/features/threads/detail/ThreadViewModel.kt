@@ -22,9 +22,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.rpc.OutboxCopy
 import si.goat.mobile.core.rpc.PromptSuggestionFrameStore
+import si.goat.mobile.core.rpc.quoteContext
 import si.goat.mobile.features.secrets.ComposerSecretMessage
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
@@ -229,7 +231,7 @@ class ThreadViewModel(
         initialValue = run {
         val initial = store.get(threadId)
         ThreadUiState(
-            threadId = threadId, isSending = initial.isSending, draftText = initial.draftText, attachments = initial.attachments,
+            threadId = threadId, isSending = initial.isSending, draftText = initial.draftText, attachments = initial.attachments, quote = initial.quote,
             expandedToolCallIds = initial.expandedToolCallIds, expandedRunFoldIds = initial.expandedRunFoldIds,
             expandedWorkGroupIds = initial.expandedWorkGroupIds, expandedSubagentGroupIds = initial.expandedSubagentGroupIds,
             inFlightActionIds = initial.inFlightActionIds, actionErrors = initial.actionErrors,
@@ -248,6 +250,9 @@ class ThreadViewModel(
         if (uiState.value.hasSnapshot) return
         chrome.update { it.copy(isRetryingLoad = false, loadErrorMessage = reason) }
     }
+
+    /** Puts a quote on the message that is being written, or takes it off. The text stays as it is. */
+    fun setQuote(quote: QuotedMessage?) { store.mutate(threadId) { it.copy(quote = quote) } }
 
     /** Typing goes on at the end of the text. The threads a message refers to come after it. */
     fun updateDraftText(value: String) = updateDraftText(value, cursor = ThreadMentionDraft.of(value).body.length)
@@ -398,6 +403,8 @@ class ThreadViewModel(
 
     fun showFeedback(message: String) = chrome.update { it.copy(feedbackMessage = message, goodNews = null) }
     fun showGoodNews(message: String) = chrome.update { it.copy(feedbackMessage = message, goodNews = message) }
+    internal fun showApprovalNeedsTap() = showFeedback(resolveComposerText(ComposerAttachText.Res(R.string.b24m_approval_needs_tap)))
+    internal fun showApprovalIncomplete() = showFeedback(resolveComposerText(ComposerAttachText.Res(R.string.b34_approval_cut)))
     fun setHasBoard(available: Boolean) = chrome.update { if (it.hasBoard == available) it else it.copy(hasBoard = available) }
     fun applySuggestion(suggestion: ComposerSuggestion) { chrome.update { it.copy(feedbackMessage = null) }; replaceActiveTrigger(suggestion.insertText) }
     fun openModelPicker() { if (uiState.value.hasSnapshot && uiState.value.availableModels.isNotEmpty()) chrome.update { it.copy(showModelPickerSheet = true) } }
@@ -549,7 +556,7 @@ class ThreadViewModel(
             try {
                 val dispatchCtx = resolvedDispatch?.let(::ComposerDispatchModeContext) ?: EmptyCoroutineContext
                 val contextCtx = if (contextRecords.isNotEmpty()) ComposerContextWireContext(contextRecords) else EmptyCoroutineContext
-                val result = withContext(dispatchCtx + contextCtx + handOver) {
+                val result = withContext(dispatchCtx + contextCtx + quoteContext(reservation.quote) + handOver) {
                     coreClient.sendMessageWithOptions(
                         threadId = threadId,
                         text = secrets.outgoing(reservation.draftText),
@@ -594,7 +601,7 @@ class ThreadViewModel(
             finally { store.finishSend(threadId, reservation, clearDraftIfUnchanged = answer == TypedApprovalAnswer.Sent) }
             when (val it = answer) {
                 TypedApprovalAnswer.Sent -> Unit
-                TypedApprovalAnswer.NeedsTap -> if (!otherwise()) showFeedback(resolveComposerText(ComposerAttachText.Res(R.string.b24m_approval_needs_tap)))
+                TypedApprovalAnswer.NeedsTap -> if (!otherwise()) showApprovalNeedsTap()
                 TypedApprovalAnswer.CardChanged -> showFeedback(resolveComposerText(ComposerAttachText.Res(R.string.b24m_approval_changed)))
                 is TypedApprovalAnswer.Refused -> showFeedback(it.message.ifBlank { say(ThreadNotice.GENERIC) })
             }
@@ -722,13 +729,13 @@ class ThreadViewModel(
         runReservedAction(actionId = outboxId) {
             var removed = false
             var before: ThreadDraftEntry? = null
-            var tooMany = false
-            val merged = store.mutate(threadId) { current -> before = current; mergePendingEditDraft(current, item.copy(text = ComposerContextDisplay.forDraft(item.text)), MAX_COMPOSER_ATTACHMENTS) ?: run { tooMany = true; current } }
-            if (tooMany) { showFeedback(say(ThreadNotice.EDIT_FILES)); return@runReservedAction null }
+            var refused: ThreadNotice? = null
+            val merged = store.mutate(threadId) { current -> before = current; mergePendingEditDraft(current, item.copy(text = ComposerContextDisplay.forDraft(item.text)), MAX_COMPOSER_ATTACHMENTS) ?: run { refused = if (current.holdsAnotherQuote(item)) ThreadNotice.EDIT_QUOTE else ThreadNotice.EDIT_FILES; current } }
+            refused?.let { showFeedback(say(it)); return@runReservedAction null }
             try { handleActionResult(withContext(NonCancellable) { coreClient.cancelOutboxItem(threadId, outboxId).also { removed = it == CoreActionResult.Accepted } }) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Throwable) { showFeedback(say(ThreadNotice.EDIT_FAILED)) }
-            finally { if (!removed) store.mutate(threadId) { c -> if (c.draftRevision == merged.draftRevision) c.copy(draftText = before!!.draftText, attachments = before!!.attachments, draftRevision = c.draftRevision + 1) else c } }
+            finally { if (!removed) store.mutate(threadId) { c -> if (c.draftRevision == merged.draftRevision) c.copy(draftText = before!!.draftText, attachments = before!!.attachments, quote = before!!.quote, draftRevision = c.draftRevision + 1) else c } }
             null
         }
     }

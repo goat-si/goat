@@ -90,6 +90,8 @@ data class InboxQueueItem(
     val detail: String? = null,
     val routing: InboxRouting = InboxRouting(),
     val approvalOptions: List<InboxApprovalOption>? = null,
+    /** The end of the text may be missing, so [approvalOptions] has nothing that allows it. */
+    val isTextCut: Boolean = false,
     val approvalAppName: String? = null,
     val approvalReason: String? = null,
     val approvalRequestKind: InboxApprovalRequestKind? = null,

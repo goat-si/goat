@@ -32,6 +32,13 @@ internal fun List<InboxApprovalOption>.answerable(facts: InboxFacts): List<Inbox
     return filter { inboxActionOf(it.decision) in actions }
 }
 
+/** What is left to answer when the text may be cut: nobody may allow what is not on screen. */
+internal fun List<InboxApprovalOption>.withoutAllowing(): List<InboxApprovalOption> =
+    filter { it.decision == "decline" || it.decision == "cancel" }.ifEmpty { listOf(InboxApprovalOption("decline", "Decline")) }
+
+/** A question of the list as the cards of a thread know it. */
+internal fun InboxQuestion.asAsked() = UserInputQuestion(id, "", text, options.map { UserInputOption(it.label, it.value) }, multiSelect)
+
 /** The process that asked has ended, so no answer reaches it any more. */
 internal val InboxOpenRequest.hasEnded: Boolean
     get() = listOfNotNull(JSONObject(openedJson), itemJson?.let(::JSONObject)).any { it.responseCapability() != RequestResponseCapability.LIVE }
@@ -50,11 +57,13 @@ internal fun InboxOpenRequest.fill(card: InboxQueueItem, heldTexts: List<String>
         InboxKind.APPROVAL -> {
             val body = (item ?: line).approvalDetails(requestId, context.ifEmpty { prompt.ifEmpty { summary } })
             // As on a card of the phone's own computer, what is asked for shows beside the explanation.
-            val reason = listOf(body.reason.orEmpty(), prompt).filter { it.isNotBlank() && it != body.detail }.distinct().joinToString("\n\n").ifEmpty { null }
+            val asked = if (item == null && context.isNotEmpty()) askedBeside(line.raw("summary"), line.raw("context")) else null
+            val reason = listOf(body.reason.orEmpty(), asked.orEmpty(), prompt).filter { it.isNotBlank() && it != body.detail }.distinct().joinToString("\n\n").ifEmpty { null }
             shown.copy(
                 detail = body.detail, approvalReason = reason, approvalOptions = body.offered().answerable(facts),
                 approvalAppName = body.computerUseApp?.let { "Computer use: ${it}" } ?: body.appName?.ifBlank { null } ?: card.approvalAppName,
                 approvalRequestKind = InboxApprovalRequestKind.valueOf(body.kind.name),
+                isTextCut = isApprovalTextCut(line.raw("summary"), line.raw("context"), item?.raw("prompt").orEmpty()),
             )
         }
         InboxKind.QUESTION -> shown.copy(questions = questions(line))
@@ -136,5 +145,6 @@ private fun JSONObject.decisionOptions(): List<InboxDecisionOption> {
     }
 }
 
-private fun JSONObject.text(key: String): String = if (isNull(key)) "" else optString(key, "").trim()
+private fun JSONObject.raw(key: String): String = if (isNull(key)) "" else optString(key, "")
+private fun JSONObject.text(key: String): String = raw(key).trim()
 private val WHITESPACE = Regex("\\s+")

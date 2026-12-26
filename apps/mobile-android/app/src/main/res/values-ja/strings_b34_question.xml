@@ -12,4 +12,7 @@
     <string name="b34_question_dismissed">回答せずに終了</string>
     <string name="b34_question_declined">拒否済み</string>
     <string name="b34_questions_answered">質問に回答</string>
+    <string name="b34_approval_cut">この内容は一部しか表示されていない可能性があります。リクエスト全体が表示されると承認できます。</string>
+    <string name="b34_approval_load">リクエスト全体を読み込む</string>
+    <string name="b34_approval_load_failed">リクエスト全体を読み込めませんでした。コンピュータで開いて確認してください。</string>
 </resources>

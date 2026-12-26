@@ -93,7 +93,12 @@ impl ThreadFacts {
                 let from = input
                     .sender_thread_id
                     .iter()
-                    .chain(input.source.iter().map(|source| &source.thread_id));
+                    .chain(input.source.iter().map(|source| &source.thread_id))
+                    .chain(input.quoted_message.iter().filter_map(|quote| {
+                        // Thread ids of another machine say nothing about this one's threads.
+                        let here = quote.source_machine_id.is_none();
+                        quote.source_thread_id.as_ref().filter(|_| here)
+                    }));
                 self.received
                     .extend(from.map(|thread| (line.seq, at.clone(), thread.clone())));
             }

@@ -47,12 +47,12 @@ async function rate(): Promise<number> {
   return ((asked() - before) * 1000) / (performance.now() - from);
 }
 
-it("draws a list face at most 30 times a second and a hero face more often", async () => {
+it("draws both list and hero faces at most 30 times a second (Audit #4 P0-6)", async () => {
   await start({ ...HERO, size: 40 });
   expect(await rate()).toBeLessThan(34);
   motor.stop();
   await start(HERO);
-  expect(await rate()).toBeGreaterThan(36);
+  expect(await rate()).toBeLessThan(34);
 });
 
 it("asks for no frame while the engine rests, and wakes for an input", async () => {
@@ -61,7 +61,7 @@ it("asks for no frame while the engine rests, and wakes for an input", async () 
   await rests(timers);
   expect(await askedIn(30)).toBe(0);
   motor.input(["tap"]);
-  expect(await askedIn(20)).toBeGreaterThan(5);
+  expect(await askedIn(30)).toBeGreaterThan(5);
 });
 
 it("draws a resting face again when the browser gives its canvas back, and asks for no frame", async () => {
@@ -91,7 +91,7 @@ it("asks for no frame while it is paused, not even for an input, and goes on aft
   motor.input(["tap"]);
   expect(await askedIn(20)).toBe(0);
   motor.pause(false);
-  expect(await askedIn(20)).toBeGreaterThan(5);
+  expect(await askedIn(30)).toBeGreaterThan(5);
   motor.stop();
   expect(await askedIn(20)).toBe(0);
 });
@@ -99,7 +99,7 @@ it("asks for no frame while it is paused, not even for an input, and goes on aft
 it("leaves no frame and no timer when it stops in the middle of a spin", async () => {
   await start({ ...HERO, state: "idle" });
   motor.input(["play", "spin"]);
-  expect(await askedIn(20)).toBeGreaterThan(5);
+  expect(await askedIn(30)).toBeGreaterThan(5);
   const timers = vi.spyOn(globalThis, "setTimeout");
   motor.stop();
   expect(await askedIn(20)).toBe(0);

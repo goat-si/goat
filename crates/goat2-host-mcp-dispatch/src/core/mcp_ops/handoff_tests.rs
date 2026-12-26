@@ -2441,6 +2441,67 @@ async fn long_cell_output_keeps_both_ends_and_a_full_access_agent_gets_the_file(
     assert!(heard[0]["log"].as_str().unwrap().contains("lines left out"));
 }
 
+/// An app engine that is busy for another thread does not hold up a finished cell, and the answer says
+/// where the cell's time went.
+#[tokio::test]
+async fn a_busy_engine_does_not_hold_up_a_finished_cell_and_the_time_adds_up() {
+    use crate::screen::app_port::{
+        AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply,
+    };
+    struct Busy;
+    #[async_trait::async_trait]
+    impl AppEngine for Busy {
+        async fn readiness(&self, _: &ThreadId) -> AppReadiness {
+            AppReadiness::Ready
+        }
+        async fn note_cell_shown(&self, _: &ThreadId, _: &serde_json::Value) {
+            std::future::pending().await
+        }
+        async fn call(
+            &self,
+            _: AppCallCtx,
+            _: AppMethod,
+            _: serde_json::Value,
+        ) -> Result<AppReply, AppError> {
+            unreachable!("the cell calls no app")
+        }
+    }
+    crate::screen::test_support::ensure_helper();
+    let (_dir, host, thread, caller) =
+        test_host_in_mode(Some(Arc::new(Busy)), RuntimeMode::FullAccess);
+    let request = serde_json::from_value(serde_json::json!({ "code": "return 7" })).unwrap();
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        host.mcp().screen_run(&caller, request, true),
+    )
+    .await
+    .expect("the finished cell waited for the engine");
+    let SurfaceResult::Ok { value, .. } = answer else {
+        panic!("the cell did not answer")
+    };
+    assert_eq!(value["value"], 7);
+    let part = |key: &str| value["timing"][key].as_u64().expect(key);
+    assert!(part("finishMs") >= 1000, "{}", value["timing"]);
+    let sum: u64 = ["slotMs", "startMs", "laneMs", "runMs", "finishMs"]
+        .into_iter()
+        .map(part)
+        .sum();
+    let stored = host
+        .store()
+        .read_after(&thread, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|line| match line.event {
+            LogEvent::ItemCompleted(done) => match done.item.body {
+                goat2_contracts::TurnItemBody::ScreenCell { duration_ms, .. } => Some(duration_ms),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the stored cell");
+    assert_eq!(sum, stored, "{}", value["timing"]);
+}
+
 /// A saved answer goes into the thread's folder, and only for an agent that may read it there.
 #[tokio::test]
 async fn a_saved_answer_is_for_a_full_access_agent_only() {

@@ -101,6 +101,7 @@ internal fun ThreadPendingRequestSlot(
                         closed = feed.approvalClosed,
                         compact = bothPresent,
                         onRespond = { decision -> controller.respondToApproval(approval.requestId, decision) },
+                        onLoadWhole = { controller.loadWholeApproval(approval.requestId) },
                     )
                 }
             }

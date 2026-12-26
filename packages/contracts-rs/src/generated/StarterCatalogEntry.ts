@@ -2,10 +2,29 @@
 import type { ConnectorAuthMode } from "./ConnectorAuthMode.ts";
 import type { ConnectorCatalogCategory } from "./ConnectorCatalogCategory.ts";
 import type { ConnectorTier } from "./ConnectorTier.ts";
+import type { ConnectorTopic } from "./ConnectorTopic.ts";
+import type { ConnectorUnavailableReason } from "./ConnectorUnavailableReason.ts";
 import type { DeclarativeRecipeKind } from "./DeclarativeRecipeKind.ts";
 import type { StarterCatalogAvailability } from "./StarterCatalogAvailability.ts";
 
 /**
  * Builtin Wave 1 starter catalog entry.
  */
-export type StarterCatalogEntry = { id: string, displayName: string, category: ConnectorCatalogCategory, tier: ConnectorTier, availability: StarterCatalogAvailability, authMode: ConnectorAuthMode, requiresAppRegistration: boolean, description: string, defaultUrl?: string, transport: string, oauthSupported: boolean, byoClientIdSupported: boolean, requiresDraftToSendApproval: boolean, macosOnly: boolean, guidanceNote?: string, channelPlatform?: string, phase2RecipeKind?: DeclarativeRecipeKind, };
+export type StarterCatalogEntry = { id: string, displayName: string, category: ConnectorCatalogCategory, tier: ConnectorTier, availability: StarterCatalogAvailability, authMode: ConnectorAuthMode, requiresAppRegistration: boolean, description: string, defaultUrl?: string, transport: string, oauthSupported: boolean, byoClientIdSupported: boolean, requiresDraftToSendApproval: boolean, macosOnly: boolean, guidanceNote?: string, channelPlatform?: string, phase2RecipeKind?: DeclarativeRecipeKind,
+/**
+ * Absent from a host before this field. Clients then list the entry under All only.
+ */
+topic?: ConnectorTopic,
+/**
+ * The host's short list of entries to introduce first.
+ */
+featured?: boolean,
+/**
+ * Set when the entry cannot be connected yet. The host refuses to install it.
+ */
+unavailableReason?: ConnectorUnavailableReason,
+/**
+ * This host signs in with GOAT's own approved OAuth client, so the person needs none even when
+ * `requires_app_registration` is set. Absent means no.
+ */
+managedOauthClient?: boolean, };

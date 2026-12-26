@@ -3,7 +3,10 @@ import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandResult } from "../../host/wire.ts";
-import type { HostClient } from "../../host/client.ts";
+import { HostClient } from "../../host/client.ts";
+import { HostProvider } from "../../host/HostProvider.tsx";
+import { memoryStorage } from "../../host/outbox.ts";
+import { OfflineTransport } from "../../host/transport.ts";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
 import { TeamRoutinesPanel, type TeamRoutinesPanelProps } from "./TeamRoutinesPanel.tsx";
 import {
@@ -379,6 +382,93 @@ describe("TeamRoutinesPanel", () => {
       ],
     });
     expect(container.querySelector("[data-team-routine-builder]")).toBeNull();
+  });
+
+  it("opens a half-written team routine again after the page was left, until it is canceled", async () => {
+    const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+    const show = async (open: boolean) => {
+      act(() => root?.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>{open
+        ? <TeamRoutinesPanel catalog={catalogWith()} routines={[]} bots={[]} locale="en" onCreateScheduledRoutine={async () => ({ ok: true })} onToggleEnabled={async () => ({ ok: true })} onRunNow={async () => ({ ok: true })} onDeleteScheduledRoutine={async () => ({ ok: true })} />
+        : null}</HostProvider>));
+      await settle();
+    };
+    root = createRoot(container);
+    await show(true);
+    await click(button("New team routine"));
+    change(field("Routine name"), "Release Review");
+    await click(button("Add step"));
+    change(field<HTMLTextAreaElement>("Step instructions", container.querySelectorAll("[data-team-builder-step]")[1]!), "Review the release");
+    await show(false);
+    await show(true);
+    expect(field("Routine name").value).toBe("Release Review");
+    expect(field<HTMLTextAreaElement>("Step instructions", container.querySelectorAll("[data-team-builder-step]")[1]!).value).toBe("Review the release");
+    await click(button("Cancel"));
+    await show(false);
+    await show(true);
+    expect(container.querySelector("[data-team-routine-builder]")).toBeNull();
+    client.close();
+  });
+
+  it("keeps what was written after a team routine was sent", async () => {
+    const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+    let done = () => {};
+    const show = async (open: boolean) => {
+      act(() => root?.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>{open
+        ? <TeamRoutinesPanel catalog={catalogWith()} routines={[]} bots={[]} locale="en" onCreateScheduledRoutine={() => new Promise((resolve) => { done = () => resolve({ ok: true }); })} onToggleEnabled={async () => ({ ok: true })} onRunNow={async () => ({ ok: true })} onDeleteScheduledRoutine={async () => ({ ok: true })} />
+        : null}</HostProvider>));
+      await settle();
+    };
+    root = createRoot(container);
+    await show(true);
+    await click(button("New team routine"));
+    change(field("Routine name"), "First");
+    change(field<HTMLTextAreaElement>("Step instructions"), "Do it");
+    await submitBuilder();
+    await show(false);
+    await show(true);
+    change(field("Routine name"), "Second");
+    done();
+    await settle();
+    expect(field("Routine name").value).toBe("Second");
+    client.close();
+  });
+
+  it("does not read the list of routines again for every letter typed into the builder", async () => {
+    const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+    let passes = 0;
+    const routines = new Proxy([routine()], { get(target, key, receiver) { if (key === Symbol.iterator) passes += 1; return Reflect.get(target, key, receiver) as unknown; } });
+    root = createRoot(container);
+    act(() => root?.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><TeamRoutinesPanel catalog={catalogWith()} routines={routines} bots={[]} locale="en" onCreateScheduledRoutine={async () => ({ ok: true })} onToggleEnabled={async () => ({ ok: true })} onRunNow={async () => ({ ok: true })} onDeleteScheduledRoutine={async () => ({ ok: true })} /></HostProvider>));
+    await settle();
+    await click(button("New team routine"));
+    const before = passes;
+    for (const text of ["R", "Re", "Rel"]) change(field("Routine name"), text);
+    expect(field("Routine name").value).toBe("Rel");
+    expect(passes - before).toBe(0);
+    client.close();
+  });
+
+  it("shows that a step's bot is gone and saves nothing for it until the person chooses", async () => {
+    const onCreate = vi.fn(async (_input: CreateRoutineInput) => ({ ok: true as const }));
+    const show = (bots: TeamRoutinesPanelProps["bots"]) => act(() => root?.render(<TeamRoutinesPanel catalog={catalogWith()} routines={[]} bots={bots} locale="en" onCreateScheduledRoutine={onCreate} onToggleEnabled={async () => ({ ok: true })} onRunNow={async () => ({ ok: true })} onDeleteScheduledRoutine={async () => ({ ok: true })} />));
+    const qa = { botId: "bot-qa", name: "QA Bot", threadId: "thread-qa" };
+    root = createRoot(container);
+    show([qa]);
+    await settle();
+    await click(button("New team routine"));
+    change(field("Routine name"), "Release Review");
+    change(field<HTMLTextAreaElement>("Step instructions"), "Review the release");
+    change(field("Assigned bot"), "bot-qa");
+    show([]);
+    const chosen = () => field<HTMLSelectElement>("Assigned bot").selectedOptions[0]?.textContent;
+    expect(chosen()).toContain("Unavailable");
+    await submitBuilder();
+    expect(onCreate).not.toHaveBeenCalled();
+    expect(container.querySelector("[data-team-routine-builder] [role=alert]")?.textContent).toContain("bot");
+    show([qa]);
+    expect(chosen()).toBe("QA Bot");
+    await submitBuilder();
+    expect(parseInlineTeamRoutinePrompt(onCreate.mock.calls[0]![0].prompt)).toMatchObject({ steps: [{ botId: "bot-qa" }] });
   });
 
   it("rejects a missing name, invalid step data, and duplicate step ids", async () => {

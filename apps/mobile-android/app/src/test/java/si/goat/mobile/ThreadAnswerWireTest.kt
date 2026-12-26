@@ -178,7 +178,7 @@ class ThreadAnswerWireTest {
             val copied = mutableListOf<String>()
             val actions = ThreadFeedActions(
                 onToggleRunFold = {}, onToggleWorkGroup = {}, onToggleWorkRow = { _, _ -> }, onCopy = { copied += it }, onRetryLoad = null,
-                onRetryPending = {}, onCancelPending = {}, onEditPending = {}, onFork = null, onOpenThread = null, onQuoteReply = {},
+                onRetryPending = {}, onCancelPending = {}, onEditPending = {}, onFork = null, onOpenThread = null, onQuoteReply = { _, _, _ -> },
             )
             val screen = Beta25TestScreen {
                 GoatNativeTheme {
@@ -372,6 +372,25 @@ class ThreadAnswerWireTest {
     @Test
     fun theSameAnswerFromElsewhereCountsAsMine() {
         assertEquals(CoreActionResult.Accepted to "b", answeredElsewhere("b") { error("no reply") })
+    }
+
+    /** The computer took mine while its log had another one already. What the log says is what counts. */
+    @Test
+    fun theAnswerInTheLogStaysWhenMineIsTaken() {
+        assertEquals("n", answeredElsewhere("n") { true to "{}" }.second)
+    }
+
+    /** The id of an item is not the id of a request, and the computer would file the answer nowhere. */
+    @Test
+    fun nothingIsSentWhileOnlyTheItemIsHere() {
+        page.put(line(2, "run.started").put("runId", "run-1").put("inputIds", JSONArray()))
+        val item = JSONObject().put("id", "item-1").put("requestId", "codex:3:item-1").put("type", "user_input_request").put("questions", JSONArray().put(question("track", options("Beta" to "b"))))
+        page.put(line(3, "item.completed").put("runId", "run-1").put("item", item))
+        val client = client()
+        val shown = client.observeThread(thread).value!!.openQuestions().single()
+        assertTrue(shown.isItemOnly)
+        assertTrue(runBlocking { client.submitUserInput(thread, shown.requestId, mapOf("track" to listOf("b"))) } is CoreActionResult.Rejected)
+        assertTrue(bridge.sentRpcs.none { it.method == "resolve_request" })
     }
 
     /** Until the request is here nobody can take an answer. What was chosen meanwhile stays. */

@@ -12,4 +12,7 @@
     <string name="b34_question_dismissed">답하지 않고 닫음</string>
     <string name="b34_question_declined">거절함</string>
     <string name="b34_questions_answered">질문에 답변함</string>
+    <string name="b34_approval_cut">내용이 일부만 보일 수 있어요. 요청 전체를 확인한 뒤에 승인할 수 있어요.</string>
+    <string name="b34_approval_load">요청 전체 불러오기</string>
+    <string name="b34_approval_load_failed">전체 요청을 불러오지 못했어요. 컴퓨터에서 열어 확인하세요.</string>
 </resources>

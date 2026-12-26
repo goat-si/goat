@@ -32,6 +32,7 @@ import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
 import si.goat.mobile.features.threads.detail.parseCompactionTurnItem
 import si.goat.mobile.features.threads.detail.parseWireInputIntent
+import si.goat.mobile.features.threads.hasLeftOutText
 import si.goat.mobile.features.threads.questionDetails
 import si.goat.mobile.features.threads.responseCapability
 
@@ -203,7 +204,9 @@ internal object LiveGoatCoreClientItemParser {
                         approval = InlineApprovalPayload(
                             approvalId = reqId, title = "Approval requested", command = prompt,
                             riskLabel = item.optNonNullString("requestKind").ifBlank { "Review required" },
-                            decisionState = InlineDecisionState.PENDING, request = item.approvalDetails(reqId, prompt),
+                            decisionState = InlineDecisionState.PENDING,
+                            request = item.approvalDetails(reqId, prompt).let { if (hasLeftOutText(prompt)) it.copy(isItemShortened = true, isTextCut = true) else it },
+                            itemId = id, isItemOnly = id !in hostRequestIdByItemId,
                         ),
                         runId = runId, createdAtEpochMs = tsMs,
                     )
@@ -229,7 +232,7 @@ internal object LiveGoatCoreClientItemParser {
             else -> null
         }
         val interrupted = item.optNonNullString("status").trim().lowercase() in setOf("interrupted", "cancelled")
-        return parsed?.copy(seq = itemSeq, wasInterrupted = interrupted)
+        return parsed?.copy(seq = itemSeq, wasInterrupted = interrupted, hostMessageId = if (parsed.isMessage) item.hostId("messageId", "id") else null)
     }
 
     private fun parseUserMessageItem(
@@ -243,7 +246,7 @@ internal object LiveGoatCoreClientItemParser {
         runStartMsById: Map<String, Long>,
     ): ThreadFeedItem? {
         val msgId = item.optNonNullString("messageId").trim().ifEmpty { id }
-        val text = item.optNonNullString("text")
+        val text = QuotedReplies.withoutPromptBlock(item.optNonNullString("text"))
         val files = item.messageAttachments()
         val attribution = ThreadRequestWireParser.resolveUserAttribution(item, msgId, text)
         val isStandingInstructionsLaunch = StandingInstructionsParser.split(text).block != null &&
@@ -292,9 +295,14 @@ internal object LiveGoatCoreClientItemParser {
                 body = text, timestampLabel = timestampLabel, runId = runId, createdAtEpochMs = tsMs,
                 readAtEpochMs = resolveUserReadAtMs(item, msgId, id, runId, readAtMsByInputId, runStartMsById),
                 intent = parseWireInputIntent(item.optNonNullString("inputIntent")),
-            )
+            ).withQuote(QuotedReplies.of(item) ?: LoggedQuotes.of(msgId) ?: LoggedQuotes.of(id))
         }
     }
+
+    private val ThreadFeedItem.isMessage: Boolean get() = kind == ThreadMessageKind.USER || kind == ThreadMessageKind.ASSISTANT
+
+    /** The first of [keys] the line has. An id this phone makes up for a row is not one the computer knows. */
+    private fun JSONObject.hostId(vararg keys: String): String? = keys.firstNotNullOfOrNull { optNonNullString(it).trim().ifEmpty { null } }
 
     private fun parseTodoListItem(
         item: JSONObject,
@@ -548,7 +556,10 @@ internal object LiveGoatCoreClientItemParser {
                 ?: if (nonHumanInput) flatAttribution?.agentSenderLabel else null,
             deliverySenderThreadId = flatSenderThr.takeIf { nonHumanInput && it.isNotEmpty() },
             recordedSenderThreadId = flatSenderThr.takeIf { nonHumanInput && it.isNotEmpty() },
-        )
+        ).let { row ->
+            val named = if (row.isMessage) row.copy(hostMessageId = obj.hostId("inputId", "messageId", "id", "itemId")) else row
+            if (kind == ThreadMessageKind.USER) named.withQuote(QuotedReplies.of(obj)) else named
+        }
     }
 
     fun extractAskOptions(arr: JSONArray?): List<String> =

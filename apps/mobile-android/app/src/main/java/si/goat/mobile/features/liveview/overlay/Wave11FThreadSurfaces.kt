@@ -50,6 +50,7 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.rpc.ThreadItemIds
 import si.goat.mobile.designsystem.components.GoatMenu
 import si.goat.mobile.designsystem.components.GoatMenuAction
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -400,7 +401,7 @@ fun BoxScope.Wave11FFeedOverlays(
             },
             onClose = surfaces::closeFind,
             placeholder = FIND_THREAD_PLACEHOLDER.resolve(),
-            startEntryId = surfaces.findStartEntryId,
+            startEntryId = surfaces.findStartEntryId?.let { ThreadItemIds.rowOf(HostScopedThreadId.parse(surfaces.scopedThreadKey).threadId, it) },
             initialQuery = surfaces.findQuery,
             openId = surfaces.findOpenId,
             onQueryChange = surfaces::updateFindQuery,

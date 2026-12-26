@@ -1531,6 +1531,7 @@ async fn a_draft_thread_gets_its_worktree_from_its_first_message() {
         workspace_strategy: ws,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     };
     let ws = || {
         Some(strategy(
@@ -1607,6 +1608,7 @@ async fn a_draft_thread_gets_its_worktree_from_its_first_message() {
             workspace_strategy: ws(),
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap_err();
@@ -1670,6 +1672,7 @@ async fn a_first_send_refused_after_its_workspace_was_recorded_can_be_sent_again
         workspace_strategy: w,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     };
     // send_input refuses a message over 64 KB after the workspace was recorded.
     let first = t
@@ -1686,6 +1689,7 @@ async fn a_first_send_refused_after_its_workspace_was_recorded_can_be_sent_again
             workspace_strategy: ws(worktree.clone()),
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await;
     assert!(
@@ -2167,6 +2171,7 @@ async fn create_cache_write_failure_preserves_saved_launch_across_host_restart()
             machine: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();

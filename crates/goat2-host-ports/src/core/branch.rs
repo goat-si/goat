@@ -617,6 +617,7 @@ pub fn validate_rewind_request_input_size(req: &RewindBranchReq) -> Result<(), &
         sender_thread_id: None,
         creation_source: Some(goat2_contracts::CreationSource::Web),
         model_override: None,
+        quoted_message: req.quoted_message.clone(),
     });
     if serde_json::to_vec(&ev).map_or(true, |b| {
         b.len() > goat2_contracts::limits::BLOB_THRESHOLD_BYTES
@@ -682,6 +683,10 @@ pub struct RewindBranchReq {
     pub context_records: Vec<goat2_contracts::ComposerContextRecord>,
     pub restore_checkpoint_turn: Option<u32>,
     pub expected_plan_hash: Option<String>,
+    /// The message `new_text` replaces, when the client named it.
+    pub edited_input_id: Option<InputId>,
+    /// Its quote, which the new text keeps; the actor fills it in before the size check.
+    pub quoted_message: Option<Box<goat2_contracts::QuotedMessage>>,
     /// The remote caller's live authority (a phone or a peer), read again before files and the log
     /// are written. None for a person at this machine.
     pub authority: Option<goat2_host_mesh::caller_authority::CallerAuthority>,
@@ -757,6 +762,7 @@ pub fn build_rewind_events(
             sender_thread_id: None,
             creation_source: Some(goat2_contracts::CreationSource::Web),
             model_override: None,
+            quoted_message: req.quoted_message,
         }));
         id
     });

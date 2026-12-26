@@ -13,6 +13,8 @@ import si.goat.mobile.core.media.LiveAttachmentUpload
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.core.rpc.QuotedReplies
+import si.goat.mobile.core.rpc.currentQuote
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport.withRoute
 import si.goat.mobile.features.bots.chat.GoatBotDraftAttachment
 import si.goat.mobile.features.bots.chat.GoatBotFollowUpBridge
@@ -152,6 +154,7 @@ internal object LiveGoatBotSendAndProactive {
             null
         }
         val ctxRecords = context?.contextRecords?.takeIf { it.length() > 0 }
+        val quote = currentQuote()
         val isRouted = context?.isRouted == true
         if (rawTid == null && isRouted) {
             return M4CResult.Failure(M4CServiceError.ValidationFailed("Cannot address another bot before this bot session is ready."))
@@ -160,12 +163,14 @@ internal object LiveGoatBotSendAndProactive {
         val params = if (rawTid != null) {
             JSONObject().put("threadId", rawTid).put("text", trimmed).put("mode", mode.wireInputMode)
                 .apply {
+                    QuotedReplies.outgoing(quote, trimmed)?.let { put(QuotedReplies.FIELD, it) }
                     if (encodedAttachments != null) put("attachments", encodedAttachments)
                     if (ctxRecords != null) put("contextRecords", ctxRecords)
                 }
                 .withRoute(route, runtime, includeExpectedPoolOwner = true)
         } else {
-            JSONObject().put("kind", "bot").put("botId", botKey).put("text", trimmed)
+            // A new thread has no field for a quote.
+            JSONObject().put("kind", "bot").put("botId", botKey).put("text", QuotedReplies.written(quote, trimmed))
                 .apply {
                     if (encodedAttachments != null) put("attachments", encodedAttachments)
                     if (ctxRecords != null) put("contextRecords", ctxRecords)
@@ -200,7 +205,7 @@ internal object LiveGoatBotSendAndProactive {
                 // A message to another bot is logged in that bot's chat, so no row here would ever be confirmed.
                 if (!isRouted && (trimmed.isNotEmpty() || userAttachments.isNotEmpty())) {
                     synchronized(optimisticMessages) {
-                        optimisticMessages.add(OptimisticBotMessage(cid, serverInputId, trimmed, runtime.clockMs(), userAttachments))
+                        optimisticMessages.add(OptimisticBotMessage(cid, serverInputId, trimmed, runtime.clockMs(), userAttachments, quote.takeUnless { QuotedReplies.isCommand(trimmed) }))
                     }
                 }
                 M4CResult.Success(buildResult())

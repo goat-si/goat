@@ -1,6 +1,7 @@
 {
   "cua.approvalDock.allowOnce": "한 번 허용",
   "cua.approvalDock.alwaysAllow": "항상 허용",
+  "cua.approvalDock.appDetail": "GOAT가 이 대화에서 {app} 화면을 읽고 조작하려고 해요. 한 번 허용은 이번 실행에만, 항상 허용은 철회할 때까지 적용돼요.",
   "cua.approvalDock.bringToFrontSubcopy": "작업을 이어가기 위해 창을 앞으로 가져옴",
   "cua.approvalDock.deny": "거부",
   "cua.approvalDock.foregroundSubcopy": "작업하는 동안 창을 앞으로 가져오거나 커서를 움직일 수 있어요",

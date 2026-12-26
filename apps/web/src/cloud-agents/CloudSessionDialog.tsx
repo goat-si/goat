@@ -22,6 +22,7 @@ import { useCloudRead } from "./cloudReads.ts";
 import { keepCloudSession, readCloudSessions, subscribeCloudSessions } from "./cloudSessions.ts";
 import { limitCents } from "./cloudSpawn.ts";
 import { capabilitiesOf, findAccount } from "./cloudTargets.ts";
+import { keptPlace, unlessChanged, useKeptText } from "../ui-state/keptText.ts";
 import "../i18n/groups/cloudAgents.ts";
 
 const STEP_LABEL: Readonly<Record<CloudStep, WebTranslationKey>> = {
@@ -69,7 +70,7 @@ export function CloudSessionDialog({ client, id, machine }: { readonly client: H
   const [busy, setBusy] = useState<string | null>(null);
   // undefined: nothing was pressed yet, so a first read that failed shows.
   const [pressed, setPressed] = useState<CloudFailure | null | undefined>(undefined);
-  const [text, setText] = useState("");
+  const [text = "", setText] = useKeptText<string>(keptPlace("cloud-message", machine?.nodeId, id));
   const [limit, setLimit] = useState("");
   const [stopping, setStopping] = useState(false);
 
@@ -117,7 +118,7 @@ export function CloudSessionDialog({ client, id, machine }: { readonly client: H
   const cents = limitCents(limit);
   const higher = typeof cents === "number" && cents > (session.maxCostCents ?? 0);
   const page = pageUrl(session.url);
-  const send = async () => { if (await act({ kind: "send", text, ...(wakes ? { allowWake: true } : {}) })) setText(""); };
+  const send = async () => { if (await act({ kind: "send", text, ...(wakes ? { allowWake: true } : {}) })) setText(unlessChanged(text)); };
   const press = (step: CloudStep) => {
     if (step === "stop") setStopping(true);
     else if (step !== "raiseBudgetAndResume") void act({ kind: step });

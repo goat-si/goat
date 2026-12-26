@@ -242,19 +242,11 @@ pub async fn forget_stale_entry_for_path(
     let target_dotgit = worktree_path.join(".git");
     for entry in entries.flatten() {
         let admin_dir = entry.path();
-        if !admin_dir.is_dir() {
-            continue;
-        }
-        let Ok(pointer) = std::fs::read_to_string(admin_dir.join("gitdir")) else {
-            continue;
-        };
-        let pointed = normalize(&admin_dir.join(pointer.trim()));
-        if same_real_path(&pointed, &target_dotgit) {
-            if admin_dir.join("locked").exists() {
-                continue;
-            }
-            let _ = std::fs::remove_dir_all(&admin_dir);
-        }
+        // One that cannot be read, is locked or belongs to another worktree stays.
+        let _ =
+            crate::worktree::admin_entry::remove(&worktrees_admin, &entry.file_name(), |pointer| {
+                same_real_path(&normalize(&admin_dir.join(pointer)), &target_dotgit)
+            });
     }
     Ok(())
 }

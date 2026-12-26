@@ -6,7 +6,7 @@ use std::sync::{Arc, Barrier, Mutex};
 
 use goat2_contracts::{RuntimeMode, RuntimeModeKnown};
 use goat2_engine_api::vault_fence::{
-    FenceDecision, FenceScope, FolderList, HostFence, VaultFenceSupport,
+    FenceDecision, FenceScope, FolderList, HostFence, HostFolder, VaultFenceSupport,
 };
 
 use super::super::fence::Able;
@@ -425,4 +425,128 @@ fn the_names_of_the_data_folders_are_those_the_fence_hides() {
         RuntimeMode::from(RuntimeModeKnown::FullAccess),
         *session("t1").mode
     );
+}
+
+/// Neither an agent nor GOAT on its behalf opens what lies in the folder of a helper that ran before the fence.
+#[test]
+fn the_folder_of_a_helper_is_hidden_by_every_policy_and_from_goats_own_tools() {
+    let mut host = Host::new();
+    host.env.host_folders = super::super::HostEnv::of_this_process().host_folders;
+    let helper = HostFolder::new("g2p-").unwrap();
+    let path = helper.path().to_path_buf();
+    let fence = host.fence();
+    let hides = || {
+        let policy = policy_of(&fence, &session("t1"));
+        [policy.hidden_sockets, fence.folders().private].map(|list| list.contains(&path))
+    };
+    assert_eq!(hides(), [true, true]);
+    assert!(
+        !fence
+            .folders()
+            .worktrees
+            .iter()
+            .any(|dir| dir.starts_with(&path))
+    );
+    drop(helper);
+    assert_eq!(hides(), [false, false]);
+}
+
+/// An agent can keep GOAT from finding its own installation, for example with the permissions of a folder above it.
+#[test]
+fn files_are_refused_while_the_fence_cannot_say_what_it_protects() {
+    use goat2_host_kit::fenced_files::FencedFiles;
+
+    let host = Host::new();
+    let fence = host.fence();
+    let (work, apps) = (host.home.join("work"), host.home.join("apps"));
+    std::fs::create_dir_all(&work).unwrap();
+    assert!(
+        FencedFiles::new(fence.folders())
+            .unwrap()
+            .folder(&work)
+            .is_ok()
+    );
+    std::fs::rename(&apps, host.home.join("elsewhere")).unwrap();
+    assert!(fence.folders().is_incomplete);
+    assert!(FencedFiles::new(fence.folders()).is_err());
+    std::fs::rename(host.home.join("elsewhere"), &apps).unwrap();
+    assert!(FencedFiles::new(fence.folders()).is_ok());
+}
+
+/// Before the host started again, agents may have changed programs and then made the fence fail.
+#[test]
+fn a_fence_that_fails_now_still_looks_at_programs_that_run_without_it() {
+    let host = Host::new();
+    host.answers(Err("unsupported"));
+    let fence = host.fence();
+    let planted = host.home.join("bin/op");
+    file(&planted, "planted");
+    assert!(matches!(
+        fence.decide(FenceScope::Startup),
+        FenceDecision::Refuse(_)
+    ));
+    assert!(fence.holds_back());
+    let start = fence.unfenced_start(&planted, &[], None);
+    assert!(!matches!(start, Ok(None)), "{start:?}");
+}
+
+#[test]
+fn an_installation_that_cannot_be_looked_at_is_no_missing_launcher() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let host = Host::new();
+    let fence = host.fence();
+    let apps = host.home.join("apps");
+    let open = |mode| std::fs::set_permissions(&apps, std::fs::Permissions::from_mode(mode));
+    open(0o000).unwrap();
+    let can_look = host.install.metadata().is_ok();
+    let start = fence.decide(FenceScope::Startup);
+    open(0o755).unwrap();
+    if !can_look {
+        assert!(matches!(start, FenceDecision::Refuse(_)), "{start:?}");
+    }
+    assert!(matches!(
+        fence.decide(FenceScope::Startup),
+        FenceDecision::Fenced(_)
+    ));
+}
+
+/// A person's own services start at sign-in without the fence.
+#[test]
+fn the_folder_of_services_is_protected_where_the_person_put_it() {
+    let mut host = Host::new();
+    let config = host.home.join("my-config");
+    host.env.config_home = Some(config.clone());
+    let units = config.join("systemd/user");
+    std::fs::create_dir_all(&units).unwrap();
+    assert!(host.fence().folders().read_only.contains(&units));
+    // Something else at that place, or a setting that names no folder, is in nobody's way.
+    std::fs::remove_dir_all(&config).unwrap();
+    file(&config.join("systemd"), "a file");
+    assert!(matches!(
+        host.fence().decide(FenceScope::Startup),
+        FenceDecision::Fenced(_)
+    ));
+    host.env.config_home = Some("/dev/null".into());
+    assert!(matches!(
+        host.fence().decide(FenceScope::Startup),
+        FenceDecision::Fenced(_)
+    ));
+}
+
+/// An update replaces the files of a host that still runs.
+#[test]
+fn a_launcher_that_was_there_is_not_missing_later() {
+    let host = Host::new();
+    host.answers(Err("unsupported"));
+    let fence = host.fence();
+    assert!(matches!(
+        fence.decide(FenceScope::Startup),
+        FenceDecision::Refuse(_)
+    ));
+    std::fs::remove_file(host.install.join("goat2-sandbox-exec")).unwrap();
+    assert!(matches!(
+        fence.decide(FenceScope::Startup),
+        FenceDecision::Refuse(_)
+    ));
 }

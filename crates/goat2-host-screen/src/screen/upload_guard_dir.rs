@@ -7,6 +7,7 @@
 //! (apps/desktop/src/preview/automation/UploadDirectoryGuard.ts).
 
 use super::{StagedUpload, is_sensitive_upload_path, open_under_canonical_root, sanitize_basename};
+use goat2_engine_api::vault_fence::HostFolder;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{Read as _, Write as _};
@@ -58,41 +59,25 @@ impl Drop for HeldBytes {
 /// RAII handle for a private (`0700` on Unix) upload staging directory.
 /// Automatically removes the staged file(s) when the owning tab closes or drops.
 pub(crate) struct StagedUploadDir {
-    path: PathBuf,
+    #[allow(dead_code)] // reason: read by its own Drop
+    folder: HostFolder,
     /// What a staged directory holds of the process-wide limit; given back on drop.
     #[allow(dead_code)] // reason: read by its own Drop
     held: HeldBytes,
 }
 
-impl Drop for StagedUploadDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
 impl StagedUploadDir {
-    pub(super) fn new(path: PathBuf) -> Self {
+    pub(super) fn new(folder: HostFolder) -> Self {
         Self {
-            path,
+            folder,
             held: HeldBytes::default(),
         }
     }
 }
 
 /// A new private (`0700` on Unix) folder for staged uploads.
-pub(super) fn new_staging_dir() -> Result<PathBuf, &'static str> {
-    let path = std::env::temp_dir().join(format!("goat2-up-{}", crate::util::new_id("s")));
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt as _;
-        builder.mode(0o700);
-    }
-    builder
-        .create(&path)
-        .map_err(|_| "failed to create upload staging dir")?;
-    Ok(path)
+pub(super) fn new_staging_dir() -> Result<HostFolder, &'static str> {
+    HostFolder::new("goat2-up-").map_err(|_| "failed to create upload staging dir")
 }
 
 fn is_plain_directory(path: &Path) -> bool {
@@ -125,7 +110,8 @@ pub(super) fn stage_directory(
 ) -> Result<StagedUpload, &'static str> {
     let leaf = segments.last().ok_or("upload directory has no name")?;
     let staging = new_staging_dir()?;
-    let staged_root = fs::canonicalize(&staging).map_err(|_| "staging canonicalize failed")?;
+    let staged_root =
+        fs::canonicalize(staging.path()).map_err(|_| "staging canonicalize failed")?;
     let mut guard = StagedUploadDir::new(staging);
     let target = staged_root.join(staged_name(leaf)?);
     fs::create_dir(&target).map_err(|_| "failed to create staged directory")?;

@@ -628,6 +628,7 @@ impl Actor {
             request_hash: input.request_hash,
             starts_run,
             model_override: input.model_override.clone(),
+            quoted_message: input.quoted_message.clone(),
         };
         if accepted.kind == Some(InputKind::MergeBack)
             && (input.target_boundary.is_none()
@@ -955,6 +956,7 @@ impl Actor {
             attachments: input.attachments,
             context_records: input.context_records,
             model_override: input.model_override,
+            quoted_message: input.quoted_message,
         };
         let mut run_id = None;
         match mode {
