@@ -147,12 +147,14 @@ class ThreadsListV2ViewModelTest {
         assertTrue(priorityHeader.canMarkAllRead)
 
         previewVm.markAllPriorityRead()
+        // Unread-only thread-fleet-sync leaves Priority, which is then empty. The pinned thread-m3b (APPROVAL) stands in
+        // Pinned at the top all along and keeps its status.
         val afterMarkAll = previewVm.uiState.value.listItems
-            .filterIsInstance<ThreadListV2Entry.PriorityHeader>()
-            .single()
-        // thread-m3b stays in Priority (APPROVAL), while unread-only thread-fleet-sync leaves Priority.
-        assertEquals(listOf("thread-m3b"), afterMarkAll.rowThreadIds)
-        assertFalse(afterMarkAll.canMarkAllRead)
+        assertTrue(afterMarkAll.none { it is ThreadListV2Entry.PriorityHeader })
+        assertEquals(ThreadListV2Entry.PinnedHeader(), afterMarkAll.first())
+        val pinnedRow = afterMarkAll.filterIsInstance<ThreadListV2Entry.ThreadRow>().single { it.thread.id == "thread-m3b" }
+        assertTrue(pinnedRow.isPinned)
+        assertEquals(ThreadListStatus.APPROVAL, pinnedRow.status)
 
         // Unbound client does NOT implement ThreadsListClient -> hasPrioritySeam is false.
         val unboundVm = ThreadsViewModel(coreClient = UnboundGoatCoreClient(), scope = backgroundScope)

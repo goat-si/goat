@@ -273,7 +273,8 @@ class Beta23ThreadsTopCollapseParityTest {
         screen(client(waiting, idle)).use { screen ->
             sendGroups(group("g1", "Release train"))
             screen.settle()
-            val order = listOf("Priority (1)", "Needs a yes", "Release train", "Loose end")
+            // Pinned stands at the very top (beta feedback 2026-12-26), the groups after Pinned and Priority.
+            val order = listOf("Pinned", "Loose end", "Priority (1)", "Needs a yes", "Release train")
             assertEquals(order, order.sortedBy { screen.boundsOf(it).top })
             assertFalse("${screen.texts()}", "New group" in screen.texts())
         }

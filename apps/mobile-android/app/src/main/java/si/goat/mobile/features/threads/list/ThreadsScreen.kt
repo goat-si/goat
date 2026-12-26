@@ -588,6 +588,10 @@ fun ThreadsScreen(
                                     },
                                 )
 
+                                is ThreadListV2Entry.PinnedHeader -> GoatListSectionHeader(
+                                    label = stringResource(R.string.threads_pinned),
+                                )
+
                                 is ThreadListV2Entry.PriorityHeader -> ThreadListV2PriorityHeader(
                                     entry = entry,
                                     onMarkAllRead = {

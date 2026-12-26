@@ -114,8 +114,8 @@ internal data class ArrangeThreadsRows(
 
 /**
  * The pinned threads of every machine in list order, and the threads that can be pinned (iOS `ArrangeThreadsModel`).
- * Threads relayed from another machine stay out (RN `ThreadArrangementSheet.tsx:198`), and snoozed and settled ones
- * are placed by their shelf.
+ * Threads relayed from another machine stay out (RN `ThreadArrangementSheet.tsx:198`), and snoozed ones and settled
+ * unpinned ones are placed by their shelf. A settled pinned thread stays in Pinned, as the list shows it.
  */
 internal fun arrangeThreadsRows(
     threads: List<ThreadSummary>,
@@ -130,7 +130,7 @@ internal fun arrangeThreadsRows(
         val metadata = metadataByThreadId[thread.id]
         !thread.isArchived && thread.id !in hidden && metadata?.isRemoteMachine != true && metadata?.isSideChat != true &&
             (showBotThreads || metadata?.isBotSession != true) && !isSubagentExcludedFromThreadsList(metadata) &&
-            !isThreadSnoozed(thread, metadata, nowEpochMs) && !isThreadSettled(thread, metadata)
+            !isThreadSnoozed(thread, metadata, nowEpochMs) && (thread.isPinned || !isThreadSettled(thread, metadata))
     }
     fun canOperate(thread: ThreadSummary) =
         metadataByThreadId[thread.id]?.withHostAccess(access.accessFor(thread.environmentId))?.canOperate != false
