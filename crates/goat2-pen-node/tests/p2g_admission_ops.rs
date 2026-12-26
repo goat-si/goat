@@ -12,6 +12,7 @@
 mod common;
 
 use std::io::{BufRead as _, BufReader, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -159,14 +160,37 @@ async fn admission_ops_answer_as_go_does_on_an_unbound_mesh() {
         .prefix("p2g-rs-")
         .tempdir_in("/tmp")
         .unwrap();
-    let _godaemon = GoDaemon::start(
-        &bin,
-        g.path(),
-        &["--name", "t3node", "--relay", RELAY, "--owner", "T3 Owner"],
-    );
+    let recording = std::env::var_os("PEN_GO_RECORD").is_some();
+    if recording {
+        let seed: serde_json::Value =
+            serde_json::from_str(include_str!("go_recorded/p2b_membership.json")).unwrap();
+        std::fs::create_dir_all(g.path().join("pen")).unwrap();
+        std::fs::set_permissions(g.path().join("pen"), std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        for (name, contents) in seed["home"].as_object().unwrap() {
+            let path = g.path().join("pen").join(name);
+            std::fs::write(&path, contents.as_str().unwrap()).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+    let args: &[&str] = if recording {
+        &["--name", "t3node", "--relay", RELAY]
+    } else {
+        &["--name", "t3node", "--relay", RELAY, "--owner", "T3 Owner"]
+    };
+    let _godaemon = GoDaemon::start(&bin, g.path(), args);
     std::fs::create_dir_all(r.path().join("pen")).unwrap();
+    let mut recorded_home = serde_json::Map::new();
     for f in ["channel", "identity.json", "config.json", "mesh.json"] {
         std::fs::copy(g.path().join("pen").join(f), r.path().join("pen").join(f)).unwrap();
+        if recording {
+            recorded_home.insert(
+                f.to_owned(),
+                std::fs::read_to_string(g.path().join("pen").join(f))
+                    .unwrap()
+                    .into(),
+            );
+        }
     }
     let home =
         Home::open_dir_with(ChannelTag::Release, &r.path().join("pen"), Some(r.path())).unwrap();
@@ -218,6 +242,7 @@ async fn admission_ops_answer_as_go_does_on_an_unbound_mesh() {
         r#"{"op":"account.pending.watch"}"#.into(),
     ];
     let mut answers = Vec::new();
+    let mut normalized = Vec::new();
     for line in &lines {
         let line = format!("{line}\n");
         let (go, rs) = (
@@ -225,6 +250,7 @@ async fn admission_ops_answer_as_go_does_on_an_unbound_mesh() {
             call_verified(&rsock, line.as_bytes()).await,
         );
         assert_eq!(mask(&rs, "pid"), mask(&go, "pid"), "{line}");
+        normalized.push(mask(&go, "pid"));
         answers.push(String::from_utf8(go).unwrap());
     }
     // what was compared: real answers
@@ -245,5 +271,12 @@ async fn admission_ops_answer_as_go_does_on_an_unbound_mesh() {
     assert_eq!(answers[14], "{\"error\":\"login-bind needs an account\"}\n");
     assert_eq!(answers[15], "{\"error\":\"remote_self_lockout_blocked\"}\n");
     assert_eq!(answers[17], "{\"requests\":[],\"t\":\"account-pending\"}\n");
+    if recording {
+        let result =
+            serde_json::json!({"home": recorded_home, "lines": lines, "answers": normalized});
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/go_recorded/p2g_admission_ops.json");
+        std::fs::write(path, serde_json::to_vec_pretty(&result).unwrap()).unwrap();
+    }
     drop(task);
 }
