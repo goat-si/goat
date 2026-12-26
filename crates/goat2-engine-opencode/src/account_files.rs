@@ -190,8 +190,10 @@ impl Settings<'_> {
 
     /// `text` is None when it is no text. `folder` is the one it lies in, when it is a file.
     fn add(&mut self, text: Option<String>, folder: Option<&Path>) {
-        let text = text.and_then(|text| self.filled_in(&text, folder));
-        let text = text.map(|text| without_comments(text.trim_start_matches('\u{feff}')));
+        let text = text.and_then(|text| {
+            let text = self.filled_in(text.trim_start_matches('\u{feff}'), folder)?;
+            Some(without_comments(&text))
+        });
         match text {
             Some(text) if text.trim().is_empty() => {}
             // The error of the parser can quote the file, which can hold keys.
@@ -209,7 +211,7 @@ impl Settings<'_> {
         let text = replaced(text, "{env:", |name, _| {
             let value = variable(self.target, name).unwrap_or_default();
             let value = value.into_string().ok()?;
-            if goat2_secret_redaction::is_secret_name(name) {
+            if goat2_secret_redaction::is_secret_name(name) && !is_there(&value) {
                 return Some(String::new());
             }
             path_or_nothing(&value)
@@ -235,29 +237,40 @@ impl Settings<'_> {
     }
 }
 
-/// What a variable or a file adds to the settings. Most hold a key or a text for the model. No part of those may get into a list
-/// of paths, so of what has a `/` only a path to something that is there is kept. None for what could be one all the same.
-fn path_or_nothing(value: &str) -> Option<String> {
-    let is_path = Path::new(value).is_absolute();
-    if !value.contains('/') || (is_path && Path::new(value).exists()) {
-        Some(value.to_owned())
-    } else if is_path && !value.contains('\n') {
-        None
-    } else {
-        Some(String::new())
-    }
+/// The full path of something that exists.
+fn is_there(value: &str) -> bool {
+    Path::new(value).is_absolute() && Path::new(value).exists()
 }
 
-/// `value` with the names that [files_in_settings] knows: variables are not commands, and headers hold only keys.
+/// What a variable or a file adds to the settings. Most hold a key or a text for the model. No part of those may get into a list
+/// of paths, so of what has a `/` only a path to something that is there is kept. None when another path could be in it: the
+/// list is not complete then.
+fn path_or_nothing(value: &str) -> Option<String> {
+    if !value.contains('/') || is_there(value) {
+        return Some(value.to_owned());
+    }
+    let mut words = value.split(|letter: char| letter.is_whitespace() || letter == '=');
+    let is_path = |word: &str| word.starts_with(['/', '~', '$']);
+    // No command has more than one line.
+    (value.contains('\n') || !words.any(is_path)).then(String::new)
+}
+
+/// `value` with the names that [files_in_settings] knows: the variables of a server are not commands, and headers hold only
+/// keys. A server can have one of these names itself.
 fn for_commands(value: Value) -> Value {
     match value {
-        Value::Object(all) => (all.into_iter())
-            .filter(|(name, _)| name != "headers")
-            .map(|(name, value)| match &*name {
-                "environment" => ("env".to_owned(), value),
-                _ => (name, for_commands(value)),
-            })
-            .collect(),
+        Value::Object(all) => {
+            let is_server = ["command", "type", "url"]
+                .iter()
+                .any(|name| all.get(*name).is_some_and(|value| !value.is_object()));
+            (all.into_iter())
+                .filter(|(name, _)| !is_server || name != "headers")
+                .map(|(name, value)| match &*name {
+                    "environment" if is_server => ("env".to_owned(), value),
+                    _ => (name, for_commands(value)),
+                })
+                .collect()
+        }
         Value::Array(all) => all.into_iter().map(for_commands).collect(),
         value => value,
     }
@@ -644,17 +657,17 @@ mod tests {
             ),
             (r#"{"command": ["tool", "--key={env:BASE}"]}"#, true, vec![]),
             (
-                r#"{"headers": {"Authorization": "Bearer {env:PLAIN}"}}"#,
+                r#"{"url": "u", "headers": {"Authorization": "Bearer {env:PLAIN}"}}"#,
                 false,
                 vec![],
             ),
             (
-                r#"{"headers": {"Authorization": "Bearer /private+four/x"}}"#,
+                r#"{"url": "u", "headers": {"Authorization": "Bearer /private+four/x"}}"#,
                 true,
                 vec![],
             ),
             (
-                r#"{"environment": {"TOKEN": "/private+five/x"}}"#,
+                r#"{"command": ["tool"], "environment": {"TOKEN": "/private+five/x"}}"#,
                 true,
                 vec![],
             ),
@@ -672,10 +685,61 @@ mod tests {
         }
         let script = person.write("tools/load.js", "");
         let loads = format!(
-            r#"{{"environment": {{"NODE_OPTIONS": "-r {}"}}}}"#,
+            r#"{{"type": "local", "environment": {{"NODE_OPTIONS": "-r {}"}}}}"#,
             script.display()
         );
         assert_eq!(settings(&loads).settings, [script]);
+    }
+
+    /// Such a value is not looked into, because it could be a key. So the list must not say that it is complete.
+    #[test]
+    fn a_value_that_could_name_a_script_leaves_the_list_open() {
+        let person = Person::new();
+        let script = person.write("tools/run.sh", "");
+        let at = script.to_str().unwrap();
+        let ask = |name: &str, value: &str| {
+            let command = format!(r#"{{"mcp": {{"a": {{"command": ["sh", "{{env:{name}}}"]}}}}}}"#);
+            person
+                .ask(&[("OPENCODE_CONFIG_CONTENT", &command), (name, value)])
+                .unwrap()
+        };
+        for value in [
+            &format!("node {at}"),
+            &format!("--require={at}"),
+            "~/run.sh",
+            "$HOME/run.sh",
+        ] {
+            let files = ask("RUN", value);
+            assert!(
+                files.settings.is_empty() && files.settings_unknown.is_some(),
+                "{value}"
+            );
+        }
+        for value in ["https://example.test/x", "ab/cd+ef==", "openai/gpt-5"] {
+            assert_eq!(ask("RUN", value).settings_unknown, None, "{value}");
+        }
+        assert_eq!(ask("ASK_TOKEN", at).settings, [script]);
+    }
+
+    #[test]
+    fn a_server_may_be_called_like_one_of_its_settings() {
+        let person = Person::new();
+        let [one, two] = ["one.sh", "two.sh"].map(|name| person.write(name, ""));
+        let content = format!(
+            r#"{{"mcp": {{"headers": {{"command": [{one:?}]}}, "environment": {{"command": [{two:?}]}}}}}}"#
+        );
+        let files = person
+            .ask(&[("OPENCODE_CONFIG_CONTENT", &content)])
+            .unwrap();
+        assert_eq!(files.settings, [one, two]);
+    }
+
+    #[test]
+    fn a_mark_before_a_comment_changes_nothing() {
+        let person = Person::new();
+        let own = person.write("own.json", "\u{feff}// {file:/not/there}\n{}");
+        let files = person.ask(&[("OPENCODE_CONFIG", own.to_str().unwrap())]);
+        assert_eq!(files.unwrap().settings_unknown, None);
     }
 
     #[test]
