@@ -107,6 +107,8 @@ struct ScreenTabEmulationFields {
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
     offline: Option<bool>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+    java_script_enabled: Option<bool>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
     latency_ms: Option<u32>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
     reset: Option<bool>,
@@ -134,6 +136,10 @@ pub struct ScreenTabEmulation {
     pub offline: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub java_script_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     #[schemars(with = "u32", range(max = 10000))]
     pub latency_ms: Option<u32>,
     /// Only true, and only alone.
@@ -158,6 +164,7 @@ impl ScreenTabEmulation {
             || value.color_scheme.is_some()
             || value.reduced_motion.is_some()
             || value.offline.is_some()
+            || value.java_script_enabled.is_some()
             || value.latency_ms.is_some();
         let reset_ok = match value.reset {
             None => others,
@@ -181,6 +188,7 @@ impl<'de> Deserialize<'de> for ScreenTabEmulation {
             color_scheme: f.color_scheme,
             reduced_motion: f.reduced_motion,
             offline: f.offline,
+            java_script_enabled: f.java_script_enabled,
             latency_ms: f.latency_ms,
             reset: f.reset,
         })

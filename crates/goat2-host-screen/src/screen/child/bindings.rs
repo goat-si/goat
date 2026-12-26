@@ -70,6 +70,8 @@ pub(in crate::screen) struct Bindings {
     /// Tabs the current cell emulated (latest ref per tab), and whether that can change how the
     /// page is laid out; reset when the cell ends.
     pub(in crate::screen) emulated_tabs: Vec<(goat2_contracts::screen_relay::ScreenTabRef, bool)>,
+    /// Failed script resets must be retried before the next cell can use the tab.
+    pub(in crate::screen) script_overrides: std::collections::HashSet<String>,
     /// Tabs the current cell routed (latest ref per tab); every route is cleared when the cell ends.
     pub(in crate::screen) routed_tabs: Vec<goat2_contracts::screen_relay::ScreenTabRef>,
 }
