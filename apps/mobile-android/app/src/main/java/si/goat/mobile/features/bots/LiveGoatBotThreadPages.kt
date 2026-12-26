@@ -139,6 +139,8 @@ internal class LiveGoatBotThreadPages(
             .put("threadId", rawTid)
             .put("before", MAX_SAFE_WIRE_INTEGER)
             .put("limit", PAGE_LIMIT)
+            // Without a budget the host sends all 100 lines however long they are, and over 8 MiB it sends none (payload_too_large).
+            .put("maxBytes", PAGE_MAX_BYTES)
             .withRoute(route, runtime, includeExpectedPoolOwner = false)
         // On a slow link the answer comes behind everything already queued, so frames that still arrive mean it is on its way.
         val patience = RpcPatience(MAX_WAIT_MS) {
@@ -228,6 +230,9 @@ internal class LiveGoatBotThreadPages(
     private companion object {
         const val MAX_SAFE_WIRE_INTEGER: Long = 9_007_199_254_740_991L
         const val PAGE_LIMIT = 100
+
+        /** The newest page's bytes. A host older than read_page.maxBytes ignores it (goat2-contracts client_frame_thread_reads.rs). */
+        const val PAGE_MAX_BYTES = 512 * 1024
         const val MAX_WAIT_MS = 60_000L
         const val RECEIVING_WINDOW_MS = 10_000L
     }
