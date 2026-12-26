@@ -12,7 +12,7 @@ use goat2_engine_acp::disposable::DisposableOwner;
 use goat2_engine_api::{EngineError, SessionHistory, SessionRemoval, SessionRemoved};
 use std::collections::HashMap;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -115,36 +115,51 @@ fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     matches!((a.created(), b.created()), (Ok(a), Ok(b)) if a == b) && a.len() == b.len()
 }
 
+/// Open the `meta.json` in `folder`, never through a link or waiting for a pipe.
+#[cfg(unix)]
+fn open_meta(folder: &Path) -> Option<fs::File> {
+    use goat2_engine_api::tool_media::anchored;
+    let folder = anchored::open_root(&folder.canonicalize().ok()?).ok()?;
+    anchored::open_file_at(&folder, "meta.json").ok()
+}
+
+#[cfg(not(unix))]
+fn open_meta(folder: &Path) -> Option<fs::File> {
+    let file = folder.join("meta.json");
+    let meta = fs::symlink_metadata(&file).ok()?;
+    let plain = meta.is_file() && !goat2_engine_api::private_fs::is_link_or_reparse_point(&meta);
+    plain.then(|| fs::File::open(&file).ok()).flatten()
+}
+
 /// The folder Cursor made the session at `path` for (`cwd` in its `meta.json`).
 fn session_cwd(path: &Path) -> Option<PathBuf> {
-    let file = path.join("meta.json");
-    let meta = fs::symlink_metadata(&file).ok()?;
-    if !meta.is_file() || meta.len() > MAX_META_BYTES {
+    let file = open_meta(path)?;
+    if !file.metadata().ok()?.is_file() {
         return None;
     }
-    let meta: serde_json::Value = serde_json::from_slice(&fs::read(&file).ok()?).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_META_BYTES).read_to_end(&mut bytes).ok()?;
+    // A longer file was cut and is no JSON any more.
+    let meta: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     meta.get("cwd")?.as_str().map(PathBuf::from)
 }
 
-/// Remove `parent/name`, both real folders, when it is `own`.
+/// Remove `parent/name`, both real folders, when it is `own`: asked first where it is, so that nobody
+/// else's folder is moved, and again of the very folder that is then deleted.
 fn remove_folder(parent: &Path, name: &str, own: impl Fn(&Path) -> bool) -> io::Result<()> {
     let path = parent.join(name);
-    if !is_real_dir(parent) || !is_real_dir(&path) {
+    if !is_real_dir(parent) || !is_real_dir(&path) || !own(&path) {
         return Ok(());
     }
-    let checked = fs::symlink_metadata(&path)?;
-    if !own(&path) {
-        return Ok(());
-    }
-    remove_checked(&path, &checked)
+    remove_checked(&path, own)
 }
 
-/// Delete the folder at `path`, `checked` before, under a name nobody opens. Anything else that took
-/// its place since then goes back. Links inside it are removed, not followed.
-fn remove_checked(path: &Path, checked: &fs::Metadata) -> io::Result<()> {
+/// Delete the folder at `path` under a name nobody opens, when it still is the `right` one there.
+/// Anything else goes back. Links inside it are removed, not followed.
+fn remove_checked(path: &Path, right: impl Fn(&Path) -> bool) -> io::Result<()> {
     let aside = path.with_file_name(format!(".goat2-removed-{}", uuid::Uuid::new_v4().simple()));
     fs::rename(path, &aside)?;
-    if is_real_dir(&aside) && same_file(checked, &fs::symlink_metadata(&aside)?) {
+    if is_real_dir(&aside) && right(&aside) {
         fs::remove_dir_all(&aside)
     } else {
         fs::rename(&aside, path)
@@ -229,7 +244,8 @@ pub(crate) fn remove(
     if !within_one_run {
         return Ok(SessionRemoved::NotComparable);
     }
-    remove_checked(&path, &checked).map_err(failed)?;
+    let same = |now: &Path| fs::symlink_metadata(now).is_ok_and(|now| same_file(&checked, &now));
+    remove_checked(&path, same).map_err(failed)?;
     Ok(SessionRemoved::Removed {
         databases: Vec::new(),
     })
@@ -376,11 +392,49 @@ mod tests {
         fs::rename(&path, dir.path().join("moved")).unwrap();
         fs::create_dir(&path).unwrap();
         fs::write(path.join("store.db"), "another session").unwrap();
-        remove_checked(&path, &checked).unwrap();
+        let same =
+            |now: &Path| fs::symlink_metadata(now).is_ok_and(|now| same_file(&checked, &now));
+        remove_checked(&path, same).unwrap();
         assert_eq!(
             fs::read_to_string(path.join("store.db")).unwrap(),
             "another session"
         );
+    }
+
+    /// Another folder stands in for the session while its owner is read, and is gone right after.
+    #[test]
+    fn the_folder_that_is_deleted_is_the_one_whose_owner_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let mine = dir.path().join("mine");
+        let (_, path) = session(dir.path(), Path::new("/theirs"));
+        let first = std::cell::Cell::new(true);
+        remove_folder(path.parent().unwrap(), ID, |path| {
+            first.replace(false) || session_cwd(path).is_some_and(|cwd| cwd == mine)
+        })
+        .unwrap();
+        assert!(path.join("store.db").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_plain_small_meta_file_names_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = Path::new("/w");
+        let (_, path) = session(dir.path(), cwd);
+        let meta = path.join("meta.json");
+        assert_eq!(session_cwd(&path).as_deref(), Some(cwd));
+        let elsewhere = dir.path().join("meta");
+        fs::rename(&meta, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &meta).unwrap();
+        assert_eq!(session_cwd(&path), None, "a link");
+        fs::remove_file(&meta).unwrap();
+        let long = "x".repeat(usize::try_from(MAX_META_BYTES).unwrap());
+        fs::write(
+            &meta,
+            serde_json::json!({"cwd": cwd, "title": long}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(session_cwd(&path), None, "too long");
     }
 
     #[test]
