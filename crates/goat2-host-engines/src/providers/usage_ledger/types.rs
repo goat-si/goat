@@ -768,7 +768,20 @@ impl UsageLedgerConfig {
             .unwrap_or_else(|| self.home_dir.join(".pi").join("agent").join("sessions"))
     }
 
-    /// Effective directory scanned for OMO session history.
+    /// Every directory scanned for OMO session history: [Self::effective_omo_dir], then ~/.omo/sessions, where
+    /// older versions kept it. Once when both are the same folder.
+    pub fn effective_omo_dirs(&self) -> Vec<PathBuf> {
+        let real = |dir: &PathBuf| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+        let current = self.effective_omo_dir();
+        let older = self.home_dir.join(".omo").join("sessions");
+        if real(&current) == real(&older) {
+            vec![current]
+        } else {
+            vec![current, older]
+        }
+    }
+
+    /// The directory OMO keeps its session history in now.
     pub fn effective_omo_dir(&self) -> PathBuf {
         self.omo_sessions_dir
             .clone()
@@ -869,6 +882,7 @@ impl UsageLedgerConfig {
             .and_then(|dir| path(&dir))
             .unwrap_or_else(|| home.join(".omo").join("agent"));
             let session_dir = get("OMO_CODING_AGENT_SESSION_DIR")
+                .or_else(|| get("SENPI_CODING_AGENT_SESSION_DIR"))
                 .or_else(|| omo_settings_session_dir(&agent_dir));
             self.omo_sessions_dir = Some(
                 session_dir

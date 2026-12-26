@@ -13,6 +13,9 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+/// Where the OmO app for macOS keeps the CLI it ships, one folder per CPU.
+const OMO_APP_RUNTIME: &str = "/Applications/OmO.app/Contents/Resources/omo-runtime";
+
 /// Reads one environment variable.
 pub type Var<'a> = &'a dyn Fn(&str) -> Option<OsString>;
 
@@ -209,6 +212,17 @@ pub fn posix_dirs(home: Option<&Path>, macos: bool, var: Var<'_>) -> Vec<PathBuf
         "/home/linuxbrew/.linuxbrew/bin"
     }));
     dirs.push(PathBuf::from("/usr/local/bin"));
+    if macos {
+        // The build this CPU runs first: the other one does not start on an Intel Mac.
+        let builds = if cfg!(target_arch = "x86_64") {
+            ["darwin-x64", "darwin-arm64"]
+        } else {
+            ["darwin-arm64", "darwin-x64"]
+        };
+        for build in builds {
+            dirs.push(Path::new(OMO_APP_RUNTIME).join(build));
+        }
+    }
     dirs.0
 }
 

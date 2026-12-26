@@ -29,7 +29,7 @@ export const PROVIDER_DRIVER_RUNTIME_MODES: Readonly<Record<string, ReadonlyArra
   grok: ["approval-required", "auto", "full-access"],
   fx: ["approval-required", "auto", "full-access"],
   pi: ["approval-required", "auto-accept-edits", "full-access"],
-  omo: ["approval-required", "auto-accept-edits", "full-access"],
+  omo: ALL_MODES,
   mhc: ["approval-required", "auto-accept-edits", "full-access"],
   muse: ["approval-required", "full-access"],
   cursorCloud: ["full-access"],

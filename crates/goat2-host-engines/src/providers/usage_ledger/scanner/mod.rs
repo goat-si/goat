@@ -219,15 +219,18 @@ pub(crate) fn scan_all_with_hooks_dir_cache_and_cancel(
     if is_cancelled(cancel) {
         return Err(ScanCancelled);
     }
-    let omo_ok = discover_jsonl_files(
-        &config.effective_omo_dir(),
-        UsageProvider::Omo,
-        config.max_dir_depth,
-        &mut seen_keys,
-        &mut discovered,
-        dir_cache.as_deref_mut(),
-        cancel,
-    );
+    let mut omo_ok = true;
+    for dir in config.effective_omo_dirs() {
+        omo_ok &= discover_jsonl_files(
+            &dir,
+            UsageProvider::Omo,
+            config.max_dir_depth,
+            &mut seen_keys,
+            &mut discovered,
+            dir_cache.as_deref_mut(),
+            cancel,
+        );
+    }
     if is_cancelled(cancel) {
         return Err(ScanCancelled);
     }

@@ -101,7 +101,7 @@
   "providers.driver.grok.blurb": "xAI のコーディングエージェントです。Grok のログインを使います。",
   "providers.driver.mhc.blurb": "OmO と設定を共有するネイティブのコーディングエージェント mhc を実行します。",
   "providers.driver.muse.blurb": "Meta のコーディングエージェントです。ベータ版。",
-  "providers.driver.omo.blurb": "Pi 上で、ヘルパーエージェントのチームと一緒に実行します。",
+  "providers.driver.omo.blurb": "ヘルパーエージェントのチームと一緒に作業するコーディングエージェントです。",
   "providers.driver.opencode.blurb": "さまざまなプロバイダーのモデルを実行できるオープンソースのエージェントです。",
   "providers.driver.pi.blurb": "Pi で設定したモデルを実行する、ミニマルなエージェントです。",
   "providers.envVar.invalidName": "使えるのは英字、数字、アンダースコアだけです。数字で始めることはできません。",

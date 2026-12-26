@@ -905,6 +905,7 @@ fn the_starting_label_names_the_provider() {
         (Some("claudeAgent"), None, "Starting Claude"),
         (Some("codex"), Some("Work"), "Starting Codex"),
         (Some("muse"), None, "Starting Muse Code"),
+        (Some("omo"), None, "Starting OmO"),
         (Some("acpRegistry"), Some(" My Agent "), "Starting My Agent"),
         (Some("acpRegistry"), None, "Starting"),
         (Some("acpRegistry"), Some("  "), "Starting"),

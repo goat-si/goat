@@ -28,6 +28,16 @@ pub(crate) fn npm_package(recipe: &Recipe) -> Option<&'static str> {
     }
 }
 
+/// The npm package that `driver`'s CLI was installed from before its recipe used the vendor's installer.
+pub(super) fn earlier_npm_package(driver: &str) -> Option<&'static str> {
+    (driver == "omo").then_some("omo-ai")
+}
+
+/// The npm package a copy of `recipe`'s CLI on this machine may be from, whatever installs it now.
+pub(crate) fn known_npm_package(recipe: &Recipe) -> Option<&'static str> {
+    npm_package(recipe).or_else(|| earlier_npm_package(recipe.driver))
+}
+
 /// The PATH an installer runs with: this host's, then the folders node and npm are usually in. On Windows the
 /// host first takes over what the registry's PATH gained since it started, so Node.js installed a moment ago is
 /// found, and so is the CLI by the check that follows.
