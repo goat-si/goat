@@ -145,6 +145,12 @@ data class InlineAskPayload(
     /** The computer sent no question, only a summary. */
     val isSummaryOnly: Boolean = false,
     val multiSelect: Boolean = false,
+    /** What the agent explains. */
+    val context: String = "",
+    /** [question] and [context], each once. Blank when the question is all there is. */
+    val wholeText: String = "",
+    /** The end of the question may be missing. The person is told, and can answer all the same. */
+    val isTextCut: Boolean = false,
 )
 
 enum class AttachmentKind(val label: String) {

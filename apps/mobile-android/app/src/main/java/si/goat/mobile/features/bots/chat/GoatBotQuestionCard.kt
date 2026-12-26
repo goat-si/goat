@@ -89,6 +89,7 @@ internal fun GoatBotQuestionCard(
             AnsweredRow(GoatBotQuestionCopy.choiceLetter(entry.options.size).takeIf { entry.form == null && entry.isOwnAnswer }, customAnswered, null)
         } else {
             if (!entry.isAwaited) Text(stringResource(R.string.b23t_input_process_gone), style = MaterialTheme.typography.bodyMedium, color = GoatTheme.colors.foregroundMuted)
+            if (entry.isTextCut) Text(stringResource(R.string.b34_question_cut), style = MaterialTheme.typography.bodyMedium, color = GoatTheme.colors.warning)
             Column(Modifier.fillMaxWidth().selectableGroup()) {
                 entry.options.forEachIndexed { index, option ->
                     ChoiceRow(

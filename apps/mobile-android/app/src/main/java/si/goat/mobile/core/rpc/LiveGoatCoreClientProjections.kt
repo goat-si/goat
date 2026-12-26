@@ -36,7 +36,9 @@ import si.goat.mobile.features.threads.ThreadFeedInputIntent
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.askedBeside
+import si.goat.mobile.features.threads.contextBeside
 import si.goat.mobile.features.threads.isApprovalTextCut
+import si.goat.mobile.features.threads.isAskCut
 import si.goat.mobile.features.threads.mayBeCutSummary
 
 internal data class ParsedThreadPage(
@@ -337,9 +339,14 @@ internal object LiveGoatCoreClientProjections {
             source = source, rawKind = rawKind, threadTitle = fromThreadTitle,
             firstQuestionId = parsedQuestions.firstOrNull()?.id ?: firstQuestion?.trimmed("id"),
             options = options, optionConsequences = optionConsequences, recommended = obj.trimmed("recommended"),
-            questions = parsedQuestions, approvalOptions = approvalOptions,
+            questions = parsedQuestions, questionContext = contextBeside(parsedQuestions.map { it.text }, obj.trimmed("context").orEmpty()).takeIf { parsedQuestions.isNotEmpty() },
+            approvalOptions = approvalOptions,
             approvalRequestKind = approvalRequestKind, approvalReason = approvalObj?.trimmed("prompt") ?: askedInTheTitle(obj).takeIf { kind == InboxItemKind.APPROVAL },
-            isTextCut = kind == InboxItemKind.APPROVAL && isListedTextCut(obj, approvalObj),
+            isTextCut = when (kind) {
+                InboxItemKind.APPROVAL -> isListedTextCut(obj, approvalObj)
+                InboxItemKind.QUESTION, InboxItemKind.DECISION -> isAskCut(obj.optString("title"), if (obj.isNull("context")) "" else obj.optString("context"), parsedQuestions.isNotEmpty())
+                else -> false
+            },
             routing = InboxRouting(fromObj?.trimmed("parentThreadTitle"), escalationObj?.trimmed("by"), escalationObj?.trimmed("reason")),
             handoffKind = handoffKind, handoffLocation = handoffObj?.trimmed("location"),
             secretKind = secretKind, secretPlaceholder = secretObj?.trimmed("placeholder"),

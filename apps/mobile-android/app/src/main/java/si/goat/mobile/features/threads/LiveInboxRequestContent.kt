@@ -66,8 +66,9 @@ internal fun InboxOpenRequest.fill(card: InboxQueueItem, heldTexts: List<String>
                 isTextCut = isApprovalTextCut(line.raw("summary"), line.raw("context"), item?.raw("prompt").orEmpty()),
             )
         }
-        InboxKind.QUESTION -> shown.copy(questions = questions(line))
+        InboxKind.QUESTION -> shown.copy(questions = questions(line), isTextCut = isAskCut(line.raw("summary"), line.raw("context"), askedQuestions().isNotEmpty()), questionContext = askedQuestions().takeIf { it.isNotEmpty() }?.let { asked -> contextBeside(asked.map { it.question }, context) })
         InboxKind.DECISION -> shown.copy(
+            isTextCut = isAskCut(line.raw("summary"), line.raw("context"), hasQuestions = false),
             decisionOptions = line.decisionOptions().ifEmpty { card.decisionOptions }, decisionRecommended = line.text("recommended").ifEmpty { card.decisionRecommended },
         )
         InboxKind.RESEND -> shown.copy(
@@ -125,7 +126,7 @@ internal fun InboxOpenRequest.askedQuestions(): List<UserInputQuestion> =
 private fun InboxOpenRequest.questions(line: JSONObject): List<InboxQuestion> {
     val asked = askedQuestions()
     if (asked.isEmpty()) {
-        val words = listOf(line.text("summary"), line.text("context")).filter { it.isNotEmpty() }.distinct().joinToString("\n\n")
+        val words = askText(line.raw("summary"), line.raw("context"))
         return listOf(InboxQuestion(requestId, words, line.decisionOptions().map { InboxQuestionOption(it.label, it.id, it.consequence) }))
     }
     return asked.map { question ->

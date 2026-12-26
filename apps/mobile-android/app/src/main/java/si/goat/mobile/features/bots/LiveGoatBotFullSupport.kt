@@ -1,6 +1,7 @@
 package si.goat.mobile.features.bots
 
 import si.goat.mobile.features.threads.RequestResponseCapability
+import si.goat.mobile.features.threads.beginsWith
 import si.goat.mobile.features.threads.shownAnswer
 import si.goat.mobile.features.threads.optionAt
 import si.goat.mobile.features.threads.answerValue
@@ -318,10 +319,14 @@ internal object LiveGoatBotFullSupport {
                 }
                 ThreadMessageKind.ASK -> {
                     val ask = item.ask
-                    val text = ask?.question?.ifBlank { item.body } ?: item.body
+                    val text = ask?.let { it.wholeText.ifBlank { it.question } }?.ifBlank { item.body } ?: item.body
                     val options = ask?.options.orEmpty()
                     val request = ask?.asRequest()
-                    val form = request?.takeIf { it.questions.size > 1 || it.questions.first().run { options.isEmpty() || multiSelect } }
+                    // The message above the form has the context already, and the words of a single question.
+                    val form = request?.takeIf { it.questions.size > 1 || it.questions.first().run { options.isEmpty() || multiSelect } }?.let { asked ->
+                        val only = asked.questions.singleOrNull()?.takeIf { beginsWith(text, it.question.trim()) }
+                        asked.copy(context = null, questions = if (only != null) listOf(only.copy(question = "")) else asked.questions)
+                    }
                     val answer = ask?.shownAnswer()
                     if (text.isNotBlank() || options.isNotEmpty()) {
                         projected.add(
@@ -339,6 +344,7 @@ internal object LiveGoatBotFullSupport {
                                 answeredText = answer?.text?.takeIf { answer.row == null },
                                 isOwnAnswer = answer?.isOwnWords != false,
                                 closing = ask?.closing,
+                                isTextCut = ask?.isTextCut == true,
                                 allowsOwnAnswer = request?.questions?.first()?.allowCustomAnswer != false,
                                 isAwaited = request?.responseCapability != RequestResponseCapability.NOT_RESUMABLE,
                                 isRequestHere = request?.isItemOnly != true,

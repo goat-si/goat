@@ -97,6 +97,8 @@ data class InboxQueueItem(
     val approvalRequestKind: InboxApprovalRequestKind? = null,
     val approvalFullAccessOverride: InboxApprovalFullAccessOverride? = null,
     val questions: List<InboxQuestion> = emptyList(),
+    /** What the agent explains beside its [questions]. */
+    val questionContext: String? = null,
     val routedToAgent: Boolean = false,
     val desktopHandoff: Boolean = false,
     val handoffStateLabel: String? = null,

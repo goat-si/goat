@@ -14,6 +14,9 @@ import si.goat.mobile.features.threads.PendingUserInput
 import si.goat.mobile.features.threads.RequestResponseCapability
 import si.goat.mobile.features.threads.UserInputOption
 import si.goat.mobile.features.threads.UserInputQuestion
+import si.goat.mobile.features.threads.askText
+import si.goat.mobile.features.threads.contextBeside
+import si.goat.mobile.features.threads.isAskCut
 import si.goat.mobile.features.threads.openedApproval
 import si.goat.mobile.features.threads.questionDetails
 import si.goat.mobile.features.threads.responseCapability
@@ -397,7 +400,9 @@ internal object ThreadHeldInputsParser {
                     "question", "decision" -> {
                         if (isInRunWithoutPayload) continue
                         val details = nestedItem?.questionDetails().orEmpty().ifEmpty { req.questionDetails() }
-                        val summary = req.optNonNull("summary").trim().ifEmpty { req.optNonNull("context").trim() }
+                        val summary = req.optNonNull("summary")
+                        val context = req.optNonNull("context")
+                        val asked = askText(summary, context)
                         val fallbackOptions = buildList {
                             val optsArr = req.optJSONArray("options")
                             if (optsArr != null) {
@@ -415,7 +420,7 @@ internal object ThreadHeldInputsParser {
                                 UserInputQuestion(
                                     id = reqId,
                                     header = "",
-                                    question = summary.ifEmpty { "Input requested" },
+                                    question = asked.ifEmpty { "Input requested" },
                                     options = fallbackOptions,
                                     allowCustomAnswer = true,
                                     isFromSummary = true,
@@ -427,6 +432,8 @@ internal object ThreadHeldInputsParser {
                             questions = questions,
                             dismissible = req.optBoolean("dismissible", false),
                             isDecision = kind == "decision",
+                            context = details.takeIf { it.isNotEmpty() }?.let { known -> contextBeside(known.map { it.question }, context) },
+                            isTextCut = isAskCut(summary, context, details.isNotEmpty()),
                             responseCapability = if (req.has("responseCapability")) {
                                 req.responseCapability()
                             } else {

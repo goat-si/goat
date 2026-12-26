@@ -16,11 +16,13 @@ import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
 import si.goat.mobile.features.threads.WorkStallNoticePayload
 import si.goat.mobile.features.threads.asRequest
+import si.goat.mobile.features.threads.askText
 import si.goat.mobile.features.threads.detail.ThreadHeldInputsParser
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
 import si.goat.mobile.features.threads.detail.usageLimitContext
 import si.goat.mobile.features.threads.detail.withDelivery
+import si.goat.mobile.features.threads.isAskCut
 import si.goat.mobile.features.threads.joinedRequest
 import si.goat.mobile.features.threads.openedApproval
 import si.goat.mobile.features.threads.questionDetails
@@ -379,6 +381,9 @@ internal object LiveGoatCoreClientFeedParser {
                     dismissible = (existingAsk?.dismissible == true) || nextAsk.dismissible,
                     optionIdToLabel = existingAsk?.optionIdToLabel.orEmpty() + nextAsk.optionIdToLabel,
                     isDecision = nextAsk.isDecision || existingAsk?.isDecision == true,
+                    context = nextAsk.context.ifEmpty { existingAsk?.context.orEmpty() },
+                    wholeText = nextAsk.wholeText.ifEmpty { existingAsk?.wholeText.orEmpty() },
+                    isTextCut = nextAsk.isTextCut || existingAsk?.isTextCut == true,
                 )
                 target[idx] = existing.copy(
                     id = if (existing.id == existingAsk?.askId) requestId else existing.id,
@@ -541,6 +546,9 @@ internal object LiveGoatCoreClientFeedParser {
                         isDecision = reqKind == "decision",
                         itemId = obj.optNonNullString("itemId").trim().ifEmpty { null },
                         isSummaryOnly = q0?.optNonNullString("id").isNullOrBlank(),
+                        context = context,
+                        wholeText = askText(obj.optNonNullString("summary"), obj.optNonNullString("context")),
+                        isTextCut = isAskCut(obj.optNonNullString("summary"), obj.optNonNullString("context"), hasQuestions = !q0?.optNonNullString("id").isNullOrBlank()),
                     ),
                     runId = runId, createdAtEpochMs = tsMs, seq = itemSeq,
                 )

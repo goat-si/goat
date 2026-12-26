@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.features.threads.askedBeside
 import si.goat.mobile.features.threads.responseCapability
 import si.goat.mobile.features.bots.string
 import si.goat.mobile.features.secrets.InboxSecretRequest
@@ -83,6 +84,8 @@ fun InboxRequestBody(
                 if (focus) Text(stringResource(if (decisionsRoute) R.string.decisions_route_fill else R.string.inbox_queue_answer_continue), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                 val canAnswer = enabled && item.isRequestLive()
                 InboxNotResumable(item)
+                item.questionContext?.let { RoutedMarkdown(it, item.environmentId, threadId = item.threadId) }
+                if (item.isTextCut) Text(stringResource(R.string.b34_question_cut), style = MaterialTheme.typography.bodySmall, color = colors.attention)
                 item.questions.forEach { question ->
                     val draft = actions.draft(item, question)
                     RoutedMarkdown(question.text, item.environmentId, threadId = item.threadId)
@@ -106,8 +109,9 @@ fun InboxRequestBody(
                     style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
             }
             InboxQueueKind.DECISION -> {
-                Text(inboxItemTitle(item), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+                if (item.isResend || askedBeside(item.title, item.detail.orEmpty()) != null) Text(inboxItemTitle(item), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                 item.detail?.let { RoutedMarkdown(if (item.isResend) resendDetail(it) else it, item.environmentId, threadId = item.threadId) }
+                if (item.isTextCut) Text(stringResource(R.string.b34_question_cut), style = MaterialTheme.typography.bodySmall, color = colors.attention)
                 val resumable = item.isRequestLive()
                 val canAnswerDecision = enabled && resumable
                 InboxNotResumable(item)

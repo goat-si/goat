@@ -151,6 +151,8 @@ internal fun ThreadPendingQuestionCard(
                         color = colors.foregroundMuted,
                     )
                 }
+                request.context?.let { RichMarkdownDocument(markdown = it) }
+                if (request.isTextCut) Text(stringResource(R.string.b34_question_cut), style = PendingBodyStyle, color = colors.warning)
                 request.questions.forEach { question ->
                     QuestionBlock(question, drafts, disabled, onSelectOption, onChangeCustomAnswer, attachmentControl)
                 }
@@ -188,7 +190,7 @@ private fun QuestionBlock(
     val selected = drafts.selectedValues(question.id)
     Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (question.header.isNotBlank()) Text(question.header, style = PendingBadgeStyle, color = colors.foregroundMuted)
-        RichMarkdownDocument(markdown = question.question)
+        if (question.question.isNotBlank()) RichMarkdownDocument(markdown = question.question)
         question.options.forEach { option ->
             val value = option.value ?: option.label.trim()
             val isSelected = value in selected

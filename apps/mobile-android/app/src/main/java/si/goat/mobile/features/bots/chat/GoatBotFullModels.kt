@@ -154,6 +154,8 @@ sealed interface GoatBotEntry {
         val isRequestHere: Boolean = true,
         /** The turn and the item of a question that was here before its request. The request brings a new [id], and what was chosen has to stay. */
         val questionKey: String? = null,
+        /** The end of the question may be missing. The card says so. */
+        val isTextCut: Boolean = false,
         /** Closed without an answer. */
         val closing: QuestionClosing? = null,
         val failure: GoatBotFailure? = null,

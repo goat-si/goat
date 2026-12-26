@@ -24,7 +24,7 @@ import si.goat.mobile.features.inbox.InboxSecretKind
 internal data class InboxResolutionMeta(
     val itemId: String, val environmentId: String, val threadId: String, val source: String,
     val rawKind: String = "", val threadTitle: String? = null, val firstQuestionId: String?, val options: List<Pair<String, String>>,
-    val optionConsequences: Map<String, String> = emptyMap(), val recommended: String? = null, val questions: List<InboxQuestion> = emptyList(),
+    val optionConsequences: Map<String, String> = emptyMap(), val recommended: String? = null, val questions: List<InboxQuestion> = emptyList(), val questionContext: String? = null,
     val approvalOptions: List<InboxApprovalOption>? = null,
     val approvalRequestKind: InboxApprovalRequestKind? = null, val approvalReason: String? = null, val isTextCut: Boolean = false, val routing: InboxRouting = InboxRouting(),
     val handoffKind: InboxHandoffKind = InboxHandoffKind.STEP, val handoffLocation: String? = null,

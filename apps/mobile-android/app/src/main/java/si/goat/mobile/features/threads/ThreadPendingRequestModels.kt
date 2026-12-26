@@ -65,6 +65,10 @@ data class PendingUserInput(
     val isItemOnly: Boolean = false,
     /** What [requestId] was while only the item was here. A choice made then is kept under it. */
     val itemOnlyId: String? = null,
+    /** What the agent explains beside its [questions]. */
+    val context: String? = null,
+    /** The end of the question may be missing. */
+    val isTextCut: Boolean = false,
 )
 
 /** What answers a request. The computer takes a list only from a question that takes several, and every other answer as a text. */

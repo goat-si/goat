@@ -75,3 +75,24 @@ The filter button and its two submenu rows had English names for TalkBack in eve
 - Emulator with a scratch host, the same log before and after: an option with a value, and a withdrawn question, English light and Korean dark. With the
   new app also own words, a decision by option, and the name of the filter button in Korean.
 - NOT RUN by hand: the line itself, an expired question, a form, and the answer of an agent. The line was rendered from the chat screen in a test.
+
+## After the review (local, on top of the approval branch)
+
+- When the computer says the note in another way, only the lines the app knows for certain are left out: the title, the ids and who answered.
+  The rest stays, because it can be the answer.
+- Without its card nobody knows which line of a form begins a question. One question with one colon is cut there, everything else is shown as
+  it is, without the dash in front. The web leaves the questions out in that case.
+- Words of an agent that look like a line of the note stay. Of a note inside an answer only the lines of the envelope go.
+- Answers by name keep their names on the card when the computer sent no question.
+- An older page that brings the card later takes the line away again (`BotDecisionNoteTest`).
+
+## The context of a question
+
+The question and what the agent explains are both shown in the thread, the bot chat and the Inbox, each once and in one text, so TalkBack reads
+them once. A marked summary gives way to a context that begins with it, by the same rule as for approvals. A question that may still be cut says
+"This text may be incomplete." in all nine languages and can be answered all the same. A single question without options no longer stands twice in
+the bot chat.
+
+Known: the reason an agent gives with the option of a decision is shown neither on the card nor in the thread. It was the same before.
+
+21 of the new tests failed before the change. NOT RUN: the full suite and the emulator.

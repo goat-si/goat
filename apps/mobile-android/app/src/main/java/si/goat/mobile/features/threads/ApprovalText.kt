@@ -45,7 +45,7 @@ internal fun contextHasAll(summary: String, context: String): Boolean {
 internal fun askedBeside(summary: String, context: String): String? {
     val asked = summary.trim().ifEmpty { return null }
     val said = context.trim()
-    val isSaid = if (mayBeCutSummary(summary)) contextHasAll(summary, context) else said.startsWith(asked) && said.getOrNull(asked.length)?.isLetterOrDigit() != true
+    val isSaid = if (mayBeCutSummary(summary)) contextHasAll(summary, context) else beginsWith(said, asked)
     return asked.takeUnless { isSaid }
 }
 

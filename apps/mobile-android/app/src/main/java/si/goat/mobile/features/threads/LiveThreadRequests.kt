@@ -18,13 +18,15 @@ internal fun ThreadDetailSnapshot.openApprovals(): List<PendingApproval> =
 internal fun InlineAskPayload.asRequest() = PendingUserInput(
     requestId = askId,
     questions = questions.ifEmpty {
-        listOf(UserInputQuestion(questionId, "", question, options.indices.mapNotNull(::optionAt), allowCustomAnswer = allowCustomAnswer, isFromSummary = isSummaryOnly))
+        listOf(UserInputQuestion(questionId, "", wholeText.ifBlank { question }, options.indices.mapNotNull(::optionAt), allowCustomAnswer = allowCustomAnswer, isFromSummary = isSummaryOnly))
     },
     dismissible = dismissible && !isItemOnly,
     responseCapability = capability,
     isDecision = isDecision,
     isItemOnly = isItemOnly,
     itemOnlyId = itemOnlyId,
+    context = questions.takeIf { it.isNotEmpty() }?.let { asked -> contextBeside(asked.map { it.question }, context) },
+    isTextCut = isTextCut,
 )
 
 /** What answers this option: its value, and its label only without one. As in the Inbox. */
