@@ -128,7 +128,7 @@ export function useBotManagementController({
     resolveCurrentBotRef.current = resolveCurrentBot;
   }, [resolveCurrentBot]);
 
-  const currentBot = (bot: BotRowData): BotRowData => resolveCurrentBotRef.current?.(bot.botId, botMachine(bot)) ?? bot;
+  const currentBot = (bot: BotRowData): BotRowData | null => resolveCurrentBotRef.current ? resolveCurrentBotRef.current(bot.botId, botMachine(bot)) : bot;
 
   const commandScope = (machine: MachineRef | null): { readonly machine?: MachineRef } => machine ? { machine } : {};
   const archiveToastKey = (bot: BotRowData, machine: MachineRef | null) => `${machine?.nodeId ?? "local"}:${bot.botId}`;
@@ -242,12 +242,15 @@ export function useBotManagementController({
   };
 
   const execute = async (action: BotManagementAction, bot: BotRowData, pinned: boolean, onTogglePin: () => void, allowLifecycle: boolean) => {
-    const target = currentBot(bot);
-    const machine = botMachine(target);
-    const ready = botManagementReady(target, machine);
+    const target = currentBot(bot) ?? bot;
     if (action === "pin") {
       onTogglePin();
-    } else if (action === "settings") {
+      return;
+    }
+    if (!target) return;
+    const machine = botMachine(target);
+    const ready = botManagementReady(target, machine);
+    if (action === "settings") {
       if (ready) onOpenSettings(target);
     } else if (action === "archive") {
       if (allowLifecycle && ready && connected && target.role !== "main") {
@@ -294,7 +297,7 @@ export function useBotManagementController({
     const show = contextMenuForEvent(event);
     if (!show) return;
     const rect = event.currentTarget.getBoundingClientRect();
-    const target = currentBot(bot);
+    const target = currentBot(bot) ?? bot;
     void show(itemsFor(target, pinned, allowLifecycle, allowPin), { x: event.clientX || rect.right, y: event.clientY || rect.bottom }).then((action) => {
       if (action) void execute(action, bot, pinned, onTogglePin, allowLifecycle);
     });
@@ -304,7 +307,7 @@ export function useBotManagementController({
     event.preventDefault();
     event.stopPropagation();
     const rect = event.currentTarget.getBoundingClientRect();
-    const target = currentBot(bot);
+    const target = currentBot(bot) ?? bot;
     void showContextMenuFallback(itemsFor(target, pinned, allowLifecycle, allowPin), { x: rect.right, y: rect.bottom }).then((action) => {
       if (action) void execute(action, bot, pinned, onTogglePin, allowLifecycle);
     });
