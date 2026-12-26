@@ -47,7 +47,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import si.goat.mobile.features.richcontent.RichContentWebLinks
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -221,6 +223,7 @@ private fun CloudAgentSessionPage(
 ) {
     val colors = GoatTheme.colors
     val links = LocalUriHandler.current
+    val context = LocalContext.current
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(GoatLayout.ScreenHorizontalPadding),
         verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -247,7 +250,7 @@ private fun CloudAgentSessionPage(
         if (pages.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 pages.forEach { (label, address) ->
-                    GoatSecondaryButton(text = label, onClick = { runCatching { links.openUri(address) } }, fullWidth = true)
+                    GoatSecondaryButton(text = label, onClick = { RichContentWebLinks.openBrowserOrSay(context, links, address) }, fullWidth = true)
                 }
             }
         }

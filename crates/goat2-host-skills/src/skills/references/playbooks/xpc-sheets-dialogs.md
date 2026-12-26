@@ -22,6 +22,9 @@ Use this playbook for native modal sheets, macOS XPC Open/Save panels (`NSOpenPa
   4. Verify the sheet updated to the target folder, then press `Return` (or click Save/Open) to confirm. In a chat app Open hands the file to the conversation, so it needs `{ send: true }` and the person asking for it.
   5. An answer of `unverifiable` says nothing about the sheet: `observe()` and look whether it closed. Never press Return a second time without looking, because it can reach the panel behind.
 - While a sheet or panel is open it holds the keyboard. `bringToFront()` cannot give it to the window behind (its warning names the window that has it) and `window_not_key` means the same: finish or cancel the sheet first.
+- `panel_key_not_bound` means the driver did not send a raw key because it could not prove that the active sheet owned it. Observe again and use a control the sheet exposes by its observed element number or id. Never replay Return or Escape unchanged.
+- A goat.7 click reply may carry `attached_sheet` and, for utility-panel clicks, `acts_on_window_id`. A `bringToFront()` reply may carry `active_sheet`. Treat these as evidence about the named window and sheet, not proof that a click or key changed state. A parent window with a different active sheet has no parent keyboard lease. Observe the sheet before continuing.
+- `user_busy` is a retryable operational refusal. Yield briefly, observe again and retry once while preserving any changes the person made.
 - For cross-platform file dialogs, observe the active sheet first, type the exact path without trailing `\n`, read the field value back via `app.observe()`, and confirm only after verifying the path matches verbatim.
 - Verify the resulting directory title or dialog dismissal with `app.observe()` or `app.waitFor(...)` before continuing.
 - For browser file inputs (`<input type="file">`), never open a native picker — use `await tab.upload(target, ["/abs/path"])` instead.

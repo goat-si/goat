@@ -28,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -40,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
+import si.goat.mobile.features.richcontent.RichContentWebLinks
 import si.goat.mobile.features.prs.data.PullRequestCoreCalls
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
@@ -119,6 +121,7 @@ fun GitActionProgressOverlay(ref: GoatThreadRef, prCalls: PullRequestCoreCalls, 
     if (progress.phase == GitActionProgressPhase.IDLE) return
     val navigator = LocalGoatNavigator.current
     val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     GitActionProgressToast(
         progress = progress,
@@ -129,7 +132,7 @@ fun GitActionProgressOverlay(ref: GoatThreadRef, prCalls: PullRequestCoreCalls, 
                 if (prRoute != null && navigator.canDraw(prRoute)) {
                     navigator.openPullRequestRoute(prRoute)
                 } else {
-                    runCatching { uriHandler.openUri(url) }
+                    RichContentWebLinks.openBrowserOrSay(context, uriHandler, url)
                 }
             }
         },
