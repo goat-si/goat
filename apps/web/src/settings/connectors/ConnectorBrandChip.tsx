@@ -125,8 +125,8 @@ function BrandGlyph({ brand, size }: { readonly brand: ConnectorBrandKey; readon
 const CHIP: Readonly<Record<"sm" | "md" | "lg" | "xl", { readonly icon: number; readonly box: string }>> = {
   sm: { icon: 13, box: "size-5 rounded-md border border-border/70 bg-muted/40" },
   md: { icon: 16, box: "size-8 rounded-lg border border-border/80 bg-muted/40" },
-  lg: { icon: 22, box: "size-10 rounded-[10px] bg-muted/50" },
-  xl: { icon: 30, box: "size-14 rounded-[14px] bg-muted/50" },
+  lg: { icon: 22, box: "size-10 rounded-lg bg-muted/50" },
+  xl: { icon: 30, box: "size-14 rounded-xl bg-muted/50" },
 };
 
 /** Fixed-size icon tile: "sm" inline chip, "md" settings card, "lg" App Connections row, "xl" an app's own page. */

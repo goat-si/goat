@@ -22,6 +22,7 @@
   "ux.runtime.askAnswer.dismissed": "Закрыто без ответа",
   "ux.runtime.askAnswer.dropped": "Не отправлено",
   "ux.runtime.askAnswer.resent": "Отправлено повторно",
+  "ux.runtime.askAnswer.withNote": "{answer} · Примечание: {note}",
   "ux.runtime.askResolved": "Вопрос: {question} · {answer}",
   "ux.runtime.askWaiting": "Вопрос: {question} · ожидание",
   "ux.runtime.commandDeclined": "Отклонено: {command}",

@@ -65,8 +65,7 @@ async fn off_makes_no_folder_and_starts_no_launcher() {
     assert!(start_early_in(&shelf.place(), host.config(), 0).is_none());
     let (listener, _guard) = serve_in(shelf.place(), host.config(), None, 0, &settings).unwrap();
     assert_ne!(listener.local_addr().unwrap().port(), 0);
-    // The product's own switch is off as well, whatever the setting says.
-    setting(&host, true);
+    // The same for what the host itself calls, which would put the fence into the whole process.
     let never: AskChosen = Arc::new(|| panic!("nobody may read the accounts"));
     start_early(&host.data, 0, never.clone());
     let (_listener, _guard) = serve(0, &host.data, &settings, never).unwrap();

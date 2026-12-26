@@ -476,9 +476,8 @@ test("icons are real icons: no Paper stand-in shapes on bot home or thread mode"
     await open(page, id);
     expect(await standInBoxes(page), id).toEqual([]);
     if (id === "2R-1") {
-      for (const place of ["header", "dock"]) {
-        await expect(page.locator(`[data-app-connections-open="${place}"] svg`)).toBeVisible();
-      }
+      await expect(page.locator('[data-bot-home-dock] [data-app-connections-open="dock"]')).toHaveCount(1);
+      await expect(page.locator('[data-bot-home-dock] [data-app-connections-open="dock"] svg')).toBeVisible();
     }
   }
   // Thread rows lead with the thread's provider mark (v1 SidebarThreadRow ProviderInstanceIcon), the sidebar top with

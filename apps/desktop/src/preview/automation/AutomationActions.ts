@@ -31,6 +31,7 @@ const MAX_SELECTOR_CHARS = 2_048;
 const MAX_KEEP_REASON_CHARS = 256;
 
 export interface ActionTabRecord {
+  readonly emulation?: import("../../screen/ScreenTabEmulate.ts").TabEmulationState | null;
   readonly threadKey: string;
   readonly origin?: "agent" | "person";
   readonly asleep?: { readonly state: DesktopPreviewTabState } | undefined;
@@ -140,6 +141,8 @@ export function createAutomationActions(ctx: ActionContext): Omit<Pick<Automatio
     ref: AgentTabRef,
     options?: {
       readonly deadlineAt?: number;
+      readonly fullPage?: boolean;
+      readonly nativePixels?: boolean;
       readonly region?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
       readonly format?: "png" | "jpeg";
       readonly quality?: number;
@@ -169,9 +172,13 @@ export function createAutomationActions(ctx: ActionContext): Omit<Pick<Automatio
       return refusal("unavailable", "Redacted screenshot capture is not wired on this desktop build.");
     }
     const filledSecrets = ctx.fence.secretsForThread(ctx.threadKey);
+    const viewport = checked.tab.emulation?.viewport;
     const captureOpts =
-      options?.region !== undefined || options?.format !== undefined || options?.quality !== undefined || filledSecrets.length > 0
+      viewport || options?.fullPage || options?.nativePixels || options?.region !== undefined || options?.format !== undefined || options?.quality !== undefined || filledSecrets.length > 0
         ? {
+            ...(viewport ? { viewport } : {}),
+            ...(options?.fullPage ? { fullPage: true } : {}),
+            ...(options?.nativePixels ? { nativePixels: true } : {}),
             ...(options?.region !== undefined ? { region: options.region } : {}),
             ...(options?.format !== undefined ? { format: options.format } : {}),
             ...(options?.quality !== undefined ? { quality: options.quality } : {}),
@@ -189,6 +196,9 @@ export function createAutomationActions(ctx: ActionContext): Omit<Pick<Automatio
     const recheck = ctx.live(ref);
     if ("kind" in recheck) return recheck;
     return {
+      ...(options?.fullPage ? { fullPage: true } : {}),
+      ...(options?.nativePixels ? { nativePixels: true } : {}),
+      ...(viewport ? { emulatedViewport: true } : {}),
       png: captured.png,
       width: captured.width,
       height: captured.height,

@@ -95,6 +95,7 @@ export interface CaptureRedaction {
   /** Step 5 again (also adopts shadow roots made since): throws PreviewCaptureRedactionError on a mismatch. */
   readonly verify: () => Promise<void>;
   /** True when at least one verified frame has sensitive CSS rectangles to paint onto the captured PNG. */
+  readonly deviceScaleFactor: () => number | undefined;
   readonly hasRects: () => boolean;
   /** Paints opaque #808080 boxes over every verified sensitive rect on the captured PNG buffer (fail closed). */
   readonly redactPng: (
@@ -187,6 +188,7 @@ export const prepareCaptureRedaction = async (input: {
   /** Secrets previously filled on this thread; fields/text echoing them stay masked. */
   readonly filledSecrets?: ReadonlyArray<string>;
   /** Non-sensitive subframes that navigated during an earlier capture attempt and must stay opaquely masked. */
+  readonly documentSize?: { width: number; height: number };
   readonly keepHiddenFrameIds?: ReadonlyArray<string>;
   /** Test seam: command deadlines (defaults CAPTURE_REDACTION_COMMAND_TIMEOUT_MS / _DOCUMENT_TIMEOUT_MS). */
   readonly timeouts?: { readonly commandMs?: number; readonly documentMs?: number };
@@ -733,7 +735,7 @@ export const prepareCaptureRedaction = async (input: {
     }
 
     // Step 2: the mask in every frame's isolated world.
-    const install = `(${captureRedactionPage.toString()})(${JSON.stringify(showAttribute)}, ${JSON.stringify(maskAttribute)}, ${JSON.stringify(key)}, false, ${captureRedactionChanges.toString()})`;
+    const install = (frame: FrameRecord) => `(${captureRedactionPage.toString()})(${JSON.stringify(showAttribute)}, ${JSON.stringify(maskAttribute)}, ${JSON.stringify(key)}, false, ${captureRedactionChanges.toString()}, ${JSON.stringify(frame.isTop ? input.documentSize : undefined)})`;
     for (const frame of frames.values()) {
       try {
         const world = await send<{ executionContextId?: unknown }>(
@@ -745,7 +747,7 @@ export const prepareCaptureRedaction = async (input: {
         frame.contextId = world.executionContextId;
         const installed = await send<{ result?: { value?: unknown }; exceptionDetails?: unknown }>(
           "Runtime.evaluate",
-          { expression: install, contextId: frame.contextId, returnByValue: true },
+          { expression: install(frame), contextId: frame.contextId, returnByValue: true },
           frame.sessionId,
         );
         if (installed?.exceptionDetails || installed?.result?.value !== true) throw new Error("mask not installed");
@@ -907,6 +909,7 @@ export const prepareCaptureRedaction = async (input: {
         throw error instanceof PreviewCaptureRedactionError ? error : refuse("verification-mismatch", error);
       }
     },
+    deviceScaleFactor: () => topFrameId === undefined ? undefined : frames.get(topFrameId)?.dpr,
     hasRects: () => [...frames.values()].some((frame) => frame.state === "verified" && frame.rects.length > 0),
     redactPng: (png, options) => {
       try {

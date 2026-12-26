@@ -9,11 +9,13 @@ public enum SettingsSkillsScopeFilter: String, CaseIterable, Sendable, Hashable,
 
     public var id: String { rawValue }
 
-    public var label: String {
+    public var label: String { label(locale: nil) }
+
+    func label(locale: Locale?) -> String {
         switch self {
-        case .all: "All"
-        case .builtIn: "Built-in"
-        case .global: "Global"
+        case .all: GoatL10n.sourceText("All", locale: locale)
+        case .builtIn: GoatL10n.sourceText("Built-in", locale: locale)
+        case .global: GoatL10n.sourceText("Global", locale: locale)
         }
     }
 }

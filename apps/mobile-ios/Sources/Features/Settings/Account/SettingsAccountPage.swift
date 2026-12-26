@@ -48,7 +48,7 @@ public struct SettingsAccountPage: View {
             if let error = model.errorMessage {
                 Section {
                     SettingsAccountErrorRow(
-                        error: error,
+                        error: SettingsAccountErrorCopy.display(error, locale: effectiveLocale),
                         retryTitle: model.retryTitle,
                         retryDisabled: model.refreshDisabled
                     ) {
@@ -62,7 +62,7 @@ public struct SettingsAccountPage: View {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle")
                             .foregroundStyle(palette.danger.color)
-                        Text(actionError)
+                        Text(SettingsAccountErrorCopy.display(actionError, locale: effectiveLocale))
                             .font(.subheadline)
                             .foregroundStyle(palette.danger.color)
                             .textSelection(.enabled)
@@ -103,7 +103,7 @@ public struct SettingsAccountPage: View {
                             .foregroundStyle(palette.foregroundMuted.color)
                             .fixedSize(horizontal: false, vertical: true)
                         ForEach(Array(deleted.partialWarnings.enumerated()), id: \.offset) { _, warning in
-                            let detailText = warning.detail ?? warning.status
+                            let detailText = warning.detail ?? warning.localizedStatus(effectiveLocale)
                             Text("• \(warning.step): \(detailText)")
                                 .font(.caption)
                                 .foregroundStyle(palette.warning.color)
@@ -176,19 +176,16 @@ public struct SettingsAccountPage: View {
                     .padding(.vertical, 4)
                     .listRowBackground(palette.card.color)
                 }
-                if model.showsSubscriptionCard {
+                if model.showsRelayCard {
                     Section {
-                        SettingsAccountSubscriptionCard(
+                        SettingsAccountRelayCard(
                             planLabel: model.subscriptionPlanLabel,
-                            billingStatus: model.subscriptionBillingStatus,
                             meshBound: model.isMeshBound,
                             activeRunsCount: model.activeRunsCount
                         )
                         .listRowBackground(palette.card.color)
                     } header: {
-                        sectionHeader(
-                            GoatL10n.sourceText("Subscription & billing", ko: "구독 및 결제", locale: effectiveLocale)
-                        )
+                        sectionHeader(AppStoreComplianceL10n.relay(effectiveLocale))
                     }
                 }
                 Section {
@@ -241,7 +238,7 @@ public struct SettingsAccountPage: View {
                         if let empty = web.empty { Text(empty).font(.caption).foregroundStyle(palette.foregroundMuted.color) }
                         if let error = web.error {
                             HStack {
-                                Text(error).font(.caption).foregroundStyle(palette.danger.color)
+                                Text(SettingsAccountErrorCopy.display(error, locale: effectiveLocale)).font(.caption).foregroundStyle(palette.danger.color)
                                 Spacer()
                                 Button(GoatL10n.sourceText("Retry")) { Task { await model.retryWebSessions() } }
                                     .font(.caption.weight(.medium))
@@ -275,7 +272,7 @@ public struct SettingsAccountPage: View {
                             }
                             .padding(.vertical, 4)
                         }
-                        if let notice = web.notice { Text(notice).font(.caption).foregroundStyle(palette.foreground.color) }
+                        if let notice = web.notice { Text(SettingsAccountErrorCopy.display(notice, locale: effectiveLocale)).font(.caption).foregroundStyle(palette.foreground.color) }
                         if let pending = web.pendingNotice { Text(pending).font(.caption).foregroundStyle(palette.foregroundMuted.color) }
                         if web.showsRevokeAll {
                             Button(web.revokeAllLabel) { Task { await model.revokeAllWebSessions() } }
@@ -295,7 +292,7 @@ public struct SettingsAccountPage: View {
                     Group {
                         Text(mesh.intro).font(.caption).foregroundStyle(palette.foregroundMuted.color)
                         if let empty = mesh.empty { Text(empty).font(.caption).foregroundStyle(palette.foregroundMuted.color) }
-                        if let error = mesh.error { Text(error).font(.caption).foregroundStyle(palette.danger.color) }
+                        if let error = mesh.error { Text(SettingsAccountErrorCopy.display(error, locale: effectiveLocale)).font(.caption).foregroundStyle(palette.danger.color) }
                         if let notice = mesh.notice { Text(notice).font(.caption).foregroundStyle(palette.foreground.color) }
                         ForEach(mesh.rows) { row in
                             SettingsMeshDeviceRowView(row: row) { model.requestRevokeMesh(row.id) }
@@ -391,6 +388,12 @@ public struct SettingsAccountPage: View {
                     }
                 } header: {
                     sectionHeader(GoatL10n.sourceText("Danger zone"))
+                }
+            }
+            if model.showsWebDelete {
+                Section {
+                    SettingsAccountWebDeleteRow { Task { await model.openWebDeletion() } }
+                        .listRowBackground(palette.card.color)
                 }
             }
         }
@@ -542,6 +545,44 @@ struct SettingsAccountEmptyRow: View {
         .padding(.vertical, 4)
         // Text shares the row with the button: only the button acts (pass-12, RN runs only the pressed control).
         .buttonStyle(.settingsRowAction)
+    }
+}
+
+/// Delete account without a paired computer: the web page takes the account the person signed in with on this phone (App Review 5.1.1(v)).
+struct SettingsAccountWebDeleteRow: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    let open: () -> Void
+
+    var body: some View {
+        let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        Button(action: open) {
+            HStack(spacing: 12) {
+                Image(systemName: "trash")
+                    .font(.body)
+                    .foregroundStyle(palette.danger.color)
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(GoatL10n.sourceText("Delete account", locale: language))
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(palette.danger.color)
+                    Text(AppStoreComplianceL10n.deleteOnWeb(language))
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Image(systemName: "arrow.up.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(.isLink)
+        .accessibilityIdentifier("settings-account-delete-web")
     }
 }
 

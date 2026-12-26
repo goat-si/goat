@@ -161,6 +161,7 @@ internal fun ThreadPendingQuestionCard(
                 enabled = canOperateThread && !disabled && canSubmit,
                 onClick = onSubmit,
                 fullWidth = true,
+                maxLines = 2,
             )
             if (request.dismissible) {
                 TextButton(onClick = onDismiss, enabled = canOperateThread && !responding, modifier = Modifier.fillMaxWidth()) {

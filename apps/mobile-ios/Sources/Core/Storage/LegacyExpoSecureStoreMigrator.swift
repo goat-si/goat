@@ -119,18 +119,18 @@ public struct KeychainCutoverReport: Sendable, Equatable {
 
     public var summaryText: String {
         if !protectedDataReady {
-            return "Waiting for iPhone unlock before reading Keychain items."
+            return GoatL10n.sourceText("Waiting for iPhone unlock before reading Keychain items.")
         }
         if !postponedKeys.isEmpty {
-            return "Postponed \(postponedKeys.count) Keychain item(s) until device unlock."
+            return GoatL10n.sourceText("Postponed \(postponedKeys.count) Keychain item(s) until device unlock.")
         }
         if migratedKeys.isEmpty && preservedExistingNativeKeys.isEmpty {
-            return "No legacy Expo Keychain items found (clean native state)."
+            return GoatL10n.sourceText("No legacy Expo Keychain items found (clean native state).")
         }
         if migratedKeys.isEmpty {
-            return "Verified \(preservedExistingNativeKeys.count) existing native Keychain item(s)."
+            return GoatL10n.sourceText("Verified \(preservedExistingNativeKeys.count) existing native Keychain item(s).")
         }
-        return "Migrated \(migratedKeys.count) Keychain item(s) to native storage."
+        return GoatL10n.sourceText("Migrated \(migratedKeys.count) Keychain item(s) to native storage.")
     }
 }
 

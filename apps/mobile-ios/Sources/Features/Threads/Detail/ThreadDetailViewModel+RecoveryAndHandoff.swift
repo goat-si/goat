@@ -43,8 +43,8 @@ extension ThreadDetailViewModel {
         } catch {
             // Never echo raw error strings that could include secret input values.
             pendingRequestError = ThreadPendingRequestError(
-                title: "Could not save secret",
-                message: "Check the connection and try again."
+                title: GoatL10n.sourceText("Could not save secret"),
+                message: GoatL10n.sourceText("Check the connection and try again.")
             )
             return false
         }
@@ -124,7 +124,7 @@ extension ThreadDetailViewModel {
             return true
         } catch {
             pendingRequestError = ThreadPendingRequestError(
-                title: "Could not update handoff",
+                title: GoatL10n.sourceText("Could not update handoff"),
                 message: error.localizedDescription
             )
             return false
@@ -137,8 +137,8 @@ extension ThreadDetailViewModel {
         guard !isDecisionBusy(cardID) else { return false }
         guard let ops = client as? any GoatThreadOpsControlClientProtocol else {
             pendingRequestError = ThreadPendingRequestError(
-                title: "Could not retry thread",
-                message: "Usage limit retry is unavailable on this host."
+                title: GoatL10n.sourceText("Could not retry thread"),
+                message: GoatL10n.sourceText("Usage limit retry is unavailable on this host.")
             )
             return false
         }
@@ -152,7 +152,7 @@ extension ThreadDetailViewModel {
             return true
         } catch {
             pendingRequestError = ThreadPendingRequestError(
-                title: "Could not retry thread",
+                title: GoatL10n.sourceText("Could not retry thread"),
                 message: error.localizedDescription
             )
             return false
@@ -179,7 +179,7 @@ extension ThreadDetailViewModel {
             return true
         } catch {
             pendingRequestError = ThreadPendingRequestError(
-                title: "Could not dismiss notice",
+                title: GoatL10n.sourceText("Could not dismiss notice"),
                 message: error.localizedDescription
             )
             return false
@@ -239,7 +239,7 @@ extension ThreadDetailViewModel {
             return true
         } catch {
             pendingRequestError = ThreadPendingRequestError(
-                title: outcome == .resend ? "Could not resend message" : "Could not drop message",
+                title: outcome == .resend ? GoatL10n.sourceText("Could not resend message") : GoatL10n.sourceText("Could not drop message"),
                 message: error.localizedDescription
             )
             return false

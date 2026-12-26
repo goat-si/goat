@@ -7,6 +7,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.rpc.ThreadItemIds
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.features.devtools.mcpapp.MCP_APP_MAX_DOWNLOAD_BYTES
 import si.goat.mobile.features.devtools.mcpapp.McpAppLoopbackServer
@@ -54,7 +55,8 @@ internal class LiveGoatMcpAppBridge(
         var attachmentId = cleanItemId
         var toolCallPayload: McpAppToolCallPayload? = null
 
-        val itemParams = JSONObject().put("threadId", route.rawThreadId).put("itemId", cleanItemId).withRemoteMachine(route)
+        val itemParams = JSONObject().put("threadId", route.rawThreadId).putItem(route.rawThreadId, cleanItemId).withRemoteMachine(route)
+            .apply { ThreadItemIds.source(route.rawThreadId, cleanItemId)?.let { put("runId", it.runId) } }
         val itemRes = host.directRpc(route.transportEnvironmentId, "get_turn_item", itemParams)
         if (itemRes is HostCallResult.Success) {
             parseMcpAppItemMeta(itemRes.value)?.let { meta ->
@@ -335,7 +337,7 @@ internal class LiveGoatMcpAppBridge(
                 host.directRpc(
                     route.transportEnvironmentId,
                     "mcp_app_request",
-                    JSONObject().put("threadId", route.rawThreadId).put("itemId", itemId).put("request", requestBody).withRemoteMachine(route),
+                    JSONObject().put("threadId", route.rawThreadId).putItem(route.rawThreadId, itemId).put("request", requestBody).withRemoteMachine(route),
                 )
 
             override fun close() {
@@ -425,3 +427,6 @@ internal class LiveGoatMcpAppBridge(
         private const val DEFAULT_MCP_LOOPBACK_TTL_MS: Long = 5L * 60L * 1000L
     }
 }
+
+/** The item as the computer knows it, which only takes an item id here. */
+private fun JSONObject.putItem(rawThreadId: String, rowId: String): JSONObject = put("itemId", ThreadItemIds.source(rawThreadId, rowId)?.itemId ?: rowId)

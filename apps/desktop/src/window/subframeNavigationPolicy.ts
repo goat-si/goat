@@ -64,23 +64,6 @@ export function isTrustedMainFrame(
   }
 }
 
-export function isTrustedMainFrameWindowOpen(
-  c: { readonly mainFrame?: WindowOpenFrameLike | null; getURL?: () => string },
-  d: { readonly disposition?: string; readonly frame?: WindowOpenFrameLike | null; readonly userGesture?: boolean },
-  isAppUrl: (url: string | undefined) => boolean,
-): boolean {
-  const top = c.getURL?.();
-  if (!top || !isAppUrl(top)) return false;
-  if (d.frame !== undefined && !isTrustedMainFrame(c, d.frame, isAppUrl)) return false;
-  return (
-    d.userGesture !== false &&
-    (d.disposition === "foreground-tab" ||
-      d.disposition === "background-tab" ||
-      d.disposition === "new-window" ||
-      d.disposition === "default")
-  );
-}
-
 export function createMainWindowNavigationGuard(deps: {
   readonly isAppUrl: (url: string) => boolean;
   readonly openExternal: (url: string) => unknown;
@@ -262,9 +245,8 @@ export function attachMainWindowNavigation(
   const { isAppUrl, isAllowedSubframeUrl, openExternalIfSafe, log } = deps;
   windowExternalOpeners.set(win, openExternalIfSafe);
   win.on("page-title-updated", (event) => event.preventDefault());
-  win.webContents.setWindowOpenHandler((details) => {
-    if (isTrustedMainFrameWindowOpen(win.webContents, details as never, isAppUrl)) void openExternalIfSafe(details.url);
-    else log("stopped untrusted window.open");
+  win.webContents.setWindowOpenHandler(() => {
+    log("stopped window.open");
     return { action: "deny" };
   });
   const guard = createMainWindowNavigationGuard({ isAppUrl, openExternal: openExternalIfSafe, log });

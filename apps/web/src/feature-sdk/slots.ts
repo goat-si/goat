@@ -37,6 +37,8 @@ export interface ThreadSidePanelSlotProps {
   readonly onOpenRoutines: () => void;
   readonly onOpenChannels: () => void;
   readonly onOpenMediaStudio?: (() => void) | undefined;
+  /** The shell-owned, deferred App Connections entry for the inspector footer. */
+  readonly appConnections?: ReactNode | undefined;
   readonly activeTab?: InspectorTab | undefined;
   readonly onTabChange?: ((tab: InspectorTab) => void) | undefined;
   /** The Activity count the lists are filtered to; the workspace keeps it while a task is open in this panel. */

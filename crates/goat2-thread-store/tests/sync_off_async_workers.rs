@@ -121,3 +121,94 @@ fn readers_waiting_for_a_slot_held_across_a_sync_leave_the_async_workers_free() 
         "a task could not run while two readers waited for a slot"
     );
 }
+
+/// `Store::append_async` offloads sealing, locking, and disk sync onto `spawn_blocking`:
+/// even on a single-threaded `current_thread` Tokio runtime, concurrent timers progress while
+/// disk sync is held, and a concurrent burst preserves contiguous monotonic seqs on disk.
+#[test]
+fn store_append_async_does_not_block_current_thread_runtime_and_preserves_seq_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(open(dir.path()).0);
+    let id = tid("async-store");
+    store
+        .create_thread(Some(id.clone()), created("async-store", "/w"))
+        .unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let (armed_tx, armed_rx) = std::sync::mpsc::channel();
+        let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let holder = {
+            let store = store.clone();
+            std::thread::spawn(move || {
+                let hold = testing::hold_log_syncs(&store);
+                armed_tx.send(()).unwrap();
+                assert!(
+                    hold.wait_for_waiters(1, Duration::from_secs(10)),
+                    "append_async never reached sync barrier"
+                );
+                let _ = reached_tx.send(());
+                let _ = release_rx.recv();
+                drop(hold);
+            })
+        };
+        armed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let s1 = store.clone();
+        let id1 = id.clone();
+        let first =
+            tokio::spawn(async move { s1.append_async(id1, vec![input("i1", "t1")]).await });
+
+        tokio::time::timeout(Duration::from_secs(5), reached_rx)
+            .await
+            .expect("append_async never reached sync barrier")
+            .unwrap();
+
+        let (ping_tx, ping_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move { ping_tx.send(()).unwrap() });
+        tokio::time::timeout(Duration::from_secs(2), ping_rx)
+            .await
+            .expect(
+                "current_thread runtime stalled while Store::append_async waited at sync barrier",
+            )
+            .unwrap();
+        assert!(
+            !first.is_finished(),
+            "append_async returned past sync barrier"
+        );
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        assert_eq!(first.await.unwrap().unwrap().card.applied_seq, 2);
+
+        // Concurrent burst: 20 async appends must produce contiguous monotonic seqs 3..=22.
+        let tasks: Vec<_> = (0..20)
+            .map(|i| {
+                let s = store.clone();
+                let tid = id.clone();
+                tokio::spawn(async move {
+                    s.append_async(tid, vec![input(&format!("b{i}"), "burst")])
+                        .await
+                        .unwrap()
+                        .card
+                        .applied_seq
+                })
+            })
+            .collect();
+        let mut seqs = Vec::new();
+        for t in tasks {
+            seqs.push(t.await.unwrap());
+        }
+        seqs.sort_unstable();
+        assert_eq!(seqs, (3..=22).collect::<Vec<_>>());
+    });
+
+    let lines = store.read(&id, None).unwrap().lines;
+    assert_eq!(
+        lines.iter().map(|l| l.seq).collect::<Vec<_>>(),
+        (1..=22).collect::<Vec<_>>()
+    );
+}

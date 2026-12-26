@@ -9,13 +9,23 @@ use std::io::Cursor;
 use std::sync::LazyLock;
 
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageFormat, ImageReader, RgbaImage};
+use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits, RgbaImage};
 use tokio::sync::Semaphore;
 
 use crate::error::MediaGenError;
 
 /// Maximum decoded pixels for mask compositing (4096 x 4096 = 16.7 MP) to cap peak RAM.
 pub const MAX_COMPOSITE_PIXELS: u64 = 4096 * 4096;
+
+/// Maximum width or height accepted when decoding any raster image in memory.
+pub const MAX_DECODE_DIMENSION: u32 = 16_384;
+
+/// Maximum total pixel count accepted when decoding any raster image (32 MiP, bounding RGBA8
+/// expansion to <= 128 MiB even for 1-bpp grayscale/indexed inputs).
+pub const MAX_DECODE_PIXELS: u64 = 32 * 1024 * 1024;
+
+/// Maximum decoder buffer allocation allowed when decoding raster images (128 MiB).
+pub const MAX_DECODE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Serialize heavy pixel decoding/compositing so concurrent jobs cannot spike host RAM.
 static COMPOSITE_SEMAPHORE: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(1));
@@ -28,16 +38,40 @@ pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     reader.into_dimensions().ok()
 }
 
+/// Decode raster image bytes with strict width, height, pixel-count, and allocation limits so
+/// crafted decompression or pixel bombs cannot exhaust host memory.
+pub fn decode_image_bounded(bytes: &[u8]) -> Result<DynamicImage, ImageError> {
+    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_DECODE_DIMENSION);
+    limits.max_image_height = Some(MAX_DECODE_DIMENSION);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    reader.limits(limits);
+    let decoder = reader.into_decoder()?;
+    let (width, height) = decoder.dimensions();
+    if u64::from(width) * u64::from(height) > MAX_DECODE_PIXELS {
+        return Err(ImageError::Limits(image::error::LimitError::from_kind(
+            image::error::LimitErrorKind::DimensionError,
+        )));
+    }
+    if decoder.total_bytes() > MAX_DECODE_ALLOC_BYTES {
+        return Err(ImageError::Limits(image::error::LimitError::from_kind(
+            image::error::LimitErrorKind::InsufficientMemory,
+        )));
+    }
+    DynamicImage::from_decoder(decoder)
+}
+
 /// Verify that decoded image bytes actually contain at least one pixel with `alpha < 255`.
 /// Immediately returns `Ok(false)` for JPEG payloads without decoding.
 pub fn verify_alpha(bytes: &[u8]) -> Result<bool, MediaGenError> {
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         return Ok(false);
     }
-    let img = image::load_from_memory(bytes).map_err(|e| {
+    let img = decode_image_bounded(bytes).map_err(|e| {
         MediaGenError::Provider(format!("Failed to decode image for alpha check: {e}"))
     })?;
-    let rgba = img.to_rgba8();
+    let rgba = img.into_rgba8();
     Ok(rgba.pixels().any(|p| p[3] < 255))
 }
 
@@ -75,26 +109,26 @@ pub fn preserve_outside_mask_sync(
             "Source image exceeds maximum 16.7 MP limit for masked editing.".into(),
         ));
     }
-    let source = image::load_from_memory(source_bytes)
+    let source = decode_image_bounded(source_bytes)
         .map_err(|e| MediaGenError::InvalidRequest(format!("Invalid source image: {e}")))?
-        .to_rgba8();
-    let edited_dyn = image::load_from_memory(edited_bytes)
+        .into_rgba8();
+    let edited_dyn = decode_image_bounded(edited_bytes)
         .map_err(|e| MediaGenError::Provider(format!("Invalid edited image response: {e}")))?;
     let edited = if edited_dyn.width() == sw && edited_dyn.height() == sh {
-        edited_dyn.to_rgba8()
+        edited_dyn.into_rgba8()
     } else {
         edited_dyn
             .resize_exact(sw, sh, FilterType::Lanczos3)
-            .to_rgba8()
+            .into_rgba8()
     };
-    let mask_dyn = image::load_from_memory(mask_bytes)
+    let mask_dyn = decode_image_bounded(mask_bytes)
         .map_err(|e| MediaGenError::InvalidRequest(format!("Invalid mask image: {e}")))?;
     let mask = if mask_dyn.width() == sw && mask_dyn.height() == sh {
-        mask_dyn.to_rgba8()
+        mask_dyn.into_rgba8()
     } else {
         mask_dyn
             .resize_exact(sw, sh, FilterType::Lanczos3)
-            .to_rgba8()
+            .into_rgba8()
     };
 
     let mut out = RgbaImage::new(sw, sh);
@@ -139,7 +173,7 @@ pub fn compress_reference_image(
     {
         return Ok((bytes.to_vec(), mime_type));
     }
-    let decoded = image::load_from_memory(bytes)
+    let decoded = decode_image_bounded(bytes)
         .map_err(|e| MediaGenError::InvalidRequest(format!("Invalid reference image: {e}")))?;
     let mut edge = max_edge.min(decoded.width().max(decoded.height()));
     for attempt_edge in [edge, (edge * 3 / 4).max(512), 512] {

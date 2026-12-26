@@ -4,7 +4,7 @@
 //! splitting a large `insert` or `resetWindow` by rows.
 
 use super::row::{
-    DrainBoundsError, DrainLimits, FeedRow, MAX_SAFE_INTEGER, RowBatch, RowBody, RowOp,
+    DrainBoundsError, DrainLimits, FeedRow, MAX_SAFE_INTEGER, RowBatch, RowBody, RowOp, TextLane,
     TextLaneName,
 };
 use crate::cursor::{byte_at_unit, utf16_len};
@@ -47,16 +47,27 @@ fn body_cost(row: &FeedRow) -> u64 {
 
 /// Exact payload bytes and nested item count for a single row (for hard-bounds preflight).
 pub fn row_payload_metrics(row: &FeedRow) -> (usize, usize) {
-    let mut bytes = row.id.len();
-    if let Some(lane) = &row.text {
+    row_fields_payload_metrics(&row.id, &row.body, row.text.as_ref(), row.output.as_ref())
+}
+
+/// Exact payload bytes and nested item count from borrowed row fields (avoids cloning `FeedRow`
+/// when validating `EntryRow` inputs).
+pub fn row_fields_payload_metrics(
+    id: &str,
+    body: &RowBody,
+    text: Option<&TextLane>,
+    output: Option<&TextLane>,
+) -> (usize, usize) {
+    let mut bytes = id.len();
+    if let Some(lane) = text {
         bytes = bytes.saturating_add(lane.value.len());
     }
-    if let Some(lane) = &row.output {
+    if let Some(lane) = output {
         bytes = bytes.saturating_add(lane.value.len());
     }
     let opt = |s: &Option<String>| s.as_ref().map_or(0, String::len);
     let mut nested = 0usize;
-    match &row.body {
+    match body {
         RowBody::User {
             timestamp,
             meta,

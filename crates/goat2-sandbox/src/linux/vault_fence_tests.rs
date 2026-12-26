@@ -25,8 +25,8 @@ fn the_filter_denies_its_list_and_nothing_an_agent_needs() {
     for (arch, denied, allowed) in own {
         let plan = build_vault_fence_seccomp(arch);
         let decide = |nr| eval_seccomp_data(&plan.instructions, arch.audit_arch(), nr, [0; 4]);
-        // io_uring_setup/enter/register, open_tree .. fspick, mount_setattr, open_tree_attr.
-        let shared = (425..=433).chain([442, 467]);
+        // io_uring_setup/enter/register, open_tree .. fspick, pidfd_open, pidfd_getfd, mount_setattr, open_tree_attr.
+        let shared = (425..=434).chain([438, 442, 467]);
         let mut listed: Vec<u32> = denied.into_iter().chain(shared).collect();
         listed.sort_unstable();
         assert_eq!(plan.denied_syscalls, listed, "{arch:?}");
@@ -254,6 +254,12 @@ mod live {
         // SAFETY: with a null parameter block the kernel can only fail.
         let ring = unsafe { libc::syscall(libc::SYS_io_uring_setup, 1, std::ptr::null::<u8>()) };
         say("io_uring", outcome(syscall(ring)));
+        // SAFETY: a new descriptor for this process itself, which ends with it.
+        let own = unsafe { libc::syscall(libc::SYS_pidfd_open, std::process::id(), 0) };
+        say("pidfd_open", outcome(syscall(own)));
+        // SAFETY: without a valid descriptor the kernel can only fail.
+        let taken = unsafe { libc::syscall(libc::SYS_pidfd_getfd, -1, 0, 0) };
+        say("pidfd_getfd", outcome(syscall(taken)));
 
         for (who, pid) in [("host", host), ("victim", victim), ("own", "self")] {
             for entry in PROC_ENTRIES {
@@ -381,6 +387,8 @@ mod live {
             ("ptrace", errno(libc::EPERM)),
             ("keyctl", errno(libc::EPERM)),
             ("io_uring", errno(libc::EPERM)),
+            ("pidfd_open", errno(libc::EPERM)),
+            ("pidfd_getfd", errno(libc::EPERM)),
         ] {
             assert_eq!(fenced.get(what), expected, "{what}");
         }
@@ -393,6 +401,8 @@ mod live {
         }
         // With a null parameter block an allowed io_uring_setup fails otherwise.
         assert_ne!(control.get("keyctl"), errno(libc::EPERM));
+        assert_eq!(control.get("pidfd_open"), "ok");
+        assert_eq!(control.get("pidfd_getfd"), errno(libc::EBADF));
         assert_ne!(control.get("mptcp"), errno(libc::EACCES));
 
         // Yama (ptrace_scope) can refuse `mem` on its own.

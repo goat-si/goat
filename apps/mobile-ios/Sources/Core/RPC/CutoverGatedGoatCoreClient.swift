@@ -58,19 +58,26 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientForwarding, Sendabl
         guard bootstrapState.allowsClientStartup else {
             switch uiState {
             case .waitingForDeviceUnlock:
-                throw GoatCoreError.rpcFailure(
-                    message: "Unlock your iPhone to complete Keychain cutover before \(operation)."
-                )
+                throw GoatCoreError.rpcFailure(message: Self.gateMessage(
+                    "Unlock your iPhone to complete Keychain cutover before \(operation).",
+                    "Unlock your iPhone to complete Keychain cutover migration."
+                ))
             case .postponed(let report):
                 throw GoatCoreError.rpcFailure(message: report.summaryText)
             case .failed(let message):
                 throw GoatCoreError.rpcFailure(message: message)
             default:
-                throw GoatCoreError.rpcFailure(
-                    message: "Keychain cutover migration must complete before \(operation)."
-                )
+                throw GoatCoreError.rpcFailure(message: Self.gateMessage(
+                    "Keychain cutover migration must complete before \(operation).",
+                    "Keychain cutover migration must complete before connecting."
+                ))
             }
         }
+    }
+
+    /// Only the English text names the operation, which is an English phrase in the code.
+    private static func gateMessage(_ english: String, _ translated: GoatL10nSourceText) -> String {
+        GoatSupportedLocale.resolve(from: GoatL10n.activeLocale) == .en ? english : GoatL10n.sourceText(translated)
     }
 }
 

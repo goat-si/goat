@@ -18,6 +18,7 @@ extension EnvironmentValues {
 
 /// RN `MediaActionsMenu`: the item's actions in a menu (viewer header).
 struct ThreadMediaActionsMenu: View {
+    @Environment(\.locale) private var locale
     let item: ThreadMediaItem
     let url: URL?
     var context = ThreadMediaContext()
@@ -33,7 +34,7 @@ struct ThreadMediaActionsMenu: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .accessibilityLabel("Media actions")
+        .accessibilityLabel(GoatL10n.sourceText("Media actions", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
     }
 }
 
@@ -81,7 +82,7 @@ struct ThreadMediaActions: View {
                     UIPasteboard.general.image = image
                     haptics?.selectionTick()
                 } else {
-                    ThreadMediaSharePresenter.alert(title: "Could not copy image", message: "Try again.")
+                    ThreadMediaSharePresenter.alert(title: GoatL10n.sourceText("Could not copy image"), message: GoatL10n.sourceText("Try again."))
                 }
                 #endif
             }
@@ -92,7 +93,7 @@ struct ThreadMediaActions: View {
                 do {
                     ThreadMediaSharePresenter.share(try await ThreadMediaShare.shareableFile(for: item, loadedURL: url))
                 } catch {
-                    ThreadMediaSharePresenter.alert(title: "Could not share file", message: error.localizedDescription)
+                    ThreadMediaSharePresenter.alert(title: GoatL10n.sourceText("Could not share file"), message: error.localizedDescription)
                 }
             }
         }
@@ -181,7 +182,7 @@ enum ThreadMediaSharePresenter {
         #if canImport(UIKit)
         guard let top = topController() else { return }
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        alert.addAction(UIAlertAction(title: GoatL10n.sourceText("OK"), style: .default))
         top.present(alert, animated: true)
         #endif
     }

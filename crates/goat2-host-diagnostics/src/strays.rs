@@ -261,117 +261,408 @@ fn parse_month(tok: &str) -> Option<u32> {
     }
 }
 
-/// Extract the data/base directory from a `goat` / `goat2-host` `serve` command line.
+/// Extract the absolute data/base directory from a `goat` / `goat2-host` `serve` command line.
 ///
-/// Paths may contain spaces, so the argument value extends until the next `--<letter>` option or
-/// end of line.
+/// Paths may contain spaces; unquoted values stop at the next option-shaped flag (`-<char>`,
+/// `--<flag>`, or `--`), and balanced quoted values are parsed directly. Relative paths and
+/// wrapper commands (such as `ssh goat serve ...`) are strictly rejected.
 pub fn serve_base_dir(command: &str) -> Option<String> {
-    if !contains_host_entrypoint(command) {
+    let args_after_serve = split_serve_args(command)?;
+    let dir = extract_last_dir_flag(args_after_serve)?;
+    if !is_absolute_dir_str(&dir) {
         return None;
     }
-    if !contains_serve_subcommand(command) {
-        return None;
-    }
-    extract_dir_flag(command, "--base-dir").or_else(|| extract_dir_flag(command, "--data-dir"))
+    Some(dir)
 }
 
-fn contains_host_entrypoint(command: &str) -> bool {
-    // Only inspect tokens preceding the `serve` subcommand so arguments like
-    // `--data-dir /tmp/goat-x` on an unrelated server can never match.
-    let mut prefix_tokens = Vec::new();
-    let mut saw_serve = false;
-    for tok in command.split_whitespace() {
-        if tok == "serve" {
-            saw_serve = true;
-            break;
-        }
-        prefix_tokens.push(tok);
-    }
-    if !saw_serve || prefix_tokens.is_empty() {
+fn is_absolute_dir_str(path: &str) -> bool {
+    if path.is_empty() || path.contains('\0') {
         return false;
     }
+    if path.starts_with('/') || path.starts_with("\\\\") {
+        return true;
+    }
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+}
 
-    let first_base = prefix_tokens[0]
-        .trim_matches(|c| c == '"' || c == '\'')
+fn strip_balanced_outer_quotes(s: &str) -> Option<&str> {
+    let bytes = s.as_bytes();
+    match bytes.first().copied() {
+        Some(q @ (b'"' | b'\'')) => {
+            if bytes.len() >= 2 && bytes.last() == Some(&q) {
+                let inner = &s[1..s.len() - 1];
+                if !inner.contains(q as char) {
+                    Some(inner)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+        _ => {
+            if s.contains('"') || s.contains('\'') {
+                None
+            } else {
+                Some(s)
+            }
+        }
+    }
+}
+
+fn executable_stem(token: &str) -> String {
+    let base = token
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    let first_stem = first_base.strip_suffix(".exe").unwrap_or(&first_base);
-    if matches!(first_stem, "goat" | "goat2" | "goat2-host") {
-        return true;
+    base.strip_suffix(".exe").unwrap_or(&base).to_owned()
+}
+
+fn is_host_binary_stem(stem: &str) -> bool {
+    matches!(stem, "goat" | "goat2" | "goat2-host")
+}
+
+fn contains_shell_meta_or_at(s: &str) -> bool {
+    s.bytes()
+        .any(|b| matches!(b, b';' | b'|' | b'&' | b'$' | b'`' | b'\n' | b'\r' | b'@'))
+}
+
+fn has_dot_or_dotdot_component(path: &str) -> bool {
+    path.split(['/', '\\']).any(|seg| seg == "." || seg == "..")
+}
+
+fn is_known_wrapper_stem(stem: &str) -> bool {
+    matches!(
+        stem,
+        "ssh"
+            | "sudo"
+            | "su"
+            | "env"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "fish"
+            | "dash"
+            | "ash"
+            | "ksh"
+            | "csh"
+            | "tcsh"
+            | "tmux"
+            | "screen"
+            | "watch"
+            | "timeout"
+            | "nohup"
+            | "nice"
+            | "ionice"
+            | "chrt"
+            | "taskset"
+            | "setsid"
+            | "strace"
+            | "ltrace"
+            | "gdb"
+            | "lldb"
+            | "valgrind"
+            | "docker"
+            | "podman"
+            | "kubectl"
+            | "grep"
+            | "rg"
+            | "awk"
+            | "sed"
+            | "python"
+            | "python3"
+            | "perl"
+            | "ruby"
+            | "vim"
+            | "nvim"
+            | "nano"
+            | "less"
+            | "cat"
+            | "tail"
+            | "head"
+            | "echo"
+            | "printf"
+            | "xargs"
+            | "find"
+    )
+}
+
+fn next_ws_token_range(s: &str, from: usize) -> Option<(usize, usize)> {
+    let bytes = s.as_bytes();
+    let mut start = from;
+    while start < bytes.len() && bytes[start].is_ascii_whitespace() {
+        start += 1;
+    }
+    if start >= bytes.len() {
+        return None;
+    }
+    let mut end = start;
+    while end < bytes.len() && !bytes[end].is_ascii_whitespace() {
+        end += 1;
+    }
+    Some((start, end))
+}
+
+/// Splits `command` at the `serve` subcommand and validates that the prefix before `serve` is a
+/// verified GOAT host entrypoint (single host binary, JS runtime invoking a GOAT script, or a
+/// verified absolute path with spaces to a host binary).
+fn split_serve_args(command: &str) -> Option<&str> {
+    let mut pos = 0;
+    let mut serve_range = None;
+    while let Some((start, end)) = next_ws_token_range(command, pos) {
+        if &command[start..end] == "serve" {
+            serve_range = Some((start, end));
+            break;
+        }
+        pos = end;
+    }
+    let (serve_start, serve_end) = serve_range?;
+    let prefix = command[..serve_start].trim();
+    if prefix.is_empty() || !is_valid_host_entrypoint(prefix) {
+        return None;
+    }
+    Some(command[serve_end..].trim_start())
+}
+
+fn is_valid_host_entrypoint(prefix: &str) -> bool {
+    // Case A: Single-token binary (optionally balanced-quoted), e.g. `goat`, `/opt/bin/goat2-host`.
+    if let Some(unquoted) = strip_balanced_outer_quotes(prefix) {
+        let mut iter = unquoted.split_whitespace();
+        if let Some(first) = iter.next()
+            && iter.next().is_none()
+        {
+            return is_host_binary_stem(&executable_stem(first));
+        }
     }
 
-    // Handle paths with spaces before `serve` (e.g. `/Applications/GOAT Desktop/goat2-host serve`).
-    if let Some(last_before_serve) = prefix_tokens.last() {
-        let base = last_before_serve
-            .trim_matches(|c| c == '"' || c == '\'')
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let stem = base.strip_suffix(".exe").unwrap_or(&base);
-        if matches!(stem, "goat" | "goat2" | "goat2-host") {
+    // Case B: JS runtime (`node`, `bun`, `deno`, `electron`) invoking a GOAT server script.
+    if let Some((first_start, first_end)) = next_ws_token_range(prefix, 0) {
+        let first_raw = &prefix[first_start..first_end];
+        let rest_after_first = prefix[first_end..].trim_start();
+        if !rest_after_first.is_empty()
+            && let Some(first_exe) = strip_balanced_outer_quotes(first_raw)
+            && matches!(
+                executable_stem(first_exe).as_str(),
+                "node" | "bun" | "deno" | "electron"
+            )
+        {
+            return is_valid_js_runtime_invocation(rest_after_first);
+        }
+    }
+
+    // Case C: Multi-token absolute executable path with spaces (e.g.
+    // `/Applications/GOAT Desktop/goat2-host` or `"/Applications/GOAT Desktop/goat2-host"`).
+    let Some(candidate_exe) = strip_balanced_outer_quotes(prefix) else {
+        return false;
+    };
+    if !is_absolute_dir_str(candidate_exe)
+        || contains_shell_meta_or_at(candidate_exe)
+        || has_dot_or_dotdot_component(candidate_exe)
+    {
+        return false;
+    }
+    let exe_tokens: Vec<&str> = candidate_exe.split_whitespace().collect();
+    if exe_tokens.len() < 2
+        || exe_tokens
+            .iter()
+            .any(|tok| has_dot_or_dotdot_component(tok))
+    {
+        return false;
+    }
+    for tok in &exe_tokens[1..] {
+        if tok.starts_with('-')
+            || tok.starts_with('/')
+            || tok.starts_with('\\')
+            || tok.contains('=')
+            || tok.contains(':')
+        {
+            return false;
+        }
+    }
+    let Some(last_tok) = exe_tokens.last() else {
+        return false;
+    };
+    if !(last_tok.contains('/') || last_tok.contains('\\')) {
+        return false;
+    }
+    if !is_host_binary_stem(&executable_stem(last_tok)) {
+        return false;
+    }
+    let first_tok = exe_tokens[0];
+    if is_known_wrapper_stem(&executable_stem(first_tok)) {
+        return false;
+    }
+    if fs::metadata(first_tok).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    true
+}
+
+fn is_valid_js_runtime_invocation(rest: &str) -> bool {
+    let mut pos = 0;
+    let script_start = loop {
+        let Some((start, end)) = next_ws_token_range(rest, pos) else {
+            return false;
+        };
+        let tok = &rest[start..end];
+        if tok == "--" {
+            return false;
+        }
+        if tok.starts_with('-') {
+            if is_disallowed_js_eval_flag(tok) {
+                return false;
+            }
+            pos = end;
+            if is_value_taking_js_runtime_flag(tok) {
+                let Some((_, val_end)) = next_ws_token_range(rest, pos) else {
+                    return false;
+                };
+                pos = val_end;
+            }
+            continue;
+        }
+        // Reject non-script runtime subcommands before checking script path.
+        if matches!(
+            tok.to_ascii_lowercase().as_str(),
+            "eval" | "repl" | "run" | "test" | "install" | "add" | "exec" | "x"
+        ) {
+            return false;
+        }
+        break start;
+    };
+
+    let script_raw = rest[script_start..].trim();
+    let Some(script_path) = strip_balanced_outer_quotes(script_raw) else {
+        return false;
+    };
+    if script_path.is_empty() || contains_shell_meta_or_at(script_path) {
+        return false;
+    }
+    let script_tokens: Vec<&str> = script_path.split_whitespace().collect();
+    if script_tokens.is_empty() {
+        return false;
+    }
+    if script_tokens.len() > 1 {
+        if !is_absolute_dir_str(script_path)
+            || has_dot_or_dotdot_component(script_path)
+            || script_tokens
+                .iter()
+                .any(|tok| has_dot_or_dotdot_component(tok))
+        {
+            return false;
+        }
+        if fs::metadata(script_tokens[0]).is_ok_and(|m| m.is_file()) {
+            return false;
+        }
+        for tok in &script_tokens[1..] {
+            if tok.starts_with('-')
+                || tok.starts_with('/')
+                || tok.starts_with('\\')
+                || tok.contains('=')
+                || tok.contains(':')
+            {
+                return false;
+            }
+        }
+        // If an earlier token already looks like a completed JS/TS script filename, subsequent
+        // tokens before `serve` are script arguments rather than spaces inside the script path.
+        for tok in &script_tokens[..script_tokens.len() - 1] {
+            let lower = tok.to_ascii_lowercase();
+            if lower.ends_with(".js")
+                || lower.ends_with(".cjs")
+                || lower.ends_with(".mjs")
+                || lower.ends_with(".ts")
+                || lower.ends_with(".mts")
+                || lower.ends_with(".cts")
+            {
+                return false;
+            }
+        }
+    }
+
+    script_path.split(['/', '\\']).any(|seg| {
+        let seg_lower = seg.to_ascii_lowercase();
+        matches!(seg_lower.as_str(), "goat" | "goat2" | "goat2-host")
+            || seg_lower.starts_with("goat-")
+            || seg_lower.starts_with("goat2-")
+    })
+}
+
+fn is_disallowed_js_eval_flag(tok: &str) -> bool {
+    if matches!(tok, "-e" | "--eval" | "-p" | "--print" | "-c" | "--check")
+        || tok.starts_with("--eval=")
+        || tok.starts_with("--print=")
+    {
+        return true;
+    }
+    if let Some(short) = tok.strip_prefix('-')
+        && !short.starts_with('-')
+        && let Some(&first) = short.as_bytes().first()
+    {
+        if matches!(first, b'e' | b'p' | b'c') {
+            return true;
+        }
+        if short.bytes().all(|b| b.is_ascii_alphabetic())
+            && short.bytes().any(|b| matches!(b, b'e' | b'p' | b'c'))
+        {
             return true;
         }
     }
-
-    // Also allow JS runtimes (`node`, `bun`, `deno`, `electron`) invoking a GOAT server script.
-    if matches!(first_stem, "node" | "bun" | "deno" | "electron") {
-        for tok in &prefix_tokens[1..] {
-            let trimmed = tok.trim_matches(|c| c == '"' || c == '\'');
-            for seg in trimmed.split(['/', '\\']) {
-                let seg_lower = seg.to_ascii_lowercase();
-                if matches!(seg_lower.as_str(), "goat" | "goat2" | "goat2-host")
-                    || seg_lower.starts_with("goat-")
-                    || seg_lower.starts_with("goat2-")
-                {
-                    return true;
-                }
-            }
-        }
-    }
-
     false
 }
 
-fn contains_serve_subcommand(command: &str) -> bool {
-    command.split_whitespace().any(|tok| tok == "serve")
+fn is_value_taking_js_runtime_flag(tok: &str) -> bool {
+    matches!(
+        tok,
+        "-r" | "-C"
+            | "--require"
+            | "--import"
+            | "--loader"
+            | "--experimental-loader"
+            | "--conditions"
+            | "--env-file"
+            | "--max-old-space-size"
+            | "--inspect"
+            | "--inspect-brk"
+            | "--title"
+            | "--redirect-warnings"
+            | "--heapsnapshot-signal"
+            | "--diagnostic-dir"
+            | "--cpu-prof-dir"
+            | "--heap-prof-dir"
+    )
 }
 
-fn extract_dir_flag(command: &str, flag: &str) -> Option<String> {
-    let bytes = command.as_bytes();
-    let mut search_from = 0;
-    while let Some(rel) = command[search_from..].find(flag) {
-        let idx = search_from + rel;
-        let preceded_by_ws = idx > 0 && bytes[idx - 1].is_ascii_whitespace();
-        let after_idx = idx + flag.len();
-        if preceded_by_ws && after_idx < bytes.len() {
-            let next = bytes[after_idx];
-            let val_start = if next == b'=' {
-                Some(after_idx + 1)
-            } else if next.is_ascii_whitespace() {
-                let tail = &command[after_idx..];
-                let ws_len = tail.len() - tail.trim_start().len();
-                Some(after_idx + ws_len)
-            } else {
-                None
-            };
-            if let Some(start) = val_start {
-                let tail = &command[start..];
-                let end = find_next_long_option(tail).unwrap_or(tail.len());
-                let value = tail[..end].trim();
-                if !value.is_empty() {
-                    return Some(value.to_owned());
-                }
-            }
-        }
-        search_from = idx + 1;
+fn is_option_token(tok: &str) -> bool {
+    if tok == "--" {
+        return true;
     }
-    None
+    let head = tok.split_once('=').map_or(tok, |(k, _)| k);
+    if head.contains('/') || head.contains('\\') {
+        return false;
+    }
+    if let Some(long) = head.strip_prefix("--") {
+        return !long.is_empty()
+            && long.as_bytes()[0].is_ascii_alphanumeric()
+            && long
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    }
+    if let Some(short) = head.strip_prefix('-') {
+        return !short.is_empty()
+            && short
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'?');
+    }
+    false
 }
 
-fn find_next_long_option(tail: &str) -> Option<usize> {
+fn find_next_option(tail: &str) -> Option<usize> {
     let bytes = tail.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -380,11 +671,14 @@ fn find_next_long_option(tail: &str) -> Option<usize> {
             while i < bytes.len() && bytes[i].is_ascii_whitespace() {
                 i += 1;
             }
-            if i + 2 < bytes.len()
-                && bytes[i] == b'-'
-                && bytes[i + 1] == b'-'
-                && bytes[i + 2].is_ascii_lowercase()
-            {
+            if i >= bytes.len() {
+                break;
+            }
+            let tok_start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if is_option_token(&tail[tok_start..i]) {
                 return Some(ws_start);
             }
         } else {
@@ -392,6 +686,104 @@ fn find_next_long_option(tail: &str) -> Option<usize> {
         }
     }
     None
+}
+
+fn parse_flag_value(args: &str, val_start: usize) -> (Option<String>, usize) {
+    let bytes = args.as_bytes();
+    if val_start >= bytes.len() || bytes[val_start].is_ascii_whitespace() {
+        return (None, val_start);
+    }
+    let tail = &args[val_start..];
+    // Parse balanced quoted values BEFORE calling `find_next_option` so paths such as
+    // `"/tmp/my -p home"` are never truncated inside quotes.
+    if let Some(q @ (b'"' | b'\'')) = tail.as_bytes().first().copied() {
+        if let Some(rel_close) = tail[1..].find(q as char) {
+            let close_idx = 1 + rel_close;
+            let after_close = close_idx + 1;
+            if after_close == tail.len() || tail.as_bytes()[after_close].is_ascii_whitespace() {
+                let inner = &tail[1..close_idx];
+                let val = (!inner.is_empty()).then(|| inner.to_owned());
+                return (val, val_start + after_close);
+            }
+        }
+        return (None, args.len());
+    }
+
+    // Unquoted value: refuse missing value followed immediately by another option token.
+    let first_end = tail
+        .find(|c: char| c.is_ascii_whitespace())
+        .unwrap_or(tail.len());
+    if is_option_token(&tail[..first_end]) {
+        return (None, val_start);
+    }
+
+    let end = find_next_option(tail).unwrap_or(tail.len());
+    let value = tail[..end].trim();
+    if value.is_empty() {
+        (None, val_start + end)
+    } else {
+        (Some(value.to_owned()), val_start + end)
+    }
+}
+
+/// Scans `args_after_serve` left-to-right before standalone `--`, applying last-flag-wins across
+/// `--base-dir` and `--data-dir` (matching `goat2-host` / `goat2` CLI parsing).
+fn extract_last_dir_flag(args_after_serve: &str) -> Option<String> {
+    let mut pos = 0;
+    let mut last_dir: Option<Option<String>> = None;
+
+    while let Some((tok_start, tok_end)) = next_ws_token_range(args_after_serve, pos) {
+        let tok = &args_after_serve[tok_start..tok_end];
+        if tok == "--" {
+            break;
+        }
+        if tok == "--data-dir" || tok == "--base-dir" {
+            let bytes = args_after_serve.as_bytes();
+            let mut val_start = tok_end;
+            while val_start < bytes.len() && bytes[val_start].is_ascii_whitespace() {
+                val_start += 1;
+            }
+            let (val, next_pos) = parse_flag_value(args_after_serve, val_start);
+            last_dir = Some(val);
+            pos = next_pos;
+            continue;
+        }
+        if let Some(flag_len) = if tok.starts_with("--data-dir=") {
+            Some("--data-dir=".len())
+        } else if tok.starts_with("--base-dir=") {
+            Some("--base-dir=".len())
+        } else {
+            None
+        } {
+            let val_start = tok_start + flag_len;
+            let (val, next_pos) = parse_flag_value(args_after_serve, val_start);
+            last_dir = Some(val);
+            pos = next_pos.max(tok_end);
+            continue;
+        }
+
+        // Skip balanced quoted argument strings on unrelated flags (both standalone `"..."` and
+        // `--flag="..."`) so interior text like `--label="--data-dir /fake"` cannot be mistaken
+        // for a real `--data-dir` flag.
+        let quote_start_rel = match tok.as_bytes().first().copied() {
+            Some(b'"' | b'\'') => Some(0),
+            _ => tok.find('=').and_then(|eq| {
+                matches!(tok.as_bytes().get(eq + 1), Some(b'"' | b'\'')).then_some(eq + 1)
+            }),
+        };
+        if let Some(q_rel) = quote_start_rel {
+            let q = tok.as_bytes()[q_rel] as char;
+            let open_abs = tok_start + q_rel;
+            let rest = &args_after_serve[open_abs + 1..];
+            if let Some(rel_close) = rest.find(q) {
+                pos = (open_abs + 1 + rel_close + 1).max(tok_end);
+                continue;
+            }
+        }
+        pos = tok_end;
+    }
+
+    last_dir.flatten()
 }
 
 /// Determine whether a process row is an orphaned server owned by `self_uid` (not `self_pid`,
@@ -950,6 +1342,11 @@ impl StrayProcessMonitor {
                 continue;
             };
             let base_path = Path::new(&base_dir);
+            // Defense-in-depth: never resolve relative paths against the scanner's CWD, or a live
+            // server running from another working directory would be misclassified as `home_deleted`.
+            if !base_path.is_absolute() {
+                continue;
+            }
             // Fail closed on EACCES / IO errors: treat an unreadable home as present so a live
             // server whose directory cannot be probed is never classified as `home_deleted`.
             let home_exists = base_path.try_exists().unwrap_or(true);
@@ -1143,6 +1540,9 @@ impl StrayProcessMonitor {
             return CandidateCheck::IdentityChanged;
         }
         let base_path = Path::new(&base_dir);
+        if !base_path.is_absolute() {
+            return CandidateCheck::Protected;
+        }
         let home_exists = base_path.try_exists().unwrap_or(true);
         let resolved_home = if home_exists {
             fs::canonicalize(base_path).unwrap_or_else(|_| base_path.to_path_buf())
@@ -1363,12 +1763,15 @@ mod unit_tests {
             term_calls: AtomicUsize::new(0),
             kill_calls: AtomicUsize::new(0),
         });
-        let monitor = StrayProcessMonitor::with_inspector(
+        let fake_tmp_root = root.path().join("unrelated-tmp");
+        let monitor = StrayProcessMonitor::with_inspector_and_clock(
             self_data_dir,
             inspector.clone(),
             999,
             Duration::from_millis(20),
             Duration::from_millis(5),
+            Arc::new(|| Utc::now().timestamp_millis()),
+            Some(vec![fake_tmp_root]),
         );
 
         let report = monitor.scan();
@@ -1383,5 +1786,233 @@ mod unit_tests {
         assert!(cleanup.entries.is_empty());
         assert_eq!(inspector.term_calls.load(Ordering::SeqCst), 0);
         assert_eq!(inspector.kill_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn stray_monitor_never_kills_ssh_wrappers_relative_dirs_or_short_flag_servers() {
+        let root = tempfile::tempdir().unwrap();
+        let self_data_dir = root.path().join("self-home");
+        let live_home = root.path().join("live-home");
+        fs::create_dir_all(&self_data_dir).unwrap();
+        fs::create_dir_all(&live_home).unwrap();
+        let missing = root.path().join("missing-remote-home");
+
+        let stdout = [
+            format!(
+                "71001     1   501 Sun Oct 19 08:20:11 2026 ssh goat serve --data-dir {}",
+                missing.display()
+            ),
+            format!(
+                "71002     1   501 Sun Oct 19 08:20:11 2026 /usr/bin/ssh prod-box /usr/local/bin/goat2-host serve --data-dir {}",
+                missing.display()
+            ),
+            "71003     1   501 Sun Oct 19 08:20:11 2026 goat2-host serve --data-dir ./nonexistent-relative-home".to_owned(),
+            format!(
+                "71004     1   501 Sun Oct 19 08:20:11 2026 goat2-host serve --data-dir {} -p 8080",
+                live_home.display()
+            ),
+            format!(
+                "71005     1   501 Sun Oct 19 08:20:11 2026 goat2-host serve --data-dir {} -- extra",
+                live_home.display()
+            ),
+        ]
+        .join("\n");
+
+        let inspector = Arc::new(PsOutputInspector {
+            uid: 501,
+            output: PsOutput {
+                stdout,
+                truncated: false,
+            },
+            term_calls: AtomicUsize::new(0),
+            kill_calls: AtomicUsize::new(0),
+        });
+        let fake_tmp_root = root.path().join("unrelated-tmp");
+        let monitor = StrayProcessMonitor::with_inspector_and_clock(
+            self_data_dir,
+            inspector.clone(),
+            999,
+            Duration::from_millis(20),
+            Duration::from_millis(5),
+            Arc::new(|| Utc::now().timestamp_millis()),
+            Some(vec![fake_tmp_root]),
+        );
+
+        let report = monitor.scan();
+        assert!(
+            report.strays.is_empty(),
+            "false-positive strays detected: {:?}",
+            report.strays
+        );
+
+        let cleanup = monitor.cleanup(false, None);
+        assert_eq!(cleanup.attempted, 0);
+        assert_eq!(cleanup.stopped, 0);
+        assert_eq!(inspector.term_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(inspector.kill_calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[cfg(test)]
+mod parser_security_tests {
+    use super::*;
+
+    #[test]
+    fn serve_base_dir_rejects_ssh_wrappers_relative_paths_and_parses_short_flags() {
+        // Multi-token wrapper commands must NEVER match as host entrypoints.
+        assert_eq!(
+            serve_base_dir("ssh goat serve --data-dir /tmp/missing"),
+            None
+        );
+        assert_eq!(
+            serve_base_dir("ssh host /usr/local/bin/goat2-host serve --data-dir /tmp/missing"),
+            None
+        );
+        assert_eq!(
+            serve_base_dir("/usr/bin/ssh goat serve --data-dir /tmp/missing"),
+            None
+        );
+        assert_eq!(
+            serve_base_dir("/usr/bin/ssh host /usr/bin/goat2-host serve --data-dir /tmp/missing"),
+            None
+        );
+        assert_eq!(
+            serve_base_dir("/usr/bin/ssh host bin/goat serve --data-dir /tmp/missing"),
+            None
+        );
+        assert_eq!(
+            serve_base_dir("\"/usr/bin/ssh\" \"host\" \"dir/goat\" serve --data-dir /tmp/missing"),
+            None
+        );
+        assert_eq!(
+            serve_base_dir("/opt/custom/wrapper host ./goat serve --data-dir /tmp/missing"),
+            None
+        );
+        assert_eq!(
+            serve_base_dir("/opt/custom/wrapper FOO=1 dir/goat serve --data-dir /tmp/missing"),
+            None
+        );
+        assert_eq!(
+            serve_base_dir("sudo goat serve --data-dir /tmp/missing"),
+            None
+        );
+        assert_eq!(
+            serve_base_dir("bash -c \"goat serve --data-dir /tmp/missing\""),
+            None
+        );
+        assert_eq!(
+            serve_base_dir("goat doctor serve --data-dir /tmp/missing"),
+            None
+        );
+
+        // JS runtime bypasses must NEVER match.
+        assert_eq!(
+            serve_base_dir(
+                "node -e 'const x = \"/tmp/goat-foo/x\";' serve --data-dir /tmp/missing"
+            ),
+            None
+        );
+        assert_eq!(
+            serve_base_dir(
+                "node /opt/vite/bin/vite.js /Users/alice/goat-docs serve --data-dir /tmp/missing"
+            ),
+            None
+        );
+        assert_eq!(
+            serve_base_dir(
+                "node /opt/app/cli.js --config /Users/alice/goat-proj/cfg.json serve --data-dir /tmp/missing"
+            ),
+            None
+        );
+        assert_eq!(
+            serve_base_dir("bun run dir/goat-app serve --data-dir /tmp/missing"),
+            None
+        );
+        assert_eq!(
+            serve_base_dir("deno run dir/goat-app serve --data-dir /tmp/missing"),
+            None
+        );
+        assert_eq!(
+            serve_base_dir("node -e\"x\" /tmp/goat-foo serve --data-dir /tmp/missing"),
+            None
+        );
+        assert_eq!(
+            serve_base_dir("node /bin/sh dir/goat-docs serve --data-dir /tmp/missing"),
+            None
+        );
+        assert_eq!(
+            serve_base_dir(
+                "goat2-host serve --label=\"foo --data-dir /tmp/missing\" --data-dir /tmp/live"
+            ),
+            Some("/tmp/live".to_owned())
+        );
+
+        // Relative data-dir values must NEVER be accepted.
+        assert_eq!(
+            serve_base_dir("goat2-host serve --data-dir ./rel-data"),
+            None
+        );
+        assert_eq!(serve_base_dir("goat2-host serve --data-dir rel-data"), None);
+        assert_eq!(
+            serve_base_dir("goat2-host serve --data-dir ../rel-data"),
+            None
+        );
+        assert_eq!(
+            serve_base_dir("goat2-host serve --data-dir ~/rel-data"),
+            None
+        );
+
+        // Short flags, `--` terminator, and uppercase long flags must stop flag value parsing.
+        assert_eq!(
+            serve_base_dir("goat2-host serve --data-dir /tmp/live -p 8080"),
+            Some("/tmp/live".to_owned())
+        );
+        assert_eq!(
+            serve_base_dir("goat2-host serve --data-dir /tmp/live -v"),
+            Some("/tmp/live".to_owned())
+        );
+        assert_eq!(
+            serve_base_dir("goat2-host serve --data-dir /tmp/live -- extra"),
+            Some("/tmp/live".to_owned())
+        );
+        assert_eq!(
+            serve_base_dir("goat2-host serve --data-dir /tmp/live --Port 8080"),
+            Some("/tmp/live".to_owned())
+        );
+        assert_eq!(
+            serve_base_dir("goat2-host serve -- --data-dir /tmp/missing"),
+            None
+        );
+        assert_eq!(serve_base_dir("goat2-host serve --data-dir -p 8080"), None);
+        assert_eq!(
+            serve_base_dir("goat2-host serve --data-dir /tmp/deleted --data-dir /tmp/live"),
+            Some("/tmp/live".to_owned())
+        );
+
+        // Valid paths with spaces, quotes, and `-<alnum>/...` segments must still parse cleanly.
+        assert_eq!(
+            serve_base_dir(
+                "goat2-host serve --data-dir /Users/alice/Project -v1/goat-home --port 3773"
+            ),
+            Some("/Users/alice/Project -v1/goat-home".to_owned())
+        );
+        assert_eq!(
+            serve_base_dir("goat2-host serve --data-dir \"/tmp/my -p home\" --port 9000"),
+            Some("/tmp/my -p home".to_owned())
+        );
+        assert_eq!(
+            serve_base_dir("\"/Applications/GOAT Desktop/goat2-host\" serve --data-dir /tmp/x"),
+            Some("/tmp/x".to_owned())
+        );
+        assert_eq!(
+            serve_base_dir(
+                "/Applications/GOAT 2.app/Contents/Resources/bin/goat2-host serve --wait --data-dir /tmp/my home -p 9000"
+            ),
+            Some("/tmp/my home".to_owned())
+        );
+        assert_eq!(
+            serve_base_dir("node \"/tmp/goat-test/my entry.cjs\" serve --data-dir /tmp/x -p 9000"),
+            Some("/tmp/x".to_owned())
+        );
     }
 }

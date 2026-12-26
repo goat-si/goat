@@ -8,9 +8,13 @@ public struct CutoverHydrationResult: Sendable, Equatable {
     public let source: String
     public let didPersist: Bool
 
-    /// The Keychain could not be used, so empty `machines` says nothing about which computers are saved. Hydrate again
-    /// later, and do not write the native list before that has worked.
-    public var needsRetry: Bool { source == "keychain_locked" || source == "keychain_error" }
+    /// A saved list was found and its contents could not be decoded.
+    static let undecodableSource = "machine_list_undecodable"
+
+    /// The saved list could not be read, so empty `machines` says nothing about which computers are saved. Hydrate again
+    /// later. After a Keychain failure, do not write the native list before that has worked. A list that cannot be decoded
+    /// is replaced by the next pairing.
+    public var needsRetry: Bool { source == "keychain_locked" || source == "keychain_error" || source == Self.undecodableSource }
 
     public init(
         machines: [PersistedPairedMachineRecord],
@@ -102,7 +106,7 @@ public enum CutoverMachineHydrator {
         switch store.persistedMachinesKeyLookup() {
         case .found(let data):
             // Decode directly from the single Keychain lookup result without re-querying Keychain.
-            let existing = (try? JSONDecoder().decode([PersistedPairedMachineRecord].self, from: data)) ?? []
+            guard let existing = decodeSavedMachines(data) else { return undecodableResult(skippedIncompleteCount: 0) }
             let savedActive = store.loadActiveMachineID()
             let active = savedActive.flatMap { id in existing.contains(where: { $0.environmentID == id }) ? id : nil }
                 ?? existing.first?.environmentID
@@ -194,7 +198,7 @@ public enum CutoverMachineHydrator {
             // Distinguish concurrent writer (already_initialized) from Keychain write failure (fail-closed).
             switch store.persistedMachinesKeyLookup() {
             case .found(let data):
-                let existing = (try? JSONDecoder().decode([PersistedPairedMachineRecord].self, from: data)) ?? []
+                guard let existing = decodeSavedMachines(data) else { return undecodableResult(skippedIncompleteCount: skippedIncomplete) }
                 let savedActive = store.loadActiveMachineID()
                 let active = savedActive.flatMap { id in existing.contains(where: { $0.environmentID == id }) ? id : nil }
                     ?? existing.first?.environmentID
@@ -236,6 +240,22 @@ public enum CutoverMachineHydrator {
             skippedIncompleteCount: skippedIncomplete,
             source: extracted.source,
             didPersist: true
+        )
+    }
+
+    private static func decodeSavedMachines(_ data: Data) -> [PersistedPairedMachineRecord]? {
+        try? JSONDecoder().decode([PersistedPairedMachineRecord].self, from: data)
+    }
+
+    /// Not an empty list: a computer that looks new may be a saved one, and its queued messages must stay.
+    private static func undecodableResult(skippedIncompleteCount: Int) -> CutoverHydrationResult {
+        GoatCoreLog.warning("Cutover machine hydration deferred: the saved computer list could not be decoded")
+        return CutoverHydrationResult(
+            machines: [],
+            activeMachineID: nil,
+            skippedIncompleteCount: skippedIncompleteCount,
+            source: CutoverHydrationResult.undecodableSource,
+            didPersist: false
         )
     }
 

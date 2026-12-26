@@ -84,8 +84,8 @@ pub use isolated_session::{
 };
 pub use outputs::{
     advertised_output_schema, conforming_error_envelope, derive_error_disposition,
-    is_refusal_envelope, refusal_envelope_schema, validate_opened_surfaces, ActionCommit,
-    ActionDelivery, ActionDeliveryMode, ActionEffect, ActionError, ActionEscalation,
+    is_refusal_envelope, refusal_envelope_schema, validate_opened_surfaces, ActionAttachedSheet,
+    ActionCommit, ActionDelivery, ActionDeliveryMode, ActionEffect, ActionError, ActionEscalation,
     ActionEscalationReason, ActionEscalationTarget, ActionEvidence, ActionEvidenceKind,
     ActionFocusRestoration, ActionFocusRestorationReason, ActionFocusRestorationStatus,
     ActionNextCall, ActionResult, ActionResultValidationError, ActionRoute, AgentOverlayCapture,

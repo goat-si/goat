@@ -22,7 +22,8 @@ use goat2_client_core::projection::{
     MAX_SAFE_INTEGER, MediaItem, MediaItemKind, MessageAction, OpCounts, PlanItem, PlanItemState,
     ProjectionError, ProjectorOptions, ProjectorStats, RowBatch, RowBatchDiff, RowBatchInput,
     RowBatchRejection, RowBody, RowOp, RowOpInput, RowPosition, RowProjector, StatusTone, TextLane,
-    TextLaneDelta, TextLaneName, TextLaneUpdate, WorkStatus, is_http_url, row_payload_metrics,
+    TextLaneDelta, TextLaneName, TextLaneUpdate, WorkStatus, is_http_url,
+    row_fields_payload_metrics, row_payload_metrics,
 };
 use goat2_client_core::{Change, ChangeBatch, IndexNotifications, StreamScope};
 use serde_json::{Map, Value};
@@ -1560,6 +1561,38 @@ pub enum FfiDrainOutcome {
 
 // ----- Pre-lock bounds checking -----
 
+fn check_row_fields_bounds(
+    id: &str,
+    body: &RowBody,
+    text: Option<&TextLane>,
+    output: Option<&TextLane>,
+    total_rows: &mut usize,
+    total_bytes: &mut usize,
+) -> Result<(), ClientCoreError> {
+    *total_rows = total_rows.saturating_add(1);
+    if *total_rows > MAX_ROW_BATCH_ROWS {
+        return Err(ClientCoreError::BatchTooLarge {
+            frames: *total_rows as u64,
+            max: MAX_ROW_BATCH_ROWS as u64,
+        });
+    }
+    let (bytes, nested) = row_fields_payload_metrics(id, body, text, output);
+    if nested > MAX_NESTED_ITEMS_PER_ROW {
+        return Err(ClientCoreError::BatchTooLarge {
+            frames: nested as u64,
+            max: MAX_NESTED_ITEMS_PER_ROW as u64,
+        });
+    }
+    *total_bytes = total_bytes.saturating_add(bytes);
+    if *total_bytes > MAX_ROW_BATCH_BYTES {
+        return Err(ClientCoreError::BatchTooLarge {
+            frames: *total_bytes as u64,
+            max: MAX_ROW_BATCH_BYTES as u64,
+        });
+    }
+    Ok(())
+}
+
 fn check_row_bounds(
     row: &FeedRow,
     total_rows: &mut usize,
@@ -1671,13 +1704,14 @@ fn check_entries_bounds(entries: &[FeedEntry]) -> Result<(), RowProjectorError> 
     for entry in entries {
         match entry {
             FeedEntry::Row(row) => {
-                let probe = FeedRow {
-                    id: row.key.clone(),
-                    body: row.body.clone(),
-                    text: row.text.clone(),
-                    output: row.output.clone(),
-                };
-                check_row_bounds(&probe, &mut total_rows, &mut total_bytes)?;
+                check_row_fields_bounds(
+                    &row.key,
+                    &row.body,
+                    row.text.as_ref(),
+                    row.output.as_ref(),
+                    &mut total_rows,
+                    &mut total_bytes,
+                )?;
                 if let Some(live) = &row.live {
                     total_bytes = total_bytes
                         .saturating_add(live.source_thread.len())

@@ -236,6 +236,21 @@ impl Store {
         cards
     }
 
+    /// Memory-only O(K) lookup of specific indexed cards by ID, ordered by `cardSeq`.
+    /// Reads only the in-memory card index without calling `ensure_ready` or touching disk.
+    pub fn cards_by_ids(&self, ids: &[ThreadId]) -> Vec<ThreadCard> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let shared = lock(&self.shared);
+        let mut cards: Vec<ThreadCard> = ids
+            .iter()
+            .filter_map(|id| shared.cards.get(id).cloned())
+            .collect();
+        cards.sort_by_key(|card| card.card_seq);
+        cards
+    }
+
     /// Total open asks and resends across local cards, summed in place without cloning cards.
     pub fn local_open_asks_count(&self) -> u32 {
         lock(&self.shared)

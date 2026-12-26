@@ -208,13 +208,18 @@ impl McpSurface {
         let summary = clamp_chars(&args.summary, NEEDS_YOU_SUMMARY_MAX_CHARS);
         let response_for = |request_id: &RequestId, state: &str| {
             if non_blocking {
+                let message = if state == "resolved" {
+                    "This async request was already resolved."
+                } else {
+                    "Async request posted; continue working. The user's reply will be delivered when answered."
+                };
                 SurfaceResult::ok(json!({
                     "requestId": request_id.as_str(),
                     "kind": format!("{kind:?}").to_lowercase(),
                     "title": summary.clone(),
                     "state": state,
                     "nonBlocking": true,
-                    "message": "Async question posted; continue working. The user's reply will be delivered when answered."
+                    "message": message,
                 }))
             } else {
                 SurfaceResult::NeedsHuman {
@@ -239,6 +244,54 @@ impl McpSurface {
             Some(Ok(at)) => Some(at),
             None => None,
         };
+        let expected_context = args
+            .detail
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(|d| clamp_chars(d, goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS));
+        let expected_options = (kind == RequestKind::Decision).then(|| args.options.clone());
+        let expected_recommended = if kind == RequestKind::Decision {
+            args.recommended.clone()
+        } else {
+            None
+        };
+        let expected_response_mode =
+            non_blocking.then_some(goat2_contracts::RequestResponseMode::Async);
+        let questions_in_lines = |lines: &[goat2_contracts::LogLine],
+                                  item_id: &ItemId|
+         -> Vec<goat2_contracts::UserInputQuestion> {
+            lines
+                .iter()
+                .rev()
+                .find_map(|l| match &l.event {
+                    LogEvent::ItemCompleted(done) if &done.item.id == item_id => {
+                        match &done.item.body {
+                            goat2_contracts::TurnItemBody::UserInputRequest {
+                                questions, ..
+                            } => Some(questions.clone()),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+        let matches_existing =
+            |existing: &RequestOpened, lines: Option<&[goat2_contracts::LogLine]>| {
+                let existing_questions = match (&existing.item_id, lines) {
+                    (Some(id), Some(lines)) => questions_in_lines(lines, id),
+                    _ => Vec::new(),
+                };
+                existing.kind == kind
+                    && existing.summary == summary
+                    && existing.context == expected_context
+                    && existing.options == expected_options
+                    && existing.recommended == expected_recommended
+                    && existing.expires_at == expires_at
+                    && existing.response_mode == expected_response_mode
+                    && existing_questions == args.questions
+            };
         // A key names the request: a retry, also after a restart, returns the same handoff.
         let request_id = match &args.client_request_id {
             Some(key) => RequestId::new(format!(
@@ -248,21 +301,45 @@ impl McpSurface {
             None => RequestId::new(new_id("req")),
         };
         if args.client_request_id.is_some() {
-            if self
-                .store()
-                .fold(&caller.thread_id)
-                .is_some_and(|f| f.open_requests.iter().any(|r| r.request_id == request_id))
-            {
-                return response_for(&request_id, "open");
+            if let Some(existing) = self.store().fold(&caller.thread_id).and_then(|f| {
+                f.open_requests
+                    .into_iter()
+                    .find(|r| r.request_id == request_id)
+            }) {
+                let open_lines = if existing.item_id.is_some() {
+                    match self.whole_log(&caller.thread_id).await {
+                        Ok(lines) => Some(lines),
+                        Err(e) => return *e,
+                    }
+                } else {
+                    None
+                };
+                if matches_existing(&existing, open_lines.as_deref()) {
+                    return response_for(&request_id, "open");
+                }
+                return err(
+                    ErrorCode::Conflict,
+                    "idempotency_mismatch",
+                    "clientRequestId was already used with different request arguments",
+                );
             }
-            let seen = match self.whole_log(&caller.thread_id).await {
-                Ok(lines) => lines.iter().any(
-                    |l| matches!(&l.event, LogEvent::RequestOpened(r) if r.request_id == request_id),
-                ),
+            let lines = match self.whole_log(&caller.thread_id).await {
+                Ok(lines) => lines,
                 Err(e) => return *e,
             };
-            if seen {
-                return response_for(&request_id, "resolved");
+            let existing = lines.iter().rev().find_map(|l| match &l.event {
+                LogEvent::RequestOpened(r) if r.request_id == request_id => Some(r),
+                _ => None,
+            });
+            if let Some(existing) = existing {
+                if matches_existing(existing, Some(&lines)) {
+                    return response_for(&request_id, "resolved");
+                }
+                return err(
+                    ErrorCode::Conflict,
+                    "idempotency_mismatch",
+                    "clientRequestId was already used with different request arguments",
+                );
             }
         }
         // Questions with choices: the waiting item goes into the timeline first, so the card
@@ -297,7 +374,7 @@ impl McpSurface {
             id
         });
         let opened = RequestOpened {
-            response_mode: non_blocking.then_some(goat2_contracts::RequestResponseMode::Async),
+            response_mode: expected_response_mode,
             restart_questions: None,
             resumed_after_restart: None,
             computer_use_app: None,
@@ -312,18 +389,9 @@ impl McpSurface {
             kind: kind.clone(),
             summary: summary.clone(),
             // `detail` is what the person needs to know to decide (v1 DecisionItem.context).
-            context: args
-                .detail
-                .as_deref()
-                .map(str::trim)
-                .filter(|d| !d.is_empty())
-                .map(|d| clamp_chars(d, goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS)),
-            options: (kind == RequestKind::Decision).then(|| args.options.clone()),
-            recommended: if kind == RequestKind::Decision {
-                args.recommended.clone()
-            } else {
-                None
-            },
+            context: expected_context,
+            options: expected_options,
+            recommended: expected_recommended,
             item: None,
             // Typed (contracts step 3h-2, I-8): the agent's own ask, answered as an input.
             origin: Some(goat2_contracts::RequestOrigin::Agent),

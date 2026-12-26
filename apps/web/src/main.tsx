@@ -1,3 +1,4 @@
+import { installDesktopExternalAnchorLinks } from "./desktop/externalAnchorLinks.ts";
 import { installUpdateDraftGuard } from "./desktop/updateDraftGuard.ts";
 import { lazy, StrictMode, Suspense, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -50,7 +51,13 @@ function rootElement(): HTMLElement {
 }
 
 const removeUpdateDraftGuard = installUpdateDraftGuard();
-if (import.meta.hot) import.meta.hot.dispose(removeUpdateDraftGuard);
+const removeExternalAnchorLinks = installDesktopExternalAnchorLinks();
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    removeUpdateDraftGuard();
+    removeExternalAnchorLinks();
+  });
+}
 
 const rootEl = rootElement();
 const scene = new URLSearchParams(location.search).get("fake");

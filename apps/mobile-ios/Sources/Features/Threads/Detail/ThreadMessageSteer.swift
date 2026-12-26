@@ -91,27 +91,23 @@ public enum ThreadMessageSteer: Sendable, Equatable, Hashable {
     }
 
     public func label(locale: Locale = GoatL10n.activeLocale) -> String {
-        let isKorean = GoatL10n.isKoreanLocale(locale)
         switch self {
-        case .steered: return isKorean ? "방향 전환" : "Steer"
-        case .waiting: return isKorean ? "방향 전환 · 읽기 전" : "Steer · waiting to be read"
-        case .cutOff: return isKorean ? "방향 전환으로 중단됨" : "Cut off by a steer"
+        case .steered: return GoatL10n.sourceTextInContext("message-steer", "Steer", locale: locale)
+        case .waiting: return GoatL10n.sourceText("Steer · waiting to be read", locale: locale)
+        case .cutOff: return GoatL10n.sourceText("Cut off by a steer", locale: locale)
         }
     }
 
     public func accessibilityLabel(locale: Locale = GoatL10n.activeLocale) -> String {
-        let isKorean = GoatL10n.isKoreanLocale(locale)
         switch self {
         case .steered(promoted: false):
-            return isKorean ? "진행 중인 작업의 방향을 바꿈" : "Steered the active turn"
+            return GoatL10n.sourceText("Steered the active turn", locale: locale)
         case .steered(promoted: true):
-            return isKorean ? "대기열에 있다가 진행 중인 작업의 방향을 바꿈" : "Originally queued, then promoted to steer the active turn"
+            return GoatL10n.sourceText("Originally queued, then promoted to steer the active turn", locale: locale)
         case .waiting:
-            return isKorean
-                ? "실행 중인 명령이 끝나면 에이전트가 읽습니다"
-                : "Steer waiting for the agent to read it after the running command finishes"
+            return GoatL10n.sourceText("Steer waiting for the agent to read it after the running command finishes", locale: locale)
         case .cutOff:
-            return isKorean ? "새 메시지가 방향을 바꿔 이 답변이 중단됨" : "This reply stopped because a new message steered the turn"
+            return GoatL10n.sourceText("This reply stopped because a new message steered the turn", locale: locale)
         }
     }
 }

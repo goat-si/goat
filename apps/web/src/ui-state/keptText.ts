@@ -14,7 +14,7 @@ import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { hostUiScopes } from "../host/hostIdentity.ts";
 import { onSameOwner, presentOwner } from "../host/ownerHandover.ts";
 import { baseClient } from "../host/scopedClients.ts";
-import { joinKept, type KeptFormName } from "./joinKept.ts";
+import { joinKept, leftOfKept, type KeptFormName } from "./joinKept.ts";
 
 export interface KeptStore<T> {
   readonly get: (place: string) => T | undefined;
@@ -23,15 +23,15 @@ export interface KeptStore<T> {
   readonly subscribe: (listener: () => void) => () => void;
   /**
    * Moves everything into `heir`, where `join` settles a place both hold. This store then stands for `heir`, so a save
-   * that began before still clears what it sent.
+   * that began before still clears what it sent, and `left` says what stays of the earlier text then.
    */
-  readonly moveTo: (heir: KeptStore<T>, join: (place: string, earlier: T, moved: T) => T) => void;
+  readonly moveTo: (heir: KeptStore<T>, join: (place: string, earlier: T, moved: T) => T, left: (place: string, earlier: T, moved: T) => T | undefined) => void;
 }
 
 export function createKeptStore<T>(): KeptStore<T> {
   let movedTo: KeptStore<T> | null = null;
   /** The places whose text was joined to one the heir had. */
-  const joins = new Map<string, { readonly earlier: T; readonly moved: T; readonly joined: T }>();
+  const joins = new Map<string, { readonly left: T | undefined; readonly moved: T; readonly joined: T }>();
   const entries = new Map<string, T>();
   const listeners = new Set<() => void>();
   return {
@@ -39,8 +39,8 @@ export function createKeptStore<T>(): KeptStore<T> {
     update: (place, change) => {
       if (movedTo) {
         const join = joins.get(place);
-        // What was sent from here went, so only the earlier text is left of the two.
-        return movedTo.update(place, (current) => (join && current === join.joined && change(join.moved) === undefined ? join.earlier : change(current)));
+        // What was sent from here went, so only what the earlier text had more is left of the two.
+        return movedTo.update(place, (current) => (join && current === join.joined && change(join.moved) === undefined ? join.left : change(current)));
       }
       const current = entries.get(place);
       const next = change(current);
@@ -53,12 +53,12 @@ export function createKeptStore<T>(): KeptStore<T> {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    moveTo: (heir, join) => {
+    moveTo: (heir, join, left) => {
       if (movedTo) return;
       for (const [place, moved] of entries) heir.update(place, (earlier) => {
         if (earlier === undefined) return moved;
         const joined = join(place, earlier, moved);
-        joins.set(place, { earlier, moved, joined });
+        joins.set(place, { left: left(place, earlier, moved), moved, joined });
         return joined;
       });
       entries.clear();
@@ -102,7 +102,7 @@ export function keptStoreOf(client: HostClient): KeptStore<unknown> {
 
 // What was typed before the account was confirmed goes to its owner. A confirmed owner's text is in ownerStore already.
 onSameOwner((from, to) => {
-  if (keptOwner(from) === null) sessionStores.get(from)?.moveTo(keptStoreOf(to), joinKept);
+  if (keptOwner(from) === null) sessionStores.get(from)?.moveTo(keptStoreOf(to), joinKept, leftOfKept);
 });
 
 /** Names one form of one thing. Pass the machine too when the thing can live on another one. */

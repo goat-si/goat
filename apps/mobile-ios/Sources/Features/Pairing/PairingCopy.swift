@@ -47,7 +47,7 @@ public enum PairingCopy {
     public static var clientNotSupported: String { GoatL10n.sourceText("Client not supported") }
 
     public static func hubRemovalFailed(_ hub: String) -> String {
-        "Connected to the new hub, but couldn't remove \(hub). Remove it from Environments."
+        GoatL10n.sourceText("Connected to the new hub, but couldn't remove \(hub). Remove it from Environments.")
     }
 
     // pairingErrorCopy.ts:5-17
@@ -125,15 +125,15 @@ public enum PairingCopy {
         }
         switch reason {
         case "the machine refused this invite: it was used, expired or cancelled, or the machine runs a different GOAT channel (Dev or release) than this app":
-            return NotPaired(message: "The machine refused this invite. It may already be used, expired, or from a different GOAT channel (Dev vs release). Show a new QR code on GOAT Desktop.", showLocalNetworkSettings: false)
+            return NotPaired(message: GoatL10n.sourceText("The machine refused this invite. It may already be used, expired, or from a different GOAT channel (Dev vs release). Show a new QR code on GOAT Desktop.", locale: locale), showLocalNetworkSettings: false)
         case "Can't reach the machine over Tailscale. Open Tailscale on this phone, turn it on, and sign in to the same tailnet as the machine. If it is on, check the machine is awake.":
-            return NotPaired(message: reason, showLocalNetworkSettings: false)
+            return NotPaired(message: GoatL10n.sourceText("Can't reach the machine over Tailscale. Open Tailscale on this phone, turn it on, and sign in to the same tailnet as the machine. If it is on, check the machine is awake.", locale: locale), showLocalNetworkSettings: false)
         case "Can't reach this machine. Check the phone is on the same network as the machine, or turn on Tailscale on both and pair again.":
-            return NotPaired(message: "Can't reach this machine on your local network. Check that both devices are on the same network, the machine is awake, and Local Network access is enabled for GOAT in iOS Settings.", showLocalNetworkSettings: true)
+            return NotPaired(message: GoatL10n.sourceText("Can't reach this machine on your local network. Check that both devices are on the same network, the machine is awake, and Local Network access is enabled for GOAT in iOS Settings.", locale: locale), showLocalNetworkSettings: true)
         case "could not reach the server for pairing":
-            return NotPaired(message: "Could not reach the machine for pairing. Check that your phone is online and GOAT Desktop is awake, then try again.", showLocalNetworkSettings: false)
+            return NotPaired(message: GoatL10n.sourceText("Could not reach the machine for pairing. Check that your phone is online and GOAT Desktop is awake, then try again.", locale: locale), showLocalNetworkSettings: false)
         case "the pairing stream closed before the server answered", "interrupted before the server answered":
-            return NotPaired(message: "Connection dropped before the machine answered. If your network switched, try scanning or pasting again.", showLocalNetworkSettings: false)
+            return NotPaired(message: GoatL10n.sourceText("Connection dropped before the machine answered. If your network switched, try scanning or pasting again.", locale: locale), showLocalNetworkSettings: false)
         default:
             return NotPaired(message: reason, showLocalNetworkSettings: false)
         }

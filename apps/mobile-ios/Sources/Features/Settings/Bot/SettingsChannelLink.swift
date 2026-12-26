@@ -39,7 +39,7 @@ struct SettingsChannelLink: View {
                         compact: true
                     )
                 }
-                .accessibilityLabel("Copy the link command")
+                .accessibilityLabel(t("Copy the link command"))
                 #endif
 
                 if let url, safeTelegramURL(url) {

@@ -19,6 +19,48 @@ public extension EnvironmentValues {
         get { self[SentAttachmentLoaderKey.self] }
         set { self[SentAttachmentLoaderKey.self] = newValue }
     }
+
+    /// Names the connection that pictures are read on. A picture that did not load tries again when it changes.
+    var sentAttachmentConnection: String? {
+        get { self[SentAttachmentConnectionKey.self] }
+        set { self[SentAttachmentConnectionKey.self] = newValue }
+    }
+}
+
+private struct SentAttachmentConnectionKey: EnvironmentKey {
+    static let defaultValue: String? = nil
+}
+
+/// How often new connections alone may start a picture's load again. A file that is broken or gone then stays failed.
+struct SentAttachmentReloads {
+    static let limit = 3
+    private var connection: String?
+    private var retry = 0
+    private var used = 0
+
+    /// The connection took the load down or was too slow for it, which says nothing about the file.
+    static func isAboutTheConnection(_ error: any Error) -> Bool {
+        switch ThreadOpenFailure(error).kind {
+        case .offline, .slow, .unreachable: true
+        case .signInRequired, .deleted, .outdated, .hostError: false
+        }
+    }
+
+    /// False when only another connection asks for this load and the limit is reached. `retry` counts the taps on Retry.
+    /// `hasFailed` is false for a load that the connection took down: that says nothing about the file, so it does not count.
+    mutating func admits(connection next: String?, retry nextRetry: Int, hasFailed: Bool) -> Bool {
+        let isNewConnection = next != nil && connection != nil && next != connection
+        if let next { connection = next }
+        if nextRetry != retry {
+            retry = nextRetry
+            used = 0
+            return true
+        }
+        guard isNewConnection, hasFailed else { return true }
+        guard used < Self.limit else { return false }
+        used += 1
+        return true
+    }
 }
 
 /// Bounded L1 memory + L2 disk byte cache with in-flight deduplication and 2-slot Pen HTTP concurrency throttling
@@ -44,7 +86,18 @@ public actor SentAttachmentByteCache {
     private var memoryDataByKey: [String: Data] = [:]
     private var memoryOrder: [String] = []
     private var memoryBytesTotal = 0
-    private var inFlight: [String: Task<Data, any Error>] = [:]
+    private var inFlight: [String: Flight] = [:]
+
+    /// One download that everybody who wants the file waits for.
+    private final class Flight {
+        let connection: String?
+        let task: Task<Data, any Error>
+        var isSuperseded = false
+        init(connection: String?, task: Task<Data, any Error>) {
+            self.connection = connection
+            self.task = task
+        }
+    }
     #if canImport(UIKit) && !os(macOS)
     nonisolated(unsafe) private var memoryObserver: (any NSObjectProtocol)?
     #endif
@@ -95,25 +148,51 @@ public actor SentAttachmentByteCache {
         memoryBytesTotal = 0
     }
 
+    /// A download that hangs on another connection than `connection` is given up, and a new one starts for everybody who waits.
     public func load(
         thread: GoatThreadRef,
         attachment: ThreadMessageAttachment,
+        connection: String? = nil,
         fetcher: @escaping @Sendable () async throws -> Data
     ) async throws -> Data {
         let key = Self.cacheKey(thread: thread, attachment: attachment)
-        if let hit = memoryDataByKey[key] {
-            touchMemory(key)
-            return hit
+        var connection = connection
+        while true {
+            if let hit = memoryDataByKey[key] {
+                touchMemory(key)
+                return hit
+            }
+            let flight: Flight
+            if let running = inFlight[key], connection == nil || running.connection == nil || running.connection == connection {
+                flight = running
+            } else {
+                if let stuck = inFlight[key] {
+                    stuck.isSuperseded = true
+                    stuck.task.cancel()
+                }
+                flight = Flight(connection: connection, task: download(key: key, fetcher: fetcher))
+                inFlight[key] = flight
+            }
+            do {
+                let result = try await flight.task.value
+                if inFlight[key] === flight { inFlight.removeValue(forKey: key) }
+                if memoryDataByKey[key] == nil { storeMemory(result, forKey: key) }
+                return result
+            } catch {
+                if inFlight[key] === flight { inFlight.removeValue(forKey: key) }
+                guard flight.isSuperseded, !Task.isCancelled else { throw error }
+                // Waits for the download that took its place, whatever connection that one is on.
+                connection = nil
+            }
         }
-        if let existing = inFlight[key] {
-            return try await existing.value
-        }
+    }
 
+    private func download(key: String, fetcher: @escaping @Sendable () async throws -> Data) -> Task<Data, any Error> {
         let diskDir = self.diskDirectory
         let diskCap = self.maxDiskBytes
         let limiter = self.concurrencyLimiter
 
-        let task = Task<Data, any Error> {
+        return Task<Data, any Error> {
             // 1. Check L2 disk cache off the main thread.
             if let diskDir, let diskBytes = await Self.readDisk(directory: diskDir, key: key), !diskBytes.isEmpty {
                 return diskBytes
@@ -129,17 +208,6 @@ public actor SentAttachmentByteCache {
                 await Self.writeDisk(fetched, directory: diskDir, key: key, maxBytes: diskCap)
             }
             return fetched
-        }
-
-        inFlight[key] = task
-        do {
-            let result = try await task.value
-            inFlight.removeValue(forKey: key)
-            storeMemory(result, forKey: key)
-            return result
-        } catch {
-            inFlight.removeValue(forKey: key)
-            throw error
         }
     }
 
@@ -227,6 +295,10 @@ final class SentAttachmentImageModel {
     enum State: Equatable { case idle, loading, failed, loaded(Data) }
     private(set) var state: State = .idle
     private var generation = 0
+    private var reloads = SentAttachmentReloads()
+    private var lastRetry = 0
+    /// The last load failed because of the connection.
+    private var lostConnection = false
     private let cache: SentAttachmentByteCache?
     private let retryDelaysNanoseconds: [UInt64]
 
@@ -246,7 +318,25 @@ final class SentAttachmentImageModel {
         }
     }
 
-    func load(loader: any SentAttachmentLoading, thread: GoatThreadRef, attachment: ThreadMessageAttachment) async {
+    /// What a tile runs when it appears, when the person taps Retry, and when the thread gets another connection.
+    func follow(
+        loader: any SentAttachmentLoading, thread: GoatThreadRef, attachment: ThreadMessageAttachment, connection: String?, retry: Int
+    ) async {
+        let isAsked = retry != lastRetry
+        lastRetry = retry
+        let isAdmitted = reloads.admits(connection: connection, retry: retry, hasFailed: state == .failed && !lostConnection)
+        if !isAsked, case .loaded(let data) = state, !data.isEmpty { return }
+        guard isAdmitted else {
+            generation += 1
+            state = .failed
+            return
+        }
+        await load(loader: loader, thread: thread, attachment: attachment, connection: connection)
+    }
+
+    func load(
+        loader: any SentAttachmentLoading, thread: GoatThreadRef, attachment: ThreadMessageAttachment, connection: String? = nil
+    ) async {
         generation += 1
         let current = generation
         state = .loading
@@ -256,7 +346,7 @@ final class SentAttachmentImageModel {
             do {
                 let data: Data
                 if let cache {
-                    data = try await cache.load(thread: thread, attachment: attachment) {
+                    data = try await cache.load(thread: thread, attachment: attachment, connection: connection) {
                         try await loader.loadSentAttachment(thread: thread, attachment: attachment)
                     }
                 } else {
@@ -285,6 +375,7 @@ final class SentAttachmentImageModel {
                     continue
                 }
                 GoatCoreLog.warning("SentAttachmentImageModel load failed attachment=\(attachment.id) errorType=\(type(of: error))")
+                lostConnection = SentAttachmentReloads.isAboutTheConnection(error)
                 state = .failed
                 return
             }

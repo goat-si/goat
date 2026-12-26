@@ -37,7 +37,10 @@ mod migration;
 pub mod one_password;
 mod outbound_upload_archive;
 mod outbound_upload_binary;
+mod outbound_upload_compressed;
 pub mod outbound_upload_guard;
+mod outbound_upload_path;
+mod outbound_upload_tar;
 mod outbound_upload_zip_meta;
 pub mod passkeys;
 /// Core dumps, debuggers and swap.

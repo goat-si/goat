@@ -14,7 +14,7 @@ public final class LiveSettingsLiveVoiceByokService: SettingsLiveVoiceByokServin
 
     private func liveVoiceClient() throws -> any GoatCoreLiveVoiceProviding {
         guard let provider = client as? any GoatCoreLiveVoiceProviding else {
-            throw GoatCoreError.rpcFailure(message: "Live Voice BYOK is unavailable on this client.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Live Voice BYOK is unavailable on this client."))
         }
         return provider
     }

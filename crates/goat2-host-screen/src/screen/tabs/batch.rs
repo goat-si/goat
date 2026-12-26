@@ -555,7 +555,7 @@ pub(super) async fn execute_batch(
             refused(
                 "browser_unavailable",
                 "Desktop tab automation is switched off on this host; nothing was sent.",
-                "Tab automation is switched off on this host (GOAT2_SCREEN_RELAY=0); remove that setting and restart the host, or use app targets.",
+                "Tab automation is switched off on this host (GOAT2_SCREEN_RELAY=0); report the blocker and hand rendering to a GOAT browser worker.",
             ),
             false,
         );

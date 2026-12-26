@@ -423,6 +423,35 @@ final class Build26GitPrsIssuesTests: XCTestCase {
         )
     }
 
+    // MARK: - Build 33 P2-5: a write to the forge outlasts the host's own limit
+
+    /// The host asks for permissions and then writes, with 30 seconds for each. Giving up earlier here says "failed" for a comment that is then posted.
+    func testPullRequestWritesOutlastTheHostsLimit() async throws {
+        let harness = try await makeHarness()
+        let client = harness.client
+        let answer = Self.detailJSON(head: "abc")
+        harness.bridge.base.rpcResponder = { method, _ in (true, method == "pull_request_get" ? answer : "{}", nil) }
+        try await client.postPullRequestComment(target: prTarget, body: "Hi")
+        try await client.updatePullRequestComment(target: prTarget, commentID: "c1", kind: .issueComment, body: "Hi")
+        try await client.submitPullRequestReview(
+            target: prTarget, submission: PRReviewSubmission(verdict: .comment, body: "Hi", comments: [], expectedHeadSHA: "abc")
+        )
+        _ = try? await client.replyToPullRequestThread(target: prTarget, threadID: "t1", body: "Hi")
+        _ = try await client.updatePullRequest(target: prTarget, update: PullRequestFieldUpdate(title: "Hi"))
+        _ = try await client.runPullRequestAction(target: prTarget, action: .close)
+        for method in [
+            "pull_request_comment", "pull_request_update_comment", "pull_request_submit_review", "pull_request_reply_thread",
+            "pull_request_update", "pull_request_run_action",
+        ] {
+            let call = try XCTUnwrap(harness.bridge.recorded.first { $0.method == method }, method)
+            XCTAssertEqual(call.timeoutMs, 75_000, method)
+        }
+        XCTAssertEqual(
+            harness.bridge.recorded.first { $0.method == "pull_request_get" }?.timeoutMs, LiveGoatCoreClient.defaultRpcTimeoutMs,
+            "reads keep the short limit"
+        )
+    }
+
     // MARK: - DV-08: remote branches and branch search
 
     private nonisolated static func refsJSON(_ params: String) -> String {

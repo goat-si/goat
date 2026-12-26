@@ -56,6 +56,8 @@ public final class SettingsScheduledTaskEditorModel {
     @ObservationIgnored var transientErrorRetryCooldownSeconds: TimeInterval = 2.0
     @ObservationIgnored var currentMachines: (@MainActor () -> [SettingsMachineRecord])?
     @ObservationIgnored private var saveQueued = false
+    /// Who answers in the routine's thread or project, for the question before its prompt goes there.
+    @ObservationIgnored var findAIProvider: (@MainActor (_ computerID: String, _ threadID: String?, _ projectID: String?) async -> ThreadAIProvider?)?
 
     private func isConnected(_ id: String) -> Bool {
         if let currentMachines { return currentMachines().contains { $0.id == id && $0.isOnline } }
@@ -82,6 +84,15 @@ public final class SettingsScheduledTaskEditorModel {
             onDidMutate: onDidMutate,
             voiceInput: ComposerDictationEngine.makeVoiceInput(client: client)
         )
+        findAIProvider = { computer, thread, project in
+            if let thread {
+                return await ThreadAIProvider.find(
+                    threadID: HostScopedThreadID.format(environmentID: computer, threadID: thread), computerID: computer, client: client
+                )
+            }
+            guard let project else { return nil }
+            return await ThreadAIProvider.ofProject(project, computerID: computer, client: client)
+        }
     }
 
     init(
@@ -697,6 +708,14 @@ public final class SettingsScheduledTaskEditorModel {
                 title: SettingsScheduledTaskL10n.chooseConversation, message: SettingsScheduledTaskL10n.chooseConversationDetail
             )
             return
+        }
+
+        // The computer hands the prompt to its AI provider at every run.
+        if trimmedPrompt != baselineTask?.prompt.trimmingCharacters(in: .whitespacesAndNewlines) {
+            let asked = draft, gate = AIDataConsentGate.shared
+            if gate.isRequired {
+                guard await gate.confirm(aiDataRecipient(), in: aiDataScope), asked == draft, canSubmit else { return }
+            }
         }
 
         let sentPolicy: String? = isKnownNotificationPolicy ? draft.notificationPolicy : nil

@@ -127,7 +127,7 @@ public struct SettingsThreadBehaviorPage: View {
                     )
                 )
             } header: {
-                Text(SettingsL10n.string("settings_beta", en: "Beta", ko: "베타", locale: effectiveLocale))
+                Text(AppStoreComplianceL10n.threadList(effectiveLocale))
             } footer: {
                 Text(model.localizedWorkingFooter(locale: effectiveLocale))
             }
@@ -136,7 +136,7 @@ public struct SettingsThreadBehaviorPage: View {
                     SettingsMarkedChoiceRow(choice: choice) { model.selectToolCall(choice.id) }
                 }
             } header: {
-                Text(SettingsL10n.string("settings_beta_tool_calls_in_chat", en: "Beta: Tool calls in chat", ko: "베타: 채팅 속 도구 호출", locale: effectiveLocale))
+                Text(AppStoreComplianceL10n.toolCallsInChat(effectiveLocale))
             } footer: {
                 Text(model.localizedToolCallFooter(locale: effectiveLocale))
             }

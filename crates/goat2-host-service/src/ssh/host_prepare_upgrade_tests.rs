@@ -663,3 +663,273 @@ async fn an_older_launcher_never_reinstalls_an_installed_service() {
     assert_eq!(res.status, SshHostPrepareStatus::Ready, "{:?}", res.error);
     assert!(machine.host_calls().contains("service install --data-dir"));
 }
+
+/// Audit #9 P1-8: detached `goat2-activate` shell scripts must enforce a bounded wall-clock
+/// timeout and clean up their process group / children via traps so they cannot hang for days.
+#[test]
+fn activation_script_includes_bounded_timeout_and_trap_cleanup() {
+    let cmd = super::upgrade::build_activation_command("~/.goat2", "0123456789abcdef").unwrap();
+    assert!(
+        cmd.contains("trap "),
+        "detached goat2-activate script must install cleanup traps: {cmd}"
+    );
+    assert!(
+        cmd.contains("timed_out") && cmd.contains("124"),
+        "detached goat2-activate script must enforce bounded wall-clock timeout: {cmd}"
+    );
+    assert!(
+        cmd.contains("own_pgid") || cmd.contains("pgid"),
+        "detached goat2-activate script must track and clean up its process group: {cmd}"
+    );
+}
+
+#[cfg(unix)]
+fn pid_alive(pid: i32) -> bool {
+    // SAFETY: kill(pid, 0) checks process existence without delivering a signal.
+    unsafe {
+        libc::kill(pid, 0) == 0
+            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+}
+
+#[cfg(unix)]
+const HANG_HOST_SCRIPT: &str = r#"#!/bin/sh
+root=$FAKE_ROOT
+if [ "$1" = service ] && [ "$2" = activate ]; then
+  /bin/sleep 300 &
+  grand=$!
+  printf '%s\n' "$grand" > "$root/grandchild.pid.tmp" && mv "$root/grandchild.pid.tmp" "$root/grandchild.pid"
+  printf '%s\n' "$$" > "$root/child.pid.tmp" && mv "$root/child.pid.tmp" "$root/child.pid"
+  wait "$grand"
+fi
+exit 0
+"#;
+
+/// Audit #9 P1-8: a hanging `goat2-host service activate` (even with a long-lived grandchild)
+/// must time out cleanly with exit code 124 and kill both the child and grandchild.
+#[cfg(unix)]
+#[test]
+fn hanging_activation_times_out_and_cleans_up_child_and_grandchild() {
+    let machine = Machine::new("Darwin");
+    write_exe(
+        &machine.home.join(".local/bin/goat2-host"),
+        HANG_HOST_SCRIPT,
+    );
+    let run_id = "deadbeef01234567";
+    let cmd = super::upgrade::build_activation_command_with_timeout("~/.goat2", run_id, 4).unwrap();
+    let started = std::time::Instant::now();
+    let out = machine.run(&cmd);
+    let elapsed = started.elapsed();
+
+    assert_eq!(out.exit_code, 124, "expected timeout exit 124: {out:?}");
+    assert!(
+        out.stderr.contains("activation timed out after 4s"),
+        "expected timeout message in stderr: {out:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(15),
+        "timed-out activation took too long: {elapsed:?}"
+    );
+    let code_file = machine
+        .home
+        .join(".local/share/goat2-host/activation")
+        .join(run_id)
+        .join("code");
+    assert_eq!(std::fs::read_to_string(&code_file).unwrap().trim(), "124");
+
+    let child_pid: i32 = std::fs::read_to_string(machine.root.join("child.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let grand_pid: i32 = std::fs::read_to_string(machine.root.join("grandchild.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // Bounded wait for kernel reap of killed processes.
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while (pid_alive(child_pid) || pid_alive(grand_pid)) && std::time::Instant::now() < deadline {
+        // discipline-allow: test-fixed-sleep bounded polling interval waiting for kernel reap
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        !pid_alive(child_pid),
+        "hanging activation child pid {child_pid} leaked after timeout"
+    );
+    assert!(
+        !pid_alive(grand_pid),
+        "hanging activation grandchild pid {grand_pid} leaked after timeout"
+    );
+}
+
+/// Audit #9 P1-8: when neither `setsid` nor `perl` exists (`nohup sh -c` fallback), a timed-out
+/// activation must clean up its child without killing the outer SSH session shell.
+#[cfg(unix)]
+#[test]
+fn fallback_without_setsid_or_perl_cleans_up_without_killing_outer_session() {
+    let machine = Machine::new("Darwin");
+    write_exe(
+        &machine.home.join(".local/bin/goat2-host"),
+        HANG_HOST_SCRIPT,
+    );
+    // Build a restricted PATH directory with standard tools EXCEPT setsid and perl, plus the
+    // test machine's fake `uname` so Darwin mode runs without extra `service status` forks.
+    let no_setsid_bin = machine.root.join("no-setsid-bin");
+    std::fs::create_dir_all(&no_setsid_bin).unwrap();
+    std::os::unix::fs::symlink(machine.root.join("bin/uname"), no_setsid_bin.join("uname"))
+        .unwrap();
+    for tool in [
+        "sh", "nohup", "mkdir", "cat", "mv", "rm", "tr", "ps", "awk", "grep", "sed", "sleep",
+        "kill", "printf", "id",
+    ] {
+        for dir in ["/usr/bin", "/bin"] {
+            let src = Path::new(dir).join(tool);
+            if src.exists() {
+                let dst = no_setsid_bin.join(tool);
+                if !dst.exists() {
+                    std::os::unix::fs::symlink(&src, &dst).unwrap();
+                }
+                break;
+            }
+        }
+    }
+    let run_id = "feedface01234567";
+    let cmd = super::upgrade::build_activation_command_with_timeout("~/.goat2", run_id, 4).unwrap();
+    use std::os::unix::process::CommandExt;
+    let out = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(&cmd)
+        .process_group(0)
+        .env_clear()
+        .env("HOME", &machine.home)
+        .env("FAKE_ROOT", &machine.root)
+        .env("PATH", &no_setsid_bin)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(124),
+        "outer session must survive and return 124 (not get killed by own-pgid signal): status={:?} stderr={stderr}",
+        out.status
+    );
+    assert!(
+        stderr.contains("activation timed out after 4s"),
+        "outer session must print detached stderr: {stderr}"
+    );
+    let child_pid: i32 = std::fs::read_to_string(machine.root.join("child.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let grand_pid: i32 = std::fs::read_to_string(machine.root.join("grandchild.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while (pid_alive(child_pid) || pid_alive(grand_pid)) && std::time::Instant::now() < deadline {
+        // discipline-allow: test-fixed-sleep bounded polling interval waiting for kernel reap
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!pid_alive(child_pid), "child pid {child_pid} leaked");
+    assert!(!pid_alive(grand_pid), "grandchild pid {grand_pid} leaked");
+}
+
+/// Audit #9 P1-8 (readiness-gated teardown proof): wait until the detached activation proves both
+/// child and grandchild started, then send SIGTERM to the detached activation PID and verify it
+/// writes exit code 143 and cleans up both child and grandchild without relying on wall-clock races.
+#[cfg(unix)]
+#[test]
+fn readiness_gated_sigterm_to_detached_activation_cleans_up_child_and_grandchild() {
+    use std::os::unix::process::CommandExt;
+    let machine = Machine::new("Darwin");
+    write_exe(
+        &machine.home.join(".local/bin/goat2-host"),
+        HANG_HOST_SCRIPT,
+    );
+    let run_id = "cafebabe01234567";
+    let cmd =
+        super::upgrade::build_activation_command_with_timeout("~/.goat2", run_id, 60).unwrap();
+    let child = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(&cmd)
+        .process_group(0)
+        .env_clear()
+        .env("HOME", &machine.home)
+        .env("FAKE_ROOT", &machine.root)
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", machine.root.join("bin").display()),
+        )
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let run_dir = machine
+        .home
+        .join(".local/share/goat2-host/activation")
+        .join(run_id);
+    let pid_file = run_dir.join("pid");
+    let child_pid_file = machine.root.join("child.pid");
+    let grand_pid_file = machine.root.join("grandchild.pid");
+
+    let ready_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !(pid_file.exists() && child_pid_file.exists() && grand_pid_file.exists()) {
+        assert!(
+            std::time::Instant::now() < ready_deadline,
+            "detached activation did not become ready within 10 s"
+        );
+        // discipline-allow: test-fixed-sleep bounded polling interval waiting for readiness files
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    let detached_pid: i32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let child_pid: i32 = std::fs::read_to_string(&child_pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let grand_pid: i32 = std::fs::read_to_string(&grand_pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+
+    // SAFETY: sending SIGTERM to our own test detached shell process.
+    unsafe {
+        libc::kill(detached_pid, libc::SIGTERM);
+    }
+
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(143),
+        "expected SIGTERM exit 143: status={:?} stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(run_dir.join("code"))
+            .unwrap()
+            .trim(),
+        "143"
+    );
+    let reap_deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while (pid_alive(child_pid) || pid_alive(grand_pid))
+        && std::time::Instant::now() < reap_deadline
+    {
+        // discipline-allow: test-fixed-sleep bounded polling interval waiting for kernel reap
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!pid_alive(child_pid), "child pid {child_pid} leaked");
+    assert!(!pid_alive(grand_pid), "grandchild pid {grand_pid} leaked");
+}

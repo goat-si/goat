@@ -1,6 +1,6 @@
 //! The [EngineSession] impl of [AcpSession].
 
-use super::shared_requests::PermissionAnswer;
+use super::shared_requests::{PendingPermissionRef, PermissionAnswer};
 use super::*;
 
 #[async_trait]
@@ -524,14 +524,18 @@ impl EngineSession for AcpSession {
                 Pending::Permission {
                     options,
                     identity,
+                    shown_command,
                     suppress_session,
                     ..
                 } => self.shared.resolve_permission_answer(
                     state,
                     &answer.outcome,
-                    options,
-                    identity.as_ref(),
-                    *suppress_session,
+                    PendingPermissionRef {
+                        options,
+                        identity: identity.as_ref(),
+                        shown_command: shown_command.as_ref(),
+                        suppress_session: *suppress_session,
+                    },
                     &mut out,
                 ),
                 _ => PermissionAnswer::default(),

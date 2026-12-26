@@ -181,8 +181,8 @@ public final class ThreadReviewViewModel {
             parts.append("-0")
         }
         if pendingReviewCommentCount > 0 {
-            let suffix = pendingReviewCommentCount == 1 ? "" : "s"
-            parts.append("\(pendingReviewCommentCount) comment\(suffix)")
+            parts.append(pendingReviewCommentCount == 1
+                ? GoatL10n.sourceText("1 comment") : GoatL10n.sourceText("\(pendingReviewCommentCount) comments"))
         }
         return parts.joined(separator: " · ")
     }
@@ -211,7 +211,7 @@ public final class ThreadReviewViewModel {
 
     public var selectionActionTitle: String? {
         if let target = activeCommentTarget, target.isRange {
-            return GoatL10n.sourceText("Comment on \(ReviewCommentFormatter.formatSelectedRangeLabel(target))")
+            return GoatL10n.sourceText("Comment on \(ReviewRangeText.shown(ReviewCommentFormatter.formatSelectedRangeLabel(target)))")
         }
         if pendingCommentRange != nil {
             return GoatL10n.sourceText("Select range end")

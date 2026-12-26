@@ -21,7 +21,6 @@ import { fanOutRemoteMemorySettings, isRemoteOrUnavailableMemoryScope, MemoryRem
 import type { RemoteMemoryClient } from "../host/remoteMemoryClient.ts";
 import { RemoteMemoryScope, useRemoteMemoryMachine } from "./memory/RemoteMemoryScope.tsx";
 import { MemoryConfigureTab } from "./memory/MemoryConfigureTab.tsx";
-import type { MemoryEditConflict } from "./memory/MemoryEditor.tsx";
 import { MemorySettingsDialogs } from "./memory/MemorySettingsDialogs.tsx";
 import type { MemoryForgetDialogTarget } from "./memory/MemoryForgetDialog.tsx";
 import { MemoryHistoryTab, type MemoryHistoryFilter } from "./memory/MemoryHistoryTab.tsx";
@@ -40,13 +39,12 @@ import { MemoryDreamReviewCard } from "./memory/MemoryDreamReviewCard.tsx";
 import { MemoryDreamingBar } from "./memory/MemoryDreamingBar.tsx";
 import { useMemoryDreamActions } from "./memory/useMemoryDreamActions.ts";
 import { useMemoryDreamReview } from "./memory/useMemoryDreamReview.ts";
+import { useMemoryFileEdit } from "./memory/useMemoryFileEdit.ts";
+import { MemoryNotSavedNotice } from "./memory/MemoryNotSavedNotice.tsx";
 import { useSettingsV1Location } from "./useSettingsV1Location.ts";
 import { keptPlace, useKeptText } from "../ui-state/keptText.ts";
 
 export { SETTINGS_MEMORY_PATH }; export type { MemorySettingsTab };
-
-/** A file's unsaved edit and the revision it started from. */
-interface MemoryFileEdit { readonly text: string; /** The file as it was then, for an editor whose file is gone by now. */ readonly file: MemoryFileDocument; readonly baseRevision: string | null; readonly baseContent: string }
 
 export interface MemorySettingsMainProps {
   readonly onOpenThread?: ((threadId: string) => void) | undefined;
@@ -102,23 +100,14 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
+  // In a narrow window the file list or the open file is shown, the list first.
+  const [fileListShown, setFileListShown] = useState(true);
   const [fileReloadNonce, setFileReloadNonce] = useState(0);
   const [removingFile, setRemovingFile] = useState(false);
 
-  const [editing, setEditing] = useState(false);
-  const [editBaseRevision, setEditBaseRevision] = useState<string | null>(null);
-  const [editBaseContent, setEditBaseContent] = useState("");
-  const [keptEdit, keepEdit] = useKeptText<MemoryFileEdit>(keptPlace("memory-file", node, selectedPath));
-  // An edit waiting for this file opens the editor on it, with the revision it was started from.
-  if (keptEdit && !editing) {
-    setEditing(true);
-    setEditBaseRevision(keptEdit.baseRevision);
-    setEditBaseContent(keptEdit.baseContent);
-  }
-  const [savingEdit, setSavingEdit] = useState(false);
-  const [editError, setEditError] = useState<string | null>(null);
-  const [editConflict, setEditConflict] = useState<MemoryEditConflict | null>(null);
-  const [requireShrinkConfirm, setRequireShrinkConfirm] = useState(false);
+  const fileEdit = useMemoryFileEdit(hostCtx.client, node, selectedPath);
+  const { edit: keptEdit, editing } = fileEdit;
+  const { error: editError, conflict: editConflict, shrink: requireShrinkConfirm, waited: waitedForSave } = fileEdit.problem;
 
   const [forgetTarget, setForgetTarget] = useState<MemoryForgetDialogTarget | null>(null);
   const [forgetting, setForgetting] = useState(false);
@@ -324,23 +313,14 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
     });
   };
 
-  const clearEditorState = () => {
-    setEditing(false);
-    setEditBaseRevision(null);
-    setEditBaseContent("");
-    setEditError(null);
-    setEditConflict(null);
-    setRequireShrinkConfirm(false);
-  };
-
   const dropEdit = () => {
-    keepEdit(undefined);
+    fileEdit.drop();
     keepEditedPath((path) => (path === selectedPath ? undefined : path));
   };
 
   const handleSelectFile = (path: string) => {
     setSelectedPath(path);
-    clearEditorState();
+    fileEdit.close();
   };
 
 
@@ -428,56 +408,20 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
     });
   };
 
-  const submitFileWrite = (
-    path: string,
-    baseRevision: string | undefined,
-    content: string,
-    allowShrink?: boolean,
-  ) => {
-    if (savingEdit) return;
-    setSavingEdit(true);
-    setEditError(null);
-    void memoryWriteFile(
-      client,
-      {
-        path,
-        ...(baseRevision !== undefined ? { baseRevision } : {}),
-        content,
-        ...(allowShrink !== undefined ? { allowShrink } : {}),
-      },
-      memoryTransport,
-    ).then((outcome) => {
-      setSavingEdit(false);
-      // Another file is open by now: what went wrong is not about it. The edit still waits with its own file.
-      const open = selectedPathRef.current === path;
-      if (!outcome.ok) {
-        if (open) setEditError(outcome.message);
-        return;
-      }
-      if (outcome.value.status === "ok") {
-        // Only what was saved goes; another file may be open by now.
-        keepEdit((edit) => (edit?.text === content ? undefined : edit));
-        keepEditedPath((edited) => (edited === path ? undefined : edited));
-        if (open) clearEditorState();
+  const submitFileWrite = (path: string, baseRevision: string | undefined, content: string, allowShrink?: boolean) => {
+    fileEdit.save({
+      text: content,
+      baseRevision,
+      send: (base) => memoryWriteFile(
+        client,
+        { path, ...(base !== undefined ? { baseRevision: base } : {}), content, ...(allowShrink !== undefined ? { allowShrink } : {}) },
+        memoryTransport,
+      ),
+      saved: () => {
         setFilesReloadNonce((n) => n + 1);
         setFileReloadNonce((n) => n + 1);
         setHistoryReloadNonce((n) => n + 1);
-        return;
-      }
-      if (!open) return;
-      if (outcome.value.status === "conflict") {
-        setEditConflict({
-          currentRevision: outcome.value.currentRevision,
-          currentContent: outcome.value.currentContent,
-        });
-        setRequireShrinkConfirm(false);
-        return;
-      }
-      if (outcome.value.status === "shrink_refused") {
-        setEditBaseRevision(baseRevision ?? null);
-        setEditConflict(null);
-        setRequireShrinkConfirm(true);
-      }
+      },
     });
   };
 
@@ -497,7 +441,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
         return;
       }
       if (selectedPathRef.current === targetPath) {
-        setEditing(false);
+        fileEdit.close();
         setSelectedPath(null);
         setActiveFile(null);
       }
@@ -524,7 +468,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
       setForgetTarget(null);
       setForgetError(null);
       if (target.kind === "file" && selectedPathRef.current === target.path) {
-        setEditing(false);
+        fileEdit.close();
         setSelectedPath(null);
         setActiveFile(null);
       } else {
@@ -761,13 +705,13 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
           headerError={headerError}
           onOpenFolder={handleOpenFolder}
           onToggleMemoryEnabled={handleToggleMemoryEnabled}
-          onSelectTab={setActiveTab}
+          onSelectTab={(tab) => { if (tab === activeTab) return; setActiveTab(tab); setFileListShown(true); }}
         />
 
         {status && detail ? (
           <>
             <MemoryDreamingBar detail={detail} remoteMachine={remote?.machine ?? null} disabled={savingSettings || feed.state !== "ready"} dreaming={dreaming} dreamNotice={dreamNotice} dreamError={dreamError} onUpdateDreamModel={(memoryDreamModel) => handleUpdateV2Settings({ memoryDreamModel })} onDreamNow={handleDreamNow} onCancelDream={handleCancelDream} />
-            {activeTab === "overview" ? <MemoryDreamReviewCard review={dreamReview} /> : null}
+            {activeTab === "overview" ? <MemoryDreamReviewCard review={dreamReview} /> : <MemoryNotSavedNotice files={fileEdit.notSaved} onOpen={(path) => { setActiveTab("overview"); setFileListShown(false); if (path !== selectedPath) handleSelectFile(path); }} />}
             {activeTab === "overview" ? (
               <MemoryOverviewTab
                 status={status}
@@ -792,12 +736,15 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
                 showHistory={showHistory}
                 removingFile={removingFile}
                 editing={editing && activeFile?.path === selectedPath}
-                editBaseContent={editBaseContent}
-                savingEdit={savingEdit}
-                editError={editError}
-                editConflict={editConflict}
+                editBaseContent={fileEdit.baseContent}
+                savingEdit={fileEdit.saving}
+                editError={waitedForSave ? webT("settings.memory.editor.waitedForSave") : editError}
+                editConflict={requireShrinkConfirm ? null : editConflict}
                 requireShrinkConfirm={requireShrinkConfirm}
-                editText={keptEdit?.text ?? editBaseContent}
+                editText={keptEdit?.text ?? fileEdit.baseContent}
+                notSaved={fileEdit.notSaved}
+                listShown={fileListShown}
+                onListShownChange={setFileListShown}
                 nowMs={nowMs}
                 nowIso={nowIso}
                 onOverviewScopeChange={setOverviewScope}
@@ -820,12 +767,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
                 onToggleHistory={() => setShowHistory((open) => !open)}
                 onStartEdit={() => {
                   if (!activeFile) return;
-                  setEditBaseRevision(activeFile.revision);
-                  setEditBaseContent(activeFile.content);
-                  setEditing(true);
-                  setEditError(null);
-                  setEditConflict(null);
-                  setRequireShrinkConfirm(false);
+                  fileEdit.start(activeFile.revision, activeFile.content);
                 }}
                 onRemoveFile={handleRemoveActiveFile}
                 onOpenEffectivePrompt={() => {
@@ -845,42 +787,37 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
                   setForgetTarget({ kind: "sentence", path: activeFile.path, sentence });
                 }}
                 onEditText={(text) => {
-                  if (text === editBaseContent || !activeFile) { dropEdit(); return; }
-                  keepEdit({ text, file: activeFile, baseRevision: editBaseRevision, baseContent: editBaseContent });
-                  keepEditedPath(selectedPath ?? undefined);
+                  if (!activeFile) return;
+                  const edited = fileEdit.write(text, activeFile);
+                  keepEditedPath((path) => (edited ? activeFile.path : path === activeFile.path ? undefined : path));
                 }}
                 onCancelEdit={() => {
                   dropEdit();
-                  clearEditorState();
+                  fileEdit.close();
                   setFileReloadNonce((n) => n + 1);
                 }}
                 onSaveEdit={(content, options) => {
                   if (!activeFile) return;
+                  // The question can come from a Keep mine. Saving anyway then answers the same conflict.
+                  const answered = options?.allowShrink && requireShrinkConfirm ? editConflict : null;
                   submitFileWrite(
                     activeFile.path,
-                    editBaseRevision ?? activeFile.revision,
+                    answered?.currentRevision ?? fileEdit.baseRevision ?? activeFile.revision,
                     content,
                     options?.allowShrink,
                   );
                 }}
                 onLoadTheirs={() => {
                   if (!activeFile || !editConflict) return;
-                  setEditBaseRevision(editConflict.currentRevision);
-                  setEditBaseContent(editConflict.currentContent);
                   dropEdit();
-                  setEditConflict(null);
-                  setEditError(null);
-                  setRequireShrinkConfirm(false);
+                  fileEdit.start(editConflict.currentRevision, editConflict.currentContent);
                 }}
                 onKeepMine={(content) => {
                   if (!activeFile || !editConflict) return;
-                  const nextBase =
-                    editConflict.currentRevision.length > 0 ? editConflict.currentRevision : undefined;
-                  setEditBaseRevision(nextBase ?? null);
-                  keepEdit((edit) => edit && { ...edit, baseRevision: nextBase ?? null });
-                  submitFileWrite(activeFile.path, nextBase, content);
+                  // A deleted file has the empty revision: the host then only creates it, and never replaces a new one.
+                  submitFileWrite(activeFile.path, editConflict.currentRevision, content);
                 }}
-                onDismissShrinkPrompt={() => setRequireShrinkConfirm(false)}
+                onDismissShrinkPrompt={fileEdit.dismissShrink}
                 onRetryFiles={() => setFilesReloadNonce((n) => n + 1)}
                 onRetryFile={() => setFileReloadNonce((n) => n + 1)}
               />

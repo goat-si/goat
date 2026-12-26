@@ -18,16 +18,17 @@ public struct MachineRemovalConfirmation: Identifiable, Sendable, Equatable {
         self.dependentLabels = dependentLabels
     }
 
-    public static let title = "Remove from this device?"
-    public static let cancelTitle = "Cancel"
-    public static let removeTitle = "Remove"
+    public static var title: String { GoatL10n.sourceText("Remove from this device?") }
+    public static var cancelTitle: String { GoatL10n.sourceText("Cancel") }
+    public static var removeTitle: String { GoatL10n.sourceText("Remove") }
 
     public var message: String {
         let dependents = HubDependents.notice(dependentLabels: dependentLabels, hubLabel: label).map { "\n\n\($0)" } ?? ""
         if isRelayManaged {
-            return "Forget \(label) and its cached threads on this device.\(dependents)\n\nIt stays on your GOAT Connect account and keeps its host space. Deregister it under GOAT Account → GOAT Connect to free it."
+            return GoatL10n.sourceText("Forget \(label) and its cached threads on this device.") + dependents + "\n\n"
+                + GoatL10n.sourceText("It stays on your GOAT Connect account and keeps its host space. Deregister it under GOAT Account → GOAT Connect to free it.")
         }
-        return "Forget \(label) and its cached threads on this device. Switch it off instead to keep it saved.\(dependents)"
+        return GoatL10n.sourceText("Forget \(label) and its cached threads on this device. Switch it off instead to keep it saved.") + dependents
     }
 }
 
@@ -35,14 +36,11 @@ public struct MachineRemovalConfirmation: Identifiable, Sendable, Equatable {
 public enum HubDependents {
     public static func notice(dependentLabels: [String], hubLabel: String) -> String? {
         guard !dependentLabels.isEmpty else { return nil }
-        let one = dependentLabels.count == 1
-        let joined: String
-        if dependentLabels.count <= 1 {
-            joined = dependentLabels.first ?? ""
-        } else {
-            joined = dependentLabels.dropLast().joined(separator: ", ") + " and " + (dependentLabels.last ?? "")
+        guard dependentLabels.count > 1 else {
+            return GoatL10n.sourceText("\(dependentLabels[0]) is reached only through \(hubLabel), so it goes too, with its drafts and unsent messages.")
         }
-        return "\(joined) \(one ? "is" : "are") reached only through \(hubLabel), so \(one ? "it goes" : "they go") too, with \(one ? "its" : "their") drafts and unsent messages."
+        let joined = GoatL10n.sourceText("\(dependentLabels.dropLast().joined(separator: ", ")) and \(dependentLabels[dependentLabels.count - 1])")
+        return GoatL10n.sourceText("\(joined) are reached only through \(hubLabel), so they go too, with their drafts and unsent messages.")
     }
 }
 

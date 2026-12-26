@@ -300,7 +300,7 @@ impl ScreenChild {
         }
     }
 
-    fn kill_group(&self) {
+    pub(super) fn kill_group(&self) {
         #[cfg(unix)]
         if let Some(pid) = self.child.id() {
             // SAFETY: the child is the leader of its own process group.

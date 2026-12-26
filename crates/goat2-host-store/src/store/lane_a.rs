@@ -180,6 +180,10 @@ impl ThreadStore for LaneAStore {
         self.store.cards_where(pred)
     }
 
+    fn cards_by_ids(&self, ids: &[ThreadId]) -> Vec<ThreadCard> {
+        self.store.cards_by_ids(ids)
+    }
+
     fn local_open_asks_count(&self) -> u32 {
         self.store.local_open_asks_count()
     }

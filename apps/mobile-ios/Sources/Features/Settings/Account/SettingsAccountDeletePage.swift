@@ -155,7 +155,7 @@ public struct SettingsAccountDeletePage: View {
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "exclamationmark.triangle")
                                 .foregroundStyle(palette.danger.color)
-                            Text(error)
+                            Text(SettingsAccountErrorCopy.display(error, locale: effectiveLocale))
                                 .font(.subheadline)
                                 .foregroundStyle(palette.danger.color)
                                 .fixedSize(horizontal: false, vertical: true)

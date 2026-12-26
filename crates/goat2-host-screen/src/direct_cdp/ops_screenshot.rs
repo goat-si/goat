@@ -17,9 +17,13 @@ struct Collected {
     decision: redact::FrameDecision,
 }
 
-async fn collect(handle: &TabHandle, secrets: &DynamicSecrets) -> Option<Collected> {
+async fn collect(
+    handle: &TabHandle,
+    secrets: &DynamicSecrets,
+    full_page: bool,
+) -> Option<Collected> {
     let raw = handle
-        .call_world(scripts::COLLECT_REDACTION_FN, &[])
+        .call_world(scripts::COLLECT_REDACTION_FN, &[json!(full_page)])
         .await
         .ok()?;
     let mut collection = scripts::parse_redaction_collection(&raw)?;
@@ -94,9 +98,18 @@ pub(crate) async fn freeze(handle: &TabHandle, on: bool) -> Result<(), ()> {
         .await
         .map_err(|_| ())?;
     } else {
+        let disabled = handle
+            .with_tab(|t| {
+                t.emulation
+                    .as_ref()
+                    .and_then(|s| s.get("javaScriptEnabled"))
+                    .and_then(Value::as_bool)
+                    == Some(false)
+            })
+            .ok_or(())?;
         let scripts = call(
             "Emulation.setScriptExecutionDisabled",
-            json!({"value": false}),
+            json!({"value": disabled}),
         )
         .await;
         let rate = call("Animation.setPlaybackRate", json!({"playbackRate": 1})).await;
@@ -114,12 +127,12 @@ const MOVED: &str = "transient_frame_navigation";
 /// [capture_frozen] until the page rests. A public page that changes by itself stops when its scripts are
 /// off, except for what the browser still finishes: a smooth scroll, an image that arrives. Every try
 /// checks its own pixels against its own boxes, so waiting never weakens a mask.
-async fn capture_at_rest(handle: &TabHandle) -> Result<(Collected, Value), Value> {
+async fn capture_at_rest(handle: &TabHandle, full_page: bool) -> Result<(Collected, Value), Value> {
     let until = handle
         .deadline
         .min(tokio::time::Instant::now() + SETTLE_BUDGET);
     loop {
-        match capture_frozen(handle).await {
+        match capture_frozen(handle, full_page).await {
             Err(refusal)
                 if refusal["reason"] == MOVED
                     && tokio::time::Instant::now() + SETTLE_PAUSE < until =>
@@ -132,30 +145,36 @@ async fn capture_at_rest(handle: &TabHandle) -> Result<(Collected, Value), Value
 }
 
 /// Collects, captures and collects again while page scripts are off; refuses unless nothing moved.
-async fn capture_frozen(handle: &TabHandle) -> Result<(Collected, Value), Value> {
+async fn capture_frozen(handle: &TabHandle, full_page: bool) -> Result<(Collected, Value), Value> {
     // Every cookie and sensitive field value the page holds: text echoing one of them is masked too.
     let secrets = known_secrets(handle)
         .await
         .ok_or_else(|| refused("redaction_refused"))?;
-    let before = collect(handle, &secrets)
+    let before = collect(handle, &secrets, full_page)
         .await
         .ok_or_else(|| refused("redaction_refused"))?;
+    let mut params = json!({"format":"png","captureBeyondViewport":full_page,"fromSurface":true});
+    if full_page {
+        let c = &before.collection;
+        if c.scroll_x != 0.0 || c.scroll_y != 0.0 {
+            return Err(refused("params_not_allowed"));
+        }
+        let (w, h) = (c.doc_width * c.dpr, c.doc_height * c.dpr);
+        if w > 16384.0 || h > 16384.0 || w * h > 64.0 * 1024.0 * 1024.0 {
+            return Err(refused("image_too_large"));
+        }
+        params["clip"] = json!({"x":0,"y":0,"width":c.doc_width,"height":c.doc_height,"scale":1});
+    }
     if handle.call_world(WATCH_START_FN, &[]).await != Ok(Value::Bool(true)) {
         return Err(refused("redaction_refused"));
     }
-    let shot = match handle
-        .cdp(
-            "Page.captureScreenshot",
-            json!({"format": "png", "captureBeyondViewport": false, "fromSurface": true}),
-        )
-        .await
-    {
+    let shot = match handle.cdp("Page.captureScreenshot", params).await {
         Ok(shot) => shot,
         Err(OpError::Expired) => return Err(refused("expired")),
         Err(_) => return Err(refused("unavailable")),
     };
     let mutations = handle.call_world(WATCH_STOP_FN, &[]).await;
-    let after = collect(handle, &secrets)
+    let after = collect(handle, &secrets, full_page)
         .await
         .ok_or_else(|| refused("redaction_refused"))?;
     // The page changed, moved or changed what must be hidden while it was captured: refuse.
@@ -239,16 +258,21 @@ pub(super) async fn screenshot(handle: &TabHandle, request: &Map<String, Value>)
     let Some((region, jpeg_quality)) = image_options(request) else {
         return refused("params_not_allowed");
     };
+    let full_page = request.get("fullPage") == Some(&Value::Bool(true));
+    if full_page && region.is_some() {
+        return refused("params_not_allowed");
+    }
     if let Err(refusal) = super::super::paint_guard::verify_tab_painted(handle).await {
         return refusal;
     }
-    let (masked, dom_dpr) = match masked_viewport_png_with_dpr(handle).await {
+    let (masked, geometry) = match masked_viewport_png_with_dpr(handle, full_page).await {
         Ok(res) => res,
         Err(refusal) => return refusal,
     };
     let Ok(image) = image::load_from_memory_with_format(&masked, image::ImageFormat::Png) else {
         return refused("redaction_refused");
     };
+    let dom_dpr = geometry.dpr;
     let pixel_w = image.width();
     let pixel_h = image.height();
     if pixel_w == 0 || pixel_h == 0 {
@@ -285,13 +309,16 @@ pub(super) async fn screenshot(handle: &TabHandle, request: &Map<String, Value>)
         .or_else(|| num("/visualViewport/scale"))
         .filter(|&v| v > 0.0)
         .unwrap_or(1.0);
+    let page_scale = if full_page { 1.0 } else { page_scale };
     let zoomed = (page_scale - 1.0).abs() > 1e-4;
     let fallback_dpr = if dom_dpr.is_finite() && dom_dpr > 0.0 {
         dom_dpr
     } else {
         1.0
     };
-    let (css_w, css_h) = if zoomed
+    let (css_w, css_h) = if full_page {
+        (geometry.doc_width, geometry.doc_height)
+    } else if zoomed
         && let (Some(vw), Some(vh)) = (visual_w.filter(|&v| v > 0.0), visual_h.filter(|&v| v > 0.0))
     {
         (vw, vh)
@@ -305,7 +332,10 @@ pub(super) async fn screenshot(handle: &TabHandle, request: &Map<String, Value>)
             f64::from(pixel_h) / fallback_dpr,
         )
     };
-    let dpr = if !zoomed && let Some(lw) = layout_w.filter(|&v| v > 0.0) {
+    let dpr = if !full_page
+        && !zoomed
+        && let Some(lw) = layout_w.filter(|&v| v > 0.0)
+    {
         round_metric(f64::from(pixel_w) / lw)
     } else {
         round_metric(fallback_dpr)
@@ -354,7 +384,7 @@ pub(super) async fn screenshot(handle: &TabHandle, request: &Map<String, Value>)
         t.unknown_effect = false;
         // The whole viewport was captured, whatever part is sent: this is the newest scale. A cut's
         // pixels count from cropX, cropY (below), and the host adds them.
-        t.screenshot_scale = Some((scale_x, scale_y, offset_x, offset_y));
+        t.screenshot_scale = (!full_page).then_some((scale_x, scale_y, offset_x, offset_y));
     });
     let whole = (pixel_w, pixel_h, css_w, css_h);
     let (pixel_w, pixel_h, css_w, css_h) = match cut {
@@ -367,6 +397,20 @@ pub(super) async fn screenshot(handle: &TabHandle, request: &Map<String, Value>)
         ),
     };
     let mut obj = Map::new();
+    if full_page {
+        obj.insert("fullPage".into(), Value::Bool(true));
+    }
+    if request.get("nativePixels") == Some(&Value::Bool(true)) {
+        obj.insert("nativePixels".into(), Value::Bool(true));
+    }
+    if handle.with_tab(|t| {
+        t.emulation
+            .as_ref()
+            .is_some_and(|s| s.contains_key("viewport"))
+    }) == Some(true)
+    {
+        obj.insert("emulatedViewport".into(), Value::Bool(true));
+    }
     obj.insert("width".into(), json!(pixel_w));
     obj.insert("height".into(), json!(pixel_h));
     obj.insert("pixelWidth".into(), json!(pixel_w));
@@ -382,7 +426,9 @@ pub(super) async fn screenshot(handle: &TabHandle, request: &Map<String, Value>)
     obj.insert("cropX".into(), json!(cut.map_or(0, |cut| cut.x)));
     obj.insert("cropY".into(), json!(cut.map_or(0, |cut| cut.y)));
     obj.insert("pageScaleFactor".into(), json!(round_metric(page_scale)));
-    if let (Some(vw), Some(vh)) = (visual_w.filter(|&v| v > 0.0), visual_h.filter(|&v| v > 0.0)) {
+    if !full_page
+        && let (Some(vw), Some(vh)) = (visual_w.filter(|&v| v > 0.0), visual_h.filter(|&v| v > 0.0))
+    {
         obj.insert(
             "visualViewport".into(),
             json!({
@@ -427,9 +473,12 @@ pub(super) async fn screenshot(handle: &TabHandle, request: &Map<String, Value>)
 /// The viewport as a PNG with every field, flagged text run and opaque frame masked, or the refusal.
 /// Pixels never leave this function unmasked (the agent screenshot encodes from its result; the
 /// paired person's live frame is captured plainly in [super::super::ops_live]).
-async fn masked_viewport_png_with_dpr(handle: &TabHandle) -> Result<(Vec<u8>, f64), Value> {
+async fn masked_viewport_png_with_dpr(
+    handle: &TabHandle,
+    full_page: bool,
+) -> Result<(Vec<u8>, scripts::RedactionCollection), Value> {
     let frozen = match freeze(handle, true).await {
-        Ok(()) => capture_at_rest(handle).await,
+        Ok(()) => capture_at_rest(handle, full_page).await,
         Err(()) => Err(refused("redaction_refused")),
     };
     let _ = freeze(handle, false).await;
@@ -439,13 +488,30 @@ async fn masked_viewport_png_with_dpr(handle: &TabHandle) -> Result<(Vec<u8>, f6
         .and_then(Value::as_str)
         .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
         .ok_or_else(|| refused("unavailable"))?;
+    let c = &before.collection;
+    let scale = if full_page {
+        let expected = (
+            (c.doc_width * c.dpr).round() as u32,
+            (c.doc_height * c.dpr).round() as u32,
+        );
+        if image::ImageReader::with_format(std::io::Cursor::new(&png), image::ImageFormat::Png)
+            .into_dimensions()
+            .ok()
+            != Some(expected)
+        {
+            return Err(refused("redaction_refused"));
+        }
+        c.dpr
+    } else {
+        c.dpr * c.page_scale.unwrap_or(1.0)
+    };
     let masked = if before.decision.mask_all_text || before.collection.overflow {
         png_mask::mask_all(&png)
     } else {
-        png_mask::mask_png(&png, &mask_rects(&before), before.collection.dpr)
+        png_mask::mask_png(&png, &mask_rects(&before), scale)
     };
     masked
-        .map(|bytes| (bytes, before.collection.dpr))
+        .map(|bytes| (bytes, before.collection))
         .map_err(|_| refused("redaction_refused"))
 }
 

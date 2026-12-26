@@ -450,16 +450,7 @@ async fn start_inner(
     let phones = host.phones_or_init(|| Arc::new(crate::phones::Phones::load(&data_dir)));
     let phone_alerts =
         goat2_host_ports::push::phone_alerts::PhoneAlertHub::sealed(&data_dir, phones.clone());
-    let relay = goat2_host_core::push::config::PushRelayConfig::load(&data_dir).map(|cfg| {
-        let creds = goat2_host_core::push::doorbell::PenCredentials {
-            pen_home: crate::pen_service::pen_node(&data_dir).dir,
-            account_override: cfg.account_override.clone(),
-        };
-        goat2_host_ports::push::doorbell::Relay {
-            cfg,
-            creds: Arc::new(creds),
-        }
-    });
+    let relay = crate::pen_service::push_relay_for_server(&data_dir, real_engine);
     let doorbell = goat2_host_core::push::doorbell::Doorbell::spawn_routes(
         relay,
         Arc::new(host.doorbell_gate()),

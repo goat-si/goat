@@ -13,6 +13,22 @@ public enum GoatPreviewDemoLaunch {
         arguments.contains(argument)
     }
 
+    /// Boots like a phone without a computer, for walking through the first launch and Demo Mode without the Rust core.
+    public static let unpairedArgument = "-goat-preview-unpaired"
+
+    public static func isUnpairedRequested(arguments: [String] = ProcessInfo.processInfo.arguments) -> Bool {
+        arguments.contains(unpairedArgument)
+    }
+
+    public static func unpairedClient() -> any GoatCoreClientProtocol {
+        PreviewGoatCoreClient(
+            snapshot: WorkspaceSnapshot(
+                accountInitials: "G", activeMachine: nil, machines: [], bots: [], threads: [], inboxItems: [], librarySections: []
+            ),
+            page2Threads: [], messagesByThreadID: [:]
+        )
+    }
+
     /// The running build's identity (P14A-02): the demo swaps the client for the preview one and keeps the bundle id,
     /// Pen channel and URL scheme of the build, so Settings > About and pairing describe the app that runs.
     public static func identity(

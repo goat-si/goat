@@ -23,9 +23,8 @@ final class ComposerQueuedEditAttachmentsModel {
             state = .loaded(entry.attachments)
             return
         }
-        let isKorean = GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
         guard let lookup = viewModel.client as? any ComposerThreadLookupProviding else {
-            state = .failed(isKorean ? "이 연결에서는 파일 목록을 볼 수 없습니다." : "This connection cannot list them.")
+            state = .failed("This connection cannot list them.")
             return
         }
         state = .loading
@@ -40,7 +39,7 @@ final class ComposerQueuedEditAttachmentsModel {
             if let found {
                 state = .loaded(found)
             } else if viewModel.hostQueuedInputs.contains(where: { $0.inputID == entry.id }) {
-                state = .failed(isKorean ? "메시지가 더 이상 대기 중이 아닙니다." : "The message is no longer queued.")
+                state = .failed("The message is no longer queued.")
             } else {
                 state = .loaded([])
             }
@@ -62,9 +61,7 @@ extension ThreadDetailViewModel {
     @discardableResult
     func stageComposerPastedImages(_ payloads: [ComposerPastedImagePayload]) -> Int {
         guard editingQueuedEntry == nil else {
-            sendErrorMessage = GoatL10n.isKoreanLocale(GoatL10n.activeLocale)
-                ? "대기 중인 메시지에는 파일을 새로 붙일 수 없습니다. 메시지를 삭제하고 다시 보내세요."
-                : "A queued message cannot take new files. Remove it and send again."
+            sendErrorMessage = GoatL10n.sourceText("A queued message cannot take new files. Remove it and send again.")
             return 0
         }
         return stagePastedImages(payloads)
@@ -80,29 +77,32 @@ struct ComposerQueuedEditAttachmentsView: View {
     @State private var attempt = 0
 
     var body: some View {
-        let isKorean = GoatL10n.isKoreanLocale(locale)
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         VStack(alignment: .leading, spacing: 6) {
             switch model.state {
             case .idle, .loading:
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    note(isKorean ? "이 메시지의 파일을 불러오는 중…" : "Loading this message's files…")
+                    note(GoatL10n.sourceText("Loading this message's files…", locale: effectiveLocale))
                 }
             case .loaded(let items):
                 if !items.isEmpty {
-                    note(isKorean ? "메시지와 함께 전송되는 파일" : "Sent with this message")
+                    note(GoatL10n.sourceText("Sent with this message", locale: effectiveLocale))
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) { ForEach(items) { chip($0) } }
                     }
                 }
             case .failed(let message):
-                note((isKorean
-                    ? "이 메시지의 파일을 불러올 수 없습니다. 저장하면 글만 바뀌고 파일은 그대로 남습니다. "
-                    : "Couldn't load this message's files. Saving changes only the text; the files stay with it. ") + message)
+                let detail: String = switch message {
+                case "This connection cannot list them.": GoatL10n.sourceText("This connection cannot list them.", locale: effectiveLocale)
+                case "The message is no longer queued.": GoatL10n.sourceText("The message is no longer queued.", locale: effectiveLocale)
+                default: message
+                }
+                note(GoatL10n.sourceText("Couldn't load this message's files. Saving changes only the text; the files stay with it.", locale: effectiveLocale) + " " + detail)
                 Button {
                     attempt += 1
                 } label: {
-                    Text(isKorean ? "다시 시도" : "Retry")
+                    Text(GoatL10n.sourceText("Retry", locale: effectiveLocale))
                         .font(GoatTokens.Typography.caption.weight(.medium))
                         .foregroundStyle(palette.foreground.color)
                         .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
@@ -112,9 +112,9 @@ struct ComposerQueuedEditAttachmentsView: View {
             }
             let kept = viewModel.stagedAttachments.count
             if kept > 0 {
-                note(isKorean
-                    ? "작성 중이던 첨부 파일 \(kept)개는 다음 메시지를 위해 남겨 둡니다."
-                    : "\(kept) draft attachment\(kept == 1 ? "" : "s") kept for your next message.")
+                note(kept == 1
+                    ? GoatL10n.sourceText("1 draft attachment kept for your next message.", locale: effectiveLocale)
+                    : GoatL10n.sourceText("\(kept) draft attachments kept for your next message.", locale: effectiveLocale))
             }
         }
         .padding(.horizontal, 10)

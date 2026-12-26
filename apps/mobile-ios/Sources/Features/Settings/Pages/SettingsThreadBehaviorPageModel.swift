@@ -61,7 +61,7 @@ public final class SettingsThreadBehaviorPageModel {
 
     public func localizedGoatBotSubtitle(locale: Locale) -> String {
         SettingsL10n.pair(
-            en: goatBotSubtitle,
+            en: "List bot conversations and the work bots keep under their tasks. Search finds them either way. Applies to this device.",
             ko: "봇 대화와 봇이 작업 아래에서 관리하는 스레드를 목록에 표시합니다. 꺼 두어도 검색에서는 찾을 수 있으며 이 기기에만 적용됩니다.",
             locale: locale
         )
@@ -69,7 +69,7 @@ public final class SettingsThreadBehaviorPageModel {
 
     public func localizedWorkingFooter(locale: Locale) -> String {
         SettingsL10n.pair(
-            en: workingFooter,
+            en: "Order active threads by when each last came back to you. Running work stays in Priority at the top of the list.",
             ko: "활성 스레드를 마지막 응답 시간순으로 정렬하며 실행 중인 작업은 상단의 우선순위 섹션에 유지됩니다.",
             locale: locale
         )
@@ -77,7 +77,7 @@ public final class SettingsThreadBehaviorPageModel {
 
     public func localizedToolCallFooter(locale: Locale) -> String {
         SettingsL10n.pair(
-            en: toolCallFooter,
+            en: "Hide the commands, edits, and searches agents run, so a thread reads like a conversation. Hide successful keeps calls that fail. Zen also hides the agent's in-between messages and shows only final answers. Approvals, questions, and errors always show.",
             ko: "에이전트가 실행한 명령, 편집, 검색을 숨겨 스레드를 대화처럼 읽습니다. '성공한 호출 숨기기'는 실패한 호출만 남깁니다. '젠 모드'는 중간 메시지를 숨기고 최종 답변만 표시합니다. 승인, 질문, 오류는 항상 표시됩니다.",
             locale: locale
         )
@@ -85,10 +85,9 @@ public final class SettingsThreadBehaviorPageModel {
 
     public func localizedInactiveDaysLabel(locale: Locale) -> String? {
         guard let days = inactiveDays else { return nil }
-        if GoatL10n.isKoreanLocale(locale) {
-            return "\(days)일"
-        }
-        return days == 1 ? "1 day" : String(days) + " days"
+        return days == 1
+            ? GoatL10n.sourceText("1 day", locale: locale)
+            : GoatL10n.sourceText("\(days) days", locale: locale)
     }
 
     public func selectToolCall(_ id: String) {
