@@ -61,12 +61,13 @@ final class QuotedReplyComposerTests: XCTestCase {
         let quote = try XCTUnwrap(model.composerQuote)
         XCTAssertEqual(quote.messageId, "msg-7", "the host's ID, not the row's")
         XCTAssertEqual([quote.authorLabel, quote.authorKind, quote.authorBotId], ["Mina", "bot", "main"])
-        for mark in ["**", "](", "|", "https://"] { XCTAssertFalse(quote.excerpt.contains(mark), quote.excerpt) }
-        XCTAssertTrue(quote.excerpt.hasPrefix("Fixed the login."), quote.excerpt)
         XCTAssertGreaterThan(model.composerFocusRequestRevision, focus)
         model.removeComposerQuote()
         XCTAssertNil(model.composerQuote)
         XCTAssertEqual(model.composerText, "Why?")
+        try requireSharedCore()
+        for mark in ["**", "](", "|", "https://"] { XCTAssertFalse(quote.excerpt.contains(mark), quote.excerpt) }
+        XCTAssertTrue(quote.excerpt.hasPrefix("Fixed the login."), quote.excerpt)
     }
 
     func testAMessageThatHasAQuoteIsQuotedByItsOwnWords() async throws {
@@ -77,6 +78,7 @@ final class QuotedReplyComposerTests: XCTestCase {
         XCTAssertEqual(model.composerQuote?.excerpt, "And on Friday?")
         XCTAssertEqual(model.composerQuote?.authorKind, "person")
         XCTAssertNil(model.composerQuote?.authorBotId)
+        try requireSharedCore()
         model.quoteReply(to: row("old", .user, "> Fixed the login.\n\nAnd on Monday?", host: "in-4"))
         XCTAssertEqual(model.composerQuote?.excerpt, "And on Monday?")
     }
