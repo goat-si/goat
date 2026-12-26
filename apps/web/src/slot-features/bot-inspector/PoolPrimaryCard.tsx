@@ -140,28 +140,31 @@ export function PoolPrimaryCard({ brain, choices, nameOf, onSet, automaticHub = 
           <label className="bh-pool-primary-row-label" htmlFor={selectId} style={{ ...MUTED, flex: "0 0 auto" }}>
             {copy.primaryLabel}
           </label>
-          <HintTooltip label={selected === null ? copy.auto : nameOf(selected)}>
-            <select
-              id={selectId}
-              className="bh-pool-primary-row-value"
-              data-pool-primary-select=""
-              aria-label={copy.selectLabel}
-              value={selected ?? AUTO}
-              disabled={pending}
-              onChange={(event) => {
-                const target = event.target.value === AUTO ? null : event.target.value;
-                setPhase(target === current ? { kind: "idle" } : { kind: "confirm", target });
-              }}
-              style={{ ...TEXT, flex: "1 1 0%", minWidth: 0, background: "transparent", border: 0, textAlign: "end", fontFamily: "inherit" }}
-            >
-              <option value={AUTO}>{brain.primary && current === null ? fillCopy(copy.autoNamed, { name: nameOf(brain.primary) }) : copy.auto}</option>
-              {choices.map((choice) => (
-                <option key={choice.nodeId} value={choice.nodeId}>
-                  {choiceLabel(choice, copy)}
-                </option>
-              ))}
-            </select>
-          </HintTooltip>
+          <div className="bh-pool-primary-select-wrap">
+            <HintTooltip label={selected === null ? copy.auto : nameOf(selected)}>
+              <select
+                id={selectId}
+                className="bh-pool-primary-row-value"
+                data-pool-primary-select=""
+                aria-label={copy.selectLabel}
+                value={selected ?? AUTO}
+                disabled={pending}
+                onChange={(event) => {
+                  const target = event.target.value === AUTO ? null : event.target.value;
+                  setPhase(target === current ? { kind: "idle" } : { kind: "confirm", target });
+                }}
+                style={{ ...TEXT, background: "transparent", border: 0, fontFamily: "inherit", width: "100%" }}
+              >
+                <option value={AUTO}>{brain.primary && current === null ? fillCopy(copy.autoNamed, { name: nameOf(brain.primary) }) : copy.auto}</option>
+                {choices.map((choice) => (
+                  <option key={choice.nodeId} value={choice.nodeId}>
+                    {choiceLabel(choice, copy)}
+                  </option>
+                ))}
+              </select>
+            </HintTooltip>
+            <span className="bh-pool-select-chevron" aria-hidden="true">⌄</span>
+          </div>
         </div>
         {phase.kind === "confirm" ? (
           <div className="bh-group-status-bar" data-pool-primary-confirm="" role="group" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>

@@ -367,6 +367,22 @@
   outline: var(--card-outline);
   outline-offset: -1px;
 }
+.bh-pool-primary-select-wrap {
+  flex: 1 1 0%;
+  min-width: 0;
+  position: relative;
+}
+.bh-pool-primary-select-wrap select { padding-inline-end: 14px; }
+.bh-pool-select-chevron {
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 12px;
+  pointer-events: none;
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+}
 .bh-inspector-connections-footer:not(:has(> .bh-inspector-section, > .bh-inspector-pool-loading)) { display: block; }
 .bh-inspector-connections-footer:not(:has(> .bh-inspector-section, > .bh-inspector-pool-loading)) > .ac-entry-inspector {
   justify-content: flex-start;
@@ -380,7 +396,8 @@
     gap: 2px !important;
   }
   .bh-inspector-connections-footer > .bh-inspector-section .bh-pool-primary-row-label,
-  .bh-inspector-connections-footer > .bh-inspector-section .bh-pool-primary-row-value {
+  .bh-inspector-connections-footer > .bh-inspector-section .bh-pool-primary-row-value,
+  .bh-inspector-connections-footer > .bh-inspector-section .bh-pool-primary-select-wrap {
     flex: 0 1 auto !important;
     max-width: 100%;
     min-width: 0;
