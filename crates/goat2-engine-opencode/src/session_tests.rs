@@ -468,6 +468,15 @@ async fn a_subagent_detail_is_scrubbed_before_it_is_cut_to_the_contract_limits()
     assert_eq!(read.activity.steps[0].tools.as_ref().unwrap()[0], "ba sh");
     assert_eq!(read.duration_ms, Some(5));
 
+    // The final answer is bounded too, on a character boundary.
+    let mut long = detail(Vec::new());
+    long.result = Some("\u{d55c}".repeat(200_000));
+    *script.detail.lock().unwrap() = Some(long);
+    let read = session.read_subagent_detail("child-item").await.unwrap();
+    let result = read.unwrap().result.unwrap();
+    assert!(result.len() <= goat2_contracts::limits::TOOL_OUTPUT_BLOB_MAX_BYTES);
+    assert!(result.ends_with(TOOL_OUTPUT_TRUNCATED_MARKER));
+
     // Too many steps: the newest stay, oldest first.
     let many = (0..SUBAGENT_ACTIVITY_MAX_STEPS + 7).map(|n| step(format!("step {n}")));
     *script.detail.lock().unwrap() = Some(detail(many.collect()));

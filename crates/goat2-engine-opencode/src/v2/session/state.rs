@@ -7,6 +7,7 @@
 //! (events emitted, requests sent).
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
 
 use goat2_contracts::InputId;
 use goat2_engine_api::{Instructions, TurnOutcome};
@@ -268,6 +269,9 @@ pub(super) struct State {
     pub waiting_reports: Vec<(String, WaitingReport)>,
     /// The child session of every subagent call of this session, by tool id.
     pub subagent_sessions: HashMap<String, String>,
+    /// How a subagent's child ended while the call still ran, by tool id. The call can turn out to
+    /// have moved to the background after that, and then no other end follows.
+    pub early_ends: HashMap<String, ChildStatus>,
     /// The background commands that still run in the server.
     pub shells: Vec<Shell>,
     /// Commands known to have ended, oldest first: a replayed call must not start one over.
@@ -324,6 +328,7 @@ impl State {
             detached: Vec::new(),
             waiting_reports: Vec::new(),
             subagent_sessions: HashMap::new(),
+            early_ends: HashMap::new(),
             shells: Vec::new(),
             ended_shells: VecDeque::new(),
             checking_shells: false,
@@ -399,8 +404,11 @@ impl State {
                     self.shells.push(Shell {
                         id: id.to_owned(),
                         session: field(event, "sessionID").unwrap_or_default().to_owned(),
+                        message: field(event, "assistantMessageID")
+                            .unwrap_or_default()
+                            .to_owned(),
                         generation: (!recovered).then_some(self.stream_generation),
-                        exited: false,
+                        exited: None,
                     });
                 }
             }
@@ -418,7 +426,7 @@ impl State {
             "shell.exited" => {
                 let id = field(event, "id").unwrap_or_default();
                 for shell in self.shells.iter_mut().filter(|shell| shell.id == id) {
-                    shell.exited = true;
+                    shell.exited.get_or_insert_with(Instant::now);
                 }
             }
             "shell.deleted" => {
@@ -444,7 +452,30 @@ impl State {
     /// Whether the live stream can no longer tell when `shell` ends: it was interrupted since the
     /// command started, or the command ended without a notice.
     pub(super) fn shell_in_doubt(&self, shell: &Shell) -> bool {
-        shell.exited || shell.generation != Some(self.stream_generation)
+        shell.exited.is_some() || shell.generation != Some(self.stream_generation)
+    }
+
+    /// What a search for the notices of `session`'s shells in doubt (`ids`) found, begun while stream
+    /// `generation` was up. `complete`: it saw everything since those shells started.
+    pub(super) fn settle_shells(
+        &mut self,
+        ids: &[String],
+        ended: &HashSet<String>,
+        complete: bool,
+        generation: u64,
+    ) {
+        for id in ids {
+            let Some(shell) = self.shells.iter_mut().find(|shell| shell.id == *id) else {
+                continue;
+            };
+            let given_up = shell.exited.is_some_and(|at| at.elapsed() >= NOTICE_GRACE);
+            if ended.contains(id) || (complete && given_up) {
+                self.end_shell(id);
+            } else if complete {
+                // Not reported yet, so its notice will come over that stream.
+                shell.generation = Some(generation);
+            }
+        }
     }
 
     pub(super) fn has_child(&self, id: &str) -> bool {
@@ -535,10 +566,40 @@ pub(super) struct Shell {
     pub id: String,
     /// The session whose call started it; its notice goes there.
     pub session: String,
-    /// The event stream ([State::stream_generation]) that showed the start; None: none did.
+    /// The message of that call: the notice is newer.
+    pub message: String,
+    /// The event stream ([State::stream_generation]) that will show the notice; None: unknown.
     pub generation: Option<u64>,
-    /// OpenCode said the command ended, and its notice is still due.
-    pub exited: bool,
+    /// When OpenCode said the command ended. Its notice is still due.
+    pub exited: Option<Instant>,
+}
+
+/// How long an ended command may take to send its notice before GOAT stops waiting for it.
+pub(super) const NOTICE_GRACE: Duration = Duration::from_secs(60);
+
+/// A walk back through a session's messages, newest first, for the notices of some shells.
+#[derive(Debug, Default)]
+pub(super) struct NoticeSearch {
+    /// The messages that started the shells; nothing older can report them.
+    pub calls: HashSet<String>,
+    pub ended: HashSet<String>,
+}
+
+impl NoticeSearch {
+    /// Take one page. True when the search has passed every call.
+    pub(super) fn take(&mut self, messages: &[Value]) -> bool {
+        for message in messages {
+            if message["type"] == "synthetic"
+                && let Some(id) = shell_notice(&message["metadata"])
+            {
+                self.ended.insert(id.to_owned());
+            }
+            if let Some(id) = message["id"].as_str() {
+                self.calls.remove(id);
+            }
+        }
+        self.calls.is_empty()
+    }
 }
 
 /// The command a synthetic message's metadata reports as ended.

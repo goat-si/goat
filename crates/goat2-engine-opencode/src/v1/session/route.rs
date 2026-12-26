@@ -281,11 +281,15 @@ impl Inner {
         }
     }
 
-    /// Session `child` ended: every background task it ran for settles.
+    /// Session `child` ended: every background task it ran for settles, and a call that still runs
+    /// remembers it ([super::state::Task::child_end]).
     fn settle_session(&self, s: &mut Shared, child: &str, status: &TurnItemStatus) {
         for part in s.detached_parts(child) {
             self.settle_child(s, &part, status.clone());
             s.tasks.entry(part).or_default().ended = true;
+        }
+        for task in s.running_tasks(child) {
+            task.child_end.get_or_insert_with(|| status.clone());
         }
     }
 
@@ -342,10 +346,9 @@ impl Inner {
             if !st.s.child_sessions.contains(sid) {
                 return;
             }
-            if !st.s.detached_parts(sid).is_empty()
-                && (event_kind == "session.idle"
-                    || (event_kind == "session.status" && status_type(properties) == Some("idle"))
-                    || event_kind == "session.error")
+            if event_kind == "session.idle"
+                || (event_kind == "session.status" && status_type(properties) == Some("idle"))
+                || event_kind == "session.error"
             {
                 let status = if event_kind == "session.error" {
                     TurnItemStatus::Failed
@@ -353,6 +356,13 @@ impl Inner {
                     TurnItemStatus::Completed
                 };
                 self.settle_session(&mut st.s, sid, &status);
+                return;
+            }
+            if event_kind == "session.status" {
+                // It works again.
+                for task in st.s.running_tasks(sid) {
+                    task.child_end = None;
+                }
                 return;
             }
             match event_kind {
@@ -587,6 +597,7 @@ impl Inner {
         if matches!(part_kind.as_str(), "text" | "reasoning") {
             self.emit_text(turn, &part);
         }
+        let mut early_end = None;
         if is_task_tool(&part) {
             let state = part.get("state").unwrap_or(&Value::Null);
             let task = s.tasks.entry(id.clone()).or_default();
@@ -601,6 +612,8 @@ impl Inner {
                     .get("metadata")
                     .and_then(|metadata| metadata.get("background"))
                     == Some(&Value::Bool(true));
+            let child_end = task.child_end.take().filter(|_| detached);
+            early_end = task.child.clone().zip(child_end);
             if detached {
                 s.detached_children.insert(
                     id.clone(),
@@ -631,6 +644,9 @@ impl Inner {
         {
             self.finish_part(turn, &s.detached_children, &part);
             self.start_part(turn, &s.detached_children, &part);
+        }
+        if let Some((child, status)) = early_end {
+            self.settle_session(s, &child, &status);
         }
         let _ = serial;
     }

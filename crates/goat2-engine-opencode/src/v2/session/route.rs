@@ -211,6 +211,10 @@ impl Inner {
         let kind = kind(event);
         if kind == "session.execution.started" {
             st.add_running_child(child);
+            // It works again, so its earlier end is not this run's.
+            let sessions = &st.subagent_sessions;
+            st.early_ends
+                .retain(|id, _| sessions.get(id).map(String::as_str) != Some(child));
         } else if is_terminal(kind) {
             st.remove_running_child(child);
         }
@@ -546,27 +550,11 @@ impl Inner {
                 .unwrap_or_default();
             for (id, tool) in entries {
                 if tool.background {
-                    let ambiguous = tool.ambiguous;
-                    set_detached(
-                        st,
-                        id.clone(),
-                        detach(child, &turn_id, &id, tool, ambiguous),
-                    );
-                    if status == ChildStatus::Failed && !ambiguous {
-                        self.finish_detached(st, &id, status, None);
-                    } else {
-                        let waiting = if status == ChildStatus::Failed {
-                            ChildStatus::Interrupted
-                        } else {
-                            status
-                        };
-                        self.wait_for_report(st, &id, waiting);
-                    }
-                    if let Some(turn) = st.active.as_mut() {
-                        turn.remove_tool(&id);
-                        turn.completed_tools.insert(id);
-                    }
-                } else if !tool.ambiguous {
+                    self.end_background_call(st, &turn_id, &id, child, tool, status);
+                    continue;
+                }
+                st.early_ends.insert(id.clone(), status);
+                if !tool.ambiguous {
                     self.sink.subagent_update(
                         Some(&turn_id),
                         &id,
@@ -576,6 +564,38 @@ impl Inner {
                     );
                 }
             }
+        }
+    }
+
+    /// The child of background call `id` ended in the turn that made the call.
+    fn end_background_call(
+        self: &Arc<Self>,
+        st: &mut State,
+        turn_id: &str,
+        id: &str,
+        child: &str,
+        tool: Tool,
+        status: ChildStatus,
+    ) {
+        let ambiguous = tool.ambiguous;
+        set_detached(
+            st,
+            id.to_owned(),
+            detach(child, turn_id, id, tool, ambiguous),
+        );
+        if status == ChildStatus::Failed && !ambiguous {
+            self.finish_detached(st, id, status, None);
+        } else {
+            let waiting = if status == ChildStatus::Failed {
+                ChildStatus::Interrupted
+            } else {
+                status
+            };
+            self.wait_for_report(st, id, waiting);
+        }
+        if let Some(turn) = st.active.as_mut() {
+            turn.remove_tool(id);
+            turn.completed_tools.insert(id.to_owned());
         }
     }
 
@@ -1000,7 +1020,11 @@ impl Inner {
                 }
             }
         }
+        let early_end = st.early_ends.remove(tool_id);
         if tool.background {
+            if let (Some(status), Some(child)) = (early_end, &child) {
+                self.end_background_call(st, turn_id, tool_id, child, tool, status);
+            }
             return;
         }
         if tool.name == "subagent" {

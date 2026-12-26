@@ -9,7 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use goat2_contracts::limits::{
     SUBAGENT_ACTIVITY_MAX_BYTES, SUBAGENT_ACTIVITY_MAX_STEPS, SUBAGENT_STEP_TEXT_MAX_UTF16,
-    TOOL_OUTPUT_TRUNCATED_MARKER,
+    TOOL_OUTPUT_BLOB_MAX_BYTES, TOOL_OUTPUT_TRUNCATED_MARKER,
 };
 use goat2_contracts::{
     ChatAttachmentType, ProviderCapabilities, SubagentActivity, SubagentStep, ThreadId,
@@ -111,6 +111,16 @@ fn one_line(raw: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
+/// `text` within the bytes a kept tool output may take, the marker included.
+fn bounded_result(mut text: String) -> String {
+    if text.len() > TOOL_OUTPUT_BLOB_MAX_BYTES {
+        let end = TOOL_OUTPUT_BLOB_MAX_BYTES - TOOL_OUTPUT_TRUNCATED_MARKER.len();
+        text.truncate(text.floor_char_boundary(end));
+        text.push_str(TOOL_OUTPUT_TRUNCATED_MARKER);
+    }
+    text
+}
+
 /// A backend's raw transcript as the host may answer it: scrubbed, then cut to the contract's
 /// limits, the newest steps kept. In this order a cut never leaves part of a secret readable.
 fn bounded_detail(detail: SubagentDetail, scrub: &dyn Fn(&str) -> String) -> SubagentDetail {
@@ -161,7 +171,7 @@ fn bounded_detail(detail: SubagentDetail, scrub: &dyn Fn(&str) -> String) -> Sub
     steps.reverse();
     SubagentDetail {
         activity: SubagentActivity { steps, truncated },
-        result: detail.result.as_deref().map(scrub),
+        result: detail.result.map(|result| bounded_result(scrub(&result))),
         model: detail.model.as_deref().and_then(name),
         duration_ms: detail.duration_ms,
     }

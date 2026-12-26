@@ -577,6 +577,54 @@ async fn two_background_tasks_of_one_child_both_settle_when_it_ends() {
     h.shutdown().await;
 }
 
+/// A task moved to the background as its child finishes: the child's end comes before the part
+/// that says so, and no second end follows.
+#[tokio::test]
+async fn a_child_that_ends_before_its_task_is_known_to_be_in_the_background_settles_it() {
+    let h = start().await;
+    let turn = h.turn("hold").await;
+    h.settle().await;
+    h.child_created("child-1").await;
+    h.foreground("task-1", "running", Some("child-1")).await;
+    h.send("session.idle", json!({"sessionID": "child-1"}))
+        .await;
+    h.task("task-1", "child-1", "").await;
+    let items = h.task_item(&turn, "task-1");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["status"], "completed");
+    assert_eq!(
+        h.subagents().last(),
+        Some(&("task-1".to_owned(), TurnItemStatus::Completed))
+    );
+    assert!(!h.pending());
+    // A second call to the same child: its earlier end says nothing about this run, nor does an end
+    // it worked on after.
+    h.foreground("task-2", "running", Some("child-1")).await;
+    h.task("task-2", "child-1", "").await;
+    assert!(h.pending());
+    h.send("session.idle", json!({"sessionID": "child-1"}))
+        .await;
+    h.foreground("task-3", "running", Some("child-1")).await;
+    h.send("session.idle", json!({"sessionID": "child-1"}))
+        .await;
+    h.send(
+        "session.status",
+        json!({"sessionID": "child-1", "status": {"type": "busy"}}),
+    )
+    .await;
+    h.task("task-3", "child-1", "").await;
+    h.end_turn().await;
+    assert!(h.pending(), "the child works again");
+    h.send("session.idle", json!({"sessionID": "child-1"}))
+        .await;
+    for id in ["task-2", "task-3"] {
+        let items = h.task_item(&turn, id);
+        assert_eq!(items.len(), 1, "{id}");
+    }
+    assert!(!h.pending());
+    h.shutdown().await;
+}
+
 /// OpenCode writes old parts again (it marks their output compacted). That must not start a
 /// settled background task over: its child never ends a second time.
 #[tokio::test]

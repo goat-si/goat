@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use goat2_contracts::InputId;
+use goat2_contracts::{InputId, TurnItemStatus};
 use goat2_engine_api::{Instructions, TurnOutcome};
 use serde_json::Value;
 use tokio::sync::watch;
@@ -347,6 +347,13 @@ impl Shared {
     pub(super) fn task_child(&self, part_id: &str) -> Option<&str> {
         self.tasks.get(part_id)?.child.as_deref()
     }
+
+    /// The `task` calls that still run in session `child`.
+    pub(super) fn running_tasks(&mut self, child: &str) -> impl Iterator<Item = &mut Task> {
+        self.tasks
+            .values_mut()
+            .filter(move |task| !task.ended && task.child.as_deref() == Some(child))
+    }
 }
 
 /// Everything behind the session's lock. `active` is apart from the rest so a turn and the
@@ -448,6 +455,7 @@ pub(super) fn is_task_tool(part: &Value) -> bool {
     text(part, "type") == Some("tool")
         && text(part, "tool").is_some_and(|tool| tool.to_lowercase() == "task")
 }
+
 /// What the session knows of one `task` part, by part id: the id every report of its subagent
 /// carries, since the child session is named only once the part runs.
 #[derive(Debug, Clone, Default)]
@@ -456,4 +464,7 @@ pub(super) struct Task {
     /// Its last report went out. OpenCode may write the part again (it marks old outputs
     /// compacted), which must not start the subagent over.
     pub ended: bool,
+    /// How its child ended while the call still ran. The call can turn out to have moved to the
+    /// background after that, and then no other end follows.
+    pub child_end: Option<TurnItemStatus>,
 }

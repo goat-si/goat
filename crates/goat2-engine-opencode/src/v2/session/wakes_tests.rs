@@ -1,8 +1,9 @@
 //! Ported from `apps/engine-helper/test/opencode2-session-wakes.test.ts`: out-of-turn requests,
 //! held background wakes and their continuations, and detached children.
 
+use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use goat2_contracts::RequestOutcome;
 use goat2_engine_api::{EngineEvent, ProgramStatus, RunningProgram, TurnOutcome};
@@ -12,6 +13,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use super::Session;
 use super::fake::{Fake, input, instant, params, settings, tick};
 use super::session_tests::{answer, answered, me, open, status, turn_id};
+use super::settle::walk_notices;
+use super::state::{NOTICE_GRACE, NoticeSearch};
 use crate::runtime::server::{Server, SharedServer};
 use crate::seam::Backend;
 use crate::sink::EventSink;
@@ -1300,18 +1303,201 @@ async fn a_notice_missed_during_a_reconnect_is_found_in_the_history() {
     assert_eq!(fake.count("message.list"), 0, "the live stream is enough");
     fake.break_stream();
     eventually(|| fake.count("reconnect") == 1).await;
-    // Still running as far as OpenCode knows: it stays, however often it is asked for.
+    // Still running as far as OpenCode knows. Its notice comes over the new stream, so the
+    // history is read once and not again on every idle check.
     eventually(|| {
         assert!(session.has_pending_background_work());
-        fake.count("message.list") >= 2
+        fake.count("message.list") == 1
     })
     .await;
+    for _ in 0..3 {
+        tick().await;
+        assert!(session.has_pending_background_work());
+    }
+    assert_eq!(fake.count("message.list"), 1);
+    // The next break swallows the notice. It may be delivered already, or still wait in the inbox.
+    succeed(
+        &fake,
+        "child",
+        "c2",
+        "moved",
+        json!({"status": "running", "shellID": "sh_2"}),
+    );
+    eventually(|| session.inner.st().shells.len() == 2).await;
     fake.with(|st| {
         st.history = vec![json!({"id": "n", "type": "synthetic", "text": "done", "metadata": shell_notice("sh_1")})];
+        let waiting = json!({"id": "w", "type": "synthetic", "payload": {"text": "done", "metadata": shell_notice("sh_2")}});
+        st.inbox.insert("child".into(), vec![waiting]);
     });
+    fake.break_stream();
     eventually(|| !session.has_pending_background_work()).await;
     assert_eq!(fake.calls_of("message.list")[0]["sessionID"], "child");
     session.shutdown().await;
+}
+
+/// Page `n` of a history whose notice is on page 7 and whose call is on page 9, of 12.
+fn notice_page(n: usize) -> Value {
+    let mut messages: Vec<Value> = (0..100)
+        .map(|i| json!({"id": format!("m{n}_{i}"), "type": "assistant"}))
+        .collect();
+    if n == 7 {
+        messages[50] = json!({"id": "n", "type": "synthetic", "metadata": shell_notice("sh_1")});
+    } else if n == 9 {
+        messages[50] = json!({"id": "call", "type": "assistant"});
+    }
+    let next = if n < 12 {
+        json!({"next": (n + 1).to_string()})
+    } else {
+        json!({})
+    };
+    json!({"data": messages, "cursor": next})
+}
+
+/// However much was said since, the search reaches the notice, and it ends at the call.
+#[tokio::test]
+async fn a_notice_behind_many_messages_is_found_and_the_search_ends_at_the_call() {
+    for (unreadable, complete, found) in [(None, true, true), (Some(5), false, false)] {
+        let mut search = NoticeSearch::default();
+        search.calls.insert("call".into());
+        let mut pages = Vec::new();
+        let done = walk_notices(&mut search, |cursor| {
+            let n = cursor.map_or(1, |cursor| cursor.parse().unwrap());
+            pages.push(n);
+            std::future::ready((unreadable != Some(n)).then(|| notice_page(n)))
+        })
+        .await;
+        assert_eq!((done, search.ended.contains("sh_1")), (complete, found));
+        assert_eq!(pages, (1..=unreadable.unwrap_or(9)).collect::<Vec<_>>());
+    }
+}
+
+/// A notice that never comes must not hold the server for good, but only a whole search says so.
+#[tokio::test]
+async fn an_ended_shell_without_a_notice_is_given_up_after_a_whole_search() {
+    let fake = Fake::new().await;
+    let (_sink, session) = open(&fake).await;
+    succeed(
+        &fake,
+        me(),
+        "c1",
+        "moved",
+        json!({"status": "running", "shellID": "sh_1"}),
+    );
+    eventually(|| session.inner.st().shells.len() == 1).await;
+    {
+        let mut st = session.inner.st();
+        let ids = ["sh_1".to_owned()];
+        let none = HashSet::new();
+        let generation = st.stream_generation;
+        st.shells[0].exited = Some(Instant::now());
+        st.settle_shells(&ids, &none, true, generation);
+        assert_eq!(st.shells.len(), 1, "its notice is due");
+        st.shells[0].exited = Instant::now().checked_sub(NOTICE_GRACE);
+        st.settle_shells(&ids, &none, false, generation);
+        assert_eq!(st.shells.len(), 1, "a failed search proves nothing");
+        st.settle_shells(&ids, &none, true, generation);
+        assert!(st.shells.is_empty());
+    }
+    assert!(!session.has_pending_background_work());
+    session.shutdown().await;
+}
+
+/// The notice follows the exit, so an exit seen while the history is read must not end the shell:
+/// the server would go before the result is out.
+#[tokio::test]
+async fn an_exited_shell_waits_for_its_notice() {
+    let fake = Fake::new().await;
+    let (_sink, session) = open(&fake).await;
+    fake.emit(
+        "session.created",
+        json!({"sessionID": "child", "parentID": me()}),
+    );
+    succeed(
+        &fake,
+        "child",
+        "c1",
+        "moved",
+        json!({"status": "running", "shellID": "sh_1"}),
+    );
+    eventually(|| session.has_pending_background_work()).await;
+    fake.break_stream();
+    eventually(|| fake.count("reconnect") == 1).await;
+    let reading = fake.hold("history");
+    eventually(|| {
+        assert!(session.has_pending_background_work());
+        fake.count("message.list") == 1
+    })
+    .await;
+    reading.reached().await;
+    fake.emit(
+        "shell.exited",
+        json!({"id": "sh_1", "status": "exited", "exit": 0}),
+    );
+    tick().await;
+    reading.release();
+    for _ in 0..3 {
+        tick().await;
+        assert!(session.has_pending_background_work(), "its notice is due");
+    }
+    fake.emit("session.inbox.enqueued", json!({"sessionID": "child", "inboxID": "n", "item": {"type": "synthetic", "delivery": "queue", "payload": {"text": "done", "metadata": shell_notice("sh_1")}}}));
+    eventually(|| !session.has_pending_background_work()).await;
+    session.shutdown().await;
+}
+
+/// A subagent moved to the background as it finishes: its end, and even its report, come before
+/// the result that says so.
+#[tokio::test]
+async fn a_subagent_that_ends_before_it_is_known_to_be_in_the_background_settles() {
+    for reported_first in [false, true] {
+        let fake = Fake::new().await;
+        let (sink, session) = open(&fake).await;
+        turn_id(&session.start_turn(input("i", "hold"), settings()).await);
+        fake.emit("session.execution.started", json!({"sessionID": me()}));
+        call(&fake, "task", "subagent", json!({"prompt": "inspect"}));
+        progress(
+            &fake,
+            "task",
+            json!({"sessionID": "child", "status": "running"}),
+        );
+        fake.emit("session.execution.started", json!({"sessionID": "child"}));
+        fake.emit("session.execution.succeeded", json!({"sessionID": "child"}));
+        let done = || {
+            report(
+                &fake,
+                "found",
+                json!({"source": "subagent", "childID": "child", "state": "completed"}),
+            )
+        };
+        if reported_first {
+            done();
+        }
+        succeed(
+            &fake,
+            me(),
+            "task",
+            "started",
+            json!({"sessionID": "child", "status": "running"}),
+        );
+        if !reported_first {
+            done();
+        }
+        assert!(
+            sink.wait_until(|s| subagent_items(s, Some("task")).len() == 1)
+                .await,
+            "{reported_first}: {:?}",
+            sink.events()
+        );
+        let item = &subagent_items(&sink, Some("task"))[0];
+        assert_eq!(
+            (&item["status"], &item["result"]),
+            (&json!("completed"), &json!("found"))
+        );
+        fake.emit("session.execution.succeeded", json!({"sessionID": me()}));
+        assert!(sink.wait_until(|s| s.finished() == ["done"]).await);
+        assert!(!session.has_pending_background_work());
+        assert!(sink.failures().is_empty());
+        session.shutdown().await;
+    }
 }
 
 #[tokio::test]
