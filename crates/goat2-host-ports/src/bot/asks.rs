@@ -159,15 +159,20 @@ pub fn question_item(
     }
 }
 
+/// An answer as text. An agent may answer with a number, true or false, or an object of its own.
 fn answer_words(v: &Value) -> Option<String> {
     match v {
+        Value::Null => None,
         Value::String(s) => Some(s.clone()),
+        Value::Bool(_) | Value::Number(_) => Some(v.to_string()),
         Value::Array(items) => {
             let words: Vec<String> = items.iter().filter_map(answer_words).collect();
             (!words.is_empty()).then(|| words.join(", "))
         }
-        Value::Object(map) => map.get("answers").and_then(answer_words),
-        _ => None,
+        Value::Object(map) => match map.get("answers") {
+            Some(answers) => answer_words(answers),
+            None => (!map.is_empty()).then(|| v.to_string()),
+        },
     }
 }
 
@@ -177,14 +182,22 @@ pub fn asks_without_questions(r: &RequestOpened) -> bool {
     is_agent_ask(r) && r.kind == RequestKind::Question && r.item_id.is_none() && r.item.is_none()
 }
 
-/// The words in answers that no question explains, joined as one answer's choices are.
+/// The words in answers that no question explains. Several answers keep their names. One alone goes
+/// without, because phones name it by the request's id.
 pub fn words_without_questions(answers: &serde_json::Map<String, Value>) -> Option<String> {
-    let words: Vec<String> = answers
-        .values()
-        .filter_map(answer_words)
-        .filter(|w| !w.trim().is_empty())
+    let mut words: Vec<(&String, String)> = answers
+        .iter()
+        .filter_map(|(name, answer)| Some((name, answer_words(answer)?)))
+        .filter(|(_, words)| !words.trim().is_empty())
         .collect();
-    (!words.is_empty()).then(|| words.join(", "))
+    if words.len() < 2 {
+        return words.pop().map(|(_, only)| only);
+    }
+    let named: Vec<String> = words
+        .iter()
+        .map(|(name, words)| format!("{name}: {words}"))
+        .collect();
+    Some(named.join(", "))
 }
 
 const NOTE: &str = "\n- note: ";
@@ -386,14 +399,35 @@ mod tests {
         assert_eq!(
             words(serde_json::json!({"a": {"answers": ["Canary"]}, "b": " ", "c": "Edge"}))
                 .as_deref(),
-            Some("Canary, Edge")
+            Some("a: Canary, c: Edge")
+        );
+        assert_eq!(
+            words(serde_json::json!({"channel": "beta", "n": 7, "signed": false})).as_deref(),
+            Some("channel: beta, n: 7, signed: false")
+        );
+        assert_eq!(
+            words(serde_json::json!({"size": {"w": 1.5}})).as_deref(),
+            Some(r#"{"w":1.5}"#)
         );
         for empty in [
             serde_json::json!({}),
-            serde_json::json!({"a": " ", "b": [], "c": null, "d": {"answers": [""]}}),
+            serde_json::json!({"a": " ", "b": [], "c": null, "d": {"answers": [""]}, "e": {}}),
         ] {
             assert_eq!(words(empty), None);
         }
+    }
+
+    /// What had no words before was told as "(no answer)", also for a question with an id.
+    #[test]
+    fn a_number_answers_a_named_question_too() {
+        let qs = ["n", "many", "own", "none"].map(|id| q(id, &["x", "y"]));
+        let answers = serde_json::json!({
+            "n": 7, "many": ["a", 1, true, null], "own": {"w": 1}, "none": null,
+        });
+        assert_eq!(
+            answers_text(&qs, answers.as_object().unwrap(), None),
+            "\n- n?: 7\n- many?: a, 1, true\n- own?: {\"w\":1}\n- none?: (no answer)"
+        );
     }
 
     #[test]

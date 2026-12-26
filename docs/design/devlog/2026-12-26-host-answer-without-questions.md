@@ -19,7 +19,13 @@ looked for questions, found none, ignored `answers` and told the agent `Answer: 
   has no item, and `text` is missing or blank. The delivery to the agent, the thread log and the Rust client core
   (`project_request_resolved`, which reads only `text`) then have them. A text with words in it stays as it is.
 - `answers` stays in the log as it was sent. The web timeline reads it first.
-- Several values are joined with ", ", as `answers_text` joins the choices of one question.
+- Several values of one answer are joined with ", ", as `answers_text` joins the choices of one question. Several answers
+  keep their names (`channel: beta, version: 2`). One alone goes without, because phones name it by the request's id.
+- Numbers, true and false are words. An object that is not `{answers: [..]}` becomes its compact JSON. `null`, an empty
+  list and an empty object stay no answer.
+- This also changes `answers_text` for questions with ids, for an agent's own question and for one that was answered after a
+  restart. What was told as `(no answer)` is now the number, true, false or JSON, and a list keeps the numbers in it. Texts,
+  lists of texts and `{answers: [..]}` read as before.
 - The decision history (`decision.list`, `pending_request.read`) showed the raw JSON of `answers`. For such a question it
   shows the words and the reason of an agent, each once. In a log from before, the reason is the whole `text`. The history
   then puts the words of `answers` in front.
@@ -27,7 +33,7 @@ looked for questions, found none, ignored `answers` and told the agent `Answer: 
   reason and not the answer. `answer_item` now writes the words, and the reason as a note below, as `answers_text` does. It
   serves a parent on this machine and on another one. The general match does not do this, because a phone may send the
   same words in `text` and `answers`.
-- Questions of an engine and questions with an item are not changed.
+- What an engine gets for its own question is not changed.
 
 ## Looked at, not changed
 
@@ -46,11 +52,14 @@ looked for questions, found none, ignored `answers` and told the agent `Answer: 
   failed before the change in `answer_item`. The worker heard only the reason.
 - The same words in `text` and `answers` already arrived once. With the note written in the general match, that case fails
   here and on another machine.
+- Numbers and names failed first. The worker heard only the reason, and the bot heard `Canary, Edge`.
+- Each check for a question without questions was taken out once, in `resolve_inner`, in `asks_without_questions` (the item
+  id) and in `answer_item`. The tests for questions with ids then fail.
 - The history check fails without the change in `decisions.rs`. It then shows `{"req_...":"Canary"}`.
-- `cargo test -p goat2-host-core -p goat2-host-ports`: 1,500 passed, 3 ignored.
-- `cargo test -p goat2-host` with `bot_runtime`, `core_behaviour`, `inbox_feed`, `pending_request_mcp` and
-  `remote_dispatch_pen2`: 699 passed, 1 ignored.
+- On this head: `cargo test -p goat2-host-ports asks` with 124 passed, and `bot_runtime` with 134 passed.
+- On `0a9ae5e877`, before numbers and names: `goat2-host-core` and `goat2-host-ports` with 1,500 passed and 3 ignored, and
+  `bot_runtime`, `core_behaviour`, `inbox_feed`, `pending_request_mcp` and `remote_dispatch_pen2` with 699 passed and 1 ignored.
 - `a_bot_session_over_its_context_budget_rotates_once_and_a_stale_gauge_never_loops` is unsteady on the base. In whole runs
   of `bot_runtime` it failed 3 of 5 times there and 2 of 5 times on the first commit of this branch.
 - Clippy for the three crates with `-D warnings`, format, ratchets, discipline and parity pass.
-- NOT RUN: the other test files of `goat2-host`, the workspace, Windows and macOS, a real phone.
+- NOT RUN on this head: `goat2-host-core`, the other test files of `goat2-host`, the workspace, Windows and macOS, a real phone.
