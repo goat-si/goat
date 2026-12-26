@@ -92,7 +92,7 @@ impl Programs {
             if is_moved {
                 return refused(super::cannot_protect(path, super::MOVED));
             }
-            // In a home that a fenced session writes to, only the names can be kept.
+            // In a home in the data folder, files that accounts share can have two names. A person's own home gets no exception.
             let is_in_open_home = (state.opened(&self.data_dir).iter())
                 .any(|home| path.starts_with(home) || resolved(path).starts_with(resolved(home)));
             if !is_in_open_home

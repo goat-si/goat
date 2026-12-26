@@ -252,7 +252,7 @@ impl Command<'_> {
     /// `is_word`: no shell splits `text` any more, such as an argument in a list. It can still hold a command for another shell.
     fn read(&mut self, text: &str, is_word: bool, depth: usize) {
         let is_plain = is_plain(text);
-        if let Some((name, value)) = text.split_once('=').filter(|_| is_plain) {
+        if let Some((name, value)) = text.split_once('=').filter(|_| is_word || is_plain) {
             set_variable(name, value, &mut self.variables);
         }
         if is_word || is_plain {
@@ -271,6 +271,10 @@ impl Command<'_> {
                 self.relative.push(text.to_owned());
             }
         } else if depth < MOST_QUOTES {
+            if is_word {
+                // It can be a name with a space.
+                self.relative.push(text.to_owned());
+            }
             for word in words(text) {
                 self.read(&word, true, depth + 1);
             }
@@ -320,6 +324,10 @@ impl Command<'_> {
 }
 
 fn set_variable(name: &str, value: &str, variables: &mut Variables) {
+    // A shell works out a command with the old home folder, also when the command gets another one.
+    if name == "HOME" {
+        return;
+    }
     let is_name = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     if let Some(value) = expand(value, variables)
         && name.bytes().all(is_name)

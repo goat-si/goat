@@ -39,6 +39,7 @@ fn a_hook_names_its_scripts_in_every_usual_way() {
         r"~/bin/my\ hook.sh;true",
         r#"A=1 sh -c "${HOME}/bin/my hook.sh""#,
         r#"node --require="$HOME/bin/my hook.sh""#,
+        r#"D="$HOME/bin/my hook.sh"; "$D""#,
         r#""${TOOLS:-$HOME/bin}/my hook.sh""#,
     ] {
         // A shell leaves the first one alone. Reading more than it does no harm.
@@ -56,6 +57,7 @@ fn a_hook_names_its_scripts_in_every_usual_way() {
         "~/'bin'/tool",
         r#"bash -c '"$HOME/bin/tool"'"#,
         "D=~/bin; $D/tool",
+        "HOME=/tmp sh ~/bin/tool",
         "node -r$HOME/bin/tool",
         "node --import file://$HOME/bin/tool",
     ] {
@@ -158,6 +160,11 @@ fn arguments_are_whole_words_and_belong_to_the_folder_of_their_command() {
         ["mcp/weather/weather.py"]
     );
     assert_eq!(server("./run", &[], Some(at("mcp"))), ["mcp/run"]);
+    let own = ["server.js", "my server.js"].map(|name| format!("App Support/{name}"));
+    file(&home.join(&own[1]), "");
+    // The second word alone is a script too.
+    let found = server("node", &["my server.js".into()], Some(at("App Support")));
+    assert_eq!(found, [own[1].clone(), own[0].clone()]);
     let inner = ["-c".to_owned(), format!("exec '{}' --fast", at("mcp/run"))];
     assert_eq!(server("sh", &inner, None), ["mcp/run"]);
 }
