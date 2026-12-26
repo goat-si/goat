@@ -506,6 +506,7 @@ async fn an_older_seal_never_replaces_what_the_owner_accepted_and_cleared_since(
                 transfer::tick(&second).await
             }
             .await;
+            // discipline-allow: test-fixed-sleep polls the Hub record inside a bounded timeout
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -729,6 +730,7 @@ async fn a_certified_move_is_called_off_when_its_target_stays_away() {
         loop {
             // Until the lease ends the pass only waits.
             match transfer::tick(owner).await {
+                // discipline-allow: test-fixed-sleep polls the move inside a bounded timeout
                 Ok(()) => tokio::time::sleep(Duration::from_millis(100)).await,
                 Err(error) => return error,
             }
