@@ -357,7 +357,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     );
   };
   const splitTitle = useCardsSelector((s) => (splitThreadId ? s.state.cards[splitThreadId]?.title ?? null : null), Object.is);
-  const { controller: botManagement, headerManagement } = useWorkspaceBotManagement({ bot, selectedRow: selectedBot, selectedBotId: selectedBot?.botId ?? ui.botId, main, rows, setUi, closeRightPanel: responsiveRightPanel.closeOverlay, closeSidebar: responsiveSidebar.closeOverlay });
+  const { controller: botManagement, headerManagement } = useWorkspaceBotManagement({ bot, selectedRow: selectedBot, selectedBotId: selectedBot?.botId ?? ui.botId, mode: ui.mode, main, rows, setUi, closeRightPanel: responsiveRightPanel.closeOverlay, closeSidebar: responsiveSidebar.closeOverlay });
   const botTopBar = renderTopBar(
     bot ? <P.TopTitle face={<Face bot={bot} size={20} live />} name={bot.name} button={{}} /> : null,
     <BotTopActions stamp={stamp} splitLabel={webT("split.open")} splitShortcut={paneChordLabel(SPLIT_PICKER_KEYS, navigator.platform)} onSplit={openSplitDialog}

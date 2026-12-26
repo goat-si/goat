@@ -10,6 +10,17 @@ import { SETTINGS_BOTS_CHANNELS_PATH } from "../settings/SettingsMode.tsx";
 
 type SetUi = (patch: Partial<UiState> | ((state: UiState) => Partial<UiState>)) => void;
 
+type LifecycleOperation = {
+  readonly botId: string;
+  readonly machine: MachineRef | null;
+  readonly shouldReturn: boolean;
+  readonly originMode: UiState["mode"];
+  commandConfirmed: boolean;
+  restoreSucceeded: boolean;
+  restoreReady: boolean;
+  archiveRows: readonly BotRowData[] | null;
+};
+
 function machineKey(machine: MachineRef | null): string {
   return machine?.nodeId ?? "local";
 }
@@ -26,6 +37,7 @@ export function useWorkspaceBotManagement({
   bot,
   selectedRow,
   selectedBotId,
+  mode,
   main,
   rows,
   setUi,
@@ -35,6 +47,7 @@ export function useWorkspaceBotManagement({
   readonly bot: BotRowData | null;
   readonly selectedRow: BotRowData | null;
   readonly selectedBotId: string | null;
+  readonly mode: UiState["mode"];
   readonly main: BotRowData | null;
   readonly rows: readonly BotRowData[];
   readonly setUi: SetUi;
@@ -47,53 +60,80 @@ export function useWorkspaceBotManagement({
   const archiveTargets = useRef(new Map<string, { readonly botId: string; readonly machine: MachineRef | null }>());
   const archiveObserved = useRef(new Set<string>());
   const archiveBeforeRoster = useRef(new Map<string, string>());
-  const pendingRestoreBots = useRef(new Map<string, { readonly botId: string; readonly machine: MachineRef | null; sawArchive: boolean; restoreReady: boolean }>());
+  const lifecycleOperations = useRef(new Map<string, LifecycleOperation>());
   const [restoreIntentVersion, setRestoreIntentVersion] = useState(0);
   const mainId = () => main?.botId ?? rows.find((row) => row.role === "main")?.botId ?? "main";
   const rowFor = (botId: string, machine: MachineRef | null): BotRowData | undefined => rowsRef.current.find((candidate) => candidate.botId === botId && rowMachineKey(candidate) === machineKey(machine));
   const isArchivedRow = (row: BotRowData | undefined): boolean => !row || Boolean(row.card?.archivedAt || row.poolProfile?.archivedAt);
-  const rowSignature = (botId: string, machine: MachineRef | null): string => {
-    const row = rowFor(botId, machine);
+  const rowSignatureFor = (source: readonly BotRowData[], botId: string, machine: MachineRef | null): string => {
+    const row = source.find((candidate) => candidate.botId === botId && rowMachineKey(candidate) === machineKey(machine));
     if (!row) return "missing";
     return JSON.stringify([
-      row.card?.id,
       row.card?.archivedAt,
       row.poolProfile?.archivedAt,
-      row.threadId,
-      row.tabThreadId,
+      row.poolKey,
+      row.logicalId,
       row.expectedPoolOwner?.clusterId,
       row.expectedPoolOwner?.generation,
       row.expectedPoolOwner?.rosterRevision,
     ]);
   };
+  const rowSignature = (botId: string, machine: MachineRef | null): string => rowSignatureFor(rowsRef.current, botId, machine);
+  const selectedManagementKey = selectedBotId && selectedRow
+    ? managementKey(selectedBotId, { nodeId: rowMachineKey(selectedRow), name: rowMachineKey(selectedRow) })
+    : selectedBotId ? managementKey(selectedBotId, null) : null;
+  const selectedManagementKeyRef = useRef<string | null>(selectedManagementKey);
+  const modeRef = useRef(mode);
+  useEffect(() => {
+    rowsRef.current = rows;
+    selectedManagementKeyRef.current = selectedManagementKey;
+    modeRef.current = mode;
+  }, [rows, selectedBotId, selectedManagementKey, mode]);
   useEffect(() => {
     for (const [key, target] of archiveTargets.current) {
-      if (returnToAfterArchive.current.has(key) && isArchivedRow(rows.find((candidate) => candidate.botId === target.botId && rowMachineKey(candidate) === machineKey(target.machine)))) {
+      const operation = lifecycleOperations.current.get(key);
+      if (operation?.commandConfirmed && returnToAfterArchive.current.has(key) && isArchivedRow(rows.find((candidate) => candidate.botId === target.botId && rowMachineKey(candidate) === machineKey(target.machine)))) {
         archiveObserved.current.add(key);
+        operation.archiveRows = rows;
       }
     }
   }, [rows]);
   useEffect(() => {
-    for (const [key, intent] of pendingRestoreBots.current) {
-      const row = rows.find((candidate) => candidate.botId === intent.botId && rowMachineKey(candidate) === machineKey(intent.machine));
-      if (!intent.sawArchive) {
-        if (archiveObserved.current.has(key) || isArchivedRow(row)) intent.sawArchive = true;
-        if (!intent.sawArchive) continue;
-      }
-      if (!row || row.card?.archivedAt || row.poolProfile?.archivedAt) continue;
-      if (!intent.restoreReady) {
+    for (const [key, operation] of lifecycleOperations.current) {
+      if (!operation.shouldReturn || !operation.commandConfirmed || !operation.restoreSucceeded) continue;
+      const row = rows.find((candidate) => candidate.botId === operation.botId && rowMachineKey(candidate) === machineKey(operation.machine));
+      if (!row || isArchivedRow(row)) continue;
+      if (!operation.restoreReady) {
         const before = archiveBeforeRoster.current.get(key);
-        if (!before || rowSignature(intent.botId, intent.machine) === before) continue;
-        intent.restoreReady = true;
+        const signatureChanged = Boolean(before && rowSignatureFor(rows, operation.botId, operation.machine) !== before);
+        const crossedArchiveState = archiveObserved.current.has(key) && operation.archiveRows !== rows;
+        if (!signatureChanged && !crossedArchiveState) continue;
+        operation.restoreReady = true;
       }
-      pendingRestoreBots.current.delete(key);
+      if (modeRef.current !== "bots" || operation.originMode !== "bots") {
+        lifecycleOperations.current.delete(key);
+        returnToAfterArchive.current.delete(key);
+        archiveTargets.current.delete(key);
+        archiveObserved.current.delete(key);
+        archiveBeforeRoster.current.delete(key);
+        continue;
+      }
+      if (!selectionCanFollowOperation(key, operation)) {
+        lifecycleOperations.current.delete(key);
+        returnToAfterArchive.current.delete(key);
+        archiveTargets.current.delete(key);
+        archiveObserved.current.delete(key);
+        archiveBeforeRoster.current.delete(key);
+        continue;
+      }
       returnToAfterArchive.current.delete(key);
       archiveBeforeRoster.current.delete(key);
       archiveTargets.current.delete(key);
       archiveObserved.current.delete(key);
-      setUi({ mode: "bots", botId: intent.botId, panelThreadId: null });
+      lifecycleOperations.current.delete(key);
+      setUi({ mode: "bots", botId: operation.botId, panelThreadId: null });
     }
-  }, [restoreIntentVersion, rows, setUi]);
+  }, [restoreIntentVersion, rows, selectedManagementKey, mode, setUi]);
   const openSettings = (target: BotRowData) => {
     closeRightPanel();
     closeSidebar();
@@ -105,48 +145,93 @@ export function useWorkspaceBotManagement({
       returnTo: state.mode === "bots" ? { botId: target.botId } : state.returnTo ?? null,
     }));
   };
-  const selectedManagementKey = selectedBotId && selectedRow
-    ? managementKey(selectedBotId, { nodeId: rowMachineKey(selectedRow), name: rowMachineKey(selectedRow) })
-    : selectedBotId ? managementKey(selectedBotId, null) : null;
-  const selectedManagementKeyRef = useRef<string | null>(selectedManagementKey);
-  useEffect(() => {
-    rowsRef.current = rows;
-    selectedManagementKeyRef.current = selectedManagementKey;
-  }, [rows, selectedBotId, selectedManagementKey]);
+  const mainRowForScope = (machine: MachineRef | null): BotRowData | undefined => rowsRef.current.find((row) => row.role === "main" && rowMachineKey(row) === machineKey(machine));
+  const selectionCanFollowOperation = (key: string, operation: LifecycleOperation): boolean => {
+    if (!operation.shouldReturn || modeRef.current !== "bots") return false;
+    const mainRow = mainRowForScope(operation.machine);
+    const mainKey = mainRow ? managementKey(mainRow.botId, { nodeId: rowMachineKey(mainRow), name: rowMachineKey(mainRow) }) : null;
+    return mainKey !== null && (
+      selectedManagementKeyRef.current === key ||
+      selectedManagementKeyRef.current === mainKey || selectedManagementKeyRef.current === null
+    );
+  };
   const onDeleted = (deletedId: string, machine: MachineRef | null) => {
     const key = managementKey(deletedId, machine);
-    if (selectedManagementKeyRef.current !== key) return;
+    const operation = lifecycleOperations.current.get(key);
+    const canNavigate = operation ? selectionCanFollowOperation(key, operation) : false;
     returnToAfterArchive.current.delete(key);
-    pendingRestoreBots.current.delete(key);
     archiveBeforeRoster.current.delete(key);
     archiveTargets.current.delete(key);
     archiveObserved.current.delete(key);
+    lifecycleOperations.current.delete(key);
+    if (!canNavigate) return;
     const fallback = mainId();
     closeRightPanel();
     setUi({ mode: "bots", botId: fallback, panelThreadId: null, splitThreadId: null, panelOpen: false });
   };
   const onArchiveStarted = (archivedId: string, machine: MachineRef | null) => {
     const key = managementKey(archivedId, machine);
+    lifecycleOperations.current.set(key, {
+      botId: archivedId,
+      machine,
+      shouldReturn: modeRef.current === "bots" && selectedManagementKeyRef.current === key,
+      originMode: modeRef.current,
+      commandConfirmed: false,
+      restoreSucceeded: false,
+      restoreReady: false,
+      archiveRows: null,
+    });
     archiveTargets.current.set(key, { botId: archivedId, machine });
     archiveObserved.current.delete(key);
     archiveBeforeRoster.current.set(key, rowSignature(archivedId, machine));
   };
   const onArchived = (archivedId: string, machine: MachineRef | null) => {
     const key = managementKey(archivedId, machine);
-    if (selectedManagementKeyRef.current !== key) return;
+    const operation = lifecycleOperations.current.get(key);
+    if (!operation) return;
+    operation.commandConfirmed = true;
+    if (!operation.shouldReturn) {
+      lifecycleOperations.current.delete(key);
+      returnToAfterArchive.current.delete(key);
+      archiveTargets.current.delete(key);
+      archiveBeforeRoster.current.delete(key);
+      return;
+    }
     returnToAfterArchive.current.add(key);
-    const row = rowFor(archivedId, machine);
-    if (isArchivedRow(row)) archiveObserved.current.add(key);
-    closeRightPanel();
-    setUi({ mode: "bots", botId: mainId(), panelThreadId: null, splitThreadId: null, panelOpen: false });
+    const currentRow = rowFor(archivedId, machine);
+    if (isArchivedRow(currentRow)) {
+      archiveObserved.current.add(key);
+      operation.archiveRows = rowsRef.current;
+    }
+    if (selectionCanFollowOperation(key, operation)) {
+      closeRightPanel();
+      setUi({ mode: "bots", botId: mainId(), panelThreadId: null, splitThreadId: null, panelOpen: false });
+    }
+  };
+  const onArchiveFailed = (archivedId: string, machine: MachineRef | null) => {
+    const key = managementKey(archivedId, machine);
+    lifecycleOperations.current.delete(key);
+    returnToAfterArchive.current.delete(key);
+    archiveTargets.current.delete(key);
+    archiveObserved.current.delete(key);
+    archiveBeforeRoster.current.delete(key);
   };
   const onRestored = (restoredId: string, machine: MachineRef | null) => {
     const key = managementKey(restoredId, machine);
-    if (!returnToAfterArchive.current.has(key)) return;
+    const operation = lifecycleOperations.current.get(key);
+    if (!operation || !returnToAfterArchive.current.has(key)) return;
+    if (modeRef.current !== "bots" || operation.originMode !== "bots") {
+      lifecycleOperations.current.delete(key);
+      returnToAfterArchive.current.delete(key);
+      archiveTargets.current.delete(key);
+      archiveObserved.current.delete(key);
+      archiveBeforeRoster.current.delete(key);
+      return;
+    }
+    operation.restoreSucceeded = true;
     const row = rowFor(restoredId, machine);
     const before = archiveBeforeRoster.current.get(key);
-    const current = rowSignature(restoredId, machine);
-    pendingRestoreBots.current.set(key, { botId: restoredId, machine, sawArchive: true, restoreReady: Boolean(row && !isArchivedRow(row) && before && current !== before) });
+    operation.restoreReady = Boolean(row && !isArchivedRow(row) && before && rowSignature(restoredId, machine) !== before);
     setRestoreIntentVersion((version) => version + 1);
   };
   const controller = useBotManagementController({
@@ -154,6 +239,7 @@ export function useWorkspaceBotManagement({
     onDeleted,
     onArchiveStarted,
     onArchived,
+    onArchiveFailed,
     onRestored,
     resolveCurrentBot: (botId: string, machine: MachineRef | null) => rowFor(botId, machine) ?? null,
   });
