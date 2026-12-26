@@ -99,9 +99,11 @@ jobs:
             printf '%s' "$run_json" | jq -e --arg sha "$source_sha" '.conclusion == "success" and .head_sha == $sha and (.path | endswith("mobile-ios-release.yml"))' >/dev/null
           fi
           MOBILE_RELEASE_CHANNEL="$CHANNEL" MOBILE_SOURCE_NIGHTLY_TAG="$SOURCE_NIGHTLY_TAG" MOBILE_SOURCE_SHA="$source_sha" MOBILE_FFI_RUN_ID="$FFI_RUN_ID" node scripts/release/mobile-release-config.ts validate >/dev/null
-          printf 'source_sha=%s\n' "$source_sha" >> "$GITHUB_OUTPUT"
-          printf 'source_nightly_tag=%s\n' "$SOURCE_NIGHTLY_TAG" >> "$GITHUB_OUTPUT"
-          printf 'ffi_run_id=%s\n' "$FFI_RUN_ID" >> "$GITHUB_OUTPUT"
+          {
+            printf 'source_sha=%s\n' "$source_sha"
+            printf 'source_nightly_tag=%s\n' "$SOURCE_NIGHTLY_TAG"
+            printf 'ffi_run_id=%s\n' "$FFI_RUN_ID"
+          } >> "$GITHUB_OUTPUT"
 
   build_ios:
     name: Archive ${{ inputs.channel }} iOS app

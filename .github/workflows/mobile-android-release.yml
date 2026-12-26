@@ -123,12 +123,14 @@ jobs:
             printf '%s' "$run_json" | jq -e --arg sha "$source_sha" '.conclusion == "success" and .head_sha == $sha and (.path | endswith("mobile-android-release.yml"))' >/dev/null
           fi
           MOBILE_RELEASE_CHANNEL="$CHANNEL" MOBILE_SOURCE_NIGHTLY_TAG="$SOURCE_NIGHTLY_TAG" MOBILE_SOURCE_SHA="$source_sha" MOBILE_FFI_RUN_ID="$FFI_RUN_ID" MOBILE_VERSION_CODE="$VERSION_CODE" node scripts/release/mobile-release-config.ts validate >/dev/null
-          printf 'source_sha=%s\n' "$source_sha" >> "$GITHUB_OUTPUT"
-          printf 'source_nightly_tag=%s\n' "$SOURCE_NIGHTLY_TAG" >> "$GITHUB_OUTPUT"
-          printf 'ffi_run_id=%s\n' "$FFI_RUN_ID" >> "$GITHUB_OUTPUT"
-          printf 'ffi_manifest_sha=%s\n' "$ffi_manifest_sha" >> "$GITHUB_OUTPUT"
           run_date="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at | cut -c1-10 | tr -d '-')"
-          printf 'run_date=%s\n' "$run_date" >> "$GITHUB_OUTPUT"
+          {
+            printf 'source_sha=%s\n' "$source_sha"
+            printf 'source_nightly_tag=%s\n' "$SOURCE_NIGHTLY_TAG"
+            printf 'ffi_run_id=%s\n' "$FFI_RUN_ID"
+            printf 'ffi_manifest_sha=%s\n' "$ffi_manifest_sha"
+            printf 'run_date=%s\n' "$run_date"
+          } >> "$GITHUB_OUTPUT"
 
   build_android:
     name: Build and verify ${{ inputs.channel }} Android app
@@ -302,10 +304,12 @@ jobs:
           set -euo pipefail
           notes="$RUNNER_TEMP/android-release-notes.md"
           printf 'source_sha=%s\nchannel=%s\n' "$SOURCE_SHA" "$MOBILE_RELEASE_CHANNEL" > "$notes"
+          release_args=()
+          if [ "$MOBILE_RELEASE_CHANNEL" = nightly ]; then release_args+=(--prerelease); fi
           if gh release view "$RELEASE_TAG" --repo goat-si/goat2-releases --json body --jq .body > "$RUNNER_TEMP/existing-release-body" 2>/dev/null; then
             grep -Fq "source_sha=$SOURCE_SHA" "$RUNNER_TEMP/existing-release-body" || { cat "$RUNNER_TEMP/existing-release-body" >&2; echo "release tag exists for a different source SHA" >&2; exit 1; }
           else
-            gh release create "$RELEASE_TAG" --repo goat-si/goat2-releases --title "GOAT 2 Android $MOBILE_RELEASE_VERSION ($SOURCE_SHA)" --notes-file "$notes" $([ "$MOBILE_RELEASE_CHANNEL" = nightly ] && printf -- '--prerelease')
+            gh release create "$RELEASE_TAG" --repo goat-si/goat2-releases --title "GOAT 2 Android $MOBILE_RELEASE_VERSION ($SOURCE_SHA)" --notes-file "$notes" "${release_args[@]}"
           fi
           gh release upload "$RELEASE_TAG" --repo goat-si/goat2-releases --clobber "$RUNNER_TEMP/android-release"/* "$RUNNER_TEMP/ffi/ffi-manifest.json"
           feed_path="feeds/android-latest.json"
