@@ -34,7 +34,7 @@ import {
 } from "./captureRedactionPage.ts";
 import { captureRedactionChanges } from "./captureRedactionChanges.ts";
 import { PreviewCaptureRedactionError, type PreviewCaptureRedactionSubreason } from "./ManagerErrors.ts";
-import { showFrame, type CaptureExemption } from "./captureRedactionPolicy.ts";
+import { showFrame, textsOf, type CaptureExemption } from "./captureRedactionPolicy.ts";
 import { redactPngBuffer, type RedactCssRect } from "./pngRedaction.ts";
 import { mergeDriftedGeometry } from "./redactionDrift.ts";
 import { isSensitiveOriginHost } from "./sensitiveOriginHosts.ts";
@@ -229,6 +229,7 @@ export const prepareCaptureRedaction = async (input: {
   const key = `goat2CaptureRedaction${token}`;
   const hasFilledSecrets = Boolean(input.filledSecrets && input.filledSecrets.length > 0);
   const exemption = hasFilledSecrets ? undefined : input.exemption;
+  const filledSecrets = (): ReadonlyArray<string> => input.filledSecrets ?? exemption?.filled() ?? [];
   const keepHiddenFrames = new Set(hasFilledSecrets ? [] : (input.keepHiddenFrameIds ?? []));
   const refuse = (
     reason: PreviewCaptureRedactionError["reason"],
@@ -603,7 +604,7 @@ export const prepareCaptureRedaction = async (input: {
           continue;
         }
       }
-      const harmless = exempt || !result?.changed || changesAreHarmless(result.changed, input.filledSecrets ?? [], cleared);
+      const harmless = !result?.changed || (exempt ? !exemption?.holdsFilled(textsOf(result.changed)) : changesAreHarmless(result.changed, filledSecrets(), cleared));
       if (!result?.ok || !harmless) {
         const error = new Error(
           harmless
@@ -800,10 +801,10 @@ export const prepareCaptureRedaction = async (input: {
       try {
         const collected = await callHelper<CollectedFrame>(frame, "collect", budget);
         budget = Math.max(0, budget - collected.used);
-        if (exemption?.frame(collected.origin)) frame.exemptOrigin = collected.origin;
+        if (exemption?.frame(collected.origin) && !exemption.holdsFilled(textsOf(collected))) frame.exemptOrigin = collected.origin;
         const decision = frame.exemptOrigin !== undefined
           ? showFrame(collected)
-          : decideFrame(collected, input.filledSecrets ? { filledSecrets: input.filledSecrets } : undefined);
+          : decideFrame(collected, { filledSecrets: filledSecrets() });
         if (decision.show.length < collected.fields.length || decision.mask.length > 0 || decision.maskAllText) hidSomething = true;
         await callHelper(frame, "apply", decision);
       } catch (cause) {

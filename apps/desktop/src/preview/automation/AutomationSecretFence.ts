@@ -239,6 +239,7 @@ export function createSecretFence(): SecretFence {
   const filledTabs = new Set<string>();
   const filledThreads = new Set<string>();
   const filledOrigins = new Set<string>();
+  const allFilledSecrets = (): ReadonlyArray<string> => [...new Set([...threadSecrets.values()].flatMap((set) => [...set]))];
   const notifySecretListeners = (): void => {
     for (const listener of [...secretListeners]) {
       try {
@@ -311,6 +312,7 @@ export function createSecretFence(): SecretFence {
     captureTaint: (runtimeTabId, threadKey) => ({
       tab: filledTabs.has(runtimeTabId) || (threadKey !== undefined && filledThreads.has(threadKey)),
       origins: filledOrigins,
+      values: allFilledSecrets(),
     }),
 
     recordFill(input): void {
@@ -483,9 +485,7 @@ export function createSecretFence(): SecretFence {
       return set ? [...set] : [];
     },
 
-    allFilledSecrets(): ReadonlyArray<string> {
-      return [...new Set([...threadSecrets.values()].flatMap((set) => [...set]))];
-    },
+    allFilledSecrets,
 
     onSecretsChanged(listener: () => void): () => void {
       secretListeners.add(listener);

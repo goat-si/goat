@@ -2244,7 +2244,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + artifactStorageLimitGiB (artifact library, person only).
     // + automaticUpdateWindow (#7237, person only).
     // + vaultFenceEnabled (SV-6B, person only).
-    assert_eq!(descriptors.len(), 73);
+    // + browserCaptureRedaction (person only).
+    assert_eq!(descriptors.len(), 74);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2351,7 +2352,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // The eight account settings made 48.
     // publicWebhookBaseUrl (#6402) made 49, automaticUpdateWindow (#7237) 50 and artifactStorageLimitGiB 51.
     // vaultFenceEnabled (SV-6B) made 52.
-    assert_eq!(person_count, 52);
+    // browserCaptureRedaction made 53.
+    assert_eq!(person_count, 53);
 }
 
 #[test]

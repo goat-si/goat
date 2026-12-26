@@ -111,6 +111,24 @@ describe("screenshots", () => {
     }
   });
 
+  it("a filled value shown on any other page is hidden there too", async () => {
+    for (const mode of ["skip-localhost", "off"] as const) {
+      const { fence, exemption } = setting(mode);
+      fence.beginFill("other", "other", PAY);
+      fence.recordFill({ runtimeTabId: "other", threadKey: "other", origin: PAY, failClosed: false, loaderIds: ["l"], historyEntryIds: [1], secrets: ["filled-value-1"] });
+      const read = async (texts: ReadonlyArray<string>) => {
+        const cdp = makeFakeCdp({ frames: [{ ...secretPage(LOCAL), texts }] });
+        await (await capture(cdp, exemption)).cleanup();
+        return applied(cdp)[0];
+      };
+      assert.deepEqual(await read(["plain"]), SHOWN);
+      assert.deepEqual(await read(["filled-", "value-1"]), { ...HIDDEN, mask: [0, 1] });
+      const changed = { texts: [{ index: 0, text: "filled-value-1" }], fields: [] };
+      const later = makeFakeCdp({ frames: [{ ...secretPage(LOCAL), texts: [], verify: [{ ok: true, forced: 0, failures: 0, hides: false, changed }] }] });
+      await assert.rejects(capture(later, exemption, undefined), PreviewCaptureRedactionError);
+    }
+  });
+
   it("a fill that starts during a capture voids it", async () => {
     for (const mode of ["skip-localhost", "off"] as const) {
       const { fence, exemption } = setting(mode);

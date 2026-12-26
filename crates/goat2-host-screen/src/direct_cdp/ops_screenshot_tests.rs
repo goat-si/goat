@@ -183,6 +183,14 @@ async fn the_setting_decides_what_real_captures_hide() {
                 Vec::new(),
                 "<html><body style=\"margin:0;background:#0000ff\"></body></html>".to_owned(),
             ),
+            "/live" => (
+                "text/html".to_owned(),
+                Vec::new(),
+                SCREENED_PAGE.replace(
+                    "<script>",
+                    "<p style=\"margin-top:500px\"><b>handed-</b><i>over-51f0c2</i></p><script>",
+                ),
+            ),
             "/sandboxed" => ("text/html".to_owned(), sandboxed, SCREENED_PAGE.to_owned()),
             _ => ("text/html".to_owned(), Vec::new(), SCREENED_PAGE.to_owned()),
         }
@@ -191,7 +199,7 @@ async fn the_setting_decides_what_real_captures_hide() {
     let local = open(&port, &server.url("/")).await;
     let sandboxed = open(&port, &server.url("/sandboxed")).await;
     // The field, the closed shadow root and the frame, as far as they show.
-    let shown = |tab: Value| {
+    let capture = |tab: Value, covered: bool| {
         let port = &port;
         async move {
             let request = json!({"op": "screenshot", "tabRef": tab, "region": {"x": 0, "y": 0, "width": 400, "height": 400}});
@@ -200,7 +208,8 @@ async fn the_setting_decides_what_real_captures_hide() {
                 .decode(value["base64"].as_str().unwrap())
                 .unwrap();
             let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
-            assert!(near(image.get_pixel(10, 10), [0, 255, 0]), "the page shows");
+            let plain = near(image.get_pixel(10, 10), [0, 255, 0]);
+            assert_eq!(plain, !covered, "the page itself shows");
             (
                 near(image.get_pixel(280, 150), [255, 0, 0]),
                 near(image.get_pixel(280, 250), [255, 0, 0]),
@@ -208,6 +217,7 @@ async fn the_setting_decides_what_real_captures_hide() {
             )
         }
     };
+    let shown = |tab: Value| capture(tab, false);
     use BrowserCaptureRedaction::{All, Off, SkipLocalhost};
     let hidden = (false, false, false);
     assert_eq!(shown(local.clone()).await, hidden, "no policy yet");
@@ -227,6 +237,17 @@ async fn the_setting_decides_what_real_captures_hide() {
     set_capture_redaction(&port, Off).await;
     assert_eq!(shown(local.clone()).await, (true, true, true));
     assert_eq!(shown(sandboxed).await, (true, true, true));
+    // A secret GOAT has in use is hidden in every mode. Here it is split over two elements, which covers the picture.
+    let live = open(&port, &server.url("/live")).await;
+    for mode in [Off, SkipLocalhost] {
+        set_capture_redaction(&port, mode).await;
+        assert!(shown(live.clone()).await.0, "nothing is in use yet");
+        let held =
+            crate::secrets::redact::register_live_secret_variants("handed-over-51f0c2").unwrap();
+        assert_eq!(capture(live.clone(), true).await, hidden);
+        assert!(shown(local.clone()).await.0, "other pages are not");
+        drop(held);
+    }
     set_capture_redaction(&port, All).await;
     assert_eq!(shown(local).await, hidden, "and back");
 

@@ -41,14 +41,52 @@ impl Screening {
     pub(crate) async fn of(handle: &TabHandle) -> Self {
         let setting = (handle.browser.policy)().capture_redaction;
         let url = handle.with_tab(|t| t.url.clone()).unwrap_or_default();
-        match Self::for_page(setting, &url) {
+        let screening = match Self::for_page(setting, &url) {
             Self::ForeignFrames => match handle.call_world(ORIGIN_FN, &[]).await {
                 Ok(Value::String(origin)) => Self::for_page(setting, &origin),
                 _ => Self::Full,
             },
             screening => screening,
+        };
+        if screening != Self::Full && shows_live_secret(handle).await {
+            return Self::Full;
         }
+        screening
     }
+}
+
+/// Characters of page text [shows_live_secret] reads; a longer page counts as holding one.
+const LIVE_SECRET_TEXT_LIMIT: usize = 4 * 1024 * 1024;
+
+/// Whether the page holds a secret GOAT has in use (a vault or handoff value, a token): no setting shows those. A page
+/// that cannot be read counts as holding one.
+async fn shows_live_secret(handle: &TabHandle) -> bool {
+    use crate::secrets::redact::{live_secret_count, redact_live_values};
+    if live_secret_count() == 0 {
+        return false;
+    }
+    let holds = |text: &str| redact_live_values(text, "") != text;
+    let Ok(root) = super::super::pierce::document(handle).await else {
+        return true;
+    };
+    let Some((text, attributes, _)) =
+        super::super::pierce::strings_and_pseudos(&root, LIVE_SECRET_TEXT_LIMIT)
+    else {
+        return true;
+    };
+    // Typed values are in no attribute.
+    let collection = handle
+        .call_world(scripts::COLLECT_REDACTION_FN, &[json!(true)])
+        .await
+        .ok()
+        .and_then(|raw| scripts::parse_redaction_collection(&raw));
+    let Some(collection) = collection else {
+        return true;
+    };
+    holds(&text)
+        || holds(&text.replace('\n', ""))
+        || holds(&attributes)
+        || collection.fields.iter().any(|field| holds(&field.value))
 }
 
 /// One collection: the parsed boxes and the decision over them.

@@ -22,6 +22,9 @@ browser. Asked for by the owner on 2026-12-26.
 - **A filled secret wins over the setting.** The desktop marks the tab, the thread and the origin right before it types, so
   no capture runs between the value and its record. The mark lasts until the tab closes (tab) or the app quits (thread and
   origin). The refusal of screenshots on a filled page did not change. The headless browser still refuses secret fills.
+- **A known secret on any page brings screening back for that page.** On the desktop that is a value GOAT filled, shown in
+  a page or a frame the setting leaves out. In the headless browser it is a value in use in the host (vault and handoff
+  values, tokens). A frame of another site in the headless browser cannot be read, so under `off` it is shown unchecked.
 - **Read again after the pixels.** A setting, a page or a fill that changed during a capture voids it.
 - **Hibernation posters ignore the setting.** They are stored, and a sensitive page has none.
 - **A value from a newer build** reads as `all` in the settings file and is refused in an update.

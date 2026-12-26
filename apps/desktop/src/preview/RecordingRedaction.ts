@@ -34,7 +34,7 @@ import {
   matchesFilledSecret,
   type RedactionDebuggee,
 } from "./CaptureRedaction.ts";
-import { showFrame, showLive, type CaptureExemption } from "./captureRedactionPolicy.ts";
+import { showFrame, showLive, textsOf, type CaptureExemption } from "./captureRedactionPolicy.ts";
 import { markSplitSecretNodes } from "./captureRedactionDecide.ts";
 import type { CollectedText } from "./captureRedactionTypes.ts";
 import {
@@ -441,7 +441,7 @@ export const prepareRecordingRedaction = async (input: {
   const decide = (frame: FrameRecord, collected: CollectedFrame) => {
     frame.origin = collected.origin;
     frame.exempt = isExempt(frame);
-    return frame.exempt ? showFrame(collected) : decideFrame(collected, currentFilledSecretsOption());
+    return frame.exempt && !input.exemption?.holdsFilled(textsOf(collected)) ? showFrame(collected) : decideFrame(collected, currentFilledSecretsOption());
   };
 
   const reapplyFilledSecretsIfChanged = async (): Promise<void> => {
@@ -480,7 +480,9 @@ export const prepareRecordingRedaction = async (input: {
     await reapplyFilledSecretsIfChanged();
     const candidates = await callHelper<LiveCandidates>(frame, "liveCandidates", RECORDING_CANDIDATE_BUDGET_BYTES);
     if (!candidates || (candidates.fields.length === 0 && candidates.texts.length === 0)) return;
-    await callHelper(frame, "clear", isExempt(frame) ? showLive(candidates) : decideLive(candidates, currentFilledSecretsOption()));
+    const shown = [...candidates.fields.map((field) => field.value), ...candidates.texts.flatMap((text) => [...text.texts, ...(text.groupTexts ?? []).map((part) => part.text)])];
+    const showAll = isExempt(frame) && !input.exemption?.holdsFilled(shown);
+    await callHelper(frame, "clear", showAll ? showLive(candidates) : decideLive(candidates, currentFilledSecretsOption()));
   };
 
   const verifyFrame = async (frame: FrameRecord): Promise<boolean> => {
