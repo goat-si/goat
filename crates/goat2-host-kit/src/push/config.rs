@@ -210,6 +210,54 @@ impl PushRelayConfig {
                 .unwrap_or(true),
         })
     }
+
+    /// Re-validates push relay policy against the expected startup relay URL and account override
+    /// before loading Pen credentials, closing runtime opt-out/private-relay credential-leak windows.
+    pub fn load_guarded_credentials(
+        data_dir: &Path,
+        pen_home: &Path,
+        expected_base_url: &str,
+        expected_account_override: Option<&str>,
+        default_base_url: impl FnOnce() -> Option<String>,
+    ) -> Result<super::credentials::PushCredentials, super::credentials::CredError> {
+        let Some(cur) = Self::load_with_default(data_dir, default_base_url) else {
+            return Err(super::credentials::CredError::Read);
+        };
+        if cur.base_url != expected_base_url
+            || cur.account_override.as_deref() != expected_account_override
+        {
+            return Err(super::credentials::CredError::Read);
+        }
+        super::credentials::load(pen_home, expected_account_override)
+    }
+}
+
+/// Derives the channel's primary dedicated Pen push relay URL (`allowed_relays[0]`) when the
+/// Pen node is neither left nor marked down, matches `expected_channel` if a `channel` record
+/// exists, and `pen/config.json` allows the default public relay.
+pub fn default_pen_push_relay(
+    pen_home: &Path,
+    allowed_relays: &[String],
+    expected_channel: &str,
+) -> Option<String> {
+    if pen_home.join("left").exists() || pen_home.join("down").exists() {
+        return None;
+    }
+    match read_bounded(&pen_home.join("channel")) {
+        Ok(None) => {}
+        Ok(Some(bytes)) => {
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                return None;
+            };
+            if text.trim() != expected_channel {
+                return None;
+            }
+        }
+        Err(_) => return None,
+    }
+    pen_config_allows_default_relay(pen_home, allowed_relays)
+        .then(|| allowed_relays.first().cloned())
+        .flatten()
 }
 
 #[derive(Deserialize)]
