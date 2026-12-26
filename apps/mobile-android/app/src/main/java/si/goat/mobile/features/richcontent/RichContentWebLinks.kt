@@ -72,8 +72,23 @@ internal object RichContentWebLinks {
         }
     }
 
-    fun openBrowser(context: Context, url: String): Boolean = !isWebLinkNeverFromAMessage(url) &&
+    /** Whether [url], which an agent or anyone on a forge may have written, can leave the app: a web page that Android does not hand back to pairing. */
+    fun mayLeave(url: String): Boolean = isWeb(url) && !isWebLinkNeverFromAMessage(url)
+
+    fun openBrowser(context: Context, url: String): Boolean = mayLeave(url) &&
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+
+    /** Opens [url] in the browser, or says that it did not open. */
+    fun openBrowserOrSay(context: Context, url: String) {
+        if (!openBrowser(context, url)) sayNotOpened(context)
+    }
+
+    /** The same through the [browser] of the screen. */
+    fun openBrowserOrSay(context: Context, browser: UriHandler, url: String) {
+        if (!mayLeave(url) || runCatching { browser.openUri(url) }.isFailure) sayNotOpened(context)
+    }
+
+    fun sayNotOpened(context: Context) = Toast.makeText(context, R.string.b25_link_failed, Toast.LENGTH_LONG).show()
 }
 
 /** The navigator around this content, asked for only when a link is tapped. Null in content that is drawn without one. */
@@ -95,10 +110,14 @@ internal fun rememberMessageLinkHandler(): UriHandler {
     val lookups = rememberCoroutineScope()
     val context = LocalContext.current
     return remember(browser, scope, navigator, lookups, context) {
-        MessageLinkHandler(browser, scope, navigator, lookups) { target ->
-            val text = if (target == ThreadLinkTarget.Ambiguous) R.string.rich_thread_link_ambiguous else R.string.rich_thread_link_unplaced
-            Toast.makeText(context, context.getString(text), Toast.LENGTH_LONG).show()
-        }
+        MessageLinkHandler(
+            browser, scope, navigator, lookups,
+            onThreadUnavailable = { target ->
+                val text = if (target == ThreadLinkTarget.Ambiguous) R.string.rich_thread_link_ambiguous else R.string.rich_thread_link_unplaced
+                Toast.makeText(context, context.getString(text), Toast.LENGTH_LONG).show()
+            },
+            onNotOpened = { RichContentWebLinks.sayNotOpened(context) },
+        )
     }
 }
 
@@ -108,6 +127,7 @@ internal class MessageLinkHandler(
     private val navigator: () -> GoatNavigator?,
     private val lookups: CoroutineScope,
     private val onThreadUnavailable: (ThreadLinkTarget) -> Unit = {},
+    private val onNotOpened: () -> Unit = {},
 ) : UriHandler {
     override fun openUri(uri: String) {
         if (isWebLinkNeverFromAMessage(uri)) return
@@ -121,6 +141,6 @@ internal class MessageLinkHandler(
 
     /** The system's handler throws when no app takes the address, such as a mail link on a phone without a mail app. */
     private fun openOutside(uri: String) {
-        runCatching { browser.openUri(uri) }
+        runCatching { browser.openUri(uri) }.onFailure { onNotOpened() }
     }
 }
