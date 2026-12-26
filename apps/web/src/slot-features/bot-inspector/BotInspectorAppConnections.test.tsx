@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 // The inspector owns a global App Connections entry even when PoolPrimaryCard has no brain to render.
+import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { click, flush, mountBotHome, setUpDom, tearDown, waitFor } from "../../bot-home/botHomeAppHarness.tsx";
+import { closeAppConnections } from "../../app-connections/appConnectionsOpen.ts";
+import { click, mountBotHome, setUpDom, tearDown, waitFor } from "../../bot-home/botHomeAppHarness.tsx";
 
 const pool = vi.hoisted(() => ({ present: false }));
 
@@ -22,8 +24,8 @@ describe("Bot Inspector App Connections footer", () => {
     setUpDom();
     pool.present = false;
   });
-  afterEach(async () => {
-    await flush(100);
+  afterEach(() => {
+    act(() => closeAppConnections());
     tearDown();
   });
 
@@ -34,7 +36,7 @@ describe("Bot Inspector App Connections footer", () => {
     const button = q(footer, '[data-app-connections-open="inspector"]')!;
 
     expect(q(footer, "[data-pool-primary]")).toBeNull();
-    expect(button.textContent).toContain("App connections");
+    expect(button.textContent).toContain("Apps");
     expect(button.getAttribute("aria-label")).toBe("App connections");
     expect(button.parentElement).toBe(footer);
 
@@ -52,7 +54,7 @@ describe("Bot Inspector App Connections footer", () => {
 
     expect(primary.parentElement).toBe(footer);
     expect(button.parentElement).toBe(footer);
-    expect(button.textContent).toContain("App connections");
+    expect(button.textContent).toContain("Apps");
     expect(footer.className).toContain("bh-inspector-connections-footer");
   });
 

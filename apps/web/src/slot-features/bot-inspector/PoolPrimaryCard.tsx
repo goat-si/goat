@@ -87,15 +87,15 @@ export function PoolPrimaryCard({ brain, choices, nameOf, onSet, automaticHub = 
           </h3>
         </div>
         <div className="bh-group-card">
-          <div className="bh-group-row" style={{ gap: 8, minHeight: 36, padding: "7px 12px" }}>
-            <span style={{ ...MUTED, flex: "0 0 auto" }}>{copy.answeringNow}</span>
-            <span data-pool-answering={brain.answering ?? ""} style={{ ...TEXT, flex: "1 1 0%", minWidth: 0, textAlign: "end", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          <div className="bh-group-row bh-pool-primary-row" style={{ gap: 8, minHeight: 36, padding: "7px 12px" }}>
+            <span className="bh-pool-primary-row-label" style={{ ...MUTED, flex: "0 0 auto" }}>{copy.answeringNow}</span>
+            <span className="bh-pool-primary-row-value" data-pool-answering={brain.answering ?? ""} title={answering ?? copy.answeringNobody} style={{ ...TEXT, flex: "1 1 0%", minWidth: 0, textAlign: "end", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {answering ?? copy.answeringNobody}
             </span>
           </div>
-          <div className="bh-group-row" data-divider="true" style={{ gap: 8, minHeight: 36, padding: "7px 12px" }}>
-            <span style={{ ...MUTED, flex: "0 0 auto" }}>{copy.autoHubLabel}</span>
-            <span data-pool-auto-hub={hubNodeId ?? ""} style={{ ...TEXT, flex: "1 1 0%", minWidth: 0, textAlign: "end", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          <div className="bh-group-row bh-pool-primary-row" data-divider="true" style={{ gap: 8, minHeight: 36, padding: "7px 12px" }}>
+            <span className="bh-pool-primary-row-label" style={{ ...MUTED, flex: "0 0 auto" }}>{copy.autoHubLabel}</span>
+            <span className="bh-pool-primary-row-value" data-pool-auto-hub={hubNodeId ?? ""} title={hubLabel} style={{ ...TEXT, flex: "1 1 0%", minWidth: 0, textAlign: "end", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {hubLabel}
             </span>
           </div>
@@ -123,20 +123,21 @@ export function PoolPrimaryCard({ brain, choices, nameOf, onSet, automaticHub = 
         </h3>
       </div>
       <div className="bh-group-card" aria-busy={pending || undefined}>
-        <div className="bh-group-row" style={{ gap: 8, minHeight: 36, padding: "7px 12px" }}>
-          <span style={{ ...MUTED, flex: "0 0 auto" }}>{copy.answeringNow}</span>
-          <span data-pool-answering={brain.answering ?? ""} style={{ ...TEXT, flex: "1 1 0%", minWidth: 0, textAlign: "end", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+        <div className="bh-group-row bh-pool-primary-row" style={{ gap: 8, minHeight: 36, padding: "7px 12px" }}>
+          <span className="bh-pool-primary-row-label" style={{ ...MUTED, flex: "0 0 auto" }}>{copy.answeringNow}</span>
+          <span className="bh-pool-primary-row-value" data-pool-answering={brain.answering ?? ""} title={answering ?? copy.answeringNobody} style={{ ...TEXT, flex: "1 1 0%", minWidth: 0, textAlign: "end", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
             {answering ?? copy.answeringNobody}
           </span>
         </div>
-        <div className="bh-group-row" data-divider="true" style={{ gap: 8, minHeight: 36, padding: "7px 12px" }}>
-          <label htmlFor={selectId} style={{ ...MUTED, flex: "0 0 auto" }}>
+        <div className="bh-group-row bh-pool-primary-row" data-divider="true" style={{ gap: 8, minHeight: 36, padding: "7px 12px" }}>
+          <label className="bh-pool-primary-row-label" htmlFor={selectId} style={{ ...MUTED, flex: "0 0 auto" }}>
             {copy.primaryLabel}
           </label>
           <select
             id={selectId}
             data-pool-primary-select=""
             aria-label={copy.selectLabel}
+            title={selected === null ? copy.auto : nameOf(selected)}
             value={selected ?? AUTO}
             disabled={pending}
             onChange={(event) => {

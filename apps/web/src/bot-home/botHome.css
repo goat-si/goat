@@ -347,12 +347,13 @@
   gap: 4px;
 }
 .bh-inspector-connections-footer {
-  align-items: flex-end;
+  align-items: stretch;
   display: flex;
   gap: 8px;
   min-width: 0;
 }
 .bh-inspector-connections-footer > .bh-inspector-section {
+  container-type: inline-size;
   flex: 1 1 0%;
   min-width: 0;
 }
@@ -371,6 +372,19 @@
   justify-content: flex-start;
   max-width: none;
   width: 100%;
+}
+@container (max-width: 239px) {
+  .bh-inspector-connections-footer > .bh-inspector-section .bh-pool-primary-row {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 2px !important;
+  }
+  .bh-inspector-connections-footer > .bh-inspector-section .bh-pool-primary-row-label,
+  .bh-inspector-connections-footer > .bh-inspector-section .bh-pool-primary-row-value {
+    flex: 0 1 auto !important;
+    text-align: start !important;
+    width: 100%;
+  }
 }
 .bh-section-header {
   align-items: center;
