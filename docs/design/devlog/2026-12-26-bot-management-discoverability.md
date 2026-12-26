@@ -74,23 +74,23 @@ an active chat to the main bot after successful deletion.
 
 | Branch | Owner | Scope | Tip or landed SHA |
 |---|---|---|---|
-| `goat/c45c250b` | GOAT lane | Web bot management discoverability | merge tip pending, based on `a130c3a6b4`, PR #7443 |
+| `goat/c45c250b` | GOAT lane | Web bot management discoverability | final delivery commit pending, based on `a130c3a6b4`, PR #7443 |
 
 ## Verification Proofs
 
-- `pnpm -C apps/web exec vitest run --project unit --project unit-compiled src/bot-home/BotSidebar.test.tsx src/bot-home/BotManagementMenu.test.tsx src/bot-home/botHomeModel.test.ts src/bot-home/BotChat.test.tsx src/settings/bot/BotSettings.test.tsx` -> 5 files, 83 tests passed before the final #7435 merge.
+- `pnpm -C apps/web exec vitest run --project unit --project unit-compiled src/bot-home/BotSidebar.test.tsx src/bot-home/BotManagementMenu.test.tsx src/bot-home/botHomeModel.test.ts src/bot-home/BotChat.test.tsx src/settings/bot/BotSettings.test.tsx` -> 5 files, 83 tests passed on the merged head.
 - `pnpm --filter @goat2/web typecheck` -> exit 0.
-- `pnpm check:i18n` -> 9 locales, 0 missing keys, 0 problems.
+- `pnpm check:i18n` -> 9 locales, 16836 keys, 0 missing keys, 0 problems after merging #7435 catalog entries.
 - `pnpm check:ratchets` -> exit 0. Changed-file ratchets pass, including file size and manual memo hooks.
 - `git diff --check` -> exit 0.
 - `pnpm -C apps/web test:browser src/bot-home/BotSidebarPinnedWidth.browser.test.tsx src/bot-home/BotSidebarSignals.browser.test.tsx` with `GOAT2_PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` -> 2 files, 23 tests passed.
 - `pnpm --filter @goat2/web build` -> production Vite build completed successfully after moving the lazy bot catalog import to the action boundary.
-- Real built-app Chromium smoke via `vite preview` and the cached Chromium shell -> EN-light ShelfTile, HomeRow, main-bot and multi-bot states, KO-dark busy archive confirmation, Undo toast, delete confirmation, and 168px-sidebar evidence were captured. The main menu omits Archive/Delete, shared rows have no bot lifecycle menu, and the 168px sidebar menu remained inside the viewport.
-- `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings on the pre-#7435 head. Rerun on the merged head before delivery.
+- Real built-app Chromium smoke via `vite build` plus `vite preview` and the cached Chromium shell -> EN-light and KO-dark sidebar More and right-click menus, EN-light ShelfTile and HomeRow More and right-click menus, main-bot menu, multi-bot group row without lifecycle actions, delete confirmation, 168px-sidebar viewport evidence, and an actual inspector resize drag from 320px to 441px were captured. The main menu omits Archive/Delete, shared rows have no bot lifecycle menu, and the 168px sidebar menu remained inside the viewport.
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings on the merged head.
 - `scripts/pr-assets.ts upload ...` -> NOT RUN. The script is absent on this base. The repository's existing `scripts/pr-evidence-upload.sh` remains the available upload path if its contract applies.
 - Independent C-Gate first round found four P1 blockers. Fresh reviews found three additional P1 races. They are fixed on the merged head and require one final C-Gate pass.
 - The previous C-Gate PASS covered the pre-#7433 implementation. A fresh final C-Gate review is required for this rebased behavior fix.
-- PR #7443 remains Draft against `goat2` with no `ci:*` labels. Real-build evidence will be refreshed after the #7435 merge and final SHA push.
+- PR #7443 remains Draft against `goat2` with no `ci:*` labels. Real-build evidence is ready for upload from the merged head.
 
 ## Open Gaps
 
