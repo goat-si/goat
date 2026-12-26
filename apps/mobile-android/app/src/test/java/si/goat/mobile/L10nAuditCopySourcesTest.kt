@@ -14,6 +14,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.w3c.dom.Element
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.rpc.RpcUserCopy
+import si.goat.mobile.core.storage.BiometricApprovalAuthorizer
+import si.goat.mobile.core.storage.BiometricAuthorizationResult
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRpc
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.rpc.OutboxCopy
@@ -80,6 +84,36 @@ class L10nAuditCopySourcesTest {
         val surfaces = source("core/rpc/LiveGoatCoreClientSurfaces.kt")
         assertFalse(Regex("""CoreActionResult\.(Unavailable|Rejected)\("Rust """).containsMatchIn(surfaces))
         assertFalse(Regex("""CoreActionResult\.Rejected\(err\.message""").containsMatchIn(surfaces))
+    }
+
+    @Test
+    fun theGenericRefusalIsKnownInEveryLanguageAndInItsOlderEnglish() {
+        for (locale in listOf(Locale.US, Locale.KOREAN, Locale.JAPANESE, Locale.CHINESE, Locale.GERMAN, Locale("es"), Locale.FRENCH, Locale("pt", "BR"), Locale("ru"))) {
+            assertTrue("$locale", RpcUserCopy.isRefusedWithoutReason(RpcUserCopy.refused(locale)))
+        }
+        assertTrue(RpcUserCopy.isRefusedWithoutReason("Host rejected 'answer_question' (code x)."))
+        assertFalse(RpcUserCopy.isRefusedWithoutReason("The thread is running."))
+        assertFalse(RpcUserCopy.isRefusedWithoutReason(null))
+    }
+
+    @Test
+    fun theBiometricPromptOfTheInboxUsesTheTextsItIsGiven() {
+        var asked: Pair<String, String>? = null
+        val authorizer = MainActivity.createInboxBiometricAuthorizer(
+            object : BiometricApprovalAuthorizer {
+                override suspend fun authorize(title: String, subtitle: String): BiometricAuthorizationResult {
+                    asked = title to subtitle
+                    return BiometricAuthorizationResult.Authorized
+                }
+            },
+            title = { "요청 승인" },
+            fallbackSubtitle = { "이 호스트 요청을 승인하려면 인증하세요." },
+        )
+        runBlocking { authorizer.authorizeApproval(" ") }
+        assertEquals("요청 승인" to "이 호스트 요청을 승인하려면 인증하세요.", asked)
+        runBlocking { authorizer.authorizeApproval("git push to main") }
+        assertEquals("요청 승인" to "git push to main", asked)
+        assertEquals("요청 승인", koreanTexts()["l10n_bio_approve_request"])
     }
 
     @Test

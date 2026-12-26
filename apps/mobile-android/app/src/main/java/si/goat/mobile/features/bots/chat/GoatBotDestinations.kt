@@ -5,6 +5,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+import si.goat.mobile.designsystem.l10n.botApprovalCopy
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -243,16 +246,18 @@ fun rememberGoatBotViewModel(coreClient: GoatCoreClient, botId: String?, rosterE
     }
 }
 
-/** The device's biometric check for approvals; fails closed when the activity cannot show it. */
+/** The device's biometric check for approvals, in the phone's language; fails closed when the activity cannot show it. */
 @Composable
 private fun rememberGoatBotBiometricAuthorizer(): M4CBiometricAuthorizer {
     val activity = LocalContext.current.findComponentActivity()
-    return remember(activity) {
+    val title = stringResource(R.string.l10n_bio_approve_action)
+    val copy = botApprovalCopy()
+    return remember(activity, title, copy) {
         val fragmentActivity = activity as? FragmentActivity
         if (fragmentActivity != null) {
             val nativeAuth = AndroidBiometricApprovalAuthorizer(fragmentActivity)
             M4CBiometricAuthorizer { reason ->
-                when (val outcome = nativeAuth.authorize("Approve action", reason)) {
+                when (val outcome = nativeAuth.authorize(title, copy(reason))) {
                     BiometricAuthorizationResult.Authorized -> M4CBiometricOutcome.Authorized
                     is BiometricAuthorizationResult.Cancelled -> M4CBiometricOutcome.Cancelled
                     is BiometricAuthorizationResult.Unavailable -> M4CBiometricOutcome.Unavailable(outcome.reason)

@@ -258,22 +258,24 @@ private fun ThreadSettingsSheetRoute(ref: GoatThreadRef, coreClient: GoatCoreCli
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Thread settings", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
+            Text(stringResource(R.string.l10n_ts_settings_title), style = MaterialTheme.typography.titleLarge, color = colors.foreground)
             TextButton(onClick = { navigator.goBack() }) { Text(stringResource(R.string.action_close), color = colors.foregroundMuted) }
         }
         Text(
-            text = "Model: ${selection.modelLabel.ifBlank { "Default" }}",
+            text = stringResource(R.string.l10n_ts_model, selection.modelLabel.ifBlank { stringResource(R.string.l10n_ts_model_default) }),
             style = MaterialTheme.typography.bodyMedium,
             color = colors.foreground,
         )
         if (navigator.canOpen(GoatRouteName.ThreadModelPicker)) {
             TextButton(onClick = { navigator.navigate(GoatRoute.ThreadModelPicker(ref)) }) {
-                Text("Change model")
+                Text(stringResource(R.string.l10n_ts_change_model))
             }
         }
         HorizontalDivider(color = colors.divider)
         var actionPending by remember { mutableStateOf(false) }
         var actionError by remember { mutableStateOf<String?>(null) }
+        val forkFailed = stringResource(R.string.l10n_ts_fork_failed)
+        val clearFailed = stringResource(R.string.l10n_ts_clear_failed)
         ThreadSheetActionHelper.BlockerBanner(errorMessage = actionError, onDismiss = { actionError = null })
         (coreClient as? ThreadsListActionsClient)?.let { listActions ->
             TextButton(
@@ -309,13 +311,13 @@ private fun ThreadSettingsSheetRoute(ref: GoatThreadRef, coreClient: GoatCoreCli
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Throwable) {
-                            actionError = error.message ?: "Could not fork thread."
+                            actionError = error.message ?: forkFailed
                         } finally {
                             actionPending = false
                         }
                     }
                 },
-            ) { Text("Fork thread") }
+            ) { Text(stringResource(R.string.l10n_ts_fork)) }
         }
         (coreClient as? ThreadExtendedActionsClient)?.let { ext ->
             TextButton(
@@ -336,13 +338,13 @@ private fun ThreadSettingsSheetRoute(ref: GoatThreadRef, coreClient: GoatCoreCli
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Throwable) {
-                            actionError = error.message ?: "Could not clear session."
+                            actionError = error.message ?: clearFailed
                         } finally {
                             actionPending = false
                         }
                     }
                 },
-            ) { Text("Clear session", color = colors.danger) }
+            ) { Text(stringResource(R.string.l10n_ts_clear_session), color = colors.danger) }
         }
     }
 }
@@ -354,6 +356,8 @@ private fun ThreadSettingsSheetRoute(ref: GoatThreadRef, coreClient: GoatCoreCli
 internal class ThreadModelPickerPopGuard(
     private val scope: CoroutineScope,
     private val onError: ((String) -> Unit)? = null,
+    /** Shown when the computer gave no words of its own; the route passes it in the phone's language. */
+    private val fallbackError: String = "Could not update model selection.",
     private val onPop: () -> Unit,
 ) {
     private var committing = false
@@ -376,7 +380,7 @@ internal class ThreadModelPickerPopGuard(
             } catch (error: Throwable) {
                 if (onError != null) {
                     if (!dismissSeenForActiveSelect) suppressNextDismiss = true
-                    onError.invoke(error.message ?: "Could not update model selection.")
+                    onError.invoke(error.message ?: fallbackError)
                 } else {
                     popOnce()
                 }
@@ -398,7 +402,7 @@ internal class ThreadModelPickerPopGuard(
                     popOnce()
                 } else if (onError != null) {
                     if (!dismissSeenForActiveSelect) suppressNextDismiss = true
-                    onError.invoke(err ?: "Could not update model selection.")
+                    onError.invoke(err ?: fallbackError)
                 } else {
                     popOnce()
                 }
@@ -408,7 +412,7 @@ internal class ThreadModelPickerPopGuard(
             } catch (error: Throwable) {
                 if (onError != null) {
                     if (!dismissSeenForActiveSelect) suppressNextDismiss = true
-                    onError.invoke(error.message ?: "Could not update model selection.")
+                    onError.invoke(error.message ?: fallbackError)
                 } else {
                     popOnce()
                 }
@@ -448,9 +452,11 @@ private fun ThreadModelOrSettingsRoute(ref: GoatThreadRef, coreClient: GoatCoreC
     val selection = thread?.composerSelection ?: si.goat.mobile.features.threads.ComposerSelection()
     var commitError by remember(key) { mutableStateOf<String?>(null) }
     var sheetInstance by remember(key) { mutableStateOf(0) }
-    val popGuard = remember(scope, navigator, key) {
+    val modelFailed = stringResource(R.string.l10n_ts_model_failed)
+    val popGuard = remember(scope, navigator, key, modelFailed) {
         ThreadModelPickerPopGuard(
             scope = scope,
+            fallbackError = modelFailed,
             onPop = {
                 commitError = null
                 navigator.goBack()
@@ -500,12 +506,12 @@ private fun ThreadQueueRouteScreen(ref: GoatThreadRef, coreClient: GoatCoreClien
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Queued messages", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
+            Text(stringResource(R.string.l10n_ts_queued_title), style = MaterialTheme.typography.titleLarge, color = colors.foreground)
             TextButton(onClick = { navigator.goBack() }) { Text(stringResource(R.string.action_close), color = colors.foregroundMuted) }
         }
         ThreadSheetActionHelper.BlockerBanner(errorMessage = queueError, onDismiss = { queueError = null })
         if (queued.isEmpty()) {
-            Text("No queued messages for this thread.", color = colors.foregroundMuted)
+            Text(stringResource(R.string.l10n_ts_queued_empty), color = colors.foregroundMuted)
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(queued, key = { it.id }) { item ->
@@ -521,7 +527,7 @@ private fun ThreadQueueRouteScreen(ref: GoatThreadRef, coreClient: GoatCoreClien
                                         }
                                     },
                                 ) {
-                                    Text("Steer")
+                                    Text(stringResource(R.string.b23t_steer))
                                 }
                             }
                             TextButton(
@@ -532,7 +538,7 @@ private fun ThreadQueueRouteScreen(ref: GoatThreadRef, coreClient: GoatCoreClien
                                     }
                                 },
                             ) {
-                                Text("Retry")
+                                Text(stringResource(R.string.action_retry))
                             }
                             TextButton(
                                 onClick = {
@@ -542,7 +548,7 @@ private fun ThreadQueueRouteScreen(ref: GoatThreadRef, coreClient: GoatCoreClien
                                     }
                                 },
                             ) {
-                                Text("Cancel", color = colors.danger)
+                                Text(stringResource(R.string.action_cancel), color = colors.danger)
                             }
                         }
                         HorizontalDivider(color = colors.divider)
@@ -579,12 +585,12 @@ private fun ThreadBackgroundWorkRouteScreen(ref: GoatThreadRef, coreClient: Goat
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Background work", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
+            Text(stringResource(R.string.b26_sheet_background), style = MaterialTheme.typography.titleLarge, color = colors.foreground)
             TextButton(onClick = { navigator.goBack() }) { Text(stringResource(R.string.action_close), color = colors.foregroundMuted) }
         }
         ThreadSheetActionHelper.BlockerBanner(errorMessage = stopError, onDismiss = { stopError = null })
         if (activeItems.isEmpty()) {
-            Text("No background work running in this thread.", color = colors.foregroundMuted)
+            Text(stringResource(R.string.l10n_ts_background_empty), color = colors.foregroundMuted)
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(activeItems, key = { it.id }) { item ->
@@ -614,7 +620,7 @@ private fun ThreadBackgroundWorkRouteScreen(ref: GoatThreadRef, coreClient: Goat
                                 }
                             },
                         ) {
-                            Text("Stop", color = if (canStop) colors.danger else colors.foregroundMuted)
+                            Text(stringResource(R.string.l10n_ts_stop), color = if (canStop) colors.danger else colors.foregroundMuted)
                         }
                     }
                     HorizontalDivider(color = colors.divider)

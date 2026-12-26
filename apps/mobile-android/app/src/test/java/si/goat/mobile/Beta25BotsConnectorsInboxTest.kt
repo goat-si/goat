@@ -382,7 +382,7 @@ class Beta25BotsConnectorsInboxTest {
         ui.await("the briefing") { ui.has("CI is red") }
         ui.click("Snooze, CI is red")
         ui.click("1 hour")
-        ui.await("the refusal") { ui.has("Host rejected") }
+        ui.await("the refusal") { ui.has("The host couldn't complete this request.") }
         assertTrue(ui.has("CI is red"))
     }
 

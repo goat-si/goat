@@ -495,12 +495,16 @@ class M3IntAndroidRound5Session2FixesTest {
                 object : BiometricApprovalAuthorizer {
                     override suspend fun authorize(title: String, subtitle: String) = BiometricAuthorizationResult.Authorized
                 },
+                title = { "Approve request" },
+                fallbackSubtitle = { "Authenticate to approve this host request." },
             )
             assertEquals(InboxBiometricOutcome.Authorized, authAuthorizer.authorizeApproval("Approve"))
             val cancelAuthorizer = MainActivity.createInboxBiometricAuthorizer(
                 object : BiometricApprovalAuthorizer {
                     override suspend fun authorize(title: String, subtitle: String) = BiometricAuthorizationResult.Cancelled("user")
                 },
+                title = { "Approve request" },
+                fallbackSubtitle = { "Authenticate to approve this host request." },
             )
             assertEquals(InboxBiometricOutcome.Cancelled, cancelAuthorizer.authorizeApproval("Approve"))
 

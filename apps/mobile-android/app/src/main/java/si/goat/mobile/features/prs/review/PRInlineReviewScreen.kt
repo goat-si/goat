@@ -170,7 +170,7 @@ fun PRInlineReviewContent(
             onDismissRequest = onDismissAlert,
             confirmButton = {
                 TextButton(onClick = onDismissAlert, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("OK", fontSize = 14.sp, color = colors.foreground)
+                    Text(stringResource(R.string.action_ok), fontSize = 14.sp, color = colors.foreground)
                 }
             },
             title = { Text(alert.title, fontSize = 18.sp, color = colors.foreground) },

@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="l10n_capsule_open_agents">Ouvre les agents de ce tour</string>
+    <string name="l10n_capsule_force_stop">Forcer l\'arrêt</string>
+    <string name="l10n_capsule_force_stop_title">Forcer l\'arrêt de l\'agent ?</string>
+    <string name="l10n_capsule_force_stop_message">L\'agent n\'a pas répondu à Arrêter. Forcer l\'arrêt termine le tour et arrête les processus de l\'agent, sauf si d\'autres fils en cours les partagent.</string>
+    <string name="l10n_wt_setting_up">Configuration du worktree…</string>
+    <string name="l10n_wt_setup_script">Script de configuration</string>
+    <string name="l10n_wt_cancelled">Configuration du worktree annulée</string>
+    <string name="l10n_wt_failed">Échec de la configuration du worktree</string>
+    <string name="l10n_wt_script_failed">Échec du script de configuration</string>
+    <string name="l10n_wt_ready">Worktree prêt</string>
+    <string name="l10n_wt_ready_script_failed">Worktree prêt, échec du script de configuration</string>
+    <string name="l10n_wt_title">Configuration du worktree</string>
+    <string name="l10n_wt_details_a11y">Détails de la configuration du worktree</string>
+    <string name="l10n_wt_details">Détails</string>
+    <string name="l10n_wt_background_a11y">La configuration en arrière-plan est toujours en cours : %1$s. Afficher la progression.</string>
+    <string name="l10n_wt_background">Configuration en arrière-plan</string>
+    <string name="l10n_wt_show_details_a11y">%1$s. Afficher les détails de la configuration.</string>
+    <string name="l10n_wt_cancel_setup">Annuler la configuration</string>
+    <string name="l10n_wt_work_locally">Travailler en local</string>
+    <string name="l10n_wt_output_a11y">Sortie du script de configuration</string>
+    <string name="l10n_wt_stage_fetch">Récupérer la branche de base</string>
+    <string name="l10n_wt_stage_checkout">Extraire les fichiers</string>
+    <string name="l10n_wt_stage_submodules">Initialiser les sous-modules</string>
+    <string name="l10n_wt_stage_setup_script">Exécuter le script de configuration</string>
+    <string name="l10n_wt_stage_agent">Démarrer l\'agent</string>
+    <string name="l10n_wt_stage_a11y">%1$s, %2$s</string>
+    <string name="l10n_wt_status_pending">en attente</string>
+    <string name="l10n_wt_status_running">en cours</string>
+    <string name="l10n_wt_status_done">terminé</string>
+    <string name="l10n_wt_status_skipped">ignoré</string>
+    <string name="l10n_wt_status_warning">avertissement</string>
+    <string name="l10n_wt_status_failed">échec</string>
+    <string name="l10n_ts_settings_title">Réglages du fil</string>
+    <string name="l10n_ts_model">Modèle : %1$s</string>
+    <string name="l10n_ts_model_default">Par défaut</string>
+    <string name="l10n_ts_change_model">Changer de modèle</string>
+    <string name="l10n_ts_fork">Dupliquer le fil</string>
+    <string name="l10n_ts_fork_failed">Impossible de dupliquer le fil.</string>
+    <string name="l10n_ts_clear_session">Effacer la session</string>
+    <string name="l10n_ts_clear_failed">Impossible d\'effacer la session.</string>
+    <string name="l10n_ts_model_failed">Impossible de mettre à jour le choix du modèle.</string>
+    <string name="l10n_ts_queued_title">Messages en file d\'attente</string>
+    <string name="l10n_ts_queued_empty">Aucun message en file d\'attente pour ce fil.</string>
+    <string name="l10n_ts_background_empty">Aucun travail en arrière-plan dans ce fil.</string>
+    <string name="l10n_ts_stop">Arrêter</string>
+    <string name="l10n_ca_approval_from">Approbation de %1$s</string>
+    <string name="l10n_ca_waiting_on_you">En attente de votre réponse : %1$s</string>
+    <string name="l10n_ca_open_worker">Ouvrir le worker</string>
+    <string name="l10n_ca_subagent">Sous-agent</string>
+    <string name="l10n_ca_send_failed">Impossible d\'envoyer la réponse.</string>
+    <string name="l10n_bio_approve_request">Approuver la demande</string>
+    <string name="l10n_bio_approve_request_subtitle">Authentifiez-vous pour approuver cette demande de l\'hôte.</string>
+    <string name="l10n_bio_approve_action">Approuver l\'action</string>
+    <string-array name="l10n_capsule_status_text">
+        <item>En cours {0}</item>
+        <item>Ne répond pas à Arrêter</item>
+        <item>Arrêt…</item>
+        <item>Arrêt...</item>
+        <item>Arrêt forcé...</item>
+        <item>Forcer l\'arrêt</item>
+        <item>Forcer l\'arrêt de l\'agent</item>
+        <item>Arrêter</item>
+        <item>Arrêter le travail en arrière-plan</item>
+        <item>En cours · {0}</item>
+        <item>En attente · {0}</item>
+        <item>En cours : {0*}</item>
+        <item>En attente : {0*}</item>
+        <item>En cours : {0*}</item>
+        <item>En attente : {0*}</item>
+        <item>{0*} et {1*}</item>
+        <item>{0*}, {1*}</item>
+        <item>sous-agent</item>
+        <item>commande</item>
+        <item>moniteur</item>
+        <item>tâche en arrière-plan</item>
+        <item>{0#} sous-agent</item>
+        <item>{0#} sous-agents</item>
+        <item>{0#} commande</item>
+        <item>{0#} commandes</item>
+        <item>{0#} moniteur</item>
+        <item>{0#} moniteurs</item>
+        <item>{0#} tâche en arrière-plan</item>
+        <item>{0#} tâches en arrière-plan</item>
+        <item>{0#} terminés</item>
+        <item>{0#} agent sur {1#} au travail</item>
+        <item>{0#} agents sur {1#} au travail</item>
+        <item>{0#} agent terminé</item>
+        <item>{0#} agents terminés</item>
+    </string-array>
+    <string-array name="l10n_capsule_stop_text">
+        <item>Impossible d\'arrêter le travail en arrière-plan</item>
+        <item>Impossible de forcer l\'arrêt de l\'agent</item>
+        <item>Réessayez.</item>
+        <item>{0#} sur {1#} arrêtés ; impossible d\'arrêter : {2*}</item>
+        <item>Impossible d\'arrêter : {0*}</item>
+        <item>{0*}; {1*}</item>
+        <item>{0*}: {1}</item>
+        <item>ce fil</item>
+    </string-array>
+    <string-array name="l10n_bot_approval_text">
+        <item>Exécuter une commande</item>
+        <item>Lire un fichier</item>
+        <item>Modifier des fichiers</item>
+        <item>Accès à l\'app</item>
+        <item>Autorisation de l\'app</item>
+        <item>Se connecter</item>
+        <item>Reprendre l\'utilisation de l\'ordinateur</item>
+        <item>Autorisation requise</item>
+        <item>Utilisation de l’ordinateur</item>
+        <item>Autoriser une fois</item>
+        <item>Autoriser la session</item>
+        <item>Toujours autoriser pendant cette session</item>
+        <item>Refuser</item>
+        <item>Connexion requise</item>
+        <item>Continuer</item>
+        <item>Annuler</item>
+        <item>Utilisation de l\'ordinateur en pause</item>
+        <item>Reprendre</item>
+        <item>Laisser en pause</item>
+        <item>Autorisation d\'utilisation de l\'ordinateur</item>
+        <item>Vérifier à nouveau</item>
+        <item>Plus tard</item>
+        <item>Approbation d\'utilisation de l\'ordinateur</item>
+        <item>Approbation requise</item>
+        <item>En attente de la mise à jour du fil…</item>
+        <item>Cette demande n\'est plus ouverte</item>
+        <item>Un autre appareil y a peut-être répondu, ou l\'agent l\'a fermée. Il n\'y a plus rien à faire ici.</item>
+        <item>Approbation biométrique annulée.</item>
+        <item>Impossible de traiter l\'approbation {0}, inconnue ou déjà traitée.</item>
+        <item>L\'approbation {0} a changé ou a déjà été traitée avant la fin de l\'authentification.</item>
+        <item>Authentifiez-vous pour approuver : {0*}</item>
+        <item>Instructions</item>
+        <item>Accepter</item>
+        <item>Masquer</item>
+        <item>Acceptée</item>
+        <item>Ignorée</item>
+        <item>Expiré</item>
+        <item>En attente d\'examen</item>
+        <item>Impossible de traiter la proposition : {0}</item>
+    </string-array>
+</resources>

@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="l10n_capsule_open_agents">打开本轮的代理</string>
+    <string name="l10n_capsule_force_stop">强制停止</string>
+    <string name="l10n_capsule_force_stop_title">强制停止代理？</string>
+    <string name="l10n_capsule_force_stop_message">它没有响应停止。强制停止会结束本轮并终止代理的进程，除非其他正在工作的会话也在使用这些进程。</string>
+    <string name="l10n_wt_setting_up">正在设置工作树…</string>
+    <string name="l10n_wt_setup_script">设置脚本</string>
+    <string name="l10n_wt_cancelled">工作树设置已取消</string>
+    <string name="l10n_wt_failed">工作树设置失败</string>
+    <string name="l10n_wt_script_failed">设置脚本失败</string>
+    <string name="l10n_wt_ready">工作树已就绪</string>
+    <string name="l10n_wt_ready_script_failed">工作树已就绪，设置脚本失败</string>
+    <string name="l10n_wt_title">工作树设置</string>
+    <string name="l10n_wt_details_a11y">工作树设置详情</string>
+    <string name="l10n_wt_details">详情</string>
+    <string name="l10n_wt_background_a11y">后台设置仍在运行：%1$s。显示设置进度。</string>
+    <string name="l10n_wt_background">后台设置</string>
+    <string name="l10n_wt_show_details_a11y">%1$s。显示设置详情。</string>
+    <string name="l10n_wt_cancel_setup">取消设置</string>
+    <string name="l10n_wt_work_locally">在本地工作</string>
+    <string name="l10n_wt_output_a11y">设置脚本输出</string>
+    <string name="l10n_wt_stage_fetch">获取基础分支</string>
+    <string name="l10n_wt_stage_checkout">签出文件</string>
+    <string name="l10n_wt_stage_submodules">初始化子模块</string>
+    <string name="l10n_wt_stage_setup_script">运行设置脚本</string>
+    <string name="l10n_wt_stage_agent">启动代理</string>
+    <string name="l10n_wt_stage_a11y">%1$s，%2$s</string>
+    <string name="l10n_wt_status_pending">待处理</string>
+    <string name="l10n_wt_status_running">运行中</string>
+    <string name="l10n_wt_status_done">已完成</string>
+    <string name="l10n_wt_status_skipped">已跳过</string>
+    <string name="l10n_wt_status_warning">警告</string>
+    <string name="l10n_wt_status_failed">失败</string>
+    <string name="l10n_ts_settings_title">会话设置</string>
+    <string name="l10n_ts_model">模型：%1$s</string>
+    <string name="l10n_ts_model_default">默认</string>
+    <string name="l10n_ts_change_model">更改模型</string>
+    <string name="l10n_ts_fork">分叉会话</string>
+    <string name="l10n_ts_fork_failed">无法分叉会话。</string>
+    <string name="l10n_ts_clear_session">重置会话</string>
+    <string name="l10n_ts_clear_failed">无法重置会话。</string>
+    <string name="l10n_ts_model_failed">无法更新模型选择。</string>
+    <string name="l10n_ts_queued_title">排队的消息</string>
+    <string name="l10n_ts_queued_empty">此会话没有排队的消息。</string>
+    <string name="l10n_ts_background_empty">此会话中没有正在运行的后台工作。</string>
+    <string name="l10n_ts_stop">停止</string>
+    <string name="l10n_ca_approval_from">来自 %1$s 的审批</string>
+    <string name="l10n_ca_waiting_on_you">等待你处理：%1$s</string>
+    <string name="l10n_ca_open_worker">打开工作者</string>
+    <string name="l10n_ca_subagent">子代理</string>
+    <string name="l10n_ca_send_failed">无法发送回复。</string>
+    <string name="l10n_bio_approve_request">批准请求</string>
+    <string name="l10n_bio_approve_request_subtitle">请验证身份以批准此主机请求。</string>
+    <string name="l10n_bio_approve_action">批准操作</string>
+    <string-array name="l10n_capsule_status_text">
+        <item>工作中 {0}</item>
+        <item>未响应停止</item>
+        <item>正在停止…</item>
+        <item>正在停止...</item>
+        <item>正在强制停止...</item>
+        <item>强制停止</item>
+        <item>强制停止代理</item>
+        <item>停止</item>
+        <item>停止后台工作</item>
+        <item>运行中 · {0}</item>
+        <item>等待中 · {0}</item>
+        <item>正在运行{0*}</item>
+        <item>正在等待{0*}</item>
+        <item>正在运行{0*}</item>
+        <item>正在等待{0*}</item>
+        <item>{0*}和{1*}</item>
+        <item>{0*}、{1*}</item>
+        <item>子代理</item>
+        <item>命令</item>
+        <item>监视器</item>
+        <item>后台任务</item>
+        <item>{0#} 个子代理</item>
+        <item>{0#} 个子代理</item>
+        <item>{0#} 个命令</item>
+        <item>{0#} 个命令</item>
+        <item>{0#} 个监视器</item>
+        <item>{0#} 个监视器</item>
+        <item>{0#} 个后台任务</item>
+        <item>{0#} 个后台任务</item>
+        <item>已完成 {0#} 个</item>
+        <item>{1#} 个代理中有 {0#} 个正在工作</item>
+        <item>{1#} 个代理中有 {0#} 个正在工作</item>
+        <item>{0#} 个代理已完成</item>
+        <item>{0#} 个代理已完成</item>
+    </string-array>
+    <string-array name="l10n_capsule_stop_text">
+        <item>无法停止后台工作</item>
+        <item>无法强制停止代理</item>
+        <item>请重试。</item>
+        <item>已停止 {0#}/{1#} 个；无法停止：{2*}</item>
+        <item>无法停止：{0*}</item>
+        <item>{0*}; {1*}</item>
+        <item>{0*}: {1}</item>
+        <item>此会话</item>
+    </string-array>
+    <string-array name="l10n_bot_approval_text">
+        <item>运行命令</item>
+        <item>读取文件</item>
+        <item>更改文件</item>
+        <item>应用访问</item>
+        <item>应用权限</item>
+        <item>登录</item>
+        <item>恢复电脑操作</item>
+        <item>需要权限</item>
+        <item>电脑操作</item>
+        <item>仅允许本次</item>
+        <item>允许本会话</item>
+        <item>本会话始终允许</item>
+        <item>拒绝</item>
+        <item>需要登录</item>
+        <item>继续</item>
+        <item>取消</item>
+        <item>电脑操作已暂停</item>
+        <item>恢复</item>
+        <item>保持暂停</item>
+        <item>电脑操作权限</item>
+        <item>重新检查</item>
+        <item>暂不</item>
+        <item>电脑操作审批</item>
+        <item>需要审批</item>
+        <item>正在等待会话更新…</item>
+        <item>此请求已关闭</item>
+        <item>可能已在其他设备上回答，或代理已将其关闭。这里无需再操作。</item>
+        <item>已取消生物识别审批。</item>
+        <item>无法处理未知或已处理的审批 {0}。</item>
+        <item>授权完成前，审批 {0} 已更改或已被处理。</item>
+        <item>请验证身份以批准：{0*}</item>
+        <item>指令</item>
+        <item>接受</item>
+        <item>忽略</item>
+        <item>已接受</item>
+        <item>已忽略</item>
+        <item>已过期</item>
+        <item>等待审核</item>
+        <item>无法处理提案：{0}</item>
+    </string-array>
+</resources>
