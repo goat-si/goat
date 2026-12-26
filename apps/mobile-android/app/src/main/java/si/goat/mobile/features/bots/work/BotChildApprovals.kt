@@ -49,6 +49,11 @@ import si.goat.mobile.features.inbox.InboxQueueKind
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.settings.M4CBiometricAuthorizer
 import si.goat.mobile.features.settings.M4CBiometricOutcome
+import si.goat.mobile.features.threads.contextHasAll
+import si.goat.mobile.features.threads.detail.CutArgumentsNote
+import si.goat.mobile.features.threads.detail.ThreadCodeCellApprovalDetails
+import si.goat.mobile.features.threads.mayBeCutSummary
+import si.goat.mobile.features.threads.withoutAllowing
 
 /** One open approval of a thread the bot started, directly or through another of its threads. */
 internal data class BotChildApproval(val item: InboxQueueItem, val environmentId: String, val threadId: String, val title: String)
@@ -96,9 +101,9 @@ internal fun promptWasCut(detail: String?): Boolean = detail != null && detail.c
 /** Anything but a refusal needs the device check, including an answer this version does not know. */
 internal fun InboxApprovalOption.approves(): Boolean = decision !in setOf("decline", "cancel")
 
-/** A request that lists no answers may not allow a session grant, so only the two plain answers are offered. */
+/** A request that lists no answers may not allow a session grant, so only the two plain answers are offered. One whose text is cut can only be refused. */
 private fun InboxQueueItem.offeredOptions(): List<InboxApprovalOption> =
-    approvalOptions ?: listOf(InboxApprovalOption("accept", "Allow once"), InboxApprovalOption("decline", "Decline"))
+    (approvalOptions ?: listOf(InboxApprovalOption("accept", "Allow once"), InboxApprovalOption("decline", "Decline"))).let { if (isTextCut) it.withoutAllowing() else it }
 
 /** A request without an id here, such as one of a computer this phone cannot reach, is answered in its worker. */
 private fun InboxQueueItem.answerable(): Boolean =
@@ -211,12 +216,16 @@ private fun ChildApprovalCard(approval: BotChildApproval, answers: ChildApproval
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.semantics { heading() },
         )
-        Text(item.approvalAppName ?: item.title, style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
+        // The start of a text that stands below as a whole would only say it twice.
+        val name = item.approvalAppName ?: item.title.takeUnless { mayBeCutSummary(it) && contextHasAll(it, item.detail.orEmpty()) }
+        name?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.foreground) }
         listOfNotNull(item.detail, item.approvalReason).map { it.trim() }.filter { it.isNotEmpty() && it != item.title }.distinct().forEach {
             Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
         }
-        if (promptWasCut(item.detail)) {
-            Text(stringResource(R.string.b22_bot_prompt_cut), style = MaterialTheme.typography.bodySmall, color = colors.warning)
+        item.codeCell?.let { ThreadCodeCellApprovalDetails(it) }
+        if (item.codeCell?.isArgumentsCut == true) CutArgumentsNote()
+        if (item.isTextCut) {
+            Text(stringResource(if (promptWasCut(item.detail)) R.string.b22_bot_prompt_cut else R.string.b34_approval_cut), style = MaterialTheme.typography.bodySmall, color = colors.warning)
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (item.answerable()) {

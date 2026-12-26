@@ -15,12 +15,14 @@ import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
 import si.goat.mobile.features.threads.WorkStallNoticePayload
 import si.goat.mobile.features.threads.asRequest
-import si.goat.mobile.features.threads.approvalDetails
 import si.goat.mobile.features.threads.detail.ThreadHeldInputsParser
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
 import si.goat.mobile.features.threads.detail.usageLimitContext
 import si.goat.mobile.features.threads.detail.withDelivery
+import si.goat.mobile.features.threads.isAnotherRequestThan
+import si.goat.mobile.features.threads.joinedRequest
+import si.goat.mobile.features.threads.openedApproval
 import si.goat.mobile.features.threads.questionDetails
 import si.goat.mobile.features.threads.responseCapability
 
@@ -246,8 +248,11 @@ internal object LiveGoatCoreClientFeedParser {
         val reqId = obj.optNonNullString("requestId").trim()
         if (reqId.isEmpty()) return
         val outcome = obj.optNonNullString("outcome").lowercase()
+        val seq = obj.optLong("seq", 0L)
         for (j in target.indices) {
             val existing = target[j]
+            // The answer to an older request that had the same id.
+            if (seq > 0L && (existing.seq ?: 0L) > seq) continue
             if (existing.approval?.approvalId == reqId) {
                 val decision = when (outcome) {
                     "accept", "acceptforsession", "acceptalways", "approved", "saved", "resend" -> InlineDecisionState.APPROVED
@@ -314,22 +319,45 @@ internal object LiveGoatCoreClientFeedParser {
         return mine.selectedAnswer == null && theirs.selectedAnswer == null && mine.words() == theirs.words()
     }
 
+    /** The item of an approval and its request, in any order. Only the turn and the item together name it: every turn counts its items anew. */
+    private fun ThreadFeedItem.approvesSameAs(other: ThreadFeedItem): Boolean {
+        val mine = approval ?: return false
+        val theirs = other.approval ?: return false
+        if (!mine.isItemOnly && !theirs.isItemOnly || runId == null || runId != other.runId) return false
+        return mine.itemId != null && mine.itemId.removeSuffix("@$runId") == theirs.itemId?.removeSuffix("@$runId")
+    }
+
+    /** Another request can have the id of [item]. The older one of the two goes, and this is false when that is [item]. */
+    private fun MutableList<ThreadFeedItem>.makeRoomFor(item: ThreadFeedItem, prepend: Boolean, hasItsId: (ThreadFeedItem) -> Boolean): Boolean {
+        val at = indexOfFirst { hasItsId(it) && it.isAnotherRequestThan(item) }
+        if (at < 0) return true
+        if (prepend || (item.seq ?: 0L) in 1L until (this[at].seq ?: 0L)) return false
+        removeAt(at)
+        return true
+    }
+
     fun insertOrDeduplicateDecisionItem(item: ThreadFeedItem, target: MutableList<ThreadFeedItem>, prepend: Boolean) {
         item.approval?.approvalId?.let { apprId ->
-            val idx = target.indexOfFirst { it.approval?.approvalId == apprId }
+            if (!target.makeRoomFor(item, prepend) { it.approval?.approvalId == apprId }) return
+            val idx = target.indexOfFirst { it.approval?.approvalId == apprId || it.approvesSameAs(item) }
             if (idx >= 0) {
                 val existing = target[idx]
                 val existingAppr = existing.approval
                 val nextAppr = item.approval
+                // The id of the request, never the one of the item that stood for it.
+                val requestId = existingAppr?.takeIf { !it.isItemOnly }?.approvalId ?: apprId
                 val mergedAppr = InlineApprovalPayload(
-                    approvalId = apprId,
-                    request = nextAppr.request ?: existingAppr?.request,
+                    approvalId = requestId,
+                    itemId = nextAppr.itemId ?: existingAppr?.itemId,
+                    isItemOnly = nextAppr.isItemOnly && existingAppr?.isItemOnly != false,
+                    request = (existingAppr?.joinedRequest(nextAppr) ?: nextAppr.request)?.copy(requestId = requestId),
                     title = existingAppr?.title?.takeIf { it.isNotBlank() && it != "Approval requested" } ?: nextAppr.title,
                     command = if ((existingAppr?.command?.length ?: 0) >= nextAppr.command.length) existingAppr?.command ?: nextAppr.command else nextAppr.command,
                     riskLabel = existingAppr?.riskLabel ?: nextAppr.riskLabel,
                     decisionState = if (nextAppr.decisionState != InlineDecisionState.PENDING) nextAppr.decisionState else existingAppr?.decisionState ?: InlineDecisionState.PENDING,
                 )
                 target[idx] = existing.copy(
+                    id = if (existing.id == existingAppr?.approvalId) requestId else existing.id,
                     body = if (existing.body.length >= item.body.length) existing.body else item.body,
                     approval = mergedAppr,
                     runId = existing.runId ?: item.runId,
@@ -339,6 +367,7 @@ internal object LiveGoatCoreClientFeedParser {
             }
         }
         item.ask?.askId?.let { askId ->
+            if (!target.makeRoomFor(item, prepend) { it.ask?.askId == askId }) return
             val idx = target.indexOfFirst { it.ask?.askId == askId || it.asksSameAs(item) }
             if (idx >= 0) {
                 val existing = target[idx]
@@ -541,7 +570,8 @@ internal object LiveGoatCoreClientFeedParser {
                         approval = InlineApprovalPayload(
                             approvalId = reqId, title = summary.ifEmpty { "Approval requested" }, command = cmd,
                             riskLabel = providerReqKind.ifEmpty { "Review required" }, decisionState = InlineDecisionState.PENDING,
-                            request = (nestedItem ?: obj).approvalDetails(reqId, cmd),
+                            requestKind = if (reqKind == "signin") "sign-in" else "permission",
+                            request = obj.openedApproval(reqId), itemId = obj.optNonNullString("itemId").trim().ifEmpty { null },
                         ),
                         runId = runId, createdAtEpochMs = tsMs, seq = itemSeq,
                     )

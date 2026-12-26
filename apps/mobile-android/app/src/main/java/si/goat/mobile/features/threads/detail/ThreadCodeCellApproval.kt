@@ -15,49 +15,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import org.json.JSONObject
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
-
-internal data class CodeCellStep(val index: Int, val path: String, val status: String)
-
-/** The call of a script that waits for a person (`request.opened` `codeCellApproval`, run_events.rs). */
-internal data class CodeCellApproval(
-    val blockedPath: String, val blockedStep: Int?, val blockedLine: Int?, val argsSummary: String?, val completedSteps: List<CodeCellStep>,
-)
-
-/** Kept by request id beside the approval, whose own model has no place for a script. */
-internal object CodeCellApprovals {
-    private const val LIMIT = 200
-    private val byRequest = object : LinkedHashMap<String, CodeCellApproval>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CodeCellApproval>?) = size > LIMIT
-    }
-
-    fun of(requestId: String): CodeCellApproval? = synchronized(byRequest) { byRequest[requestId] }
-
-    /** [request] may carry the metadata itself or in its item. */
-    fun record(requestId: String, request: JSONObject) {
-        if (requestId.isBlank()) return
-        val meta = request.optJSONObject("codeCellApproval") ?: request.optJSONObject("item")?.optJSONObject("codeCellApproval") ?: return
-        val parsed = parse(meta) ?: return
-        synchronized(byRequest) { byRequest[requestId] = parsed }
-    }
-
-    fun parse(meta: JSONObject): CodeCellApproval? {
-        val steps = meta.optJSONArray("completedSteps")
-        return CodeCellApproval(
-            blockedPath = meta.text("blockedPath") ?: return null,
-            blockedStep = meta.number("blockedStep"), blockedLine = meta.number("blockedLine"), argsSummary = meta.text("blockedArgsSummary"),
-            completedSteps = (0 until (steps?.length() ?: 0)).mapNotNull { at ->
-                val step = steps?.optJSONObject(at) ?: return@mapNotNull null
-                CodeCellStep(step.number("stepIndex") ?: at, step.text("path") ?: return@mapNotNull null, step.text("status").orEmpty())
-            },
-        )
-    }
-
-    private fun JSONObject.text(key: String): String? = if (isNull(key)) null else optString(key, "").trim().ifEmpty { null }
-    private fun JSONObject.number(key: String): Int? = if (isNull(key) || !has(key)) null else optInt(key)
-}
+import si.goat.mobile.features.threads.CodeCellApproval
 
 /** Which call is blocked, with what, and what the script did before it (web `CodeCellApprovalContext.tsx`). */
 @Composable
@@ -88,3 +48,7 @@ internal fun ThreadCodeCellApprovalDetails(cell: CodeCellApproval) {
         }
     }
 }
+
+/** Stands beside the answers and outside of any part that scrolls. The arguments themselves can be scrolled out of sight. */
+@Composable
+internal fun CutArgumentsNote() = Text(stringResource(R.string.b34_cell_arguments_cut), style = PendingBodyStyle, color = GoatTheme.colors.warning)

@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.rpc.ThreadItemIds
 import si.goat.mobile.features.threads.newtask.PROMPT_LINK_MAX_PROMPT_LENGTH
 import si.goat.mobile.features.threads.newtask.sanitizeLinkedPrompt
 import si.goat.mobile.navigation.GoatRoute
@@ -75,11 +76,13 @@ private const val MAX_JUMP_PAGES = 60
 private const val JUMP_PAGE_TIMEOUT_MS = 20_000L
 
 /** The message's place counted from the newest row, or null when the thread does not have it. */
-internal suspend fun ThreadFeedController.findMessageRow(messageId: String): Int? {
+internal suspend fun ThreadFeedController.findMessageRow(wantedId: String): Int? {
     uiState.first { it.presentation !is ThreadContentPresentation.Loading }
+    val rawThreadId = HostScopedThreadId.parse(threadId).threadId
     repeat(MAX_JUMP_PAGES) {
         val state = uiState.value
         val rows = state.rows
+        val messageId = ThreadItemIds.rowOf(rawThreadId, wantedId)
         val index = feedListIndexOf(rows) { it is ThreadFeedRow.Message && it.message.item.id == messageId }
         if (index >= 0) return index
         val fold = rows.filterIsInstance<ThreadFeedRow.RunFold>().firstOrNull { !it.expanded && messageId in it.fold.hiddenEntryIds }

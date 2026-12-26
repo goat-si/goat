@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -28,12 +29,26 @@ import si.goat.mobile.app.CutoverMigrationState
 import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
+import si.goat.mobile.core.rpc.ThreadItemIds
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.bots.chat.GoatBotEntry
+import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.bots.chat.GoatBotViewModelHolder
+import si.goat.mobile.features.bots.chat.rememberGoatBotMessageJump
+import si.goat.mobile.features.liveview.overlay.Wave11FHistoryHitAction
+import si.goat.mobile.features.liveview.overlay.resolveWave11FHistoryHitAction
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.detail.ThreadFeedController
+import si.goat.mobile.features.threads.detail.ThreadFeedRow
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
+import si.goat.mobile.features.threads.detail.ThreadPendingJumps
+import si.goat.mobile.features.threads.detail.feedListIndexOf
+import si.goat.mobile.features.threads.detail.findMessageRow
+import si.goat.mobile.features.threads.find.HistoryHitSource
+import si.goat.mobile.features.threads.find.HistorySearchHit
+import si.goat.mobile.features.threads.find.ThreadSearchReply
+import si.goat.mobile.features.threads.list.matchedMessageId
 import si.goat.mobile.features.threads.openQuestions
 
 /** An engine can count its items anew after a restart, so a later turn uses the ids of an earlier one. */
@@ -211,6 +226,10 @@ class ItemIdsPerTurnTest {
     }
 
     private fun botChat(verify: (() -> List<String>) -> Unit) {
+        botChatWith { shown, _ -> verify(shown) }
+    }
+
+    private fun botChatWith(verify: Beta25TestScreen.(() -> List<String>, GoatBotFullViewModel) -> Unit) {
         threadId = "thr-bot"
         val live = client()
         val gated = CutoverGatedGoatCoreClient(
@@ -229,6 +248,7 @@ class ItemIdsPerTurnTest {
             GoatNativeTheme {
                 CompositionLocalProvider(LocalGoatNavigator provides navigator) {
                     GoatBotChatScreen(viewModel = viewModel, onBack = {}, onOpenArtifact = null, canOpenThread = { _, _ -> true }, onOpenThread = { _, _ -> })
+                    rememberGoatBotMessageJump(viewModel, threadId)?.let { jumpedTo = it }
                 }
             }
         }
@@ -238,12 +258,14 @@ class ItemIdsPerTurnTest {
                 when (entry) {
                     is GoatBotEntry.User -> entry.text
                     is GoatBotEntry.Bot -> listOfNotNull(entry.text, entry.answeredText).joinToString(" ")
+                    is GoatBotEntry.Approval -> "${entry.request.requestId} ${entry.request.detail}"
                     else -> null
                 }
             }
         }
-        try { verify(shown) } finally { screen.close() }
+        try { screen.verify(shown, viewModel) } finally { screen.close() }
     }
+    private var jumpedTo: String? = null
     private val bothInBotChat = (1..2).flatMap { listOf("Message $it", "Question $it? Own words $it", "Turn $it") }
 
     @Test
@@ -261,6 +283,95 @@ class ItemIdsPerTurnTest {
             assertTrue("${shown()}", "Turn 1" in shown())
             live(turn(8, 2))
             assertEquals(bothInBotChat, shown())
+        }
+    }
+
+    /** An open request must never stand under the command of another turn. */
+    @Test
+    fun aBotChatShowsTheCommandOfTheTurnThatAsks() {
+        threadId = "thr-bot"
+        fun approval(first: Int, n: Int, command: String) = listOf(
+            line(first, "run.started", "run-$n").put("inputIds", JSONArray()),
+            line(first + 1, "item.completed", "run-$n").put(
+                "item", JSONObject().put("id", "approval:1").put("type", "approval_request").put("requestId", "codex:$n:1").put("requestKind", "command").put("prompt", command),
+            ),
+            line(first + 2, "request.opened", "run-$n").put("requestId", "req-$n").put("itemId", "approval:1").put("kind", "approval").put("summary", command),
+        )
+        val first = approval(1, 1, "git push --force") + line(4, "request.resolved", null).put("requestId", "req-1").put("outcome", "accept") +
+            line(5, "run.finished", "run-1").put("outcome", "completed")
+        // The item of the second turn can be missing: on an older page, or still on its way.
+        for ((isLive, hasItem) in listOf(false to true, true to true, false to false, true to false)) {
+            while (page.length() > 0) page.remove(0)
+            ThreadLogFactsStore.clearAllForTests()
+            val second = approval(6, 2, "ls").filter { hasItem || !it.has("item") }
+            (if (isLive) first else first + second).forEach(page::put)
+            botChat { shown ->
+                if (isLive) live(second)
+                assertEquals("live: $isLive, with its item: $hasItem", listOf("req-2 ls"), shown().filter { it.startsWith("req-") })
+            }
+        }
+    }
+
+    /** The computer names a hit by its item and its turn (thread_search.rs). */
+    private fun hit(n: Int): String = matchedMessageId(
+        ThreadSearchReply.parse(
+            JSONObject().put("searchThreads", JSONObject().put("matches", JSONArray().put(
+                JSONObject().put("threadId", threadId).put("messageId", "said-1").put("runId", "run-$n").put("source", "assistant").put("snippet", "Turn $n"),
+            ))).toString(),
+            "env-1",
+        )!!.matches.single(),
+    )!!
+
+    @Test
+    fun aSearchHitOpensTheReplyOfItsTurn() {
+        (turn(1, 1) + turn(8, 2)).forEach(page::put)
+        val client = client()
+        client.rows()
+        val controller = ThreadFeedController("env-1::$threadId", client, scope)
+        idle()
+        for (n in 1..2) {
+            var index: Int? = null
+            scope.launch { index = controller.findMessageRow(hit(n)) }
+            idle()
+            val rows = controller.uiState.value.rows
+            val shown = rows.filterIsInstance<ThreadFeedRow.Message>().single { row -> feedListIndexOf(rows) { it === row } == index }
+            assertEquals("Turn $n", shown.message.item.body)
+        }
+    }
+
+    @Test
+    fun aSearchHitInTheOpenThreadIsTheRowOfItsTurn() {
+        (turn(1, 1) + turn(8, 2)).forEach(page::put)
+        val items = client().rows()
+        for (n in 1..2) {
+            val found = HistorySearchHit("env-1::$threadId", "Thread", HistoryHitSource.ASSISTANT, "Turn $n", messageId = hit(n), environmentId = "env-1")
+            val action = resolveWave11FHistoryHitAction("env-1", threadId, items, found) { true }
+            assertEquals("Turn $n", items[(action as Wave11FHistoryHitAction.JumpInThread).scrollIndex].body)
+        }
+    }
+
+    /** The find of a thread names the turn of a message of the person too, and that message has only its own id. */
+    @Test
+    fun aHitOnAMessageOfThePersonIsFoundWithItsTurn() {
+        (turn(1, 1) + turn(8, 2)).forEach(page::put)
+        val items = client().rows()
+        val message = items.first { it.body == "Message 2" }.id
+        assertEquals(message, ThreadItemIds.rowOf(threadId, ThreadItemIds.wanted(message, "run-2")))
+    }
+
+    @Test
+    fun aSearchHitOpensTheReplyOfItsTurnInABotChat() {
+        threadId = "thr-bot"
+        (turn(1, 1) + turn(8, 2)).forEach(page::put)
+        botChatWith { shown, viewModel ->
+            assertEquals(bothInBotChat, shown())
+            for (n in 1..2) {
+                jumpedTo = null
+                ThreadPendingJumps.request(threadId, hit(n))
+                assertTrue("a jump to turn $n", settleUntil { jumpedTo != null })
+                assertEquals("Turn $n", viewModel.uiState.value.snapshot!!.entries.filterIsInstance<GoatBotEntry.Bot>().single { it.id == jumpedTo }.text)
+                assertTrue("the jump ends", settleUntil { ThreadPendingJumps.requests.value.isEmpty() })
+            }
         }
     }
 }

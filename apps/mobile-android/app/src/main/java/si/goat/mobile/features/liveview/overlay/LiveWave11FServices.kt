@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.lang.ref.WeakReference
 import si.goat.mobile.core.copyWhileShared
+import si.goat.mobile.core.rpc.ThreadItemIds
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -411,7 +412,7 @@ internal class LiveWave11FThreadServices(
                             title = h.optString("title", "").trim().ifEmpty { titles[hitRawTid] ?: hitRawTid },
                             source = HistoryHitSource.fromWire(h.optString("source", "assistant")),
                             snippet = h.optString("snippet", ""),
-                            messageId = h.optString("messageId", "").trim().ifEmpty { null },
+                            messageId = h.optString("messageId", "").trim().ifEmpty { null }?.let { ThreadItemIds.wanted(it, h.turn()) },
                             messageCreatedAt = if (h.isNull("messageCreatedAt")) null else h.optString("messageCreatedAt", "").ifBlank { null },
                             hostName = hostNamesById[hitEnv],
                             environmentId = hitEnv.ifBlank { null },
@@ -458,7 +459,7 @@ internal class LiveWave11FThreadServices(
                             title = titles[parsed.threadId] ?: parsed.threadId,
                             source = HistoryHitSource.fromWire(match.source),
                             snippet = match.snippet,
-                            messageId = match.messageId,
+                            messageId = ThreadItemIds.wanted(match.messageId, match.runId),
                             messageCreatedAt = match.messageCreatedAt,
                             hostName = hostNamesById[parsed.environmentId],
                             environmentId = parsed.environmentId.ifBlank { null },
@@ -487,9 +488,9 @@ internal class LiveWave11FThreadServices(
         return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 val m = arr.optJSONObject(i) ?: continue
-                val entryId = m.optString("entryId", "").trim()
+                val entryId = ThreadItemIds.wanted(m.optString("entryId", "").trim(), m.turn())
                 if (entryId.isEmpty()) continue
-                val item = itemsById[entryId]
+                val item = itemsById[ThreadItemIds.rowOf(HostScopedThreadId.parse(requestThreadId).threadId, entryId)]
                 val source = when (item?.kind) {
                     si.goat.mobile.features.threads.ThreadMessageKind.USER -> HistoryHitSource.USER
                     else -> HistoryHitSource.ASSISTANT
@@ -525,6 +526,9 @@ internal class LiveWave11FThreadServices(
     // S2-03 / P1-18: Wire host PCM16 WAV voice transcriber (`/api/voice/prewarm`, `/api/voice/transcribe`).
     override val voiceTranscriber: VoiceTranscriber = HostVoiceWavTranscriber(coreClient)
 }
+
+/** The turn a hit is from. A later turn can use the id of a message again. */
+private fun JSONObject.turn(): String? = if (isNull("runId")) null else optString("runId").trim()
 
 /** A history search the host could not run. */
 private class HistorySearchFailedException(message: String) : Exception(message)

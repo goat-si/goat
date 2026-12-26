@@ -236,7 +236,8 @@ class Beta22ThreadSteerSyncBranchesHistoryTest : Beta22ThreadSteerSyncHarness() 
         fun lines(vararg lines: String) = frame("""{"type":"thread_event_batch","threadId":"thr-1","lines":[${lines.joinToString()}]}""")
         lines(
             """{"seq":1,"type":"run.started","runId":"r1","inputIds":[],"at":"2026-12-20T09:00:00Z"}""",
-            """{"seq":2,"type":"item.completed","runId":"r1","item":{"id":"ap-1","type":"approval_request","requestId":"req-1","requestKind":"command","prompt":"Run it?"}}""",
+            """{"seq":2,"type":"item.completed","runId":"r1","item":{"id":"ap-1","type":"approval_request","requestId":"codex:1","requestKind":"command","prompt":"Run it?"}}""",
+            """{"seq":2,"type":"request.opened","runId":"r1","requestId":"req-1","itemId":"ap-1","kind":"approval","summary":"Run it?"}""",
             """{"seq":3,"type":"input.accepted","inputId":"gone","mode":"followup","from":{"kind":"user"},"text":"Never mind"}""",
             """{"seq":4,"type":"input.accepted","inputId":"nudge","mode":"steer","from":{"kind":"user"},"text":"Use Kotlin"}""",
         )

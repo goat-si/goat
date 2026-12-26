@@ -103,14 +103,18 @@ internal class LiveInboxCards(private val runtime: LiveGoatCoreClientRuntime) {
 
     private fun start(itemId: String, again: Boolean) {
         val watch = Watch()
+        // One that may be a call of a script is complete in the list, except for which call it is.
+        var readsCall = false
         synchronized(lock) {
             val card = _cards.value[itemId] ?: return
             // A card that was read before, or closed while it was loading, is followed again.
-            val resumes = itemId !in watches && (card.request != null || card.track.phase == InboxPhase.LOADING)
+            readsCall = card.request == null && card.listing.meta.isSingleCall
+            val resumes = itemId !in watches && (card.request != null || card.track.phase == InboxPhase.LOADING || readsCall)
             if (!apply(itemId, InboxEvent.Load) && !resumes) return
             watches.put(itemId, watch)?.job?.cancel()
         }
-        watch.job = runtime.scope.launch { follow(itemId, watch, again) }
+        val readsAgain = again || readsCall
+        watch.job = runtime.scope.launch { follow(itemId, watch, readsAgain) }
         // Closed while it was starting.
         if (synchronized(lock) { watches[itemId] !== watch }) watch.job?.cancel()
     }
@@ -206,7 +210,7 @@ internal class LiveInboxCards(private val runtime: LiveGoatCoreClientRuntime) {
                     val id = card.track.requestId.orEmpty()
                     if (shown != null) {
                         if (shown != card.request || held(id) != card.held) show(shown)
-                    } else if (ThreadLogNotes.isResolved(thread.threadId, id) || ThreadLogNotes.knowsOpenRequests(thread.threadId)) {
+                    } else if (card.request != null && (ThreadLogNotes.isResolved(thread.threadId, id) || ThreadLogNotes.knowsOpenRequests(thread.threadId))) {
                         apply(itemId, InboxEvent.LoadedNothing)
                     }
                 }

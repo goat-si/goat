@@ -20,8 +20,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.richcontent.LocalRichContentScope
+import si.goat.mobile.features.threads.ThreadRequestCalls
+import si.goat.mobile.features.threads.detail.CutApprovalNote
+import si.goat.mobile.features.threads.detail.CutArgumentsNote
+import si.goat.mobile.features.threads.detail.ThreadCodeCellApprovalDetails
 
 @Composable
 internal fun GoatBotApprovalCard(
@@ -29,6 +35,8 @@ internal fun GoatBotApprovalCard(
     respondingApprovalId: String?,
     closed: Boolean,
     onRespond: (String) -> Unit,
+    /** The thread of this chat, where the whole text of a request is read. */
+    threadId: String? = null,
 ) {
     val colors = GoatTheme.colors
     val request = entry.request
@@ -59,6 +67,7 @@ internal fun GoatBotApprovalCard(
                 color = colors.foregroundMuted,
             )
         }
+        request.codeCell?.let { ThreadCodeCellApprovalDetails(it) }
         if (closed) {
             Text(
                 text = GoatBotApprovalCopy.CLOSED_TITLE,
@@ -76,6 +85,14 @@ internal fun GoatBotApprovalCard(
                     text = GoatBotApprovalCopy.RESPONDING,
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
+                )
+            }
+            if (request.codeCell?.isArgumentsCut == true) CutArgumentsNote()
+            if (request.isTextCut) {
+                val host = LocalRichContentScope.current?.host as? ThreadRequestCalls
+                CutApprovalNote(
+                    request.requestId,
+                    if (host == null || threadId == null || !request.canLoadWhole) null else ({ host.loadWholeApproval(threadId, request.requestId) == CoreActionResult.Accepted }),
                 )
             }
             request.effectiveOptions.forEach { option ->

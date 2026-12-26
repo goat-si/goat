@@ -6,4 +6,8 @@
     <string name="b34_question_answered">你的回答：%1$s</string>
     <string name="b34_question_send_own">提交回答</string>
     <string name="b34_question_already_answered">此问题已有回答。</string>
+    <string name="b34_approval_cut">此内容可能不完整。完整显示请求后才能批准。</string>
+    <string name="b34_approval_load">加载完整请求</string>
+    <string name="b34_approval_load_failed">无法加载完整请求。请在电脑上打开查看。</string>
+    <string name="b34_cell_arguments_cut">参数已被截断。此调用可能包含此处未显示的内容。</string>
 </resources>

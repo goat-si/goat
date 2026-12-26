@@ -35,6 +35,9 @@ import si.goat.mobile.features.threads.PendingThreadDraft
 import si.goat.mobile.features.threads.ThreadFeedInputIntent
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadRunBoundary
+import si.goat.mobile.features.threads.askedBeside
+import si.goat.mobile.features.threads.isApprovalTextCut
+import si.goat.mobile.features.threads.mayBeCutSummary
 
 internal data class ParsedThreadPage(
     val items: List<ThreadFeedItem>,
@@ -335,13 +338,34 @@ internal object LiveGoatCoreClientProjections {
             firstQuestionId = parsedQuestions.firstOrNull()?.id ?: firstQuestion?.trimmed("id"),
             options = options, optionConsequences = optionConsequences, recommended = obj.trimmed("recommended"),
             questions = parsedQuestions, approvalOptions = approvalOptions,
-            approvalRequestKind = approvalRequestKind, approvalReason = approvalObj?.trimmed("prompt"),
+            approvalRequestKind = approvalRequestKind, approvalReason = approvalObj?.trimmed("prompt") ?: askedInTheTitle(obj).takeIf { kind == InboxItemKind.APPROVAL },
+            isTextCut = kind == InboxItemKind.APPROVAL && isListedTextCut(obj, approvalObj),
+            isItemListed = approvalObj != null,
+            isSingleCall = kind == InboxItemKind.APPROVAL && SINGLE_CALL in summary,
             routing = InboxRouting(fromObj?.trimmed("parentThreadTitle"), escalationObj?.trimmed("by"), escalationObj?.trimmed("reason")),
             handoffKind = handoffKind, handoffLocation = handoffObj?.trimmed("location"),
             secretKind = secretKind, secretPlaceholder = secretObj?.trimmed("placeholder"),
             secretPendingHandoff = secretPendingHandoff, remoteMachineNodeId = remoteMachineNodeId,
             remoteMachineName = remoteMachineName,
         )
+    }
+
+    /** Every gate of the computer writes this for a call that is approved alone, inside a script or not (gate.rs, grants.rs, cua desk/open.rs). */
+    private const val SINGLE_CALL = "this exact single call only"
+
+    /** What is asked, when the text of the card is only its explanation. */
+    private fun askedInTheTitle(obj: JSONObject): String? {
+        val context = if (obj.isNull("context")) "" else obj.optString("context", "")
+        return if (context.isBlank() || obj.isNull("title")) null else askedBeside(obj.optString("title", ""), context)
+    }
+
+    /** A computer that does not find the item lists only the summary. A longer text ends at the limit of the list (DECISION_PROMPT_MAX_CHARS). */
+    private fun isListedTextCut(obj: JSONObject, approval: JSONObject?): Boolean {
+        fun JSONObject.raw(key: String) = if (isNull(key)) "" else optString(key, "")
+        val title = obj.raw("title")
+        val prompt = approval?.raw("prompt").orEmpty()
+        return isApprovalTextCut(title, obj.raw("context"), prompt) || prompt.codePointCount(0, prompt.length) >= 4_000 ||
+            prompt.isNotBlank() && prompt.trim() == title.trim() && mayBeCutSummary(title)
     }
 
     private fun parseInboxQuestions(arr: JSONArray?): List<InboxQuestion> = arr.mapObjectsNotNullIndexed { i, q ->

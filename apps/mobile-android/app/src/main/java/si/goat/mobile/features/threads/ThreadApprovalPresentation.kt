@@ -32,7 +32,7 @@ fun resolveApprovalPresentation(approval: PendingApproval): ApprovalPresentation
             approval.computerUseApp, "Computer use approval",
             if (approval.isSingleCall) listOf(once, decline) else listOf(once, alwaysThisSession, decline),
         )
-        name == "Sign in" -> ApprovalPresentation(
+        name == SIGN_IN_NAME -> ApprovalPresentation(
             "Sign in", "Sign-in required",
             listOf(
                 option(ProviderApprovalDecision.ACCEPT, "Continue"), option(ProviderApprovalDecision.CANCEL, "Cancel"),
@@ -74,5 +74,6 @@ fun resolveApprovalPresentation(approval: PendingApproval): ApprovalPresentation
             ApprovalPresentation(title, "Approval needed", options)
         }
     }
-    return if (approval.options.isNullOrEmpty()) presentation else presentation.copy(options = approval.options)
+    val offered = approval.options?.takeIf { it.isNotEmpty() } ?: presentation.options
+    return presentation.copy(options = if (approval.isTextCut) offered.filterNot { it.decision.approves }.ifEmpty { listOf(decline) } else offered)
 }

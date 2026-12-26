@@ -111,6 +111,7 @@ import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadsListActionsClient
 import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.ThreadsTerminalClient
+import si.goat.mobile.features.threads.UserInputQuestion
 import si.goat.mobile.features.threads.detail.ThreadDeliverySourceResolver
 import si.goat.mobile.features.threads.detail.ThreadMarkdownBlockCache
 import si.goat.mobile.features.threads.detail.ThreadMessageParseCache
@@ -449,6 +450,7 @@ class LiveGoatCoreClient private constructor(
     override suspend fun updateComposerSelection(threadId: String, selection: ComposerSelection) = actions.updateComposerSelection(threadId, selection)
     override suspend fun respondToResend(threadId: String, requestId: String, resend: Boolean) = actions.respondToResend(threadId, requestId, resend)
     override suspend fun respondToApproval(threadId: String, requestId: String, decision: ProviderApprovalDecision) = actions.respondToApproval(threadId, requestId, decision)
+    override suspend fun loadWholeApproval(threadId: String, requestId: String) = runtime.loadWholeApproval(threadId, requestId)
     override suspend fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>) = actions.submitUserInput(threadId, requestId, answers)
     override suspend fun submitUserInputWithAttachments(threadId: String, requestId: String, answers: Map<String, List<String>>, attachmentsByQuestionId: Map<String, List<ComposerAttachment>>) =
         actions.submitUserInput(threadId, requestId, answers, attachmentsByQuestionId)
@@ -456,6 +458,8 @@ class LiveGoatCoreClient private constructor(
     override suspend fun respondToInlineApproval(threadId: String, approvalId: String, approve: Boolean) = actions.respondToInlineApproval(threadId, approvalId, approve)
     override suspend fun answerInlineAsk(threadId: String, askId: String, answer: String, attachments: List<ComposerAttachment>) =
         actions.answerInlineAsk(threadId, askId, answer, attachments)
+    override suspend fun answerQuestionInWords(threadId: String, askId: String, answer: String, listed: UserInputQuestion?) =
+        actions.answerInlineAsk(threadId, askId, answer, isQuestion = true, listed = listed)
     override suspend fun dismissInlineAsk(threadId: String, askId: String) = actions.dismissInlineAsk(threadId, askId)
     override suspend fun retryOutboxItem(threadId: String, outboxId: String) = thenSendWaiting(outboxId) { actions.retryOutboxItem(threadId, outboxId) }
     override suspend fun cancelOutboxItem(threadId: String, outboxId: String) = thenSendWaiting(outboxId) { actions.cancelOutboxItem(threadId, outboxId) }

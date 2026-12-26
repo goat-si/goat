@@ -1,6 +1,7 @@
 package si.goat.mobile.features.bots
 
 import si.goat.mobile.features.threads.RequestResponseCapability
+import si.goat.mobile.features.threads.SIGN_IN_NAME
 import si.goat.mobile.features.threads.shownAnswer
 import si.goat.mobile.features.threads.optionAt
 import si.goat.mobile.features.threads.answerValue
@@ -50,7 +51,6 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.BotAnsweredRuns
 import si.goat.mobile.core.rpc.HostStatusRecord
 import si.goat.mobile.features.threads.InlineApprovalPayload
-import si.goat.mobile.features.threads.InlineDecisionState
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.features.threads.PendingApproval
 import si.goat.mobile.core.rpc.PoolOwnerRecord
@@ -147,6 +147,7 @@ internal object LiveGoatBotFullSupport {
     )
 
     fun mapApprovalPayload(payload: InlineApprovalPayload): GoatBotApprovalRequest {
+        val request = payload.request
         val kind = when (payload.requestKind.lowercase()) {
             "file-read", "file_read" -> GoatBotApprovalKind.FILE_READ
             "file-change", "file_change" -> GoatBotApprovalKind.FILE_CHANGE
@@ -156,17 +157,31 @@ internal object LiveGoatBotFullSupport {
             "computer-use-paused", "computer_use_paused" -> GoatBotApprovalKind.COMPUTER_USE_PAUSED
             "computer-use-permission", "computer_use_permission" -> GoatBotApprovalKind.COMPUTER_USE_PERMISSION
             "computer-use", "computer_use" -> GoatBotApprovalKind.COMPUTER_USE
-            else -> GoatBotApprovalKind.COMMAND
+            // The item of the turn says it, and a request that came without one does not.
+            else -> request?.takeUnless { it.isItemMissing || it.kind == ProviderRequestKind.PERMISSION }?.let { botKind(it.kind) } ?: GoatBotApprovalKind.COMMAND
         }
+        val detail = request?.detail?.takeIf(String::isNotBlank) ?: payload.command.ifBlank { payload.riskLabel }
         return GoatBotApprovalRequest(
             requestId = payload.approvalId,
             kind = kind,
-            appName = payload.title,
-            detail = payload.command.ifBlank { payload.riskLabel },
-            reason = payload.reason.orEmpty(),
-            options = approvalChoices(payload.request?.let(::offeredOptions)),
+            // The start of a command is no name for it. The card then says what kind of request it is.
+            appName = payload.title.takeUnless { payload.itemId != null && it.length < detail.length && detail.startsWith(it.trim()) } ?: request?.appName.orEmpty(),
+            detail = detail,
+            reason = payload.reason ?: request?.reason.orEmpty(),
+            options = approvalChoices(request?.let(::offeredOptions), request?.isTextCut == true),
             requiresBiometric = true,
+            isTextCut = request?.isTextCut == true,
+            canLoadWhole = request?.canLoadWhole == true,
+            codeCell = request?.codeCell,
         )
+    }
+
+    private fun botKind(kind: ProviderRequestKind) = when (kind) {
+        ProviderRequestKind.COMMAND -> GoatBotApprovalKind.COMMAND
+        ProviderRequestKind.FILE_READ -> GoatBotApprovalKind.FILE_READ
+        ProviderRequestKind.FILE_CHANGE -> GoatBotApprovalKind.FILE_CHANGE
+        ProviderRequestKind.MCP_ELICITATION -> GoatBotApprovalKind.APP_ACCESS
+        ProviderRequestKind.PERMISSION -> GoatBotApprovalKind.APP_PERMISSION
     }
 
     fun findOpenApproval(
@@ -177,7 +192,7 @@ internal object LiveGoatBotFullSupport {
         val snap = scopedKey?.let { runtime.threadFlows[it]?.value } ?: return null
         for (item in snap.items) {
             val appr = item.approval ?: continue
-            if (appr.approvalId == requestId && appr.decisionState == InlineDecisionState.PENDING) {
+            if (appr.approvalId == requestId && appr.isOpen) {
                 return mapApprovalPayload(appr)
             }
         }
@@ -185,36 +200,32 @@ internal object LiveGoatBotFullSupport {
         return mapPendingApproval(pending)
     }
 
-    /** The host's own answers, or for an app the bot wants to control those the thread's card offers (GP-11). */
+    /** The host's own answers, or for a sign-in and an app the bot wants to control those the thread's card offers (GP-11). */
     private fun offeredOptions(pending: PendingApproval): List<ProviderApprovalOption>? =
-        pending.options?.takeIf { it.isNotEmpty() } ?: pending.takeIf { it.computerUseApp != null }?.let { resolveApprovalPresentation(it).options }
+        pending.options?.takeIf { it.isNotEmpty() } ?: pending.takeIf { it.computerUseApp != null || it.appName == SIGN_IN_NAME }?.let { resolveApprovalPresentation(it).options }
 
     private fun mapPendingApproval(pending: PendingApproval): GoatBotApprovalRequest {
-        val mappedKind = when (pending.kind) {
-            ProviderRequestKind.COMMAND -> GoatBotApprovalKind.COMMAND
-            ProviderRequestKind.FILE_READ -> GoatBotApprovalKind.FILE_READ
-            ProviderRequestKind.FILE_CHANGE -> GoatBotApprovalKind.FILE_CHANGE
-            ProviderRequestKind.MCP_ELICITATION -> GoatBotApprovalKind.APP_ACCESS
-            ProviderRequestKind.PERMISSION -> GoatBotApprovalKind.APP_PERMISSION
-        }
         val summary = pending.detail?.takeIf { it.isNotBlank() }
             ?: pending.reason?.takeIf { it.isNotBlank() }
             ?: pending.appName?.takeIf { it.isNotBlank() }
             ?: "Approval needed"
         return GoatBotApprovalRequest(
             requestId = pending.requestId,
-            kind = mappedKind,
+            kind = botKind(pending.kind),
             appName = pending.appName?.takeIf { it.isNotBlank() } ?: summary,
             detail = summary,
             reason = pending.reason.orEmpty(),
-            options = approvalChoices(offeredOptions(pending)),
+            options = approvalChoices(offeredOptions(pending), pending.isTextCut),
             requiresBiometric = true,
+            isTextCut = pending.isTextCut,
+            canLoadWhole = pending.canLoadWhole,
+            codeCell = pending.codeCell,
         )
     }
 
     /** The request's own choices. One that lists none may not allow a session grant, so it gets the two plain answers. */
-    private fun approvalChoices(offered: List<ProviderApprovalOption>?): List<GoatBotApprovalOption> =
-        offered?.map { opt ->
+    private fun approvalChoices(offered: List<ProviderApprovalOption>?, isTextCut: Boolean): List<GoatBotApprovalOption> =
+        (offered?.map { opt ->
             val outcome = when (opt.decision) {
                 ProviderApprovalDecision.ACCEPT -> "accept"
                 ProviderApprovalDecision.ACCEPT_FOR_SESSION -> "acceptForSession"
@@ -231,7 +242,7 @@ internal object LiveGoatBotFullSupport {
         }?.takeIf { it.isNotEmpty() } ?: listOf(
             GoatBotApprovalOption("accept", "Allow once", true),
             GoatBotApprovalOption("decline", "Decline", false),
-        )
+        )).let { all -> if (isTextCut) all.filterNot { it.approves }.ifEmpty { listOf(GoatBotApprovalOption("decline", "Decline", false)) } else all }
 
     /**
      * Whether a message is the bot speaking to the person: not a note to itself between its work, and not the end of a turn it
@@ -339,7 +350,7 @@ internal object LiveGoatBotFullSupport {
                 }
                 ThreadMessageKind.APPROVAL -> {
                     val approval = item.approval
-                    if (approval != null && approval.decisionState == InlineDecisionState.PENDING && seenApprovalIds.add(approval.approvalId)) {
+                    if (approval != null && approval.isOpen && seenApprovalIds.add(approval.approvalId)) {
                         projected.add(
                             GoatBotEntry.Approval(
                                 id = approval.approvalId,

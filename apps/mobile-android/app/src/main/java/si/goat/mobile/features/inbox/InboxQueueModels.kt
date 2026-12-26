@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.InboxPhase
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.threads.CodeCellApproval
 import si.goat.mobile.features.threads.responseCapability
 
 /** RN state/threads/decisionInbox, presented by features/workspace/InboxTabScreen.tsx:745-768. */
@@ -90,6 +91,10 @@ data class InboxQueueItem(
     val detail: String? = null,
     val routing: InboxRouting = InboxRouting(),
     val approvalOptions: List<InboxApprovalOption>? = null,
+    /** The end of the text may be missing, so [approvalOptions] has nothing that allows it. */
+    val isTextCut: Boolean = false,
+    /** The call of a script that waits, once its thread said which one. */
+    val codeCell: CodeCellApproval? = null,
     val approvalAppName: String? = null,
     val approvalReason: String? = null,
     val approvalRequestKind: InboxApprovalRequestKind? = null,

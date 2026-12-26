@@ -7,6 +7,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.features.threads.CodeCellApproval
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.codeCellApproval
+import si.goat.mobile.features.threads.isAnotherRequest
+import si.goat.mobile.features.threads.requestItemId
 
 /** `child.reported`: how a worker of this thread ended (crates/goat2-contracts/src/log/run_events.rs). */
 internal data class LoggedChildReport(
@@ -17,6 +22,9 @@ internal data class LoggedChildReport(
     val summary: String,
     val atMs: Long?,
 )
+
+/** What the line of an open request says that the list of the Inbox does not. [lacksItem]: it names an item and does not have it itself. */
+internal data class LoggedRequest(val lacksItem: Boolean, val codeCell: CodeCellApproval?)
 
 /**
  * Two things a thread's log says that its messages do not show: the requests that are open now, and the reports of its workers. Pages,
@@ -88,7 +96,10 @@ internal object ThreadLogNotes {
                 val closedLater = (resolvedAt[id] ?: -1L) > seq
                 val missingLater = seq in 1L until listSeq && id !in listed
                 if (id.isEmpty() || closedLater || missingLater) return false
-                open.put(id, Opened(seq, line)) == null
+                val known = open[id]
+                val isAnother = known != null && known.line.isAnotherRequestThan(line)
+                if (known != null && isAnother && known.seq > seq) return false
+                open.put(id, Opened(seq, line)) == null || isAnother
             }
             "request.resolved" -> {
                 if (id.isEmpty()) return false
@@ -124,11 +135,16 @@ internal object ThreadLogNotes {
         val ids = requests.map { it.text("requestId") }
         val before = open.keys.toList()
         open.entries.removeAll { (id, opened) -> opened.seq <= seq && id !in ids }
+        var isReplaced = false
         for (request in requests) {
             val id = request.text("requestId")
-            if ((resolvedAt[id] ?: -1L) <= seq && id !in open) open[id] = Opened(seq, request)
+            val known = open[id]
+            // The computer can use an id again. The line that is known is then about an older request.
+            val isAnother = known != null && known.seq <= seq && known.line.isAnotherRequestThan(request)
+            if ((resolvedAt[id] ?: -1L) <= seq && (known == null || isAnother)) open[id] = Opened(seq, request)
+            if (isAnother) isReplaced = true
         }
-        val isNews = open.keys.toList() != before || listSeq < 0L
+        val isNews = open.keys.toList() != before || listSeq < 0L || isReplaced
         listSeq = seq
         listed = ids
         return isNews
@@ -145,6 +161,25 @@ internal object ThreadLogNotes {
     }
 
     fun hasNotes(rawThreadId: String): Boolean = synchronized(this) { rawThreadId in threads }
+
+    /** The open requests of the threads that were read, each by its thread and its id. */
+    fun loggedRequests(): Map<Pair<String, String>, LoggedRequest> = synchronized(this) {
+        val found = HashMap<Pair<String, String>, LoggedRequest>()
+        for ((threadId, notes) in threads) for ((requestId, opened) in notes.open) {
+            val lacksItem = opened.line.text("itemId").isNotEmpty() && opened.line.optJSONObject("item") == null
+            found[threadId to requestId] = LoggedRequest(lacksItem, opened.line.codeCellApproval())
+        }
+        found
+    }
+
+    /** Whether the log has a newer request under the id that the open one of [row] has. */
+    fun isAskedAnew(rawThreadId: String, row: ThreadFeedItem): Boolean {
+        val id = row.approval?.takeIf { it.isOpen }?.approvalId ?: row.ask?.takeIf { it.selectedAnswer == null && !it.isItemOnly }?.askId ?: return false
+        return synchronized(this) {
+            val opened = threads[rawThreadId]?.open?.get(id) ?: return false
+            opened.seq >= (row.seq ?: 0L) && isAnotherRequest(row.runId, row.requestItemId, opened.line.text("runId"), opened.line.text("itemId"))
+        }
+    }
 
     /** True once a list of all open requests was read, so one that is not here is closed. */
     fun knowsOpenRequests(rawThreadId: String): Boolean = synchronized(this) { (threads[rawThreadId]?.listSeq ?: -1L) >= 0L }
@@ -169,6 +204,11 @@ internal object ThreadLogNotes {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?) = size > MAX_ENTRIES
     }
 
+    private fun JSONObject.isAnotherRequestThan(other: JSONObject) = isAnotherRequest(text("runId"), text("itemId"), other.text("runId"), other.text("itemId"))
     private fun JSONObject.text(key: String): String = if (isNull(key)) "" else optString(key, "").trim()
     private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).mapNotNull(::optJSONObject)
 }
+
+/** The rows without an open request whose id the log uses for a newer one. The words of the older must not stand on it. */
+internal fun List<ThreadFeedItem>.withoutAskedAnew(rawThreadId: String): List<ThreadFeedItem> =
+    if (none { ThreadLogNotes.isAskedAnew(rawThreadId, it) }) this else filterNot { ThreadLogNotes.isAskedAnew(rawThreadId, it) }

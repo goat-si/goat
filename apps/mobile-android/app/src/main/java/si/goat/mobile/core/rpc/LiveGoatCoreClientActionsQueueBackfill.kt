@@ -234,7 +234,7 @@ internal class LiveGoatCoreClientActionsQueueBackfill(
                 if (current == null) return@update null
                 val merged = LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(
                     existingNewestFirst = current.items,
-                    incomingChronological = page.items.asReversed(),
+                    incomingChronological = page.items.withoutAskedAnew(scoped.threadId).asReversed(),
                 )
                 current.copy(items = merged)
             }

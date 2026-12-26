@@ -64,7 +64,6 @@ import si.goat.mobile.features.quotes.ComposerQuote
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
-import si.goat.mobile.features.threads.InlineDecisionState
 import si.goat.mobile.features.threads.accountIn
 import si.goat.mobile.features.threads.attach.ComposerAttachmentStrip
 import si.goat.mobile.features.threads.composer.ThreadComposerInlineField
@@ -93,7 +92,7 @@ internal fun composerPlaceholder(
     !state.hasSnapshot -> ComposerPlaceholder.CONNECT_HOST
     hasPendingApproval ||
         state.hasPendingApproval ||
-        state.items.any { it.approval?.decisionState == InlineDecisionState.PENDING } ->
+        state.items.any { it.approval?.isOpen == true } ->
         ComposerPlaceholder.DECLINE_WITH_FEEDBACK
     else -> ComposerPlaceholder.ASK_ANYTHING
 }

@@ -195,7 +195,8 @@ internal class LiveThreadOlderPages(
         hasMore[key] = more
         threadFlows.getOrPut(key) { MutableStateFlow(defaultThreadSnapshot(key)) }.update { current ->
             val base = current ?: defaultThreadSnapshot(key)
-            val rows = ThreadPageMerge.withKnownAnswers(joined(base.items, items, newest), HostScopedThreadId.parse(key).threadId)
+            val threadId = HostScopedThreadId.parse(key).threadId
+            val rows = ThreadPageMerge.withKnownAnswers(joined(base.items, items, newest).withoutAskedAnew(threadId), threadId)
             base.copy(items = rows, runBoundaries = joinedRuns(base.runBoundaries, runs), hasMoreHistory = more, oldestSeq = oldest, gaps = base.gaps.without(oldest, before - 1))
         }
         true
@@ -207,7 +208,9 @@ internal class LiveThreadOlderPages(
         val fresh = older.filter { ids.add(it.id) }
         // A replay of a branched thread can bring single rows from far back.
         val hasOlderRows = shown.any { (it.seq ?: 0L) in 1L until newest }
-        return if (hasOlderRows) LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(shown, fresh.asReversed()) else ThreadPageMerge.withoutCopies(shown + fresh)
+        // Such an item belongs to a request on a newer page, so it is no row of its own.
+        val hasItemOnly = fresh.any { it.approval?.isItemOnly == true || it.ask?.isItemOnly == true }
+        return if (hasOlderRows || hasItemOnly) LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(shown, fresh.asReversed()) else ThreadPageMerge.withoutCopies(shown + fresh)
     }
 
     private fun joinedRuns(shown: List<ThreadRunBoundary>, older: List<ThreadRunBoundary>): List<ThreadRunBoundary> {

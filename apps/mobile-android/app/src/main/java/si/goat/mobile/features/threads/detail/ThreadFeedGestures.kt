@@ -145,6 +145,11 @@ internal fun declineApprovalWithDraft(viewModel: ThreadViewModel, controller: Th
     if (!draft.hasSnapshot || feedback.isEmpty() || feedback.startsWith("/")) return false
     val approval = controller.uiState.value
     if (approval.approval == null || approval.approvalClosed) return false
+    if (approval.approval.isTextCut && BotChatApprovalCodec.classify(feedback) == ChatApprovalWord.ACCEPT) {
+        // Nobody can approve what is not on screen, and a "yes" is no reason to decline.
+        viewModel.showApprovalIncomplete()
+        return true
+    }
     if (draft.attachments.isNotEmpty()) {
         viewModel.showFeedback(filesNotice)
         return true
