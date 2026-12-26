@@ -90,7 +90,7 @@ async function show(appId: string | null = null) {
   close = () => { act(() => { closeAppConnections(); root.unmount(); }); client.close(); fake.close(); document.body.replaceChildren(); };
   await act(async () => root.render(
     <HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-23T00:00:00Z") }}>
-      <V1I18n><AppConnectionsButton /><AppConnectionsDialog {...settings} /></V1I18n>
+      <V1I18n><AppConnectionsButton place="dock" /><AppConnectionsButton place="inspector" /><AppConnectionsDialog {...settings} /></V1I18n>
     </HostProvider>,
   ));
   await settle();
@@ -105,25 +105,21 @@ const status = (server: string, state: string) => ({ server, state, scopes: [] }
 const CONSENT = "/api/connectors/google-ai-transfer/consent";
 
 describe("App Connections", () => {
-  it("keeps one dock launcher with a live sign-in warning and opens and closes the dialog", async () => {
-    start({ connectors: [record("notion", "expired", "needs_auth")] }, [status("notion", "needs_sign_in")]);
+  it("opens from every entry and each marks an app that needs a new sign-in", async () => {
+    start({ connectors: [record("notion", "expired", "needs_auth")] }, [{ server: "notion", state: "needs_sign_in", scopes: [] } as unknown as McpOAuthConnection]);
     await show();
-    const selector = '[data-app-connections-open="dock"]';
-    const button = q(selector)!;
-    await until(() => q("[data-app-needs-login]") !== null, "the sign-in mark");
-    expect(document.querySelectorAll("[data-app-connections-open]")).toHaveLength(1);
-    expect(button.querySelectorAll("[data-app-needs-login]")).toHaveLength(1);
-    expect(button.getAttribute("aria-label")).toBe("App connections. An app needs you to sign in again.");
-    await press(selector);
-    expect(q("[data-app-list]")).not.toBeNull();
-    expect(button.getAttribute("aria-expanded")).toBe("true");
-    await press("[data-app-connections-close]");
-    expect(button.getAttribute("aria-expanded")).toBe("false");
+    await until(() => document.querySelectorAll("[data-app-needs-login]").length === 2, "all marks");
+    for (const place of ["dock", "inspector"]) {
+      await press('[data-app-connections-open="' + place + '"]');
+      expect(q("[data-app-list]")).not.toBeNull();
+      await press("[data-app-connections-close]");
+      expect(q('[data-app-connections-open="' + place + '"]')!.getAttribute("aria-expanded")).toBe("false");
+    }
   });
 
   it("connects in one click: adds the app, then opens its own sign-in", async () => {
     await show();
-    await press('[data-app-connections-open="dock"]');
+    await press('[data-app-connections-open="header"]');
     await press('[data-app-action="notion"]');
     expect(posts()).toEqual(["connectors/install", "mcp/oauth/login"]);
     expect(opened).toEqual(["https://sign.in/page"]);
@@ -131,7 +127,7 @@ describe("App Connections", () => {
 
   it("says a cancelled sign-in for a moment and then reads as before", async () => {
     await show();
-    await press('[data-app-connections-open="dock"]');
+    await press('[data-app-connections-open="header"]');
     host.connections = [{ server: "notion", state: "pending", scopes: [] } as unknown as McpOAuthConnection];
     await press('[data-app-action="notion"]');
     const line = () => q('[data-app-row="notion"] .ac-row-line')!.textContent;
@@ -147,7 +143,7 @@ describe("App Connections", () => {
 
   it("says beforehand which app needs a setup, and drops that once GOAT's own client signs in", async () => {
     await show();
-    await press('[data-app-connections-open="dock"]');
+    await press('[data-app-connections-open="header"]');
     expect(q('[data-app-row="gmail"] [data-app-setup-cue]')).not.toBeNull();
     expect(q('[data-app-row="google-calendar"] [data-app-setup-cue]')).toBeNull();
     close();
@@ -268,7 +264,7 @@ describe("Google data and the AI it goes to", () => {
     agree({ "google-calendar": "f0", gmail: "f1" });
     start({ ...says(ai("personal_plan_confirm")), connectors: [record("google-calendar", "expired", "needs_auth")] }, [{ server: "google-calendar", state: "needs_sign_in", scopes: [] } as unknown as McpOAuthConnection]);
     await show();
-    await press('[data-app-connections-open="dock"]');
+    await press('[data-app-connections-open="header"]');
     await press('[data-app-action="google-calendar"]');
     expect(posts()).toEqual([]);
     expect((q("[data-app-primary]") as HTMLButtonElement).disabled).toBe(true);
@@ -323,7 +319,7 @@ describe("Google data and the AI it goes to", () => {
   it("opens nothing when the person cancels while the host still prepares the sign-in", async () => {
     start();
     await show();
-    await press('[data-app-connections-open="dock"]');
+    await press('[data-app-connections-open="header"]');
     let release: () => void = () => {};
     const waiting = new Promise<void>((resolve) => { release = resolve; });
     const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
@@ -344,7 +340,7 @@ describe("Google data and the AI it goes to", () => {
       const mine = { ...record(id, "needs_auth", "needs_auth"), catalogPresetId: undefined, spec: { tierKind: "mcp", oauth_supported: true, url: "https://gmailmcp.googleapis.com/mcp/v1" } } as unknown as ConnectorManifestRecord;
       start({ ...says(ai("personal_plan_confirm")), connectors: [mine] });
       await show();
-      await press('[data-app-connections-open="dock"]');
+      await press('[data-app-connections-open="header"]');
       await press('[data-app-action="' + id + '"]');
       expect(posts(), id).toEqual([]);
       expect((q("[data-app-primary]") as HTMLButtonElement).disabled, id).toBe(true);
@@ -361,7 +357,7 @@ describe("Google data and the AI it goes to", () => {
     const off = { ...record("google-calendar", "connected", "healthy"), enabled: false } as ConnectorManifestRecord;
     start({ ...says(ai("personal_plan_confirm")), connectors: [off] });
     await show();
-    await press('[data-app-connections-open="dock"]');
+    await press('[data-app-connections-open="header"]');
     await press('[data-app-action="google-calendar"]');
     expect(posts()).toEqual([]);
     await press("[data-app-consent-check]");

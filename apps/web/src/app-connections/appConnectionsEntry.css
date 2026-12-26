@@ -10,3 +10,42 @@
   top: 4px;
   width: 7px;
 }
+.ac-entry-inspector {
+  align-items: center;
+  appearance: none;
+  background: var(--surface-card);
+  border: var(--card-outline);
+  border-radius: var(--radius-card);
+  box-sizing: border-box;
+  color: var(--fg-muted);
+  cursor: pointer;
+  display: inline-flex;
+  flex: 0 0 auto;
+  font: inherit;
+  gap: 6px;
+  justify-content: center;
+  max-width: 112px;
+  min-height: 40px;
+  min-width: 72px;
+  padding: 6px 8px;
+  text-align: center;
+}
+.ac-entry-inspector:hover { background: var(--surface-row-hover); color: var(--fg-primary); }
+.ac-entry-inspector:focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: 1px; }
+.ac-entry-inspector svg { flex: 0 0 auto; }
+.ac-entry-label {
+  display: -webkit-box;
+  min-width: 0;
+  overflow-wrap: normal;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.ac-entry-inspector .ac-entry-label { line-height: 16px; }
+.ac-entry-inspector .ac-entry-dot {
+  box-shadow: 0 0 0 2px var(--surface-card);
+  right: 4px;
+  top: 4px;
+}

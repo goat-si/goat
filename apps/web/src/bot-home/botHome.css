@@ -346,6 +346,32 @@
   flex-direction: column;
   gap: 4px;
 }
+.bh-inspector-connections-footer {
+  align-items: flex-end;
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+.bh-inspector-connections-footer > .bh-inspector-section {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+.bh-inspector-pool-loading {
+  background: var(--surface-card);
+  border-radius: var(--radius-card);
+  box-sizing: border-box;
+  flex: 1 1 0%;
+  min-height: 40px;
+  min-width: 0;
+  outline: var(--card-outline);
+  outline-offset: -1px;
+}
+.bh-inspector-connections-footer:not(:has(> .bh-inspector-section, > .bh-inspector-pool-loading)) { display: block; }
+.bh-inspector-connections-footer:not(:has(> .bh-inspector-section, > .bh-inspector-pool-loading)) > .ac-entry-inspector {
+  justify-content: flex-start;
+  max-width: none;
+  width: 100%;
+}
 .bh-section-header {
   align-items: center;
   display: flex;
