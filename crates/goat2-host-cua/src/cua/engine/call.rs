@@ -341,9 +341,14 @@ impl CuaAppEngine {
             inner
                 .foreground_window_leases
                 .retain(|(t, _, _)| t != &ctx.thread);
-            // Only a person's approval is given up. A run that had the foreground from full access
-            // alone may still get one later, for a saved secret.
-            if self.desk.foreground_allowed(&ctx.thread, &ctx.run_id).await {
+            // A run that has the foreground from full access alone gives up no approval: it may still
+            // get one, for a saved secret.
+            if self.desk.foreground_allowed(&ctx.thread, &ctx.run_id).await
+                || !self
+                    .desk
+                    .full_access_foreground_run(&ctx.thread, &ctx.run_id)
+                    .await
+            {
                 if inner.foreground_ended.len() >= 4096 {
                     inner.foreground_ended.clear();
                 }

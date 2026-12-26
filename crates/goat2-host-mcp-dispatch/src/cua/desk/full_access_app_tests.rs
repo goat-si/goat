@@ -853,6 +853,6 @@ async fn every_other_guard_holds_on_an_unattended_full_access_run() {
     assert!(!h.desk.full_access_foreground_run(&tid, &run.run_id).await);
     assert!(matches!(
         h.mcp_cua_foreground(&run).await,
-        SurfaceResult::Error { ref error, .. } if error.reason != "foreground_denied"
+        SurfaceResult::Error { ref error, .. } if error.reason == "plan_mode_read_only"
     ));
 }

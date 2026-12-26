@@ -119,6 +119,7 @@ impl CuaAppEngine {
                 implicit_window_bindings: HashSet::new(),
                 bound: HashMap::new(),
                 foreground_ended: HashSet::new(),
+                raised_unattended: HashSet::new(),
                 foreground_window_leases: HashSet::new(),
                 foreground_mark: foreground_mark.clone(),
                 quiet_raise: false,

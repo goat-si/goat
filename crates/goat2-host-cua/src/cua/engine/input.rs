@@ -67,12 +67,22 @@ impl CuaAppEngine {
             // still respecting explicit user decline (`foreground_denied`), pause, stop, and plan mode.
             let explicit_foreground = !inner.foreground_ended.contains(&run_key)
                 && self.desk.foreground_allowed(&ctx.thread, &ctx.run_id).await;
-            explicit_foreground
-                || (!self.desk.foreground_denied(&ctx.thread, &ctx.run_id).await
-                    && self
-                        .desk
-                        .full_access_foreground_run(&ctx.thread, &ctx.run_id)
-                        .await)
+            if explicit_foreground {
+                true
+            } else if self.desk.foreground_denied(&ctx.thread, &ctx.run_id).await {
+                false
+            } else if self.desk.full_access_run(&ctx.thread, &ctx.run_id).await {
+                true
+            } else {
+                let unattended = self
+                    .desk
+                    .full_access_foreground_run(&ctx.thread, &ctx.run_id)
+                    .await;
+                if unattended {
+                    inner.raised_unattended.insert(target_pid);
+                }
+                unattended
+            }
         } else {
             false
         };

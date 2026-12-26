@@ -528,6 +528,10 @@ struct Inner {
     /// Runs that explicitly called `end_foreground` to relinquish an explicit (non-full-access)
     /// foreground approval.
     foreground_ended: HashSet<(ThreadId, RunId)>,
+    /// Processes whose windows a run raised, or tried to, with nobody's approval but full access. The
+    /// window may stay in front after the lease, so a saved secret typed there needs the person
+    /// whatever delivery the fill names, in every run.
+    raised_unattended: HashSet<u64>,
     /// Active per-window foreground leases acquired via a successful `bring_to_front`, cleared on
     /// `end_foreground`, turn end, stop/pause/revoke, or target drop (`D017`).
     foreground_window_leases: HashSet<(ThreadId, RunId, u64)>,

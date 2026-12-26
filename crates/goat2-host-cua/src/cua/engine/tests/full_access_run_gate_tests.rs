@@ -456,13 +456,17 @@ mod full_access_run_gate {
             call_ctx(&thread, &run, Some(binding), Some(target))
         };
         let front = || engine.call(bound(), AppMethod::BringToFront, json!({"settle": false}));
-        let secret = || async {
-            let args = Map::from_iter([("deliveryMode".to_owned(), json!("foreground"))]);
+        let secret_with = async |args: Value| {
+            let args = args.as_object().cloned().unwrap();
             let mut inner = engine.inner.lock().await;
             engine
                 .prepare_secret_fill_context(&mut inner, &bound(), &args)
                 .await
         };
+        let secret = || secret_with(json!({"deliveryMode": "foreground"}));
+        // `app.fillSecret` and `app.fillLogin` name no delivery mode.
+        let plain_secret = || secret_with(json!({}));
+        plain_secret().await.expect("a background fill needs no foreground");
         front().await.expect("no card for the foreground");
         engine
             .call(bound(), AppMethod::EndForeground, json!({}))
@@ -474,9 +478,14 @@ mod full_access_run_gate {
         let refused = secret().await.expect_err("a secret needs the person");
         assert_eq!(refused.code(), "foreground_not_approved");
         assert_eq!(desk.foreground_asked.lock().unwrap().len(), 1);
+        // The run raised that window itself, and endForeground leaves it in front.
+        let raised = plain_secret().await.expect_err("raised without a person");
+        assert_eq!(raised.code(), "foreground_not_approved");
+        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 2);
         // The earlier endForeground gave up no approval, so the person's answer now counts.
         desk.foreground_allowed.store(true, SeqCst);
         secret().await.expect("approved by the person");
+        plain_secret().await.expect("approved by the person");
         // Giving up that approval holds for the rest of the run, for the secret only.
         engine
             .call(bound(), AppMethod::EndForeground, json!({}))
@@ -484,8 +493,9 @@ mod full_access_run_gate {
             .expect("end");
         let ended = secret().await.expect_err("the approval was given up");
         assert_eq!(ended.code(), "foreground_not_approved");
+        assert!(format!("{ended:?}").contains("given up"), "{ended:?}");
         front().await.expect("full access keeps the foreground");
-        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 1);
+        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 2);
 
         // A Decline beats full access for both, and nothing asks again.
         desk.foreground_allowed.store(false, SeqCst);
@@ -498,8 +508,13 @@ mod full_access_run_gate {
             secret().await.expect_err("declined").code(),
             "foreground_not_approved"
         );
-        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 1);
+        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 2);
         desk.foreground_denied.store(false, SeqCst);
+
+        // A person's own full-access run may fill the window whoever raised it.
+        desk.run_full_access.store(true, SeqCst);
+        plain_secret().await.expect("a person's run");
+        desk.run_full_access.store(false, SeqCst);
 
         // A lower mode asks, and the engine opens no card of its own there.
         *desk.foreground_run.lock().unwrap() = Some(false);
@@ -511,7 +526,27 @@ mod full_access_run_gate {
             secret().await.expect_err("lower mode").code(),
             "foreground_not_approved"
         );
-        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 1);
+        assert_eq!(
+            plain_secret().await.expect_err("raised without a person").code(),
+            "foreground_not_approved"
+        );
+        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 2);
+        // There endForeground gives the foreground up for the run, also before an approval comes.
+        let lower = || {
+            let mut ctx = bound();
+            ctx.run_id = RunId::new("run_lower_mode");
+            ctx
+        };
+        engine
+            .call(lower(), AppMethod::EndForeground, json!({}))
+            .await
+            .expect("end");
+        desk.foreground_allowed.store(true, SeqCst);
+        let given_up = engine
+            .call(lower(), AppMethod::BringToFront, json!({"settle": false}))
+            .await
+            .expect_err("given up");
+        assert_eq!(given_up.code(), "foreground_not_approved");
         drop(engine);
         server_task.abort();
     }
