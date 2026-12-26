@@ -4303,6 +4303,22 @@
         {
           "properties": {
             "action": {
+              "const": "list_bot_rooms",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/BotRooms"
+            }
+          },
+          "required": [
+            "action",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "action": {
               "const": "join_thread",
               "type": "string"
             },
@@ -5290,6 +5306,56 @@
         "member"
       ],
       "type": "string"
+    },
+    "BotRoom": {
+      "description": "One conversation several bots share, as `list_bot_rooms` returns it. It holds no title, preview or\nread state: the owner thread`s card already carries them (`title`, `latestAnswerExcerpt`,\n`updatedAt`, `unread`).",
+      "properties": {
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        },
+        "botIds": {
+          "description": "Two or more different bots with an active membership. The owner thread`s bot comes first\nwhen it has one, then the others in the order they joined.",
+          "items": {
+            "$ref": "#/$defs/BotId"
+          },
+          "type": "array"
+        },
+        "lastEventAt": {
+          "description": "RFC 3339 time of the board`s last event.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ownerThreadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "boardId",
+        "ownerThreadId",
+        "botIds"
+      ],
+      "type": "object"
+    },
+    "BotRooms": {
+      "description": "Answer to `list_bot_rooms`: the most recently active conversation first.",
+      "properties": {
+        "rooms": {
+          "items": {
+            "$ref": "#/$defs/BotRoom"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "More than [super::BOT_ROOMS_LIST_MAX] conversations matched and the oldest were left out.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "rooms"
+      ],
+      "type": "object"
     },
     "BotSessionCapabilities": {
       "description": "Personal resources available within a bot session.",

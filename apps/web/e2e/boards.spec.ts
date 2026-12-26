@@ -476,8 +476,8 @@ test("icons are real icons: no Paper stand-in shapes on bot home or thread mode"
     await open(page, id);
     expect(await standInBoxes(page), id).toEqual([]);
     if (id === "2R-1") {
-      for (const line of ["computers", "channels"]) {
-        await expect(page.locator(`[data-connect-hub-line="${line}"] svg`)).toBeVisible();
+      for (const place of ["header", "dock"]) {
+        await expect(page.locator(`[data-app-connections-open="${place}"] svg`)).toBeVisible();
       }
     }
   }

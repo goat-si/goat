@@ -8,6 +8,7 @@ import { openThreadPatch } from '../notifications/ThreadNotifications.tsx';
 import { needsYouCount } from '../requests/needsYouCount.ts';
 import { inboxCountReaderFor } from '../requests/inboxCountFeed.ts';
 import { botRows, cardsSettled, type ThreadView } from '../host/store.ts';
+import { pinnedBotIds } from "../bot-home/botHomeModel.ts";
 import { botThreadKey } from "../host/cardSelectors.ts";
 import { threadKey } from '../host/threadIdentity.ts';
 import { isLiveThreadView } from '../preview-sessions/activeProjectionController.ts';
@@ -451,7 +452,7 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
     const poolMain = poolMainReader.snapshot();
     const menu = deriveTrayMenu(cards, needsYou, {
       bots: ready ? snapshot.state.bots : {},
-      pinnedBotIds: uiState?.pinned ?? [],
+      pinnedBotIds: ready ? pinnedBotIds(poolMain ? poolMainRows(snapshot.state.cards, poolMain) : botRows(snapshot.state)) : [],
       railBotIds: uiState?.railBots ?? [],
       threads: ready ? snapshot.state.threads : {},
       ...(activeDesktopCursorThreadIds && activeDesktopCursorThreadIds.size > 0

@@ -242,16 +242,6 @@
         "reason": "Sign-in status. The approving browser is in front, so this page is hidden. Ends with the sign-in."
       },
       {
-        "file": "apps/web/src/bot-home/connectStatus.ts",
-        "site": "apps/web/src/bot-home/connectStatus.ts#interval:channelsStatusStore>subscribe:setInterval#1",
-        "reason": "Existing poll of the bot home pages, owned by another change. Move to visibleInterval there."
-      },
-      {
-        "file": "apps/web/src/bot-home/connectStatus.ts",
-        "site": "apps/web/src/bot-home/connectStatus.ts#interval:slackStatusStore>subscribe:setInterval#1",
-        "reason": "Existing poll of the bot home pages, owned by another change. Move to visibleInterval there."
-      },
-      {
         "file": "apps/web/src/cloud-agents/cloudSessions.ts",
         "site": "apps/web/src/cloud-agents/cloudSessions.ts#interval:watchSessions:setInterval#1",
         "reason": "Skips the read while hidden and has its own catch-up on show."

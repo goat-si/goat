@@ -82,6 +82,7 @@
   "settings.skillsMcp.oauth.error.tooMany": "브라우저에서 기다리는 로그인이 너무 많아요. 하나를 마치거나 몇 분 기다린 뒤 다시 시도하세요.",
   "settings.skillsMcp.oauth.error.unsafe": "이 서버의 로그인 주소는 GOAT가 호출하지 않는 주소예요.",
   "settings.skillsMcp.oauth.error.unsupported": "이 서버는 로그인을 지원하지 않아요.",
+  "settings.skillsMcp.oauth.googleElsewhere": "Google 앱은 그 기기의 앱 연결에서 연결해 주세요.",
   "settings.skillsMcp.oauth.needsSignIn": "로그인이 만료되어 갱신하지 못했어요. 다시 로그인하세요.",
   "settings.skillsMcp.oauth.openPage": "로그인 페이지 열기",
   "settings.skillsMcp.oauth.pending": "브라우저에서 로그인을 마치세요.",

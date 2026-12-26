@@ -1,0 +1,11 @@
+{
+  "rooms": [
+    {
+      "boardId": "brd_thr_main",
+      "ownerThreadId": "thr_main",
+      "botIds": ["main", "reviewer"],
+      "lastEventAt": "2026-12-23T10:00:00.000Z"
+    }
+  ],
+  "truncated": true
+}

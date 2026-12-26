@@ -3,6 +3,7 @@
 import ns_agents from "./pt-BR/agents.json";
 import ns_alertBurst from "./pt-BR/alertBurst.json";
 import ns_app from "./pt-BR/app.json";
+import ns_appConnections from "./pt-BR/appConnections.json";
 import ns_appError from "./pt-BR/appError.json";
 import ns_artifactAi from "./pt-BR/artifactAi.json";
 import ns_artifactOffline from "./pt-BR/artifactOffline.json";
@@ -200,6 +201,7 @@ const catalog = {
   ...ns_agents,
   ...ns_alertBurst,
   ...ns_app,
+  ...ns_appConnections,
   ...ns_appError,
   ...ns_artifactAi,
   ...ns_artifactOffline,

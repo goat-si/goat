@@ -11,7 +11,7 @@ use super::{
     BoardPlanReadResult, BoardPlanUpdateInput, BoardPlanUpdateResult, BoardPostInput,
     BoardPostResult, BoardReadInput, BoardReadResult, BoardSummary,
 };
-use crate::ids::ThreadId;
+use crate::ids::{BotId, ThreadId};
 
 /// A board action a client sends over the WebSocket. Same rules as the MCP tool of the same name.
 ///
@@ -63,6 +63,9 @@ pub enum BoardWsAction {
     ListForThread {
         thread_id: ThreadId,
     },
+    /// The conversations two or more of this host's bots share, for the Bot Home list on every
+    /// client. Reads only.
+    ListBotRooms {},
     /// The person enrols `threadId` on the board as an explicit member: it sees only what is posted
     /// from its join on (`joinedAtSeq = highWater + 1`). Both threads must exist on this host and share
     /// a trust partition; the owner's board is created when it has none yet. Moving a thread under
@@ -101,7 +104,7 @@ impl BoardWsAction {
             | Self::JoinThread { board_id, .. }
             | Self::Status { board_id } => Some(board_id),
             Self::Wake { input } => Some(&input.board_id),
-            Self::ListForThread { .. } => None,
+            Self::ListForThread { .. } | Self::ListBotRooms {} => None,
         }
     }
 
@@ -138,6 +141,34 @@ pub struct BoardThreadBoards {
     pub thread_id: ThreadId,
     pub boards: Vec<BoardThreadBoard>,
     /// More than [super::BOARD_WS_LIST_MAX] boards matched; the rest were left out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub truncated: bool,
+}
+
+/// One conversation several bots share, as `list_bot_rooms` returns it. It holds no title, preview or
+/// read state: the owner thread`s card already carries them (`title`, `latestAnswerExcerpt`,
+/// `updatedAt`, `unread`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotRoom {
+    pub board_id: BoardId,
+    pub owner_thread_id: ThreadId,
+    /// Two or more different bots with an active membership. The owner thread`s bot comes first
+    /// when it has one, then the others in the order they joined.
+    pub bot_ids: Vec<BotId>,
+    /// RFC 3339 time of the board`s last event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_event_at: Option<String>,
+}
+
+/// Answer to `list_bot_rooms`: the most recently active conversation first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotRooms {
+    pub rooms: Vec<BotRoom>,
+    /// More than [super::BOT_ROOMS_LIST_MAX] conversations matched and the oldest were left out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub truncated: bool,
@@ -187,6 +218,9 @@ pub enum BoardWsActionResult {
     },
     ListForThread {
         result: Box<BoardThreadBoards>,
+    },
+    ListBotRooms {
+        result: Box<BotRooms>,
     },
     JoinThread {
         result: Box<BoardJoinResult>,

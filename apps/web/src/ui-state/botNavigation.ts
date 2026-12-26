@@ -1,10 +1,4 @@
-import type { BotRowData } from "../host/store.ts";
-import { pinnedTiles, rosterRows } from "../bot-home/pinnedBots.ts";
-
-/** Use the sidebar's full pinned order, including tiles hidden behind Show more. */
-export function botNavigationIds(rows: readonly BotRowData[], pinned: readonly string[]): string[] {
-  return [...pinnedTiles(rows, pinned, true).shown, ...rosterRows(rows, pinned)].map((row) => row.botId);
-}
+// Moving between bots with the previous and next shortcuts, in the order Bot Home shows them (botHomeModel.ts homeBotOrder).
 
 /** The bot beside `current` in that order (wrapping); the first bot when none is open. Null without bots. */
 export function stepBotId(ids: readonly string[], current: string | null, direction: 1 | -1): string | null {

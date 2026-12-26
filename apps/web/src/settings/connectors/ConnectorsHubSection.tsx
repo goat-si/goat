@@ -38,6 +38,8 @@ import {
   updateConnector,
   useConnectorsSnapshot,
 } from "./connectorsStore.ts";
+import { openAppConnections } from "../../app-connections/appConnectionsStore.ts";
+import { googleAppOf } from "../../app-connections/googleApps.ts";
 
 type HubFilter = "all" | "mcp" | "channels";
 
@@ -331,7 +333,7 @@ function InstalledConnectorCard({
                 variant={connector.onboardingState === "needs_auth" ? "default" : "outline"}
                 disabled={locked || isPendingApproval}
                 data-connector-oauth-login={connector.id}
-                onClick={() => void startConnectorOAuthLogin(remoteMachineId, connector.id)}
+                onClick={() => { if (remoteMachineId === null && googleAppOf(connector.catalogPresetId ?? connector.id, connector.spec.tierKind === "mcp" ? connector.spec.url : null) !== null) openAppConnections(connector.id); else void startConnectorOAuthLogin(remoteMachineId, connector.id); }}
               >
                 {connector.onboardingState === "connected"
                   ? t("settings.connectors.actionReauth")

@@ -414,7 +414,7 @@ describe('desktop tray feed', () => {
     let wakeClient = () => {};
     let wakeUi = () => {};
     let action: ((a: DesktopTrayAction) => void) | undefined;
-    let pinned: string[] = [];
+    let opsPinned = false;
     let emergencyStopped = false;
     let openAsks = 0;
     const desktopToolItem = desktopCuaTool('a', 'computer_use.click');
@@ -427,7 +427,7 @@ describe('desktop tray feed', () => {
           cards: {
             a: card('a', { activeRunId: 'run-a', status: 'running', ...(openAsks > 0 ? { openAsks, needsYou: { kind: 'approval', summary: 'Approve' } } : {}) }),
             't-main': card('t-main', { kind: 'bot', botId: 'main' }),
-            't-ops': card('t-ops', { kind: 'bot', botId: 'ops' }),
+            't-ops': card('t-ops', { kind: 'bot', botId: 'ops', ...(opsPinned ? { pinnedAt: '2026-12-01T00:00:00Z' } : {}) }),
           },
           bots: {
             main: bot('main', 'Main', 'main', 't-main'),
@@ -450,7 +450,7 @@ describe('desktop tray feed', () => {
     const set = vi.fn();
     const ui = {
       set,
-      get: () => ({ pinned, railBots: [] }),
+      get: () => ({ pinned: [], railBots: [] }),
       subscribe: (fn: () => void) => {
         wakeUi = fn;
         return offUi;
@@ -478,7 +478,8 @@ describe('desktop tray feed', () => {
     // Tray needsYou tracks live host cards independently of OS notification badge muting.
     openAsks = 5;
     setNotificationBadge(0);
-    pinned = ['ops'];
+    // A pin made on any device.
+    opsPinned = true;
     wakeUi();
     wake();
     wake();

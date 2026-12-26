@@ -3,8 +3,9 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
-import { setWebLocaleForTest } from "../i18n/index.ts";
-import { BOT_HOME_MACHINES_SETTINGS_PATH, BotOverviewComputers, type BotOverviewComputersProps } from "./BotOverviewComputers.tsx";
+import { setWebLocaleForTest } from "../../i18n/index.ts";
+import { BotOverviewComputers, type BotOverviewComputersProps } from "./BotOverviewComputers.tsx";
+import { SETTINGS_MACHINES_PATH } from "../../settings/SettingsMode.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -120,7 +121,7 @@ describe("BotOverviewComputers", () => {
 
   it("Manage opens Settings > Machines and folds rows past two into a clickable footer inside the card", () => {
     setWebLocaleForTest("en");
-    expect(BOT_HOME_MACHINES_SETTINGS_PATH).toBe("/settings/machines");
+    expect(SETTINGS_MACHINES_PATH).toBe("/settings/machines");
     const onManageMachines = vi.fn();
     const peers = Array.from({ length: 6 }, (_, i) => machine(`peer-${i}`, `Peer ${i}`, "online", { path: "relay" }));
     const host = render({ snapshot: { machines: [local, ...peers] }, unavailable: null, connection: "open", onManageMachines });
