@@ -7,8 +7,9 @@
 // Every refusal prints one "::error::" line and exits 1; count prints its verdict and exits 0 (the workflow fails on
 // blocking=true in a step of its own). Values written to GITHUB_OUTPUT pass a strict pattern first, so no input can
 // forge an output line. Subcommands (env names in capitals):
-//   dispatch-ref   EVENT_NAME, REF_TYPE, REF_NAME, TAG, SHA, GOAT2_TIP_SHA -> ref=<tag | goat2>. A tag push dispatches
-//                  on its tag; a workflow_dispatch run dispatches on goat2 only while goat2 is at the release commit.
+//   dispatch-ref   EVENT_NAME, REF_TYPE, REF_NAME, TAG, SHA, GITHUB_SHA, GOAT2_TIP_SHA -> ref=<tag | goat2>. A tag push
+//                  dispatches on its tag, and so does a workflow_dispatch run on the release tag at the release commit;
+//                  a workflow_dispatch run on goat2 dispatches on goat2 only while goat2 is at the release commit.
 //   check-request  EVENT_NAME, INPUT_SHA, INPUT_TAG, INPUT_VERSION, INPUT_CHANNEL, INPUT_DRY_RUN, INPUT_PARENT_RUN_ID,
 //                  INPUT_REQUEST_ID, GITHUB_SHA, GITHUB_REF -> sha, short_sha, version, channel, tag, dry_run,
 //                  parent_run_id, request_id, parent_run_attempt (the Windows run's prepare job).
@@ -197,12 +198,15 @@ export interface DispatchRefInput {
   readonly refName: string;
   readonly tag: string;
   readonly sha: string;
+  /** The commit the release run itself started on (the runner's GITHUB_SHA); on a tag, the commit the tag names. */
+  readonly githubSha: string;
   readonly goat2TipSha: string;
 }
 
 /**
  * The ref the Windows run starts on. It must be the release commit itself, so SignPath's origin data (the run's ref and
- * commit) names the commit the run builds: the pushed tag, or goat2 while goat2 is at that commit.
+ * commit) names the commit the run builds: the release tag this run was pushed or dispatched on, or goat2 while goat2 is
+ * at that commit.
  */
 export function chooseDispatchRef(input: DispatchRefInput): { ref?: string; problem?: string } {
   const tag = RELEASE_TAG.exec(input.tag);
@@ -216,6 +220,15 @@ export function chooseDispatchRef(input: DispatchRefInput): { ref?: string; prob
     return { ref: input.tag };
   }
   if (input.eventName === "workflow_dispatch") {
+    if (input.refType === "tag") {
+      if (input.refName !== input.tag) {
+        return { problem: "a release dispatched on a tag must run on tag " + input.tag + " (got " + shown(input.refName, /^[A-Za-z0-9._/-]{1,100}$/u) + ")" };
+      }
+      if (!SHA40.test(input.sha) || input.githubSha !== input.sha) {
+        return { problem: "tag " + input.tag + " is at " + shown(input.githubSha, SHA40) + ", which is not the release commit " + shown(input.sha, SHA40) };
+      }
+      return { ref: input.tag };
+    }
     if (!SHA40.test(input.sha) || !SHA40.test(input.goat2TipSha)) return { problem: "release sha or goat2 tip is not a 40-character commit" };
     if (input.goat2TipSha !== input.sha) {
       return {
@@ -687,6 +700,7 @@ export async function runCli(argv: readonly string[], io: HandoffCliIo): Promise
         refName: envOf(env, "REF_NAME"),
         tag: envOf(env, "TAG"),
         sha: envOf(env, "SHA"),
+        githubSha: envOf(env, "GITHUB_SHA"),
         goat2TipSha: envOf(env, "GOAT2_TIP_SHA"),
       });
       if (!choice.ref) refuse([choice.problem ?? "no dispatch ref"]);
