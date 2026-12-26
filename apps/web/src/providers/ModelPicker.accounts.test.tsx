@@ -122,6 +122,32 @@ describe("model picker accounts", () => {
   });
 });
 
+describe("the number beside an Antigravity account", () => {
+  const LATER = new Date(Date.now() + 86_400_000).toISOString();
+  const agy = (instanceId: string, windows: ReadonlyArray<readonly [string, number]>, driver = "antigravity"): ServerProviderEntry => {
+    const base = demoProviderEntries(AT).find((e) => e.instanceId === "codex")!;
+    const { displayName: _name, ...rest } = base;
+    return { ...rest, instanceId, driver, usage: { providerInstanceId: instanceId, checkedAt: new Date().toISOString(),
+      windows: windows.map(([id, usedPercent]) => ({ id, kind: id.endsWith("weekly") ? "weekly" as const : "session" as const, label: id, usedPercent, resetsAt: LATER })) } };
+  };
+  const FOUR = [["gemini-weekly", 14], ["gemini-5h", 57], ["3p-weekly", 96], ["3p-5h", 98]] as const;
+  const SELECTED: Selection = { instanceId: "antigravity", model: "gpt-6.1-sol" };
+
+  it("is the Gemini week in the pill and in every row of its menu", async () => {
+    show(SELECTED, [agy("antigravity", FOUR), agy("antigravity-2", [["3p-weekly", 96], ["gemini-weekly", 30], ["gemini-5h", 90]]), agy("antigravity-3", [["3p-weekly", 96]])]);
+    expect($("[data-account-pill] [data-account-left]")?.textContent).toBe("86%");
+    expect($("[data-account-pill]")?.getAttribute("aria-label")).toContain("86%");
+    await click($("[data-account-pill]"));
+    const left = (id: string) => $('[data-account-menu-row="' + id + '"] [data-account-left]')?.textContent;
+    expect([left("antigravity"), left("antigravity-2"), left("antigravity-3")]).toEqual(["86%", "70%", ""]);
+  });
+
+  it("stays the tightest window for another provider", () => {
+    show({ ...SELECTED, instanceId: "codex" }, [agy("codex", FOUR, "codex"), agy("codex-2", FOUR, "codex")]);
+    expect($("[data-account-pill] [data-account-left]")?.textContent).toBe("2%");
+  });
+});
+
 describe("composer chip account number", () => {
   const chip = (selection: Selection) => host.render(<ModelChip selection={selection} onChange={vi.fn()} label="Thread" variant="composer" />);
 

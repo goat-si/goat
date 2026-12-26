@@ -18,6 +18,50 @@ const usage = (...used: number[]): NonNullable<ServerProviderEntry["usage"]> => 
 } as unknown as NonNullable<ServerProviderEntry["usage"]>);
 
 const BY_ORDER = { order: [] };
+
+const agyWindow = (id: string, usedPercent: number, extra: object = {}) => ({
+  id, kind: id.endsWith("weekly") ? "weekly" : "session", label: id, usedPercent, resetsAt: "2026-12-23T03:00:00.000Z", ...extra,
+});
+/** Antigravity's four windows: the Gemini week and 5 hours, then the Claude and GPT ones. */
+const agy = (windows: ReadonlyArray<object>, instanceId = "antigravity"): ServerProviderEntry => {
+  const e = byId(demo(), "codex");
+  const model = e.probe.models[0]!;
+  const models = ["gemini-4-neon", "gemini-4-carbon", "claude-opus-5-5", "antigravity-default"].map((slug) => ({ ...model, slug, aliases: [] }));
+  return { ...e, instanceId, driver: "antigravity", probe: { ...e.probe, models }, usage: { providerInstanceId: instanceId, checkedAt: "2026-12-22T23:59:00.000Z", windows } } as unknown as ServerProviderEntry;
+};
+const FOUR = [agyWindow("gemini-weekly", 14), agyWindow("gemini-5h", 57), agyWindow("3p-weekly", 96), agyWindow("3p-5h", 98)];
+
+describe("the room left on an Antigravity account", () => {
+  it("is the Gemini week, never the 5-hour window or the Claude and GPT pool", () => {
+    expect(accountRemaining(agy(FOUR), NOW)).toBe(86);
+    expect(accountRemaining(agy([...FOUR].reverse()), NOW)).toBe(86);
+    expect(accountRemaining({ ...agy(FOUR), driver: "codex" }, NOW)).toBe(2);
+  });
+
+  it("falls back to another Gemini window only when no Gemini week is reported, and to nothing without Gemini", () => {
+    expect(accountRemaining(agy(FOUR.slice(1)), NOW)).toBe(43);
+    expect(accountRemaining(agy(FOUR.slice(2)), NOW)).toBeNull();
+    const pastWeek = agyWindow("gemini-weekly", 14, { resetsAt: "2026-12-22T03:00:00.000Z" });
+    expect(accountRemaining(agy([pastWeek, ...FOUR.slice(1)]), NOW)).toBeNull();
+  });
+
+  it("decides whether a limited thread can move there by the windows that meter its model", () => {
+    const can = (windows: ReadonlyArray<object>, model: string) =>
+      nextOpenAccount([agy([]), agy(windows, "agy-2")], "antigravity", model, NOW)?.instanceId === "agy-2";
+    const claudeOut = [agyWindow("gemini-weekly", 14), agyWindow("gemini-5h", 57), agyWindow("3p-weekly", 100), agyWindow("3p-5h", 98)];
+    expect(can(claudeOut, "gemini-4-neon")).toBe(true);
+    expect(can(claudeOut, "claude-opus-5-5")).toBe(false);
+    const fiveHoursOut = [agyWindow("gemini-weekly", 14), agyWindow("gemini-5h", 100), agyWindow("3p-weekly", 10)];
+    expect(can(fiveHoursOut, "gemini-4-neon")).toBe(false);
+    expect(can(fiveHoursOut, "claude-opus-5-5")).toBe(true);
+    // An alias can run on either pool. Carbon reads its own window when there is one, else the Gemini ones.
+    expect(can(claudeOut, "antigravity-default")).toBe(false);
+    expect(can(fiveHoursOut, "gemini-4-carbon")).toBe(false);
+    expect(can([...fiveHoursOut, agyWindow("gemini-carbon-weekly", 20)], "gemini-4-carbon")).toBe(true);
+    expect(can([agyWindow("gemini-5h", 100, { resetsAt: "2026-12-22T03:00:00.000Z" })], "gemini-4-neon")).toBe(true);
+  });
+});
+
 describe("accounts of a provider", () => {
   it("numbers accounts in the saved order and leaves a single account without a number", () => {
     const entries = demo();

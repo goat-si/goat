@@ -593,8 +593,9 @@ it("shows a local secondary account's own usage limits with its account label, a
   await userEvent.click(button);
   const quotaCapsule = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"] [data-telemetry-quota]');
   await expect.poll(quotaCapsule).not.toBeNull();
-  // Secondary has 90% tightest remaining (3p-weekly 10% used); primary has 72%/76% — primary must never appear.
-  expect(quotaCapsule()?.textContent).toContain("90%");
+  // Secondary has 94% of its Gemini week left; primary has 76%, which must never appear, like the Claude and GPT windows.
+  expect(quotaCapsule()?.textContent).toContain("94%");
+  expect(quotaCapsule()?.textContent).not.toContain("90%");
   expect(quotaCapsule()?.textContent).not.toContain("76%");
   expect(quotaCapsule()?.textContent).not.toContain("72%");
   await userEvent.hover(quotaCapsule()!);
@@ -639,6 +640,8 @@ it("shows a remote peer thread's own machine account usage limits from fleetUsag
           checkedAt: "2026-12-13T12:00:00.000Z",
           windows: [
             { id: "gemini-weekly", kind: "weekly", label: "Gemini Models · Weekly", usedPercent: 10 },
+            { id: "gemini-5h", kind: "session", label: "Gemini Models · 5-hour", usedPercent: 57 },
+            { id: "3p-weekly", kind: "weekly", label: "Claude and GPT models · Weekly", usedPercent: 96 },
           ],
         },
       },
