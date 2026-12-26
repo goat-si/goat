@@ -1,6 +1,9 @@
 // What the Artifacts page says when there is nothing to list, when a machine is missing, and after an archive.
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { InfoIcon, TriangleAlertIcon } from "../../components/solar";
 import { EmptyState } from "../../components/ui/empty.tsx";
+import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../../components/ui/popover.tsx";
+import { HintTooltip } from "../../HintTooltip.tsx";
 import { useWebT } from "../../i18n/index.ts";
 import { ArtifactsIcon } from "../ArtifactIcons.tsx";
 import type { ArtifactLibrary } from "./useArtifactLibrary.ts";
@@ -12,7 +15,8 @@ function useMachineName(): (machine: MachineRef | null) => string {
   return (machine) => (machine === null ? t("artifacts.list.thisMachine") : machine.name || machine.nodeId);
 }
 
-export function LibraryEmpty({ state }: { readonly state: LibraryState }) {
+/** gaps: why something may be missing all the same. */
+export function LibraryEmpty({ state, gaps }: { readonly state: LibraryState; readonly gaps: ReactNode }) {
   const t = useWebT();
   const filtered = state.query !== "" || state.kind !== "" || state.purpose !== "" || state.project !== null || state.machine !== "";
   if (!filtered) {
@@ -20,6 +24,7 @@ export function LibraryEmpty({ state }: { readonly state: LibraryState }) {
     return (
       <div className="library-empty" data-library-empty={state.view} role="status">
         <EmptyState icon={<ArtifactsIcon size={24} />} title={everything ? t("artifacts.list.empty") : t(`artifacts.library.empty.${state.view as "opened" | "starred" | "archived"}`)} description={t(everything ? "artifacts.well.body" : `artifacts.library.empty.${state.view as "opened" | "starred" | "archived"}Body`)} />
+        {gaps}
       </div>
     );
   }
@@ -31,35 +36,81 @@ export function LibraryEmpty({ state }: { readonly state: LibraryState }) {
         {state.view === "archived" ? null : <button type="button" className="library-button" data-quiet="" onClick={() => setLibraryState({ view: "archived" })}>{t("artifacts.library.searchArchive")}</button>}
       </div>
       </EmptyState>
+      {gaps}
     </div>
   );
 }
 
-/** Machines missing from the list, and machines too old to browse in full. */
-export function LibraryNotes({ library }: { readonly library: ArtifactLibrary }) {
-  const { trouble, limited } = library;
+/** Why the list may be incomplete: machines that do not answer, are too old, or are still indexing. */
+type Gaps = Pick<ArtifactLibrary, "trouble" | "limited" | "unsearched" | "indexing">;
+
+export function hasLibraryGaps({ trouble, limited, unsearched, indexing }: Gaps): boolean {
+  return trouble.length + limited.length + unsearched.length + indexing.length > 0;
+}
+
+interface LibraryGapsProps {
+  readonly gaps: Gaps;
+  /** The machines that did not answer are being asked again. */
+  readonly retrying?: boolean;
+  readonly onRetry: () => void;
+  readonly onSearchAgain: () => void;
+}
+
+/** Each reason with the machines it is about and what helps. */
+export function LibraryGaps({ gaps, retrying = false, onRetry, onSearchAgain }: LibraryGapsProps) {
   const t = useWebT();
   const name = useMachineName();
+  const { trouble, unsearched, indexing } = gaps;
   const [first] = trouble;
-  const limitedNames = limited.filter((machine) => !trouble.some((one) => one.machine === machine)).map(name);
+  const limited = gaps.limited.filter((machine) => !trouble.some((one) => one.machine === machine));
   const names = (machines: readonly (MachineRef | null)[]) => machines.map(name).join(", ");
   return (
-    <>
+    <div className="library-gaps">
       {first ? (
-        <div className="library-note" role="status" data-library-trouble="">
-          <span>
-            {trouble.length > 1 ? t("artifacts.library.trouble.many", { count: trouble.length }) + " (" + trouble.map((one) => name(one.machine)).join(", ") + ")" : first.machine === null && first.message ? first.message : t("artifacts.library.trouble.one", { machine: name(first.machine) })}
-          </span>
-          <button type="button" className="library-link" onClick={library.retry}>{t("artifacts.offline.retry")}</button>
+        <div data-library-trouble="">
+          <p>{trouble.length > 1 ? t("artifacts.library.trouble.many", { count: trouble.length }) : first.machine === null && first.message ? first.message : t("artifacts.library.trouble.one", { machine: name(first.machine) })}</p>
+          {trouble.length > 1 ? <p className="library-gap-machines">{names(trouble.map((one) => one.machine))}</p> : null}
+          <button type="button" className="library-button" aria-disabled={retrying} onClick={retrying ? undefined : onRetry}>{t("artifacts.offline.retry")}</button>
         </div>
       ) : null}
-      {limitedNames.length > 0 ? <div className="library-note" role="note" data-library-limited=""><span>{t("artifacts.library.limited", { machines: limitedNames.join(", ") })}</span></div> : null}
-      {library.unsearched.length > 0 ? <div className="library-note" role="note" data-library-unsearched=""><span>{t("artifacts.library.unsearched", { machines: names(library.unsearched) })}</span></div> : null}
-      {library.indexing.length > 0 ? (
-        <div className="library-note" role="status" data-library-indexing="">
-          <span>{t("artifacts.library.indexing", { machines: names(library.indexing) })}</span>
-          <button type="button" className="library-link" onClick={library.searchAgain}>{t("artifacts.library.searchAgain")}</button>
+      {limited.length > 0 ? <p data-library-limited="">{t("artifacts.library.limited", { machines: names(limited) })}</p> : null}
+      {unsearched.length > 0 ? <p data-library-unsearched="">{t("artifacts.library.unsearched", { machines: names(unsearched) })}</p> : null}
+      {indexing.length > 0 ? (
+        <div data-library-indexing="">
+          <p>{t("artifacts.library.indexing", { machines: names(indexing) })}</p>
+          <button type="button" className="library-button" onClick={onSearchAgain}>{t("artifacts.library.searchAgain")}</button>
         </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** One quiet mark while the list may be incomplete, with the reasons a press away: it never takes a row from the list. */
+export function LibraryNotices({ library }: { readonly library: ArtifactLibrary }) {
+  const t = useWebT();
+  // Asking again empties the library's trouble until the machines answer. What was asked about stays shown meanwhile, so
+  // the open popover and its button do not vanish under the press.
+  const [asked, setAsked] = useState<ArtifactLibrary["trouble"]>([]);
+  const retrying = library.trouble.length === 0 && asked.length > 0 && library.reading;
+  if (asked.length > 0 && library.trouble.length === 0 && !library.reading) setAsked([]);
+  const gaps: Gaps = retrying ? { ...library, trouble: asked } : library;
+  const partial = hasLibraryGaps(gaps);
+  const label = t("artifacts.library.partial");
+  return (
+    <>
+      <span className="artifact-sr-only" role="status">{partial ? label : null}</span>
+      {partial ? (
+        <Popover>
+          <HintTooltip label={label}>
+            <PopoverTrigger className="library-icon-button library-notices" data-library-notices="" aria-label={label}>
+              {gaps.trouble.length > 0 ? <TriangleAlertIcon size={16} aria-hidden /> : <InfoIcon size={16} aria-hidden />}
+            </PopoverTrigger>
+          </HintTooltip>
+          <PopoverPopup align="start" width="md" contentGrows data-library-notices-popup="">
+            <PopoverTitle>{label}</PopoverTitle>
+            <LibraryGaps gaps={gaps} retrying={retrying} onRetry={() => { setAsked(library.trouble); library.retry(); }} onSearchAgain={library.searchAgain} />
+          </PopoverPopup>
+        </Popover>
       ) : null}
     </>
   );

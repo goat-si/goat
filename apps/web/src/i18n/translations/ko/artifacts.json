@@ -107,6 +107,7 @@
   "artifacts.library.noMatch.fewer": "조건을 줄이면 더 많이 보여요.",
   "artifacts.library.noMatch.filters": "이 조건에 맞는 아티팩트가 없어요.",
   "artifacts.library.noMatch.query": "이름에 ‘{query}’가 들어간 아티팩트가 없어요.",
+  "artifacts.library.partial": "일부 아티팩트가 빠져 있을 수 있어요",
   "artifacts.library.purpose.app": "도구",
   "artifacts.library.purpose.auto": "자동 분류",
   "artifacts.library.purpose.code": "코드",

@@ -16,6 +16,8 @@ import * as surfaces from "../../surfaces.ts";
 import { ArtifactsMode } from "../ArtifactsMode.tsx";
 import { chartPreviewBars, previewText } from "./cardPreview.ts";
 import { clearLibraryFilters, setLibraryState } from "./libraryState.ts";
+import { LibraryNotices } from "./LibraryStates.tsx";
+import type { ArtifactLibrary } from "./useArtifactLibrary.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })) as never;
@@ -197,9 +199,14 @@ describe("the Artifacts page", () => {
     await searchContents(h, "body 3");
     expect(h.rows()).toEqual(["Report 003"]);
     expect(h.count()).toBe("1");
-    expect(h.find("[data-library-indexing]")?.textContent).toContain("still being indexed");
+    // The list is there, so the reason waits behind the mark.
+    expect(document.querySelector("[data-library-indexing]")).toBeNull();
+    await h.click("[data-library-notices]");
+    const indexing = document.querySelector<HTMLElement>("[data-library-notices-popup] [data-library-indexing]");
+    expect(indexing?.textContent).toContain("still being indexed");
     const before = h.asked.filter((f) => f.type === "artifact_query").length;
-    await h.click("[data-library-indexing] button");
+    act(() => indexing!.querySelector("button")!.click());
+    await h.flush();
     expect(h.asked.filter((f) => f.type === "artifact_query").length).toBe(before + 1);
     await searchContents(h, "nowhere");
     expect(h.find("[data-library-empty]")?.textContent).toContain("No artifact contains “nowhere”.");
@@ -216,10 +223,66 @@ describe("the Artifacts page", () => {
   it("browses a host without the library from its list, and says how far that goes", async () => {
     const h = await open((store) => seedMany(store, 30), { library: false });
     expect(h.count()).toBe("30");
-    expect(h.find("[data-library-limited]")?.textContent).toContain("newest 2,000");
+    expect(document.querySelector("[data-library-limited]")).toBeNull();
+    await h.click("[data-library-notices]");
+    expect(document.querySelector("[data-library-notices-popup] [data-library-limited]")?.textContent).toContain("newest 2,000");
     await h.click('[data-library-choice="kind:html"]');
     expect(h.count()).toBe("15");
     expect(h.asked.filter((f) => ["artifact_query", "artifact_facets", "artifact_previews"].includes(String(f.type)))).toEqual([]);
+  });
+});
+
+describe("the mark for an incomplete list", () => {
+  const machine = (name: string): MachineRef => ({ nodeId: "node-" + name, name });
+  const complete: ArtifactLibrary = { rows: [], counts: null, loading: false, reading: false, hasMore: false, trouble: [], limited: [], unsearched: [], indexing: [], loadMore() {}, retry() {}, searchAgain() {} };
+
+  function show(first: ArtifactLibrary) {
+    setWebLocaleForTest("en");
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const render = (library: ArtifactLibrary) => act(() => root.render(<LibraryNotices library={library} />));
+    render(first);
+    cleanup = () => { act(() => root.unmount()); container.remove(); };
+    return { render, mark: () => container.querySelector<HTMLElement>("[data-library-notices]"), said: () => container.querySelector("[role=status]")?.textContent, popup: () => document.querySelector<HTMLElement>("[data-library-notices-popup]") };
+  }
+
+  it("shows nothing while every machine has answered in full", () => {
+    const h = show(complete);
+    expect(h.mark()).toBeNull();
+    expect(h.said()).toBe("");
+  });
+
+  it("names every machine once, and keeps the popover while the missing ones are asked again", async () => {
+    const retry = vi.fn();
+    const missing = [machine("Elm"), machine("Fjord"), machine("Grove")];
+    const partial: ArtifactLibrary = { ...complete, retry, trouble: missing.map((one) => ({ machine: one, message: "offline" })), limited: [machine("Atlas"), missing[0]!] };
+    const h = show(partial);
+    expect(h.mark()?.getAttribute("aria-label")).toBe("Some artifacts may be missing");
+    expect(h.said()).toBe("Some artifacts may be missing");
+    expect(h.popup()).toBeNull();
+    await act(async () => h.mark()!.click());
+    expect(h.popup()?.querySelector("[data-library-trouble]")?.textContent).toContain("Elm, Fjord, Grove");
+    expect(h.popup()?.querySelector("[data-library-limited]")?.textContent).toContain("on Atlas.");
+    const again = h.popup()!.querySelector<HTMLButtonElement>("[data-library-trouble] button")!;
+    await act(async () => again.click());
+    expect(retry).toHaveBeenCalledTimes(1);
+    // The library has no trouble to tell of until the machines answer.
+    h.render({ ...complete, retry, reading: true });
+    expect(h.popup()?.querySelector("[data-library-trouble]")?.textContent).toContain("Elm, Fjord, Grove");
+    expect(again.isConnected).toBe(true);
+    expect(again.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => again.click());
+    expect(retry).toHaveBeenCalledTimes(1);
+    h.render(partial);
+    expect(again.getAttribute("aria-disabled")).toBe("false");
+    await act(async () => again.click());
+    h.render({ ...complete, retry, reading: true });
+    h.render({ ...complete, retry });
+    expect(h.mark()).toBeNull();
+    // A later page on its way does not bring the answered ones back.
+    h.render({ ...complete, retry, reading: true });
+    expect(h.mark()).toBeNull();
   });
 });
 

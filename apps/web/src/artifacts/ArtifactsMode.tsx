@@ -16,6 +16,7 @@ import { useArtifactsFeed } from "./api.ts";
 import { useArtifactMachines } from "./artifactMachines.ts";
 import { LibraryBackIcon } from "./library/LibraryIcons.tsx";
 import { LibraryHead, LibraryResults } from "./library/LibraryResults.tsx";
+import { LibraryNotices } from "./library/LibraryStates.tsx";
 import { LibrarySidebar } from "./library/LibrarySidebar.tsx";
 import { LibraryTools } from "./library/LibraryTools.tsx";
 import type { LibraryRow } from "./library/libraryModel.ts";
@@ -78,7 +79,10 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
     <P.Sidebar>
       {browsing ? <LibrarySidebar state={state} counts={library.counts} machines={machines} /> : (
         <nav className="library-side" data-artifacts-sidebar="" aria-label={t("artifacts.list.aria")} onKeyDown={onSideKey}>
-          <button type="button" className="library-back" data-artifacts-back="" onClick={panel.close}><LibraryBackIcon />{t("artifacts.library.back")}</button>
+          <div className="library-side-top">
+            <button type="button" className="library-back" data-artifacts-back="" onClick={panel.close}><LibraryBackIcon /><span>{t("artifacts.library.back")}</span></button>
+            <LibraryNotices library={library} />
+          </div>
           <LibraryHead state={state} library={library} actions={actions} />
           {results}
         </nav>
@@ -98,7 +102,7 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
       ) : (
         <main className="library-page" data-artifacts-library="" aria-label={t("artifacts.list.aria")}>
           <LibraryTools state={state} />
-          <LibraryHead state={state} library={library} actions={actions} />
+          <LibraryHead state={state} library={library} actions={actions}><LibraryNotices library={library} /></LibraryHead>
           {results}
         </main>
       )}
