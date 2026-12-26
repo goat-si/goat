@@ -14,7 +14,6 @@ const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
 function fail(message: string): never {
   throw new Error(`extract-web-dist: ${message}`);
 }
-
 function take(argv: readonly string[], index: number, flag: string): string {
   const value = argv[index + 1];
   if (value === undefined || value.startsWith("--")) fail(`${flag} requires a value`);

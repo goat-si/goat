@@ -48,7 +48,6 @@ NodeTest.test("extractVerifiedWebDist verifies and extracts only regular dist en
     NodeAssert.equal(await readFile(join(output, "dist/index.html"), "utf8"), "<html>ok</html>");
   });
 });
-
 NodeTest.test("extractVerifiedWebDist rejects tar traversal and symlink entries", async () => {
   for (const entries of [
     [["../escape.txt", "0", "bad"]] as const,
