@@ -59,9 +59,28 @@ Commands run in `apps/mobile-android` on this branch (Linux, JDK 21, Android SDK
 - Before the fix: `./gradlew :app:testPreviewDebugUnitTest --tests 'si.goat.mobile.Beta33BotHistoryTest' --tests
   'si.goat.mobile.features.bots.BotsTabStabilityTest'`: 30 tests, 5 failed for the expected reasons (no `maxBytes`; a saved-page
   load on the main thread; the raw host sentence; 200 rebuilds for one burst; two identical pinned-row keys).
-- After the fix: see the update below.
+- After the fix: see "Update 2026-12-26" below.
 
 ## Open
 
 - NOT RUN: the change on a real Samsung device with the tester's chat; no crash trace was available.
 - Follow-up (host lane): forward `reason` through the client FFI so clients need not read sentences.
+
+### Update 2026-12-26: after the fix
+
+- `e334bed0e2` (fixes) and `801c418e3b` (review round 1: a host older than `maxBytes` gets the newest page asked again with
+  10, then 1 line after `payload_too_large`; a Hub refusal marked unavailable stays an Offline error).
+- Observed: `./gradlew :app:testPreviewDebugUnitTest --continue` on `e334bed0e2`: 5,983 tests, 3 failed, 30 skipped;
+  `testPreviewDebugComposeUnitTest` (one JVM per class): 727 tests, 0 failed, 1 skipped. The 3 failures:
+  `AndroidTF5AShellPushResilienceTest.and_p0_2_...` and `M3IntAndroidRound5FixesTest.issue6715Parity_...` pass when run alone
+  (time-sensitive tests during a host overload); `Wave12FGoatBotFullTest.b2_dayLabelUsesLocaleUsAndUtc` fails the same way on
+  the base `8bb2f7c8a7` (JDK 21 formats the time with a narrow no-break space; CI runs JDK 17).
+- Observed: on `801c418e3b`, `Beta33BotHistoryTest`, `BotsTabStabilityTest`, `KoreanOneWordTest` and `*Localization*`:
+  81 tests, 0 failed apart from the base's `Wave12FGoatBotFullTest` locale test.
+- Observed: `node scripts/check-native-mobile-ratchets.ts --android`: all three Android ratchets PASS (0 files at 800+ lines).
+- Review: Codex gpt-6.1-terra (high), round 1 on `e334bed0e2`: P0 none, P1 one (older hosts ignore `maxBytes`), fixed in
+  `801c418e3b`.
+- NOT RUN: `testDevDebugUnitTest` and `testProductionDebugUnitTest` (CI `ci:mobile` runs them), `assemblePreviewDebug`, and a
+  live check on the `goat-dev` emulator or a Samsung device.
+- NOT RUN: `scripts/disk-preflight.sh` passing: it reported 136 GB free but exits 1 on this Linux VM because cargo there does not
+  use kache and OpenSSL headers are missing; the Gradle-only runs above do not use either.
