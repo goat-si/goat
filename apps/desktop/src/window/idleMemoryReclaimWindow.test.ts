@@ -248,18 +248,28 @@ describe("idle memory reclaim window wiring", () => {
     assert.deepEqual(debuggerCalls, []);
   });
 
-  it("clears the web cache under a warning only when there is something to give back", async () => {
-    const { clock, probes, reclaim } = setup();
+  it("flushes renderer caches on warning even with small web cache, clears web cache when over threshold, and avoids renderers=0 / unanswered log spam", async () => {
+    const { clock, probes, lines, reclaim } = setup();
+    // With zero attached renderers, warning/critical return 0 silently with zero log spam.
+    assert.equal(await reclaim.reclaimOnMemoryPressure("warning"), 0);
+    assert.equal(await reclaim.reclaimOnMemoryPressure("critical"), 0);
+    assert.deepEqual(lines, []);
+
     const { win, contents, mainFrame, debuggerCalls } = fakeWindow();
     reclaim.attach(win as never);
     let webCacheReclaimableBytes = 1 * MiB;
     const { answer } = answering(reclaim, probes, contents, mainFrame, () => ({ ...lightSample, webCacheReclaimableBytes }));
-    assert.equal(await answer(clock, reclaim.reclaimOnMemoryPressure("warning")), 0);
-    assert.deepEqual(probes.map((probe) => probe.op), ["sample"]);
+    // Warning with low web cache still flushes renderer JS caches and counts the renderer as reclaimed.
+    assert.equal(await answer(clock, reclaim.reclaimOnMemoryPressure("warning")), 1);
+    assert.deepEqual(probes.map((probe) => probe.op), ["sample", "flush-caches"]);
+    assert.deepEqual(debuggerCalls, [], "a warning never pauses the page for a GC");
+
+    // Warning with high web cache flushes JS caches AND clears web cache.
     webCacheReclaimableBytes = 40 * MiB;
     assert.equal(await answer(clock, reclaim.reclaimOnMemoryPressure("warning")), 1);
-    assert.deepEqual(probes.map((probe) => probe.op), ["sample", "sample", "clear-web-cache"]);
+    assert.deepEqual(probes.map((probe) => probe.op), ["sample", "flush-caches", "sample", "flush-caches", "clear-web-cache"]);
     assert.deepEqual(debuggerCalls, [], "a warning never pauses the page for a GC");
+    assert.deepEqual(lines, []);
   });
 
   it("takes renderer signals and samples only from the trusted top frame of that window", async () => {

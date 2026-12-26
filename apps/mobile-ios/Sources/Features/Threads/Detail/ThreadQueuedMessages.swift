@@ -25,7 +25,7 @@ public enum ThreadQueuedMessages {
     /// A message that was on its way already keeps the row it had.
     static func messages(for entries: [OutboxMessageEntry], sent: ThreadSentMessages) -> [ThreadMessageItem] {
         rows(for: entries).map { row in
-            let message = ThreadMessageItem(
+            var message = ThreadMessageItem(
                 id: messageIDPrefix + row.id,
                 role: .user,
                 authorLabel: "You",
@@ -36,6 +36,7 @@ public enum ThreadQueuedMessages {
                 localTime: .queued(row.entry),
                 attachments: row.entry.attachments.map(ThreadMessageAttachment.init(onPhone:))
             )
+            message.quote = row.entry.quote
             return ThreadSentMessages.requestID(ofOutboxEntry: row.entry.id).map { sent.placing(message, sentAs: $0) } ?? message
         }
     }

@@ -752,6 +752,11 @@ fn attempt(engine: &BrowserEngine, sent: &TabSend) -> EngineAttempt {
         }
         TabSend::Unavailable => Some("no browser was available".to_owned()),
         TabSend::NotSent => Some("the request was not sent in time".to_owned()),
+        TabSend::Answered(ScreenTabOutcome::Unknown { reason })
+            if matches!(reason.as_str(), "navigation_failed" | "navigation_blocked") =>
+        {
+            Some("the page did not load".to_owned())
+        }
         TabSend::NoAnswer
         | TabSend::Answered(ScreenTabOutcome::Unknown { .. } | ScreenTabOutcome::Other(_)) => {
             Some("no answer; the tab may have opened".to_owned())

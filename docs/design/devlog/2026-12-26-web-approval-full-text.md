@@ -48,6 +48,12 @@ Tested with a command over 200 characters whose end matters.
 - A command longer than its box still has to be scrolled. Approve does not wait for that.
 - Notifications show the cut text without a mark. They have no answer buttons.
 
-## Merge with fix/web-answer-summary-question
+## Merges
 
-One conflict, in the imports of apps/web/src/inbox/InboxRequestCards.tsx or next to them. Keep both sides.
+- goat2 at 22a04d5533: two conflicts. The imports in apps/web/src/inbox/InboxRequestCards.tsx keep both sides. The typed answer
+  in apps/web/src/threads/thread-mode/ThreadColumn.tsx keeps the quoted message of goat2 and the check that the card shows all.
+- fix/web-answer-summary-question, on a trial merge: one conflict, the same two import lines. Both stay.
+
+## Checks
+
+- NOT RUN after the merge: the whole test folders, the web build, the packaged app, a real engine, a real second machine.

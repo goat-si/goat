@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.dismissKeyboardOnChatTouch
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.quotes.quoteHighlight
 import si.goat.mobile.features.threads.detail.JumpToBottomPill
 import si.goat.mobile.features.threads.detail.ThreadFeedEndFollow
 import si.goat.mobile.features.threads.detail.ThreadOlderHistory
@@ -76,7 +77,7 @@ internal fun GoatBotTranscript(
     onRetryMessage: (String) -> Unit,
     onEditMessage: (String) -> Unit,
     onDiscardMessage: (String) -> Unit,
-    onQuoteMessage: ((String) -> Unit)? = null,
+    quotes: GoatBotQuoteActions? = null,
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
     onRecordVisit: (Long) -> Unit,
@@ -317,7 +318,7 @@ internal fun GoatBotTranscript(
                         onAnswer = wrappedAnswer, onAnswerFreeform = wrappedAnswerFreeform,
                         onRespond = onRespond, onResolve = onResolve,
                         onRetryMessage = onRetryMessage, onEditMessage = onEditMessage, onDiscardMessage = onDiscardMessage,
-                        onQuoteMessage = onQuoteMessage, onCopyFeedback = onCopyFeedback, onActionError = onActionError,
+                        quotes = quotes, onCopyFeedback = onCopyFeedback, onActionError = onActionError,
                     )
                 }
             }
@@ -336,7 +337,7 @@ internal fun GoatBotTranscript(
                                         else anchor.openKeepingTop(grownPx) { longReplies.setOpen(row.entry.id, true) }
                                     }
                                 }
-                                Column(modifier = Modifier.fillMaxWidth().padding(top = row.position.gapAbove)) {
+                                Column(modifier = Modifier.fillMaxWidth().padding(top = row.position.gapAbove).quoteHighlight(row.entry.id)) {
                                     if (stepsMark != null) {
                                         GoatBotStepsAbove(
                                             mark = stepsMark,
@@ -351,7 +352,7 @@ internal fun GoatBotTranscript(
                                         onAnswer = wrappedAnswer, onAnswerFreeform = wrappedAnswerFreeform,
                                         onRespond = onRespond, onResolve = onResolve,
                                         onRetryMessage = onRetryMessage, onEditMessage = onEditMessage, onDiscardMessage = onDiscardMessage,
-                                        onQuoteMessage = onQuoteMessage, onCopyFeedback = onCopyFeedback, onActionError = onActionError,
+                                        quotes = quotes, onCopyFeedback = onCopyFeedback, onActionError = onActionError,
                                         replyFold = replyFold,
                                         isFound = focusedFindMatch?.entryId == row.entry.id, onReadGap = onRefresh,
                                     )
@@ -467,7 +468,7 @@ private fun GoatBotStreamingTailRow(
     onRetryMessage: (String) -> Unit,
     onEditMessage: (String) -> Unit,
     onDiscardMessage: (String) -> Unit,
-    onQuoteMessage: ((String) -> Unit)? = null,
+    quotes: GoatBotQuoteActions? = null,
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
 ) {
@@ -489,7 +490,7 @@ private fun GoatBotStreamingTailRow(
             onAnswer = onAnswer, onAnswerFreeform = onAnswerFreeform,
             onRespond = onRespond, onResolve = onResolve,
             onRetryMessage = onRetryMessage, onEditMessage = onEditMessage, onDiscardMessage = onDiscardMessage,
-            onQuoteMessage = onQuoteMessage, onCopyFeedback = onCopyFeedback, onActionError = onActionError,
+            quotes = quotes, onCopyFeedback = onCopyFeedback, onActionError = onActionError,
         )
     }
 }

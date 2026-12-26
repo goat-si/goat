@@ -781,6 +781,7 @@ async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -885,6 +886,7 @@ async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();

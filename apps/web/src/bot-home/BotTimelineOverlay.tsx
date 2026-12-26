@@ -3,7 +3,7 @@
 // unread divider) and to each table (Copy table), and React portals render into them. The list virtualizes, so a
 // MutationObserver places slots again as rows mount; slots are removed when the bot chat unmounts.
 import { useEffect, useLayoutEffect, useState } from "react";
-import { createPortal, flushSync } from "react-dom";
+import { createPortal } from "react-dom";
 import { answerFor, botBubbleHasLiveVisual, isLongBotBubble, tableToTsv, type BotAnswer } from "./botChatText.ts";
 import { scrolledToBottom } from "./botChatUnread.ts";
 import { useCopyFeedback, writeClipboardText, type CopyState } from "./useCopyFeedback.ts";
@@ -316,29 +316,34 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
   useLayoutEffect(() => {
     if (!root) return;
     let disposed = false;
-    // Rows paint once with their slots and fold state: the first pass runs before paint (layout effect), and later
-    // passes run from the observer's microtask, still before the browser paints the rows that triggered them. No row
-    // is measured (speaker gaps and bubble groups come from data: timeline/botChatRhythm.ts).
-    const scan = (sync: boolean) => {
+    let scheduled = false;
+    let frame = 0;
+    // The first pass runs before paint (layout effect); subsequent DOM mutations (e.g. streamed words) coalesce
+    // into a single animation frame without synchronous flushSync calls.
+    const scan = () => {
       if (disposed) return;
       const next = placeSlots(root, threadId, answers, dividerKey, latestReadUserMessageId, foldOverrides, findQuery, foldLong);
       // The slots this pass placed are not new rows.
       observer.takeRecords();
       const nextScroller = root.querySelector<HTMLElement>(SCROLLER);
-      const apply = () => {
-        setSlots((prev) => (sameSlots(prev, next) ? prev : next));
-        setScroller(nextScroller);
-      };
-      // Outside React's commit the portals would otherwise fill a frame later (an unread divider would push rows down);
-      // an unchanged pass returns the previous state, so the sync render does no work.
-      if (sync) flushSync(apply);
-      else apply();
+      setSlots((prev) => (sameSlots(prev, next) ? prev : next));
+      setScroller((prev) => (prev === nextScroller ? prev : nextScroller));
+    };
+    const scheduleScan = () => {
+      if (disposed || scheduled) return;
+      scheduled = true;
+      const id = requestAnimationFrame(() => {
+        scheduled = false;
+        frame = 0;
+        scan();
+      });
+      if (scheduled) frame = id;
     };
     const observer = new MutationObserver((records) => {
       if (records.every((record) => insideSlot(record.target))) return;
-      scan(true);
+      scheduleScan();
     });
-    scan(false);
+    scan();
     const onBeforeMatch = (event: Event) => {
       const target = event.target instanceof Element ? event.target : null;
       const row = target?.closest<HTMLElement>(ANSWER_ROW);
@@ -358,6 +363,9 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
     observer.observe(root, { childList: true, subtree: true });
     return () => {
       disposed = true;
+      if (scheduled && frame !== 0) cancelAnimationFrame(frame);
+      scheduled = false;
+      frame = 0;
       root.removeEventListener("beforematch", onBeforeMatch, true);
       observer.disconnect();
     };

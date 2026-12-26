@@ -442,7 +442,7 @@ extension ThreadDetailViewModel {
                 editingQueuedEntry = nil
                 let stashed = stashedDraftBeforeQueuedEdit
                 stashedDraftBeforeQueuedEdit = nil
-                if draftText == queuedEditText(editing.text) {
+                if draftText == queuedEditText(editing.quotedText.body) {
                     draftText = stashed ?? ""
                 }
             }
@@ -630,6 +630,7 @@ extension ThreadDetailViewModel {
     func restoreFailedDraft(
         rawDraft: String,
         attachments: [ComposerAttachmentItem],
+        quote: GoatQuotedMessage?,
         error: any Error
     ) {
         sendErrorMessage = error.localizedDescription
@@ -641,9 +642,14 @@ extension ThreadDetailViewModel {
             persistDraft()
         }
         if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Nothing new was written, so the message comes back as it was, with its own quote.
             draftText = rawDraft
+            composerQuote = quote
         } else {
-            draftText = "\(rawDraft)\n\(draftText)"
+            // The newer words keep the quote chosen for them. Another one stays above the words it was sent with.
+            let isOther = composerQuote != nil && composerQuote != quote
+            draftText = "\(isOther ? quote?.fallbackText(rawDraft) ?? rawDraft : rawDraft)\n\(draftText)"
+            if composerQuote == nil { composerQuote = quote }
         }
         if stagedAttachments.isEmpty {
             stagedAttachments = attachments

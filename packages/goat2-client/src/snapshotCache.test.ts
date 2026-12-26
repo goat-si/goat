@@ -2,6 +2,7 @@ import type { ThreadCard } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
 import type { StoragePort } from "./ports.ts";
 import {
+  CACHE_THREADS_MAX,
   SNAPSHOT_CACHE_LAZY_MS,
   addCardWatcher,
   buildSnapshotCachePayload,
@@ -9,6 +10,7 @@ import {
   markCardWatchers,
   shouldWakeAllCardWatchers,
   stageCardWrite,
+  utf8ByteLength,
   type CardWatchChanges,
   type CardWatchClock,
   type CardWatchPorts,
@@ -115,13 +117,14 @@ describe("createSnapshotCacheStore", () => {
     const mem = memoryStorage();
     let builds = 0;
     const store = createSnapshotCacheStore<number, number, number>({ key: "k", debounceMs: 10, storage: () => mem.port, timers: ports });
-    for (let n = 0; n < 600; n++) {
+    const steps = (SNAPSHOT_CACHE_LAZY_MS * 2) / 100;
+    for (let n = 0; n < steps; n++) {
       store.saveLazily(() => { builds++; return n; });
       advance(100);
     }
     expect(builds).toBe(2);
     expect(mem.writes).toHaveLength(2);
-    expect(store.load()).toBe(599);
+    expect(store.load()).toBe(steps - 1);
   });
 
   it("keeps the stored copy when a lazy save has nothing whole to write, and holds no timer after it", () => {
@@ -375,5 +378,69 @@ describe("shouldWakeAllCardWatchers", () => {
 
   it("leaves a published card draft to the wakes its cards already made", () => {
     expect(shouldWakeAllCardWatchers(snap, { ...snap, state: { ...state, cards: {} } }, true)).toBe(false);
+  });
+});
+
+describe("snapshot cache size cap, dirty-skip, and lazy cadence (P0-1)", () => {
+  it("uses 120s lazy save cadence and caps cached threads to at most 2", () => {
+    expect(SNAPSHOT_CACHE_LAZY_MS).toBe(120_000);
+    expect(CACHE_THREADS_MAX).toBe(2);
+  });
+
+  it("dirty-skips identical writes in createSnapshotCacheStore and re-writes after clear or change", () => {
+    const { ports } = fakePorts();
+    const mem = memoryStorage();
+    const store = createSnapshotCacheStore<{ n: number }, number, number>({
+      key: "k",
+      debounceMs: 0,
+      storage: () => mem.port,
+      timers: ports,
+    });
+    store.save({ n: 1 });
+    expect(mem.writes).toEqual(["k"]);
+    store.save({ n: 1 });
+    expect(mem.writes).toEqual(["k"]);
+    store.save({ n: 2 });
+    expect(mem.writes).toEqual(["k", "k"]);
+    // A fresh store loading the same payload skips writing the identical copy back.
+    const reloaded = createSnapshotCacheStore<{ n: number }, number, number>({
+      key: "k",
+      debounceMs: 0,
+      storage: () => mem.port,
+      timers: ports,
+    });
+    expect(reloaded.load()).toEqual({ n: 2 });
+    reloaded.save({ n: 2 });
+    expect(mem.writes).toEqual(["k", "k"]);
+    // clear() resets the digest so writing the same value again succeeds.
+    reloaded.clear();
+    reloaded.save({ n: 2 });
+    expect(mem.writes).toEqual(["k", "k", "k"]);
+  });
+
+  it("caps snapshot payload UTF-8 size <= 256 KB without mutating kept lines and keeps foldedTurns/replayRules consistent", () => {
+    const cards = {
+      a: tc("a", "2026-01-01"),
+      b: tc("b", "2026-01-02"),
+      c: tc("c", "2026-01-03"),
+    };
+    const bigBlob = "x".repeat(40_000);
+    const keepLine = { seq: 10, type: "assistant_message", text: "clean tail" };
+    const heavyLine = { seq: 5, type: "dynamic_tool", output: bigBlob };
+    const threads = {
+      a: { threadId: "a", lines: Array.from({ length: 10 }, (_, i) => ({ seq: i + 1, text: "y".repeat(20_000) })), replayRule: 1 },
+      b: { threadId: "b", lines: [heavyLine, keepLine], replayRule: 2, foldedTurns: [{ turnIndex: 0, runId: "r0", fromSeq: 1, toSeq: 4, omittedItems: 1, omittedBytes: 10 }] },
+      c: { threadId: "c", lines: Array.from({ length: 12 }, (_, i) => ({ seq: i + 1, text: "z".repeat(25_000) })), replayRule: 3 },
+    };
+    const { payload } = buildSnapshotCachePayload({ cards, bots: {}, threads }, { cards: 200, threads: CACHE_THREADS_MAX, lines: 60 });
+    const bytes = utf8ByteLength(JSON.stringify(payload));
+    expect(bytes).toBeLessThanOrEqual(256 * 1024);
+    expect(Object.keys(payload.lines).length).toBeLessThanOrEqual(2);
+    // Kept line must NOT be mutated or truncated; oversized heavyLine must be shed cleanly.
+    expect(payload.lines.b).toEqual([keepLine]);
+    expect(heavyLine.output).toBe(bigBlob);
+    // Every key in replayRules/foldedTurns matches a kept thread in payload.lines.
+    for (const id of Object.keys(payload.replayRules)) expect(payload.lines[id]).toBeDefined();
+    for (const id of Object.keys(payload.foldedTurns)) expect(payload.lines[id]).toBeDefined();
   });
 });

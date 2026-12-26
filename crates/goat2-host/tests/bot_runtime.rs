@@ -201,6 +201,7 @@ async fn say(t: &T, id: &ThreadId, key: &str, text: &str) {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -227,6 +228,7 @@ async fn say_default(t: &T, id: &ThreadId, key: &str, text: &str) {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     });
     t.host.command(frame).await.unwrap();
 }
@@ -3197,6 +3199,452 @@ async fn a_bot_question_card_survives_a_restart_and_its_answer_wakes_the_bot() {
     })
     .await;
     assert!(t.host.store().card(&id).unwrap().needs_you.is_none());
+}
+
+/// An agent's question that is only its summary has no question id. Released phones answer it under
+/// the request's id and send no text (GoatBotQuestionModels.swift, ThreadPendingRequestModels.kt).
+/// The asking thread, the thread log and the decision history all get the person's words.
+#[tokio::test]
+async fn an_answer_to_a_question_without_questions_reaches_the_agent_as_words() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "so-1", "name the build").await;
+    let own_id = "<request id>";
+    let cases = [
+        // (key, answers, text, what everybody reads)
+        ("one", serde_json::json!({own_id: "Canary"}), None, "Canary"),
+        (
+            "several",
+            serde_json::json!({own_id: ["Canary", "Nightly"]}),
+            None,
+            "Canary, Nightly",
+        ),
+        (
+            "nested",
+            serde_json::json!({own_id: {"answers": ["Edge"]}}),
+            None,
+            "Edge",
+        ),
+        (
+            "two-ids",
+            serde_json::json!({"a": "Canary", "b": " ", "c": "Edge"}),
+            None,
+            "a: Canary, c: Edge",
+        ),
+        // One key is the request's own: it is no name.
+        (
+            "one-with-words",
+            serde_json::json!({own_id: "Canary", "b": null}),
+            None,
+            "Canary",
+        ),
+        (
+            "blank-text",
+            serde_json::json!({own_id: "Canary"}),
+            Some("  "),
+            "Canary",
+        ),
+        // Phones that send both send the same words: they are read once.
+        (
+            "both",
+            serde_json::json!({own_id: "Canary"}),
+            Some("Canary"),
+            "Canary",
+        ),
+        // Text stays first.
+        (
+            "text",
+            serde_json::json!({own_id: "Canary"}),
+            Some("Canary, please"),
+            "Canary, please",
+        ),
+    ];
+    for (key, answers, text, words) in cases {
+        eventually("running", || running(&t, &id)).await;
+        let me = caller(&t, &id).await;
+        let summary = format!("What should it be called ({key})?");
+        let mut ask = ask_args(&summary, None);
+        ask.kind = goat2_host::api::AskKind::Question;
+        ask.options = Vec::new();
+        let request_id = match t.host.mcp().request_ask(&me, ask).await {
+            SurfaceResult::NeedsHuman { handoff, .. } => handoff.handoff_id,
+            other => panic!("{other:?}"),
+        };
+        let answers = answers
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.replace(own_id, &request_id), v.clone()))
+            .collect();
+        t.host
+            .command(ClientFrame::ResolveRequest {
+                machine: None,
+                req_id: "r".into(),
+                client_request_id: format!("so-answer-{key}"),
+                thread_id: id.clone(),
+                request_id: goat2_contracts::RequestId::new(request_id.clone()),
+                outcome: goat2_contracts::RequestOutcome::Answered,
+                text: text.map(Into::into),
+                answers: Some(answers),
+                option_id: None,
+            })
+            .await
+            .unwrap();
+        t.fake.finish_turn(&id, "asked");
+        let told = format!(
+            "Decision answered: {summary}\nDecision id: pending:{id}:{request_id}\nAnswer: {words}\nAnswered by: the person"
+        );
+        eventually(&format!("the bot is told {told:?}"), || {
+            t.fake.turn_texts(&id).iter().any(|x| x.contains(&told))
+        })
+        .await;
+        let logged = t
+            .host
+            .store()
+            .read_after(&id, 0)
+            .unwrap()
+            .into_iter()
+            .find_map(|l| match l.event {
+                LogEvent::RequestResolved(r) if r.request_id.as_str() == request_id => Some(r),
+                _ => None,
+            })
+            .expect("resolved");
+        assert_eq!(logged.text.as_deref(), Some(words), "{key}: the thread log");
+        let card = t.host.store().card(&id).unwrap();
+        let history = goat2_host::bot::decisions::closed(&t.host, &card).unwrap();
+        let item = history.iter().find(|i| i.title == summary).unwrap();
+        // No released client sends different words in the two. The history then keeps both.
+        let shown = if key == "text" {
+            "Canary\n- note: Canary, please"
+        } else {
+            words
+        };
+        assert_eq!(item.answer.as_deref(), Some(shown), "{key}: the history");
+    }
+}
+
+/// A parent agent answers its worker's question that is only its summary with decision.answer. The
+/// worker, the thread log and the decision history get the answer, and the reason as a note.
+#[tokio::test]
+async fn a_parents_answer_to_a_question_without_questions_brings_the_words_and_the_reason() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "pa-1", "name the build").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Name the build").await;
+    let cases = [
+        // (key, answer, reason, what everybody reads)
+        (
+            "reason",
+            serde_json::json!({"name": "Canary"}),
+            "It is the first one",
+            "Canary\n- note: It is the first one",
+        ),
+        (
+            "several",
+            serde_json::json!({"name": ["Canary", "Nightly"]}),
+            "Both are free",
+            "Canary, Nightly\n- note: Both are free",
+        ),
+        // An agent is given no question id and no type of value here.
+        (
+            "number",
+            serde_json::json!({"retries": 7}),
+            "The link is slow",
+            "7\n- note: The link is slow",
+        ),
+        (
+            "names",
+            serde_json::json!({"channel": "beta", "signed": true, "version": 2, "other": null}),
+            "As last time",
+            "channel: beta, signed: true, version: 2\n- note: As last time",
+        ),
+        (
+            "object",
+            serde_json::json!({"size": {"height": 2, "width": 1}}),
+            "It fits",
+            "{\"height\":2,\"width\":1}\n- note: It fits",
+        ),
+        // The tool refuses a blank reason. A caller inside the host may have none.
+        (
+            "no-reason",
+            serde_json::json!({"name": "Canary"}),
+            "",
+            "Canary",
+        ),
+        // Without words the reason is all there is.
+        (
+            "no-words",
+            serde_json::json!({"name": " "}),
+            "Ask the person",
+            "Ask the person",
+        ),
+    ];
+    for (key, answers, reason, words) in cases {
+        eventually("worker running", || running(&t, &worker)).await;
+        let wme = caller(&t, &worker).await;
+        let summary = format!("What should it be called ({key})?");
+        let mut ask = ask_args(&summary, None);
+        ask.kind = goat2_host::api::AskKind::Question;
+        ask.options = Vec::new();
+        let request_id = match t.host.mcp().request_ask(&wme, ask).await {
+            SurfaceResult::NeedsHuman { handoff, .. } => handoff.handoff_id,
+            other => panic!("{other:?}"),
+        };
+        let item_id = format!("pending:{worker}:{request_id}");
+        let done = t
+            .host
+            .mcp()
+            .decision_answer(
+                &me,
+                goat2_contracts::DecisionAnswerInput {
+                    id: item_id.clone(),
+                    host: None,
+                    option_id: None,
+                    text: None,
+                    answers: Some(answers.as_object().unwrap().clone()),
+                    decision: None,
+                    reason: reason.into(),
+                },
+            )
+            .await;
+        assert!(done.is_ok(), "{key}: {done:?}");
+        t.fake.finish_turn(&worker, "asked");
+        let told = format!(
+            "Decision answered: {summary}\nDecision id: {item_id}\nAnswer: {words}\nAnswered by: GOAT"
+        );
+        eventually(&format!("the worker is told {told:?}"), || {
+            t.fake.turn_texts(&worker).iter().any(|x| x.contains(&told))
+        })
+        .await;
+        let card = t.host.store().card(&worker).unwrap();
+        let history = goat2_host::bot::decisions::closed(&t.host, &card).unwrap();
+        let item = history.iter().find(|i| i.id == item_id).unwrap();
+        assert_eq!(item.answer.as_deref(), Some(words), "{key}: the history");
+        let logged = t
+            .host
+            .store()
+            .read_after(&worker, 0)
+            .unwrap()
+            .into_iter()
+            .find_map(|l| match l.event {
+                LogEvent::RequestResolved(r) if r.request_id.as_str() == request_id => Some(r),
+                _ => None,
+            })
+            .expect("resolved");
+        assert_eq!(logged.text.as_deref(), Some(words), "{key}: the thread log");
+    }
+}
+
+/// The same answer to a question that let the agent work on is steered into the running turn.
+#[tokio::test]
+async fn an_answer_to_an_async_question_without_questions_is_steered_as_words() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "sa-1", "name the build").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let mut ask = ask_args("What should it be called?", None);
+    ask.kind = goat2_host::api::AskKind::Question;
+    ask.options = Vec::new();
+    ask.non_blocking = Some(true);
+    let asked = t.host.mcp().request_ask(&me, ask).await;
+    assert!(matches!(asked, SurfaceResult::Ok { .. }), "{asked:?}");
+    let request_id = t.host.store().fold(&id).unwrap().open_requests[0]
+        .request_id
+        .clone();
+    command(
+        &t,
+        serde_json::json!({
+            "type": "resolve_request", "reqId": "r", "clientRequestId": "sa-answer",
+            "threadId": id, "requestId": request_id, "outcome": "answered",
+            "answers": {request_id.as_str(): "Canary"},
+        }),
+    )
+    .await
+    .unwrap();
+    eventually("the running turn is told the words", || {
+        t.fake.calls().iter().any(|c| {
+            matches!(c, FakeCall::Steer { thread_id, texts, .. }
+                if thread_id == &id
+                    && texts.iter().any(|x| x.contains("Answer: Canary\nAnswered by: the person")))
+        })
+    })
+    .await;
+    assert!(running(&t, &id));
+}
+
+async fn ask_question(t: &T, who: &Caller, summary: &str, with_questions: bool) -> String {
+    let mut ask = ask_args(summary, None);
+    ask.kind = goat2_host::api::AskKind::Question;
+    ask.options = Vec::new();
+    if with_questions {
+        ask.questions = vec![question("scope", &["Unit tests", "E2E tests"])];
+    }
+    match t.host.mcp().request_ask(who, ask).await {
+        SurfaceResult::NeedsHuman { handoff, .. } => handoff.handoff_id,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// An answer as a released phone sends it: answers alone, no text.
+async fn answer_as_a_phone(
+    t: &T,
+    id: &ThreadId,
+    request: &str,
+    key: &str,
+    answers: serde_json::Value,
+) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
+    command(
+        t,
+        serde_json::json!({
+            "type": "resolve_request", "reqId": "r", "clientRequestId": key, "threadId": id,
+            "requestId": request, "outcome": "answered", "answers": answers,
+        }),
+    )
+    .await
+}
+
+async fn answer_as_a_parent(
+    t: &T,
+    me: &Caller,
+    id: String,
+    answers: serde_json::Value,
+    reason: &str,
+) {
+    let done = t
+        .host
+        .mcp()
+        .decision_answer(
+            me,
+            goat2_contracts::DecisionAnswerInput {
+                id,
+                host: None,
+                option_id: None,
+                text: None,
+                answers: Some(answers.as_object().unwrap().clone()),
+                decision: None,
+                reason: reason.into(),
+            },
+        )
+        .await;
+    assert!(done.is_ok(), "{done:?}");
+}
+
+fn logged_answer_text(t: &T, id: &ThreadId, request: &str) -> Option<String> {
+    t.host
+        .store()
+        .read_after(id, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|l| match l.event {
+            LogEvent::RequestResolved(r) if r.request_id.as_str() == request => Some(r),
+            _ => None,
+        })
+        .expect("resolved")
+        .text
+}
+
+/// A question with questions keeps its own form: its answer is not repeated as a note.
+#[tokio::test]
+async fn an_answer_to_named_questions_is_not_repeated_as_a_note() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "pq-1", "fix the tests").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let request = ask_question(&t, &me, "How should I fix them?", true).await;
+    let answers = serde_json::json!({"scope": "Unit tests"});
+    answer_as_a_phone(&t, &id, &request, "pq-answer", answers)
+        .await
+        .unwrap();
+    t.fake.finish_turn(&id, "asked");
+    let told = "Answer:\n- Which scope?: Unit tests\nAnswered by: the person";
+    eventually("the bot is told exactly this", || {
+        t.fake.turn_texts(&id).iter().any(|x| x.contains(told))
+    })
+    .await;
+    assert_eq!(logged_answer_text(&t, &id, &request), None);
+}
+
+/// A parent's answer to a question with questions: its reason stays the only note.
+#[tokio::test]
+async fn a_parents_answer_to_named_questions_keeps_one_note() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "pn-1", "fix the tests").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Fix the tests").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    let wme = caller(&t, &worker).await;
+    let request = ask_question(&t, &wme, "How should I fix them?", true).await;
+    let answers = serde_json::json!({"scope": "Unit tests"});
+    let item = format!("pending:{worker}:{request}");
+    answer_as_a_parent(&t, &me, item, answers, "Faster").await;
+    t.fake.finish_turn(&worker, "asked");
+    let told = "Answer:\n- Which scope?: Unit tests\n- note: Faster\nAnswered by: GOAT";
+    eventually("the worker is told exactly this", || {
+        t.fake.turn_texts(&worker).iter().any(|x| x.contains(told))
+    })
+    .await;
+    assert_eq!(
+        logged_answer_text(&t, &worker, &request).as_deref(),
+        Some("Faster")
+    );
+}
+
+/// After a restart the asking thread gets the words once, and a second answer is refused.
+#[tokio::test]
+async fn after_a_restart_an_answer_without_questions_arrives_once() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "rs-1", "name the build").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let request = ask_question(&t, &me, "What should it be called?", false).await;
+    let t = reopen(t).await;
+    let first = serde_json::json!({request.as_str(): "Canary"});
+    answer_as_a_phone(&t, &id, &request, "rs-first", first)
+        .await
+        .unwrap();
+    let second = serde_json::json!({request.as_str(): "Nightly"});
+    let refused = answer_as_a_phone(&t, &id, &request, "rs-second", second).await;
+    assert!(refused.is_err(), "{refused:?}");
+    let told = "Answer: Canary\nAnswered by: the person";
+    eventually("the bot is told the words", || {
+        t.fake.turn_texts(&id).iter().any(|x| x.contains(told))
+    })
+    .await;
+    let texts = t.fake.turn_texts(&id);
+    assert_eq!(texts.iter().filter(|x| x.contains(told)).count(), 1);
+    assert!(!texts.iter().any(|x| x.contains("Nightly")));
+}
+
+/// Words now stand in the log line twice (text and answers), so about 32 KB fit. More is refused before anything is
+/// recorded, and the question stays open for a shorter answer.
+#[tokio::test]
+async fn too_long_an_answer_is_refused_and_the_question_stays_open() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "tl-1", "name the build").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let request = ask_question(&t, &me, "What should it be called?", false).await;
+    let long = serde_json::json!({request.as_str(): "x".repeat(40 * 1024)});
+    let refused = answer_as_a_phone(&t, &id, &request, "tl-long", long).await;
+    assert!(refused.is_err(), "{refused:?}");
+    let open = t.host.store().fold(&id).unwrap().open_requests;
+    assert!(open.iter().any(|r| r.request_id.as_str() == request));
+    let short = serde_json::json!({request.as_str(): "Canary"});
+    answer_as_a_phone(&t, &id, &request, "tl-short", short)
+        .await
+        .unwrap();
+    assert_eq!(
+        logged_answer_text(&t, &id, &request).as_deref(),
+        Some("Canary")
+    );
 }
 
 #[tokio::test]

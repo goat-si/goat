@@ -463,6 +463,12 @@ impl CuaAppEngine {
             ));
         }
         self.refuse_window_yield(Some(window_id))?;
+        let bound = Self::bound_key(ctx)
+            .and_then(|key| inner.bound.get(&key))
+            .ok_or_else(super::errors_redaction::not_bound)?;
+        inner
+            .foreign
+            .check(&ctx.thread, bound, "type_secret", args_map)?;
         let app_key_str = bundle_id.clone().unwrap_or_else(|| app.clone());
         self.approved(inner, ctx, &app_key_str).await?;
         if let Some(key) = Self::bound_key(ctx) {
@@ -484,6 +490,9 @@ impl CuaAppEngine {
                 ));
             }
         }
+        inner
+            .foreign
+            .note_input(pid, foreign_input::InputSource::Thread(ctx.thread.clone()));
         for bound in inner.bound.values_mut().filter(|b| b.pid == pid) {
             bound.frames_outdated = true;
         }

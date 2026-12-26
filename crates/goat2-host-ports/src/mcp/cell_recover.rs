@@ -418,6 +418,7 @@ impl CellRecovery {
                     action: ex.action.or(recovered.action),
                     action_count: ex.action_count.or(recovered.action_count),
                     duration_ms: ex.duration_ms.or(recovered.duration_ms),
+                    waited_ms: ex.waited_ms.or(recovered.waited_ms),
                     steps: ex.steps.or(recovered.steps),
                     calls: recovered.calls.or(ex.calls),
                     targets: ex.targets.or(recovered.targets),
@@ -652,6 +653,7 @@ mod tests {
                 action: Some("open".into()),
                 action_count: Some(2u64.into()),
                 duration_ms: Some(150u64.into()),
+                waited_ms: None,
                 steps: Some(vec!["openTab".into(), "observe".into()]),
                 targets: Some(vec![ScreenTargetLabel {
                     kind: "tab".into(),

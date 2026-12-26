@@ -350,6 +350,8 @@ export function deriveTurnFolds(input: {
   openRequestIds?: ReadonlySet<string> | undefined;
   /** Request ids a person answered in the log, keyed like `openRequestIds` (#6296). */
   answeredRequestIds?: ReadonlySet<string> | undefined;
+  /** Failed tool entry ids superseded by a later success of the same tool in the same turn. */
+  supersededFailedToolEntryIds?: ReadonlySet<string> | undefined;
 }): ReadonlyMap<string, TurnFold> {
   const interruptedRunIds = new Set<RunId>();
   const promptIndexByRunId = new Map<RunId, number>();
@@ -514,7 +516,8 @@ export function deriveTurnFolds(input: {
       const isFoldableTrailingActivity =
         entry.kind === "work" &&
         entry.entry.toolLifecycleStatus !== "inProgress" &&
-        !workEntryDisplayIndicatesToolFailure(entry.entry);
+        (!workEntryDisplayIndicatesToolFailure(entry.entry) ||
+          (input.supersededFailedToolEntryIds?.has(entry.id) ?? false));
       if (!isCompaction && index > terminalEntryIndex && !isFoldableTrailingActivity) {
         continue;
       }

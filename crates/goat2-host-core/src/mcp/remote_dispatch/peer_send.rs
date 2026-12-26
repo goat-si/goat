@@ -373,6 +373,7 @@ pub(super) async fn handle_remote_send(
     text: String,
     mode: Option<InputMode>,
     client_request_id: Option<String>,
+    inside_origin: bool,
     access: Option<&PeerAccess>,
     files: AgentFiles,
 ) -> SurfaceResult {
@@ -529,6 +530,18 @@ pub(super) async fn handle_remote_send(
             )
         }),
         model_override: None,
+        quoted_message: None,
+    };
+    // Only the thread's own launcher, on a machine that may drive threads here, vouches for its
+    // message. Set before the input can start a run, and taken back when it is refused.
+    let vouched = inside_origin
+        && launcher
+        && access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads));
+    let input_key = input.client_request_id.clone();
+    let dispatch = host.inner.mesh.remote_dispatch();
+    let vouch = |vouched| {
+        let mut state = dispatch.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.vouched_sends.set(&card.id, &input_key, vouched);
     };
     // Where to look for this input's line afterwards (`baselineSeq`).
     let before_send = host.inner.store.card(&card.id).map_or(0, |c| c.applied_seq);
@@ -536,15 +549,19 @@ pub(super) async fn handle_remote_send(
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return refused;
     }
-    match crate::mcp::agent_attachments::deliver(
+    vouch(vouched);
+    let delivered = crate::mcp::agent_attachments::deliver(
         host,
         &card.id,
         input,
         files.attachments,
         crate::mcp::agent_attachments::Delivery::InputWithCeiling(effective_ceiling),
     )
-    .await
-    {
+    .await;
+    if delivered.is_err() {
+        vouch(false);
+    }
+    match delivered {
         Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => refusal,
         Ok(InputAck {
             input_id, run_id, ..

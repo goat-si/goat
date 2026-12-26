@@ -290,6 +290,7 @@
   "settings.routines.team.subtitle": "依存ステージ、並列制限、ゼロトークン事前チェックで複数ボットを連携させます。",
   "settings.routines.team.title": "チームルーティン",
   "settings.routines.team.unavailable": "このホストではチームルーティン一覧を利用できません。",
+  "settings.routines.team.validationBotUnavailable": "ステップのボットが現在利用できません。別のボットを選ぶか、戻るまでお待ちください。",
   "settings.routines.team.validationCycle": "ステップ依存に循環を含めることはできません。",
   "settings.routines.team.validationDuplicateStep": "ステップ ID は一意である必要があります。",
   "settings.routines.team.validationNameRequired": "チームルーティン名を入力してください。",

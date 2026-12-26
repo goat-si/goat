@@ -26,6 +26,7 @@ import { markdownProseDirection, textDirection } from "../textDirection";
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
 import { ApprovalIncompleteNote } from "../requests/ApprovalIncompleteNote.tsx";
+import { unlessChanged, useKeptText } from "../ui-state/keptText.ts";
 import { CodeCellApprovalContext } from "../requests/CodeCellApprovalContext.tsx";
 import { McpApprovalSummaryLine } from "../requests/McpApprovalSummaryLine.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -52,6 +53,7 @@ import {
   type Goat2DockRequests,
 } from "../dock/requests.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { inboxAnswerPlace } from "./answerPlace.ts";
 import { OptionRadio } from "./InboxDecisionCard";
 import { InboxInlineCardSkeleton, humanizeInboxReason } from "./InboxStates";
 import { decisionAge, type WebTranslate } from "./inboxModel";
@@ -348,6 +350,8 @@ export function HandoffCardBody({
   );
 }
 
+const NO_ANSWERS: Record<string, PendingUserInputDraftAnswer> = {};
+
 export function QuestionCardBody({
   item,
   requestId: reqId,
@@ -360,7 +364,7 @@ export function QuestionCardBody({
   nowMs,
   disabled,
   submitting,
-  onSubmitBody,
+  onSubmitBody: sendBody,
   onResolved,
   onSkip,
   onOpenThread,
@@ -381,7 +385,7 @@ export function QuestionCardBody({
     body:
       | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
       | { readonly outcome: "resend" | "dropped" | "accept" | "cancel" },
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   readonly onResolved?: () => void;
   readonly onSkip: () => void;
   readonly onOpenThread: () => void;
@@ -395,9 +399,16 @@ export function QuestionCardBody({
   const isSignin = firstQuestionId === SIGNIN_QUESTION_ID || Boolean(liveDock?.signinRequests.has(reqId));
   const isResend = firstQuestionId === RESEND_QUESTION_ID || Boolean(liveDock?.resendRequests.has(reqId));
 
-  const [draftAnswers, setDraftAnswers] = useState<Record<string, PendingUserInputDraftAnswer>>(() =>
-    seedUserInputDraftAnswers(liveInput.questions, {}) as Record<string, PendingUserInputDraftAnswer>,
-  );
+  // An answer waits for its own request while another row, another page or a lost connection takes the card away.
+  // (A secret is typed into SecretRequestCard, which keeps it to itself.)
+  const [keptAnswers, keepAnswers] = useKeptText<Record<string, PendingUserInputDraftAnswer>>(inboxAnswerPlace(threadId, machine, reqId));
+  const draftAnswers = keptAnswers ?? NO_ANSWERS;
+  const setDraftAnswers = (change: (current: Record<string, PendingUserInputDraftAnswer>) => Record<string, PendingUserInputDraftAnswer>) =>
+    keepAnswers((current) => change(current ?? NO_ANSWERS));
+  // A sent answer leaves nothing behind; one that failed stays to be sent again.
+  const onSubmitBody = async (body: Parameters<typeof sendBody>[0]) => {
+    if (await sendBody(body)) keepAnswers(unlessChanged(keptAnswers));
+  };
   const [questionIndex, setQuestionIndex] = useState(0);
 
   const answers = seedUserInputDraftAnswers(

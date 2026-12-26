@@ -23,6 +23,7 @@ import {
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { useEscapeLayer } from "../cua/useEscapeLayer.ts";
 import { useWebLocale, useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { keptPlace, useKeptText } from "../ui-state/keptText.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { closeHelpDialogs } from "./helpDialogsStore.ts";
 
@@ -66,7 +67,7 @@ export function ReportProblemDialog({
   const summaryId = useId();
 
   const [category, setCategory] = useState<ProblemReportCategory>("broken");
-  const [summary, setSummary] = useState("");
+  const [summary = "", setSummary] = useKeptText<string>(keptPlace("problem-report"));
   const [includeDiagnostics, setIncludeDiagnostics] = useState(true);
   const [includeThreadOutline, setIncludeThreadOutline] = useState(true);
   const [includeRedactedTranscript, setIncludeRedactedTranscript] = useState(false);

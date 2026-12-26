@@ -209,6 +209,11 @@ impl ConnectorRegistry {
         }
         if record.consented_surface_hash.is_some()
             && record.consented_surface_hash.as_deref() != Some(record.surface_hash.as_str())
+            // Without a sign-in there is nothing to review yet. The next one reads the list and asks.
+            && !matches!(
+                record.onboarding_state,
+                ConnectorOnboardingState::NeedsAuth | ConnectorOnboardingState::Expired
+            )
         {
             record.onboarding_state = ConnectorOnboardingState::NeedsReconsent;
             record.health = ConnectorHealthStatus::NeedsReconsent;

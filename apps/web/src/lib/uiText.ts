@@ -21,9 +21,9 @@ export function provideUiText(next: UiTextSource): void {
   source = next;
 }
 
-/** A catalog text in the current language, for messages made outside a render. */
-export function uiText(key: UiTextKey, vars?: UiTextVars): string {
-  return source.text(key, vars);
+/** A catalog text in the current language, or in `locale`, for messages made outside a render. */
+export function uiText(key: UiTextKey, vars?: UiTextVars, locale?: string): string {
+  return source.text(key, vars, locale);
 }
 
 export function uiTextLocale(): string {

@@ -91,9 +91,12 @@ impl Host {
         appearance.arm_review_timer();
         let initial_settings = settings.get();
         let _ = std::fs::create_dir_all(&opts.data_dir);
-        let persistent_environment_id =
-            goat2_fleet::identity::device_id(&opts.data_dir, || uuid::Uuid::new_v4().to_string())
-                .unwrap_or_else(|_| format!("host-{}", opts.host_generation));
+        let device_id_res =
+            goat2_fleet::identity::device_id(&opts.data_dir, || uuid::Uuid::new_v4().to_string());
+        let persistent_environment_id = device_id_res
+            .as_ref()
+            .cloned()
+            .unwrap_or_else(|_| format!("host-{}", opts.host_generation));
         let artifacts = crate::artifacts::open_store(
             opts.artifacts_store_enabled
                 .unwrap_or_else(crate::artifacts::enabled_from_env),
@@ -474,7 +477,7 @@ impl Host {
                 text_jobs: Default::default(),
                 sched: Scheduler::new(opts.max_runs, opts.max_starts),
                 pressure: host_pressure::PressureState::new(&opts),
-                mesh: host_mesh::MeshState::new(&opts.data_dir, pen_links),
+                mesh: host_mesh::MeshState::new(&opts.data_dir, pen_links, device_id_res),
                 fleet_updater: Mutex::new(default_fleet_updater),
                 auto_update: OnceLock::new(),
                 auto_update_task: Mutex::new(None),

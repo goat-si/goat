@@ -13,6 +13,7 @@ fn queued() -> QueuedInput {
         sender_thread_id: None,
         creation_source: None,
         model_override: None,
+        quoted_message: None,
     }
 }
 fn engine(q: &QueuedInput) -> crate::engine::EngineInput {

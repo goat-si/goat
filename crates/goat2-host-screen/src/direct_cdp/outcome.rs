@@ -33,6 +33,12 @@ pub(crate) fn lost_channel() -> Value {
     json!({"kind": "unknown", "reason": "lost_channel"})
 }
 
+/// {kind:"unknown", reason:"navigation_failed"}: an opened page did not load, and its tab was closed. A request may
+/// have reached a server, so it is never "nothing was sent".
+pub(crate) fn navigation_failed() -> Value {
+    json!({"kind": "unknown", "reason": "navigation_failed"})
+}
+
 /// {kind:"unknown", reason:"evaluation_failed"}: the expression threw in the page after it started, so
 /// earlier statements may have taken effect. Its end is known, so it does not latch the tab.
 pub(crate) fn evaluation_failed() -> Value {

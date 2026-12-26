@@ -129,7 +129,14 @@ impl HostDesk {
                         let active_run = host.runtime_of(thread).and_then(|rt| rt.active_run)?;
                         active_run_allowed_app(events.iter().copied(), thread, &active_run, app)
                     })
-                    .or_else(|| mentioned_app_admitted_in(events.iter().copied(), thread, app));
+                    .or_else(|| mentioned_app_admitted_in(events.iter().copied(), thread, app))
+                    // Full access admits an app without a record, so the revoke itself is the record.
+                    .or_else(|| {
+                        (is_full_access_app_thread(&host, thread)
+                            && !crate::cua::approvals::is_excluded(app)
+                            && !app_is_revoked(events.iter().copied(), thread, app))
+                        .then(|| app.trim().to_owned())
+                    });
                 match named {
                     None => (
                         None,

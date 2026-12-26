@@ -2,6 +2,7 @@ package si.goat.mobile.features.bots.chat
 
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
+import si.goat.mobile.core.ffi.QuotedMessage
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -135,7 +136,8 @@ internal fun GoatBotProseRow(
     entryId: String? = null,
     fold: GoatBotReplyFold? = null,
     canQuote: Boolean = false,
-    onQuote: ((String) -> Unit)? = null,
+    /** Quotes the message, or the words selected in it. */
+    onQuote: ((String?) -> Unit)? = null,
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
     failureDetail: String? = null,
@@ -170,7 +172,7 @@ internal fun GoatBotProseRow(
                     onActionError?.invoke(GoatBotMessageActionsCopy.SHARE_FAILED)
                 }
             }
-            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(GoatBotMessageActionsResolver.quoteExcerpt(InlineMarkScanner.strip(text)))
+            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(null)
             GoatBotMessageActionKind.REPORT -> openReport()
             else -> Unit
         }
@@ -315,7 +317,9 @@ internal fun GoatBotUserBubble(
     onEdit: (() -> Unit)? = null,
     onDiscard: (() -> Unit)? = null,
     canQuote: Boolean = false,
-    onQuote: ((String) -> Unit)? = null,
+    /** Quotes the message, or the words selected in it. */
+    onQuote: ((String?) -> Unit)? = null,
+    onOpenQuote: ((QuotedMessage) -> Unit)? = null,
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
 ) {
@@ -350,7 +354,7 @@ internal fun GoatBotUserBubble(
                     onActionError?.invoke(GoatBotMessageActionsCopy.SHARE_FAILED)
                 }
             }
-            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(GoatBotMessageActionsResolver.quoteExcerpt(InlineMarkScanner.strip(shownText)))
+            GoatBotMessageActionKind.QUOTE_REPLY -> onQuote?.invoke(null)
             GoatBotMessageActionKind.RETRY -> onRetry?.invoke()
             GoatBotMessageActionKind.EDIT -> onEdit?.invoke()
             GoatBotMessageActionKind.CANCEL_QUEUED,
@@ -376,15 +380,13 @@ internal fun GoatBotUserBubble(
             if (entry.attachments.isNotEmpty()) {
                 GoatBotUserAttachments(entry.attachments, Modifier.widthIn(max = bubbleMaxWidth))
             }
-            if (shownText.isNotBlank()) {
+            val bubble = Modifier.widthIn(max = bubbleMaxWidth).clip(RoundedCornerShape(18.dp)).background(colors.groupedCard, RoundedCornerShape(18.dp))
+            if (shownText.isNotBlank() || entry.quote != null) GoatBotQuotedBubble(entry.quote, bubble, onOpenQuote) { textModifier ->
                 val spokenActions = messageActions.map { it to stringResource(it.label) }
-                GoatBotUserBubbleText(
+                if (shownText.isNotBlank()) GoatBotUserBubbleText(
                     text = entry.text,
                     plainText = shownText,
-                    modifier = Modifier
-                        .widthIn(max = bubbleMaxWidth)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(colors.groupedCard, RoundedCornerShape(18.dp)),
+                    modifier = textModifier,
                     menuActions = spokenActions.map { (act, name) ->
                         CustomAccessibilityAction(name) {
                             performAction(act)

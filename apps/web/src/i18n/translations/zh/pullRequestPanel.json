@@ -122,6 +122,7 @@
   "pullRequestPanel.issueBack": "返回拉取请求",
   "pullRequestPanel.issueCandidatesTruncated": "部分选项可能缺失。",
   "pullRequestPanel.issueChecked": "我已检查 GitHub",
+  "pullRequestPanel.issueChooseRepository": "选择仓库",
   "pullRequestPanel.issueClose": "关闭详情",
   "pullRequestPanel.issueCloseAction": "关闭议题",
   "pullRequestPanel.issueClosed": "已关闭",

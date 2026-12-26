@@ -204,8 +204,8 @@ function SelectedItemDetail({
       | { readonly outcome: "answered"; readonly text: string }
       | { readonly outcome: "decided"; readonly optionId: string },
     requestIdOverride?: string,
-  ) => {
-    if (submitting || ownerOnlyMachine !== null) return;
+  ): Promise<boolean> => {
+    if (submitting || ownerOnlyMachine !== null) return false;
     const hostHasAuthRequestId =
       meta.hostItem === undefined ||
       Boolean(meta.hostItem.pending?.requestId?.trim()) ||
@@ -216,7 +216,7 @@ function SelectedItemDetail({
       liveOpen === null &&
       (meta.truncated || !hostHasAuthRequestId)
     ) {
-      return;
+      return false;
     }
     setSubmitting(true);
     setFailure(null);
@@ -232,12 +232,13 @@ function SelectedItemDetail({
       setSubmitting(false);
       if (!result.ok) {
         setFailure({ requestId, message: result.message });
-        return;
+        return false;
       }
     } else if (!result.ok) {
-      return;
+      return false;
     }
     onResolved(item.id);
+    return true;
   };
 
   const disabled = !source.connected || ownerOnlyMachine !== null;
@@ -344,6 +345,7 @@ function SelectedItemDetail({
               key={requestKey}
               decision={decisionView}
               threadId={meta.threadId}
+              machine={meta.machine}
               cwd={threadCwd}
               createdAt={item.createdAt}
               nowMs={nowMs}
@@ -376,7 +378,7 @@ function SelectedItemDetail({
               nowMs={nowMs}
               disabled={disabled}
               submitting={submitting}
-              onRespond={(decision) => submitToHost({ outcome: decision })}
+              onRespond={async (decision) => { await submitToHost({ outcome: decision }); }}
               onSkip={() => onSkip(item.id)}
               onOpenComputerUseSettings={onOpenComputerUseSettings}
             />
@@ -409,7 +411,7 @@ function SelectedItemDetail({
               hostClient={hostClient}
               disabled={disabled}
               submitting={submitting}
-              onResolve={(outcome) => submitToHost({ outcome })}
+              onResolve={async (outcome) => { await submitToHost({ outcome }); }}
               onOpenThread={() => onOpenThread(meta.threadId)}
             />
           ) : null}

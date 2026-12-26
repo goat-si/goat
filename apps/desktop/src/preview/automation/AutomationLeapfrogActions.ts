@@ -10,7 +10,7 @@ import { GOAT2_BROWSER_PARTITION, type DesktopPreviewTabState } from "../preview
 import { maskAndAdmitJsonValue } from "./AutomationEvaluateResult.ts";
 import { buildHar, type HarLog } from "./AutomationHar.ts";
 import { maskInspectReply, type InspectContext, type InspectTabRecord } from "./AutomationInspectActions.ts";
-import { refusal, type AgentTabRef, type AutomationReceipt, type AutomationRefusal } from "./AutomationPort.ts";
+import { DispatchExpiredError, failedOpenReason, refusal, type AgentTabRef, type AutomationReceipt, type AutomationRefusal } from "./AutomationPort.ts";
 import { parseThreadKey, type AutomationCdpSession, type AutomationTabSource } from "./AutomationPortsContract.ts";
 import { EffectRefusedError, ROUTE_MAX_PER_TAB, type AgentRouteKeeper, type RouteSpec } from "./AutomationRoutes.ts";
 import { createDocIdentityReader, liveOriginOf } from "./AutomationSecretFence.ts";
@@ -90,14 +90,15 @@ export function partitionMatchesProfile(partition: string, threadKey: string, pr
  * profile. Anything else closes the tab before the page loads (an older renderer would have used the default profile).
  */
 export async function landAgentTabInProfile(input: {
-  readonly tabs: Pick<AutomationTabSource, "guestPartition" | "navigate">;
+  readonly tabs: Pick<AutomationTabSource, "guestPartition" | "navigate" | "state">;
+  readonly requestId: string;
   readonly runtimeTabId: string;
   readonly threadKey: string;
   readonly profile: AgentTabProfile;
   readonly url: string;
   readonly deadlineAt?: number | undefined;
   readonly close: () => void;
-}): Promise<AutomationRefusal | null> {
+}): Promise<AutomationRefusal | Extract<AutomationReceipt, { kind: "unknown" }> | null> {
   const actual = input.tabs.guestPartition?.(input.runtimeTabId) ?? null;
   if (actual === null || !partitionMatchesProfile(actual, input.threadKey, input.profile, input.runtimeTabId)) {
     input.close();
@@ -106,9 +107,17 @@ export async function landAgentTabInProfile(input: {
   try {
     await input.tabs.navigate(input.runtimeTabId, input.url, input.deadlineAt);
     return null;
-  } catch {
+  } catch (error) {
+    // Read before the tab closes, which drops its state.
+    const status = input.tabs.state(input.runtimeTabId)?.navStatus;
+    if (status?.kind === "LoadFailed" && status.committed === true) return null;
+    const failed = failedOpenReason(status);
     input.close();
-    return refusal("expired", "The page could not be loaded in the profile tab before the deadline; the tab was closed.");
+    if (error instanceof DispatchExpiredError) {
+      return refusal("expired", "The page could not be loaded in the profile tab before the deadline; the tab was closed.");
+    }
+    // The load went out: stopped at the deadline or answered with a download, it may have had an effect.
+    return { kind: "unknown", requestId: input.requestId, reason: failed ?? "lost_channel" };
   }
 }
 
