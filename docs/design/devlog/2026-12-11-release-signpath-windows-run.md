@@ -150,6 +150,11 @@ promotion with `hotfix_override` has to be dispatched on `goat2-v<version>`, and
 - `check-request`, `check-parent` and `check-child` already accepted a run on the release tag; a test now covers the chain.
 - A run on a tag uses the scripts of the tag's commit, so this helps only releases whose commit contains it.
 
+Review (gpt-6.1-terra, xhigh): round 1 FAIL, a P1 that the tag can move between the check and the dispatch. Withdrawn in
+round 2 (PASS, no P0/P1): the tag push path has the same window, the ruleset on the release tags lets only repository
+admins create or move them, and `check-request` refuses another commit. The round 1 P2 added tests for a moved tag and for a
+branch named like the tag.
+
 NOT RUN: a real release run dispatched on a tag.
 
 

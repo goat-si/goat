@@ -50,9 +50,10 @@ GitHub-hosted runner, and `scripts/release/signpath-workflows.test.ts` fails if 
    `host_xbuild` (route `windows-run`).
 2. Its hosted job `windows_signpath` uploads a request record (`windows-signing-request-<run id>-<attempt>`: commit, tag,
    version, channel, dry run, request id) and dispatches `goat2-windows-release.yml` on the release commit itself: the tag
-   for a tag push or for a workflow_dispatch run on the release tag (`--ref goat2-v<version>`, refused unless the tag is at
-   the release commit), or `goat2` for a workflow_dispatch run on `goat2`, and then only while `goat2` is at that commit.
-   The Windows run starts on that commit, so SignPath's origin data names the commit it builds.
+   for a tag push or for a workflow_dispatch run on the release tag (`--ref goat2-v<version>`, refused unless that run
+   started on the release commit), or `goat2` for a workflow_dispatch run on `goat2`, and then only while `goat2` is at that
+   commit. The Windows run refuses to build if it started on any other commit (the ref moved in between), so SignPath's
+   origin data names the commit it builds.
 3. The Windows run's `prepare` refuses to build unless its inputs are well formed, its own commit is the release commit,
    its ref is the tag or `goat2`, the commit is on `goat2`, the requesting run is an in-progress `goat2-release.yml` run of
    that commit and attempt whose `windows_signpath` job still runs, and the request record it uploaded names exactly
