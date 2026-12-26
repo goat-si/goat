@@ -30,6 +30,9 @@ use super::model_manager::BekkoModelManager;
 pub const HELPER_ENV: &str = "GOAT2_MEMORY_EMBED_HELPER";
 /// Idle time after the last embedding before the manager unloads the model, which stops the worker.
 pub const HELPER_IDLE_UNLOAD: Duration = Duration::from_secs(120);
+/// Sentinel error message emitted when a worker exits cleanly due to its RSS/age recycle ceiling
+/// (never a crash or timeout).
+pub(super) const RECYCLED_MESSAGE: &str = "embedding helper recycled cleanly";
 
 /// Added to the host's nice value for the worker, so embedding never competes with agent turns.
 #[cfg(unix)]
@@ -184,7 +187,7 @@ impl Failure {
                 "embedding helper did not answer within the search budget".to_owned()
             }
             Self::Busy => "embedding helper is still busy with an earlier request".to_owned(),
-            Self::Recycled => "embedding helper recycled cleanly".to_owned(),
+            Self::Recycled => RECYCLED_MESSAGE.to_owned(),
         }
     }
 

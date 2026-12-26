@@ -156,7 +156,7 @@ impl BekkoInferenceBackend for FakeBackend {
                 }
                 sleep_forever()
             }
-            "slow_embed" => {
+            "slow_embed" | "slow_then_recycle" => {
                 std::thread::sleep(Duration::from_millis(250));
                 DeterministicHashEmbedder::default().embed(texts)
             }

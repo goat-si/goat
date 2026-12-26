@@ -188,7 +188,14 @@ fn build_pass(
     mm.update_vector_build(status.clone());
     progress.status = Some(status);
 
+    let is_clean_recycle_err = |err: &MemoryError| {
+        matches!(
+            err,
+            MemoryError::IndexUnavailable(msg) if msg == super::super::embed_helper::RECYCLED_MESSAGE
+        )
+    };
     let mut recycle_reloads = 0usize;
+    let mut clean_recycle_exhausted = false;
     let built = match VectorIndex::build_incremental_batched(
         &root,
         &model.id,
@@ -210,38 +217,62 @@ fn build_pass(
             match first {
                 Ok(Ok(vectors)) => Ok(vectors),
                 Ok(Err(err))
-                    if !cancel.load(Ordering::Relaxed)
+                    if is_clean_recycle_err(&err)
+                        && !cancel.load(Ordering::Relaxed)
                         && !mm.is_memory_pressure_active()
                         && mm.status().state
-                            == goat2_contracts::MemorySemanticState::ReadyUnloaded
-                        && recycle_reloads < MAX_RECYCLE_RELOADS_PER_PASS =>
+                            == goat2_contracts::MemorySemanticState::ReadyUnloaded =>
                 {
+                    if recycle_reloads >= MAX_RECYCLE_RELOADS_PER_PASS {
+                        clean_recycle_exhausted = true;
+                        return Err(err);
+                    }
                     // The worker cleanly self-recycled before answering this batch; rewarm once.
                     recycle_reloads += 1;
                     mm.prewarm();
-                    mm.with_ready_embedder(|emb| match emb {
+                    let retry = mm.with_ready_embedder(|emb| match emb {
                         Some(e) => e.embed(texts),
                         None => Err(err),
-                    })
+                    });
+                    if let Err(ref retry_err) = retry
+                        && is_clean_recycle_err(retry_err)
+                    {
+                        clean_recycle_exhausted = true;
+                    }
+                    retry
                 }
                 Ok(Err(err)) => Err(err),
                 Err(())
                     if !cancel.load(Ordering::Relaxed)
                         && !mm.is_memory_pressure_active()
                         && mm.status().state
-                            == goat2_contracts::MemorySemanticState::ReadyUnloaded
-                        && recycle_reloads < MAX_RECYCLE_RELOADS_PER_PASS =>
+                            == goat2_contracts::MemorySemanticState::ReadyUnloaded =>
                 {
+                    if recycle_reloads >= MAX_RECYCLE_RELOADS_PER_PASS {
+                        clean_recycle_exhausted = true;
+                        return Err(MemoryError::IndexUnavailable(
+                            super::super::embed_helper::RECYCLED_MESSAGE.to_owned(),
+                        ));
+                    }
                     // The worker cleanly self-recycled after the previous batch; rewarm once and
                     // continue embedding without discarding already-embedded batches.
                     recycle_reloads += 1;
                     mm.prewarm();
-                    mm.with_ready_embedder(|emb| match emb {
+                    let retry = mm.with_ready_embedder(|emb| match emb {
                         Some(e) => e.embed(texts),
-                        None => Err(MemoryError::IndexUnavailable(
-                            "embedder unloaded during vector rebuild".to_owned(),
-                        )),
-                    })
+                        None => {
+                            clean_recycle_exhausted = true;
+                            Err(MemoryError::IndexUnavailable(
+                                super::super::embed_helper::RECYCLED_MESSAGE.to_owned(),
+                            ))
+                        }
+                    });
+                    if let Err(ref retry_err) = retry
+                        && is_clean_recycle_err(retry_err)
+                    {
+                        clean_recycle_exhausted = true;
+                    }
+                    retry
                 }
                 Err(()) => Err(MemoryError::IndexUnavailable(
                     "embedder unloaded during vector rebuild".to_owned(),
@@ -253,7 +284,7 @@ fn build_pass(
         Err(_)
             if cancel.load(Ordering::Relaxed)
                 || mm.is_memory_pressure_active()
-                || mm.status().state == goat2_contracts::MemorySemanticState::ReadyUnloaded =>
+                || clean_recycle_exhausted =>
         {
             // A watchdog unload, clean recycle cap, or cancellation interrupted the build cleanly;
             // never wedge `MemorySemanticState` into `FallbackFtsOnly`.

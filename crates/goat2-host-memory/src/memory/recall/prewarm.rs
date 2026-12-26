@@ -585,13 +585,14 @@ mod tests {
         .expect("write");
 
         let mut req = sample_req(true, ThreadKind::User);
-        req.current_user_message = "Check nightly deploy pipeline status".to_owned();
-        let prewarm = TurnMemoryPrewarm::start_with_embed_prewarm(
+        req.current_user_message = "Check nightly deploy checks status".to_owned();
+        let prewarm = TurnMemoryPrewarm::start_with_deadline_and_embed_prewarm(
             Arc::clone(&svc),
             req,
             HashSet::new(),
             1,
             LaunchMemoryCeiling::KindDefault,
+            Duration::from_secs(10),
             false,
         );
         assert!(prewarm.is_spawned());
