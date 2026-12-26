@@ -23,11 +23,20 @@ const asksWithoutQuestions = (r: RequestOpened | undefined) =>
 /** Clients put several answers together with commas, spaces or lines. */
 const plain = (words: string) => words.replace(/[\s,]+/g, " ").trim().toLowerCase();
 
-/** Whether the text says every one of these answers once and nothing else, in any order. */
-function saysAll(text: string, answers: readonly string[]): boolean {
+function saysInSomeOrder(text: string, answers: readonly string[]): boolean {
   if (answers.length === 0) return text === "";
   return answers.some((answer, i) => answers.indexOf(answer) === i && (text === answer || text.startsWith(answer + " ")) &&
-    saysAll(text.slice(answer.length).trim(), answers.filter((_, other) => other !== i)));
+    saysInSomeOrder(text.slice(answer.length).trim(), answers.filter((_, other) => other !== i)));
+}
+
+/** Answers that begin with one another make every order a try, and nothing limits how many a record holds. */
+const MAX_ANSWERS_IN_ANY_ORDER = 6;
+
+/** Whether the text says every one of these answers once and nothing else, in any order while they are few. */
+function saysAll(text: string, answers: readonly string[]): boolean {
+  const inOrder = answers.join(" ");
+  if (text === inOrder) return true;
+  return text.length === inOrder.length && answers.length <= MAX_ANSWERS_IN_ANY_ORDER && saysInSomeOrder(text, answers);
 }
 
 /**

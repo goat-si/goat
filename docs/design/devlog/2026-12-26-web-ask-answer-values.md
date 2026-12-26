@@ -50,6 +50,8 @@ when a run ends, an engine closes the question or after a restart (`HOST_CLOSES`
 
 - A phone sends the answers once more as text, in the order asked. JavaScript puts ids that are whole numbers first, so the text
   read as a note. The answers now count as said again in any order, each as often as it was given.
+  With more than six answers only the order of the record counts, because every order would be a try when answers begin with one
+  another. An agent's own question has at most four.
 - The bot chat builds its line from what the host tells the bot. It dropped the mark of a note, and cut an answer such as
   "- Mode: fast" down to "fast". The note now reads as in the thread.
 - The question is left out only when there is one line with one colon. Several lines stay as they are, "Layout: Single line · Scope:
