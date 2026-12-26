@@ -163,6 +163,28 @@ final class UnifiedBottomStatusPillTests: XCTestCase {
         XCTAssertEqual(cannotOpen, [.tasks], "a row that cannot open is not shown")
     }
 
+    // MARK: Pictures
+
+    /// Opt-in pictures of the pill in both palettes, in Korean as on JUN's phone. Set GOAT_SNAPSHOT_DIR to write them.
+    func testWriteUnifiedPillPictures() throws {
+        guard let path = ProcessInfo.processInfo.environment["GOAT_SNAPSHOT_DIR"], !path.isEmpty else {
+            throw XCTSkip("Set GOAT_SNAPSHOT_DIR to write the pictures")
+        }
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let everything = try XCTUnwrap(Line.resolve(.init(tasks: pnpm, stop: .tasks, computerUse: .active(target: nil), browserTabs: 1), locale: Self.ko))
+        let browser = try XCTUnwrap(Line.resolve(.init(browserTabs: 1), locale: Self.ko))
+        let pills = VStack(spacing: 0) {
+            ThreadStatusLineView(line: everything, onOpen: {}, onStop: {})
+            ThreadStatusLineView(line: browser, onOpen: {}, onStop: {})
+        }
+        .environment(\.locale, Self.ko)
+        for scheme in [ColorScheme.light, .dark] {
+            let file = directory.appendingPathComponent("unified-pill-ko-\(scheme == .dark ? "dark" : "light").png")
+            try Build32ComposerModelNameTests.picture(pills, height: 130, scheme: scheme).write(to: file)
+        }
+    }
+
     private static func detail(_ name: String) -> URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/Features/Threads/Detail/\(name)")
