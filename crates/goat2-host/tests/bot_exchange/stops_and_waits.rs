@@ -1,7 +1,7 @@
 //! What a wait takes, what Stop leaves alone, and how a request ends in a conversation that goes silent.
 
 use goat2_contracts::{ClientFrame, LogEvent, ThreadId};
-use goat2_host::api::{McpHost, SurfaceResult, WsHost};
+use goat2_host::api::{McpHost, WsHost};
 use goat2_host::bot::board_collab;
 use goat2_host::engine::EngineEvent;
 use goat2_host_mcp_dispatch::HostMcp as _;

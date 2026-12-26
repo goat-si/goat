@@ -582,6 +582,37 @@ once in a full run and pass alone.
 
 NOT RUN: `check:parity` and `check:ratchets` to a green end, because the exchange commands have no screen yet.
 
+### Host review, round 2
+
+A second independent review at `2832366c3f` found 3 P0, 4 P1 and 4 P2, and called 13 of the 14 findings of round 1 closed. Two of
+the P0 came from the changes of round 1. All eleven are changed in `fabe3f8270`.
+
+| Finding | Change |
+|---|---|
+| P0. A routine and a background command start a new count at every firing | Only a message a person wrote in the run itself makes a routine theirs. A run that is started now always counts with the run that started it |
+| P0. An answer is hidden when board work ran before the engine went on | When a visible run can also be the cause, the answer is shown and nothing is handed on |
+| P0. Board work that changes a routine hides its answers | The routine of a person stays visible, whoever changes it |
+| P1. `thread.wait` with only an input id loses the result | The wait takes the result only when it asked for the text |
+| P1. Stop ends a run that also works for another exchange | The run goes on, and stands in the other exchange from then on |
+| P1. A person's routine cannot ask a bot any more | A change by a bot holds for the next firing only, except a new schedule. A refused change stores nothing. A call to another machine says whether a person asked |
+| P1. A stopped exchange opens again a day later | The host remembers the stop while saved work still leads there |
+| P2. A wait by thread brings the result twice | It takes the result when one request is open and the reply is about it |
+| P2. An archived bot at its usage limit leaves the request open | An archived conversation ends the request at once |
+| P2. The card quotes a private answer that the bot sent back itself | The line is left out |
+| P2. The place of a refused or joined "run now" stays | It goes when the call is over |
+
+Known limits.
+
+- The engines do not say which run began the work they go on with, so the host takes the last run. Stop can therefore take back
+  engine work of a person when a run for a bot came after it.
+- A bot that gives a person's routine a new schedule ties all its later firings to that exchange.
+
+Verified on `fabe3f8270` plus one removed import. The whole `goat2-host` suite gave 2361 passed and 4 failed in 210 files.
+Three of the four need the `goat2-sandbox` helper and pass once it is built. The fourth, in `phone_ws`, is corrected on `goat2` by
+#7407. The suites of the six changed crates gave 3525 passed and 2 failed, the two headless browser tests named above. Clippy
+with `-D warnings` is clean. The reviewer ran the new one-machine tests three times against `2832366c3f`, where the ones for its
+findings fail.
+
 ## Open Gaps
 
 - The shared quote type is in pull request 7404, which is held until the merge freeze ends.
