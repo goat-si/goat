@@ -21,7 +21,6 @@ import { createRendererRecovery } from "./rendererLoadPolicy.ts";
 import {
   createSubframeNavigationGuard,
   isAllowedSubframeNavigation,
-  isTrustedMainFrameWindowOpen,
 } from "./subframeNavigationPolicy.ts";
 import {
   createThreadPopoutManager,
@@ -135,9 +134,8 @@ function createThreadPopoutWindow(deps: ThreadPopoutInstallDeps, request: Thread
     webPreferences: { ...mainWindowWebPreferences(deps.preload), webviewTag: false },
   });
   const contents = win.webContents;
-  contents.setWindowOpenHandler((details) => {
-    if (isTrustedMainFrameWindowOpen(contents, details as never, deps.isAppUrl)) void deps.openExternalIfSafe(details.url);
-    else deps.log("thread popout: stopped untrusted window.open");
+  contents.setWindowOpenHandler(() => {
+    deps.log("thread popout: stopped window.open");
     return { action: "deny" };
   });
   const ownUrl = threadPopoutUrl(deps.applicationUrl, request);
