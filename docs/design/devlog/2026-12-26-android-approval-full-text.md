@@ -128,4 +128,7 @@ Tests the review of ead1a3f5a39 asked for, because a guard could be taken out an
 explanation (list and read thread), an item without its request, the limit of 4,000 characters, a command that is only the title, and a typed "yes"
 with a device check that agrees. The last one refused before because it had no device check.
 
+The mark of the log counts at the very start and the very end of a text too, where trimming has taken the line break beside it. Inside a line it
+is only text.
+
 NOT RUN: every Android test on this commit, and the emulator.

@@ -19,8 +19,9 @@ internal const val SIGN_IN_NAME = "Sign in"
 /** Text for an approval that names nothing itself. */
 internal const val APPROVAL_WITHOUT_TEXT = "Approval requested"
 
-/** The log keeps the start and the end of a very long text and says what is missing between them (goat2-thread-store blob/fit.rs, head_and_tail). */
-private val LEFT_OUT = Regex("""\n… \[\d+ bytes left out] …\n""")
+/** The log keeps the start and the end of a very long text and says what is missing between them (goat2-thread-store blob/fit.rs, head_and_tail).
+ * The mark is a line of its own. A trimmed text can begin or end with it. */
+private val LEFT_OUT = Regex("""(^|\n)… \[\d+ bytes left out] …(\n|$)""")
 
 /** Pi ends a long tool input with this line (pi-goat-mcp-extension.ts, toolInputSummary). The hash can be redacted. */
 private val ENGINE_CUT = Regex("""\n\.\.\. \d+ more characters not shown \(sha256 [^()\n]+\)\s*$""")

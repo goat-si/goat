@@ -41,6 +41,7 @@ import si.goat.mobile.features.settings.M4CBiometricAuthorizer
 import si.goat.mobile.features.settings.M4CBiometricOutcome
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.contextHasAll
+import si.goat.mobile.features.threads.hasLogGap
 import si.goat.mobile.features.threads.detail.ThreadFeedController
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
 import si.goat.mobile.features.threads.detail.ThreadPendingRequestSlot
@@ -477,6 +478,32 @@ class ApprovalFullTextTest {
             click("Yes, run it")
             assertEquals("req-1", answers().single().getString("requestId"))
         }
+    }
+
+    /** Trimming takes the line break beside a mark at the start or the end. The item can come before its request, after it, and live. */
+    @Test
+    fun aMarkAtTheStartOrTheEndCannotBeAllowed() {
+        val mark = "\n… [70000 bytes left out] …\n"
+        for (marked in listOf("make all$mark", "${mark}make all")) for (prompt in listOf(marked, marked.trim())) {
+            assertTrue(prompt, hasLogGap(prompt))
+            for (order in listOf("item first", "request first", "item live")) {
+                ThreadLogFactsStore.clearAllForTests()
+                pages.clear()
+                val asked = request(2, prompt = "make all")
+                when (order) {
+                    "item first" -> page(item(1, prompt = prompt), asked)
+                    "request first" -> page(asked, item(3, prompt = prompt))
+                    else -> page(asked)
+                }
+                val client = client()
+                if (order == "item live") live(item(3, prompt = prompt))
+                card(client) {
+                    assertTrue("$order, $prompt: ${texts()}", settleUntil { has("No") && has(CUT) && has(LOAD) })
+                    assertTrue("$order, $prompt: ${texts()}", texts().none { it.startsWith("Allow") || it.startsWith("Yes") })
+                }
+            }
+        }
+        assertFalse("inside a line it is only text", hasLogGap("echo '… [5 bytes left out] …'"))
     }
 
     /** What was loaded stays when the same page comes once more. */

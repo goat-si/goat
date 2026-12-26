@@ -138,6 +138,7 @@ class ApprovalFullTextSurfacesTest {
         val cutByPi = "make all\n... 812 more characters not shown (sha256 " + "0f".repeat(32) + ")"
         for (item in listOf(
             listed(null, title = marked).second, listed(null, title = marked, context = "The disk is full.").second, listed(middleLeftOut).second, listed(cutByPi, title = "make all").second,
+            listed("make all\n… [70000 bytes left out] …", title = "make all").second, listed("… [70000 bytes left out] …\nmake all", title = "make all").second,
         )) {
             assertNull(item.notificationRequestKind())
             assertEquals(listOf(ProviderApprovalDecision.DECLINE), answersInTheParent(item))
