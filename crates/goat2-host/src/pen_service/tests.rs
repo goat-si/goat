@@ -2189,3 +2189,26 @@ async fn replaced_registration_reports_displaced_id() {
 
     fake_node.abort();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pen_service_does_not_register_while_machine_identity_is_unknown() {
+    fn one_snapshot(_: usize) -> (Vec<String>, bool) {
+        (vec![snapshot_line(1, "https://r.example")], false)
+    }
+    let (_dir, data, mut events) = fake_pen_with_outage(one_snapshot, None).await;
+    std::fs::write(data.join("environment-id"), "not a valid id\n").unwrap();
+    let host = scratch_host(&data);
+    assert!(host.this_machine().is_none());
+    let mesh = scratch_mesh(&data, None);
+    let node = pen_node(&data);
+    let err = tokio::time::timeout(
+        Duration::from_secs(2),
+        session(&host, &node, WsOptions::default(), &mesh, None),
+    )
+    .await
+    .expect("session must return Err promptly")
+    .expect_err("session must refuse to register without machine identity");
+    assert!(err.contains("identity"), "got: {err}");
+    assert!(events.try_recv().is_err(), "must not watch or register");
+}

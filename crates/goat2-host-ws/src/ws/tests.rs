@@ -443,6 +443,7 @@ fn host_status_fixture() -> crate::api::HostStatusValue {
         pool_owner: None,
         pool_main: None,
         pool_brain: None,
+        vault_fence: None,
     }
 }
 
@@ -480,6 +481,36 @@ async fn host_status_forwards_auto_hub_roster_only_changes() {
     let next = read_until(&mut ws, |f| f["type"] == "host_status").await;
     assert_eq!(next["poolOwner"]["rosterRevision"], "2");
     assert_eq!(next["poolOwner"]["roster"]["a/helper"], "helper");
+}
+
+/// It names threads, so neither a phone nor another machine gets it.
+#[tokio::test]
+async fn only_a_window_of_this_host_hears_of_the_vault_fence() {
+    let (_dir, host, _url) = setup().await;
+    let mut status = host_status_fixture();
+    status.vault_fence = Some(goat2_contracts::VaultFenceHostStatus {
+        enforced: 2,
+        ..Default::default()
+    });
+    *host.test_host_status.lock().unwrap() = Some(status);
+    for local in [true, false] {
+        let (sender, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let tx = outgoing::Tx::new(sender, 64 << 20).for_subscription();
+        let changes = tokio::sync::watch::channel(0).1;
+        let scope = feeds_status::StatusScope {
+            push: false,
+            local,
+            thread_groups: false,
+            external_jobs: false,
+        };
+        let feed =
+            feeds_status::host_status(host.clone(), changes, tx, "s".into(), scope, Arc::default());
+        let feed = tokio::spawn(feed);
+        let first = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
+        let first = format!("{:?}", first.unwrap().unwrap());
+        assert_eq!(first.contains("enforced"), local, "{first}");
+        feed.abort();
+    }
 }
 
 // pen-lan-off slice 2b review r1: a change of connections on this network alone (a lease, Pen's report) sends a
@@ -3129,6 +3160,7 @@ async fn a_large_live_line_reaches_a_client_that_keeps_up_without_a_reset() {
                 client_request_id: "large".into(),
                 starts_run: false,
                 model_override: None,
+                quoted_message: None,
             })],
         )
         .unwrap();
@@ -10147,6 +10179,7 @@ async fn branched_fresh_replay_includes_old_active_branch_after_twelve_newer_run
                         sender_thread_id: None,
                         creation_source: Some(CreationSource::Web),
                         model_override: None,
+                        quoted_message: None,
                     }),
                     LogEvent::RunStarted(RunStarted {
                         run_id: RunId::new(run),
@@ -10322,6 +10355,7 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
                         sender_thread_id: None,
                         creation_source: Some(CreationSource::Web),
                         model_override: None,
+                        quoted_message: None,
                     }),
                     LogEvent::RunStarted(RunStarted {
                         run_id: RunId::new(run),
@@ -10586,6 +10620,7 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
                     sender_thread_id: None,
                     creation_source: None,
                     model_override: None,
+                    quoted_message: None,
                 }),
             ],
         )
@@ -10691,6 +10726,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
                     sender_thread_id: None,
                     creation_source: Some(CreationSource::Web),
                     model_override: None,
+                    quoted_message: None,
                 }),
                 LogEvent::RunStarted(RunStarted {
                     run_id: RunId::new("rA"),
@@ -10774,6 +10810,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
             sender_thread_id: None,
             creation_source: Some(CreationSource::Web),
             model_override: None,
+            quoted_message: None,
         }),
         LogEvent::RunStarted(RunStarted {
             run_id: RunId::new("rB"),

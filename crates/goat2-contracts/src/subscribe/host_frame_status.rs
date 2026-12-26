@@ -212,6 +212,11 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 bot_chat_tabs: bool,
+                /// This host takes `send_input.quotedMessage` and `rewind_branch.editedInputId`
+                /// ([crate::QUOTED_REPLY_CAPABILITY]). Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                quoted_reply: bool,
                 /// Changes when the remote Hub publishes bot profiles. Re-read its roster
                 /// without changing the active Pool owner or merging remote bots into local ones.
                 #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -843,6 +848,15 @@ macro_rules! host_frame_status {
                 #[ts(optional)]
                 #[schemars(with = "crate::DevImportStatus")]
                 dev_import: Option<crate::DevImportStatus>,
+                /// The Vault fence of this host, for its own windows. Absent from a host that cannot turn it on.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::VaultFenceHostStatus")]
+                vault_fence: Option<crate::VaultFenceHostStatus>,
                 /// PR wire commands served by this host; omitted when forge is disabled.
                 #[serde(default, skip_serializing_if = "Vec::is_empty")]
                 #[ts(optional, as = "Option<Vec<String>>")]

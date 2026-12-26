@@ -346,6 +346,7 @@ async fn an_archived_bot_refuses_its_tabs_and_delete_removes_them() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         },
     )
     .await

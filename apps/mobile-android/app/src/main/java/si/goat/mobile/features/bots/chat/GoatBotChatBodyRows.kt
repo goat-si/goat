@@ -1,6 +1,7 @@
 package si.goat.mobile.features.bots.chat
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.HISTORY_GAP_STUCK
 import si.goat.mobile.core.rpc.isHistoryGapId
@@ -29,7 +30,7 @@ internal fun GoatBotEntryBody(
     onRetryMessage: ((String) -> Unit)? = null,
     onEditMessage: ((String) -> Unit)? = null,
     onDiscardMessage: ((String) -> Unit)? = null,
-    onQuoteMessage: ((String) -> Unit)? = null,
+    quotes: GoatBotQuoteActions? = null,
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
     replyFold: GoatBotReplyFold? = null,
@@ -39,6 +40,7 @@ internal fun GoatBotEntryBody(
     onReadGap: (() -> Unit)? = null,
     hasFooter: Boolean = true,
 ) {
+    val onQuote: ((String?) -> Unit)? = remember(quotes, entry) { quotes?.let { { selected -> it.onQuote(entry, selected) } } }
     when (entry) {
         is GoatBotEntry.User -> GoatBotUserBubble(
             entry = entry,
@@ -48,8 +50,9 @@ internal fun GoatBotEntryBody(
             onRetry = onRetryMessage?.let { cb -> { cb(entry.id) } },
             onEdit = onEditMessage?.takeIf { entry.canReturnToComposer }?.let { cb -> { cb(entry.id) } },
             onDiscard = onDiscardMessage?.let { cb -> { cb(entry.id) } },
-            canQuote = canAnswer,
-            onQuote = onQuoteMessage,
+            canQuote = canAnswer && state.editingQueuedId == null,
+            onQuote = onQuote,
+            onOpenQuote = quotes?.onOpen,
             onCopyFeedback = onCopyFeedback,
             onActionError = onActionError,
         )
@@ -75,8 +78,8 @@ internal fun GoatBotEntryBody(
                     visualScopeId = "goat-bot:${entry.id}",
                     entryId = entry.id,
                     fold = replyFold,
-                    canQuote = canAnswer,
-                    onQuote = onQuoteMessage,
+                    canQuote = canAnswer && state.editingQueuedId == null,
+                    onQuote = onQuote,
                     onCopyFeedback = onCopyFeedback,
                     onActionError = onActionError,
                     hasFooter = hasFooter,

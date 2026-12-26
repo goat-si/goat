@@ -1,5 +1,9 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.core.ffi.QuotedMessage
+import si.goat.mobile.features.quotes.GoatQuoteBlock
+import si.goat.mobile.features.quotes.GoatQuoteStyle
+import si.goat.mobile.features.quotes.quoteHighlight
 import si.goat.mobile.features.threads.composer.ComposerReviewComments
 import androidx.compose.foundation.background
 import androidx.compose.ui.res.stringResource
@@ -62,6 +66,7 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.Beta18NoReplySuppression
+import si.goat.mobile.core.rpc.QuotedReplies
 import si.goat.mobile.core.rpc.TurnThreadCreatedTarget
 import si.goat.mobile.features.secrets.ComposerSecretReferences
 import si.goat.mobile.features.secrets.SentSecretChips
@@ -122,6 +127,7 @@ internal fun ThreadUserMessageRow(
     onCopy: (String) -> Unit,
     onOpenThreadLink: ((String) -> Unit)?,
     onOpenActions: (() -> Unit)? = null,
+    onOpenQuote: ((QuotedMessage) -> Unit)? = null,
     onQuote: ((String) -> Unit)? = null,
     actionsMenu: @Composable () -> Unit = {},
 ) {
@@ -132,7 +138,7 @@ internal fun ThreadUserMessageRow(
     val review = remember(displayBody) { ComposerReviewComments.split(displayBody) }
     val copyText = remember(item.body) { userMessageWords(item.body) }
 
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+    Column(Modifier.fillMaxWidth().quoteHighlight(item.id), horizontalAlignment = Alignment.End) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
             Column(
                 modifier = Modifier
@@ -143,6 +149,12 @@ internal fun ThreadUserMessageRow(
             ) {
                 splitInstructions.block?.let { block ->
                     StandingInstructionsRow(block = block)
+                }
+                remember(item.quote, item.body) { item.quote?.takeUnless { QuotedReplies.isCommand(item.body) } }?.let { quote ->
+                    GoatQuoteBlock(
+                        quote.authorLabel, quote.excerpt, GoatQuoteStyle.SENT,
+                        onClick = onOpenQuote?.let { open -> { open(quote) } },
+                    )
                 }
                 if (review.body.isNotBlank()) {
                     CollapsibleUserMessageBody(
@@ -239,6 +251,7 @@ internal fun ThreadAssistantMessageRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .quoteHighlight(item.id)
             .padding(horizontal = 4.dp)
             .padding(bottom = if (hasOnlyMenu) 0.dp else if (footer == null) 4.dp else if (onOpenActions != null && threadTargets.isEmpty() && artifacts.isEmpty()) 8.dp else 20.dp),
     ) {

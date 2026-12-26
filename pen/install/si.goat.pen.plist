@@ -22,6 +22,11 @@
 	<string>__STATE__/daemon.log</string>
 	<key>StandardErrorPath</key>
 	<string>__STATE__/daemon.log</string>
+	<key>SoftResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>10240</integer>
+	</dict>
 </dict>
 </plist>
 

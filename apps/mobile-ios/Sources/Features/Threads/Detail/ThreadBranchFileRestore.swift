@@ -235,7 +235,8 @@ extension ThreadDetailViewModel {
               ComposerSecretState.shared.allowsText(state.rewindEditedText.trimmingCharacters(in: .whitespacesAndNewlines), in: rewindSecretScope)
         else { return nil }
         let plan = state.fileRestore.usablePlan
-        let result = await rewindBranch(targetRunID: runID, newText: state.rewindEditedText, restoring: plan)
+        let text = state.rewindQuoted?.replacingBody(state.rewindEditedText) ?? state.rewindEditedText
+        let result = await rewindBranch(targetRunID: runID, newText: text, restoring: plan, editing: state.rewindInputID)
         if result == nil, let plan, state.isRestorePlanStale, state.pendingRewindRunID == runID {
             state.fileRestore.request += 1
             await loadRestorePlan(turn: plan.turn)

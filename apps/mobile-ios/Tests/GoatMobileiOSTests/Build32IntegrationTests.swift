@@ -43,18 +43,6 @@ final class Build32IntegrationTests: XCTestCase {
         XCTAssertEqual("모델 " + phrase.spokenWords, phrase.accessibilityLabel)
     }
 
-    /// A whole message is quoted without its marks. Selected words are quoted as they were read.
-    func testAQuoteLeavesTheMarksOut() async {
-        let model = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
-        defer { model.cancelAllTasks() }
-        model.composerText = ""
-        model.quoteReply(text: "The build is :mark[ready]{rank=1 tone=good}.")
-        XCTAssertTrue(model.composerText.hasPrefix("> The build is ready."), model.composerText)
-        model.composerText = ""
-        model.quoteReply(text: ":mark[x]{rank=1}", limit: nil)
-        XCTAssertTrue(model.composerText.hasPrefix("> :mark[x]{rank=1}"), model.composerText)
-    }
-
     /// SwiftUI compares a palette at once only while it is plain bytes. Otherwise a reply that is being written builds every message on
     /// screen again (Build32BotRowBuildTests, when it runs first).
     func testThePaletteIsPlainBytes() {

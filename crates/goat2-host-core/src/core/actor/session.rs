@@ -570,6 +570,9 @@ impl Actor {
             rt.session_alive = false;
             rt.process_generation = pgen;
         });
+        if self.host.inner.settings.get().vault_fence_enabled {
+            self.host.notify_host_status();
+        }
     }
 
     #[inline(never)]

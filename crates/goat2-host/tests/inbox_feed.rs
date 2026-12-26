@@ -129,6 +129,7 @@ async fn say(t: &T, id: &ThreadId, key: &str, text: &str) {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -331,6 +332,7 @@ async fn resend_holds_and_usage_limits_on_quiet_threads_are_in_the_feed() {
             source: None,
             request_hash: None,
             model_override: None,
+            quoted_message: None,
         });
         let started = goat2_contracts::LogEvent::RunStarted(goat2_contracts::RunStarted {
             run_id: goat2_contracts::RunId::new("run-1"),

@@ -95,7 +95,7 @@ function makeHarness(overrides?: Partial<AutomationTabSource>) {
 }
 
 describe("B1a/B1b: AutomationPorts dialog handling & observe fast-path", () => {
-  it("B1a: returns refusal('unavailable') without latching unknown_effect when Page.handleJavaScriptDialog throws No dialog is showing", async () => {
+  it("B1a: returns refusal('no_open_dialog') without latching unknown_effect when Page.handleJavaScriptDialog throws No dialog is showing", async () => {
     const harness = makeHarness({
       answerJavaScriptDialog: () => false,
     });
@@ -116,7 +116,7 @@ describe("B1a/B1b: AutomationPorts dialog handling & observe fast-path", () => {
     const res = await lease.send("Page.handleJavaScriptDialog", { accept: true }, `${EPOCH}.c:2`);
     assert.equal("kind" in res && res.kind, "refused");
     if ("kind" in res) {
-      assert.equal(res.reason, "unavailable");
+      assert.equal(res.reason, "no_open_dialog");
     }
 
     // Must NOT have latched unknown_effect: subsequent mutation must still be admitted and dispatched!

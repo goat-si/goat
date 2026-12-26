@@ -1,13 +1,13 @@
 import SwiftUI
 
 /// What a person's message reads like. `text` stays as the host stores it, with capability markers and the instruction
-/// block for the agent, because Retry sends it again. A bot's words are not changed.
+/// block for the agent, because Retry sends it again. A quote above the words is shown on its own. A bot's words are not changed.
 extension GoatBotChatRow {
     /// The words of the bubble. Links to threads stay links.
-    var displayText: String { kind == .user ? ThreadUserMessageText.display(GoatBotThreadLinks.native(text, namingMachine: true)) : text }
+    var displayText: String { kind == .user ? ThreadUserMessageText.display(GoatBotThreadLinks.native(quotedText.body, namingMachine: true)) : text }
 
     /// The words where nothing draws links: Copy, Quote, Find, VoiceOver and the queued list.
-    var plainText: String { kind == .user ? ThreadUserMessageText.plain(GoatBotThreadLinks.native(text, namingMachine: true)) : text }
+    var plainText: String { kind == .user ? ThreadUserMessageText.plain(GoatBotThreadLinks.native(quotedText.body, namingMachine: true)) : text }
 
     /// What a list says for a message without words: how many photos, and the names of its documents.
     func attachmentLabel(_ locale: Locale) -> String {
@@ -20,7 +20,7 @@ extension GoatBotChatRow {
 
     /// `namingMachine` keeps the computer of a thread link, for words that go back to the same message.
     func draftText(namingMachine: Bool) -> String {
-        kind == .user ? ThreadUserMessageText.draft(GoatBotThreadLinks.native(text, namingMachine: namingMachine)) : text
+        kind == .user ? ThreadUserMessageText.draft(GoatBotThreadLinks.native(quotedText.body, namingMachine: namingMachine)) : text
     }
 }
 

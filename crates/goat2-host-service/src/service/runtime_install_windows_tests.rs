@@ -17,6 +17,7 @@ fn cand(runtime: &str, command: &str, real: &str, npm: Option<NpmFacts>) -> Cand
         vite_plus: None,
         brew: None,
         empty_version_exit_zero: false,
+        writable: None,
         windows: true,
     }
 }
@@ -807,12 +808,25 @@ fn windows_opencodex_npm_and_native_and_sibling_shim_pair() {
         "cannot write",
     );
 
-    // Native standalone `ocx.exe` on Windows is updatable.
+    // Native standalone `ocx.exe` on Windows is updatable when writable and refused when unwritable.
     let native_ocx = r"C:\Users\super\.local\bin\ocx.exe";
     let mut native_cand = cand(OPENCODEX, native_ocx, native_ocx, None);
     native_cand.version_text = "opencodex 2.100.12".to_owned();
     assert_eq!(
         classify(OPENCODEX, &native_cand),
+        InstallKind::OpenCodexPackage {
+            installer: "native",
+            npm_prefix: None,
+        }
+    );
+    native_cand.writable = Some(false);
+    refused_by(classify(OPENCODEX, &native_cand), "cannot write");
+    let sys_ocx = r"C:\Program Files\OpenCodex\ocx.exe";
+    let mut sys_cand = cand(OPENCODEX, sys_ocx, sys_ocx, None);
+    refused_by(classify(OPENCODEX, &sys_cand), "could not confirm");
+    sys_cand.writable = Some(true);
+    assert_eq!(
+        classify(OPENCODEX, &sys_cand),
         InstallKind::OpenCodexPackage {
             installer: "native",
             npm_prefix: None,
@@ -977,4 +991,78 @@ fn windows_bun_vite_plus_native_ocx_and_write_probe() {
         assert!(!dir_writable(&ro));
         std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+}
+
+/// Windows native Claude bundle under `versions\bundles\...` updates itself, and Windows probe
+/// skips Grok `agent.exe` so Grok-only machines omit Cursor while real Cursor later on PATH is found.
+#[cfg(unix)]
+#[tokio::test]
+async fn windows_claude_bundle_and_grok_cursor_skip() {
+    // Claude native Windows bundle under versions\bundles\...
+    let claude_cmd = r"C:\Users\u\.local\bin\claude.exe";
+    let claude_bundle = r"C:\Users\u\.local\share\claude\versions\bundles\2.1.357@abc\claude.exe";
+    assert_eq!(
+        classify("claude", &cand("claude", claude_cmd, claude_bundle, None)),
+        InstallKind::native(&["update"])
+    );
+
+    // Grok-only Windows machine: C:\...\.grok\bin\agent.exe produces NO cursor row.
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let grok_bin = root.join(".grok/bin");
+    std::fs::create_dir_all(&grok_bin).unwrap();
+    let grok_agent = grok_bin.join("agent.exe");
+    crate::service::runtime_install::tests::exe(
+        &grok_agent,
+        "#!/bin/sh\necho 'grok 2.0.21 [unified]'\n",
+    );
+    let path_grok_only = std::env::join_paths([grok_bin.as_path()]).unwrap();
+    let facts = probe_in(
+        &path_grok_only,
+        Some(OsStr::new(".EXE;.CMD")),
+        None,
+        &[],
+        &[],
+    )
+    .await;
+    let rows = crate::service::runtime_install::installs(&facts);
+    assert!(
+        rows.iter().all(|r| r.row != "cursor"),
+        "Grok-only Windows machine must not emit a cursor row: {rows:#?}"
+    );
+
+    // Real Cursor Agent later on PATH after Grok's agent.exe is discovered, and its sibling
+    // `cursor-agent.cmd` alias in the same install folder is not falsely treated as a shadowed copy.
+    let cursor_dir = root.join("AppData/Local/cursor-agent");
+    std::fs::create_dir_all(&cursor_dir).unwrap();
+    let cursor_cmd = cursor_dir.join("agent.cmd");
+    let cursor_alias_cmd = cursor_dir.join("cursor-agent.cmd");
+    std::fs::write(&cursor_cmd, "@echo off\r\necho 2026.12.04-abc\r\n").unwrap();
+    std::fs::write(&cursor_alias_cmd, "@echo off\r\necho 2026.12.04-abc\r\n").unwrap();
+    let path_with_cursor =
+        std::env::join_paths([grok_bin.as_path(), cursor_dir.as_path()]).unwrap();
+    let facts = probe_in(
+        &path_with_cursor,
+        Some(OsStr::new(".EXE;.CMD")),
+        None,
+        &[],
+        &[],
+    )
+    .await;
+    let rows = crate::service::runtime_install::installs(&facts);
+    let cursor = rows
+        .iter()
+        .find(|r| r.row == "cursor")
+        .expect("real Cursor Agent later on PATH must be found");
+    assert_eq!(cursor.command, cursor_cmd.display().to_string());
+    assert!(
+        cursor.shadowed.is_empty(),
+        "sibling cursor-agent.cmd alias must not shadow agent.cmd: {:?}",
+        cursor.shadowed
+    );
+    let why = cursor.refusal().expect("Windows .cmd cursor refusal");
+    assert!(
+        why.contains("updates itself on Windows") && !why.contains("updating another copy"),
+        "{why}"
+    );
 }

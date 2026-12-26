@@ -263,7 +263,10 @@ fn is_sha256_hex(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn parse_child_wake_run_id(client_request_id: &str, child_thread_id: &ThreadId) -> Option<RunId> {
+pub(super) fn parse_child_wake_run_id(
+    client_request_id: &str,
+    child_thread_id: &ThreadId,
+) -> Option<RunId> {
     let prefix = format!("child:{}:", child_thread_id.as_str());
     if let Some(run_id) = client_request_id.strip_prefix(&prefix) {
         if run_id.is_empty() || run_id == "restart" {

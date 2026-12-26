@@ -93,6 +93,8 @@ crate::open_enum! {
     ContextReset => "context_reset",
     /// An earlier call in the same cell failed, so this one was never dispatched.
     NotRun => "not_run",
+    /// Another cell kept the desktop, browser or phone, or every cell slot, for the whole bounded wait.
+    ScreenBusy => "screen_busy",
     }
 }
 

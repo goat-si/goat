@@ -69,13 +69,6 @@ private final class ThreadCardSends {
 extension ThreadDetailViewModel {
     private static let cardSends = ThreadDetailSideStates { ThreadCardSends() }
 
-    /// Puts the message, or the words selected in it, as a quote above what is already written, as the bot chat does.
-    func quoteReply(_ text: String, limit: Int? = GoatBotMessageActionsResolver.maxQuoteChars) {
-        let merged = GoatBotMessageActionsResolver.mergeQuotedReplyIntoDraft(existingDraft: draftText, messageText: text, limit: limit)
-        if merged != draftText { draftText = merged }
-        requestComposerFocus()
-    }
-
     /// What a generated card in this thread can do. Checked when a button is tapped, so that no message has to follow the
     /// state of the connection.
     func genUiActions(openFile: (@MainActor @Sendable (String, Int?) -> Void)?) -> GenUiHostActions {

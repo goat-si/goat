@@ -551,6 +551,7 @@ fn send_input(
             context_records: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         },
     )
 }
