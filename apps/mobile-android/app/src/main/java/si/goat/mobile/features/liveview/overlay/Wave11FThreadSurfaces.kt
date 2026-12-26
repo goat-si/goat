@@ -58,8 +58,6 @@ import si.goat.mobile.features.adaptive.threadChipClipHtml
 import si.goat.mobile.features.adaptive.threadChipReference
 import si.goat.mobile.features.liveview.devicepreview.DevicePreview
 import si.goat.mobile.features.liveview.remotebrowser.AutomationFeedEntry
-import si.goat.mobile.features.liveview.remotebrowser.AutomationStripViewModel
-import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserAutomationStrip
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.board.ThreadBoardSheet
 import si.goat.mobile.features.threads.board.ThreadBoardViewModel
@@ -81,8 +79,8 @@ private val EMPTY_BOARD: StateFlow<Wave11FBoardBinding?> = MutableStateFlow(null
 private val EMPTY_DEVICES: StateFlow<List<DevicePreview>?> = MutableStateFlow(null)
 
 /**
- * Thread-scoped state holder connecting `ThreadDetailScreen` to the Wave 11F surfaces (automation
- * strip, floating browser cards, preview chips, Conversation Find, dictation, and Board sheet).
+ * Thread-scoped state holder connecting `ThreadDetailScreen` to the Wave 11F surfaces (the automation feed and
+ * browser tabs the status pill reads, the floating browser card, Conversation Find, dictation, and Board sheet).
  */
 @Stable
 class Wave11FThreadSurfaces(
@@ -315,43 +313,18 @@ fun Wave11FComputerUseHistoryDialog(
 }
 
 /**
- * Persistent top automation strip below the header (RN ThreadDetailScreen.tsx:1456-1467,
- * MobileAutomationStrip.tsx); emits nothing when computer use stop is unsupported or no automation
- * is active.
- */
-@Composable
-fun Wave11FAutomationStripSlot(surfaces: Wave11FThreadSurfaces) {
-    val stopClient = surfaces.services.thread?.computerUseStop ?: return
-    val feed by surfaces.automationFeed.collectAsStateWithLifecycle()
-    val stripViewModel: AutomationStripViewModel = viewModel(
-        key = "automation-strip:${surfaces.environmentId}:${surfaces.threadId}:${System.identityHashCode(stopClient)}",
-    ) {
-        AutomationStripViewModel(stopClient)
-    }
-    RemoteBrowserAutomationStrip(
-        environmentId = surfaces.environmentId,
-        feed = feed,
-        supportsStop = true,
-        viewModel = stripViewModel,
-        threadId = surfaces.threadId,
-    )
-}
-
-/**
  * Overlays over the thread feed:
  * `ConversationFindBar` at TopCenter when Find is open, searching chronological USER/ASSISTANT
  * items and scrolling the `reverseLayout` LazyListState to revealed matches.
  *
- * Active browser live-view and device/browser preview actions render in normal flow via
- * [Wave11FPreviewDockStrip] below the feed so they never overlay feed text or clip into
- * phantom empty pills.
+ * The active browser's live picture renders in normal flow via [Wave11FPreviewDockStrip] below the feed, so it never
+ * overlays feed text.
  */
 @Composable
 fun BoxScope.Wave11FFeedOverlays(
     surfaces: Wave11FThreadSurfaces,
     items: List<ThreadFeedItem>,
     listState: LazyListState,
-    chips: List<Wave11FPreviewChipModel> = visiblePreviewChips(surfaces),
     hasOlderHistory: Boolean? = null,
     isLoadingOlder: Boolean = false,
     onLoadOlder: (() -> Unit)? = null,
@@ -435,51 +408,40 @@ fun BoxScope.Wave11FFeedOverlays(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         )
     }
-
-    // Preview chips and active browser live-view strip render in ThreadDetailScreen's normal-flow
-    // Wave11FPreviewDockStrip below the feed Box so they never cover feed text.
-    @Suppress("UNUSED_EXPRESSION")
-    chips
 }
 
 /**
- * Normal-flow docked preview strip below the thread feed: renders a single browser card with its
- * live picture (when active browser tabs exist, never stacking duplicate cards or clipping into
- * phantom pills) and the device/browser preview pills without overlaying feed content.
+ * Normal-flow docked browser card below the thread feed: one card with the live picture of the first open tab, never
+ * stacked and never over feed text. The tab count, the other tabs and the preview devices are in the thread's status pill
+ * above the composer.
  */
 @Composable
 fun Wave11FPreviewDockStrip(
     surfaces: Wave11FThreadSurfaces,
-    chips: List<Wave11FPreviewChipModel>,
     modifier: Modifier = Modifier,
 ) {
     val navigator = LocalGoatNavigator.current
     val browserTabs by surfaces.browserTabs.collectAsStateWithLifecycle()
+    val hiddenCards by BrowserFloatHiddenCards.keys.collectAsStateWithLifecycle()
     val primaryBrowserCard = wave11fBrowserFloatCards(
         environmentId = surfaces.environmentId,
         threadId = surfaces.threadId,
         tabs = browserTabs,
         canOpenBrowserPreview = navigator.canOpen(GoatRouteName.ThreadBrowserPreview),
-    ).firstOrNull { navigator.canDraw(it.route) }
+    ).firstOrNull { navigator.canDraw(it.route) && !BrowserFloatHiddenCards.isHidden(hiddenCards, surfaces.scopedThreadKey, it.tabId) }
 
-    if (primaryBrowserCard == null && chips.isEmpty()) return
+    if (primaryBrowserCard == null) return
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (primaryBrowserCard != null) {
-            Wave11FBrowserFloatCard(
-                card = primaryBrowserCard,
-                live = watchBrowserTab(surfaces, primaryBrowserCard.tabId),
-                onOpen = { navigator.navigate(primaryBrowserCard.route) },
-                onClose = surfaces.services.remoteBrowserSource?.let { source -> { source.client.closeTab(surfaces.scopedThreadKey, primaryBrowserCard.tabId) } },
-                modifier = Modifier.align(Alignment.End).padding(horizontal = 12.dp, vertical = 2.dp),
-            )
-        }
-        Wave11FPreviewChipsBar(
-            chips = chips,
-            modifier = Modifier.fillMaxWidth(),
+        Wave11FBrowserFloatCard(
+            card = primaryBrowserCard,
+            live = watchBrowserTab(surfaces, primaryBrowserCard.tabId),
+            onOpen = { navigator.navigate(primaryBrowserCard.route) },
+            onHide = { BrowserFloatHiddenCards.hide(surfaces.scopedThreadKey, primaryBrowserCard.tabId) },
+            modifier = Modifier.align(Alignment.End).padding(horizontal = 12.dp, vertical = 2.dp),
         )
     }
 }

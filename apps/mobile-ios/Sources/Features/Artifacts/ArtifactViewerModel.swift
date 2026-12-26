@@ -111,7 +111,8 @@ public final class ArtifactViewerModel {
         let count = artifact.versionCount ?? versions.count
         let position = version == artifact.latestVersion
             ? GoatL10n.sourceText("v\(shown) of \(count) · Latest") : GoatL10n.sourceText("v\(shown) of \(count)")
-        return "\(position) · \(route.machineLabel)"
+        let machine = route.machineLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        return machine.isEmpty ? position : "\(position) · \(machine)"
     }
 
     // MARK: - Route gate

@@ -90,6 +90,7 @@ pub(super) async fn make_test_browser<T: CdpTransport + 'static>(
     let policy = Arc::new(move || AgentPolicy {
         agent_access: true,
         blocked_hosts: policy_hosts.clone(),
+        capture_redaction: None,
     });
     let lifecycle = Arc::new(HeadlessChromiumLifecycle::new(transport.clone()));
     let (tx, rx) = mpsc::unbounded_channel();

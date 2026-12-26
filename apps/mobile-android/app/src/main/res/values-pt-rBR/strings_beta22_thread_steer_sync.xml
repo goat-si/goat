@@ -48,8 +48,6 @@
     <string name="b22t_fork_new_worktree">Bifurcar em um novo worktree</string>
     <string name="b22t_context_used">%1$d%% do contexto usado</string>
     <string name="b22t_model_unavailable">%1$s não está disponível neste computador. Escolha outro modelo.</string>
-    <string name="b22t_computer_use_active">O agente pode usar este computador</string>
-    <string name="b22t_computer_use_end">Encerrar uso do computador</string>
     <string name="b22t_child_finished">%1$s terminou</string>
     <string name="b22t_child_failed">%1$s falhou</string>
     <string name="b22t_child_stopped">%1$s parou</string>

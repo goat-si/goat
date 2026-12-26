@@ -386,6 +386,8 @@ fn session_turn_usage_carries_the_models_context_window() {
         assert_eq!(usage.used_tokens, 192_757, "{model}");
         assert_eq!(usage.max_tokens, max, "{model}");
         assert_eq!(usage.auto_compact_threshold, compact, "{model}");
+        // agy compacts every model on its own; only the point is unknown for some.
+        assert_eq!(usage.compacts_automatically, Some(true), "{model}");
     }
 }
 

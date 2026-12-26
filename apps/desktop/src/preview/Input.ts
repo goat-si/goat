@@ -4,6 +4,7 @@
 // - Routes editing shortcuts, forwarded workspace shortcuts, and the refresh and hard reload chords without
 //   disrupting native CJK/IME composition or dead-key input.
 // - Forwards guest recording pointer events to Recording.ts when recording is active.
+import type { AgentKeyboardShield } from "./AgentKeyboardShield.ts";
 import { createBackgroundPointerGuard } from "./backgroundPointerGuard.ts";
 import { matchesKeybindingShortcut } from "./keybindings.ts";
 import {
@@ -50,6 +51,8 @@ export interface AgentInputInjectionOptions {
   readonly wc?: Electron.WebContents;
   readonly echo?: RemoteInputEcho;
   readonly kind?: AgentInputKind;
+  /** The input presses the page without an echo to match; a press may take the window's focus. */
+  readonly presses?: boolean;
 }
 
 const mouseButtonToDomButton = (button: unknown): number => {
@@ -93,7 +96,8 @@ export const agentInputOptionsForCdp = (
     return { kind: "key" };
   }
   if (method === "Input.insertText" || method === "Input.imeSetComposition") return { kind: "key" };
-  if (method === "Input.dispatchTouchEvent" || method === "Input.dispatchDragEvent") return { kind: "pointer" };
+  if (method === "Input.dispatchTouchEvent") return { kind: "pointer", presses: params["type"] === "touchStart" };
+  if (method === "Input.dispatchDragEvent") return { kind: "pointer" };
   return null;
 };
 
@@ -248,10 +252,12 @@ export const createGuestInput = (deps: {
   readonly resolvePopup?: (tabId: string) => { readonly webContents: Electron.WebContents } | undefined;
   /** Wakes a hidden guest (unthrottled, no longer frozen) before agent input reaches it; bound by Manager.ts. */
   readonly wakeForAgentInput?: (tabId: string, wc: Electron.WebContents) => Promise<void>;
+  /** Keeps the person's keyboard out of a tab an agent holds; bound by Manager.ts. */
+  readonly keyboardShield?: AgentKeyboardShield;
   /** Wall clock the guest stamps its reports with (Date.now); tests pass a fake. */
   readonly wallNow?: () => number;
 }) => {
-  const { port, store } = deps;
+  const { port, store, keyboardShield } = deps;
   const wallNow = deps.wallNow ?? (() => Date.now());
   const hostPlatform = port.platform;
   let forwardedShortcuts: ReadonlyArray<PreviewForwardedShortcut> = [];
@@ -262,6 +268,8 @@ export const createGuestInput = (deps: {
   const remoteEchoesByTab = new Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number; readonly createdAt?: number }>>();
   // Per-tab agent CDP/widget input injection state (BD-208: nested injection depth counter + post-release grace & echo queue).
   const agentInjectionDepthByTab = new Map<string, number>();
+  /** The part of that depth that may press a mouse button. */
+  const agentPointerDepthByTab = new Map<string, number>();
   const agentGraceByTab = new Map<string, { expiresAt: number; kind: AgentInputKind; readonly startedAt: number }>();
   const agentEchoesByTab = new Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number; readonly createdAt?: number }>>();
   const incidentalHumanTabs = new Set<string>();
@@ -333,6 +341,8 @@ export const createGuestInput = (deps: {
     entries.push(entry);
     if (entries.length > MAX_REMOTE_ECHO_ENTRIES) entries.shift();
     return (succeeded: boolean) => {
+      // Before the lookup: the page may have reported the press already, which used the entry up.
+      if (succeeded && echo.kind === "pointer") keyboardShield?.pressLanded(tabId);
       const current = remoteEchoesByTab.get(tabId);
       if (!current) return;
       const idx = current.indexOf(entry);
@@ -363,6 +373,13 @@ export const createGuestInput = (deps: {
   };
 
   const isAgentInjectingInput = (tabId: string): boolean => (agentInjectionDepthByTab.get(tabId) ?? 0) > 0;
+
+  /** A press now may be the agent's or a remote person's own: only one outside these is the local person's. */
+  const mayPressForOthers = (tabId: string): boolean => {
+    if ((agentPointerDepthByTab.get(tabId) ?? 0) > 0 || remotePointerDepthByTab.has(tabId)) return true;
+    const grace = agentGraceByTab.get(tabId);
+    return grace !== undefined && port.now() < grace.expiresAt && (grace.kind === "any" || grace.kind === "pointer");
+  };
 
   const isSuppressedByAgentInput = (tabId: string, wc: Electron.WebContents, raw: unknown): boolean => {
     if (isAgentInjectingInput(tabId)) return true;
@@ -396,7 +413,11 @@ export const createGuestInput = (deps: {
     options?: AgentInputInjectionOptions,
   ): Promise<T> => {
     const depth = agentInjectionDepthByTab.get(tabId) ?? 0;
+    if (depth === 0) keyboardShield?.agentActed(tabId);
     agentInjectionDepthByTab.set(tabId, depth + 1);
+    const kind: AgentInputKind = options?.kind ?? options?.echo?.kind ?? "any";
+    const pointer = kind === "any" || kind === "pointer" ? 1 : 0;
+    agentPointerDepthByTab.set(tabId, (agentPointerDepthByTab.get(tabId) ?? 0) + pointer);
     const injectionStartedAt = port.now();
     const webContentsId = store.get().get(tabId)?.webContentsId;
     const wc =
@@ -444,6 +465,9 @@ export const createGuestInput = (deps: {
       const remaining = (agentInjectionDepthByTab.get(tabId) ?? 1) - 1;
       if (remaining > 0) agentInjectionDepthByTab.set(tabId, remaining);
       else agentInjectionDepthByTab.delete(tabId);
+      const pointers = (agentPointerDepthByTab.get(tabId) ?? 0) - pointer;
+      if (pointers > 0) agentPointerDepthByTab.set(tabId, pointers);
+      else agentPointerDepthByTab.delete(tabId);
       const now = port.now();
       if (echoEntry) {
         const current = agentEchoesByTab.get(tabId);
@@ -459,8 +483,8 @@ export const createGuestInput = (deps: {
           }
         }
       }
+      if (options?.echo?.kind === "pointer" || options?.presses) keyboardShield?.pressLanded(tabId);
       if (succeeded) {
-        const kind: AgentInputKind = options?.kind ?? options?.echo?.kind ?? "any";
         const existing = agentGraceByTab.get(tabId);
         const activeKind = existing && existing.expiresAt > now ? existing.kind : undefined;
         agentGraceByTab.set(tabId, {
@@ -488,6 +512,16 @@ export const createGuestInput = (deps: {
     forwardedShortcuts.find(({ shortcut }) =>
       matchesKeybindingShortcut(keys, shortcut, hostPlatform === "darwin" ? "MacIntel" : hostPlatform),
     );
+
+  const forwardedCommandOf = (input: Electron.Input) =>
+    findForwardedShortcut({
+      key: input.key,
+      code: input.code,
+      metaKey: input.meta,
+      ctrlKey: input.control,
+      shiftKey: input.shift,
+      altKey: input.alt,
+    });
 
   /** Installs the guest's input listeners for one attachment; the returned function removes them. */
   const attach = (tabId: string, wc: Electron.WebContents): (() => void) => {
@@ -552,14 +586,15 @@ export const createGuestInput = (deps: {
     };
     const handleHumanInput = (raw?: unknown): void => {
       if (!listening) return;
+      const payloadKind =
+        typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>)["kind"] : undefined;
+      if (payloadKind === "pointer") keyboardShield?.personPressed(tabId);
       if (explicitHumanTakeoverTabs.has(tabId)) {
         incidentalHumanTabs.delete(tabId);
         typingEpisodeTabs.delete(tabId);
         publishHumanController("human");
         return;
       }
-      const payloadKind =
-        typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>)["kind"] : undefined;
       const isTypingOrComposition = payloadKind === "key" || payloadKind === "composition";
       if (isTypingOrComposition) typingEpisodeTabs.add(tabId);
       // BR-COOP-01: Ordinary clicking/typing/composition stays collaborative auto-resume (no forced
@@ -580,6 +615,11 @@ export const createGuestInput = (deps: {
       if (isComposingHumanKeyPayload(raw)) return;
       if (isSuppressedByAgentInput(tabId, wc, raw)) return;
       if (consumeRemoteEcho(tabId, wc, raw)) return;
+      // A composition is not dropped: it bypasses before-input-event, so the agent must hear that text reached its page.
+      const kind = (raw as { readonly kind?: unknown } | undefined)?.kind;
+      if (kind === "key" && keyboardShield?.stoppedKeysAt(tabId, seenAt(raw))) return;
+      // Scrolling past an agent's page to watch it takes nothing over.
+      if (kind === "wheel" && keyboardShield?.shields(tabId)) return;
       handleHumanInput(raw);
     };
     const onBlur = (): void => {
@@ -592,6 +632,11 @@ export const createGuestInput = (deps: {
       if (pointerGuard.swallows(mouse, agent || remotePointerDepthByTab.has(tabId))) {
         event.preventDefault();
         return;
+      }
+      if (mouse.type === "mouseDown" && keyboardShield?.isHeldByAgent(tabId) && !mayPressForOthers(tabId)) {
+        // Taken here, before the guest reports the press: an agent step in between would otherwise undo it, and a press in an
+        // embedded frame is never reported.
+        handleHumanInput({ kind: "pointer" });
       }
       if (agent) return;
       // Managed popups intentionally load without guestPreload; capture human pointer/wheel events in main.
@@ -629,7 +674,20 @@ export const createGuestInput = (deps: {
       }
     };
     const beforeInput = (event: Electron.Event, input: Electron.Input): void => {
+      // Electron raises this event only for keys of this machine's keyboard: the agent's go over CDP or skipIfUnhandled widget
+      // input, which skip it. So a shielded tab stops every key here, also while the agent is typing.
+      if (keyboardShield?.shields(tabId)) {
+        event.preventDefault();
+        const host = wc.hostWebContents;
+        const forwarded = input.type === "keyDown" && !input.isAutoRepeat && forwardedCommandOf(input);
+        if (forwarded && host && !host.isDestroyed()) forwardPreviewCommand(host, forwarded.command);
+        return;
+      }
       if (isAgentInjectingInput(tabId)) return;
+      // The guest preload does not run in embedded frames, so typing there is counted here.
+      if (input.type === "keyDown" && keyboardShield?.isHeldByAgent(tabId)) {
+        handleHumanInput({ kind: isImeComposingInput(input) ? "composition" : "key" });
+      }
       // Managed popups intentionally load without guestPreload; capture human keydowns in main.
       if (!store.get().get(tabId) && input.type === "keyDown") {
         const rawKey = isImeComposingInput(input)
@@ -649,14 +707,7 @@ export const createGuestInput = (deps: {
         host &&
         !host.isDestroyed() &&
         holdsKeyboardFocus(wc) &&
-        findForwardedShortcut({
-          key: input.key,
-          code: input.code,
-          metaKey: input.meta,
-          ctrlKey: input.control,
-          shiftKey: input.shift,
-          altKey: input.alt,
-        });
+        forwardedCommandOf(input);
       if (forwarded && host) {
         if (pageFirstShortcuts.has(forwarded.command)) return;
         event.preventDefault();
@@ -711,6 +762,8 @@ export const createGuestInput = (deps: {
       ignoreMenuShortcutsByContents.delete(wc);
       remoteEchoesByTab.delete(tabId);
       agentInjectionDepthByTab.delete(tabId);
+      agentPointerDepthByTab.delete(tabId);
+      keyboardShield?.forget(tabId);
       agentGraceByTab.delete(tabId);
       agentEchoesByTab.delete(tabId);
       incidentalHumanTabs.delete(tabId);
@@ -768,6 +821,7 @@ export const createGuestInput = (deps: {
             store.emitIfCurrent(tabId, state);
           }
         }
+        keyboardShield?.sync(tabId);
       } else {
         explicitHumanTakeoverTabs.delete(tabId);
         if (hook) {
@@ -780,6 +834,7 @@ export const createGuestInput = (deps: {
             store.emitIfCurrent(tabId, state);
           }
         }
+        keyboardShield?.handedBack(tabId);
       }
     },
     syncMenuShortcuts,

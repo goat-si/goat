@@ -4,7 +4,7 @@
 // Dialect (rules.json $comment): ASCII-only patterns, RegExp without the u flag, so flag i folds
 // ASCII case only and classes match UTF-16 units, as the Rust engine's byte regexes do.
 import rules from "../rules.json" with { type: "json" };
-import { SENSITIVE_FIELD_LABEL_PATTERN } from "./sensitiveLabels.ts";
+import { labelNamesSecret, SENSITIVE_FIELD_LABEL_PATTERN } from "./sensitiveLabels.ts";
 import {
   canMatchExposedBoundary,
   redactSnapshot,
@@ -24,6 +24,8 @@ export interface FieldAttributes {
   readonly placeholder?: string | null;
   readonly title?: string | null;
   readonly label?: string | null;
+  /** What the field holds, when the caller knows it. Only "" matters: see SECRET_ENTRY_WARNING_PATTERN. */
+  readonly value?: string | null;
 }
 
 export function isSensitiveFieldLabel(text: string | null | undefined): boolean {
@@ -68,7 +70,7 @@ export function isSensitiveField(field: FieldAttributes): boolean {
     for (const value of [field.name, field.id]) if (value && secretName.test(value)) return true;
   }
   for (const hint of [field.name, field.id, field.ariaLabel, field.placeholder, field.title, field.label]) {
-    if (hint && SENSITIVE_FIELD_LABEL_PATTERN.test(hint)) return true;
+    if (hint && labelNamesSecret(hint, field.value === "")) return true;
   }
   return false;
 }

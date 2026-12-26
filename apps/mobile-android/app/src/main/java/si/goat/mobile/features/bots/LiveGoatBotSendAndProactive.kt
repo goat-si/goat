@@ -189,7 +189,7 @@ internal object LiveGoatBotSendAndProactive {
             }
         }
         return when (outcome) {
-            is LiveGoatBotOutbox.Outcome.Refused -> outcome.failure.toM4c()
+            is LiveGoatBotOutbox.Outcome.Refused -> LiveGoatBotHostRefusals.failure(outcome.failure)
             LiveGoatBotOutbox.Outcome.Kept -> {
                 attachments.forEach { uploadedAttachments.remove(keyOf(it)) }
                 M4CResult.Success(buildResult())
@@ -287,7 +287,7 @@ internal object LiveGoatBotSendAndProactive {
         if (sent is CoreValueResult.Failure) return when (flow.value.isMyAnswerInLog(ask.askId, params)) {
             true -> null
             false -> M4CResult.Failure(M4CServiceError.ValidationFailed(runtime.alreadyAnsweredError()))
-            null -> sent.toM4c()
+            null -> LiveGoatBotHostRefusals.failure(sent)
         }
         // The card stays closed until the log brings the answer. A fresh load replaces this row with what the log has.
         val shownAnswer = answers.values.flatten().joinToString(", ")

@@ -445,6 +445,11 @@ data class SettingsServerControls(
     val enableCua: Boolean = false,
     /** Strictly read-only on mobile (`PR #6859/#6753`); null until confirmed from host settings. */
     val cuaStrictInputGuards: Boolean? = null,
+    /**
+     * Where browser captures hide secrets: "all", "skip-localhost" or "off"; null until the host reports it. Read-only
+     * here: the host takes this change only from its own app (phone_policy.rs).
+     */
+    val browserCaptureRedaction: String? = null,
     val cuaAllowedApps: List<String> = emptyList(),
     val disabledBuiltInSkills: List<String> = emptyList(),
     val disabledGlobalSkills: List<String> = emptyList(),

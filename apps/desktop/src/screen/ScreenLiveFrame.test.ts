@@ -196,7 +196,7 @@ test("live_frame: keeps drawing the person's page after an agent fills a secret 
   );
   assert.equal(filled.kind, "ok", JSON.stringify(filled));
   // The agent's screenshot is fenced on the filled document without even trying CaptureRedaction.
-  assert.deepEqual(await serveRequest(port, reqId(602), { op: "screenshot", tabRef: ref }, 60_000, () => 0), { kind: "refused", reason: "redaction_refused" });
+  assert.deepEqual(await serveRequest(port, reqId(602), { op: "screenshot", tabRef: ref }, 60_000, () => 0), { kind: "refused", reason: "redaction_refused", diagnostic: { rule: "secret_fill_fence", category: "sensitive_field", phase: "prepare", elementRole: "field", frameKind: "none" } });
   assert.equal(h.redactedCalls, 0);
   // The person's own view keeps drawing the filled page (their own sign-in).
   const live = await serveRequest(port, reqId(603), { op: "live_frame", tabRef: ref, maxWidth: 720 }, 60_000, () => 0);

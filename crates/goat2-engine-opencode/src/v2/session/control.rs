@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_contracts::RuntimeMode;
-use goat2_engine_api::{EngineError, Instructions, TurnOutcome};
+use goat2_engine_api::{EngineError, Instructions, ResolvedExternalMcpServer, TurnOutcome};
 use serde_json::Value;
 
 use super::Inner;
@@ -22,6 +22,8 @@ use crate::v2::timing::{Cancelled, Signal, bounded};
 /// How long shutdown waits for its interrupt and MCP removals before closing (`session.ts:29`).
 const SHUTDOWN_PRE_CLOSE_TIMEOUT: Duration = Duration::from_millis(1_500);
 const SECOND: Duration = Duration::from_secs(1);
+/// External MCP servers registered at once: OpenCode connects each one before it answers.
+const MCP_CONCURRENCY: usize = 8;
 
 /// A failure the TS threw as a `HelperError` (its text is shown) or as anything else.
 pub(super) enum Failure {
@@ -193,7 +195,7 @@ impl Inner {
 
     /// `session.ts:707-765` `ensureMcp`: register external MCP servers (owned servers only) and,
     /// last so it always wins and stays fatal on failure, GOAT's own.
-    pub(super) async fn ensure_mcp(&self) -> Result<(), ApiError> {
+    pub(super) async fn ensure_mcp(self: &Arc<Self>) -> Result<(), ApiError> {
         if self.st().mcp_added {
             return Ok(());
         }
@@ -219,6 +221,7 @@ impl Inner {
                 );
             }
         } else {
+            let mut servers: Vec<&ResolvedExternalMcpServer> = Vec::new();
             for ext in &self.cfg.external_mcp_servers {
                 let name = &ext.provider_name;
                 if reserved(name) {
@@ -231,38 +234,22 @@ impl Inner {
                     );
                     continue;
                 }
-                if self
+                let owned = self
                     .st()
                     .external_mcp_owned
                     .iter()
-                    .any(|owned| owned == name)
-                {
-                    continue;
+                    .any(|owned| owned == name);
+                // One name is one registration: the first one counts.
+                if !owned && !servers.iter().any(|other| other.provider_name == *name) {
+                    servers.push(ext);
                 }
-                match self
-                    .call(
-                        10 * SECOND,
-                        self.api
-                            .mcp_add(name, &self.cfg.cwd, mcp::external_config(ext)),
-                    )
-                    .await
-                {
-                    Ok(()) => {
-                        self.st().external_mcp_owned.push(name.clone());
-                        added_any = true;
-                    }
-                    Err(error) => {
-                        if self.st().closed || self.shutdown.aborted() {
-                            return Ok(());
-                        }
-                        self.sink.log(
-                            LogLevel::Warn,
-                            &format!(
-                                "OpenCode 2 could not add external MCP server \"{name}\": {error:?}"
-                            ),
-                        );
-                    }
-                }
+            }
+            let problems = self.register_external(&servers, &mut added_any).await;
+            if !problems.is_empty() && (self.st().closed || self.shutdown.aborted()) {
+                return Ok(());
+            }
+            for problem in problems {
+                self.sink.log(LogLevel::Warn, &problem);
             }
         }
         if let Some(goat) = &self.cfg.mcp {
@@ -282,6 +269,54 @@ impl Inner {
             st.mcp_fresh = true;
         }
         Ok(())
+    }
+
+    /// Register the external MCP servers, at most [MCP_CONCURRENCY] at once, and own each one as soon as the server
+    /// has it, so shutdown removes it. Returns what went wrong, in the order of the servers: a failed one never
+    /// fails the turn.
+    async fn register_external(
+        self: &Arc<Self>,
+        servers: &[&ResolvedExternalMcpServer],
+        added_any: &mut bool,
+    ) -> Vec<String> {
+        let mut waiting = servers.iter().enumerate();
+        let mut running = tokio::task::JoinSet::new();
+        let mut problems: Vec<(usize, String)> = Vec::new();
+        loop {
+            while running.len() < MCP_CONCURRENCY
+                && let Some((index, ext)) = waiting.next()
+            {
+                let inner = Arc::clone(self);
+                let (name, cwd) = (ext.provider_name.clone(), self.cfg.cwd.clone());
+                let config = mcp::external_config(ext);
+                running.spawn(async move {
+                    let added = inner
+                        .call(10 * SECOND, inner.api.mcp_add(&name, &cwd, config))
+                        .await;
+                    if added.is_ok() {
+                        inner.st().external_mcp_owned.push(name);
+                    }
+                    (index, added)
+                });
+            }
+            match running.join_next().await {
+                None => break,
+                Some(Ok((_, Ok(())))) => *added_any = true,
+                Some(Ok((index, Err(error)))) => problems.push((
+                    index,
+                    format!(
+                        "OpenCode 2 could not add external MCP server \"{}\": {error:?}",
+                        servers[index].provider_name
+                    ),
+                )),
+                Some(Err(error)) => problems.push((
+                    servers.len(),
+                    format!("An OpenCode 2 external MCP registration ended early: {error}"),
+                )),
+            }
+        }
+        problems.sort_by_key(|(index, _)| *index);
+        problems.into_iter().map(|(_, text)| text).collect()
     }
 
     /// `session.ts:766-778` `setConfig`.

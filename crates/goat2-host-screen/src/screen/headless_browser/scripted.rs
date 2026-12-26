@@ -75,6 +75,7 @@ impl Scripted {
             return TabSend::Answered(ScreenTabOutcome::Refused {
                 reason: ScreenTabRefusalReason::TabClosed,
                 receipt: None,
+                diagnostic: None,
             });
         }
         match request {
@@ -131,6 +132,7 @@ impl Scripted {
             _ => TabSend::Answered(ScreenTabOutcome::Refused {
                 reason: ScreenTabRefusalReason::UnsupportedOp,
                 receipt: None,
+                diagnostic: None,
             }),
         }
     }

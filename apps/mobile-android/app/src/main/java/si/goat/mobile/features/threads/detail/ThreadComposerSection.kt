@@ -247,11 +247,6 @@ internal fun ThreadComposerSection(
                     canOperateThread = feedSlice.canOperateThread,
                     turnEpoch = whole.runBoundaries.lastOrNull(),
                 )
-                ThreadComputerUseGrantSlot(
-                    coreClient = coreClient, threadKey = threadKey, isActive = whole.isStreaming && !whole.isOffline, canOperateThread = feedSlice.canOperateThread,
-                    turnEpoch = whole.runBoundaries.lastOrNull()?.runId, newestUse = remember(whole.items) { newestComputerUse(whole.items) },
-                    onProblem = viewModel::showFeedback,
-                )
                 ThreadOperationalBanners(
                     operations = operations,
                     coreClient = coreClient,
@@ -267,9 +262,11 @@ internal fun ThreadComposerSection(
         },
         line = {
             WithWholeState(viewModel) { whole ->
+                // One pill for the goal, the work, computer use, browser tabs and devices (iOS parity, owner 2026-12-26).
                 ThreadStatusLineSlot(
                     operations = operations, coreClient = coreClient, ref = ref, state = whole,
                     canOperateThread = feedSlice.canOperateThread, navigator = si.goat.mobile.navigation.LocalGoatNavigator.current,
+                    surfaces = wave11f, onForceStop = { viewModel.forceStopRun() }, onProblem = viewModel::showFeedback,
                 )
             }
         },
@@ -327,6 +324,7 @@ internal fun ThreadComposerSection(
                 ThreadDraftAttachmentStrip(
                     attachments = state.attachments,
                     onRemove = viewModel::removeAttachment,
+                    canRemove = !state.isSending,
                 )
             },
             dictation = if (wave11f.dictationTranscriber == null) null else { m -> Wave11FDictationControl(wave11f, draftStore, state.title, !state.hasSnapshot || state.isSending, state.draftText, viewModel::updateDraftText, send, m) }, // Hook for Wave 11F (N5-201)

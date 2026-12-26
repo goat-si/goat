@@ -34,11 +34,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
 import si.goat.mobile.core.media.ArtifactRecord
 import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.navigation.GoatRoute
@@ -62,10 +64,22 @@ internal enum class InitialLoadStatus {
 fun ArtifactViewerScreen(
     route: GoatRoute.ArtifactViewer,
     host: GoatRichContentHost,
+    workspace: StateFlow<WorkspaceSnapshot>? = null,
 ) {
     val navigator = LocalGoatNavigator.current
     val colors = GoatTheme.colors
-    val args = remember(route) { parseArtifactViewerRoute(route) }
+    val parsed = remember(route) { parseArtifactViewerRoute(route) }
+    val knownHosts = workspace?.let { flow -> flow.collectAsStateWithLifecycle().value.hosts }.orEmpty()
+    val machineFallback = stringResource(R.string.artifacts_machine_fallback)
+    val args = parsed?.let { routeArgs ->
+        val name = resolveArtifactMachineName(
+            routeLabel = routeArgs.machineLabel,
+            environmentId = routeArgs.environmentId,
+            knownName = knownHosts.firstOrNull { it.id == routeArgs.environmentId }?.name,
+        )
+        // Sentences such as "Connect to %s" still need words when nothing names the machine.
+        routeArgs.copy(machineLabel = name ?: machineFallback, machineName = name)
+    }
 
     if (args == null) {
         ArtifactViewerPlaceholder(
@@ -90,7 +104,7 @@ fun ArtifactViewerScreen(
         }
         ArtifactViewerPlaceholder(
             title = stringResource(R.string.artifacts_default_title),
-            subtitle = args.machineLabel,
+            subtitle = args.machineName,
             onBack = { navigator.goBack() },
         ) { GoneArtifactText(text, onDiscard = leave) }
         return
@@ -100,7 +114,7 @@ fun ArtifactViewerScreen(
         ArtifactCacheState.Denied -> {
             ArtifactViewerPlaceholder(
                 title = stringResource(R.string.artifacts_default_title),
-                subtitle = args.machineLabel,
+                subtitle = args.machineName,
                 onBack = { navigator.goBack() },
             ) {
                 Text(
@@ -114,7 +128,7 @@ fun ArtifactViewerScreen(
         ArtifactCacheState.Loading -> {
             ArtifactViewerPlaceholder(
                 title = stringResource(R.string.artifacts_default_title),
-                subtitle = args.machineLabel,
+                subtitle = args.machineName,
                 onBack = { navigator.goBack() },
             ) {
                 Box(
@@ -224,7 +238,7 @@ private fun ArtifactViewerLoaded(
     if (currentArtifact == null) {
         ArtifactViewerPlaceholder(
             title = liveTitle ?: stringResource(R.string.artifacts_default_title),
-            subtitle = args.machineLabel,
+            subtitle = args.machineName,
             onBack = onBack,
         ) {
             Column(
@@ -413,7 +427,7 @@ private fun ScopedArtifactViewer(
             val fullBody = rememberArtifactFullBody(viewer?.takeIf { state.draft == null }, mode, state.showSource)
             ArtifactViewerTopBar(
                 title = headerTitle,
-                subtitle = if (viewer != null && fullBody != null) artifactFullBodySubtitle(viewer, versionCount, args.machineLabel, strings) else args.machineLabel,
+                subtitle = if (viewer != null && fullBody != null) artifactFullBodySubtitle(viewer, versionCount, args.machineName.orEmpty(), strings) else args.machineName,
                 onBack = { if (state.draft != null) controller.leaveEdit() else controller.closeViewer(onBack) },
             )
 
@@ -465,7 +479,8 @@ private fun ScopedArtifactViewer(
                         ArtifactViewerMetaRow(
                             viewer = viewer,
                             versionCount = versionCount,
-                            machineLabel = args.machineLabel,
+                            // The header above names the machine already.
+                            machineLabel = "",
                         )
                         if (versions.isNotEmpty()) {
                             ArtifactVersionStrip(

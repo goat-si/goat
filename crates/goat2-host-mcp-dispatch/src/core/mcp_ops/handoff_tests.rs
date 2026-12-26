@@ -263,26 +263,21 @@ async fn screen_cell_result_reports_exact_dropped_screenshot_count_and_refs() {
     assert!(value.get("droppedImageRefs").is_none(), "{value}");
     assert!(value.get("screenshotHint").is_none(), "{value}");
 
-    // 3. Failed cell took 2 screenshots -> both dropped and explicitly reported.
+    // 3. A cell that fails after 2 screenshots keeps both beside its error.
     let failed =
         run("await screen.list_apps(); await screen.list_apps(); throw new Error('boom')").await;
     let SurfaceResult::Ok { value, images, .. } = &failed else {
         panic!("{failed:?}")
     };
     assert_eq!(value["status"], "failed", "{value}");
-    assert!(images.is_empty());
-    assert_eq!(value["screenshotsDropped"], serde_json::json!(2), "{value}");
+    assert!(value["error"]["code"].is_string(), "{value}");
+    assert_eq!(images.as_slice(), [image("s6"), image("s7")]);
     assert_eq!(
-        value["droppedImageRefs"],
-        serde_json::json!(["s6", "s7"]),
+        value["imageMetadata"][1]["imageRef"],
+        serde_json::json!("s7"),
         "{value}"
     );
-    assert!(
-        value["screenshotHint"]
-            .as_str()
-            .is_some_and(|h| h.contains("2 of 2") && h.contains("did not complete")),
-        "incomplete cell dropping screenshots must report exact count and reason: {value}"
-    );
+    assert!(value.get("screenshotsDropped").is_none(), "{value}");
 }
 
 fn png(width: u32, height: u32, tag: u8) -> Vec<u8> {
@@ -393,7 +388,11 @@ async fn a_completed_cell_row_keeps_up_to_four_returned_thumbnails() {
             .unwrap();
         assert_eq!((bytes, mime.as_str()), (png(32, 24, n as u8), "image/png"));
     }
-    assert!(rows[1].is_empty(), "a failed cell keeps no thumbnails");
+    assert_eq!(
+        rows[1].len(),
+        1,
+        "a failed cell keeps what its answer carried"
+    );
 }
 
 /// G36: an app call refused while computer-use permission waits for the person answers
@@ -1229,6 +1228,10 @@ async fn screen_run_preserves_rich_receipts_partial_journal_safety_windows_and_i
             "imageRef": "img-shot-1",
             "observationId": "obs-1",
             "regionId": "reg-1",
+            "cssWidth": 4,
+            "cssHeight": 6,
+            "dpr": 2,
+            "pointsPerPixel": {"x": 2.0, "y": 2.0},
             "_observed": ["observed:window_opened:9001"]
         }),
         AppImage {
@@ -1270,6 +1273,9 @@ async fn screen_run_preserves_rich_receipts_partial_journal_safety_windows_and_i
             "width": 2,
             "height": 3,
             "byteLen": png.len(),
+            "cssWidth": 4,
+            "cssHeight": 6,
+            "dpr": 0.5,
         }]),
         "{value}"
     );

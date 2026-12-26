@@ -107,6 +107,17 @@ class ArtifactLinkTest {
         assertEquals(ReferenceChip("A thread", null), decodeReferenceChip("A thread"))
     }
 
+    /** P0-12: a link without words, to an artifact this phone does not know yet, names no raw id on its chip. */
+    @Test
+    fun aChipWithoutWordsNeverShowsTheArtifactId() {
+        val nav = navigator(GoatRouteName.ArtifactViewer)
+        KnownArtifacts.forget(id)
+        val text = inlineMarkdown("See [](goat-artifact://v1/$id).", colors, canOpenAppLink = nav::canOpenLink)
+        val chip = decodeReferenceChip(text.getStringAnnotations(THREAD_CHIP_TAG, 0, text.length).single().item)
+        assertEquals(ReferenceChip("", ""), chip)
+        assertFalse("the drawn text holds the id: undefined", text.text.contains(id))
+    }
+
     /** A code span keeps control characters, so a thread's label can hold the mark of an artifact's chip. */
     @Test
     fun aThreadLabelWithTheChipMarkStaysAThreadChip() {

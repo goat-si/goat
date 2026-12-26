@@ -10,6 +10,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.ViewModelProvider
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.flow.StateFlow
+import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.artifacts.ArtifactViewerScreen
@@ -39,8 +41,10 @@ import si.goat.mobile.navigation.WorkspaceTabViewModelsHolder
 internal fun GoatDestinationRegistry.registerRichContentDestinations(
     host: GoatRichContentHost,
     threadDraftTargets: ThreadAttachmentDraftTargets? = null,
+    workspace: StateFlow<WorkspaceSnapshot>? = null,
 ) {
-    register(GoatRouteName.ArtifactViewer) { route -> ArtifactViewerScreen(route as GoatRoute.ArtifactViewer, host) }
+    // The workspace names the paired machines, so a viewer opened from a link without a name shows the machine's own.
+    register(GoatRouteName.ArtifactViewer) { route -> ArtifactViewerScreen(route as GoatRoute.ArtifactViewer, host, workspace) }
     register(GoatRouteName.ThreadAttachment) { route ->
         val attachment = route as GoatRoute.ThreadAttachment
         val targets = threadDraftTargets ?: rememberComposerDraftTargets(host)

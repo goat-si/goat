@@ -277,17 +277,20 @@ impl FallbackTabPort {
         };
         let live = source.browser_policy();
         let mut sent = self.sent_policy.lock().await;
+        let capture_redaction = Some(live.capture_redaction);
         let (agent_access, hosts) = (live.allows_agents(), live.blocked_hosts);
-        if sent
-            .as_ref()
-            .is_some_and(|p| p.agent_access == agent_access && p.blocked_browser_hosts == hosts)
-        {
+        if sent.as_ref().is_some_and(|p| {
+            p.agent_access == agent_access
+                && p.blocked_browser_hosts == hosts
+                && p.capture_redaction == capture_redaction
+        }) {
             return;
         }
         let policy = goat2_contracts::screen_relay::ScreenBrowserPolicy {
             generation: sent.as_ref().map_or(1, |p| p.generation + 1),
             agent_access,
             blocked_browser_hosts: hosts,
+            capture_redaction,
         };
         *sent = Some(policy.clone());
         if !self.desktop.set_browser_policy(policy.clone()) {
@@ -528,6 +531,7 @@ async fn send_headless(
         return TabSend::Answered(ScreenTabOutcome::Refused {
             reason: ScreenTabRefusalReason::StaleTabMention,
             receipt: None,
+            diagnostic: None,
         });
     }
     sent
@@ -594,6 +598,7 @@ pub(crate) fn append_tabs(sent: TabSend, more: Vec<Value>) -> TabSend {
         None => ScreenTabOutcome::Refused {
             reason: ScreenTabRefusalReason::Unavailable,
             receipt: None,
+            diagnostic: None,
         },
     })
 }
@@ -758,6 +763,7 @@ impl TabPort for FallbackTabPort {
             return TabSend::Answered(ScreenTabOutcome::Refused {
                 reason: ScreenTabRefusalReason::NotOwner,
                 receipt: None,
+                diagnostic: None,
             });
         }
         let note = self.list_note(thread, &request);
@@ -796,6 +802,7 @@ impl TabPort for FallbackTabPort {
                         return TabSend::Answered(ScreenTabOutcome::Refused {
                             reason: ScreenTabRefusalReason::Disconnected,
                             receipt: None,
+                            diagnostic: None,
                         });
                     }
                 }
@@ -806,6 +813,7 @@ impl TabPort for FallbackTabPort {
                         return TabSend::Answered(ScreenTabOutcome::Refused {
                             reason: ScreenTabRefusalReason::Disconnected,
                             receipt: None,
+                            diagnostic: None,
                         });
                     }
                 }
@@ -849,6 +857,7 @@ impl TabPort for FallbackTabPort {
             return TabSend::Answered(ScreenTabOutcome::Refused {
                 reason: ScreenTabRefusalReason::UnsupportedOp,
                 receipt: None,
+                diagnostic: None,
             });
         }
         // Never send under a policy older than the settings (the watch may not have woken yet). The

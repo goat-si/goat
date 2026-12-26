@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The thread's one status pill above the composer and the sections of its sheet. -->
+<resources>
+    <plurals name="b40_pill_tabs_open">
+        <item quantity="one">%d pestaña abierta</item>
+        <item quantity="other">%d pestañas abiertas</item>
+    </plurals>
+    <plurals name="b40_pill_devices">
+        <item quantity="one">%d dispositivo</item>
+        <item quantity="other">%d dispositivos</item>
+    </plurals>
+    <string name="b40_pill_not_responding">No responde a Detener</string>
+    <string name="b40_pill_force_stop">Forzar detención</string>
+    <string name="b40_pill_force_stopping">Forzando la detención…</string>
+    <string name="b40_pill_open">Mostrar lo que se ejecuta en este hilo</string>
+    <string name="b40_sheet_browser">Navegador</string>
+    <string name="b40_sheet_devices">Dispositivos</string>
+    <string name="b40_sheet_tab">Pestaña %1$d</string>
+    <string name="b40_sheet_close_tab">Cerrar la pestaña %1$d</string>
+    <string name="b40_sheet_allowed_apps">Apps permitidas: %1$s</string>
+    <string name="b40_sheet_open_devices">Abrir la vista previa del dispositivo</string>
+</resources>

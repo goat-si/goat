@@ -12,6 +12,7 @@
 
 use goat2_contracts::HostSettings;
 use goat2_contracts::blocked_browser_hosts::{MAX_PORT_ENTRIES, port_entry};
+use goat2_contracts::browser_capture_redaction::BrowserCaptureRedaction;
 use tokio::sync::watch;
 
 /// Name of the built-in skill whose toggle also turns agent browser use off.
@@ -27,6 +28,8 @@ pub struct BrowserPolicy {
     /// [HostSettings::blocked_browser_hosts] (Track 6A-2): normalized hosts no agent tab may reach, checked by the
     /// tab dispatcher and stamped by [super::headless_browser::FallbackTabPort] on every frame sent to a browser.
     pub blocked_hosts: Vec<String>,
+    /// [HostSettings::browser_capture_redaction]: where browsers hide secrets in captures.
+    pub capture_redaction: BrowserCaptureRedaction,
 }
 
 impl BrowserPolicy {
@@ -35,6 +38,7 @@ impl BrowserPolicy {
         agent_access: false,
         skill_disabled: true,
         blocked_hosts: Vec::new(),
+        capture_redaction: BrowserCaptureRedaction::All,
     };
 
     /// Reads the policy from host settings. While a Vault fence is installed the host's own ports are blocked as well.
@@ -53,6 +57,7 @@ impl BrowserPolicy {
                 .cloned()
                 .chain(own)
                 .collect(),
+            capture_redaction: settings.browser_capture_redaction,
         }
     }
 
@@ -110,6 +115,7 @@ impl BrowserPolicySource for AllowAllBrowserPolicy {
             agent_access: true,
             skill_disabled: false,
             blocked_hosts: Vec::new(),
+            capture_redaction: BrowserCaptureRedaction::All,
         }
     }
 }
@@ -133,6 +139,16 @@ mod tests {
         });
         let now = policy.browser_policy();
         assert!(now.agent_access && now.skill_disabled && !now.allows_agents());
+
+        assert_eq!(
+            now.capture_redaction,
+            BrowserCaptureRedaction::SkipLocalhost
+        );
+        tx.send_modify(|s| s.browser_capture_redaction = BrowserCaptureRedaction::Off);
+        assert_eq!(
+            policy.browser_policy().capture_redaction,
+            BrowserCaptureRedaction::Off
+        );
     }
 
     /// The person's list stays as it is, and without a fence nothing is added.

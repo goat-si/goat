@@ -50,7 +50,6 @@ import si.goat.mobile.features.threads.attach.isComposerVideoAttachment
 private const val PREVIEW_MAX_DIMENSION_PX = 2_048
 
 internal object DraftAttachmentPreviewCopy {
-    fun open(name: String, ko: Boolean = ComposerCopy.isKorean()) = if (ko) "$name 미리보기" else "Preview $name"
     fun close(ko: Boolean = ComposerCopy.isKorean()) = if (ko) "미리보기 닫기" else "Close preview"
     fun unavailable(ko: Boolean = ComposerCopy.isKorean()) =
         if (ko) "이 이미지를 미리 볼 수 없습니다." else "This image cannot be previewed."

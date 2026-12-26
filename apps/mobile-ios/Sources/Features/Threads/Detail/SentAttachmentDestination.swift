@@ -179,9 +179,12 @@ private struct SentAttachmentDecodedImageView<Failure: View>: View {
             ?? GoatImageCache.shared.cachedImage(forKey: key)
         Group {
             if let resolved {
-                resolved.swiftUIImage
-                    .resizable()
-                    .scaledToFit()
+                // Pinch, double tap and pan while zoomed; at 1x a drag stays with the navigation stack's swipe back.
+                ThreadZoomableContent {
+                    resolved.swiftUIImage
+                        .resizable()
+                        .scaledToFit()
+                }
             } else if failedKey == key || !GoatImageCache.hasValidImageHeader(in: data) {
                 failureView()
             } else {

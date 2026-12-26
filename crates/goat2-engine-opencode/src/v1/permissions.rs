@@ -4,7 +4,13 @@
 //! `permissionRules.ts`). Rules stay in OpenCode's wire shape (`{permission, pattern, action}`); session
 //! metadata keeps GOAT's installed base (`goatPermissionBase`), earlier bases
 //! (`goatPreviousPermissionBases`) and whether GOAT owns the trailing subagent deny
-//! (`goatSubagentDeny`).
+//! (`goatSubagentDeny`) and Plan mode's edit deny (`goatPlanDeny`).
+//!
+//! OpenCode (1.15) adds the rules of a session update to the ones the session has, and the last matching rule
+//! wins. Every base starts with a rule for everything, so only the last base and what follows it are in force.
+//! A child gets the denies and folder rules of its parent's whole list, old ones included.
+
+use std::path::{Component, Path, PathBuf};
 
 use goat2_contracts::RuntimeMode;
 use serde::{Deserialize, Serialize};
@@ -33,6 +39,48 @@ impl Rule {
 /// The trailing rule GOAT appends when native subagents are off (`nativeSubagentLimit === 0`).
 pub(super) fn subagent_deny() -> Rule {
     Rule::new("task", "*", "deny")
+}
+
+/// The rule Plan mode adds after every other rule but [subagent_deny]: OpenCode's own plan agent
+/// denies edits too, but the session's rules come after the agent's and would allow them again.
+pub(super) fn plan_deny() -> Rule {
+    Rule::new("edit", "*", "deny")
+}
+
+/// Session metadata: whether GOAT appended [plan_deny].
+const PLAN_DENY_KEY: &str = "goatPlanDeny";
+
+/// Allow rules for the extra folders the person gave a thread: each folder and what is in it. A folder that a
+/// pattern could widen (relative, a whole drive, with ".." or a wildcard in its name) gets no rule, so OpenCode asks.
+#[allow(
+    dead_code,
+    reason = "the session start parameters do not carry the folders yet"
+)]
+pub(super) fn external_directory_rules(additional_workspace_roots: &[PathBuf]) -> Vec<Rule> {
+    let mut rules: Vec<Rule> = Vec::new();
+    for root in additional_workspace_roots {
+        let Some(root) = scoped_root(root) else {
+            continue;
+        };
+        for pattern in [root.clone(), format!("{root}/**")] {
+            let rule = Rule::new("external_directory", &pattern, "allow");
+            if !rules.contains(&rule) {
+                rules.push(rule);
+            }
+        }
+    }
+    rules
+}
+
+fn scoped_root(root: &Path) -> Option<String> {
+    let plain = root.is_absolute()
+        && root.parent().is_some()
+        && !root.components().any(|part| part == Component::ParentDir);
+    // Collecting the components drops a trailing separator.
+    let root: PathBuf = root.components().collect();
+    root.to_str()
+        .filter(|root| plain && !root.contains(['*', '?']))
+        .map(|root| root.replace(std::path::MAIN_SEPARATOR, "/"))
 }
 
 /// A native ruleset from the server (`permission ?? []`). A ruleset that does not parse is an
@@ -86,7 +134,7 @@ pub(super) fn permission_rules(requested: &RuntimeMode) -> Vec<Rule> {
     rules.push(Rule::new("read", "*.env", "ask"));
     rules.push(Rule::new("read", "*.env.*", "ask"));
     rules.push(Rule::new("read", "*.env.example", "allow"));
-    if mode == RuntimeMode::AutoAcceptEdits {
+    if matches!(mode, RuntimeMode::AutoAcceptEdits | RuntimeMode::Auto) {
         rules.push(Rule::new("edit", "*", "allow"));
     }
     rules
@@ -113,33 +161,68 @@ fn inherited_only(rules: &[Rule]) -> Vec<Rule> {
         .collect()
 }
 
-/// Port of `permissions.ts:32-49` (`childPermissionRules`): a child gets the parent's current base,
-/// keeps its own deny and ask rules (never broadens with child allows), drops blocks it inherited
-/// from earlier parent bases, and ends with GOAT's subagent deny when subagents are off.
-pub(super) fn child_permission_rules(
-    mode: &RuntimeMode,
+/// GOAT's base of every runtime mode, the longest first.
+fn known_bases() -> Vec<Vec<Rule>> {
+    let mut known: Vec<Vec<Rule>> = [
+        RuntimeMode::FullAccess,
+        RuntimeMode::ApprovalRequired,
+        RuntimeMode::AutoAcceptEdits,
+        RuntimeMode::Auto,
+    ]
+    .iter()
+    .map(permission_rules)
+    .collect();
+    known.sort_by_key(|rules| std::cmp::Reverse(rules.len()));
+    known
+}
+
+/// Where the last of `bases` (the longest first) starts in `rules`, and which one it is.
+fn last_base<'a>(rules: &[Rule], bases: &'a [Vec<Rule>]) -> Option<(usize, &'a Vec<Rule>)> {
+    (0..rules.len()).rev().find_map(|offset| {
+        bases
+            .iter()
+            .find(|base| starts_with(rules, base, offset))
+            .map(|base| (offset, base))
+    })
+}
+
+/// A child's own deny and ask rules in order, each once: without the blocks it inherited from its parent's bases and
+/// without GOAT's subagent deny. Edit denies are all kept, because one of them can be Plan mode's.
+fn child_restrictions(
+    parent: &[Rule],
     native: &[Rule],
     previous_parents: &[Vec<Rule>],
-    subagents_denied: bool,
     metadata: Option<&Map<String, Value>>,
 ) -> Vec<Rule> {
-    let parent = permission_rules(mode);
     let native = if owns_subagent_deny(native, metadata) {
         &native[..native.len() - 1]
     } else {
         native
     };
-    let inherited = inherited_only(&parent);
+    // Once GOAT wrote the child's policy, what came before it is no longer in force.
+    let recorded: Vec<Vec<Rule>> = metadata
+        .and_then(|m| m.get("goatPermissionBase"))
+        .and_then(parse_base)
+        .into_iter()
+        .collect();
+    let native = match last_base(native, &recorded) {
+        Some((offset, _)) => &native[offset..],
+        None => native,
+    };
+    let inherited = inherited_only(parent);
     let mut sources: Vec<Vec<Rule>> = previous_parents.to_vec();
     sources.extend(parent_permission_bases(&[], metadata));
-    sources.push(parent.clone());
+    sources.extend(known_bases());
+    sources.push(parent.to_vec());
     let mut blocks: Vec<Vec<Rule>> = sources
         .iter()
         .flat_map(|rules| [rules.clone(), inherited_only(rules)])
         .filter(|rules| !rules.is_empty())
         .collect();
     blocks.sort_by_key(|rules| std::cmp::Reverse(rules.len()));
-    let mut local = Vec::new();
+    let mut local: Vec<Rule> = Vec::new();
+    // Where the parent session's rules start: in front of them are the edit denies of the parent's agent.
+    let mut session = None;
     let mut offset = 0;
     while offset < native.len() {
         if let Some(block) = blocks
@@ -147,19 +230,142 @@ pub(super) fn child_permission_rules(
             .find(|rules| starts_with(native, rules, offset))
         {
             offset += block.len();
+            // A later base of the parent ended the Plan mode before it.
+            let start = *session.get_or_insert(local.len());
+            let ended = local.split_off(start);
+            local.extend(ended.into_iter().filter(|rule| *rule != plan_deny()));
         } else {
             local.push(native[offset].clone());
             offset += 1;
         }
     }
-    let mut rules = parent;
-    rules.extend(local.into_iter().filter(|rule| {
-        (rule.action == "deny" || rule.action == "ask") && !inherited.contains(rule)
-    }));
+    local.retain(|rule| {
+        *rule == plan_deny()
+            || ((rule.action == "deny" || rule.action == "ask") && !inherited.contains(rule))
+    });
+    // The last of equal rules is the one that counts.
+    let mut rules: Vec<Rule> = Vec::new();
+    for (index, rule) in local.iter().enumerate() {
+        if *rule == plan_deny() || !local[index + 1..].contains(rule) {
+            rules.push(rule.clone());
+        }
+    }
+    rules
+}
+
+/// Port of `permissions.ts:32-49` (`childPermissionRules`): a child gets the parent's current base,
+/// keeps its own deny and ask rules (never broadens with child allows), drops blocks it inherited
+/// from earlier parent bases, and ends with GOAT's subagent deny when subagents are off. A child that was created in
+/// Plan mode keeps the edit deny it inherited.
+pub(super) fn child_permission_rules(
+    mode: &RuntimeMode,
+    native: &[Rule],
+    previous_parents: &[Vec<Rule>],
+    subagents_denied: bool,
+    metadata: Option<&Map<String, Value>>,
+) -> Vec<Rule> {
+    let mut rules = permission_rules(mode);
+    let own = child_restrictions(&rules, native, previous_parents, metadata);
+    rules.extend(own);
     if subagents_denied {
         rules.push(subagent_deny());
     }
     rules
+}
+
+/// Whether GOAT wrote this session's policy: it recorded its base, or the rules hold a whole one. What a child
+/// inherits never does, because OpenCode leaves the base's allow and ask rules out.
+pub(super) fn has_written_policy(native: &[Rule], metadata: Option<&Map<String, Value>>) -> bool {
+    metadata
+        .and_then(|m| m.get("goatPermissionBase"))
+        .and_then(parse_base)
+        .is_some()
+        || last_base(native, &known_bases()).is_some()
+}
+
+/// Whether the rules after a session's base hold a [plan_deny] that GOAT appended.
+pub(super) fn owns_plan_deny(metadata: Option<&Map<String, Value>>) -> bool {
+    metadata.and_then(|m| m.get(PLAN_DENY_KEY)) == Some(&Value::Bool(true))
+}
+
+/// Add [plan_deny] to the end of a session's rules, in front of a trailing subagent deny, which is recognized
+/// by its place.
+fn push_plan_deny(rules: &mut Vec<Rule>) {
+    let last = rules.len() - usize::from(rules.last() == Some(&subagent_deny()));
+    rules.insert(last, plan_deny());
+}
+
+/// The policy of a root session that has the native rules: [resume_permission_rules] with Plan mode's edit deny.
+pub(super) fn session_policy(
+    mode: &RuntimeMode,
+    plan: bool,
+    native: &[Rule],
+    metadata: Option<&Map<String, Value>>,
+) -> ResumePolicy {
+    let owned = owns_plan_deny(metadata);
+    let mut policy = resume_permission_rules(mode, native, metadata);
+    let base = permission_rules(mode).len();
+    let added = policy.permission[base..]
+        .iter()
+        .rposition(|rule| *rule == plan_deny());
+    if let Some(index) = added.filter(|_| owned) {
+        policy.permission.remove(base + index);
+    }
+    if plan {
+        push_plan_deny(&mut policy.permission);
+    }
+    if plan || owned {
+        policy.metadata.insert(PLAN_DENY_KEY.into(), json!(plan));
+    }
+    policy
+}
+
+/// What a root session gives its children.
+pub(super) struct Parent<'a> {
+    pub mode: &'a RuntimeMode,
+    pub plan: bool,
+    /// The parent had [plan_deny] until now, so a child may have inherited it.
+    pub was_plan: bool,
+    pub subagents_denied: bool,
+}
+
+/// The policy of a native child: [child_permission_rules] with Plan mode's edit deny, and its metadata.
+pub(super) fn child_policy(
+    parent: &Parent<'_>,
+    native: &[Rule],
+    previous_parents: &[Vec<Rule>],
+    metadata: Option<&Map<String, Value>>,
+) -> (Vec<Rule>, Map<String, Value>) {
+    let base = permission_rules(parent.mode);
+    let owned = owns_plan_deny(metadata);
+    let mut own = child_restrictions(&base, native, previous_parents, metadata);
+    if owned {
+        // GOAT added the last one. One before it is the child's own.
+        if let Some(index) = own.iter().rposition(|rule| *rule == plan_deny()) {
+            own.remove(index);
+        }
+    } else if parent.was_plan {
+        // The child was created in Plan mode, so its edit denies are the plan agent's and the parent's.
+        own.retain(|rule| *rule != plan_deny());
+    }
+    let mut seen = false;
+    own.retain(|rule| *rule != plan_deny() || !std::mem::replace(&mut seen, true));
+    let mut rules = base.clone();
+    rules.extend(own);
+    if parent.subagents_denied {
+        rules.push(subagent_deny());
+    }
+    if parent.plan {
+        push_plan_deny(&mut rules);
+    }
+    let owned = owned || parent.was_plan;
+    let mut recorded = metadata.cloned().unwrap_or_default();
+    recorded.insert("goatPermissionBase".into(), rules_json(&base));
+    recorded.insert("goatSubagentDeny".into(), json!(parent.subagents_denied));
+    if parent.plan || owned {
+        recorded.insert(PLAN_DENY_KEY.into(), json!(parent.plan));
+    }
+    (rules, recorded)
 }
 
 /// Port of `permissions.ts:56-59` (`parseBase`): a non-empty array of well-formed rules.
@@ -237,32 +443,13 @@ pub(super) fn resume_permission_rules(
     let mut recorded: Option<Vec<Rule>> = None;
     let mut kept: Vec<Rule> = native.to_vec();
     let mut dropped = false;
-    for offset in (0..native.len()).rev() {
-        if let Some(found) = candidates
-            .iter()
-            .find(|candidate| starts_with(native, candidate, offset))
-        {
-            kept = native[(offset + found.len()).min(native.len())..].to_vec();
-            recorded = Some(found.clone());
-            break;
-        }
+    if let Some((offset, found)) = last_base(native, &candidates) {
+        kept = native[offset + found.len()..].to_vec();
+        recorded = Some(found.clone());
     }
     if recorded.is_none() {
-        let mut known: Vec<Vec<Rule>> = [
-            RuntimeMode::FullAccess,
-            RuntimeMode::ApprovalRequired,
-            RuntimeMode::AutoAcceptEdits,
-            RuntimeMode::Auto,
-        ]
-        .iter()
-        .map(permission_rules)
-        .collect();
-        known.sort_by_key(|rules| std::cmp::Reverse(rules.len()));
-        if let Some(found) = known
-            .iter()
-            .find(|candidate| starts_with(native, candidate, 0))
-        {
-            kept = native[found.len()..].to_vec();
+        if let Some((offset, found)) = last_base(native, &known_bases()) {
+            kept = native[offset + found.len()..].to_vec();
         } else if native.first().is_some_and(|first| {
             first.permission == "*"
                 && first.pattern == "*"
@@ -305,9 +492,10 @@ pub(super) fn resume_permission_rules(
     }
 }
 
-/// Port of `permissions.ts:95-97` (`permissionUpdateNeeded`): rewrite only when the effective rules differ.
+/// Port of `permissions.ts:95-97` (`permissionUpdateNeeded`): write only when the effective rules differ. The desired
+/// rules start with a base, so they are in force when the session's rules end with them.
 pub(super) fn permission_update_needed(native: &[Rule], desired: &[Rule]) -> bool {
-    native.len() != desired.len() || !starts_with(native, desired, 0)
+    !native.ends_with(desired)
 }
 
 /// Port of `permissions.ts:100-103` (`questionId`): `question-<i>-<slug of header>`.

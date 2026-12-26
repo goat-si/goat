@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hb_browser_hide_preview">隐藏预览</string>
+    <string name="hb_browser_close_tab_title">要在电脑上关闭此标签页吗?</string>
+    <string name="hb_browser_close_tab_message">页面将在运行它的电脑上关闭。仍在使用它的智能体会失去该页面。</string>
+    <string name="hb_queue_remove_title">要移除排队的消息吗?</string>
+    <string name="hb_queue_remove_message">它不会被发送。</string>
+    <string name="hb_queue_remove">移除</string>
+    <string name="hb_swipe_stop_title">要停止此线程吗?</string>
+    <string name="hb_swipe_stop_message">智能体会立即停止工作。已完成的内容会保留。</string>
+    <string name="hb_swipe_stop">停止</string>
+    <string name="hb_swipe_discard_draft_title">要舍弃此草稿吗?</string>
+    <string name="hb_swipe_delete_unsent_title">要删除这条未发送的消息吗?</string>
+    <string name="hb_swipe_discard_message">它没有保存在其他地方。</string>
+    <string name="hb_swipe_discard">舍弃</string>
+    <string name="hb_swipe_delete">删除</string>
+</resources>

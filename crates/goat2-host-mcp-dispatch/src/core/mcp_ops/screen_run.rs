@@ -653,22 +653,10 @@ impl McpSurface {
             value["windowsOpenedUnverified"] = json!(true);
         }
         if !images.is_empty() {
-            let meta: Vec<serde_json::Value> = images
-                .iter()
-                .map(|img| {
-                    let mut entry = json!({
-                        "imageRef": img.image_ref,
-                        "mimeType": img.mime_type,
-                        "byteLen": img.bytes.len(),
-                    });
-                    if let Some((w, h)) = image_size(img.mime_type, &img.bytes) {
-                        entry["width"] = json!(w.get());
-                        entry["height"] = json!(h.get());
-                    }
-                    entry
-                })
-                .collect();
-            value["imageMetadata"] = json!(meta);
+            value["imageMetadata"] = json!(super::image_metadata::image_metadata(
+                &images,
+                frame.get("value")
+            ));
         }
         if dropped_count > 0 {
             value["screenshotsDropped"] = json!(dropped_count);

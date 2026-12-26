@@ -60,6 +60,8 @@ public final class GoatBotFullViewModel {
         didSet { if composerQuote != oldValue { saveDraft() } }
     }
     let quoteReveal = GoatQuoteReveal()
+    /// The full-screen viewer a tap on a staged attachment opens.
+    let attachmentPreview = ComposerAttachmentPreviewModel()
     @ObservationIgnored let draftState = GoatBotDraftState()
     public internal(set) var presentedArtifact: GoatBotArtifactRef?
     public internal(set) var pendingCloseChatID: String?

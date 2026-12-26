@@ -72,7 +72,11 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             selectedMachineId = input.selectedMachineId,
             hostLabelsById = input.hostLabelsById,
             heldThreadIds = input.heldBotThreadIds,
-        )
+        ).filterNot { thread ->
+            // While bot threads are listed, a pinned one stays in Pinned at the top when it runs, as it does when idle.
+            // Hidden, bot work is no list thread, so the fold stays its only place.
+            input.showGoatBotThreads && thread.isPinned && !isThreadSnoozed(thread, metaMap[thread.id], input.nowEpochMs)
+        }
     }
     val excludedIds = if (searching) {
         emptySet()
@@ -334,6 +338,13 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         val key = threadScopeKey(thread)
         val isSnoozed = isThreadSnoozed(thread, meta, input.nowEpochMs)
         val isSettled = isThreadSettled(thread, meta)
+        // Pinned threads stand at the very top, above Priority, as on web (sidebarPartitionCache.ts
+        // `sectionOf`): a pinned thread that is not snoozed stays in Pinned while it needs you, runs,
+        // is unread or settled. Its row keeps its own status, so it is listed once with its badges.
+        if (!isSnoozed && thread.isPinned) {
+            pinned += thread
+            continue
+        }
         val rawRank = resolvePriorityRank(thread, meta, liftByThreadId[thread.id])
         val heldRank = applyPriorityHold(
             rank = rawRank,
@@ -346,7 +357,6 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             isSnoozed -> snoozed += thread
             heldRank != null -> priority += heldRank to thread
             isSettled -> settled += thread
-            thread.isPinned -> pinned += thread
             input.workingShelfEnabled && meta?.isWorkingShelfCandidate == true -> working += thread
             else -> active += thread
         }
@@ -430,6 +440,21 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         entries += ThreadListV2Entry.LaunchGroupRow(thread.id, threadScopeKey(thread), depth, DirectThreadGroupsUniFfi.groupSummary(false, group.counts))
     }
 
+    if (orderedPinned.isNotEmpty()) {
+        entries += ThreadListV2Entry.PinnedHeader()
+        orderedPinned.forEachIndexed { index, thread ->
+            appendWithLaunches(
+                thread = thread,
+                variant = ThreadListV2RowVariant.CARD,
+                snoozedRow = false,
+                pinnedRow = true,
+                depth = 0,
+                canMoveUp = index > 0,
+                canMoveDown = index < orderedPinned.lastIndex,
+            )
+        }
+    }
+
     if (runningBotCoding.isNotEmpty()) {
         entries += ThreadListV2Entry.BotsFoldHeader(
             count = runningBotCoding.size,
@@ -476,23 +501,12 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         }
     }
 
-    val hasActiveBlock = scopedDrafts.isNotEmpty() || orderedPinned.isNotEmpty() || orderedActive.isNotEmpty()
-    if (priorityRows.isNotEmpty() && hasActiveBlock) {
+    val hasActiveBlock = scopedDrafts.isNotEmpty() || orderedActive.isNotEmpty()
+    if ((orderedPinned.isNotEmpty() || priorityRows.isNotEmpty()) && hasActiveBlock) {
         entries += ThreadListV2Entry.ThreadsDivider()
     }
     scopedDrafts.forEachIndexed { index, draft ->
         entries += ThreadListV2Entry.PendingRow(draft = draft, showPendingDivider = index == 0, showTrailingDivider = false)
-    }
-    orderedPinned.forEachIndexed { index, thread ->
-        appendWithLaunches(
-            thread = thread,
-            variant = ThreadListV2RowVariant.CARD,
-            snoozedRow = false,
-            pinnedRow = true,
-            depth = 0,
-            canMoveUp = index > 0,
-            canMoveDown = index < orderedPinned.lastIndex,
-        )
     }
     orderedActive.forEachIndexed { index, thread ->
         appendWithLaunches(

@@ -228,6 +228,8 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate, @preconcur
     scrollPanGesture.addTarget(self, action: #selector(handleViewportPan(_:)))
     scrollPanGesture.maximumNumberOfTouches = 2
     scrollPanGesture.cancelsTouchesInView = false
+    // Refuses touches that start on the leading screen edge, which belong to the navigation stack's swipe back.
+    scrollPanGesture.delegate = self
     terminalViewport.addGestureRecognizer(scrollPanGesture)
     selectionGesture.addTarget(self, action: #selector(handleSelection(_:)))
     terminalViewport.addGestureRecognizer(selectionGesture)

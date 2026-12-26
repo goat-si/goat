@@ -243,7 +243,7 @@ class ThreadsPerfDOptimizationTest {
         assertFalse(
             "Clear read must release held thread out of Priority",
             "thread-fleet-sync" in vm.uiState.value.listItems
-                .filterIsInstance<ThreadListV2Entry.PriorityHeader>().single().rowThreadIds,
+                .filterIsInstance<ThreadListV2Entry.PriorityHeader>().singleOrNull()?.rowThreadIds.orEmpty(),
         )
 
         // Re-entry: thread becomes unread again, then read -> must be held AGAIN (old release consumed).

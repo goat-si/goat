@@ -21,6 +21,9 @@ pub fn native() -> ProviderCapabilities {
     caps.planning.emits_proposed_plan = true;
     caps.subagents.supports_subagents = true;
     caps.subagents.emits_subagent_lifecycle = true;
+    // A child's own permission requests arrive on its session, and its session id is reported.
+    caps.subagents.exposes_subagent_thread_ids = true;
+    caps.approvals.approvals_can_originate_from_subagents = true;
     caps
 }
 
@@ -41,6 +44,8 @@ mod tests {
         expected.planning.emits_proposed_plan = true;
         expected.subagents.supports_subagents = true;
         expected.subagents.emits_subagent_lifecycle = true;
+        expected.subagents.exposes_subagent_thread_ids = true;
+        expected.approvals.approvals_can_originate_from_subagents = true;
         assert_eq!(super::native(), expected);
         assert!(!expected.turns.supports_active_steering);
         assert!(!expected.turns.exposes_native_turn_id);

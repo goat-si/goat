@@ -92,6 +92,7 @@ fn plan_and_runtime_modes_preserve_thread_and_screen_boundaries() {
         assert_eq!(effect(&rules, "goat-own_goat_describe"), Some("allow"));
         assert_eq!(effect(&rules, "cua-driver-*"), Some("deny"));
         assert_eq!(effect(&rules, "subagent"), Some("deny"));
+        assert_eq!(effect(&rules, "edit"), Some("deny"), "{mode:?}");
     }
     let full = session_rules(
         &RuntimeMode::FullAccess,
@@ -113,8 +114,34 @@ fn plan_and_runtime_modes_preserve_thread_and_screen_boundaries() {
     );
     assert_eq!(effect(&auto, "goat-own_goat_run"), Some("allow"));
     assert_eq!(effect(&auto, "cua-own_*"), Some("ask"));
+    assert_eq!(effect(&auto, "edit"), Some("allow"));
+    assert_eq!(effect(&auto, "shell"), Some("ask"));
+    assert_eq!(effect(&auto, "external_directory"), Some("ask"));
     let unknown: RuntimeMode = serde_json::from_str("\"future-mode\"").unwrap();
     let unknown_rules = session_rules(&unknown, false, &[], &[], None, false);
     assert_eq!(effect(&unknown_rules, "shell"), Some("ask"));
     assert_eq!(effect(&unknown_rules, "edit"), Some("ask"));
+}
+
+#[cfg(unix)]
+#[test]
+fn granted_folders_open_only_themselves_and_never_edits_in_plan() {
+    use super::external_directory_rules;
+
+    let granted = external_directory_rules(&["/work/extra/".into(), "/work/extra".into()]);
+    let resources: Vec<&str> = granted.iter().map(|rule| rule.resource.as_str()).collect();
+    assert_eq!(resources, ["/work/extra", "/work/extra/**"]);
+    assert!(
+        granted
+            .iter()
+            .all(|rule| rule.action == "external_directory" && rule.effect == "allow")
+    );
+    for wide in ["/", "", "extra", "/work/../etc", "/work/*", "/w?rk"] {
+        assert!(
+            external_directory_rules(&[wide.into()]).is_empty(),
+            "{wide}"
+        );
+    }
+    let rules = session_rules(&RuntimeMode::Auto, true, &granted, &[], None, false);
+    assert_eq!(effect(&rules, "edit"), Some("deny"));
 }

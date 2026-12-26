@@ -509,6 +509,70 @@ impl<'de> Deserialize<'de> for ScreenRelayValue {
     }
 }
 
+/// Declares a closed word list for a refusal's diagnostic: any other word is refused, so page text can never
+/// pass through here. A new word needs a new host_status flag, as an older host refuses the whole reply.
+macro_rules! diagnostic_words {
+    ($(#[$meta:meta])* $name:ident { $($(#[$word_meta:meta])* $word:ident,)* }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $name {
+            $($(#[$word_meta])* $word,)*
+        }
+    };
+}
+
+diagnostic_words! {
+    /// The check that refused a screenshot.
+    ScreenTabDiagnosticRule {
+        /// Something hidden moved further than its mask can follow.
+        MaskMoved,
+        /// The page changed while it was captured, in a way that may have shown something secret.
+        PageChanged,
+        /// The page changed while another part of it hides something.
+        ChangeBesideHidden,
+        FrameNavigated,
+        /// Something hidden is in a frame that is turned, skewed or in 3D: it cannot be placed on the picture.
+        FrameTransform,
+        /// The page could not be read or checked in time.
+        PageUnreadable,
+        NoControlSession,
+        /// A secret was filled on this page.
+        SecretFillFence,
+        /// The picture could not be masked.
+        ImageMasking,
+    }
+}
+diagnostic_words! {
+    /// What had to stay hidden. None: nothing was found, or the page could not be read.
+    ScreenTabDiagnosticCategory { SensitiveField, SecretText, HiddenFrame, None, }
+}
+diagnostic_words! {
+    /// The step of the capture that refused.
+    ScreenTabDiagnosticPhase { Prepare, Verify, Mask, }
+}
+diagnostic_words! {
+    /// The kind of element that had to stay hidden.
+    ScreenTabDiagnosticElement { Field, Text, Iframe, None, }
+}
+diagnostic_words! {
+    /// The kind of frame the check was about.
+    ScreenTabDiagnosticFrame { Top, SameProcess, CrossProcess, None, }
+}
+
+/// Why a screenshot was refused, in fixed words only: never text, a name, an address or a value of the
+/// page. The desktop sends it only to a host whose host_status says screenRelayRefusalDiagnostic, since
+/// an older host refuses a reply with a field it does not know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenTabRefusalDiagnostic {
+    pub rule: ScreenTabDiagnosticRule,
+    pub category: ScreenTabDiagnosticCategory,
+    pub phase: ScreenTabDiagnosticPhase,
+    pub element_role: ScreenTabDiagnosticElement,
+    pub frame_kind: ScreenTabDiagnosticFrame,
+}
+
 /// How a request ended, tagged by kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(
@@ -559,6 +623,14 @@ pub enum ScreenTabOutcome {
         #[ts(optional)]
         #[schemars(with = "ScreenTabReceipt")]
         receipt: Option<ScreenTabReceipt>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabRefusalDiagnostic")]
+        diagnostic: Option<ScreenTabRefusalDiagnostic>,
     },
     /// The desktop cannot tell: possibly landed, never replayed.
     Unknown { reason: ScreenTabUnknownReason },
@@ -687,6 +759,11 @@ pub struct ScreenBrowserPolicy {
     /// port on every host.
     #[schemars(length(max = 272))]
     pub blocked_browser_hosts: Vec<String>,
+    /// Where this browser screens its captures. Absent screens every site: the host leaves it out for a desktop that
+    /// did not list "browser_capture_redaction", which would refuse the whole policy over a key it does not know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub capture_redaction: Option<crate::browser_capture_redaction::BrowserCaptureRedaction>,
 }
 
 impl ScreenBrowserPolicy {

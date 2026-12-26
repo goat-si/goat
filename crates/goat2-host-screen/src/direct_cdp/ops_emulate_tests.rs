@@ -149,6 +149,11 @@ async fn pdf_prints_plain_pages_and_refuses_pages_with_secrets() {
     let server = Server::start(Arc::new(|path: &str| {
         let body = if path == "/card" {
             "<html><body><p>Pay with 4111 1111 1111 1111</p></body></html>"
+        } else if path == "/generated" {
+            "<html><head><link rel=stylesheet href=/print.css></head><body><p>Plain</p></body></html>"
+        } else if path == "/print.css" {
+            let css = "@media print { p::after { content: 'printed-only-9d31e7' } }";
+            return ("text/css".to_owned(), Vec::new(), css.to_owned());
         } else {
             "<html><body><h1>Report</h1><p>Plain words only.</p></body></html>"
         };
@@ -175,5 +180,24 @@ async fn pdf_prints_plain_pages_and_refuses_pages_with_secrets() {
         refusal(send(&port, json!({"op": "pdf", "tabRef": card, "pdf": {}})).await),
         "redaction_refused"
     );
+    let mut policy = port.browser_policy();
+    policy.generation += 1;
+    policy.capture_redaction =
+        Some(goat2_contracts::browser_capture_redaction::BrowserCaptureRedaction::SkipLocalhost);
+    port.set_browser_policy(policy).await;
+    let printed = ok_parts(send(&port, json!({"op": "pdf", "tabRef": card, "pdf": {}})).await).1;
+    assert_eq!(
+        printed.unwrap()["pages"],
+        1,
+        "a local page, left out by the person"
+    );
+    // A secret in use that only the print shows, from a stylesheet.
+    let generated = open(&port, &server.url("/generated")).await;
+    let print = || send(&port, json!({"op": "pdf", "tabRef": generated, "pdf": {}}));
+    assert_eq!(ok_parts(print().await).1.unwrap()["pages"], 1);
+    let held =
+        crate::secrets::redact::register_live_secret_variants("printed-only-9d31e7").unwrap();
+    assert_eq!(refusal(print().await), "redaction_refused");
+    drop(held);
     port.shutdown().await;
 }

@@ -25,6 +25,14 @@
     <string name="artifacts_version_a11y">Версия %1$d</string>
     <string name="artifacts_version_of">v%1$d из %2$d</string>
     <string name="artifacts_version_detail">Версия %1$d · %2$s · %3$s</string>
+    <string name="artifacts_change_create">Создано</string>
+    <string name="artifacts_change_patch">Изменено</string>
+    <string name="artifacts_change_replace">Заменено</string>
+    <string name="artifacts_change_restore">Восстановлено</string>
+    <string name="artifacts_change_update">Обновлено</string>
+    <string name="artifacts_change_rename">Переименовано</string>
+    <string name="artifacts_change_other">Изменено</string>
+    <string name="artifacts_machine_fallback">вашему компьютеру</string>
     <string name="artifacts_pin_version_a11y">Закрепить эту версию</string>
     <string name="artifacts_unpin_version_a11y">Открепить эту версию</string>
     <string name="artifacts_version_offline_unavailable">Эту версию ещё не открывали на этом телефоне. Подключитесь к %1$s, чтобы прочитать её.</string>

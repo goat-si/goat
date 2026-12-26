@@ -122,13 +122,14 @@ class ThreadsListV2PartitionTest {
         val keys = loadingResult.entries.map { it.key }
         assertEquals(
             listOf(
+                "v2-pinned-header",
+                "v2-thread:host-1:pin-1",
                 "v2-priority-header",
                 "v2-thread:host-1:p-approval",
                 "v2-thread:host-1:p-working",
                 "v2-thread:host-1:p-unread",
                 "v2-threads-header",
                 "v2-pending:draft-1",
-                "v2-thread:host-1:pin-1",
                 "v2-thread:host-1:act-1",
                 "v2-working-shelf",
                 "v2-snoozed-shelf",

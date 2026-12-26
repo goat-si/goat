@@ -208,6 +208,8 @@ private struct RetryUploadAccessibilityAction: ViewModifier {
 }
 
 /// Discard or Delete from the swipe, the long-press menu and VoiceOver, only where the row allows it.
+/// Each asks first (the list's alert), so the swipe button has no destructive role: SwiftUI would take the row away
+/// before the answer.
 private struct PendingRowRemoveActions: ViewModifier {
     let actionLabel: String?
     let title: String
@@ -222,7 +224,7 @@ private struct PendingRowRemoveActions: ViewModifier {
                     Button(role: .destructive, action: onRemove) { Label(actionLabel, systemImage: "trash") }
                 }
                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                    Button(role: .destructive, action: onRemove) { Label(actionLabel, systemImage: "trash") }
+                    Button(action: onRemove) { Label(actionLabel, systemImage: "trash") }
                         .tint(tint)
                         .accessibilityLabel("\(actionLabel) \(title)")
                 }

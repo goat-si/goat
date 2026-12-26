@@ -79,6 +79,7 @@
     <string name="a8_media_delete_message">Esta acción no se puede deshacer.</string>
     <string name="a8_media_delete">Eliminar</string>
     <string name="a8_media_close">Cerrar</string>
+    <string name="a8_media_open_full_screen">Abrir en pantalla completa</string>
     <string name="a8_media_info">Información</string>
     <string name="a8_media_before">Antes</string>
     <string name="a8_media_after">Después</string>

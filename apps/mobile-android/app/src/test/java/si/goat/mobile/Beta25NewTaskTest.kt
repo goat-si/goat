@@ -455,7 +455,9 @@ class Beta25NewTaskTest {
             type("My App", "Project title")
             click("Add project")
             assertTrue("${texts()}", settleUntil { has("The project was created, but publishing to GitHub did not finish") })
-            assertTrue("${texts()}", texts().any { "publish_repository" in it })
+            // The computer gave no words, so the plain refusal shows; the method name stays in the log (copy audit 2026-12-26).
+            assertTrue("${texts()}", texts().any { "The host couldn't complete this request." in it })
+            assertFalse("${texts()}", texts().any { "publish_repository" in it })
             assertEquals(1, phone.sent("create_project").size)
         }
     }

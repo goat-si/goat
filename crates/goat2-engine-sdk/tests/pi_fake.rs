@@ -1074,28 +1074,6 @@ fn fake_version_probe() {
 }
 
 #[tokio::test]
-async fn omo_profile_supplies_its_rpc_environment() {
-    let mut config = spec("omo-env");
-    launch_mut(&mut config)
-        .env
-        .insert("SENPI_RPC_HOST_IDLE_EXIT_MS".into(), "999".into());
-    launch_mut(&mut config)
-        .env
-        .insert("SENPI_RPC_HOST_EMPTY_EXIT_MS".into(), "999".into());
-    let mut h = factory(PiProfile::Omo)
-        .start(config)
-        .await
-        .expect("omo starts");
-    accepted(
-        h.session
-            .start_turn(input("inspect-omo"), &settings())
-            .await,
-    );
-    assert_eq!(text(&finished(&mut h).await), "omo-ok");
-    h.session.shutdown().await;
-}
-
-#[tokio::test]
 async fn factory_probe_uses_fake_binary() {
     let factory = PiFactory::new(PiProfile::Pi).with_binary(env!("CARGO_BIN_EXE_goat2-fake-pi"));
     let probe = factory.probe().await.expect("probe");

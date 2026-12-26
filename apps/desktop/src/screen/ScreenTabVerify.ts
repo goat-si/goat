@@ -19,7 +19,7 @@ export type ScreenTabOutcome =
       readonly value?: unknown;
       readonly receipt?: { readonly kind: "dispatched"; readonly requestId: string };
     }
-  | { readonly kind: "refused"; readonly reason: string }
+  | { readonly kind: "refused"; readonly reason: string; readonly diagnostic?: AutomationRefusal["diagnostic"] }
   | { readonly kind: "unknown"; readonly reason: string };
 
 export type ScreenTabTarget =
@@ -251,7 +251,7 @@ const VALID_LOAD_STATES: ReadonlySet<string> = new Set([
   "networkIdle",
 ]);
 
-export const refused = (reason: string): ScreenTabOutcome => ({ kind: "refused", reason });
+export const refused = (reason: string, diagnostic?: AutomationRefusal["diagnostic"]): ScreenTabOutcome => ({ kind: "refused", reason, ...(diagnostic ? { diagnostic } : {}) });
 
 export const isRefusal = (value: unknown): value is AutomationRefusal =>
   typeof value === "object" && value !== null && (value as { kind?: unknown }).kind === "refused";

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hb_browser_hide_preview">Hide preview</string>
+    <string name="hb_browser_close_tab_title">Close this tab on the computer?</string>
+    <string name="hb_browser_close_tab_message">The page closes on the computer that runs it. An agent still using it loses the page.</string>
+    <string name="hb_queue_remove_title">Remove queued message?</string>
+    <string name="hb_queue_remove_message">It will not be sent.</string>
+    <string name="hb_queue_remove">Remove</string>
+    <string name="hb_swipe_stop_title">Stop this thread?</string>
+    <string name="hb_swipe_stop_message">The agent stops working now. What it already did stays.</string>
+    <string name="hb_swipe_stop">Stop</string>
+    <string name="hb_swipe_discard_draft_title">Discard this draft?</string>
+    <string name="hb_swipe_delete_unsent_title">Delete this unsent message?</string>
+    <string name="hb_swipe_discard_message">It is not saved anywhere else.</string>
+    <string name="hb_swipe_discard">Discard</string>
+    <string name="hb_swipe_delete">Delete</string>
+</resources>

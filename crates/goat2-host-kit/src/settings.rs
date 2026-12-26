@@ -281,6 +281,8 @@ fn read_without_unreadable_mcp_servers(
 fn unreadable_defaults() -> HostSettings {
     HostSettings {
         enable_agent_browser_access: false,
+        browser_capture_redaction:
+            goat2_contracts::browser_capture_redaction::BrowserCaptureRedaction::All,
         memory_sync_enabled: false,
         // The file may hold a person's "off" that this build cannot read.
         proactive_bot: goat2_contracts::ProactiveBotSettings {

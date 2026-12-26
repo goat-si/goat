@@ -79,6 +79,7 @@ import si.goat.mobile.features.threads.attach.DynamicPickVisualMediaContract
 import si.goat.mobile.features.threads.attach.DynamicPickVisualMediaInput
 import si.goat.mobile.features.threads.attach.isImageMimeOrExtension
 import si.goat.mobile.features.threads.attach.platformPickImagesMaxLimit
+import si.goat.mobile.features.threads.attach.rememberComposerAttachmentViewer
 import si.goat.mobile.designsystem.components.GoatComposerCapsule
 import si.goat.mobile.designsystem.components.GoatComposerFieldText
 import si.goat.mobile.designsystem.components.rememberComposerLineFit
@@ -546,7 +547,7 @@ private fun GoatBotComposerPlusMenu(
 }
 
 @Composable
-private fun GoatBotAttachmentStrip(
+internal fun GoatBotAttachmentStrip(
     attachments: List<GoatBotDraftAttachment>,
     onRemove: (String) -> Unit,
 ) {
@@ -568,6 +569,7 @@ private fun GoatBotAttachmentStrip(
         ComposerAttachmentStrip(
             attachments = mapped,
             onRemove = onRemove,
+            onOpen = rememberComposerAttachmentViewer(mapped),
         )
     }
 }
@@ -649,7 +651,7 @@ internal fun GoatBotComposerDialogs(
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
                     Text(
-                        text = GoatBotDraftGuardCopy.OK,
+                        text = stringResource(R.string.action_ok),
                         color = colors.foreground,
                         style = MaterialTheme.typography.labelLarge,
                     )

@@ -84,11 +84,12 @@ export function resolveHiddenBrowserViewportSize(input: {
 }): { readonly width: number; readonly height: number } {
   const { content, lastRect, setting, windowSize, zoomFactor } = input;
   if (setting._tag !== "fill") {
+    const width = setting.width * zoomFactor;
+    const height = setting.height * zoomFactor;
+    // A minimized window can report a zero viewport; fitting into it would shrink the guest to nothing.
+    if (windowSize.width <= 0 || windowSize.height <= 0) return { width, height };
     // Chromium paints a guest only near the window, so a capture of a larger one loses its far edge.
-    return {
-      width: Math.min(windowSize.width, setting.width * zoomFactor),
-      height: Math.min(windowSize.height, setting.height * zoomFactor),
-    };
+    return { width: Math.min(windowSize.width, width), height: Math.min(windowSize.height, height) };
   }
   if (content)
     return { width: content.width / content.scale, height: content.height / content.scale };

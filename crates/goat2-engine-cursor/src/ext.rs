@@ -1,11 +1,180 @@
 //! Cursor extension requests and notifications, using the shared Grok request/event pattern.
+//!
+//! Payloads checked against cursor-agent 2026.12.23: `cursor/create_plan` `{toolCallId, name, overview, plan,
+//! todos, phases}` answered with `{outcome: "accepted" | "rejected" (reason) | "cancelled"}`,
+//! `cursor/ask_question` `{toolCallId, title, questions}` answered with `"answered"`, `"skipped"` (reason) or
+//! `"cancelled"`. `cursor/task` and `cursor/generate_image` follow the finished tool call they name.
 use goat2_contracts::{UserInputOption, UserInputQuestion};
+use goat2_engine_acp::items::ToolState;
 use goat2_engine_acp::{FlavorEvent, flavor::ExtRequest};
+use goat2_engine_api::tool_media::{self, PinnedRoot};
 use serde_json::{Map, Value, json};
+use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+
+/// Most questions one request may ask at once; more are skipped, which Cursor's model is told.
+const MAX_QUESTIONS: usize = 20;
 
 fn text<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
     keys.iter()
         .find_map(|key| value.get(*key).and_then(Value::as_str))
+}
+
+/// [text] without blank values.
+fn filled<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|key| {
+        text(value, &[*key])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    })
+}
+
+/// The picked and typed values of one answer.
+fn values(answer: Option<&Value>) -> Vec<&str> {
+    match answer {
+        Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect(),
+        Some(Value::String(value)) => vec![value.as_str()],
+        _ => Vec::new(),
+    }
+}
+
+/// The plan to review: its text, else what Cursor sent beside it (name, overview and todos).
+fn plan_markdown(params: &Value) -> Option<String> {
+    if let Some(plan) = filled(params, &["plan", "markdown", "content"]) {
+        return Some(plan.to_owned());
+    }
+    let todos: Vec<String> = params
+        .get("todos")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|todo| {
+            let content = filled(todo, &["content", "text", "title"])?;
+            match text(todo, &["status"]) {
+                Some("cancelled" | "canceled") => None,
+                Some("completed" | "done") => Some(format!("- [x] {content}")),
+                _ => Some(format!("- [ ] {content}")),
+            }
+        })
+        .collect();
+    let overview = filled(params, &["overview"]);
+    if overview.is_none() && todos.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    parts.extend(filled(params, &["name"]).map(|name| format!("# {name}")));
+    parts.extend(overview.map(str::to_owned));
+    parts.extend((!todos.is_empty()).then(|| todos.join("\n")));
+    Some(parts.join("\n\n"))
+}
+
+/// The review's answer in Cursor's envelope. Text typed instead of a choice, or beside "Reject",
+/// is why the plan is not taken as it is; only the "Accept" choice accepts it.
+fn plan_outcome(answers: Option<&Map<String, Value>>) -> Value {
+    let values = values(answers.and_then(|answers| answers.get("plan-approval")));
+    let is = |choice: &str| values.iter().any(|v| v.trim().eq_ignore_ascii_case(choice));
+    if is("accept") && !is("reject") {
+        return json!({"outcome":{"outcome":"accepted"}});
+    }
+    let reason: Vec<&str> = values
+        .iter()
+        .map(|value| value.trim())
+        .filter(|value| {
+            !value.is_empty()
+                && !value.eq_ignore_ascii_case("accept")
+                && !value.eq_ignore_ascii_case("reject")
+        })
+        .collect();
+    if !reason.is_empty() {
+        json!({"outcome":{"outcome":"rejected","reason":reason.join("\n")}})
+    } else if is("reject") {
+        json!({"outcome":{"outcome":"rejected"}})
+    } else {
+        json!({"outcome":{"outcome":"cancelled"}})
+    }
+}
+
+/// The option id of "Skip" in a question cursor-agent asks through `session/request_permission`.
+const SKIP_OPTION: &str = "__ask_question_skip__";
+/// The id of that question in GOAT's form.
+const PERMISSION_QUESTION: &str = "permission-question";
+
+/// A question sent as a permission request: when `cursor/ask_question` fails, cursor-agent asks each
+/// question that way, with every choice an `allow_once` option and `__ask_question_skip__` as the
+/// refusal. Read as a permission, full access and auto would pick the first choice for the person.
+/// None for a real permission request.
+pub(crate) fn permission_question(request: &Value) -> Option<ExtRequest> {
+    let selected = |id: &str| json!({"outcome":{"outcome":"selected","optionId":id}});
+    let offered = request.get("options")?.as_array()?;
+    let id_of = |option: &Value| text(option, &["optionId"]).map(str::to_owned);
+    if !offered
+        .iter()
+        .any(|o| id_of(o).as_deref() == Some(SKIP_OPTION))
+    {
+        return None;
+    }
+    let options: Vec<UserInputOption> = offered
+        .iter()
+        .filter_map(|option| {
+            let id = id_of(option).filter(|id| id != SKIP_OPTION)?;
+            Some(UserInputOption {
+                label: filled(option, &["name"]).unwrap_or(&id).to_owned(),
+                description: String::new(),
+                value: Some(id),
+                preview: None,
+            })
+        })
+        .collect();
+    if options.is_empty() {
+        return Some(ExtRequest::Respond(selected(SKIP_OPTION)));
+    }
+    let call = request.get("toolCall").unwrap_or(&Value::Null);
+    let title = filled(call, &["title"]);
+    let prompt = call
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find_map(|block| filled(block.get("content")?, &["text"]));
+    let question = prompt.or(title).unwrap_or("Cursor has a question");
+    let questions = vec![UserInputQuestion {
+        id: PERMISSION_QUESTION.into(),
+        header: title
+            .filter(|title| *title != question)
+            .unwrap_or("Question")
+            .to_owned(),
+        question: question.to_owned(),
+        options: options.clone(),
+        multi_select: Some(false),
+        // The reply can only name an option.
+        allow_custom_answer: Some(false),
+        initial_answer: None,
+        required: Some(false),
+    }];
+    Some(ExtRequest::AskUser {
+        native_id: text(call, &["toolCallId"])
+            .unwrap_or("cursor-question")
+            .to_owned(),
+        summary: question.to_owned(),
+        questions,
+        answer: Box::new(move |answers| {
+            let cancelled = json!({"outcome":{"outcome":"cancelled"}});
+            let Some(answers) = answers else {
+                return cancelled;
+            };
+            let picked = values(answers.get(PERMISSION_QUESTION));
+            let Some(picked) = picked.iter().find(|value| !value.trim().is_empty()) else {
+                return selected(SKIP_OPTION);
+            };
+            options
+                .iter()
+                .find(|option| option.value.as_deref() == Some(*picked))
+                .or_else(|| options.iter().find(|option| option.label == *picked))
+                .and_then(|option| option.value.as_deref())
+                .map_or(cancelled, selected)
+        }),
+    })
 }
 
 /// Build Cursor's answered envelope: one `{questionId, selectedOptionIds, freeformText?}` entry per
@@ -22,11 +191,7 @@ fn answer(questions: &[UserInputQuestion], answers: Option<&Map<String, Value>>)
         let Some(value) = answers.get(&question.id) else {
             continue;
         };
-        let values: Vec<&str> = match value {
-            Value::Array(items) => items.iter().filter_map(Value::as_str).collect(),
-            Value::String(s) => vec![s.as_str()],
-            _ => Vec::new(),
-        };
+        let values = values(Some(value));
         let mut ids: Vec<String> = Vec::new();
         let mut typed: Vec<&str> = Vec::new();
         for value in values {
@@ -58,12 +223,14 @@ fn answer(questions: &[UserInputQuestion], answers: Option<&Map<String, Value>>)
 pub(crate) fn request(method: &str, params: &Value) -> ExtRequest {
     match method {
         "cursor/create_plan" => {
-            let markdown = text(params, &["plan", "markdown", "content"]).map(str::to_owned);
+            let markdown = plan_markdown(params);
             let fallback = "Cursor proposed a plan.".to_owned();
             let summary = markdown.clone().unwrap_or_else(|| fallback.clone());
             let questions = vec![UserInputQuestion {
                 id: "plan-approval".into(),
-                header: "Plan review".into(),
+                header: filled(params, &["name"])
+                    .unwrap_or("Plan review")
+                    .to_owned(),
                 question: summary.clone(),
                 options: vec![
                     UserInputOption {
@@ -80,7 +247,8 @@ pub(crate) fn request(method: &str, params: &Value) -> ExtRequest {
                     },
                 ],
                 multi_select: Some(false),
-                allow_custom_answer: Some(false),
+                // What to change, sent to Cursor as the reason of a rejection.
+                allow_custom_answer: Some(true),
                 initial_answer: None,
                 required: Some(true),
             }];
@@ -92,22 +260,7 @@ pub(crate) fn request(method: &str, params: &Value) -> ExtRequest {
                     .to_owned(),
                 summary,
                 questions,
-                answer: Box::new(|answers| {
-                    let choice =
-                        answers
-                            .and_then(|a| a.get("plan-approval"))
-                            .and_then(|v| match v {
-                                Value::String(s) => Some(s.as_str()),
-                                Value::Array(a) if a.len() == 1 => a[0].as_str(),
-                                _ => None,
-                            });
-                    let outcome = match choice {
-                        Some("accept" | "Accept") => "accepted",
-                        Some("reject" | "Reject") => "rejected",
-                        _ => "cancelled",
-                    };
-                    json!({"outcome":{"outcome":outcome}})
-                }),
+                answer: Box::new(plan_outcome),
             }
         }
         "cursor/ask_question" => {
@@ -116,6 +269,11 @@ pub(crate) fn request(method: &str, params: &Value) -> ExtRequest {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_else(|| vec![params.clone()]);
+            if source.len() > MAX_QUESTIONS {
+                return ExtRequest::Respond(
+                    json!({"outcome":{"outcome":"skipped","reason":"too many questions"}}),
+                );
+            }
             let questions: Vec<UserInputQuestion> = source
                 .iter()
                 .enumerate()
@@ -147,11 +305,14 @@ pub(crate) fn request(method: &str, params: &Value) -> ExtRequest {
                         .collect();
                     UserInputQuestion {
                         id,
-                        header: "Question".into(),
+                        header: filled(question, &["header"])
+                            .or_else(|| filled(params, &["title"]))
+                            .unwrap_or("Question")
+                            .to_owned(),
                         question: prompt.into(),
                         options,
                         multi_select: question.get("allowMultiple").and_then(Value::as_bool),
-                        allow_custom_answer: None,
+                        allow_custom_answer: Some(true),
                         initial_answer: None,
                         required: None,
                     }
@@ -193,7 +354,7 @@ struct TodoState {
     lists: Vec<(Option<String>, TodoList)>,
     /// The session each tool call was reported on: cursor-agent's todo request names its
     /// `updateTodos` tool call but no session, and a subagent's todos belong to the subagent.
-    tool_sessions: std::collections::VecDeque<(String, String)>,
+    tool_sessions: VecDeque<(String, String)>,
 }
 
 /// The todo lists of one agent process (its root session and subagents).
@@ -201,6 +362,16 @@ struct TodoState {
 pub struct Todos(std::sync::Mutex<TodoState>);
 
 impl Todos {
+    /// The session that reported tool call `call`.
+    fn session_of(&self, call: &str) -> Option<String> {
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .tool_sessions
+            .iter()
+            .find(|(id, _)| id == call)
+            .map(|(_, session)| session.clone())
+    }
+
     /// Remember which session reported a tool call (`params` of a `session/update`).
     pub fn observe(&self, params: &Value) {
         let update = params.get("update");
@@ -318,6 +489,123 @@ pub(crate) fn update_todos_request(params: &Value, todos: &Todos) -> ExtRequest 
         response: json!({}),
         events: todo_update(params, todos),
     }
+}
+
+/// `cursor/task`: what Cursor adds once a task call has finished, laid over that call's input so that
+/// its subagent gets the model. Only for a call that was seen: the update must never start one.
+pub(crate) fn task_request(params: &Value, todos: &Todos) -> ExtRequest {
+    let call = filled(params, &["toolCallId"]);
+    let events = call
+        .and_then(|call| Some((call, todos.session_of(call)?)))
+        .map(|(call, session)| {
+            let mut input = Map::new();
+            input.insert("_toolName".into(), json!("task"));
+            for key in ["prompt", "description", "subagentType", "model"] {
+                if let Some(value) = params.get(key).filter(|value| !value.is_null()) {
+                    input.insert(key.into(), value.clone());
+                }
+            }
+            FlavorEvent::SessionUpdate(json!({"sessionId":session,"update":{
+                "sessionUpdate":"tool_call_update","toolCallId":call,"rawInput":input}}))
+        })
+        .into_iter()
+        .collect();
+    ExtRequest::RespondWithEvents {
+        response: json!({}),
+        events,
+    }
+}
+
+/// Most image calls remembered at once.
+const MAX_IMAGE_CALLS: usize = 256;
+
+/// The image calls of a session's process. The finished call names only a file name; where the file
+/// was saved follows in `cursor/generate_image`, so the call's completion waits for that request (or
+/// for the end of the turn, which completes what is left open).
+#[derive(Debug, Default)]
+pub struct Images(Mutex<VecDeque<String>>);
+
+fn is_image_call(input: Option<&Value>) -> bool {
+    input.and_then(|input| text(input, &["_toolName"])) == Some("generateImage")
+}
+
+impl Images {
+    /// Hold back the completion of an image call.
+    pub fn hold(&self, params: &mut Value) {
+        let Some(update) = params.get_mut("update").and_then(Value::as_object_mut) else {
+            return;
+        };
+        if !matches!(
+            update.get("sessionUpdate").and_then(Value::as_str),
+            Some("tool_call" | "tool_call_update")
+        ) {
+            return;
+        }
+        let Some(call) = update.get("toolCallId").and_then(Value::as_str) else {
+            return;
+        };
+        let mut calls = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if is_image_call(update.get("rawInput")) && !calls.iter().any(|known| known == call) {
+            if calls.len() >= MAX_IMAGE_CALLS {
+                calls.pop_front();
+            }
+            calls.push_back(call.to_owned());
+        }
+        if update.get("status").and_then(Value::as_str) == Some("completed")
+            && calls.iter().any(|known| known == call)
+        {
+            update.insert("status".into(), json!("in_progress"));
+        }
+    }
+
+    /// `cursor/generate_image`: complete the held call with the path of its file.
+    pub(crate) fn request(&self, params: &Value, todos: &Todos) -> ExtRequest {
+        let held = filled(params, &["toolCallId"]).filter(|call| {
+            let mut calls = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let at = calls.iter().position(|known| known == call);
+            at.and_then(|at| calls.remove(at)).is_some()
+        });
+        let events = held
+            .and_then(|call| Some((call, todos.session_of(call)?)))
+            .map(|(call, session)| {
+                let mut update = json!({"sessionUpdate":"tool_call_update","toolCallId":call,
+                    "status":"completed"});
+                if let Some(path) = filled(params, &["filePath"]) {
+                    update["rawOutput"] = json!({"filePath":path});
+                }
+                FlavorEvent::SessionUpdate(json!({"sessionId":session,"update":update}))
+            })
+            .into_iter()
+            .collect();
+        ExtRequest::RespondWithEvents {
+            response: json!({}),
+            events,
+        }
+    }
+}
+
+/// The image a finished `generateImage` call saved, when it lies in the session's pinned workspace.
+pub(crate) fn generated_image(
+    tool: &ToolState,
+    workspace: Option<(&Path, &PinnedRoot)>,
+) -> Vec<Value> {
+    let Some((written, root)) = workspace else {
+        return Vec::new();
+    };
+    if tool.status.as_deref() != Some("completed") || !is_image_call(tool.raw_input.as_ref()) {
+        return Vec::new();
+    }
+    let path = tool
+        .raw_output
+        .as_ref()
+        .and_then(|output| filled(output, &["filePath", "path"]))
+        .or_else(|| filled(tool.raw_input.as_ref()?, &["filename"]));
+    path.and_then(|path| {
+        tool_media::image_block_below(written, root, path, tool_media::MAX_IMAGE_BYTES)
+    })
+    .map(|(block, _)| block)
+    .into_iter()
+    .collect()
 }
 
 pub(crate) fn notification(method: &str, params: &Value, todos: &Todos) -> Vec<FlavorEvent> {

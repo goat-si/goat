@@ -1,0 +1,239 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Copy and language audit of 2026-12-26: thread, agent, worktree and approval texts that were English only. -->
+    <!-- The floating capsule of a working thread (SubagentFloatingCapsule.kt). -->
+    <string name="l10n_capsule_open_agents">Opens this turn\'s agents</string>
+    <string name="l10n_capsule_force_stop">Force stop</string>
+    <string name="l10n_capsule_force_stop_title">Force stop the agent?</string>
+    <string name="l10n_capsule_force_stop_message">It has not answered Stop. Force stop ends the turn and kills the agent\'s processes, unless other working threads share them.</string>
+    <!-- Worktree setup card and sheet of a thread (ThreadWorktreeSetupCard.kt). The status words end a stage row for screen readers. -->
+    <string name="l10n_wt_setting_up">Setting up worktree…</string>
+    <string name="l10n_wt_setup_script">Setup script</string>
+    <string name="l10n_wt_cancelled">Worktree setup cancelled</string>
+    <string name="l10n_wt_failed">Worktree setup failed</string>
+    <string name="l10n_wt_script_failed">Setup script failed</string>
+    <string name="l10n_wt_ready">Worktree ready</string>
+    <string name="l10n_wt_ready_script_failed">Worktree ready, setup script failed</string>
+    <string name="l10n_wt_title">Worktree setup</string>
+    <string name="l10n_wt_details_a11y">Worktree setup details</string>
+    <string name="l10n_wt_details">Details</string>
+    <string name="l10n_wt_background_a11y">Background setup is still running: %1$s. Show setup progress.</string>
+    <string name="l10n_wt_background">Background setup</string>
+    <string name="l10n_wt_show_details_a11y">%1$s. Show setup details.</string>
+    <string name="l10n_wt_cancel_setup">Cancel setup</string>
+    <string name="l10n_wt_work_locally">Work locally</string>
+    <string name="l10n_wt_output_a11y">Setup script output</string>
+    <string name="l10n_wt_stage_fetch">Fetch base branch</string>
+    <string name="l10n_wt_stage_checkout">Check out files</string>
+    <string name="l10n_wt_stage_submodules">Init submodules</string>
+    <string name="l10n_wt_stage_setup_script">Run setup script</string>
+    <string name="l10n_wt_stage_agent">Start agent</string>
+    <string name="l10n_wt_stage_a11y">%1$s, %2$s</string>
+    <string name="l10n_wt_status_pending">pending</string>
+    <string name="l10n_wt_status_running">running</string>
+    <string name="l10n_wt_status_done">done</string>
+    <string name="l10n_wt_status_skipped">skipped</string>
+    <string name="l10n_wt_status_warning">warning</string>
+    <string name="l10n_wt_status_failed">failed</string>
+    <!-- Thread settings, queued messages and background work pages (ThreadSheetDestinations.kt). -->
+    <string name="l10n_ts_settings_title">Thread settings</string>
+    <string name="l10n_ts_model">Model: %1$s</string>
+    <string name="l10n_ts_model_default">Default</string>
+    <string name="l10n_ts_change_model">Change model</string>
+    <string name="l10n_ts_fork">Fork thread</string>
+    <string name="l10n_ts_fork_failed">Could not fork thread.</string>
+    <string name="l10n_ts_clear_session">Clear session</string>
+    <string name="l10n_ts_clear_failed">Could not clear session.</string>
+    <string name="l10n_ts_model_failed">Could not update model selection.</string>
+    <string name="l10n_ts_queued_title">Queued messages</string>
+    <string name="l10n_ts_queued_empty">No queued messages for this thread.</string>
+    <string name="l10n_ts_background_empty">No background work running in this thread.</string>
+    <string name="l10n_ts_stop">Stop</string>
+    <!-- Requests of a subagent above the composer (ThreadChildApprovals.kt). -->
+    <string name="l10n_ca_approval_from">Approval from %1$s</string>
+    <string name="l10n_ca_waiting_on_you">Waiting on you: %1$s</string>
+    <string name="l10n_ca_open_worker">Open worker</string>
+    <string name="l10n_ca_subagent">Subagent</string>
+    <string name="l10n_ca_send_failed">Could not send the response.</string>
+    <!-- Titles of the biometric prompt (MainActivity.kt, GoatBotDestinations.kt). -->
+    <string name="l10n_bio_approve_request">Approve request</string>
+    <string name="l10n_bio_approve_request_subtitle">Authenticate to approve this host request.</string>
+    <string name="l10n_bio_approve_action">Approve action</string>
+    <!-- The working, running and waiting words of the capsule (CapsuleStopPolicy.kt, SubagentRosterModels.kt), rendered in this language by CopyTranslator. -->
+    <string-array name="l10n_capsule_status_source" translatable="false">
+        <item>Working {0}</item>
+        <item>Not responding to Stop</item>
+        <item>Stopping…</item>
+        <item>Stopping...</item>
+        <item>Force stopping...</item>
+        <item>Force stop</item>
+        <item>Force stop the agent</item>
+        <item>Stop</item>
+        <item>Stop background work</item>
+        <item>Running · {0}</item>
+        <item>Waiting · {0}</item>
+        <item>Running a {0*}</item>
+        <item>Waiting on a {0*}</item>
+        <item>Running {0*}</item>
+        <item>Waiting on {0*}</item>
+        <item>{0*} and {1*}</item>
+        <item>{0*}, {1*}</item>
+        <item>subagent</item>
+        <item>command</item>
+        <item>monitor</item>
+        <item>background task</item>
+        <item>{0#} subagent</item>
+        <item>{0#} subagents</item>
+        <item>{0#} command</item>
+        <item>{0#} commands</item>
+        <item>{0#} monitor</item>
+        <item>{0#} monitors</item>
+        <item>{0#} background task</item>
+        <item>{0#} background tasks</item>
+        <item>{0#} done</item>
+        <item>{0#} of {1#} agent working</item>
+        <item>{0#} of {1#} agents working</item>
+        <item>{0#} agent done</item>
+        <item>{0#} agents done</item>
+    </string-array>
+    <string-array name="l10n_capsule_status_text">
+        <item>Working {0}</item>
+        <item>Not responding to Stop</item>
+        <item>Stopping…</item>
+        <item>Stopping...</item>
+        <item>Force stopping...</item>
+        <item>Force stop</item>
+        <item>Force stop the agent</item>
+        <item>Stop</item>
+        <item>Stop background work</item>
+        <item>Running · {0}</item>
+        <item>Waiting · {0}</item>
+        <item>Running a {0*}</item>
+        <item>Waiting on a {0*}</item>
+        <item>Running {0*}</item>
+        <item>Waiting on {0*}</item>
+        <item>{0*} and {1*}</item>
+        <item>{0*}, {1*}</item>
+        <item>subagent</item>
+        <item>command</item>
+        <item>monitor</item>
+        <item>background task</item>
+        <item>{0#} subagent</item>
+        <item>{0#} subagents</item>
+        <item>{0#} command</item>
+        <item>{0#} commands</item>
+        <item>{0#} monitor</item>
+        <item>{0#} monitors</item>
+        <item>{0#} background task</item>
+        <item>{0#} background tasks</item>
+        <item>{0#} done</item>
+        <item>{0#} of {1#} agent working</item>
+        <item>{0#} of {1#} agents working</item>
+        <item>{0#} agent done</item>
+        <item>{0#} agents done</item>
+    </string-array>
+    <!-- What the capsule says when Stop fails (AgentAwarenessViewModel.kt). Only these phrases and the joins of its list are translated, so the words of the computer stay whole. -->
+    <string-array name="l10n_capsule_stop_source" translatable="false">
+        <item>Could not stop background work</item>
+        <item>Could not force stop the agent</item>
+        <item>Try again.</item>
+        <item>Stopped {0#} of {1#}; could not stop {2*}</item>
+        <item>Could not stop {0*}</item>
+        <item>{0*}; {1*}</item>
+        <item>{0*}: {1}</item>
+        <item>this thread</item>
+    </string-array>
+    <string-array name="l10n_capsule_stop_text">
+        <item>Could not stop background work</item>
+        <item>Could not force stop the agent</item>
+        <item>Try again.</item>
+        <item>Stopped {0#} of {1#}; could not stop {2*}</item>
+        <item>Could not stop {0*}</item>
+        <item>{0*}; {1*}</item>
+        <item>{0*}: {1}</item>
+        <item>this thread</item>
+    </string-array>
+    <!-- Approval and proposal cards of a bot (GoatBotFullApprovals.kt, GoatBotChatCards.kt). -->
+    <string-array name="l10n_bot_approval_source" translatable="false">
+        <item>Run a command</item>
+        <item>Read a file</item>
+        <item>Change files</item>
+        <item>App access</item>
+        <item>App permission</item>
+        <item>Sign in</item>
+        <item>Resume computer use</item>
+        <item>Permission required</item>
+        <item>Computer use</item>
+        <item>Allow once</item>
+        <item>Allow session</item>
+        <item>Always allow this session</item>
+        <item>Decline</item>
+        <item>Sign-in required</item>
+        <item>Continue</item>
+        <item>Cancel</item>
+        <item>Computer use paused</item>
+        <item>Resume</item>
+        <item>Keep paused</item>
+        <item>Computer use permission</item>
+        <item>Check again</item>
+        <item>Not now</item>
+        <item>Computer use approval</item>
+        <item>Approval needed</item>
+        <item>Waiting for thread update…</item>
+        <item>This request is no longer open</item>
+        <item>Another device may have answered it, or the agent closed it. Nothing more to do here.</item>
+        <item>Biometric approval cancelled.</item>
+        <item>Cannot resolve unknown or already-resolved approval {0}.</item>
+        <item>Approval {0} changed or was already resolved before authorization completed.</item>
+        <item>Authenticate to approve: {0*}</item>
+        <item>Instructions</item>
+        <item>Accept</item>
+        <item>Dismiss</item>
+        <item>Accepted</item>
+        <item>Dismissed</item>
+        <item>Expired</item>
+        <item>Awaiting review</item>
+        <item>Couldn\'t resolve proposal: {0}</item>
+    </string-array>
+    <string-array name="l10n_bot_approval_text">
+        <item>Run a command</item>
+        <item>Read a file</item>
+        <item>Change files</item>
+        <item>App access</item>
+        <item>App permission</item>
+        <item>Sign in</item>
+        <item>Resume computer use</item>
+        <item>Permission required</item>
+        <item>Computer use</item>
+        <item>Allow once</item>
+        <item>Allow session</item>
+        <item>Always allow this session</item>
+        <item>Decline</item>
+        <item>Sign-in required</item>
+        <item>Continue</item>
+        <item>Cancel</item>
+        <item>Computer use paused</item>
+        <item>Resume</item>
+        <item>Keep paused</item>
+        <item>Computer use permission</item>
+        <item>Check again</item>
+        <item>Not now</item>
+        <item>Computer use approval</item>
+        <item>Approval needed</item>
+        <item>Waiting for thread update…</item>
+        <item>This request is no longer open</item>
+        <item>Another device may have answered it, or the agent closed it. Nothing more to do here.</item>
+        <item>Biometric approval cancelled.</item>
+        <item>Cannot resolve unknown or already-resolved approval {0}.</item>
+        <item>Approval {0} changed or was already resolved before authorization completed.</item>
+        <item>Authenticate to approve: {0*}</item>
+        <item>Instructions</item>
+        <item>Accept</item>
+        <item>Dismiss</item>
+        <item>Accepted</item>
+        <item>Dismissed</item>
+        <item>Expired</item>
+        <item>Awaiting review</item>
+        <item>Couldn\'t resolve proposal: {0}</item>
+    </string-array>
+</resources>

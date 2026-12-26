@@ -256,18 +256,7 @@ struct ComposerImportingTile: View {
                         ? GoatL10n.string(forKey: "files_loading_video", defaultValue: "Loading video", locale: copyLocale)
                         : GoatL10n.sourceText("Preparing images", locale: copyLocale)
                 )
-            Button(action: onCancel) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(Color.white)
-                    .frame(width: ComposerAttachmentStripView.removeBadgeSize, height: ComposerAttachmentStripView.removeBadgeSize)
-                    .background(Color.black.opacity(0.62), in: Circle())
-                    .padding(4)
-                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget, alignment: .topTrailing)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(GoatL10n.string(.actionCancel, locale: copyLocale))
+            ComposerThumbnailRemoveBadge(accessibilityLabel: GoatL10n.string(.actionCancel, locale: copyLocale), action: onCancel)
         }
     }
 }

@@ -613,7 +613,8 @@ public final class ThreadRunStopCoordinator {
 }
 
 /// Recessed Precision stop / unresponsive Force-stop status strip mounted in `ThreadDetailView`'s
-/// pending slot above the composer (RN `ThreadDetailScreen.tsx:825-853`).
+/// composer slot, above the status line and outside the pending cards' scroll (RN `ThreadDetailScreen.tsx:825-853`).
+/// Computer use and its Emergency Stop are on the status line (`ThreadStatusLineMount`), not a bar of their own here.
 struct ThreadRunStopBannerView: View {
     private struct ForceStopConfirmTarget: Equatable {
         let runID: String?
@@ -626,7 +627,6 @@ struct ThreadRunStopBannerView: View {
 
     var body: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        ThreadComputerUseStopStrip(viewModel: viewModel)
         if let status = FloatingWorkingStatus.runStopStatus(for: viewModel, locale: effectiveLocale) {
             let isUnresponsive = viewModel.activeRunStopState == .unresponsive
             HStack(spacing: 10) {

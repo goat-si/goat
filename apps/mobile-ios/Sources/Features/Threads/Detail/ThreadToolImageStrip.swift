@@ -23,17 +23,23 @@ enum ThreadToolImageMedia {
             let attachment = ThreadMessageAttachment(
                 id: ref.attachmentID, kind: .image, name: fileName(ref.mimeType), mimeType: ref.mimeType, sizeBytes: ref.byteLen ?? 0
             )
-            let key = "attachment:\(thread.environmentId)|\(thread.threadId)|\(ref.attachmentID)"
-            return (title, .deferred(ThreadDeferredMediaSource(key: key, fileName: attachment.name, load: {
-                // The same byte cache the thumbnail filled.
-                guard let cache = SentAttachmentByteCache.defaultForCurrentProcess else {
-                    return try await loader.loadSentAttachment(thread: thread, attachment: attachment)
-                }
-                return try await cache.load(thread: thread, attachment: attachment) {
-                    try await loader.loadSentAttachment(thread: thread, attachment: attachment)
-                }
-            })))
+            return (title, .deferred(attachmentSource(attachment, loader: loader, thread: thread)))
         }
+    }
+
+    /// A sent attachment's bytes for the viewer, read through the same byte cache its thumbnail filled.
+    static func attachmentSource(
+        _ attachment: ThreadMessageAttachment, loader: any SentAttachmentLoading, thread: GoatThreadRef
+    ) -> ThreadDeferredMediaSource {
+        let key = "attachment:\(thread.environmentId)|\(thread.threadId)|\(attachment.id)"
+        return ThreadDeferredMediaSource(key: key, fileName: attachment.name, load: {
+            guard let cache = SentAttachmentByteCache.defaultForCurrentProcess else {
+                return try await loader.loadSentAttachment(thread: thread, attachment: attachment)
+            }
+            return try await cache.load(thread: thread, attachment: attachment) {
+                try await loader.loadSentAttachment(thread: thread, attachment: attachment)
+            }
+        })
     }
 
     private static func fileName(_ mimeType: String) -> String {

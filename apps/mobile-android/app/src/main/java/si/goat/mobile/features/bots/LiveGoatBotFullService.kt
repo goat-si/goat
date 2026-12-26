@@ -227,13 +227,13 @@ internal class LiveGoatBotFullService(
         val route = resolveRoute()
         val profile = if (route.isRemoteHub) cachedRemoteProfile(route) else directProfile(route)
         val rawTid = activeRawThreadId(route, profile) ?: return null
-        pages.showSaved(route, rawTid)
+        kotlinx.coroutines.withContext(runtime.ioDispatcher) { pages.showSaved(route, rawTid) } // A long saved page is no work for the main thread.
         return buildSnapshot(route, profile).takeIf { it.entries.isNotEmpty() }
     }
 
     private suspend fun openThread(route: BotTargetRoute, rawTid: String, forceReadPage: Boolean) {
         activeScopedThreadFlow.value = HostScopedThreadId.format(route.effectiveEnvId, rawTid)
-        pages.open(route, rawTid, forceReadPage)
+        kotlinx.coroutines.withContext(runtime.ioDispatcher) { pages.open(route, rawTid, forceReadPage) }
     }
 
     override suspend fun loadSnapshot(): M4CResult<GoatBotFullSnapshot> = loadSnapshotInternal(forceReadPage = false)
@@ -267,7 +267,7 @@ internal class LiveGoatBotFullService(
         val rawTid = activeRawThreadId(route, profile)
             ?: return M4CResult.Success(buildSnapshot(route, profile))
         val scopedKey = HostScopedThreadId.format(route.effectiveEnvId, rawTid)
-        val ok = pages.loadOlder(route, rawTid, scopedKey) ?: return M4CResult.Success(buildSnapshot(route, profile))
+        val ok = kotlinx.coroutines.withContext(runtime.ioDispatcher) { pages.loadOlder(route, rawTid, scopedKey) } ?: return M4CResult.Success(buildSnapshot(route, profile))
         return if (ok) {
             M4CResult.Success(buildSnapshot(route, profile))
         } else {

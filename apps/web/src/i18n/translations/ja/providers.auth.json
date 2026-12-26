@@ -53,6 +53,6 @@
   "providers.auth.terminalPlaceholder": "入力して「送信」",
   "providers.auth.tryAgain": "もう一度試す",
   "providers.auth.tryAlternative": "または別のサインイン方法を試す",
-  "providers.auth.usesOwn": "独自のログインを使用",
-  "providers.auth.usesPi": "Pi のログインを使用"
+  "providers.auth.usesOmo": "OmO のログインを使用",
+  "providers.auth.usesOwn": "独自のログインを使用"
 }

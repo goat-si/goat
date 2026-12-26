@@ -205,6 +205,69 @@ fn mask_card_numbers(s: &str) -> String {
     out.push_str(&s[from..]);
     out
 }
+/// Words that hold a hint of the list below without naming a secret. Only a whole word is set aside, after
+/// splitting camelCase: postCardNumber and discardtoken keep their hint.
+const PLAIN_WORDS: &[&str] = &[
+    "discard",
+    "discards",
+    "discarded",
+    "wildcard",
+    "wildcards",
+    "cardinal",
+    "cardinality",
+    "cardboard",
+    "cardio",
+    "cardiology",
+    "scorecard",
+    "scorecards",
+    "flashcard",
+    "flashcards",
+    "footprint",
+    "footprints",
+    "주민센터",
+    "주민센터에",
+    "주민센터에서",
+    "인증샷",
+    "인증샷을",
+];
+/// An instruction not to write a secret into the field. The same patterns as SECRET_ENTRY_WARNING_PATTERN in
+/// packages/secret-redaction/src/sensitiveLabels.ts, whose notes say why it is this narrow.
+static SECRET_ENTRY_WARNING: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(
+    || {
+        regex::Regex::new(concat!(
+            r"(?i)(?:비밀\s?번호|비번|인증\s?번호|주민\s?(?:등록\s?)?번호|카드\s?번호|계좌\s?번호|암호|패스워드)",
+            r"(?:은|는|을|를|이나|나|\s?등은|\s?등을)\s?(?:절대로?\s?)?(?:(?:여기|이곳|이\s?칸|메모|댓글)(?:에는|에)?\s?)?",
+            r"(?:적|쓰|남기|넣|입력하|기입하|기재하|작성하)지\s?(?:마세요|마십시오|마시오|말아\s?주세요|말\s?것)",
+            r"|\b(?:do not|don['’]t|never) (?:enter|type|write|include|put|leave) (?:(?:your|any|the|a) )?",
+            r"(?:(?:door|gate|entry|account|login|card) )?(?:passwords?|passcodes?|pin codes?|verification codes?|card numbers?) ",
+            r"(?:here|in this (?:field|box|note)|in (?:the )?(?:notes?|comments?|messages?))\b",
+        ))
+        .ok()
+    },
+);
+/// A hint in lower case, without the words that only look like a secret's name.
+fn hint_words(hint: &str) -> String {
+    let mut words = vec![String::new()];
+    let mut before = ' ';
+    for c in hint.chars() {
+        if !c.is_alphanumeric() || (before.is_lowercase() && c.is_uppercase()) {
+            words.push(String::new());
+        }
+        if let Some(word) = words.last_mut() {
+            word.push(c);
+        }
+        before = c;
+    }
+    words
+        .iter()
+        .filter(|word| {
+            let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+            !PLAIN_WORDS.contains(&word.to_lowercase().as_str())
+        })
+        .map(String::as_str)
+        .collect::<String>()
+        .to_lowercase()
+}
 pub(crate) fn is_sensitive_field(d: &FieldDescriptor) -> bool {
     let t = d.type_.as_deref().unwrap_or("").to_ascii_lowercase();
     if [
@@ -223,19 +286,21 @@ pub(crate) fn is_sensitive_field(d: &FieldDescriptor) -> bool {
     if d.masked_by_css || redact::is_sensitive_field(&shared) {
         return true;
     }
-    let hints = [
-        d.autocomplete.as_ref(),
-        d.name.as_ref(),
-        d.id.as_ref(),
-        d.aria_label.as_ref(),
-        d.placeholder.as_ref(),
-        d.title.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    .chain(d.label_texts.iter());
+    // What a person reads may tell them not to write a secret here. A filled field may hold one all the same.
+    let readable = |s: &String| match SECRET_ENTRY_WARNING.as_ref() {
+        Some(warning) if d.value.as_deref() == Some("") => warning.replace_all(s, " ").into_owned(),
+        _ => s.clone(),
+    };
+    let named = [&d.autocomplete, &d.name, &d.id];
+    let read = [&d.aria_label, &d.placeholder, &d.title];
+    let hints = named.into_iter().flatten().cloned().chain(
+        read.into_iter()
+            .flatten()
+            .chain(d.label_texts.iter())
+            .map(readable),
+    );
     hints.into_iter().any(|s| {
-        let s = s.to_lowercase();
+        let s = hint_words(&s);
         redact::is_secret_name(&s)
             || [
                 "one-time-code",

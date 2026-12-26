@@ -13,12 +13,14 @@ use serde_json::{Map, Value, json};
 use super::{
     Inner,
     api::READ_TIMEOUT,
-    state::{Detached, Emitted, Ordered, State, Turn, first_emit, parsed_model, text, truthy},
+    state::{
+        Detached, Emitted, Ordered, State, Turn, first_emit, is_emitted, parsed_model, text, truthy,
+    },
 };
 use crate::{
     common::items::{ItemBase, assistant_message, item, reasoning},
     seam::LogLevel,
-    v1::project::{DRIVER, project_tool},
+    v1::project::{DRIVER, project_running_tool, project_tool},
 };
 
 pub(super) const ROLE_UNKNOWN: &str = "OpenCode message role could not be determined";
@@ -168,9 +170,7 @@ impl Inner {
                     .and_then(|state| text(state, "status"))
                     .unwrap_or("");
                 if tool == "question"
-                    || detached
-                        .values()
-                        .any(|child| text(&child.part, "id") == Some(id))
+                    || detached.contains(id)
                     || !matches!(status, "completed" | "error")
                 {
                     return;
@@ -185,6 +185,24 @@ impl Inner {
             _ => return,
         };
         self.completed(&turn.id, &turn.emitted, id, value);
+    }
+
+    /// Show a tool that still runs as a live row: a running part, or a background task whose child
+    /// works on after its call returned. Never a question (its request shows it) nor an item that
+    /// already completed.
+    pub(super) fn start_part(&self, turn: &Turn, detached: &Ordered<Detached>, part: &Value) {
+        let Some(id) = text(part, "id") else { return };
+        let status = part.get("state").and_then(|state| text(state, "status"));
+        if (status != Some("running") && !detached.contains(id)) || is_emitted(&turn.emitted, id) {
+            return;
+        }
+        let row = project_running_tool(
+            part,
+            &turn.id,
+            &self.sink.now(),
+            turn.settings.model_selection.instance_id.as_str(),
+        );
+        self.sink.item_started(&turn.id, row);
     }
 
     /// `session.ts:298-302` `settleSteer`: an accepted, ready steer reports completed or cancelled.

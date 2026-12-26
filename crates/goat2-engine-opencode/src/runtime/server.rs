@@ -11,16 +11,16 @@
 //! Windows without `cmd.exe`, the host's identity variables removed, every spawn inside
 //! `goat2_engine_api::spawn_guard::spawn_locked`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use goat2_engine_api::agent_memory_limit::MemoryLimit;
+use goat2_engine_api::{ProgramStatus, RunningProgram, agent_memory_limit::MemoryLimit};
 use goat2_engine_sdk::process::{ChildProcess, Launch};
 use regex::Regex;
 use tokio::io::AsyncReadExt;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::watch;
 
 use super::http::basic_auth_token;
 use crate::select::{self, Failure};
@@ -44,6 +44,17 @@ pub(crate) trait Server: Send + Sync {
     async fn exited(&self);
     /// Stop an owned server and its process group; a no-op for an external one. Idempotent.
     async fn close(&self);
+    /// Kill an owned server's process group now, also while [Server::close] is stopping it
+    /// gracefully; [Server::close] still waits for the end. A no-op for an external server.
+    fn force_close(&self) {}
+    /// The program an owned server was started from (its path is not redacted here).
+    fn running_program(&self) -> Option<RunningProgram> {
+        None
+    }
+    /// Whether a server started now would run the same program. No process is started.
+    fn program_status(&self) -> ProgramStatus {
+        ProgramStatus::Unknown
+    }
     /// Values to scrub from anything GOAT shows or logs: the password and its Basic token.
     fn redaction_secrets(&self) -> Vec<String> {
         redaction_secrets(self.password())
@@ -162,14 +173,87 @@ pub(crate) enum LaunchError {
     Cancelled,
 }
 
+/// The file a program path led to: another one, or the same one written again, compares unequal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileIdentity {
+    canonical: PathBuf,
+    #[cfg(unix)]
+    device_inode: (u64, u64),
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl FileIdentity {
+    fn read(path: &Path) -> Option<Self> {
+        // A relative path means another file in another folder.
+        if !path.is_absolute() {
+            return None;
+        }
+        let canonical = path.canonicalize().ok()?;
+        let meta = canonical.metadata().ok()?;
+        Some(Self {
+            canonical,
+            #[cfg(unix)]
+            device_inode: {
+                use std::os::unix::fs::MetadataExt as _;
+                (meta.dev(), meta.ino())
+            },
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        })
+    }
+}
+
+/// The program an owned server was started from.
+#[derive(Debug, Clone)]
+struct SpawnedProgram {
+    path: PathBuf,
+    /// Read right before the spawn, so a replacement right after it shows.
+    file: Option<FileIdentity>,
+    /// What the program answered when it was selected.
+    version: Option<String>,
+}
+
+impl SpawnedProgram {
+    fn status(&self) -> ProgramStatus {
+        match (&self.file, FileIdentity::read(&self.path)) {
+            (Some(started), Some(now)) if *started == now => ProgramStatus::Current,
+            (Some(_), Some(_)) => ProgramStatus::Stale,
+            // Not there right now, as in the middle of an update.
+            _ => ProgramStatus::Unknown,
+        }
+    }
+}
+
+/// The version `cli` was selected by; None for a direct launch, which nothing asked.
+async fn selected_version(cli: &select::Cli) -> Option<String> {
+    let mut cli = cli.clone();
+    // A selected launch needs no lookup here, a direct one looks for the program and finds none:
+    // `local` would start it to ask for its version.
+    let mut nowhere = Launch::new("goat2-no-such-opencode");
+    nowhere.env_set.push(("PATH".into(), "".into()));
+    cli.prepare_server(&mut nowhere)?;
+    let selected = select::local(&mut Some(cli), None).await.ok()?;
+    Some(selected.version)
+}
+
+/// What an owned server's task is asked to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    Run,
+    Close,
+    Kill,
+}
+
 /// A running server this session owns.
 pub(crate) struct OwnedServer {
     url: String,
     password: String,
     pgid: Option<i32>,
+    program: SpawnedProgram,
     exited: watch::Receiver<bool>,
-    stop: std::sync::Mutex<Option<oneshot::Sender<()>>>,
-    stopped: tokio::sync::Mutex<Option<oneshot::Receiver<()>>>,
+    stop: watch::Sender<Stop>,
+    stopped: watch::Receiver<bool>,
 }
 
 impl std::fmt::Debug for OwnedServer {
@@ -201,14 +285,27 @@ impl Server for OwnedServer {
         }
     }
     async fn close(&self) {
-        let stop = self.stop.lock().ok().and_then(|mut stop| stop.take());
-        if let Some(stop) = stop {
-            let _ = stop.send(());
-        }
-        let stopped = self.stopped.lock().await.take();
-        if let Some(stopped) = stopped {
-            let _ = stopped.await;
-        }
+        self.stop.send_if_modified(|stop| {
+            let running = *stop == Stop::Run;
+            if running {
+                *stop = Stop::Close;
+            }
+            running
+        });
+        // An error is an owner task that is gone, and its child with it.
+        let _ = self.stopped.clone().wait_for(|stopped| *stopped).await;
+    }
+    fn force_close(&self) {
+        self.stop.send_replace(Stop::Kill);
+    }
+    fn running_program(&self) -> Option<RunningProgram> {
+        Some(RunningProgram {
+            path: self.program.path.to_string_lossy().into_owned(),
+            version: self.program.version.clone(),
+        })
+    }
+    fn program_status(&self) -> ProgramStatus {
+        self.program.status()
     }
     fn process_group_id(&self) -> Option<i32> {
         self.pgid
@@ -411,6 +508,7 @@ pub(crate) async fn launch_owned_until(
         attempt
             .env_set
             .push((options.password_env.into(), password.clone().into()));
+        let file = FileIdentity::read(&attempt.program);
         let last = match ChildProcess::spawn(&attempt) {
             Err(_) => LaunchError::Spawn,
             Ok(mut process) => {
@@ -428,7 +526,14 @@ pub(crate) async fn launch_owned_until(
                 )
                 .await
                 {
-                    Ok(url) => return Ok(own(process, stdout, url, password)),
+                    Ok(url) => {
+                        let program = SpawnedProgram {
+                            path: attempt.program,
+                            file,
+                            version: selected_version(&cli).await,
+                        };
+                        return Ok(own(process, stdout, url, password, program));
+                    }
                     Err(error) => error,
                 };
                 process.shutdown().await;
@@ -468,6 +573,25 @@ pub(crate) async fn launch_owned_until(
     }
 }
 
+/// Resolves once the handle asked for `wanted` (true) or is gone (false).
+async fn asked(stop: &mut watch::Receiver<Stop>, wanted: impl Fn(Stop) -> bool) -> bool {
+    stop.wait_for(|stop| wanted(*stop)).await.is_ok()
+}
+
+/// Stop the group: gracefully, or at once when a forced close asks for it, also midway.
+async fn end_group(process: &mut ChildProcess, stop: &mut watch::Receiver<Stop>) {
+    let killed = tokio::select! {
+        biased;
+        true = asked(stop, |stop| stop == Stop::Kill) => true,
+        _ = process.shutdown() => false,
+    };
+    if killed {
+        process.kill_group();
+        // Reaps the leader and waits until the killed group is gone.
+        process.shutdown().await;
+    }
+}
+
 /// Hand the running child to its owner task: it drains stdout, reports an exit of its own, and
 /// stops the process group on close (or when the handle is dropped).
 fn own(
@@ -475,38 +599,41 @@ fn own(
     mut stdout: tokio::process::ChildStdout,
     url: String,
     password: String,
+    program: SpawnedProgram,
 ) -> OwnedServer {
     let pgid = i32::try_from(process.pid()).ok();
     let (exited_tx, exited) = watch::channel(false);
-    let (stop, stop_rx) = oneshot::channel::<()>();
-    let (stopped_tx, stopped) = oneshot::channel::<()>();
+    let (stop, mut stop_rx) = watch::channel(Stop::Run);
+    let (stopped_tx, stopped) = watch::channel(false);
     tokio::spawn(async move {
-        let mut stop_rx = stop_rx;
         let drain = tokio::spawn(async move {
             let mut sink = [0u8; 4096];
             while matches!(stdout.read(&mut sink).await, Ok(n) if n > 0) {}
         });
         tokio::select! {
+            // First, so a child this close killed never counts as an exit of its own.
+            biased;
+            _ = asked(&mut stop_rx, |stop| stop != Stop::Run) => {
+                end_group(&mut process, &mut stop_rx).await;
+            }
             _ = process.wait() => {
                 let _ = exited_tx.send(true);
-                process.shutdown().await;
+                end_group(&mut process, &mut stop_rx).await;
                 // Wait for close() so callers see one lifetime.
-                let _ = (&mut stop_rx).await;
-            }
-            _ = &mut stop_rx => {
-                process.shutdown().await;
+                asked(&mut stop_rx, |stop| stop != Stop::Run).await;
             }
         }
         drain.abort();
-        let _ = stopped_tx.send(());
+        stopped_tx.send_replace(true);
     });
     OwnedServer {
         url,
         password,
         pgid,
+        program,
         exited,
-        stop: std::sync::Mutex::new(Some(stop)),
-        stopped: tokio::sync::Mutex::new(Some(stopped)),
+        stop,
+        stopped,
     }
 }
 

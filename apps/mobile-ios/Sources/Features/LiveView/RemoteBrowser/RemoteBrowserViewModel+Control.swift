@@ -197,7 +197,7 @@ extension RemoteBrowserViewModel {
     public func closeTab(_ tabId: String) async -> Bool {
         let trimmedTab = tabId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard surface == .browser, !trimmedTab.isEmpty, !isClosingTab,
-              capabilities.canOperate, capabilities.liveControl else {
+              capabilities.canOperate, capabilities.liveControl, Self.isAgentTab(trimmedTab, in: tabs) else {
             return false
         }
         isClosingTab = true

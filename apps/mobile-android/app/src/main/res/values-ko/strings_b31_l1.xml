@@ -80,7 +80,7 @@
         <item>아직 컨텍스트 사용량이 없어요</item>
         <item>실행 중에 보내는 메시지</item>
         <item>{0*}, 실행 중에 보내는 메시지</item>
-        <item>즉시 방향 전환</item>
+        <item>추가 지시</item>
         <item>대기열에 추가</item>
         <item>중지에 응답하지 않음</item>
         <item>강제 중지</item>
@@ -93,7 +93,7 @@
         <item>대기 중인 메시지 수정</item>
         <item>저장</item>
         <item>취소</item>
-        <item>지금 방향 전환</item>
+        <item>지금 추가 지시</item>
         <item>위로 이동</item>
         <item>아래로 이동</item>
         <item>대기 메시지 삭제</item>

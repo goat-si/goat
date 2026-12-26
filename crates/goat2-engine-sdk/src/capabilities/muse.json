@@ -13,8 +13,8 @@
     "canCreateEmptyThread": true,
     "canReadThreadSnapshot": true,
     "canRollbackThread": false,
-    "canForkThread": false,
-    "canForkFromTurn": false,
+    "canForkThread": true,
+    "canForkFromTurn": true,
     "canForkFromSubagentThread": false,
     "exposesNativeThreadId": true
   },

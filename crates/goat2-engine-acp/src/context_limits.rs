@@ -176,7 +176,8 @@ pub fn model_limits(model: &str) -> ContextLimits {
 }
 
 /// Fills in the limits a usage snapshot lacks: the agent's reported `size` first, else the
-/// model's documented limits. A threshold at or above the window is dropped (it never fires).
+/// model's documented limits. A threshold at or above the window is dropped (it never fires); one that
+/// stays says that the agent compacts by itself, unless the snapshot already says otherwise.
 pub fn apply(
     usage: &mut ThreadTokenUsageSnapshot,
     reported_size: Option<u64>,
@@ -195,6 +196,9 @@ pub fn apply(
         && threshold >= max
     {
         usage.auto_compact_threshold = None;
+    }
+    if usage.auto_compact_threshold.is_some() && usage.compacts_automatically.is_none() {
+        usage.compacts_automatically = Some(true);
     }
 }
 
@@ -271,5 +275,30 @@ mod tests {
         assert_eq!((u.max_tokens, u.auto_compact_threshold), (None, None));
         apply(&mut u, Some(0), None);
         assert_eq!(u.max_tokens, None, "a zero size is no report");
+    }
+
+    #[test]
+    fn a_known_compaction_point_says_the_agent_compacts_by_itself() {
+        let mut u = usage(10);
+        apply(&mut u, None, Some("claude-opus-5-6"));
+        assert_eq!(u.auto_compact_threshold, Some(256_000));
+        assert_eq!(u.compacts_automatically, Some(true));
+
+        // What the agent reported stands.
+        let mut u = usage(10);
+        u.compacts_automatically = Some(false);
+        apply(&mut u, None, Some("claude-opus-5-6"));
+        assert_eq!(u.compacts_automatically, Some(false));
+
+        // No point, or one the window never reaches: nothing to say.
+        for (size, model) in [
+            (None, "gemini-4-hydrogen"),
+            (Some(200_000), "claude-opus-5-5"),
+            (None, "not-a-model"),
+        ] {
+            let mut u = usage(10);
+            apply(&mut u, size, Some(model));
+            assert_eq!(u.compacts_automatically, None, "{model}");
+        }
     }
 }

@@ -2,11 +2,9 @@ package si.goat.mobile.features.threads.detail
 
 import kotlinx.coroutines.flow.drop
 import androidx.compose.runtime.snapshotFlow
-import si.goat.mobile.features.liveview.overlay.Wave11FAutomationStripSlot
 import si.goat.mobile.features.liveview.overlay.Wave11FBoardSheetHost
 import si.goat.mobile.features.liveview.overlay.Wave11FFeedOverlays
 import si.goat.mobile.features.liveview.overlay.Wave11FPreviewDockStrip
-import si.goat.mobile.features.liveview.overlay.visiblePreviewChips
 import si.goat.mobile.features.liveview.overlay.rememberWave11FThreadSurfaces
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -327,7 +325,6 @@ fun ThreadDetailScreen(
                 onOpenComputerUseHistory = onOpenComputerUseHistory,
             )
         }
-        Wave11FAutomationStripSlot(wave11f)
 
         val findReportProvider = remember(viewModel) { { viewModel.uiState.value.let { aiReportProvider(it.availableModels, it.composerSelection) } } }
         CompositionLocalProvider(
@@ -472,14 +469,13 @@ private fun ThreadFeedPane(
         PreparationActions(state, enabled = online && feed.canOperateThread, onRetry = feedController.extras::retryPreparation)
     }
     ProvideRichContent(richScope) {
-        val chips = visiblePreviewChips(wave11f)
         Column(modifier = modifier) {
             CompositionLocalProvider(LocalPreparationActions provides preparationActions) {
                 ThreadWorktreeSetupSlot(feed = feed, controller = feedController, canWork = online && feed.canOperateThread, onOpenThread = feedActions.onOpenThread)
             }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 ThreadFeedList(
-                    // The browser chips sit below the feed. The round button floats only while the end is out of sight.
+                    // Nothing floats over the feed but the round button, and only while the end is out of sight.
                     hasFloatingChips = false,
                     hidesRows = feed.hidesRows,
                     olderHistory = feed.olderHistory,
@@ -516,7 +512,7 @@ private fun ThreadFeedPane(
                 // Find also reads the messages a closed fold hides, and opens the fold to show one.
                 val messages = remember(feed.rows, extras.messages) { findableMessages(feed.rows, extras.messages) }
                 Wave11FFeedOverlays(
-                    wave11f, messages, listState, chips,
+                    wave11f, messages, listState,
                     hasOlderHistory = feed.hasMoreHistory, isLoadingOlder = feed.olderHistory == ThreadOlderHistory.LOADING, onLoadOlder = feedController::loadOlderHistory,
                 ) { id ->
                     val index = feedListIndexOf(feed.rows) { it is ThreadFeedRow.Message && it.message.item.id == id }
@@ -527,7 +523,6 @@ private fun ThreadFeedPane(
 
             Wave11FPreviewDockStrip(
                 surfaces = wave11f,
-                chips = chips,
                 modifier = Modifier.fillMaxWidth(),
             )
         }

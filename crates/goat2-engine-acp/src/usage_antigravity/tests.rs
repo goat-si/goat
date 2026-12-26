@@ -160,6 +160,95 @@ fn buckets_with_counts_and_no_fraction_are_kept() {
     }
 }
 
+/// agy 1.6.4 names the balance "remaining_credits" (its credits command) and earned resets
+/// "banked_resets".
+#[test]
+fn credits_and_banked_resets_are_read_when_the_answer_has_them() {
+    let with = |data: Value| {
+        let mut output = recorded();
+        for (key, value) in data.as_object().unwrap() {
+            output["command"]["data"][key] = value.clone();
+        }
+        output
+    };
+    let credits = |has_credits, unlimited, balance: Option<&str>| {
+        Some(ProviderCreditsSnapshot {
+            has_credits,
+            unlimited,
+            balance: balance.map(str::to_owned),
+        })
+    };
+    for (data, want) in [
+        (json!({}), None),
+        (
+            json!({"remaining_credits": 1250}),
+            credits(true, false, Some("1250")),
+        ),
+        (
+            json!({"remaining_credits": 0}),
+            credits(false, false, Some("0")),
+        ),
+        (
+            json!({"credits": {"balance": "$1,250.50"}}),
+            credits(true, false, Some("$1,250.50")),
+        ),
+        (
+            json!({"credits": {"remaining_credits": 3, "has_credits": false}}),
+            credits(false, false, Some("3")),
+        ),
+        (
+            json!({"credits": {"unlimited": true}}),
+            credits(true, true, None),
+        ),
+        (json!({"credits": 12.5}), credits(true, false, Some("12.5"))),
+        (json!({"credits": null, "remaining_credits": "lots"}), None),
+        (json!({"credits": {"balance": "NaN"}}), None),
+        (json!({"credits": []}), None),
+    ] {
+        assert_eq!(usage_credits(&with(data.clone())), want, "{data}");
+    }
+
+    let resets = with(json!({"banked_resets": [
+        {"reset_id": "late", "expire_time": "2026-12-31T00:00:00Z", "remaining_count": 2, "claimable": true},
+        {"reset_id": "spent", "expire_time": "2026-12-26T00:00:00Z", "remaining_count": 0},
+        {"reset_id": "blocked", "expire_time": "2026-12-26T00:00:00Z", "claimable": false},
+        {"reset_id": "soon", "expire_time": "2026-12-27T00:00:00Z"},
+        {"reset_id": "open"}
+    ]}));
+    assert_eq!(
+        usage_reset_credits(&resets),
+        Some(ProviderResetCredits {
+            available_count: 4,
+            next_expires_at: Some("2026-12-27T00:00:00.000Z".into()),
+            next_credit_id: Some("soon".into()),
+        })
+    );
+    assert_eq!(
+        usage_reset_credits(&with(json!({"reset_credits": {
+            "available_count": 1, "next_expires_at": "2026-12-27T00:00:00Z"
+        }}))),
+        Some(ProviderResetCredits {
+            available_count: 1,
+            next_expires_at: Some("2026-12-27T00:00:00.000Z".into()),
+            next_credit_id: None,
+        })
+    );
+    for none in [
+        json!({}),
+        json!({"banked_resets": []}),
+        json!({"banked_resets": "2"}),
+        json!({"reset_credits": {"available_count": 0}}),
+    ] {
+        assert_eq!(usage_reset_credits(&with(none.clone())), None, "{none}");
+    }
+
+    // An answer that is not the usage command says nothing about the account.
+    let mut turn = with(json!({"remaining_credits": 5, "banked_resets": [{"reset_id": "x"}]}));
+    turn["num_turns"] = json!(1);
+    assert_eq!(usage_credits(&turn), None);
+    assert_eq!(usage_reset_credits(&turn), None);
+}
+
 #[cfg(unix)]
 fn fake_agy(dir: &Path, version: &str, usage: &str) -> std::path::PathBuf {
     let path = dir.join("agy");
@@ -189,7 +278,10 @@ fn env_for(dir: &Path) -> BTreeMap<String, String> {
 async fn the_cli_runs_the_usage_command_and_maps_its_answer() {
     let dir = tempfile::tempdir().unwrap();
     let json_path = dir.path().join("usage.json");
-    std::fs::write(&json_path, recorded().to_string()).unwrap();
+    let mut answer = recorded();
+    answer["command"]["data"]["remaining_credits"] = json!(40);
+    answer["command"]["data"]["banked_resets"] = json!([{"reset_id": "r"}]);
+    std::fs::write(&json_path, answer.to_string()).unwrap();
     let agy = fake_agy(
         dir.path(),
         "1.5.20",
@@ -203,10 +295,21 @@ async fn the_cli_runs_the_usage_command_and_maps_its_answer() {
         Duration::from_secs(30),
     )
     .await;
-    let UsageRun::Windows(windows) = run else {
+    let UsageRun::Windows(reading) = run else {
         panic!("{run:?}")
     };
-    assert_eq!(windows.len(), 4);
+    assert_eq!(reading.windows.len(), 4);
+    assert_eq!(
+        reading
+            .credits
+            .and_then(|credits| credits.balance)
+            .as_deref(),
+        Some("40")
+    );
+    assert_eq!(
+        reading.reset_credits.map(|resets| resets.available_count),
+        Some(1)
+    );
     let args = std::fs::read_to_string(dir.path().join("args.log")).unwrap();
     assert_eq!(args.trim(), usage_args().join(" "));
     // A second probe of the same binary asks its version from the cache.
@@ -416,7 +519,7 @@ async fn slow_usage_cli_succeeds_within_extended_budget_and_fails_when_budget_to
     let UsageRun::Windows(windows) = ok_run else {
         panic!("expected Windows within generous budget, got {ok_run:?}");
     };
-    assert_eq!(windows.len(), 4);
+    assert_eq!(windows.windows.len(), 4);
     assert!(ready_path.exists());
 
     // Tight-budget test: warm the version cache first, then run a hanging usage CLI with a
@@ -470,7 +573,7 @@ async fn profile_usage_pins_gemini_dir_uses_subcommand_falls_back_and_surfaces_a
         true,
     )
     .await;
-    assert!(matches!(run, UsageRun::Windows(w) if w.len() == 4));
+    assert!(matches!(run, UsageRun::Windows(w) if w.windows.len() == 4));
     assert!(detail.is_none());
     let logged = std::fs::read_to_string(dir.path().join("args.log")).unwrap();
     assert_eq!(
@@ -498,7 +601,7 @@ async fn profile_usage_pins_gemini_dir_uses_subcommand_falls_back_and_surfaces_a
         true,
     )
     .await;
-    assert!(matches!(legacy_run, UsageRun::Windows(w) if w.len() == 4));
+    assert!(matches!(legacy_run, UsageRun::Windows(w) if w.windows.len() == 4));
 
     // 3. Unauthenticated profile surfaces concise sign-in detail immediately.
     let unauth_dir = tempfile::tempdir().unwrap();

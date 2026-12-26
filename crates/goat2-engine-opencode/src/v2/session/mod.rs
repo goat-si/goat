@@ -65,21 +65,26 @@ use std::time::Duration;
 use async_trait::async_trait;
 use goat2_contracts::{ProviderCapabilities, ProviderInstanceId, ProviderInteractionMode};
 use goat2_engine_api::{
-    EngineError, Instructions, McpEndpoint, RequestAnswer, ResolvedExternalMcpServer, SteerResult,
-    TurnStartResult,
+    EngineError, Instructions, McpEndpoint, ProgramStatus, RequestAnswer,
+    ResolvedExternalMcpServer, RunningProgram, SteerResult, SubagentDetail, TurnStartResult,
 };
 use serde_json::{Value, json};
 
 use super::goat_entry::GoatEntry;
 use super::model_ref::{ModelRef, model_ref};
 use super::permissions::{Rule, session_rules};
+use super::project::subagent_detail;
 use super::runtime::{Closer, Runtime};
 use super::timing::{Delay, Signal, bounded};
+use crate::runtime::server::SharedServer;
 use crate::seam::{Backend, Input, Settings, Sink, StartParams};
 use api::{Api, ApiError};
 use state::State;
 
 const SECOND: Duration = Duration::from_secs(1);
+/// How much of a child's history a transcript reads, newest first: messages per page, and pages.
+const DETAIL_PAGE: u32 = 100;
+const DETAIL_PAGES: usize = 3;
 
 /// What the session keeps from its start parameters.
 pub(super) struct Config {
@@ -98,6 +103,7 @@ pub(super) struct Config {
 pub(super) struct Inner {
     pub engine_ref: String,
     pub api: Api,
+    pub server: SharedServer,
     /// The owned server's process group (None for an external server).
     pub process_group: Option<i32>,
     /// Closes the runtime (`runtime.close()`): its stream and an owned server.
@@ -158,6 +164,31 @@ impl Inner {
                     .is_ok()
             })
             .await
+    }
+
+    /// The newest messages of session `id`, oldest first, and whether older ones were left out.
+    async fn newest_messages(&self, id: &str) -> Result<(Vec<Value>, bool), ApiError> {
+        let mut messages: Vec<Value> = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..DETAIL_PAGES {
+            let read = self.api.message_list(id, DETAIL_PAGE, cursor.as_deref());
+            let page = match self.call(5 * SECOND, read).await {
+                Ok(page) => page,
+                Err(error) if messages.is_empty() => return Err(error),
+                Err(_) => break,
+            };
+            let Some(newest) = page["data"].as_array().filter(|page| !page.is_empty()) else {
+                cursor = None;
+                break;
+            };
+            messages.extend(newest.iter().cloned());
+            cursor = settle::next_page(&page);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        messages.reverse();
+        Ok((messages, cursor.is_some()))
     }
 }
 
@@ -393,6 +424,7 @@ impl Session {
             goat_entry: GoatEntry::new(api.clone(), id.clone()),
             api,
             process_group: runtime.process_group_id(),
+            server: runtime.server.clone(),
             closer: runtime.closer(),
             version: runtime.version.clone(),
             sink,
@@ -474,6 +506,49 @@ impl Backend for Session {
     fn process_group_id(&self) -> Option<i32> {
         self.inner.process_group
     }
+    /// Everything that lives in this server only and that the host cannot see. A shell whose notice
+    /// the event stream may have lost is looked up for the next time the host asks.
+    fn has_pending_background_work(&self) -> bool {
+        let mut st = self.inner.st();
+        self.inner.check_shells(&mut st);
+        !st.wakes.is_empty()
+            || !st.detached.is_empty()
+            || !st.waiting_reports.is_empty()
+            || !st.running_children.is_empty()
+            || !st.session_requests.is_empty()
+            || st.awaiting_cancelled_form
+            || st.recovered_request_events.is_some()
+            || !st.shells.is_empty()
+    }
+    fn running_program(&self) -> Option<RunningProgram> {
+        let program = self.inner.server.running_program()?;
+        Some(RunningProgram {
+            version: Some(self.inner.version.clone()),
+            ..program
+        })
+    }
+    fn program_status(&self) -> ProgramStatus {
+        self.inner.server.program_status()
+    }
+    async fn read_subagent_detail(
+        &self,
+        item_id: &str,
+    ) -> Result<Option<SubagentDetail>, EngineError> {
+        let subagent = self.inner.st().subagent(item_id);
+        let Some((child, texts)) = subagent else {
+            return Ok(None);
+        };
+        let (messages, truncated) = match self.inner.newest_messages(&child).await {
+            Ok(history) => history,
+            // What it streamed is still something to show.
+            Err(_) if texts.len() > 0 => (Vec::new(), true),
+            Err(_) => {
+                let message = "OpenCode 2 could not read the subagent";
+                return Err(EngineError::Transport(message.into()));
+            }
+        };
+        Ok(Some(subagent_detail(messages, &texts.0, truncated)))
+    }
     async fn start_turn(&self, inputs: Vec<Input>, settings: Settings) -> TurnStartResult {
         self.inner.start_turn(inputs, settings).await
     }
@@ -502,5 +577,13 @@ impl Backend for Session {
     }
     async fn shutdown(&self) {
         self.inner.shutdown().await;
+    }
+    async fn force_shutdown(&self) {
+        // One poll of the graceful shutdown ends the turn and withdraws the offers before the server
+        // dies, so the lost stream is not reported as a failure. The kill replaces the rest of it:
+        // the interrupt and MCP removals it would wait for.
+        let _ = tokio::time::timeout(Duration::ZERO, self.inner.shutdown()).await;
+        self.inner.server.force_close();
+        self.inner.close_runtime().await;
     }
 }

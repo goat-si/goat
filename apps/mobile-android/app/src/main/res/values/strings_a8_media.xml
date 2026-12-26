@@ -79,6 +79,7 @@
     <string name="a8_media_delete_message">This cannot be undone.</string>
     <string name="a8_media_delete">Delete</string>
     <string name="a8_media_close">Close</string>
+    <string name="a8_media_open_full_screen">Open full screen</string>
     <string name="a8_media_info">Info</string>
     <string name="a8_media_before">Before</string>
     <string name="a8_media_after">After</string>

@@ -977,6 +977,15 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.ui.features.inbox.InboxCardInteractionTest",
     "si.goat.mobile.ui.features.threads.ThreadsKeyboardSelectionTest",
     "si.goat.mobile.wave11fmount.Wave11FMountRobolectricTest",
+    "si.goat.mobile.AndroidMediaZoomAndArtifactCopyTest",
+    "si.goat.mobile.features.library.memory.BotLibraryImageViewerTest",
+    "si.goat.mobile.features.media.studio.MediaViewerPageGestureTest",
+    // The Android UX batch (2026-12-26) added these Compose tests to the shared JVM, and Beta24ThreadOpenScreenTest, which waits
+    // on the real clock for frames, then failed four tests there after ~95 earlier classes (never alone, never on goat2).
+    "si.goat.mobile.Beta24ThreadOpenScreenTest",
+    "si.goat.mobile.AndroidHitboxSafetyTest",
+    "si.goat.mobile.features.threads.attach.ComposerAttachmentTapTargetsTest",
+    "si.goat.mobile.features.threads.detail.ThreadActivityPillTest",
 )
 val hasCliTestFilter = gradle.startParameter.taskRequests.any { req ->
     req.args.any { it == "--tests" || it.startsWith("--tests=") }

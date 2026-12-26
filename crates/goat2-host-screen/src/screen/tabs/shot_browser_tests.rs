@@ -469,6 +469,56 @@ async fn responsive_capture_saves_png_without_holding_an_image() {
 }
 
 #[tokio::test]
+async fn a_jpg_path_saves_a_masked_jpeg_and_a_path_must_match_the_format() {
+    let Some(rig) = Rig::page(RESPONSIVE).await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("page.jpg");
+    let (meta, _) = crate::screen::screenshot_save::scope(
+        Some(dir.path()),
+        None,
+        &[dir.path().canonicalize().unwrap()],
+        rig.cell(
+            (900, 600, 1, false),
+            r#"
+            const codes = [];
+            for (const o of [{path:'x.png',format:'jpeg'},{path:'x.jpg',format:'png'},{path:'x.png',quality:80},{path:'x.gif'}])
+              try { await t.screenshot({...o,includeImage:false}); codes.push('accepted'); } catch (e) { codes.push(e.code); }
+            const saved = await t.screenshot({path:'page.jpg',format:'jpeg',quality:95,fullPage:true,includeImage:false});
+            return { codes, saved };"#,
+        ),
+    )
+    .await;
+    assert_eq!(
+        meta["codes"],
+        json!([
+            "invalid_argument",
+            "invalid_argument",
+            "invalid_argument",
+            "permission_denied"
+        ])
+    );
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(
+        meta["saved"],
+        json!({"path":path,"width":900,"height":1900,"bytes":bytes.len()})
+    );
+    let rgb = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
+        .unwrap()
+        .to_rgb8();
+    assert_eq!(rgb.dimensions(), (900, 1900));
+    assert!(
+        rgb.get_pixel(50, 1620)
+            .0
+            .iter()
+            .all(|c| c.abs_diff(128) <= 6),
+        "the masks are in the saved file"
+    );
+    rig.port.shutdown().await;
+}
+
+#[tokio::test]
 async fn responsive_capture_rejects_path_escape() {
     let Some(rig) = Rig::page(RESPONSIVE).await else {
         return;

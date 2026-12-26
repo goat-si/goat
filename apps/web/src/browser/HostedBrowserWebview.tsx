@@ -33,6 +33,7 @@ import { BrowserDeviceToolbar } from "./BrowserDeviceToolbar";
 import { BrowserViewportResizeHandles } from "./BrowserViewportResizeHandles";
 import { forgetBrowserTabPoster, readBrowserTabPoster, subscribeBrowserTabPosters } from "./browserTabPosters";
 import { acquireDesktopTab, type AcquiredDesktopTab, POSTER_PAINT_TIMEOUT_MS, withDesktopTab } from "./desktopTabLifetime";
+import { createGuestFocusShield } from "./guestFocusShield";
 import { resolveHostedBrowserWebviewWrapperStyle } from "./hostedBrowserWebviewStyle";
 import { usePreviewWebviewConfig } from "./previewWebviewConfigState";
 import { useBrowserLayoutZoomFactor } from "./useBrowserLayoutZoomFactor";
@@ -108,6 +109,8 @@ export function HostedBrowserWebview(props: {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const webviewRef = useRef<ElectronWebview | null>(null);
   const crashRecoveryRef = useRef<WebviewCrashRecoveryState>(INITIAL_WEBVIEW_CRASH_RECOVERY_STATE);
+  /** The desktop's last word on the keyboard, kept for a guest that remounts. */
+  const keyboardShieldedRef = useRef(false);
   const [aspectRatioLocked, setAspectRatioLocked] = useState(false);
   const presentation = useBrowserSurfaceStore(
     useShallow((state) => {
@@ -347,10 +350,15 @@ export function HostedBrowserWebview(props: {
         new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }),
       );
     };
+    const focusShield = createGuestFocusShield(webview, keyboardShieldedRef.current);
+    const guestFocused = () => {
+      if (!focusShield.guestFocused()) dismissHostPopups();
+    };
     const guestPointerDown = (event: Event) => {
       // Mirrors POINTER_DOWN_HOST_CHANNEL in apps/desktop/src/preview/GuestProtocol.ts.
       if ((event as Event & { channel?: string }).channel === "preview:pointer-down") {
-        dismissHostPopups();
+        // The page reports the agent's clicks too; those leave the person's open menus alone.
+        if (!keyboardShieldedRef.current) dismissHostPopups();
         dropPoster();
       }
     };
@@ -381,7 +389,10 @@ export function HostedBrowserWebview(props: {
     };
     // The desktop clears a destroyed guest's id; nothing reattaches this element, so remount it.
     const unsubscribeState = bridge.onStateChange((changedTabId, state) => {
-      if (changedTabId !== runtimeTabId || registeredWebContentsId === null) return;
+      if (changedTabId !== runtimeTabId) return;
+      keyboardShieldedRef.current = state.keyboardShielded === true;
+      focusShield.setShielded(keyboardShieldedRef.current);
+      if (registeredWebContentsId === null) return;
       if (state.webContentsId !== null) return;
       const lease = tabLeaseRef.current;
       if (lease?.hasReservation() || lease?.isHibernated()) {
@@ -400,13 +411,14 @@ export function HostedBrowserWebview(props: {
     webview.addEventListener("did-stop-loading", dropPoster);
     webview.addEventListener("did-fail-load", dropPosterOnMainFrameFailure);
     webview.addEventListener("render-process-gone", recoverGuest);
-    webview.addEventListener("focus", dismissHostPopups);
+    webview.addEventListener("focus", guestFocused);
     webview.addEventListener("ipc-message", guestPointerDown);
     register();
     return () => {
       disposed = true;
       if (recoveryTimeout !== null) clearTimeout(recoveryTimeout);
       unsubscribeState();
+      focusShield.dispose();
       webview.removeEventListener("did-attach", register);
       webview.removeEventListener("dom-ready", register);
       webview.removeEventListener("dom-ready", restoreDocumentScroll);
@@ -416,7 +428,7 @@ export function HostedBrowserWebview(props: {
       webview.removeEventListener("did-stop-loading", dropPoster);
       webview.removeEventListener("did-fail-load", dropPosterOnMainFrameFailure);
       webview.removeEventListener("render-process-gone", recoverGuest);
-      webview.removeEventListener("focus", dismissHostPopups);
+      webview.removeEventListener("focus", guestFocused);
       webview.removeEventListener("ipc-message", guestPointerDown);
     };
   }, [

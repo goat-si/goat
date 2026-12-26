@@ -80,7 +80,7 @@ enum class UsageProviderKind(
     OPENCODE("opencode", "OpenCode"),
     ANTIGRAVITY("antigravity", "Antigravity"),
     PI("pi", "Pi"),
-    OMO("omo", "Omo"),
+    OMO("omo", "OmO"),
     MUSE("muse", "Muse"),
     ;
 

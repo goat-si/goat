@@ -280,19 +280,38 @@ final class Wave12DCoordinatorTests: XCTestCase {
         let working = LocalAgentActivityInput(threads: [thread("a")], approvals: [], liveActivitiesEnabled: nil)
         await coordinator.publish(working)
         XCTAssertEqual(sink.log, [])
-        await coordinator.publish(LocalAgentActivityInput(threads: [thread("a", approvals: true)], approvals: [LocalApprovalRef(environmentID: "env-1", threadID: "a", requestID: "r1")], liveActivitiesEnabled: true))
-        XCTAssertEqual(sink.log, ["publish:1"])
+        // Blind approval with missing shownText must NOT receive a Watch action token (VULN-7 P0-2).
+        await coordinator.publish(LocalAgentActivityInput(
+            threads: [thread("a", approvals: true)],
+            approvals: [LocalApprovalRef(environmentID: "env-1", threadID: "a", requestID: "r-blind")],
+            liveActivitiesEnabled: true
+        ))
+        XCTAssertNil(coordinator.lastWatchSnapshot?.items.first?.actionToken)
+
+        await coordinator.publish(LocalAgentActivityInput(
+            threads: [thread("a", approvals: true)],
+            approvals: [LocalApprovalRef(environmentID: "env-1", threadID: "a", requestID: "r1", shownText: "Run command · make test")],
+            liveActivitiesEnabled: true
+        ))
+        XCTAssertEqual(sink.log, ["publish:1", "publish:1"])
         XCTAssertEqual(coordinator.lastWatchSnapshot?.items.first?.actionToken, "tok-1")
         await coordinator.publish(LocalAgentActivityInput(threads: [], approvals: [], liveActivitiesEnabled: true))
-        XCTAssertEqual(sink.log, ["publish:1", "clear:default"])
+        XCTAssertEqual(sink.log, ["publish:1", "publish:1", "clear:default"])
         await coordinator.appDidEnterBackground()
         XCTAssertEqual(sink.log.last, "flush")
 
-        await coordinator.publish(LocalAgentActivityInput(threads: [thread("a", approvals: true)], approvals: [LocalApprovalRef(environmentID: "env-1", threadID: "a", requestID: "r9")], liveActivitiesEnabled: false))
+        await coordinator.publish(LocalAgentActivityInput(
+            threads: [thread("a", approvals: true)],
+            approvals: [LocalApprovalRef(environmentID: "env-1", threadID: "a", requestID: "r9", shownText: "Run command · deploy")],
+            liveActivitiesEnabled: false
+        ))
         XCTAssertEqual(sink.log.last, "flush", "disabled preference never starts a card")
         let token = try XCTUnwrap(coordinator.lastWatchSnapshot?.items.first?.actionToken)
         try await coordinator.handleWatchDecision(
-            WatchApprovalReply(approvalID: "r9", actionToken: token, decision: .deny, environmentID: "env-1", threadID: "a", nonce: "n", issuedAtMs: 1)
+            WatchApprovalReply(
+                approvalID: "r9", actionToken: token, decision: .deny, environmentID: "env-1", threadID: "a", nonce: "n", issuedAtMs: 1,
+                shownTextHash: WatchApprovalSecurityPolicy.shownTextHash("Run command · deploy")
+            )
         )
         XCTAssertEqual(responded.items, ["r9:decline"])
         do {

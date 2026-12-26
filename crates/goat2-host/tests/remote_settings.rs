@@ -1126,6 +1126,7 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
             prompt_suggestions: None,
             enable_agent_browser_access: None,
             blocked_browser_hosts: None,
+            browser_capture_redaction: None,
             show_agent_cursor: None,
             cursor_name_label: None,
             cursor_window_border: None,

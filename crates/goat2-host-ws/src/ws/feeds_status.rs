@@ -519,6 +519,9 @@ pub(super) async fn host_status(
                             .is_some_and(|relay| relay.serves()),
                         screen_relay_ready: value.screen_relay_ready,
                         screen_relay_owner_metadata: false,
+                        screen_relay_refusal_diagnostic: host
+                            .screen_relay()
+                            .is_some_and(|relay| relay.serves()),
                         // P3-G: forge/PR capability switch (true when this host has a forge service).
                         forge: host.serves_forge(),
                         // Live VCS status/branch subscriptions + isolated upstream refresh.

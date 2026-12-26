@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="l10n_capsule_open_agents">Abre os agentes deste turno</string>
+    <string name="l10n_capsule_force_stop">Forçar parada</string>
+    <string name="l10n_capsule_force_stop_title">Forçar a parada do agente?</string>
+    <string name="l10n_capsule_force_stop_message">Ele não respondeu a Parar. Forçar a parada encerra o turno e os processos do agente, a menos que outras conversas em andamento os compartilhem.</string>
+    <string name="l10n_wt_setting_up">Configurando o worktree…</string>
+    <string name="l10n_wt_setup_script">Script de configuração</string>
+    <string name="l10n_wt_cancelled">Configuração do worktree cancelada</string>
+    <string name="l10n_wt_failed">Falha na configuração do worktree</string>
+    <string name="l10n_wt_script_failed">Falha no script de configuração</string>
+    <string name="l10n_wt_ready">Worktree pronto</string>
+    <string name="l10n_wt_ready_script_failed">Worktree pronto, falha no script de configuração</string>
+    <string name="l10n_wt_title">Configuração do worktree</string>
+    <string name="l10n_wt_details_a11y">Detalhes da configuração do worktree</string>
+    <string name="l10n_wt_details">Detalhes</string>
+    <string name="l10n_wt_background_a11y">A configuração em segundo plano ainda está em execução: %1$s. Mostrar o progresso.</string>
+    <string name="l10n_wt_background">Configuração em segundo plano</string>
+    <string name="l10n_wt_show_details_a11y">%1$s. Mostrar os detalhes da configuração.</string>
+    <string name="l10n_wt_cancel_setup">Cancelar a configuração</string>
+    <string name="l10n_wt_work_locally">Trabalhar localmente</string>
+    <string name="l10n_wt_output_a11y">Saída do script de configuração</string>
+    <string name="l10n_wt_stage_fetch">Buscar a branch base</string>
+    <string name="l10n_wt_stage_checkout">Fazer checkout dos arquivos</string>
+    <string name="l10n_wt_stage_submodules">Inicializar submódulos</string>
+    <string name="l10n_wt_stage_setup_script">Executar o script de configuração</string>
+    <string name="l10n_wt_stage_agent">Iniciar o agente</string>
+    <string name="l10n_wt_stage_a11y">%1$s, %2$s</string>
+    <string name="l10n_wt_status_pending">pendente</string>
+    <string name="l10n_wt_status_running">em execução</string>
+    <string name="l10n_wt_status_done">concluído</string>
+    <string name="l10n_wt_status_skipped">ignorado</string>
+    <string name="l10n_wt_status_warning">aviso</string>
+    <string name="l10n_wt_status_failed">falhou</string>
+    <string name="l10n_ts_settings_title">Configurações da conversa</string>
+    <string name="l10n_ts_model">Modelo: %1$s</string>
+    <string name="l10n_ts_model_default">Padrão</string>
+    <string name="l10n_ts_change_model">Alterar modelo</string>
+    <string name="l10n_ts_fork">Bifurcar conversa</string>
+    <string name="l10n_ts_fork_failed">Não foi possível bifurcar a conversa.</string>
+    <string name="l10n_ts_clear_session">Limpar sessão</string>
+    <string name="l10n_ts_clear_failed">Não foi possível limpar a sessão.</string>
+    <string name="l10n_ts_model_failed">Não foi possível atualizar o modelo escolhido.</string>
+    <string name="l10n_ts_queued_title">Mensagens na fila</string>
+    <string name="l10n_ts_queued_empty">Não há mensagens na fila nesta conversa.</string>
+    <string name="l10n_ts_background_empty">Nenhum trabalho em segundo plano nesta conversa.</string>
+    <string name="l10n_ts_stop">Parar</string>
+    <string name="l10n_ca_approval_from">Aprovação de %1$s</string>
+    <string name="l10n_ca_waiting_on_you">Aguardando você: %1$s</string>
+    <string name="l10n_ca_open_worker">Abrir o worker</string>
+    <string name="l10n_ca_subagent">Subagente</string>
+    <string name="l10n_ca_send_failed">Não foi possível enviar a resposta.</string>
+    <string name="l10n_bio_approve_request">Aprovar solicitação</string>
+    <string name="l10n_bio_approve_request_subtitle">Autentique-se para aprovar esta solicitação do host.</string>
+    <string name="l10n_bio_approve_action">Aprovar ação</string>
+    <string-array name="l10n_capsule_status_text">
+        <item>Trabalhando {0}</item>
+        <item>Não responde a Parar</item>
+        <item>Parando…</item>
+        <item>Parando...</item>
+        <item>Forçando a parada...</item>
+        <item>Forçar parada</item>
+        <item>Forçar a parada do agente</item>
+        <item>Parar</item>
+        <item>Parar o trabalho em segundo plano</item>
+        <item>Em execução · {0}</item>
+        <item>Aguardando · {0}</item>
+        <item>Em execução: {0*}</item>
+        <item>Aguardando: {0*}</item>
+        <item>Em execução: {0*}</item>
+        <item>Aguardando: {0*}</item>
+        <item>{0*} e {1*}</item>
+        <item>{0*}, {1*}</item>
+        <item>subagente</item>
+        <item>comando</item>
+        <item>monitor</item>
+        <item>tarefa em segundo plano</item>
+        <item>{0#} subagente</item>
+        <item>{0#} subagentes</item>
+        <item>{0#} comando</item>
+        <item>{0#} comandos</item>
+        <item>{0#} monitor</item>
+        <item>{0#} monitores</item>
+        <item>{0#} tarefa em segundo plano</item>
+        <item>{0#} tarefas em segundo plano</item>
+        <item>{0#} concluídos</item>
+        <item>{0#} de {1#} agente trabalhando</item>
+        <item>{0#} de {1#} agentes trabalhando</item>
+        <item>{0#} agente concluído</item>
+        <item>{0#} agentes concluídos</item>
+    </string-array>
+    <string-array name="l10n_capsule_stop_text">
+        <item>Não foi possível parar o trabalho em segundo plano</item>
+        <item>Não foi possível forçar a parada do agente</item>
+        <item>Tente novamente.</item>
+        <item>{0#} de {1#} parados; não foi possível parar: {2*}</item>
+        <item>Não foi possível parar: {0*}</item>
+        <item>{0*}; {1*}</item>
+        <item>{0*}: {1}</item>
+        <item>esta conversa</item>
+    </string-array>
+    <string-array name="l10n_bot_approval_text">
+        <item>Executar um comando</item>
+        <item>Ler um arquivo</item>
+        <item>Alterar arquivos</item>
+        <item>Acesso ao app</item>
+        <item>Permissão do app</item>
+        <item>Entrar</item>
+        <item>Retomar o uso do computador</item>
+        <item>Permissão necessária</item>
+        <item>Uso do computador</item>
+        <item>Permitir uma vez</item>
+        <item>Permitir a sessão</item>
+        <item>Sempre permitir nesta sessão</item>
+        <item>Recusar</item>
+        <item>Login necessário</item>
+        <item>Continuar</item>
+        <item>Cancelar</item>
+        <item>Uso do computador pausado</item>
+        <item>Retomar</item>
+        <item>Manter pausado</item>
+        <item>Permissão de uso do computador</item>
+        <item>Verificar novamente</item>
+        <item>Agora não</item>
+        <item>Aprovação de uso do computador</item>
+        <item>Aprovação necessária</item>
+        <item>Aguardando a atualização da conversa…</item>
+        <item>Esta solicitação não está mais aberta</item>
+        <item>Outro dispositivo pode ter respondido, ou o agente a fechou. Não há mais nada a fazer aqui.</item>
+        <item>Aprovação biométrica cancelada.</item>
+        <item>Não é possível resolver a aprovação {0}, desconhecida ou já resolvida.</item>
+        <item>A aprovação {0} mudou ou já foi resolvida antes de a autorização terminar.</item>
+        <item>Autentique-se para aprovar: {0*}</item>
+        <item>Instruções</item>
+        <item>Aceitar</item>
+        <item>Dispensar</item>
+        <item>Aceita</item>
+        <item>Dispensada</item>
+        <item>Expirada</item>
+        <item>Aguardando revisão</item>
+        <item>Não foi possível resolver a proposta: {0}</item>
+    </string-array>
+</resources>

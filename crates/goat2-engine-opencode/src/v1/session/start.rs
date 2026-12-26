@@ -8,9 +8,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use goat2_engine_api::EngineError;
+use goat2_contracts::ProviderInteractionMode;
+use goat2_engine_api::{EngineError, ResolvedExternalMcpServer};
 use serde_json::{Map, Value, json};
-use tokio::{sync::watch, time::Instant};
+use tokio::{sync::watch, task::JoinSet, time::Instant};
 
 use super::{
     Inner, Session,
@@ -23,15 +24,17 @@ use crate::{
     v1::{
         goat_mcp::{external_config, goat_remote_config, reserved_name},
         permissions::{
-            Rule, child_permission_rules, owns_subagent_deny, parent_permission_bases, parse_rules,
-            permission_rules, permission_update_needed, resume_permission_rules, rules_json,
-            subagent_deny,
+            Parent, Rule, child_policy, owns_plan_deny, owns_subagent_deny,
+            parent_permission_bases, parse_rules, permission_update_needed, rules_json,
+            session_policy, subagent_deny,
         },
         redact::register_server_secrets,
     },
 };
 
 const MAX_CHILDREN: usize = 1024;
+/// External MCP servers registered at once: OpenCode connects each one before it answers.
+const MCP_CONCURRENCY: usize = 8;
 const INITIALIZATION_FAILED: &str = "OpenCode session initialization failed";
 
 /// Why a start failed: a fixed message the TS threw as `HelperError('start_failed')`, or anything
@@ -136,6 +139,7 @@ async fn open(
             warn("Skipping external MCP servers on external OpenCode server");
         }
     } else {
+        let mut servers: Vec<&ResolvedExternalMcpServer> = Vec::new();
         for ext in &params.external_mcp_servers {
             let name = &ext.provider_name;
             if reserved_name(name) {
@@ -145,25 +149,12 @@ async fn open(
                 ));
                 continue;
             }
-            match api.mcp_add(name, external_config(ext)).await {
-                Ok(added) => {
-                    if let Some(status) = added
-                        .get(name.as_str())
-                        .and_then(|entry| entry.get("status"))
-                        && status.as_str() != Some("connected")
-                    {
-                        let shown = status
-                            .as_str()
-                            .map_or_else(|| status.to_string(), str::to_owned);
-                        warn(&format!(
-                            "OpenCode external MCP server \"{name}\" is not connected (status: {shown})"
-                        ));
-                    }
-                }
-                Err(error) => warn(&format!(
-                    "OpenCode could not add external MCP server \"{name}\": {error}"
-                )),
-            }
+            // One name is one registration: the last one wins, as it did one after the other.
+            servers.retain(|other| other.provider_name != *name);
+            servers.push(ext);
+        }
+        for problem in register_external(&api, &servers).await {
+            warn(&problem);
         }
     }
     if !params.mcp.url.is_empty() {
@@ -183,17 +174,23 @@ async fn open(
         }
     }
     let deny_subagents = params.native_subagent_limit == Some(0);
-    let initial_base = permission_rules(&mode);
+    let plan = params.settings.interaction_mode == ProviderInteractionMode::Plan;
+    let was_plan = resumed
+        .as_ref()
+        .is_some_and(|root| owns_plan_deny(metadata_of(root).as_ref()));
     let response = match resumed {
         Some(found) => found,
         None => {
-            let mut permission = initial_base.clone();
+            let mut policy = session_policy(&mode, plan, &[], None);
             if deny_subagents {
-                permission.push(subagent_deny());
+                policy.permission.push(subagent_deny());
+                policy
+                    .metadata
+                    .insert("goatSubagentDeny".into(), json!(true));
             }
             api.create(json!({
-                "permission": rules_json(&permission),
-                "metadata": {"goatPermissionBase": rules_json(&initial_base), "goatSubagentDeny": deny_subagents},
+                "permission": rules_json(&policy.permission),
+                "metadata": policy.metadata,
             }))
             .await
             .map_err(|_| StartError::Other)?
@@ -204,7 +201,7 @@ async fn open(
     if params.resume.is_some() {
         require_idle(&api, &ids(&engine_ref)).await?;
         let native = parse_rules(response.get("permission")).map_err(|()| StartError::Other)?;
-        let policy = resume_permission_rules(&mode, &native, metadata_of(&response).as_ref());
+        let policy = session_policy(&mode, plan, &native, metadata_of(&response).as_ref());
         let already = owns_subagent_deny(&policy.permission, Some(&policy.metadata));
         let (mut permission, mut metadata) = (policy.permission, policy.metadata);
         if deny_subagents && !already {
@@ -244,7 +241,13 @@ async fn open(
         routed: watch::channel(0).0,
     });
     if params.resume.is_some() {
-        restore_children(&inner, &children, &mode)
+        let parent = Parent {
+            mode: &mode,
+            plan,
+            was_plan,
+            subagents_denied: inner.subagents_denied,
+        };
+        restore_children(&inner, &children, &parent)
             .await
             .inspect_err(|_| {
                 inner.stop.send_replace(true);
@@ -253,6 +256,50 @@ async fn open(
     tokio::spawn(Arc::clone(&inner).watch_exit());
     tokio::spawn(Arc::clone(&inner).consume(events));
     Ok(inner)
+}
+
+/// Register the external MCP servers, at most [MCP_CONCURRENCY] at once. Returns what went wrong, in the
+/// order of the servers: a failed one never fails the start.
+async fn register_external(api: &Api, servers: &[&ResolvedExternalMcpServer]) -> Vec<String> {
+    let mut waiting = servers.iter().enumerate();
+    let mut running = JoinSet::new();
+    let mut problems: Vec<(usize, String)> = Vec::new();
+    loop {
+        while running.len() < MCP_CONCURRENCY
+            && let Some((index, ext)) = waiting.next()
+        {
+            let (api, name, config) =
+                (api.clone(), ext.provider_name.clone(), external_config(ext));
+            running.spawn(async move {
+                let problem = match api.mcp_add(&name, config).await {
+                    Ok(added) => added
+                        .get(name.as_str())
+                        .and_then(|entry| entry.get("status"))
+                        .filter(|status| status.as_str() != Some("connected"))
+                        .map(|status| {
+                            let shown = status
+                                .as_str()
+                                .map_or_else(|| status.to_string(), str::to_owned);
+                            format!("OpenCode external MCP server \"{name}\" is not connected (status: {shown})")
+                        }),
+                    Err(error) => Some(format!(
+                        "OpenCode could not add external MCP server \"{name}\": {error}"
+                    )),
+                };
+                (index, problem)
+            });
+        }
+        match running.join_next().await {
+            None => break,
+            Some(Ok((index, problem))) => problems.extend(problem.map(|text| (index, text))),
+            Some(Err(error)) => problems.push((
+                servers.len(),
+                format!("An OpenCode external MCP registration ended early: {error}"),
+            )),
+        }
+    }
+    problems.sort_by_key(|(index, _)| *index);
+    problems.into_iter().map(|(_, text)| text).collect()
 }
 
 /// `session.ts:173-191` `scanChildren`: every native descendant (breadth first, at most 1024,
@@ -327,7 +374,7 @@ async fn require_idle(api: &Api, ids: &[String]) -> Result<(), StartError> {
 async fn restore_children(
     inner: &Arc<Inner>,
     children: &[Child],
-    mode: &goat2_contracts::RuntimeMode,
+    parent: &Parent<'_>,
 ) -> Result<(), StartError> {
     let deadline = Instant::now() + READ_TIMEOUT;
     for child in children {
@@ -336,19 +383,12 @@ async fn restore_children(
             st.s.child_sessions.insert(child.id.clone());
             st.s.child_policies.insert(child.id.clone());
         }
-        let permission = child_permission_rules(
-            mode,
+        let (permission, metadata) = child_policy(
+            parent,
             &child.permission,
             &child.parent_bases,
-            inner.subagents_denied,
             child.metadata.as_ref(),
         );
-        let mut metadata = child.metadata.clone().unwrap_or_default();
-        metadata.insert(
-            "goatPermissionBase".into(),
-            rules_json(&permission_rules(mode)),
-        );
-        metadata.insert("goatSubagentDeny".into(), json!(inner.subagents_denied));
         if permission_update_needed(&child.permission, &permission) {
             within(
                 deadline,

@@ -13,6 +13,8 @@
   "settings.search.browserAgentAccess.title": "智能体浏览器访问",
   "settings.search.browserBlockedHosts.description": "禁止智能体打开的网站及子域名列表。",
   "settings.search.browserBlockedHosts.title": "已屏蔽的浏览器网站",
+  "settings.search.browserCapture.description": "选择截图、录制和 PDF 在哪些网站隐藏密码和机密信息。",
+  "settings.search.browserCapture.title": "在浏览器截取内容中隐藏机密信息",
   "settings.search.browserChromeExtension.description": "通过本地 Native Messaging 连接外部 Chrome 或 Chromium 浏览器。",
   "settings.search.browserChromeExtension.title": "Chrome 扩展桥接",
   "settings.search.browserDefaultAppearance.description": "新的内置浏览器标签页请求的首选浅色或深色配色方案。",

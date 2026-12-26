@@ -31,7 +31,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -64,14 +63,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatFormSheetBack
-import si.goat.mobile.designsystem.components.GoatSheetGrabber
+import si.goat.mobile.designsystem.components.GoatModalSheet
 import si.goat.mobile.designsystem.components.rememberGoatFormSheet
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.theme.GoatType
 import si.goat.mobile.designsystem.theme.icon
-import si.goat.mobile.designsystem.theme.sheet
 import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
@@ -170,7 +168,7 @@ fun PRInlineReviewContent(
             onDismissRequest = onDismissAlert,
             confirmButton = {
                 TextButton(onClick = onDismissAlert, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("OK", fontSize = 14.sp, color = colors.foreground)
+                    Text(stringResource(R.string.action_ok), fontSize = 14.sp, color = colors.foreground)
                 }
             },
             title = { Text(alert.title, fontSize = 18.sp, color = colors.foreground) },
@@ -343,15 +341,11 @@ private fun CommentSheet(
 ) {
     val tr = appCopy()
     val colors = GoatTheme.colors
-    val form = rememberGoatFormSheet(isDirty = state.commentDraft.isNotBlank(), skipPartiallyExpanded = false, onClose = onDismiss)
-    ModalBottomSheet(
+    // Fully open: half open, the sheet keeps its field and its Comment button below the keyboard (P0-21).
+    val form = rememberGoatFormSheet(isDirty = state.commentDraft.isNotBlank(), onClose = onDismiss)
+    GoatModalSheet(
         onDismissRequest = onDismiss,
         sheetState = form.state,
-        containerColor = colors.sheet,
-        contentColor = colors.foreground,
-        tonalElevation = 0.dp,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = { GoatSheetGrabber() },
         properties = form.properties,
     ) {
         GoatFormSheetBack(form)

@@ -923,7 +923,9 @@ fn parse_session_turn_with_meta(
         duration_ms: None,
         auto_compact_threshold: None,
         cache_miss_cause: None,
-        compacts_automatically: None,
+        // agy compacts every model at a default of its own; [crate::context_limits] adds the point
+        // where one was observed.
+        compacts_automatically: Some(true),
         cost: None,
     });
     if let Some(usage) = usage.as_mut() {

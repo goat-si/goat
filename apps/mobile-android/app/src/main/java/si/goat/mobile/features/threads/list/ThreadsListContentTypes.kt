@@ -11,6 +11,7 @@ internal enum class ThreadsListItemContentType {
     THREAD_GROUPS,
     BOTS_FOLD_HEADER,
     BOTS_FOLD_ROW,
+    PINNED_HEADER,
     PRIORITY_HEADER,
     THREADS_DIVIDER,
     PENDING_ROW,
@@ -27,6 +28,7 @@ internal enum class ThreadsListItemContentType {
 internal fun threadListV2ContentType(entry: ThreadListV2Entry): ThreadsListItemContentType = when (entry) {
     is ThreadListV2Entry.BotsFoldHeader -> ThreadsListItemContentType.BOTS_FOLD_HEADER
     is ThreadListV2Entry.BotsFoldRow -> ThreadsListItemContentType.BOTS_FOLD_ROW
+    is ThreadListV2Entry.PinnedHeader -> ThreadsListItemContentType.PINNED_HEADER
     is ThreadListV2Entry.PriorityHeader -> ThreadsListItemContentType.PRIORITY_HEADER
     is ThreadListV2Entry.ThreadsDivider -> ThreadsListItemContentType.THREADS_DIVIDER
     is ThreadListV2Entry.PendingRow -> ThreadsListItemContentType.PENDING_ROW

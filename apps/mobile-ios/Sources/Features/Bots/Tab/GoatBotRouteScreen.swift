@@ -223,7 +223,7 @@ public struct GoatBotRouteScreen: View {
                       let machine = GoatBotRouteScreen.artifactMachine(artifact, machines: workspace.snapshot?.machines ?? []) else { return }
                 workspace.navigator.navigate(ArtifactViewerDestination.route(for: ArtifactViewerRoute(
                     machineID: machine.id,
-                    machineLabel: artifact.machineLabel,
+                    machineLabel: GoatBotRouteScreen.artifactMachineLabel(artifact, machine: machine),
                     artifactID: artifact.artifactID,
                     version: artifact.version
                 )))
@@ -359,6 +359,16 @@ public struct GoatBotRouteScreen: View {
     static func artifactMachine(_ artifact: GoatBotArtifactRef, machines: [MachineSummary]) -> MachineSummary? {
         guard let id = artifact.machineID else { return nil }
         return machines.first { $0.id == id }
+    }
+
+    /// The machine's name for the viewer's subtitle and version line. The artifact's own label is used only when the machine
+    /// has no name, and never when that label is just the machine id.
+    static func artifactMachineLabel(_ artifact: GoatBotArtifactRef, machine: MachineSummary) -> String {
+        let name = machine.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty { return name }
+        let label = artifact.machineLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !label.isEmpty, label != machine.id, label != artifact.machineID { return label }
+        return ""
     }
 
     @MainActor

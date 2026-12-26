@@ -229,7 +229,7 @@ test("R1-P1-1 & R2-P1-1: fillSecret fences evaluate/screenshot across fragment/2
   // Repro 2b: screenshot (capturePng), capture(), and in-page fetch are REFUSED with redaction_refused!
   assert.deepEqual(
     await serveRequest(port, reqId(5), { op: "screenshot", tabRef: ref1 }, 60_000, () => 0),
-    { kind: "refused", reason: "redaction_refused" },
+    { kind: "refused", reason: "redaction_refused", diagnostic: { rule: "secret_fill_fence", category: "sensitive_field", phase: "prepare", elementRole: "field", frameKind: "none" } },
   );
   assert.deepEqual(
     await serveRequest(port, reqId(55), { op: "fetch", tabRef: ref1, url: "https://app.example.test/api" }, 60_000, () => 0),
@@ -264,7 +264,7 @@ test("R1-P1-1 & R2-P1-1: fillSecret fences evaluate/screenshot across fragment/2
   setState(ref1.tabId, makeState(ref1.tabId, "https://app.example.test/login#x", "Success"));
   assert.deepEqual(
     await serveRequest(port, reqId(102), { op: "screenshot", tabRef: ref1 }, 60_000, () => 0),
-    { kind: "refused", reason: "redaction_refused" },
+    { kind: "refused", reason: "redaction_refused", diagnostic: { rule: "secret_fill_fence", category: "sensitive_field", phase: "prepare", elementRole: "field", frameKind: "none" } },
   );
 
   // R2-P1-1 Bypass 3: goBack to same-document #hash entry (SAME loaderId) -> fence HOLDS!

@@ -48,8 +48,6 @@
     <string name="b22t_fork_new_worktree">Dupliquer dans un nouveau worktree</string>
     <string name="b22t_context_used">%1$d %% du contexte utilisé</string>
     <string name="b22t_model_unavailable">%1$s n\'est pas disponible sur cet ordinateur. Choisissez un autre modèle.</string>
-    <string name="b22t_computer_use_active">L\'agent peut utiliser cet ordinateur</string>
-    <string name="b22t_computer_use_end">Arrêter l\'utilisation de l\'ordinateur</string>
     <string name="b22t_child_finished">%1$s a terminé</string>
     <string name="b22t_child_failed">%1$s a échoué</string>
     <string name="b22t_child_stopped">%1$s s\'est arrêté</string>

@@ -166,6 +166,7 @@ async fn redaction_refused_bumps_generation_and_emits_sticky_private() {
         TabSend::Answered(ScreenTabOutcome::Refused {
             reason: ScreenTabRefusalReason::RedactionRefused,
             receipt: None,
+            diagnostic: None,
         })
     });
     let hub = BrowserLiveFramesHub::new(port);
@@ -213,6 +214,7 @@ async fn user_in_control_pauses_until_human_takeover_lease_enabled() {
         _ => TabSend::Answered(ScreenTabOutcome::Refused {
             reason: ScreenTabRefusalReason::UserInControl,
             receipt: None,
+            diagnostic: None,
         }),
     });
     let hub = BrowserLiveFramesHub::new(port);
@@ -337,6 +339,7 @@ async fn desktop_tab_close_owner_event_bumps_generation_and_emits_window_gone() 
         TabSend::Answered(ScreenTabOutcome::Refused {
             reason: ScreenTabRefusalReason::CaptureTimeout,
             receipt: None,
+            diagnostic: None,
         })
     });
     let hub = BrowserLiveFramesHub::new(port.clone());

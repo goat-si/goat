@@ -101,7 +101,7 @@
   "providers.driver.grok.blurb": "El agente de programación de xAI. Usa tu inicio de sesión de Grok.",
   "providers.driver.mhc.blurb": "Ejecuta mhc, un agente de programación nativo que comparte la configuración de OmO.",
   "providers.driver.muse.blurb": "El agente de programación de Meta. Beta.",
-  "providers.driver.omo.blurb": "Se ejecuta sobre Pi con un equipo de agentes auxiliares.",
+  "providers.driver.omo.blurb": "Agente de programación con un equipo de agentes auxiliares.",
   "providers.driver.opencode.blurb": "Agente de código abierto que ejecuta modelos de muchos proveedores.",
   "providers.driver.pi.blurb": "Agente mínimo que ejecuta el modelo que configures en Pi.",
   "providers.envVar.invalidName": "Usa solo letras de la A a la Z, números y guiones bajos, y no empieces por un número.",

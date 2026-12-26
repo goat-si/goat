@@ -5,6 +5,8 @@ import SwiftUI
 public struct LiveCallPillView: View {
     static let height: CGFloat = 52
     static let maxWidth: CGFloat = 340
+    /// Room between Mute and End, so a thumb aiming at Mute does not hang up.
+    static let muteEndGap: CGFloat = 12
 
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
@@ -84,6 +86,7 @@ public struct LiveCallPillView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(t(controller.isMuted ? "Unmute" : "Mute"))
+                .padding(.trailing, Self.muteEndGap)
             }
 
             Button {

@@ -36,14 +36,16 @@ pub async fn scope<F: Future>(
 pub(super) struct Destination {
     root: PathBuf,
     relative: PathBuf,
+    pub(super) jpeg: bool,
 }
 
 impl Destination {
     pub(super) fn resolve(name: &str) -> Option<Self> {
+        let jpeg = name.ends_with(".jpg") || name.ends_with(".jpeg");
         if name.is_empty()
             || name.len() > 4096
             || name.chars().any(char::is_control)
-            || !name.ends_with(".png")
+            || !(jpeg || name.ends_with(".png"))
         {
             return None;
         }
@@ -68,6 +70,7 @@ impl Destination {
                 Some(Self {
                     root: root.clone(),
                     relative: relative.to_owned(),
+                    jpeg,
                 })
             })
             .ok()?
@@ -77,12 +80,12 @@ impl Destination {
         self.root.join(&self.relative)
     }
 
-    pub(super) fn write(&self, png: &[u8]) -> Result<(), ()> {
+    pub(super) fn write(&self, image: &[u8]) -> Result<(), ()> {
         let guard = DataFolderGuard::new(GuardedFolders::default()).map_err(|_| ())?;
         let mut output = guard
             .create_private(&self.root, &self.relative)
             .map_err(|_| ())?;
-        output.file().write_all(png).map_err(|_| ())?;
+        output.file().write_all(image).map_err(|_| ())?;
         output.commit().map_err(|_| ())
     }
 }
@@ -92,7 +95,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn only_new_png_files_in_existing_admitted_directories() {
+    async fn only_new_image_files_in_existing_admitted_directories() {
         let dir = tempfile::tempdir().unwrap();
         let workspace = dir.path().join("project");
         let scratch = dir.path().join("scratch");
@@ -106,7 +109,10 @@ mod tests {
         scope(Some(&workspace), Some(&scratch), &allowed, async {
             for name in [
                 "../outside.png",
-                "bad.jpg",
+                "bad.txt",
+                "bad.gif",
+                "jpg",
+                "../outside.jpg",
                 "folder/../../bad.png",
                 ".git/hidden.png",
             ] {
@@ -115,7 +121,14 @@ mod tests {
             assert!(resolve(allowed[2].join("a.png").to_str().unwrap()).is_none());
             assert!(resolve("missing/b.png").unwrap().write(b"no").is_err());
             assert!(!workspace.join("missing").exists());
-            for path in [PathBuf::from("a.png"), allowed[1].join("b.png")] {
+            for (name, jpeg) in [("a.png", false), ("a.jpg", true), ("a.jpeg", true)] {
+                assert_eq!(resolve(name).unwrap().jpeg, jpeg, "{name}");
+            }
+            for path in [
+                PathBuf::from("a.png"),
+                PathBuf::from("a.jpg"),
+                allowed[1].join("b.png"),
+            ] {
                 let output = resolve(path.to_str().unwrap()).unwrap();
                 output.write(b"first").unwrap();
                 assert!(output.write(b"second").is_err());

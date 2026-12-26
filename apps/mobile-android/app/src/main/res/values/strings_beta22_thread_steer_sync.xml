@@ -48,8 +48,6 @@
     <string name="b22t_fork_new_worktree">Fork in a new worktree</string>
     <string name="b22t_context_used">%1$d%% of context used</string>
     <string name="b22t_model_unavailable">%1$s isn\'t available on this computer. Choose another model.</string>
-    <string name="b22t_computer_use_active">The agent can use this computer</string>
-    <string name="b22t_computer_use_end">End computer use</string>
     <string name="b22t_child_finished">%1$s finished</string>
     <string name="b22t_child_failed">%1$s failed</string>
     <string name="b22t_child_stopped">%1$s stopped</string>

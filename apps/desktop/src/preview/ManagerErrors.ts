@@ -132,6 +132,22 @@ export class PreviewArtifactImageLoadError extends Error {
   }
 }
 
+/**
+ * Why a screenshot was refused, for the agent that asked. Every value comes from these fixed lists: no text, name,
+ * address or value of the page may ever stand in it. crates/goat2-contracts/src/screen_relay.rs has the same lists.
+ */
+export interface CaptureRefusalDiagnostic {
+  /** The check that refused. */
+  readonly rule:
+    | "mask_moved" | "page_changed" | "change_beside_hidden" | "frame_navigated" | "frame_transform" | "page_unreadable"
+    | "no_control_session" | "secret_fill_fence" | "image_masking";
+  /** What had to stay hidden: nothing (none) when the page could not be read or changed too much to tell. */
+  readonly category: "sensitive_field" | "secret_text" | "hidden_frame" | "none";
+  readonly phase: "prepare" | "verify" | "mask";
+  readonly elementRole: "field" | "text" | "iframe" | "none";
+  readonly frameKind: "top" | "same_process" | "cross_process" | "none";
+}
+
 export type PreviewCaptureRedactionSubreason =
   | "subframe-navigated"
   | "top-frame-navigated"
@@ -148,6 +164,7 @@ export class PreviewCaptureRedactionError extends Error {
   readonly reason: "no-control-session" | "mask-failed" | "verification-mismatch";
   readonly subreason: PreviewCaptureRedactionSubreason | undefined;
   readonly navigatedFrameIds: ReadonlyArray<string> | undefined;
+  readonly diagnostic: CaptureRefusalDiagnostic;
   constructor(
     input: {
       readonly tabId: string;
@@ -155,6 +172,7 @@ export class PreviewCaptureRedactionError extends Error {
       readonly reason: PreviewCaptureRedactionError["reason"];
       readonly subreason?: PreviewCaptureRedactionSubreason;
       readonly navigatedFrameIds?: ReadonlyArray<string>;
+      readonly diagnostic?: CaptureRefusalDiagnostic;
     },
     options?: { readonly cause?: unknown },
   ) {
@@ -168,6 +186,10 @@ export class PreviewCaptureRedactionError extends Error {
     this.reason = input.reason;
     this.subreason = input.subreason;
     this.navigatedFrameIds = input.navigatedFrameIds;
+    this.diagnostic = input.diagnostic ?? {
+      rule: input.reason === "no-control-session" ? "no_control_session" : "page_unreadable",
+      category: "none", phase: "prepare", elementRole: "none", frameKind: "none",
+    };
   }
 }
 
@@ -179,6 +201,10 @@ export class CapturePageTimeoutError extends Error {
     this.name = "TimeoutError";
   }
 }
+
+/** Whether a capture got no frame in time, also where the error is the cause of a PreviewOperationError. */
+export const isCapturePageTimeout = (error: unknown): boolean =>
+  error instanceof CapturePageTimeoutError || (error instanceof PreviewOperationError && error.cause instanceof CapturePageTimeoutError);
 
 export class PreviewAutomationDevToolsOpenError extends Error {
   readonly _tag = "PreviewAutomationDevToolsOpenError";

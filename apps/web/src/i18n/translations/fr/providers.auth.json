@@ -53,6 +53,6 @@
   "providers.auth.terminalPlaceholder": "Saisissez, puis Envoyer",
   "providers.auth.tryAgain": "Réessayer",
   "providers.auth.tryAlternative": "Ou essayer une autre méthode de connexion",
-  "providers.auth.usesOwn": "Utilise sa propre connexion",
-  "providers.auth.usesPi": "Utilise votre connexion Pi"
+  "providers.auth.usesOmo": "Utilise votre connexion OmO",
+  "providers.auth.usesOwn": "Utilise sa propre connexion"
 }

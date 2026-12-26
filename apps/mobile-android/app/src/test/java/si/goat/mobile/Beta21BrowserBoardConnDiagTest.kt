@@ -368,7 +368,7 @@ class Beta21BrowserBoardConnDiagTest {
         val surfaces = Wave11FThreadSurfaces(Wave11FServices(remoteBrowserSource = source, thread = services), "env-1", threadId)
         val activity = compose {
             CompositionLocalProvider(LocalGoatNavigator provides navigator) {
-                GoatNativeTheme { Wave11FPreviewDockStrip(surfaces = surfaces, chips = emptyList()) }
+                GoatNativeTheme { Wave11FPreviewDockStrip(surfaces = surfaces) }
             }
         }
         settle()

@@ -39,7 +39,7 @@ export function sceneUi(scene: string): Partial<UiState> {
     case "pr-watch": return { ...base, mode: "threads", threadId: "t-billing", panelOpen: false };
     // #4245 verification scenes (not boards): Settings > Appearance; the Reviewer bot with a long table-and-code answer.
     case "settings-appearance": return { ...base, mode: "settings", settingsPath: "/settings/appearance", settingsSearch: {} };
-    case "bot-long-answer": return base;
+    case "bot-long-answer": case "bot-reply-group": return base;
     // Owner bug 2026-12-11 (not a board): the Reviewer bot links a folder and files outside its workspace.
     case "bot-file-links": case "bot-file-links-remote": return base;
     // Codex "no response" (not a board): the Reviewer bot ends runs with a placeholder instead of an answer.

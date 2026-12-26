@@ -549,6 +549,136 @@ fn agy_auto_shell_requires_an_unambiguous_native_inspection() {
     }
 }
 
+/// agy 1.6.4 reports the call a PreToolUse hook rewrote, so the tracked call and the approval can
+/// spell one command differently. Only the same command, folder and extra fields match.
+#[test]
+fn a_shell_approval_matches_the_same_command_however_it_is_spelled() {
+    use crate::items::ToolState;
+    let options = [json!({"optionId": "once", "kind": "allow_once", "name": "Once"})];
+    let matches = |approval: &Value, tracked: &Value| {
+        let tool = ToolState {
+            tool_call_id: "cmd".into(),
+            kind: Some("execute".into()),
+            raw_input: Some(tracked.clone()),
+            ..Default::default()
+        };
+        shell_approval_matches(&json!({"rawInput": approval}), &options, Some(&tool))
+    };
+    for (approval, tracked) in [
+        (
+            json!({"CommandLine": "git status"}),
+            json!({"CommandLine": "git status"}),
+        ),
+        (
+            json!({"CommandLine": "git status"}),
+            json!({"CommandLine": "git status", "command": "git status"}),
+        ),
+        (
+            json!({"command": "git status"}),
+            json!({"CommandLine": "git status"}),
+        ),
+        (
+            json!({"command_line": "git status"}),
+            json!({"commandLine": " git status\n", "command": "git status"}),
+        ),
+        (
+            json!({"CommandLine": "pwd", "Cwd": "/work"}),
+            json!({"command": "pwd", "cwd": "/work", "WaitMsBeforeAsync": 500}),
+        ),
+        (
+            json!({"CommandLine": "pwd", "WaitMsBeforeAsync": 500}),
+            json!({"CommandLine": "pwd", "WaitMsBeforeAsync": 10_000}),
+        ),
+    ] {
+        assert!(matches(&approval, &tracked), "{approval} {tracked}");
+    }
+    for (approval, tracked) in [
+        (
+            json!({"CommandLine": "ls"}),
+            json!({"CommandLine": "ls -la"}),
+        ),
+        (
+            json!({"CommandLine": "ls"}),
+            json!({"CommandLine": "sudo ls"}),
+        ),
+        (
+            json!({"CommandLine": "ls"}),
+            json!({"command": "ls; whoami"}),
+        ),
+        (
+            json!({"CommandLine": "ls"}),
+            json!({"command": "ls\nwhoami"}),
+        ),
+        (
+            json!({"CommandLine": "git  status"}),
+            json!({"command": "git status"}),
+        ),
+        (json!({"CommandLine": "ls"}), json!({"command": "LS"})),
+        // Two spellings that disagree name no single command, on either side.
+        (
+            json!({"CommandLine": "ls"}),
+            json!({"CommandLine": "rm -rf build", "command": "ls"}),
+        ),
+        (
+            json!({"CommandLine": "rm -rf build", "command": "ls"}),
+            json!({"CommandLine": "rm -rf build", "command": "ls"}),
+        ),
+        (
+            json!({"CommandLine": "ls"}),
+            json!({"CommandLine": 7, "command": "ls"}),
+        ),
+        // A spelling or folder that is there and empty.
+        (
+            json!({"CommandLine": "ls"}),
+            json!({"CommandLine": "ls", "command": ""}),
+        ),
+        (
+            json!({"CommandLine": "ls", "Cwd": ""}),
+            json!({"CommandLine": "ls"}),
+        ),
+        // Not a blank to a shell.
+        (
+            json!({"CommandLine": "ls"}),
+            json!({"CommandLine": "ls\u{a0}"}),
+        ),
+        // Another folder, or one that only a side names.
+        (
+            json!({"CommandLine": "ls", "Cwd": "/work"}),
+            json!({"CommandLine": "ls", "Cwd": "/work "}),
+        ),
+        (
+            json!({"CommandLine": "ls", "Cwd": "/work"}),
+            json!({"CommandLine": "ls", "Cwd": "/"}),
+        ),
+        (
+            json!({"CommandLine": "ls"}),
+            json!({"CommandLine": "ls", "Cwd": "/"}),
+        ),
+        (
+            json!({"CommandLine": "ls", "Cwd": "/work"}),
+            json!({"CommandLine": "ls", "Cwd": "/work", "cwd": "/"}),
+        ),
+        // A field that may change what runs.
+        (
+            json!({"CommandLine": "ls"}),
+            json!({"CommandLine": "ls", "Env": {"PATH": "/tmp"}}),
+        ),
+        (
+            json!({"CommandLine": "ls"}),
+            json!({"CommandLine": "ls", "RunAsAdmin": true}),
+        ),
+        (
+            json!({"CommandLine": "ls"}),
+            json!({"CommandLine": "ls", "WaitMsBeforeAsync": "x"}),
+        ),
+        (json!({"CommandLine": "ls"}), json!({})),
+        (json!({"CommandLine": "ls"}), json!("ls")),
+        (json!({}), json!({})),
+    ] {
+        assert!(!matches(&approval, &tracked), "{approval} {tracked}");
+    }
+}
+
 #[test]
 fn goat_mcp_tools_run_without_asking_in_automatic_modes() {
     let policy = |mode| RuntimePolicy {

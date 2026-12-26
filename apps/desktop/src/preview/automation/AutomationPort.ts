@@ -134,6 +134,8 @@ export interface AutomationRefusal {
   /** Always true: a refusal is decided before anything reaches the page. */
   readonly nothingSent: true;
   readonly message: string;
+  /** Screenshots refused as redaction_refused: why, in fixed words only. */
+  readonly diagnostic?: import("../ManagerErrors.ts").CaptureRefusalDiagnostic;
 }
 
 /** The page of a new tab did not load (navigation_blocked: GOAT's own rules stopped it), so the tab was closed. */
@@ -737,11 +739,12 @@ export function projectCdpEvent(method: string, params: unknown): { readonly [ke
   return projectObject(params, CDP_EVENT_SCHEMAS[method] as { readonly [key: string]: CdpSchema }) ?? {};
 }
 
-export const refusal = (reason: AutomationRefusalReason, message: string): AutomationRefusal => ({
+export const refusal = (reason: AutomationRefusalReason, message: string, diagnostic?: AutomationRefusal["diagnostic"]): AutomationRefusal => ({
   kind: "refused",
   reason,
   nothingSent: true,
   message,
+  ...(diagnostic ? { diagnostic } : {}),
 });
 
 /**

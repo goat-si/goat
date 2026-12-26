@@ -308,7 +308,9 @@ class Beta21BotsWiringTest {
         assertTrue("Stop run, Nightly indexer" in texts())
         viewModel.openHomeSheet()
         idle(30)
-        assertTrue("Home shows its own load error in ${texts()}", texts().any { "bot_api" in it })
+        // The refusal reads as plain words; the method name stays in the log (copy audit 2026-12-26).
+        assertTrue("Home shows its own load error in ${texts()}", texts().any { "The host couldn't complete this request." in it })
+        assertFalse("no RPC method name in ${texts()}", texts().any { "bot_api" in it })
         viewModel.closeHomeSheet()
         idle(60)
         assertTrue("Keep waiting" in texts())

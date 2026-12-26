@@ -60,7 +60,10 @@ import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 
-/** Everything behind the status line: the whole goal with its controls, and each agent and background task with its own Stop. */
+/**
+ * Everything behind the status pill: a run that ignores Stop, computer use, browser tabs and preview devices ([activity]), the
+ * whole goal with its controls, and each agent and background task with its own Stop.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ThreadWorkSheet(
@@ -76,12 +79,13 @@ internal fun ThreadWorkSheet(
     onStopTask: (tasks: List<ThreadBackgroundTask>, endsCommands: Boolean) -> Unit,
     onOpenAgent: ((SubagentEntry) -> (() -> Unit)?),
     onOpenBackground: (() -> Unit)?,
+    activity: @Composable () -> Unit = {},
 ) {
     ModalBottomSheet(
         onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = GoatTheme.colors.screen, shape = RoundedCornerShape(topStart = GoatTokens.SheetRadius, topEnd = GoatTokens.SheetRadius),
     ) {
-        ThreadWorkSheetContent(goal, isWorking, work, pending, canOperate, canControlGoal, onClose, onControlGoal, onStopAgent, onStopTask, onOpenAgent, onOpenBackground)
+        ThreadWorkSheetContent(goal, isWorking, work, pending, canOperate, canControlGoal, onClose, onControlGoal, onStopAgent, onStopTask, onOpenAgent, onOpenBackground, activity)
     }
 }
 
@@ -99,6 +103,7 @@ internal fun ThreadWorkSheetContent(
     onStopTask: (tasks: List<ThreadBackgroundTask>, endsCommands: Boolean) -> Unit,
     onOpenAgent: ((SubagentEntry) -> (() -> Unit)?),
     onOpenBackground: (() -> Unit)?,
+    activity: @Composable () -> Unit = {},
 ) {
     val colors = GoatTheme.colors
     Column(
@@ -112,6 +117,7 @@ internal fun ThreadWorkSheetContent(
             )
             GoatHeaderCircleButton(icon = Icons.Rounded.Close, contentDescription = stringResource(R.string.action_close), onClick = onClose)
         }
+        activity()
         if (goal != null) {
             GoalSection(goal, isWorking, isEnabled = canControlGoal && ThreadOperationsController.GOAL !in pending.inFlight, showsActions = canControlGoal, onControlGoal)
         }
@@ -195,7 +201,7 @@ private fun GoalSection(goal: ThreadGoal, isWorking: Boolean, isEnabled: Boolean
 }
 
 @Composable
-private fun WorkSection(title: String, content: @Composable () -> Unit) {
+internal fun WorkSection(title: String, content: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(title, style = PendingNoteStyle.copy(fontWeight = FontWeight.SemiBold), color = GoatTheme.colors.foregroundMuted, modifier = Modifier.semantics { heading() })
         content()

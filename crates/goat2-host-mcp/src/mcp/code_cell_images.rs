@@ -27,31 +27,30 @@ impl CellImages {
         self.kept.push(image);
     }
 
-    /// The pictures to attach. `value` counts those that are missing: `replayed` counts screenshots
-    /// that a resumed cell answered from its journal, which keeps no pictures.
+    /// The pictures to attach. A cell that ended early keeps those it had taken: each came back from a
+    /// finished call, which attaches the same picture when it is made directly. (A cell that fills secrets
+    /// is a screen cell, with rules of its own.) `value` counts those that are missing: `replayed`
+    /// counts screenshots that a resumed cell answered from its journal, which keeps no pictures.
     pub(super) fn attach(
         self,
         completed: bool,
         replayed: usize,
         value: &mut Value,
     ) -> Vec<AppImage> {
-        let (kept, mut dropped) = if completed {
-            (self.kept, self.dropped)
-        } else {
-            let refs = self.kept.into_iter().map(|image| image.image_ref);
-            (Vec::new(), refs.chain(self.dropped).collect())
-        };
+        let (kept, mut dropped) = (self.kept, self.dropped);
+        if !completed && !kept.is_empty() {
+            value["imagesKept"] = json!({
+                "count": kept.len(),
+                "reason": "taken before the cell ended early",
+            });
+        }
         if !dropped.is_empty() {
             let count = dropped.len();
             dropped.truncate(MAX_CELL_IMAGES);
             value["imagesOmitted"] = json!({
                 "count": count,
                 "imageRefs": dropped,
-                "reason": if completed {
-                    "too many or too large for one cell; take them in separate cells"
-                } else {
-                    "only a completed cell attaches pictures"
-                },
+                "reason": "too many or too large for one cell; take them in separate cells",
             });
         }
         if replayed > 0 {

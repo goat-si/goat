@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// The window the thread screen sits in, which RN's layout rules read (`layout.ts:122-157`,
 /// `adaptive-viewport.ts:550-581`): its size, its safe-area insets and whether its height is compact.
@@ -25,6 +28,18 @@ public struct ThreadWindowMetrics: Sendable, Equatable {
     /// RN `usableWidth`: the window less its horizontal safe areas.
     public var usableWidth: CGFloat { max(0, width - safeLeft - safeRight) }
     public var safeHeight: CGFloat { max(0, height - safeTop - safeBottom) }
+
+    /// The width to plan a bar with before the screen's own reading arrives: the window the person is using.
+    @MainActor static var launchUsableWidth: CGFloat {
+        #if os(iOS)
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        if let window = scene?.keyWindow ?? scene?.windows.first, window.bounds.width > 0 {
+            return max(0, window.bounds.width - window.safeAreaInsets.left - window.safeAreaInsets.right)
+        }
+        #endif
+        return ThreadHeaderCompactBudget.assumedUsableWidth
+    }
 }
 
 public extension ThreadHeaderLayout {
@@ -53,8 +68,6 @@ public struct ThreadBoardSheetFrame: Sendable, Equatable {
 }
 
 #if os(iOS)
-import UIKit
-
 /// Reports the hosting window's metrics whenever its layout changes (rotation, Split View, Stage Manager).
 struct ThreadWindowMetricsReader: UIViewRepresentable {
     @Binding var metrics: ThreadWindowMetrics?

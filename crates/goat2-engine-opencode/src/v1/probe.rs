@@ -9,6 +9,10 @@ use goat2_engine_sdk::catalog::ProbeCatalogUpdate;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
+/// The server answers, but no model can run.
+const CONNECT_PROVIDER: &str = "OpenCode has no connected provider with models. Run `opencode auth login` to connect one, then check again.";
+const CONNECT_PROVIDER_EXTERNAL: &str = "The configured OpenCode server has no connected provider with models. Run `opencode auth login` on its machine to connect one, then check again.";
+
 /// Port of `apps/engine-helper/src/engines/opencode/variant.ts:3-13`.
 pub(crate) fn variant_capabilities(
     provider: &str,
@@ -214,7 +218,11 @@ pub(crate) async fn probe(mut params: ProbeParams) -> Result<ProbeReport, Engine
                 if ready { "ready" } else { "warning" },
                 if ready { "authenticated" } else { "unknown" },
                 models,
-                None,
+                match (ready, external) {
+                    (true, _) => None,
+                    (false, true) => Some(CONNECT_PROVIDER_EXTERNAL),
+                    (false, false) => Some(CONNECT_PROVIDER),
+                },
                 None,
             );
             result.probe.auth.auth_type = Some("opencode".into());

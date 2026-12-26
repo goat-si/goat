@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -69,12 +70,17 @@ import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import si.goat.mobile.designsystem.components.GoatConfirmDialog
+import si.goat.mobile.designsystem.components.rememberDiscardGuard
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.richcontent.media.darkOverlayBackground
+
+internal const val MEDIA_MASK_CANVAS_TAG = "media-mask-canvas"
 
 /**
  * Fullscreen interactive Media Studio inpainting mask painter with Brush, Eraser,
  * brush size (S/M/L), Undo, Clear, and PNG export matching Web `MediaMaskPainter.tsx`.
+ * Clear sits apart from Undo and Done and Undo reverses it; × and Back ask before painted strokes are thrown away.
  */
 @Composable
 internal fun MediaMaskCanvasOverlay(
@@ -94,7 +100,19 @@ internal fun MediaMaskCanvasOverlay(
         sourceBitmap = loadBitmap(sourcePreviewPath)
     }
 
-    BackHandler(enabled = !saving, onBack = onCancel)
+    // Done closes through onCancel after a successful upload; only the person leaving goes through the guard.
+    val discardGuard = rememberDiscardGuard(isDirty = canvasState.hasUnsavedStrokes, onClose = onCancel)
+    BackHandler(enabled = !saving, onBack = discardGuard::close)
+    if (discardGuard.isAsking) {
+        GoatConfirmDialog(
+            title = MediaMaskStrings.discardTitle(locale),
+            message = MediaMaskStrings.discardMessage(locale),
+            confirmLabel = MediaMaskStrings.discard(locale),
+            dismissLabel = MediaMaskStrings.keepEditing(locale),
+            onConfirm = discardGuard::discard,
+            onDismiss = discardGuard::keepEditing,
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -107,17 +125,12 @@ internal fun MediaMaskCanvasOverlay(
             MaskTopBar(
                 locale = locale,
                 canUndo = canvasState.canUndo && !saving,
-                canClear = canvasState.canClear && !saving,
                 canDone = canvasState.hasEffectiveMask && sourceBitmap != null && !saving,
                 saving = saving,
-                onCancel = onCancel,
+                onCancel = discardGuard::close,
                 onUndo = {
                     errorMessage = null
                     canvasState = canvasState.undo()
-                },
-                onClear = {
-                    errorMessage = null
-                    canvasState = canvasState.clear()
                 },
                 onDone = {
                     val bmp = sourceBitmap ?: return@MaskTopBar
@@ -172,6 +185,7 @@ internal fun MediaMaskCanvasOverlay(
                         Canvas(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .testTag(MEDIA_MASK_CANVAS_TAG)
                                 .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                                 .pointerInput(saving) {
                                     if (saving) return@pointerInput
@@ -256,6 +270,17 @@ internal fun MediaMaskCanvasOverlay(
                 )
             }
 
+            // Clear stays out of the top bar, away from Undo and Done, and Undo brings the strokes back.
+            MaskClearAction(
+                label = MediaMaskStrings.clear(locale),
+                enabled = canvasState.canClear && !saving,
+                onClick = {
+                    errorMessage = null
+                    canvasState = canvasState.clear()
+                },
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+
             MaskToolDock(
                 locale = locale,
                 tool = canvasState.tool,
@@ -272,12 +297,10 @@ internal fun MediaMaskCanvasOverlay(
 private fun MaskTopBar(
     locale: Locale,
     canUndo: Boolean,
-    canClear: Boolean,
     canDone: Boolean,
     saving: Boolean,
     onCancel: () -> Unit,
     onUndo: () -> Unit,
-    onClear: () -> Unit,
     onDone: () -> Unit,
 ) {
     Row(
@@ -304,12 +327,6 @@ private fun MaskTopBar(
             label = MediaMaskStrings.undo(locale),
             enabled = canUndo,
             onClick = onUndo,
-        )
-        MaskIconAction(
-            icon = Icons.Outlined.DeleteSweep,
-            label = MediaMaskStrings.clear(locale),
-            enabled = canClear,
-            onClick = onClear,
         )
         val doneLabel = MediaMaskStrings.done(locale)
         Surface(
@@ -360,6 +377,25 @@ private fun MaskIconAction(
         contentAlignment = Alignment.Center,
     ) {
         Icon(imageVector = icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+    }
+}
+
+/** Clear with its name written out, below the picture and away from Undo and Done. */
+@Composable
+private fun MaskClearAction(label: String, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .heightIn(min = GoatTokens.MinTouchTarget)
+            .clip(CircleShape)
+            .alpha(if (enabled) 1f else 0.35f)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {}
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(imageVector = Icons.Outlined.DeleteSweep, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+        Text(text = label, style = MaterialTheme.typography.labelLarge, color = Color.White)
     }
 }
 

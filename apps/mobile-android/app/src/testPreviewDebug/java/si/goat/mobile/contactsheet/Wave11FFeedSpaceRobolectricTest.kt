@@ -15,11 +15,11 @@ import si.goat.mobile.app.MainActivity
 import si.goat.mobile.features.liveview.overlay.Wave11FShowcase
 
 /**
- * N5-201 / parity pass 12: the Wave 11F surfaces take no rows from the thread feed beyond RN's in-flow automation strip
- * (ThreadDetailScreen.tsx:1456-1467). The preview buttons float over the feed like RN's FloatingWorkingControl
- * (ThreadDetailScreen.tsx:1638-1647) and dictation sits in the composer's toolbar row (ThreadComposer.tsx:1150-1197),
- * so at 700 x 800 dp the demo thread's pending question keeps its Custom answer field on screen with every surface
- * shown, showcase dictation included.
+ * N5-201 / parity pass 12: the Wave 11F surfaces take little room from the thread feed. Computer use with its Emergency
+ * stop, the browser tabs and the preview devices share the thread's one status pill above the composer (owner
+ * 2026-12-26), and dictation sits in the composer's toolbar row (ThreadComposer.tsx:1150-1197), so at 700 x 800 dp the
+ * demo thread's pending question keeps its Custom answer field on screen with every surface shown, showcase dictation
+ * included.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -44,7 +44,7 @@ class Wave11FFeedSpaceRobolectricTest {
         support.ui.click("Threads")
         support.ui.click("M3-B Android 4-screen interactive MVP")
         support.ui.assertShows("Emergency stop")
-        support.ui.assertShows("View device")
+        support.ui.assertShows("1 device")
         support.ui.assertShows("Submit answers")
         support.focus("Or type a custom answer")
         support.ui.click("Dismiss without answering")

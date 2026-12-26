@@ -25,6 +25,14 @@
     <string name="artifacts_version_a11y">Version %1$d</string>
     <string name="artifacts_version_of">v%1$d of %2$d</string>
     <string name="artifacts_version_detail">Version %1$d · %2$s · %3$s</string>
+    <string name="artifacts_change_create">Created</string>
+    <string name="artifacts_change_patch">Edited</string>
+    <string name="artifacts_change_replace">Replaced</string>
+    <string name="artifacts_change_restore">Restored</string>
+    <string name="artifacts_change_update">Updated</string>
+    <string name="artifacts_change_rename">Renamed</string>
+    <string name="artifacts_change_other">Changed</string>
+    <string name="artifacts_machine_fallback">your computer</string>
     <string name="artifacts_pin_version_a11y">Pin this version</string>
     <string name="artifacts_unpin_version_a11y">Unpin this version</string>
     <string name="artifacts_version_offline_unavailable">This version was never opened on this phone. Connect to %1$s to read it.</string>

@@ -70,6 +70,11 @@ data class GoatBotUserAttachment(
     val sizeLabel: String = "",
     val isImage: Boolean = mimeType.startsWith("image/", ignoreCase = true),
     val sizeBytes: Long = 0L,
+    /**
+     * The file on this phone while its message waits here (queued, or failed and not sent). The computer does not know
+     * [id] yet, so the preview reads this instead.
+     */
+    val localUri: String? = null,
 )
 
 /** A failure in the chat: one sentence for the person, and what the computer reported behind Details. */
@@ -716,7 +721,6 @@ object GoatBotDraftGuardCopy {
     const val NEW_ROUTINE_DRAFT = "Set up a routine: "
     const val DRAFT_OCCUPIED_TITLE = "Your message is still in the box"
     const val DRAFT_OCCUPIED_MESSAGE = "Send or clear it, then try again to start this request."
-    const val OK = "OK"
 }
 
 /** Exact RN copy for destructive Reset bot memory confirm and results (`goat2SessionActions.ts:79-93`, `GoatBotScreen.tsx:1342,1359-1363`). */

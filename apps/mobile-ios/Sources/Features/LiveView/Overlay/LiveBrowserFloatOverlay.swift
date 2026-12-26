@@ -2,12 +2,30 @@ import Foundation
 import Observation
 import SwiftUI
 
+/// Browser previews the person hid from a thread's float, kept for the app session: reopening the thread does not bring a
+/// hidden preview back. Hiding never touches the tab on the computer.
+@MainActor
+public final class RemoteBrowserFloatDismissals {
+    public static let shared = RemoteBrowserFloatDismissals()
+    private var hidden: [String: Set<String>] = [:]
+
+    public init() {}
+
+    public func hiddenTabs(in key: String) -> Set<String> { hidden[key] ?? [] }
+    public func hide(tabId: String, in key: String) { hidden[key, default: []].insert(tabId) }
+
+    /// One thread on one machine.
+    public static func key(_ ref: GoatThreadRef) -> String { "\(ref.environmentId)|\(ref.threadId)" }
+}
+
 /// Feeds the existing thread float from the browser service for a single thread.
 @MainActor @Observable
 public final class LiveBrowserFloatFeeder {
     public private(set) var model = RemoteBrowserThreadFloatModel()
     private let service: any RemoteBrowserServiceProtocol
     private let threadId: String
+    private let dismissals: RemoteBrowserFloatDismissals
+    private let dismissalKey: String
     private var input: RemoteBrowserThreadFloatInput
     private var sessionTask: Task<Void, Never>?
     private var tabsTask: Task<Void, Never>?
@@ -19,13 +37,17 @@ public final class LiveBrowserFloatFeeder {
     private var started = false
 
     public init(service: any RemoteBrowserServiceProtocol, threadId: String,
-                isFocused: Bool = true, isForeground: Bool = true) {
+                isFocused: Bool = true, isForeground: Bool = true,
+                dismissals: RemoteBrowserFloatDismissals = .shared, dismissalKey: String? = nil) {
         self.service = service
         self.threadId = threadId
+        self.dismissals = dismissals
+        self.dismissalKey = dismissalKey ?? threadId
         input = RemoteBrowserThreadFloatInput(threadKey: threadId)
         input.focused = isFocused
         input.foreground = isForeground
         input.canRead = false
+        input.hidden = dismissals.hiddenTabs(in: self.dismissalKey)
     }
 
     public func start() {
@@ -59,8 +81,7 @@ public final class LiveBrowserFloatFeeder {
         generation = nil
         model = RemoteBrowserThreadFloatModel()
         input.tabs = []; input.frames = [:]; input.unavailable = [:]; input.errors = [:]; lastSequences = [:]
-        input.canRead = false; input.canClose = false; input.connected = true; input.ready = false
-        input.closing = []; input.closeErrors = [:]
+        input.canRead = false; input.connected = true; input.ready = false
     }
 
     public func setFocused(_ focused: Bool) { input.focused = focused; applyTabs(input.tabs) }
@@ -76,21 +97,12 @@ public final class LiveBrowserFloatFeeder {
         update()
     }
 
-    /// Closes the tab on the computer. A refused close keeps the card and says why.
-    public func close(tabId: String) async {
-        guard input.canClose, !input.closing.contains(tabId) else { return }
-        input.closing.insert(tabId)
-        input.closeErrors[tabId] = nil
-        update()
-        do {
-            try await service.closeTab(threadId: threadId, tabId: tabId)
-            input.closing.remove(tabId)
-            applyTabs(input.tabs.filter { $0.id != tabId })
-        } catch {
-            input.closing.remove(tabId)
-            input.closeErrors[tabId] = RemoteBrowserL10n.closeTabFailed(error: error)
-            update()
-        }
+    /// Hides the tab's preview on this phone for the app session. The tab stays open on the computer; closing it is in the
+    /// live view, behind a confirmation.
+    public func hide(tabId: String) {
+        dismissals.hide(tabId: tabId, in: dismissalKey)
+        input.hidden = dismissals.hiddenTabs(in: dismissalKey)
+        applyTabs(input.tabs)
     }
 
     private func sessionChanged(_ state: RemoteBrowserSessionState) {
@@ -133,7 +145,6 @@ public final class LiveBrowserFloatFeeder {
                 let tabs = try await service.listTabs(threadId: threadId)
                 guard let self, !Task.isCancelled, self.started, self.epoch == current else { return }
                 self.input.canRead = capabilities.previewFrames && access != .off
-                self.input.canClose = capabilities.liveControl && capabilities.canOperate && access == .watchAndControl
                 self.input.ready = true
                 self.applyTabs(tabs)
             } catch {
@@ -147,15 +158,15 @@ public final class LiveBrowserFloatFeeder {
     private func applyTabs(_ tabs: [RemoteBrowserTab]) {
         input.tabs = RemoteBrowserTabs.sorted(RemoteBrowserTabs.shown(tabs))
         let ids = Set(input.tabs.map(\.id))
-        input.closeErrors = input.closeErrors.filter { ids.contains($0.key) }
-        for id in frameTasks.keys where !ids.contains(id) || !input.canRead || !input.focused || !input.foreground {
+        // Only the one card on screen streams frames: the person's own tabs and hidden previews never do.
+        let streamed = Set(RemoteBrowserThreadFloatModel.previewTabs(input.tabs, hidden: input.hidden).prefix(1).map(\.id))
+        for id in frameTasks.keys where !streamed.contains(id) || !input.canRead || !input.focused || !input.foreground {
             frameTasks.removeValue(forKey: id)?.cancel()
             input.frames[id] = nil; input.unavailable[id] = nil; input.errors[id] = nil
             if !ids.contains(id) { lastSequences[id] = nil }
         }
         if started && input.canRead && input.focused && input.foreground {
-            for tab in input.tabs where frameTasks[tab.id] == nil {
-                let id = tab.id
+            for id in streamed where frameTasks[id] == nil {
                 let stream = service.frames(surface: .browser, threadId: threadId, tabId: id)
                 frameTasks[id] = Task { [weak self] in
                     for await event in stream {
@@ -197,7 +208,10 @@ public struct LiveBrowserFloatOverlay: View {
 
     public init(ref: GoatThreadRef, service: any RemoteBrowserServiceProtocol, actions: LiveSurfaceActions,
                 isFocused: Bool) {
-        _feeder = State(initialValue: LiveBrowserFloatFeeder(service: service, threadId: ref.threadId, isFocused: isFocused))
+        _feeder = State(initialValue: LiveBrowserFloatFeeder(
+            service: service, threadId: ref.threadId, isFocused: isFocused,
+            dismissalKey: RemoteBrowserFloatDismissals.key(ref)
+        ))
         self.actions = actions
         self.isFocused = isFocused
     }
@@ -207,8 +221,8 @@ public struct LiveBrowserFloatOverlay: View {
             actions.openLiveView(sourceThreadId: nil, tabId: tabId)
         }, onRelease: { tabId in
             Task { await feeder.release(tabId: tabId) }
-        }, onClose: { tabId in
-            Task { await feeder.close(tabId: tabId) }
+        }, onHide: { tabId in
+            feeder.hide(tabId: tabId)
         })
         // Opening a thumbnail is not a tap on the feed, which would drop the composer's keyboard.
         .threadFeedTapExcluded()

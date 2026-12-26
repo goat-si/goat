@@ -18,7 +18,10 @@ pub(super) async fn permitted_state<'a>(
         let permit = match client.conn.permit(gate).await {
             Ok(permit) => permit,
             Err(CallError::SendRefused) => return Err(SEND_REFUSED_MEMORY_WITHDRAWN.into()),
-            Err(_) => return Err("Pi exited; the session is over".into()),
+            Err(_) => {
+                let name = shared.lock().await.translator.name();
+                return Err(format!("{name} exited; the session is over"));
+            }
         };
         match shared.try_lock() {
             Ok(state) => return Ok((Some(permit), state)),
@@ -42,7 +45,7 @@ impl PiSession {
             // written to Pi and there is nothing to wait for.
             if state.exited {
                 return Some(TurnStartResult::Declined {
-                    reason: "Pi exited; the session is over".into(),
+                    reason: self.says("exited; the session is over"),
                 });
             }
             state.barriers.insert(barrier_id.clone(), barrier_tx);
@@ -62,7 +65,7 @@ impl PiSession {
             Ok(Ok(true)) => {}
             Ok(Ok(false)) => {
                 return Some(TurnStartResult::RefusedUnowned {
-                    reason: "Pi is not idle".into(),
+                    reason: self.says("is not idle"),
                 });
             }
             _ => {
@@ -71,11 +74,11 @@ impl PiSession {
                 // No prompt was written: a Pi that exited meanwhile ran nothing of this turn.
                 if state.exited {
                     return Some(TurnStartResult::Declined {
-                        reason: "Pi exited before the turn started".into(),
+                        reason: self.says("exited before the turn started"),
                     });
                 }
                 return Some(TurnStartResult::Unknown {
-                    reason: "Pi idle check did not complete".into(),
+                    reason: self.says("idle check did not complete"),
                 });
             }
         }
@@ -104,12 +107,12 @@ impl PiSession {
     pub(super) async fn apply_config(&self, settings: &TurnSettings) -> Result<(), EngineError> {
         if settings.runtime_mode != self.runtime_mode {
             return Err(EngineError::Unsupported(
-                "Pi runtime mode changes require a new session".into(),
+                self.says("runtime mode changes require a new session"),
             ));
         }
         if self.shared.lock().await.exited {
             return Err(EngineError::Transport(
-                "Pi exited; the session is over".into(),
+                self.says("exited; the session is over"),
             ));
         }
         let slug = &settings.model_selection.model;
@@ -117,12 +120,12 @@ impl PiSession {
             .client
             .call(json!({"type":"get_state"}))
             .await
-            .map_err(err)?;
+            .map_err(|error| self.err(error))?;
         {
             let mut state = self.shared.lock().await;
             if changed_session(&state, &live) {
-                let process = state.exit(
-                    "Pi session file changed; cannot safely resume this session",
+                let process = state.exit_saying(
+                    "session file changed; cannot safely resume this session",
                     &self.events,
                 );
                 drop(state);
@@ -130,7 +133,7 @@ impl PiSession {
                     process.lock().await.kill_group();
                 }
                 return Err(EngineError::Transport(
-                    "Pi session file changed; cannot safely resume this session".into(),
+                    self.says("session file changed; cannot safely resume this session"),
                 ));
             }
         }
@@ -141,7 +144,7 @@ impl PiSession {
                 .client
                 .call(json!({"type":"get_available_models"}))
                 .await
-                .map_err(err)?;
+                .map_err(|error| self.err(error))?;
             let found = inventory
                 .get("models")
                 .and_then(Value::as_array)
@@ -161,7 +164,8 @@ impl PiSession {
                     })
                     .ok_or_else(|| {
                         EngineError::Transport(format!(
-                            "Pi model '{slug}' must use provider/model format"
+                            "{} model '{slug}' must use provider/model format",
+                            self.profile.name()
                         ))
                     })?,
             )
@@ -173,10 +177,18 @@ impl PiSession {
             .as_ref()
             .is_some_and(|(provider, id)| current_model != Some((provider.as_str(), id.as_str())));
         let reported_model = if model_changed && let Some((provider, id)) = selected {
+            // Unscoped, the switch also becomes the person's default model for every new session.
+            let mut request = json!({"type":"set_model","provider":provider,"modelId":id});
+            if self.profile == PiProfile::Omo {
+                if !self.host_capabilities.contains(MODEL_SCOPE) {
+                    return Err(model_scope_missing(self.profile.name()));
+                }
+                request["scope"] = json!("session");
+            }
             self.client
-                .call(json!({"type":"set_model","provider":provider,"modelId":id}))
+                .call(request)
                 .await
-                .map_err(err)?
+                .map_err(|error| self.err(error))?
         } else {
             live["model"].clone()
         };
@@ -204,10 +216,14 @@ impl PiSession {
             && (model_changed
                 || live.get("thinkingLevel").and_then(Value::as_str) != Some(level.as_str()))
         {
+            let mut request = json!({"type":"set_thinking_level","level":level});
+            if self.profile == PiProfile::Omo {
+                request["scope"] = json!("turn");
+            }
             self.client
-                .call(json!({"type":"set_thinking_level","level":level}))
+                .call(request)
                 .await
-                .map_err(err)?;
+                .map_err(|error| self.err(error))?;
         }
         let tier = settings
             .model_selection
@@ -218,25 +234,6 @@ impl PiSession {
                 ProviderOptionSelectionValue::Text(v) if v != "default" => Some(v.clone()),
                 _ => None,
             });
-        let mut applied_tier = self.service_tier.lock().await;
-        if tier != *applied_tier {
-            let command = format!("/goat-service-tier {}", tier.as_deref().unwrap_or(""));
-            let response = self
-                .client
-                .call(json!({"type":"prompt","message":command.trim_end()}))
-                .await
-                .map_err(err)?;
-            if response
-                .get("disposition")
-                .and_then(Value::as_str)
-                .is_some_and(|v| v != "handled")
-            {
-                return Err(EngineError::Transport(
-                    "Pi extension did not apply the service tier".into(),
-                ));
-            }
-            *applied_tier = tier;
-        }
-        Ok(())
+        self.apply_service_tier(tier, model_changed).await
     }
 }

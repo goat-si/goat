@@ -9,7 +9,7 @@ import { agentBrowserPolicy, installAgentBrowserPolicy, resetAgentBrowserPolicyF
 import { checkAgentEgressUrl } from "../preview/automation/egressGuard.ts";
 
 /** The agent browser policy every request carries (Track 6A-2): access on, nothing blocked. */
-const OPEN_POLICY = { generation: 0, agentAccess: true, blockedBrowserHosts: [] };
+const OPEN_POLICY = { generation: 0, agentAccess: true, blockedBrowserHosts: [], captureRedaction: "all" as const };
 
 const EPOCH = "0123456789abcdef0123456789abcdef";
 const CREDENTIAL = "C".repeat(43);
@@ -145,7 +145,7 @@ test("only a packaged macOS app advertises the guide capability", () => {
     const h = harness(fakePort(), undefined, packagedGuideAvailable(platform, packaged));
     const socket = h.attach();
     const attach = socket.sent.find((f) => f.type === "desktop_screen_attach")!;
-    assert.deepEqual(attach.capabilities, expected ? ["blocked_browser_hosts", "permission_guide"] : ["blocked_browser_hosts"]);
+    assert.deepEqual(attach.capabilities, expected ? ["blocked_browser_hosts", "browser_capture_redaction", "permission_guide"] : ["blocked_browser_hosts", "browser_capture_redaction"]);
     h.relay.stop();
   }
 });
@@ -237,7 +237,7 @@ test("attaches with the credential, epoch and version over the UI token header (
   const attach = socket.sent[1]!;
   assert.deepEqual(
     { ...attach, reqId: undefined },
-    { type: "desktop_screen_attach", reqId: undefined, version: 2, epoch: EPOCH, relayCredential: CREDENTIAL, machine: "mac", capabilities: ["blocked_browser_hosts"] },
+    { type: "desktop_screen_attach", reqId: undefined, version: 2, epoch: EPOCH, relayCredential: CREDENTIAL, machine: "mac", capabilities: ["blocked_browser_hosts", "browser_capture_redaction"] },
   );
   assert.equal(h.relay.attached, false);
   socket.receive({ type: "command_result", reqId: attach["reqId"], ok: true });
@@ -789,7 +789,7 @@ test("6A-4: ScreenRelay refuses the removed list_popups and adopt_popup ops with
 test("Track 6A-2: a request without a valid browser policy is refused and never replaces the installed one", async () => {
   const h = harness(fakePort());
   const socket = h.attach();
-  const blocked = { generation: 5, agentAccess: true, blockedBrowserHosts: ["example.com"] };
+  const blocked = { generation: 5, agentAccess: true, blockedBrowserHosts: ["example.com"], captureRedaction: "all" as const };
   socket.receive({ type: "screen_tab_request", browserPolicy: blocked, id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
   await settle();
   const missing = `${EPOCH}.host0123456789abcdef-1:2`;

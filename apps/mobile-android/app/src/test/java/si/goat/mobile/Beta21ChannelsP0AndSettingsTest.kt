@@ -633,8 +633,9 @@ class Beta21ChannelsP0AndSettingsTest {
         }
         awaitText(ui, "Connect Slack")
         ui.click("Connect Slack")
-        // The fake bridge has no field for the computer's message, so the client's own refusal text shows.
-        awaitText(ui, "Host rejected 'bot_channel'")
+        // The fake bridge has no field for the computer's message, so the client's own refusal text shows, without the method name.
+        awaitText(ui, "The host couldn't complete this request.")
+        assertFalse(ui.has("bot_channel"))
         assertEquals("slack", channelRequests(bridge).last { it.getString("op") == "start_oauth" }.getString("platform"))
         assertFalse(ui.has("connected."))
     }

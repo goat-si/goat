@@ -86,6 +86,15 @@ fn posix_folders_cover_the_version_managers_and_their_variables() {
     ] {
         assert!(mac.contains(&expected), "{expected:?}: {mac:?}");
     }
+    // The CLI inside the OmO app, after every folder a person installs CLIs into. The build this CPU runs first.
+    let bundled = if cfg!(target_arch = "x86_64") {
+        ["darwin-x64", "darwin-arm64"]
+    } else {
+        ["darwin-arm64", "darwin-x64"]
+    }
+    .map(|cpu| Path::new("/Applications/OmO.app/Contents/Resources/omo-runtime").join(cpu));
+    assert!(mac.ends_with(&bundled), "{mac:?}");
+    assert!(!dirs.iter().any(|dir| bundled.contains(dir)), "{dirs:?}");
 
     let moved = |name: &str| match name {
         "VOLTA_HOME" => Some(OsString::from("/opt/volta")),

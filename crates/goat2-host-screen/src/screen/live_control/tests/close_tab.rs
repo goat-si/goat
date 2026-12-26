@@ -73,6 +73,7 @@ fn refused(reason: ScreenTabRefusalReason) -> TabSend {
     TabSend::Answered(ScreenTabOutcome::Refused {
         reason,
         receipt: None,
+        diagnostic: None,
     })
 }
 
@@ -491,6 +492,7 @@ impl crate::screen::browser_policy::BrowserPolicySource for SwitchedPolicy {
             agent_access: !self.0.load(Ordering::SeqCst),
             skill_disabled: false,
             blocked_hosts: Vec::new(),
+            capture_redaction: Default::default(),
         }
     }
 }
@@ -641,6 +643,7 @@ fn desktop_without_the_tab() -> (
         Some(ScreenTabOutcome::Refused {
             reason: ScreenTabRefusalReason::TabClosed,
             receipt: None,
+            diagnostic: None,
         })
     });
     assert!(relay.event_with_controller(

@@ -502,115 +502,24 @@ private struct ThreadZoomableImage: View {
     let isCurrentPage: Bool
     @Binding var zoomed: Bool
     var onLoaded: () -> Void = {}
-    @State private var zoomState = ThreadMediaZoomState()
-    @State private var baseScale: CGFloat = ThreadMediaZoomState.minScale
-    @State private var basePan: CGSize = .zero
-    @State private var isPinching = false
-    @State private var isPanning = false
-    @GestureState private var isPinchActive = false
-    @GestureState private var isDragActive = false
 
     var body: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        GeometryReader { geo in
-            let viewportSize = geo.size
-            AsyncImage(url: url) { phase in
-                if case .success(let loaded) = phase {
+        AsyncImage(url: url) { phase in
+            if case .success(let loaded) = phase {
+                ThreadZoomableContent(isCurrentPage: isCurrentPage, zoomed: $zoomed) {
                     loaded.resizable().scaledToFit()
-                        .scaleEffect(zoomState.scale)
-                        .offset(zoomState.panOffset)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .contentShape(Rectangle())
-                        .gesture(
-                            MagnifyGesture()
-                                .updating($isPinchActive) { _, active, _ in active = true }
-                                .onChanged { value in
-                                    if !isPinching {
-                                        isPinching = true
-                                        baseScale = zoomState.scale
-                                    }
-                                    zoomState.applyMagnification(
-                                        value.magnification,
-                                        baseScale: baseScale,
-                                        viewportSize: viewportSize
-                                    )
-                                    zoomed = zoomState.isZoomed
-                                }
-                                .onEnded { _ in
-                                    isPinching = false
-                                    baseScale = zoomState.scale
-                                    basePan = zoomState.panOffset
-                                    if !zoomState.isZoomed {
-                                        withAnimation(.snappy) { zoomState.reset() }
-                                    }
-                                    zoomed = zoomState.isZoomed
-                                }
-                        )
-                        .simultaneousGesture(
-                            DragGesture(minimumDistance: 8)
-                                .updating($isDragActive) { _, active, _ in active = true }
-                                .onChanged { value in
-                                    guard zoomState.isZoomed else { return }
-                                    if !isPanning {
-                                        isPanning = true
-                                        basePan = zoomState.panOffset
-                                    }
-                                    zoomState.applyPan(
-                                        translation: value.translation,
-                                        baseOffset: basePan,
-                                        viewportSize: viewportSize
-                                    )
-                                }
-                                .onEnded { _ in
-                                    if isPanning {
-                                        isPanning = false
-                                        basePan = zoomState.panOffset
-                                    }
-                                },
-                            including: MediaViewerPan.imagePanMask(isZoomed: zoomState.isZoomed)
-                        )
-                        .onTapGesture(count: 2) {
-                            withAnimation(.snappy) {
-                                zoomState.toggleDoubleTap()
-                                baseScale = zoomState.scale
-                                basePan = zoomState.panOffset
-                                zoomed = zoomState.isZoomed
-                            }
-                        }
-                        .onAppear(perform: onLoaded)
-                        .accessibilityLabel(title.isEmpty ? MediaL10n.defaultMediaTitle(isVideo: false, locale: effectiveLocale) : title)
-                } else if case .failure = phase {
-                    Text(MediaL10n.imageUnavailable(locale: effectiveLocale))
-                        .foregroundStyle(.white.opacity(0.7))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ProgressView()
-                        .tint(.white)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-            }
-            .onChange(of: isCurrentPage) { _, active in
-                if !active {
-                    zoomState.reset()
-                    baseScale = ThreadMediaZoomState.minScale
-                    basePan = .zero
-                    isPinching = false
-                    isPanning = false
-                }
-            }
-            .onChange(of: isPinchActive) { _, active in
-                guard !active && isPinching else { return }
-                isPinching = false
-                baseScale = zoomState.scale
-                if !zoomState.isZoomed {
-                    withAnimation(.snappy) { zoomState.reset() }
-                }
-                zoomed = zoomState.isZoomed
-            }
-            .onChange(of: isDragActive) { _, active in
-                guard !active && isPanning else { return }
-                isPanning = false
-                basePan = zoomState.panOffset
+                .onAppear(perform: onLoaded)
+                .accessibilityLabel(title.isEmpty ? MediaL10n.defaultMediaTitle(isVideo: false, locale: effectiveLocale) : title)
+            } else if case .failure = phase {
+                Text(MediaL10n.imageUnavailable(locale: effectiveLocale))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ProgressView()
+                    .tint(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }

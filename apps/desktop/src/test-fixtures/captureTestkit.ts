@@ -18,6 +18,8 @@ export interface FakeFrame {
   readonly frameId: string;
   readonly parentId?: string;
   readonly url?: string;
+  /** window.origin of its document, as collect() reports it. */
+  readonly origin?: string;
   /** The flattened session the frame lives in; undefined = the tab's own session. */
   readonly sessionId?: string;
   readonly fields?: ReadonlyArray<FakeField>;
@@ -108,6 +110,7 @@ export const makeFakeCdp = (page: {
           texts: texts.map((text, index) => ({ index, text })),
           used: texts.reduce((sum, text) => sum + Buffer.byteLength(text), 0),
           overflow: false,
+          ...(frame.origin !== undefined ? { origin: frame.origin } : {}),
         };
       }
       case "verify": {

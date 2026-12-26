@@ -79,6 +79,7 @@
     <string name="a8_media_delete_message">이 작업은 되돌릴 수 없어요.</string>
     <string name="a8_media_delete">삭제</string>
     <string name="a8_media_close">닫기</string>
+    <string name="a8_media_open_full_screen">전체 화면으로 보기</string>
     <string name="a8_media_info">정보</string>
     <string name="a8_media_before">이전</string>
     <string name="a8_media_after">이후</string>

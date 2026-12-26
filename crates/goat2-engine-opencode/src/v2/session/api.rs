@@ -275,6 +275,37 @@ impl Api {
         .map(drop)
     }
 
+    /// `session.fork({sessionID, before})` -> `data`, the new session. `before` is the first message left out.
+    pub(crate) async fn session_fork(
+        &self,
+        id: &str,
+        before: Option<&str>,
+    ) -> Result<Value, ApiError> {
+        let body = before.map_or_else(|| json!({}), |before| json!({ "before": before }));
+        let request = Request::post(Self::session_path(id, "/fork")).json(body);
+        self.run(Op {
+            request,
+            success: 200,
+            declared: D_404,
+            empty: false,
+        })
+        .await
+        .map(data)
+    }
+
+    /// `session.remove({sessionID})`.
+    pub(crate) async fn session_remove(&self, id: &str) -> Result<(), ApiError> {
+        let request = Request::delete(Self::session_path(id, ""));
+        self.run(Op {
+            request,
+            success: 204,
+            declared: D_404,
+            empty: true,
+        })
+        .await
+        .map(drop)
+    }
+
     /// `session.switchModel({sessionID, model})`.
     pub(crate) async fn session_switch_model(
         &self,

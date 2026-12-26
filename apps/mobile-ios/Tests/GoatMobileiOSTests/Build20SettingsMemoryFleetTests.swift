@@ -298,6 +298,7 @@ final class Build20SettingsMemoryFleetTests: XCTestCase {
             "finalConfirm": true,
             "enableAgentBrowserAccess": false,
             "blockedBrowserHosts": ["bank.example", "corp.internal"],
+            "browserCaptureRedaction": "off",
             "computerUseEnabled": true,
             "cuaStrictInputGuards": true,
             "agentToolListing": "full",
@@ -361,6 +362,7 @@ final class Build20SettingsMemoryFleetTests: XCTestCase {
         await model.load()
 
         XCTAssertEqual(model.blockedBrowserHosts, ["bank.example", "corp.internal"])
+        XCTAssertEqual(model.captureRedactionValueLabel, GoatL10n.sourceText("Off"))
         XCTAssertEqual(model.uniformFinalConfirm, true)
         XCTAssertEqual(model.uniformEnableAgentBrowserAccess, false)
         XCTAssertEqual(model.strictInputGuardsDisplay, .on)

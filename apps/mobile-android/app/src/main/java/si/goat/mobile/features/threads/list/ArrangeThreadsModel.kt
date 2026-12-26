@@ -103,6 +103,56 @@ internal fun pinnedThreadOrder(metadataByThreadId: Map<String, ThreadListItemMet
         .thenBy { it.id }
         .thenBy { it.environmentId }
 
+/**
+ * What Move up and Move down of a pinned row plan from: the pinned rows as the list shows them (every shown machine),
+ * the key of every pinned thread, also those the list does not show, and the threads this phone may write a key for.
+ */
+internal data class PinnedRowMove(
+    val shown: List<ThreadSummary>,
+    val keysById: Map<String, String?>,
+    val movableIds: Set<String>,
+)
+
+/** The pinned rows of the list's [entries], in their order, for a move from the row menu. */
+internal fun pinnedRowMove(
+    entries: List<ThreadListV2Entry>,
+    allThreads: List<ThreadSummary>,
+    metadataByThreadId: Map<String, ThreadListItemMetadata>,
+    access: ThreadHostAccessSnapshot,
+): PinnedRowMove {
+    val shown = entries.filterIsInstance<ThreadListV2Entry.ThreadRow>().filter { it.isPinned && !it.isSnoozed }.map { it.thread }
+    return PinnedRowMove(
+        shown = shown,
+        keysById = allThreads.filter { it.isPinned }.associate { it.id to metadataByThreadId[it.id]?.pinOrderKey },
+        movableIds = shown.filter { thread ->
+            val metadata = metadataByThreadId[thread.id]
+            metadata?.pinReorderSupported != false &&
+                metadata?.withHostAccess(access.accessFor(thread.environmentId))?.canOperate != false
+        }.mapTo(HashSet()) { it.id },
+    )
+}
+
+/**
+ * The keys to write so that [movedId] trades places with its shown neighbour, as the Arrange sheet plans a drag; null
+ * when [movedId] is not a shown pinned row, empty when it is already at that end.
+ */
+internal fun planPinnedRowMove(movedId: String, up: Boolean, move: PinnedRowMove): List<Pair<String, String>>? {
+    val ids = move.shown.map { it.id }
+    val from = ids.indexOf(movedId)
+    if (from < 0) return null
+    val to = if (up) from - 1 else from + 1
+    if (to !in ids.indices) return emptyList()
+    val order = ids.toMutableList().apply { add(to, removeAt(from)) }
+    return PinOrderKeys.plan(movedId, order, move.keysById)
+}
+
+/** A live host moves a pinned thread with `reorder_pinned_thread`, because pinning a pinned thread changes nothing there. */
+internal suspend fun writePinOrderKey(client: ThreadsListActionsClient, thread: ThreadSummary, orderKey: String): CoreActionResult {
+    val rpc = client as? LiveViewHostRpc ?: return client.pinThread(thread.id, orderKey)
+    val params = JSONObject().put("threadId", rawThreadIdOf(thread.id)).put("orderKey", orderKey)
+    return rpc.sendThreadCommand(thread.environmentId.ifBlank { null }, "reorder_pinned_thread", params)
+}
+
 /** The rows of the Arrange threads sheet. */
 internal data class ArrangeThreadsRows(
     val pinned: List<ThreadSummary> = emptyList(),
@@ -114,8 +164,8 @@ internal data class ArrangeThreadsRows(
 
 /**
  * The pinned threads of every machine in list order, and the threads that can be pinned (iOS `ArrangeThreadsModel`).
- * Threads relayed from another machine stay out (RN `ThreadArrangementSheet.tsx:198`), and snoozed and settled ones
- * are placed by their shelf.
+ * Threads relayed from another machine stay out (RN `ThreadArrangementSheet.tsx:198`), and snoozed ones and settled
+ * unpinned ones are placed by their shelf. A settled pinned thread stays in Pinned, as the list shows it.
  */
 internal fun arrangeThreadsRows(
     threads: List<ThreadSummary>,
@@ -130,7 +180,7 @@ internal fun arrangeThreadsRows(
         val metadata = metadataByThreadId[thread.id]
         !thread.isArchived && thread.id !in hidden && metadata?.isRemoteMachine != true && metadata?.isSideChat != true &&
             (showBotThreads || metadata?.isBotSession != true) && !isSubagentExcludedFromThreadsList(metadata) &&
-            !isThreadSnoozed(thread, metadata, nowEpochMs) && !isThreadSettled(thread, metadata)
+            !isThreadSnoozed(thread, metadata, nowEpochMs) && (thread.isPinned || !isThreadSettled(thread, metadata))
     }
     fun canOperate(thread: ThreadSummary) =
         metadataByThreadId[thread.id]?.withHostAccess(access.accessFor(thread.environmentId))?.canOperate != false
@@ -191,7 +241,7 @@ internal class ArrangeThreadsModel(
         run {
             for ((id, key) in writes) {
                 val thread = threadsById[id] ?: continue
-                val result = writeOrderKey(thread, key)
+                val result = writePinOrderKey(client, thread, key)
                 if (result != CoreActionResult.Accepted) return@run result
                 _state.update { it.copy(writtenKeys = it.writtenKeys + (id to key)) }
             }
@@ -236,12 +286,5 @@ internal class ArrangeThreadsModel(
                 }
             }
         }
-    }
-
-    /** A live host moves a pinned thread with `reorder_pinned_thread`, because pinning a pinned thread changes nothing there. */
-    private suspend fun writeOrderKey(thread: ThreadSummary, orderKey: String): CoreActionResult {
-        val rpc = client as? LiveViewHostRpc ?: return client.pinThread(thread.id, orderKey)
-        val params = JSONObject().put("threadId", rawThreadIdOf(thread.id)).put("orderKey", orderKey)
-        return rpc.sendThreadCommand(thread.environmentId.ifBlank { null }, "reorder_pinned_thread", params)
     }
 }

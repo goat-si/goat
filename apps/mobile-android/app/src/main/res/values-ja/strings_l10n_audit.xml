@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="l10n_capsule_open_agents">このターンのエージェントを開く</string>
+    <string name="l10n_capsule_force_stop">強制停止</string>
+    <string name="l10n_capsule_force_stop_title">エージェントを強制停止しますか？</string>
+    <string name="l10n_capsule_force_stop_message">停止に応答していません。強制停止するとターンが終了し、エージェントのプロセスが終了します。作業中の他のスレッドが共有しているプロセスは残ります。</string>
+    <string name="l10n_wt_setting_up">ワークツリーをセットアップ中…</string>
+    <string name="l10n_wt_setup_script">セットアップスクリプト</string>
+    <string name="l10n_wt_cancelled">ワークツリーのセットアップをキャンセルしました</string>
+    <string name="l10n_wt_failed">ワークツリーのセットアップに失敗しました</string>
+    <string name="l10n_wt_script_failed">セットアップスクリプトが失敗しました</string>
+    <string name="l10n_wt_ready">ワークツリーの準備完了</string>
+    <string name="l10n_wt_ready_script_failed">ワークツリーは準備完了、セットアップスクリプトは失敗</string>
+    <string name="l10n_wt_title">ワークツリーのセットアップ</string>
+    <string name="l10n_wt_details_a11y">ワークツリーのセットアップの詳細</string>
+    <string name="l10n_wt_details">詳細</string>
+    <string name="l10n_wt_background_a11y">バックグラウンドのセットアップを実行中です: %1$s。進行状況を表示します。</string>
+    <string name="l10n_wt_background">バックグラウンドのセットアップ</string>
+    <string name="l10n_wt_show_details_a11y">%1$s。セットアップの詳細を表示します。</string>
+    <string name="l10n_wt_cancel_setup">セットアップをキャンセル</string>
+    <string name="l10n_wt_work_locally">ローカルで作業</string>
+    <string name="l10n_wt_output_a11y">セットアップスクリプトの出力</string>
+    <string name="l10n_wt_stage_fetch">ベースブランチを取得</string>
+    <string name="l10n_wt_stage_checkout">ファイルをチェックアウト</string>
+    <string name="l10n_wt_stage_submodules">サブモジュールを初期化</string>
+    <string name="l10n_wt_stage_setup_script">セットアップスクリプトを実行</string>
+    <string name="l10n_wt_stage_agent">エージェントを開始</string>
+    <string name="l10n_wt_stage_a11y">%1$s、%2$s</string>
+    <string name="l10n_wt_status_pending">待機</string>
+    <string name="l10n_wt_status_running">実行中</string>
+    <string name="l10n_wt_status_done">完了</string>
+    <string name="l10n_wt_status_skipped">スキップ</string>
+    <string name="l10n_wt_status_warning">警告</string>
+    <string name="l10n_wt_status_failed">失敗</string>
+    <string name="l10n_ts_settings_title">スレッドの設定</string>
+    <string name="l10n_ts_model">モデル: %1$s</string>
+    <string name="l10n_ts_model_default">デフォルト</string>
+    <string name="l10n_ts_change_model">モデルを変更</string>
+    <string name="l10n_ts_fork">スレッドをフォーク</string>
+    <string name="l10n_ts_fork_failed">スレッドをフォークできませんでした。</string>
+    <string name="l10n_ts_clear_session">セッションをクリア</string>
+    <string name="l10n_ts_clear_failed">セッションをクリアできませんでした。</string>
+    <string name="l10n_ts_model_failed">モデルの選択を更新できませんでした。</string>
+    <string name="l10n_ts_queued_title">待機中のメッセージ</string>
+    <string name="l10n_ts_queued_empty">このスレッドに待機中のメッセージはありません。</string>
+    <string name="l10n_ts_background_empty">このスレッドで実行中のバックグラウンド作業はありません。</string>
+    <string name="l10n_ts_stop">停止</string>
+    <string name="l10n_ca_approval_from">%1$sからの承認リクエスト</string>
+    <string name="l10n_ca_waiting_on_you">あなたの対応待ち: %1$s</string>
+    <string name="l10n_ca_open_worker">ワーカーを開く</string>
+    <string name="l10n_ca_subagent">サブエージェント</string>
+    <string name="l10n_ca_send_failed">応答を送信できませんでした。</string>
+    <string name="l10n_bio_approve_request">リクエストを承認</string>
+    <string name="l10n_bio_approve_request_subtitle">このホストのリクエストを承認するには認証してください。</string>
+    <string name="l10n_bio_approve_action">操作を承認</string>
+    <string-array name="l10n_capsule_status_text">
+        <item>作業中 {0}</item>
+        <item>停止に応答なし</item>
+        <item>停止中…</item>
+        <item>停止中...</item>
+        <item>強制停止中...</item>
+        <item>強制停止</item>
+        <item>エージェントを強制停止</item>
+        <item>停止</item>
+        <item>バックグラウンド作業を停止</item>
+        <item>実行中 · {0}</item>
+        <item>待機中 · {0}</item>
+        <item>{0*}を実行中</item>
+        <item>{0*}を待機中</item>
+        <item>{0*}を実行中</item>
+        <item>{0*}を待機中</item>
+        <item>{0*}と{1*}</item>
+        <item>{0*}、{1*}</item>
+        <item>サブエージェント</item>
+        <item>コマンド</item>
+        <item>モニター</item>
+        <item>バックグラウンドタスク</item>
+        <item>サブエージェント{0#}件</item>
+        <item>サブエージェント{0#}件</item>
+        <item>コマンド{0#}件</item>
+        <item>コマンド{0#}件</item>
+        <item>モニター{0#}件</item>
+        <item>モニター{0#}件</item>
+        <item>バックグラウンドタスク{0#}件</item>
+        <item>バックグラウンドタスク{0#}件</item>
+        <item>{0#}件完了</item>
+        <item>エージェント{1#}件中{0#}件が作業中</item>
+        <item>エージェント{1#}件中{0#}件が作業中</item>
+        <item>エージェント{0#}件完了</item>
+        <item>エージェント{0#}件完了</item>
+    </string-array>
+    <string-array name="l10n_capsule_stop_text">
+        <item>バックグラウンド作業を停止できませんでした</item>
+        <item>エージェントを強制停止できませんでした</item>
+        <item>もう一度お試しください。</item>
+        <item>{1#}件中{0#}件を停止しました。停止できなかったもの: {2*}</item>
+        <item>停止できませんでした: {0*}</item>
+        <item>{0*}; {1*}</item>
+        <item>{0*}: {1}</item>
+        <item>このスレッド</item>
+    </string-array>
+    <string-array name="l10n_bot_approval_text">
+        <item>コマンドを実行</item>
+        <item>ファイルを読む</item>
+        <item>ファイルを変更</item>
+        <item>アプリへのアクセス</item>
+        <item>アプリの権限</item>
+        <item>サインイン</item>
+        <item>コンピューター操作を再開</item>
+        <item>権限が必要</item>
+        <item>コンピューター操作</item>
+        <item>今回のみ許可</item>
+        <item>セッションを許可</item>
+        <item>このセッションでは常に許可</item>
+        <item>拒否</item>
+        <item>サインインが必要</item>
+        <item>続行</item>
+        <item>キャンセル</item>
+        <item>コンピューター操作を一時停止中</item>
+        <item>再開</item>
+        <item>一時停止のまま</item>
+        <item>コンピューター操作の権限</item>
+        <item>もう一度確認</item>
+        <item>今はしない</item>
+        <item>コンピューター操作の承認</item>
+        <item>承認が必要</item>
+        <item>スレッドの更新を待っています…</item>
+        <item>このリクエストはもう受け付けていません</item>
+        <item>別のデバイスで回答されたか、エージェントが閉じた可能性があります。ここで行う操作はありません。</item>
+        <item>生体認証による承認をキャンセルしました。</item>
+        <item>不明または処理済みの承認 {0} は処理できません。</item>
+        <item>認証が完了する前に承認 {0} が変更されたか、処理済みになりました。</item>
+        <item>承認するには認証してください: {0*}</item>
+        <item>指示</item>
+        <item>承認</item>
+        <item>閉じる</item>
+        <item>承認済み</item>
+        <item>却下済み</item>
+        <item>期限切れ</item>
+        <item>レビュー待ち</item>
+        <item>提案を処理できませんでした: {0}</item>
+    </string-array>
+</resources>

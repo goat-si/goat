@@ -330,6 +330,7 @@ pub fn provider_starting_label(driver: Option<&str>, display_name: Option<&str>)
         "fx" => Some("fx"),
         "muse" => Some("Muse Code"),
         "pi" => Some("Pi"),
+        "omo" => Some("OmO"),
         "opencode" => Some("OpenCode"),
         "acpRegistry" => display_name.and_then(trim_non_empty),
         _ => None,

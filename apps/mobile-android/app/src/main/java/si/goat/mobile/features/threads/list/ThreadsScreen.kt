@@ -483,7 +483,10 @@ fun ThreadsScreen(
                 // The image cache knows a face by its loader, so one loader per bot outlives the rows.
                 val avatarLoaders = remember(coreClient) { HashMap<Pair<String, String?>, suspend (String) -> ByteArray?>() }
                 LaunchedEffect(scrollToTopNonce) { if (scrollToTopNonce > 0) listState.animateScrollToItem(0) }
-                val botsFoldExpanded = (state.listItems.firstOrNull() as? ThreadListV2Entry.BotsFoldHeader)?.expanded == true
+                // Pinned rows stand above the bots fold, so the fold header is not always the first entry.
+                val botsFoldExpanded = remember(state.listItems) {
+                    state.listItems.firstNotNullOfOrNull { it as? ThreadListV2Entry.BotsFoldHeader }?.expanded == true
+                }
                 val listScopeKey = remember(
                     state.selectedMachineId, state.selectedProjectKey, state.searchQuery,
                     state.workingShelfExpanded, state.snoozedShelfExpanded, state.settledShelfExpanded, botsFoldExpanded,
@@ -586,6 +589,10 @@ fun ThreadsScreen(
                                             { url -> coreClient.goatBotFull(bot.id, bot.rosterEnvironmentId).loadAvatarImage(url) }
                                         }
                                     },
+                                )
+
+                                is ThreadListV2Entry.PinnedHeader -> GoatListSectionHeader(
+                                    label = stringResource(R.string.threads_pinned),
                                 )
 
                                 is ThreadListV2Entry.PriorityHeader -> ThreadListV2PriorityHeader(

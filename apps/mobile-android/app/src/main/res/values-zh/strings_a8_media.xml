@@ -79,6 +79,7 @@
     <string name="a8_media_delete_message">此操作无法撤销。</string>
     <string name="a8_media_delete">删除</string>
     <string name="a8_media_close">关闭</string>
+    <string name="a8_media_open_full_screen">全屏打开</string>
     <string name="a8_media_info">信息</string>
     <string name="a8_media_before">之前</string>
     <string name="a8_media_after">之后</string>

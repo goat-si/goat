@@ -152,7 +152,7 @@ test("R3-P1-1: history('back') to entry 4 with new loaderId L3 and bfcache L1 re
   );
   assert.deepEqual(
     await serveRequest(port, reqId(7), { op: "screenshot", tabRef: ref }, 60_000, () => 0),
-    { kind: "refused", reason: "redaction_refused" },
+    { kind: "refused", reason: "redaction_refused", diagnostic: { rule: "secret_fill_fence", category: "sensitive_field", phase: "prepare", elementRole: "field", frameKind: "none" } },
   );
   const matchBlocked = await port.matchElementValue!(ref, 44, "654321");
   assert.equal("kind" in matchBlocked && matchBlocked.reason, "redaction_refused");
@@ -474,7 +474,7 @@ test("R4-P1-1: same-doc history entry (L1, e4 -> L1, e5 -> L2, e6 -> L3, e5) re-
   );
   assert.deepEqual(
     await serveRequest(port, reqId(48), { op: "screenshot", tabRef: ref }, 60_000, () => 0),
-    { kind: "refused", reason: "redaction_refused" },
+    { kind: "refused", reason: "redaction_refused", diagnostic: { rule: "secret_fill_fence", category: "sensitive_field", phase: "prepare", elementRole: "field", frameKind: "none" } },
   );
   const matchBlocked = await port.matchElementValue!(ref, 70, "987");
   assert.equal("kind" in matchBlocked && matchBlocked.reason, "redaction_refused");
@@ -487,7 +487,7 @@ test("R4-P1-1: same-doc history entry (L1, e4 -> L1, e5 -> L2, e6 -> L3, e5) re-
   );
   assert.deepEqual(
     await serveRequest(port, reqId(52), { op: "screenshot", tabRef: ref }, 60_000, () => 0),
-    { kind: "refused", reason: "redaction_refused" },
+    { kind: "refused", reason: "redaction_refused", diagnostic: { rule: "secret_fill_fence", category: "sensitive_field", phase: "prepare", elementRole: "field", frameKind: "none" } },
   );
   // Leaving (L3, e9) to /other2 lifts fence; going back to (L6, e9) re-engages fence!
   assert.equal((await serveRequest(port, reqId(53), { op: "navigate", tabRef: ref, url: "https://shop.example.test/other2" }, 60_000, () => 0)).kind, "ok");

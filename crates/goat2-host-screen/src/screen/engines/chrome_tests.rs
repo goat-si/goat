@@ -738,6 +738,7 @@ async fn review_r1_p1_1_policy_syncs_blocks_claim_without_url_and_detaches_user_
             generation: 1,
             agent_access: true,
             blocked_browser_hosts: vec!["bank.example".to_owned()],
+            capture_redaction: None,
         })
         .await;
 
@@ -813,6 +814,7 @@ async fn review_r1_p1_1_policy_syncs_blocks_claim_without_url_and_detaches_user_
             generation: 2,
             agent_access: true,
             blocked_browser_hosts: vec!["bank.example".to_owned(), "portal.test".to_owned()],
+            capture_redaction: None,
         })
         .await;
     assert!(closed_tabs.lock().expect("lock").contains(&301));
@@ -869,6 +871,7 @@ async fn review_r1_p1_2_external_only_direct_cdp_port_never_launches_headless_on
             generation: 1,
             agent_access: true,
             blocked_browser_hosts: Vec::new(),
+            capture_redaction: None,
         },
     )
     .await;

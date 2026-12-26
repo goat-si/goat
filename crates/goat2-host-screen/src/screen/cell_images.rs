@@ -1,10 +1,12 @@
 //! Which screenshots a finished cell's live result carries.
 //!
-//! Only a completed cell carries images. The ones it names (an imageRef anywhere in the value it
+//! The ones a completed cell names (an imageRef anywhere in the value it
 //! returned, or passed to `screen.emitImage`) are attached in capture order. A completed cell that
 //! names none still gets its latest capture, so a screenshot is not dropped because the cell
 //! returned something else, unless the cell filled a secret, login, card or one-time code. A
-//! failed, stopped or timed-out cell carries none, even when its frame holds a value.
+//! failed, stopped or timed-out cell carries all it had taken: each came back from a finished call, in
+//! the form a completed cell would carry, and a later refusal says nothing about it. It carries none when
+//! it filled a secret.
 //!
 //! Callers use [`select_attached_images`] so every dropped capture is explicitly accounted for
 //! (`dropped_count`, `dropped_image_refs`, `dropped_reason`, and [`AttachedImagesReport::dropped_note`])
@@ -24,7 +26,7 @@ pub enum DroppedImagesReason {
     OtherImagesNamed,
     /// Completed cell filled a secret/login/card/OTP and named no screenshots; all were omitted.
     SecretFillOmitted,
-    /// Cell did not complete (failed, stopped, deadline, or resource_exhausted); all were omitted.
+    /// Cell filled a secret/login/card/OTP and did not complete; all were omitted.
     CellIncomplete,
 }
 
@@ -71,7 +73,7 @@ impl AttachedImagesReport {
                 "because the cell filled a secret and did not explicitly name any screenshot. Pass non-sensitive captures to screen.emitImage(shot), or return the screenshot or observation object (or its `imageRef`) directly."
             }
             DroppedImagesReason::CellIncomplete => {
-                "because the cell did not complete (only completed cells attach screenshots)."
+                "because the cell filled a secret and did not complete. Take the screenshot again in a new cell once the filled page has moved on."
             }
         };
         Some(format!("{prefix} {detail}"))
@@ -92,6 +94,15 @@ pub fn select_attached_images(
         return AttachedImagesReport {
             images: Vec::new(),
             captured_count: 0,
+            dropped_count: 0,
+            dropped_image_refs: Vec::new(),
+            dropped_reason: None,
+        };
+    }
+    if *status != ScreenRunStatus::Completed && !secret_fill {
+        return AttachedImagesReport {
+            images: held,
+            captured_count,
             dropped_count: 0,
             dropped_image_refs: Vec::new(),
             dropped_reason: None,
@@ -311,7 +322,26 @@ mod tests {
     }
 
     #[test]
-    fn failed_stopped_and_secret_cells_stay_closed_and_report_dropped() {
+    fn a_cell_that_ends_early_keeps_the_screenshots_it_had_taken() {
+        for status in [
+            ScreenRunStatus::Failed,
+            ScreenRunStatus::Stopped,
+            ScreenRunStatus::Deadline,
+            ScreenRunStatus::ResourceExhausted,
+        ] {
+            // Three screenshots, then the fourth is refused: the cell throws and returns nothing.
+            let report = select_attached_images(&status, None, None, held(), false);
+            assert_eq!(refs(&report.images), ["a", "b", "c"], "{status:?}");
+            assert_eq!((report.captured_count, report.dropped_count), (3, 0));
+            assert!(report.dropped_note().is_none());
+            // Naming one of them does not take the others away.
+            let report = select_attached_images(&status, None, Some(&json!(["b"])), held(), false);
+            assert_eq!(refs(&report.images), ["a", "b", "c"], "{status:?}");
+        }
+    }
+
+    #[test]
+    fn cells_that_filled_a_secret_stay_closed_and_report_dropped() {
         let returned = json!({"shot": {"imageRef": "a"}});
         for status in [
             ScreenRunStatus::Failed,
@@ -319,13 +349,8 @@ mod tests {
             ScreenRunStatus::Deadline,
             ScreenRunStatus::ResourceExhausted,
         ] {
-            let report = select_attached_images(
-                &status,
-                Some(&returned),
-                Some(&json!(["b"])),
-                held(),
-                false,
-            );
+            let report =
+                select_attached_images(&status, Some(&returned), Some(&json!(["b"])), held(), true);
             assert!(report.images.is_empty(), "{status:?} carries no images");
             assert_eq!(report.dropped_count, 3);
             assert_eq!(report.dropped_image_refs, ["a", "b", "c"]);
@@ -336,7 +361,7 @@ mod tests {
             let note = report.dropped_note().expect("incomplete note");
             assert!(note.contains("3 of 3 captured screenshots were dropped"));
             assert!(note.contains("did not complete"));
-            assert!(attached_images(&status, None, None, held(), false).is_empty());
+            assert!(attached_images(&status, None, None, held(), true).is_empty());
         }
         let secret_report = select_attached_images(
             &ScreenRunStatus::Completed,

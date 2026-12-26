@@ -120,7 +120,8 @@ extension ThreadsViewModel {
         case .fork(let newWorktree):
             await fork(thread, newWorktree: newWorktree, client: client, destinations: destinations, refresh: refresh)
         case .stop:
-            await run(GoatL10n.sourceText("Stop thread"), refresh) { _ = try await client.stopThreadRun(threadID: thread.id) }
+            // A full swipe fires at once, so Stop asks first, as Delete does.
+            stopTarget = thread
         case .settle:
             guard let list else { return }
             guard inFlightActionThreadIDs.insert(thread.id).inserted else { return }
@@ -222,6 +223,13 @@ extension ThreadsViewModel {
         var notice = ThreadsUndoNotice(kind: .deleted, threadID: thread.id, restorePin: false, restoreSnooze: nil)
         notice.receiptEnvironmentID = thread.machineID
         showUndo(notice, generation: generation, sequence: sequence)
+    }
+
+    /// Stops the run of the thread the dialog named, which it clears before this task runs.
+    public func confirmStop(_ thread: ThreadSummary, client: any GoatCoreClientProtocol,
+                            refresh: @escaping @MainActor () async -> Void) async {
+        stopTarget = nil
+        await run(GoatL10n.sourceText("Stop thread"), refresh) { _ = try await client.stopThreadRun(threadID: thread.id) }
     }
 
     /// Restores the thread's newest delete receipt (Web `showThreadDeletedUndoToast`).

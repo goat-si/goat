@@ -113,6 +113,7 @@ fn attach_desktop(
                     ScreenTabOutcome::Refused {
                         reason: ScreenTabRefusalReason::UserInControl,
                         receipt: None,
+                        diagnostic: None,
                     }
                 }
                 (ScreenTabRequest::ListTabs {}, _) => {
@@ -127,6 +128,7 @@ fn attach_desktop(
                 _ => ScreenTabOutcome::Refused {
                     reason: ScreenTabRefusalReason::UnsupportedOp,
                     receipt: None,
+                    diagnostic: None,
                 },
             };
             relay.reply(seq, &id, outcome);

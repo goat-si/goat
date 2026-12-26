@@ -6,11 +6,14 @@ import { after, before, describe, it } from "node:test";
 import { openHeadlessPage, TEST_CHROME, type HeadlessPage } from "./automation/testing/headlessChrome.test.harness.ts";
 import { prepareCaptureRedaction, type CaptureRedaction, type RedactionDebuggee } from "./CaptureRedaction.ts";
 import { changesAreHarmless } from "./captureRedactionDecide.ts";
+import { captureExemption, type CaptureExemption } from "./captureRedactionPolicy.ts";
 import { PreviewCaptureRedactionError } from "./ManagerErrors.ts";
 import { decodePngRgba } from "./pngRedaction.ts";
 
 const KEY = "sk-proj-A1b2C3d4E5f6G7h8I9j0K1l2M3n4";
 const SPIN = "<style>@keyframes spin{to{transform:rotate(1turn)}}#spin{width:40px;height:40px;animation:spin 2s linear infinite}</style><div id=spin></div>";
+
+const SCALED_CANVASES = `<p id=t>0</p><iframe style="width:600px;height:300px;transform:scale(.5);transform-origin:0 0" srcdoc="<canvas id=a width=200 height=100></canvas><canvas id=b width=200 height=100></canvas><p id=fps>0</p><script>let n = 0; (function draw() { n += 1; for (const c of [a, b]) { const x = c.getContext('2d'); x.fillStyle = 'hsl(' + n % 360 + ' 80% 50%)'; x.fillRect(n % 200, 0, 20, 100); c.style.opacity = n % 2 ? '1' : '.9'; } fps.textContent = 'frame ' + n; requestAnimationFrame(draw); })()</script>"></iframe><script>(() => { const at = t; let drawn = 0; (function tick() { at.textContent = ++drawn + " frames"; if (at.isConnected) requestAnimationFrame(tick); })(); })()</script>`;
 
 interface Case {
   readonly name: string;
@@ -18,6 +21,8 @@ interface Case {
   /** What the page does after the first check. Each entry is painted before the next one runs. */
   readonly change: ReadonlyArray<string>;
   readonly filledSecrets?: ReadonlyArray<string>;
+  /** The person's setting shows this page as it is. */
+  readonly exemption?: CaptureExemption;
   /** Runs while the capture is being set up, just before an iframe is shown: the first freeze is about to end. */
   readonly beforeFrame?: string;
   /** Runs after the page was read and before main's decision about it arrives. */
@@ -37,9 +42,27 @@ interface Case {
   readonly beforeChildInstall?: string;
   /** Iframes stay masked, as on the retry after one of them navigated. */
   readonly keepFramesHidden?: boolean;
+  /** Why it is refused, when that is not the check of the masks: the boxes cannot be placed on the picture. */
+  readonly refusedAs?: "mask-failed";
+  readonly inspect?: (redaction: CaptureRedaction, png: Buffer) => void;
 }
 
+/** A blue field on a page without blue: any blue left in the picture is a part of the field that shows. */
+const BLUE_FIELD = "<body style=\"margin:0\"><input type=password value=hunter2hunter2 style=\"position:absolute;left:310px;top:90px;width:200px;height:60px;border:0;background:blue;color:blue\">";
+const SCALED: ReadonlyArray<{ readonly name: string; readonly html: () => string }> = [
+  { name: "half size", html: () => frameOf("transform:scale(.5)", BLUE_FIELD) },
+  { name: "wider than high", html: () => frameOf("transform:scale(1.4,.6)", BLUE_FIELD) },
+  { name: "the scale property", html: () => frameOf("scale:.75;translate:40px 30px", BLUE_FIELD) },
+  { name: "a scaled parent", html: () => "<div style='transform:scale(.7);transform-origin:0 0;padding:30px'>" + frameOf("transform:scale(1.2)", BLUE_FIELD) + "</div>" },
+  { name: "zoom", html: () => frameOf("zoom:.8", BLUE_FIELD) },
+];
+
+/** Every frame is shown as it is, but still read: GOAT filled these values somewhere. */
+const shownAsItIs = (...values: ReadonlyArray<string>): CaptureExemption =>
+  ({ ...captureExemption(() => ({ tab: false, origins: new Set(), values, forgot: false }), () => "off"), everything: () => false });
+
 const PUBLIC: ReadonlyArray<Case> = [
+  { name: "a page the setting shows as it is, with a key that comes before the decision and a field", html: "<input type=password value=hunter2hunter2><p id=t>1</p>", exemption: shownAsItIs("correct-horse-battery"), beforeRead: "t.textContent = '2'", beforeDecision: "t.textContent = '" + KEY + "'", change: ["t.textContent = '3'"], inspect: (redaction) => assert.equal(redaction.hasRects(), false) },
   { name: "text that ticks", html: "<p id=t>1 agent</p>", change: ["t.textContent = '2 agents'", "t.firstChild.data = '3 agents'"] },
   {
     name: "a waitlist form with an email field, a mailto link and a counter",
@@ -75,10 +98,32 @@ const PUBLIC: ReadonlyArray<Case> = [
   { name: "a button that counts down", html: "<input id=e type=submit name=go value='Join (3)'>", change: ["e.value = 'Join (2)'", "e.value = 'Join (1)'"] },
   { name: "a web component that is added", html: "<main id=m></main>", change: ["const c = document.createElement('div'); c.attachShadow({ mode: 'open' }).innerHTML = '<p>New</p>'; m.append(c)"] },
   { name: "a slider that moves while the capture is set up", html: "<input id=r type=range name=limit min=1 max=10 value=1><p id=t>1</p>", beforeDecision: "r.value = 4", change: ["r.value = 5; t.textContent = '5'"] },
+  { name: "text that ticks at every frame from before the capture on", html: "<p id=t>0</p><script>(() => { const at = t; let drawn = 0; (function tick() { at.textContent = 'frame ' + ++drawn; if (at.isConnected) requestAnimationFrame(tick); })(); })()</script>", beforeRead: "void 0", beforeDecision: "void 0", change: ["void 0", "void 0"] },
+  {
+    name: "a scaled iframe of the same site with two canvases and a counter drawn at every frame",
+    html: SCALED_CANVASES,
+    beforeRead: "void 0",
+    beforeDecision: "void 0",
+    change: ["void 0", "void 0"],
+  },
+  { name: "a progress bar that is drawn with its text at every frame", html: "<style>.on{color:green}</style><div id=b style='width:0;height:9px;background:#08f'></div><p id=t>0</p><script>(() => { const at = t, bar = b; let n = 0; (function f() { n += 1; at.textContent = n + '%'; at.className = n % 2 ? 'on' : ''; bar.style.width = (n % 200) + 'px'; if (at.isConnected) requestAnimationFrame(f); })(); })()</script>", beforeRead: "void 0", beforeDecision: "void 0", change: ["void 0", "void 0"] },
+  { name: "text that changes before the page is read and before the decision", html: "<p id=t>1</p>", beforeRead: "t.textContent = '2'", beforeDecision: "t.textContent = '3'", change: ["t.textContent = '4'"] },
   { name: "a moving page with a harmless iframe", html: SPIN + "<iframe srcdoc='<p>map</p>'></iframe><div id=b>box</div>", change: ["b.style.marginLeft = '200px'", "b.style.marginLeft = '400px'"] },
 ];
 
+/** A page that changes text at every frame, from before the capture on. */
+const TICKING = "<output id=clock>0</output><script>(() => { const at = clock; let drawn = 0; (function tick() { at.textContent = 'frame ' + ++drawn; if (at.isConnected) requestAnimationFrame(tick); })(); })()</script>";
+const frameOf = (style: string, inside: string): string => "<iframe id=f style='border:7px solid red;padding:5px;width:600px;height:200px;transform-origin:0 0;" + style + "' srcdoc='" + inside + "'></iframe>";
+
 const SECRET: ReadonlyArray<Case> = [
+  { name: "a value GOAT filled shows up before the decision on a page the setting shows as it is", html: "<p id=t>1</p>", exemption: shownAsItIs("correct-horse-battery"), beforeDecision: "t.textContent = 'you typed correct-horse-battery'", change: ["void 0"], secretAt: "t" },
+  { name: "a password field beside text that ticks at every frame", html: TICKING + "<input type=password value=hunter2hunter2>", beforeRead: "void 0", beforeDecision: "void 0", change: ["void 0"] },
+  { name: "a password field in an iframe beside text that ticks at every frame", html: TICKING + "<iframe srcdoc='<input type=password value=hunter2hunter2>'></iframe>", beforeRead: "void 0", beforeDecision: "void 0", change: ["void 0"] },
+  { name: "a key that shows up in a scaled iframe that ticks", html: SCALED_CANVASES, beforeRead: "void 0", change: ["const p = document.createElement('p'); p.textContent = '" + KEY + "'; document.querySelector('iframe').contentDocument.body.append(p)"] },
+  { name: "a password copied from an iframe that is emptied while another text ticks", html: TICKING + "<p id=t>1</p><iframe id=f srcdoc='<div><input type=password value=zebra-lamp-orbit></div><p>map</p>'></iframe>", beforeChildInstall: "t.textContent = f.contentDocument.querySelector('input').value; f.contentDocument.querySelector('div').remove()", change: ["void 0"] },
+  { name: "a password field in an iframe that is turned", html: frameOf("transform:rotate(12deg)", "<input type=password value=hunter2hunter2>"), change: ["void 0"], refusedAs: "mask-failed" },
+  { name: "an iframe with a password field is mirrored for a moment", html: frameOf("margin-left:0", "<input type=password value=hunter2hunter2>"), change: ["f.style.transformOrigin = '50% 50%'; f.style.transform = 'scaleX(-1)'", "f.style.transform = ''"] },
+  { name: "a password field in an iframe that is mirrored", html: frameOf("transform:scaleX(-1);margin-left:620px", "<input type=password value=hunter2hunter2>"), change: ["void 0"], refusedAs: "mask-failed" },
   { name: "a key appears in text and goes away again", html: "<p id=t>hello</p>", change: ["t.textContent = '" + KEY + "'", "t.textContent = 'hello'"] },
   { name: "a key is added in a row and removed", html: "<ul id=l></ul>", change: ["l.innerHTML = '<li>" + KEY + "</li>'", "l.replaceChildren()"] },
   { name: "two halves of a key are joined by removing what was between them", html: "<p><b>sk-proj-A1b2C3d4</b><i id=m> and </i><b>E5f6G7h8I9j0K1l2</b></p>", change: ["window.gone = m; m.remove()"] },
@@ -153,6 +198,21 @@ const SECRET: ReadonlyArray<Case> = [
   { name: "a dialog in an iframe is emptied and closed, and its password shows up later", html: "<p id=t>1</p><iframe id=f srcdoc='<dialog open><input type=password value=zebra-lamp-orbit></dialog><p>map</p>'></iframe>", beforeRead: "{ const w = f.contentDocument; w.querySelector('input').value = ''; w.querySelector('dialog').close(); }", change: ["t.textContent = 'zebra-lamp-orbit'", "t.textContent = '1'"] },
   { name: "a closed shadow root is emptied after its password was copied", html: "<div id=h></div><p id=t>1</p><script>window.r = h.attachShadow({ mode: 'closed' }); r.innerHTML = '<input type=password value=zebra-lamp-orbit>'</script>", beforeRead: "t.textContent = r.firstChild.value; r.replaceChildren()", change: ["void 0"], secretAt: "t" },
   { name: "a closed dialog gets a password that is copied and cleared before the decision", html: "<dialog><input id=p type=password></dialog><p id=t>1</p>", beforeDecision: "p.value = 'zebra-lamp-orbit'; t.textContent = p.value; requestAnimationFrame(() => { p.value = ''; })", change: ["void 0"], secretAt: "t" },
+  ...(["beforeRead", "beforeDecision"] as const).map((when): Case => ({ name: "a closed dialog gets a password that is copied and cleared in one step, " + when, html: "<dialog><input id=p type=password></dialog><p id=t>1</p>", [when]: "p.value = 'zebra-lamp-orbit'; t.textContent = p.value; p.value = ''", change: ["void 0"], secretAt: "t" })),
+  { name: "a closed dialog in an iframe gets a password that is copied and cleared in one step", html: "<p id=t>1</p><iframe id=f srcdoc='<dialog><input type=password></dialog><p>map</p>'></iframe>", beforeRead: "{ const p = f.contentDocument.querySelector('input'); p.value = 'zebra-lamp-orbit'; t.textContent = p.value; p.value = ''; }", change: ["void 0"], secretAt: "t" },
+  { name: "a form token that is not drawn is copied before the decision", html: "<form><input id=k type=hidden name=csrf_token value=Zx81kQ></form><p id=t>one</p>", beforeDecision: "t.textContent = 'Token ' + k.value", change: ["void 0"], secretAt: "t" },
+  { name: "a password from an iframe is copied before the decision and again elsewhere after it", html: "<p id=t>1</p><p id=u>2</p><iframe id=f srcdoc='<input type=password value=zebra-lamp-orbit>'></iframe>", beforeDecision: "t.textContent = f.contentDocument.querySelector('input').value", beforeFrame: "u.textContent = t.textContent", change: ["void 0"], secretAt: "u" },
+  { name: "text is disguised by a class, copied and removed in one step", html: "<style>.dots{-webkit-text-security:disc}</style><p id=h>one</p><p id=t>1</p>", beforeDecision: "h.textContent = 'zebra-lamp-orbit'; h.className = 'dots'; t.textContent = h.textContent; h.textContent = ''; h.className = ''", change: ["void 0"], secretAt: "t" },
+  ...["-webkit-text-security:disc", "-WEBKIT-TEXT-SECURITY:disc", "-webkit-text-\\73 ecurity:disc"].map((style): Case => ({ name: "text is disguised by its style, copied and removed in one step: " + style, html: "<p id=h>one</p><p id=t>1</p>", beforeDecision: "h.textContent = 'zebra-lamp-orbit'; h.setAttribute('style', String.raw`" + style + "`); t.textContent = h.textContent; h.textContent = ''; h.removeAttribute('style')", change: ["void 0"], secretAt: "t" })),
+  ...([
+    ["a form token is copied and removed", "<input type=hidden name=csrf_token value=zebra-lamp-orbit>", "t.textContent = p.value; p.remove()"],
+    ["an empty password field is filled, copied and removed", "<dialog><input type=password></dialog>", "p.value = 'zebra-lamp-orbit'; t.textContent = p.value; p.remove()"],
+    ["an empty password field is filled, copied, cleared and becomes a text field", "<dialog><input type=password></dialog>", "p.value = 'zebra-lamp-orbit'; t.textContent = p.value; p.value = ''; p.type = 'text'"],
+  ] as const).map(([name, field, script]): Case => ({ name: name + " in an iframe before the helper is in it", html: "<p id=t>1</p><iframe id=f srcdoc='<div>" + field + "</div><p>map</p>'></iframe>", beforeChildInstall: "{ const p = f.contentDocument.querySelector('input'); " + script + "; }", change: ["void 0"], secretAt: "t" })),
+  ...["", "display:none"].map((style): Case => ({ name: "a password in a field that asks for none is copied and cleared in one step " + style, html: "<input id=p placeholder='Do not write your password here' style='" + style + "'><p id=t>1</p>", beforeDecision: "p.value = 'zebra-lamp-orbit'; t.textContent = p.value; p.value = ''", change: ["void 0"], secretAt: "t" })),
+  { name: "disguised text comes, is copied and goes in one step", html: "<main id=m></main><p id=t>1</p>", beforeDecision: "m.innerHTML = '<span style=\"-webkit-text-security:disc\">zebra-lamp-orbit</span>'; t.textContent = m.textContent; m.replaceChildren()", change: ["void 0"], secretAt: "t" },
+  { name: "text is disguised by a class for a moment, copied and removed", html: "<style>.dots{-webkit-text-security:disc}</style><p id=h>one</p><p id=t>1</p>", beforeDecision: "h.className = 'dots'; h.textContent = 'zebra-lamp-orbit'; requestAnimationFrame(() => { t.textContent = h.textContent; h.textContent = ''; h.className = ''; })", change: ["void 0"], secretAt: "t" },
+  { name: "an iframe with a password field gets another scale in the same box for a moment", html: "<iframe id=f style='border:0;width:600px;height:200px;transform-origin:0 0' srcdoc='<input type=password value=hunter2hunter2>'></iframe>", change: ["f.style.cssText += ';width:1200px;height:400px;transform:scale(.5)'", "f.style.cssText += ';width:600px;height:200px;transform:none'"] },
   { name: "an iframe is emptied after its password was copied, before the helper is in it", html: "<p id=t>1</p><iframe id=f srcdoc='<div><input type=password value=zebra-lamp-orbit></div><p>map</p>'></iframe>", beforeChildInstall: "t.textContent = f.contentDocument.querySelector('input').value; f.contentDocument.querySelector('div').remove()", change: ["void 0"], secretAt: "t" },
   { name: "a card number typed after a word that ends in a digit", html: "<p id=t></p>", change: ["t.textContent = 'order1-411111111111111'", "t.textContent = ''"] },
   { name: "a grouped card number typed after a word that ends in a digit", html: "<p id=t></p>", change: ["t.textContent = 'order1-4111 1111 1111 111'", "t.textContent = ''"] },
@@ -254,12 +314,15 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
         debuggee, tabId: "t", webContentsId: 1, log: () => undefined,
         ...(item.keepFramesHidden ? { keepHiddenFrameIds: await childFrameIds() } : {}),
         ...(item.filledSecrets ? { filledSecrets: item.filledSecrets } : {}),
+        ...(item.exemption ? { exemption: item.exemption } : {}),
       });
       await redaction.verify();
       assert.equal(hooks.size, 0, "the page changed while the capture was set up");
       for (const script of item.change) await change(script);
       await redaction.verify();
       if (item.secretAt !== undefined) await assertPaintedOver(redaction, item.secretAt);
+      if (item.refusedAs !== undefined) redaction.redactPng(Buffer.from(((await page.sendCommand("Page.captureScreenshot", { format: "png" })) as { data: string }).data, "base64"));
+      item.inspect?.(redaction, Buffer.from(((await page.sendCommand("Page.captureScreenshot", { format: "png" })) as { data: string }).data, "base64"));
       return undefined;
     } catch (error) {
       return error;
@@ -273,6 +336,24 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
       const refused = await capture(item);
       assert.equal(refused, undefined, String((refused as Error | undefined)?.cause ?? refused));
     });
+  for (const item of SCALED)
+    it("covers all of a password field, and little more, in a scaled iframe: " + item.name, async () => {
+      const countOf = (png: Uint8Array, is: (r: number, g: number, b: number) => boolean): number => {
+        const { rgba } = decodePngRgba(png);
+        let count = 0;
+        for (let at = 0; at < rgba.length; at += 4) if (is(rgba[at] ?? 0, rgba[at + 1] ?? 0, rgba[at + 2] ?? 0)) count += 1;
+        return count;
+      };
+      const blue = (r: number, g: number, b: number): boolean => b > r + 40 && b > g + 40;
+      const refused = await capture({ name: item.name, html: item.html(), change: ["void 0"], inspect: (redaction, png) => {
+        const field = countOf(png, blue), masked = redaction.redactPng(png);
+        assert.ok(field > 1_000, "the field is in the picture");
+        assert.equal(countOf(masked, blue), 0, "a part of the field shows");
+        const grey = countOf(masked, (r, g, b) => r === 0x80 && g === 0x80 && b === 0x80);
+        assert.ok(grey < field * 1.2 + 200, "only the field is covered: " + grey + " of " + field);
+      } });
+      assert.equal(refused, undefined, String((refused as Error | undefined)?.cause ?? refused));
+    });
   it("judges a long run of punctuation in linear time", () => {
     const started = performance.now();
     changesAreHarmless({ fields: [], texts: [{ index: 0, text: "\u2500".repeat(50_000) + "a" }] }, []);
@@ -284,6 +365,6 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
       const refused = await capture(item);
       if (item.secretAt !== undefined && refused === undefined) return;
       assert.ok(refused instanceof PreviewCaptureRedactionError, String(refused));
-      assert.equal(refused.reason, "verification-mismatch");
+      assert.equal(refused.reason, item.refusedAs ?? "verification-mismatch");
     });
 });

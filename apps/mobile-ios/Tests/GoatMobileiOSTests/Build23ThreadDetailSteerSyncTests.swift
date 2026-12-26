@@ -188,7 +188,7 @@ extension Build23ThreadDetailSteerSyncTests {
         let unread = try XCTUnwrap(waiting.messages.first { $0.id == "in_2" })
         XCTAssertEqual(unread.steer, .waiting)
         XCTAssertEqual(unread.steer?.label(locale: Self.en), "Steer · waiting to be read")
-        XCTAssertEqual(unread.steer?.label(locale: Self.ko), "방향 전환 · 읽기 전")
+        XCTAssertEqual(unread.steer?.label(locale: Self.ko), "추가 지시 · 아직 안 읽음")
         XCTAssertNil(waiting.messages.first { $0.id == "in_1" }?.steer, "The message that started the turn steered nothing")
 
         let readHost = try await makeHost(lines: { Self.steerLines(read: true) })

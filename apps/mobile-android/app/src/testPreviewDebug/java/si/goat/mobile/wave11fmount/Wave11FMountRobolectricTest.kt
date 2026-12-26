@@ -32,9 +32,9 @@ import si.goat.mobile.preview.liveview.PreviewVoiceTranscriber
 
 /**
  * N5-201: every Wave 11F surface is reachable from a thread in the running app (debug demo launch, Preview client):
- * the automation strip below the header, the floating browser card, the device and browser preview chips (RN
- * FloatingWorkingControl), Find in thread and Board in Thread actions, dictation in the composer, and the two
- * preview routes. A client with no host source shows none of them.
+ * the thread's one status pill above the composer (computer use with its Emergency stop, the browser tabs and preview
+ * devices, owner 2026-12-26) and its sheet, the floating browser card, Find in thread and Board in Thread actions,
+ * dictation in the composer, and the two preview routes. A client with no host source shows none of them.
  */
 @RunWith(RobolectricTestRunner::class)
 // SDK 35 with native graphics: its own Robolectric sandbox in this task (Compose binds its main dispatcher to the
@@ -87,14 +87,14 @@ class Wave11FMountRobolectricTest {
         ui.click("M3-B Android 4-screen interactive MVP")
         ui.assertShows("Thread actions")
 
-        // Below the header (RN ThreadDetailScreen.tsx:1456-1467): the strip's Stop, whatever the title names
-        // ("Computer use active" or "Controlling {target}", MobileAutomationStrip.tsx:217-218).
+        // The status pill above the composer: its one-tap Stop, whatever the title names ("Computer use active" or
+        // "Controlling {target}", MobileAutomationStrip.tsx:217-218).
         ui.assertShows("Emergency stop")
         // Floating browser card over the feed (RN ThreadBrowserFloat.tsx:118).
         ui.assertShows("Open live view")
-        // Preview chips above the composer (RN floating-working-control.tsx:237-241, device/browser-preview-button.tsx:15).
-        ui.assertShows("View device")
-        ui.assertShows("View 2 browser tabs")
+        // The same pill counts the browser tabs and preview devices (RN floating-working-control.tsx:237-241).
+        ui.assertShows("2 tabs open")
+        ui.assertShows("1 device")
         // N13-201: RN Android has no transcriber (native/voiceTranscription.ts:3-12) and its interactive preview demo
         // offers no dictation, so the demo thread shows none.
         assertTrue("the interactive demo offers no dictation", findDescription { it == "Start dictation" } == null)
@@ -125,12 +125,14 @@ class Wave11FMountRobolectricTest {
         ui.assertShows("Manage live work")
         ui.dismissTopmost()
 
-        // The two preview routes (RN Stack.tsx:905-924).
-        ui.click("View device")
+        // The two preview routes (RN Stack.tsx:905-924), from the pill's sheet.
+        driver.clickContaining("2 tabs open")
+        driver.clickContaining("Open the device preview")
         ui.assertShows("Device options")
         controller.get().onBackPressedDispatcher.onBackPressed()
         ui.settle()
-        ui.click("View 2 browser tabs")
+        driver.clickContaining("2 tabs open")
+        driver.clickContaining("Tab 1")
         ui.assertShows("Close browser")
         controller.get().onBackPressedDispatcher.onBackPressed()
         ui.settle()

@@ -101,7 +101,7 @@
   "providers.driver.grok.blurb": "xAI 的编程智能体。使用你的 Grok 登录。",
   "providers.driver.mhc.blurb": "运行 mhc，一个与 OmO 共享设置的原生编程智能体。",
   "providers.driver.muse.blurb": "Meta 的编程智能体。测试版。",
-  "providers.driver.omo.blurb": "在 Pi 上运行，并带有一组辅助智能体。",
+  "providers.driver.omo.blurb": "带有一组辅助智能体的编程智能体。",
   "providers.driver.opencode.blurb": "开源智能体，可运行来自多个提供方的模型。",
   "providers.driver.pi.blurb": "极简智能体，运行你在 Pi 中设置的模型。",
   "providers.envVar.invalidName": "只能使用英文字母、数字和下划线，且不能以数字开头。",

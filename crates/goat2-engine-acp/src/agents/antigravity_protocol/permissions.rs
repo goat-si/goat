@@ -4,16 +4,13 @@ use std::sync::LazyLock;
 
 use goat2_contracts::RuntimeMode;
 use regex::Regex;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::policy::{self, ChangedPaths, Disposition, RuntimePolicy, changed_paths_of_tool_call};
 
 use crate::agents::antigravity_goat_tools::is_goat_mcp_tool;
 
-use super::{
-    has_shell_command_input, is_mcp_tool, normalize_tool_command, option_id, security_warning,
-    str_at,
-};
+use super::{has_shell_command_input, is_mcp_tool, option_id, security_warning, str_at};
 
 pub(super) static GOAT_MCP_TITLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^Run mcp_goat_(?<tool>[A-Za-z0-9_]+)\??$").expect("title"));
@@ -95,8 +92,56 @@ pub(super) fn routine_shell(policy: &RuntimePolicy, request: &Value) -> bool {
     })
 }
 
-/// No session grant or ambiguous option id. A previous root update must describe the
-/// same command, allowing the canonical `command` field added by normalize_tool_command.
+/// What a native shell call runs. Two calls that agree on it run the same thing, however they spell it.
+#[derive(PartialEq)]
+struct ShellCall<'a> {
+    command: &'a str,
+    cwd: Option<&'a str>,
+    /// Every other field: any of them may change what runs.
+    rest: Vec<(&'a str, &'a Value)>,
+}
+
+/// Reads a call's raw input. None when it names no command, or when two spellings of the command or of
+/// the folder disagree: such a call names no single command.
+fn shell_call(input: &Value) -> Option<ShellCall<'_>> {
+    fn agree<'a>(slot: &mut Option<&'a str>, value: Option<&'a str>) -> bool {
+        value
+            .filter(|v| !v.is_empty())
+            .is_some_and(|value| *slot.get_or_insert(value) == value)
+    }
+    // agy's update carries the command trimmed beside the line as the model wrote it.
+    fn line(value: &Value) -> Option<&str> {
+        value.as_str().map(str::trim_ascii)
+    }
+    let (mut command, mut cwd, mut rest) = (None, None, Vec::new());
+    for (key, value) in input.as_object()? {
+        match key.as_str() {
+            "CommandLine" | "command_line" | "commandLine" | "command" => {
+                if !agree(&mut command, line(value)) {
+                    return None;
+                }
+            }
+            "Cwd" | "cwd" => {
+                if !agree(&mut cwd, value.as_str()) {
+                    return None;
+                }
+            }
+            // How long agy waits before it lets the command go on in the background.
+            "WaitMsBeforeAsync" if value.is_u64() => {}
+            other => rest.push((other, value)),
+        }
+    }
+    rest.sort_unstable_by_key(|(key, _)| *key);
+    Some(ShellCall {
+        command: command?,
+        cwd,
+        rest,
+    })
+}
+
+/// No session grant or ambiguous option id. A previous root update must describe the same command, in any
+/// spelling agy or a hook's rewrite gives it: the canonical `command` field added by
+/// normalize_tool_command, another name of the field, another wait.
 pub(crate) fn shell_approval_matches(
     call: &Value,
     options: &[Value],
@@ -125,16 +170,10 @@ pub(crate) fn shell_approval_matches(
     {
         return false;
     }
-    let Some(input) = &tool.raw_input else {
+    let Some(tracked) = &tool.raw_input else {
         return true;
     };
-    if input == &call["rawInput"] {
-        return true;
-    }
-    let normalized = normalize_tool_command(json!({"update": {
-        "sessionUpdate":"tool_call", "rawInput":call["rawInput"]
-    }}));
-    input == &normalized["update"]["rawInput"]
+    shell_call(&call["rawInput"]).is_some_and(|asked| shell_call(tracked) == Some(asked))
 }
 
 /// Preserve the MCP exception separately from native inspections. A command cannot gain

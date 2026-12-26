@@ -618,6 +618,8 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
     const pi = renderModeDropdown({ runtimeMode: "auto-accept-edits", providerDriver: "pi" });
     expect(pi.triggerText).toBe("Auto-accept edits");
     expect(pi.optionLabels).toEqual(["Supervised", "Auto-accept edits", "Full access"]);
+    const omo = renderModeDropdown({ runtimeMode: "auto-accept-edits", providerDriver: "omo" });
+    expect(omo.optionLabels).toEqual(["Supervised", "Auto-accept edits", "Auto", "Full access"]);
 
     // cursorCloud in "full-access" -> only Full access
     const cursorCloud = renderModeDropdown({

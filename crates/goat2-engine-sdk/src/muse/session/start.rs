@@ -1,5 +1,6 @@
 //! Session start and resume (index.ts `start()`, adapter.ts:1756-1813 in v1).
 
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,8 +10,10 @@ use goat2_engine_api::{
     EngineError, EngineHandle, ExternalMcpTransport, Instructions, SessionSpec,
 };
 use serde_json::{Map, Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc, watch};
 
+use super::mode::{approval_mode, safe_mode};
+use super::relay::Relay;
 use super::scrub::Scrubber;
 use super::state::State;
 use super::stream::DeltaStage;
@@ -20,6 +23,7 @@ use crate::event_redaction::{EngineEventRedactor, EngineRedaction};
 use crate::muse::launch::{
     MuseHost, MuseLaunch, SESSION_INITIALIZE_TIMEOUT, ServeMode, spawn_and_initialize,
 };
+use crate::muse::probe::resolve_provider;
 use crate::muse::wire::{CommandOptions, MspInbound, mint_command_id};
 use crate::translator::Translator;
 
@@ -163,11 +167,17 @@ fn stage_secrets(spec: &SessionSpec, mut secrets: Vec<String>) -> Vec<String> {
     secrets
 }
 
-fn safe_mode(mode: &RuntimeMode) -> RuntimeMode {
-    match mode {
-        RuntimeMode::Unknown(_) => RuntimeMode::ApprovalRequired,
-        mode => mode.clone(),
+/// The thread's folder and its additional ones, each once (MSP `workspaceRoots`: the first is the cwd).
+fn workspace_roots(engine: &goat2_contracts::EngineConfig) -> Vec<String> {
+    let mut roots = vec![engine.cwd.clone()];
+    for root in engine.additional_workspace_roots.iter().flatten() {
+        // As paths: a trailing slash names the same folder.
+        let known = |known: &String| std::path::Path::new(known) == std::path::Path::new(root);
+        if !root.trim().is_empty() && !roots.iter().any(known) {
+            roots.push(root.clone());
+        }
     }
+    roots
 }
 
 /// Start (or resume) one Muse thread session. The caller checked the send gate before this.
@@ -196,9 +206,16 @@ pub(crate) async fn start_session(
         Some(cause) => EngineError::StartFailed(format!("{START_FAILED}: {cause}")),
         None => start_failed(error.looks_like_auth()),
     })?;
+    let provider_id = resolve_provider(&host.client, &launch).await;
     let id = resume.clone().unwrap_or_else(mint_command_id);
-    let mut host = match open_session(&host, &spec, &id, resume.is_some(), full_access).await {
-        Ok(()) => host,
+    let opening = Opening {
+        id: &id,
+        resume: resume.is_some(),
+        runtime_mode: &runtime_mode,
+        provider_id: &provider_id,
+    };
+    let (mut host, model) = match open_session(&host, &spec, opening).await {
+        Ok(model) => (host, model),
         Err(auth) => {
             host.close().await;
             return Err(start_failed(auth));
@@ -228,21 +245,25 @@ pub(crate) async fn start_session(
     );
     let (raw_tx, raw_rx) = mpsc::unbounded_channel();
     let (events_tx, events) = mpsc::unbounded_channel();
-    tokio::spawn(translator.run(raw_rx, events_tx));
+    let (translated_tx, translated) = mpsc::unbounded_channel();
+    tokio::spawn(translator.run(raw_rx, translated_tx));
+    let relay = Arc::new(Relay::new(spec.thread_id.clone(), id.clone(), redaction));
+    tokio::spawn(Arc::clone(&relay).run(translated, events_tx));
     let model_instance_id = spec.engine.model_selection.instance_id.as_str().to_string();
     let usage_instance_id = Some(instance_id.as_str().trim())
         .filter(|id| !id.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| model_instance_id.clone());
-    let state = State {
-        preamble: compose_preamble(spec.instructions.as_ref(), resume.is_some()),
-        model: spec.engine.model_selection.model.clone(),
-        ..State::default()
-    };
+    let state = State::new(
+        runtime_mode,
+        model.unwrap_or_else(|| spec.engine.model_selection.model.clone()),
+        compose_preamble(spec.instructions.as_ref(), resume.is_some()),
+    );
     let MuseHost {
         client,
         inbound,
         process,
+        cli,
         ..
     } = host;
     let pgid = process.pid();
@@ -253,8 +274,9 @@ pub(crate) async fn start_session(
             thread_id: spec.thread_id.clone(),
             usage_instance_id,
             model_instance_id,
-            runtime_mode,
-            cwd: spec.engine.cwd.clone(),
+            full_access,
+            workspace_roots: workspace_roots(&spec.engine),
+            provider_id,
             resumed: resume.is_some(),
         },
         state: Mutex::new(state),
@@ -262,6 +284,13 @@ pub(crate) async fn start_session(
         stream: Mutex::new(stage),
         start_cancel: Mutex::new(Arc::new(crate::jsonl::WriteCancel::new())),
         scrubber: Scrubber::new(secrets),
+        relay,
+        exited: AtomicBool::new(false),
+        forced: watch::Sender::new(false),
+        stopped: watch::Sender::new(false),
+        cli,
+        config_lock: tokio::sync::Mutex::new(()),
+        item_changed: Notify::new(),
         process: tokio::sync::Mutex::new(Some(process)),
         pgid,
         gate,
@@ -303,30 +332,37 @@ fn start_failed(auth: bool) -> EngineError {
     }
 }
 
+struct Opening<'a> {
+    id: &'a str,
+    resume: bool,
+    runtime_mode: &'a RuntimeMode,
+    provider_id: &'a str,
+}
+
 /// `session/start` or `session/resume` (+ `session/setApprovalMode`). Err(true) when the failure looked
-/// like a sign-in problem.
+/// like a sign-in problem. Ok: the model a resumed session runs, when Muse says (blank: it has none on record).
 async fn open_session(
     host: &MuseHost,
     spec: &SessionSpec,
-    id: &str,
-    resume: bool,
-    full_access: bool,
-) -> Result<(), bool> {
+    opening: Opening<'_>,
+) -> Result<Option<String>, bool> {
+    let Opening {
+        id,
+        resume,
+        runtime_mode,
+        provider_id,
+    } = opening;
     // GOAT's MCP endpoint is always configured, so the host must grant per-session MCP.
     if !host.granted("sessionMcp") {
         return Err(false);
     }
     let config = json!({ "mcpServers": mcp_servers(spec) });
-    let profile = if full_access {
+    let profile = if *runtime_mode == RuntimeMode::FullAccess {
         ":unrestricted"
     } else {
         ":ask-me"
     };
-    let mode = if full_access {
-        "allowAll"
-    } else {
-        "promptUnmatched"
-    };
+    let mode = approval_mode(runtime_mode);
     let mut params = Map::new();
     params.insert("sessionId".into(), json!(id));
     let method = if resume {
@@ -338,7 +374,7 @@ async fn open_session(
         params.insert("workspaceRoot".into(), json!(spec.engine.cwd));
         params.insert("config".into(), config);
         params.insert("modelId".into(), json!(spec.engine.model_selection.model));
-        params.insert("providerId".into(), json!("meta"));
+        params.insert("providerId".into(), json!(provider_id));
         params.insert("approvalMode".into(), json!(mode));
         params.insert("permissionProfile".into(), json!(profile));
         "session/start"
@@ -374,7 +410,8 @@ async fn open_session(
             .await
             .map_err(|error| error.looks_like_auth())?;
     }
-    Ok(())
+    let model = result.pointer("/session/modelId").filter(|_| resume);
+    Ok(model.map(|model| model.as_str().unwrap_or_default().to_string()))
 }
 
 #[cfg(test)]

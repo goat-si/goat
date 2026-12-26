@@ -8,10 +8,11 @@
 //! GOAT 1 ran the same job for remote machines (provider host sync,
 //! `apps/server/src/provider/ProviderHostSyncRecipes.ts:66-140` at 916b5ccc1b2): npm packages
 //! `@openai/codex`, `@xai-official/grok`, `omo-ai`, Pi's package, and Cursor's release layout.
-//! GOAT 2 follows it for the npm-distributed CLIs. For Claude Code, Cursor and OpenCode it runs the
+//! GOAT 2 follows it for the npm-distributed CLIs. For Claude Code, Cursor, OpenCode and OmO it runs the
 //! vendor's documented installer (owner 2026-12-07: "use each provider's official installer
 //! path"): Claude's native installer (`claude.ai/install.sh`, the vendor's recommended method),
-//! Cursor's `cursor.com/install`, OpenCode's `opencode.ai/install`. None needs Node.js.
+//! Cursor's `cursor.com/install`, OpenCode's `opencode.ai/install`, OmO's `get.omo.dev/install.sh`. None
+//! needs Node.js.
 //! Antigravity, Muse Code and fx have no npm package; each vendor's install page gives one script
 //! (antigravity.google/docs/cli/getting-started, dev.meta.ai/docs/muse-code,
 //! fx.sh/docs/getting-started/installation), and each puts its CLI in `~/.local/bin`.
@@ -79,9 +80,8 @@ pub struct Recipe {
     /// A folder (under the home folder) the vendor installer puts the binary in, linked into
     /// `~/.local/bin` when it is not already there, so the host finds it without a restart.
     pub vendor_bin_dir: Option<&'static str>,
-    /// The CLI updates itself and its installer does nothing once it is installed (it exits 0
-    /// without a change): a reinstall or update of an installed copy is refused, never reported as
-    /// done ([reinstall_refusal]).
+    /// The CLI updates itself, by itself or with its own command: GOAT does not run the installer over an
+    /// installed copy, where some do nothing and exit 0 ([reinstall_refusal]).
     pub self_updating: bool,
 }
 
@@ -175,12 +175,11 @@ pub(super) const RECIPES: &[Recipe] = &[
         display_name: "OmO",
         binary: "omo",
         aliases: &[],
-        method: Method::Npm {
-            package: "omo-ai",
-            extra_args: &[],
+        method: Method::VendorScript {
+            url: "https://get.omo.dev/install.sh",
         },
         vendor_bin_dir: None,
-        self_updating: false,
+        self_updating: true,
     },
     Recipe {
         driver: "muse",
@@ -230,10 +229,13 @@ pub(super) fn all() -> impl Iterator<Item = &'static Recipe> {
     RECIPES.iter().filter(|r| recipe_for(r.driver).is_some())
 }
 
-/// Why `recipe` is not run again over the CLI it installs, when it is `installed` here: a
-/// [Recipe::self_updating] installer would end at once and change nothing.
+/// Why `recipe` is not run again over the CLI it installs, when it is `installed` here
+/// ([Recipe::self_updating]).
 pub fn reinstall_refusal(recipe: &Recipe, installed: bool) -> Option<String> {
     (recipe.self_updating && installed).then(|| {
+        if recipe.driver == "omo" {
+            return "OmO updates itself: run `omo update` in a terminal. To install it again, remove the omo that is there first, then Install.".to_owned();
+        }
         format!(
             "{name} updates itself when it runs, and its installer does not reinstall over an existing copy. To install it again, delete {binary} first, then Install.",
             name = recipe.display_name,
@@ -265,7 +267,7 @@ pub fn npm_prefix_of(found: &Path, package: &str) -> Option<PathBuf> {
 
 /// The repair prefix for `recipe` when the check found its CLI at `found` ([npm_prefix_of]).
 pub fn repair_prefix(recipe: &Recipe, found: Option<&str>) -> Option<PathBuf> {
-    let package = support::npm_package(recipe)?;
+    let package = support::known_npm_package(recipe)?;
     let found = Path::new(found?);
     found
         .is_absolute()
@@ -937,7 +939,7 @@ pub use windows::{describe_failure, describe_remove_failure, remove_for_host, st
 
 pub use posix::{remove_script, script};
 pub use support::manager_command;
-pub(super) use support::{is_on_host_path, npm_package};
+pub(super) use support::{is_on_host_path, known_npm_package, npm_package};
 
 #[path = "install_recipes_posix.rs"]
 mod posix;

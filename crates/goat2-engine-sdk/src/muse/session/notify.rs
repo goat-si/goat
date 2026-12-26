@@ -5,14 +5,13 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::Inner;
+use super::agents::{Outliving, is_agent};
 use super::state::{EVENT_BUFFER_CAP, State, Turn, Wake};
-use crate::muse::items::{
-    project_item, retry_error_item, subagent_update_event, todo_list_item, turn_failure,
-};
+use crate::muse::items::{project_item, todo_list_item, turn_failure};
 use crate::muse::usage::parse_subscription_usage;
 
 /// `typeof value === "string"`.
-fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+pub(super) fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
@@ -60,7 +59,7 @@ fn is_shell_item(native: &Value) -> bool {
 }
 
 /// `a.revision >= b.revision` in JS: false unless both are numbers.
-fn revision_not_newer(previous: &Value, next: &Value) -> bool {
+pub(super) fn revision_not_newer(previous: &Value, next: &Value) -> bool {
     match (
         previous.get("revision").and_then(Value::as_f64),
         next.get("revision").and_then(Value::as_f64),
@@ -155,6 +154,16 @@ impl Inner {
         if method == "session/closed" {
             return self.fail_locked(state, "Muse session closed");
         }
+        // Once per notification, before a turn's buffer (a replay comes through `replay`).
+        state.background.observe(method, &p);
+        self.replay(state, method, p);
+    }
+
+    /// The rest of `notify`, also for what a turn or a held wake buffered.
+    pub(super) fn replay(self: &Arc<Self>, state: &mut State, method: &str, p: Value) {
+        if state.closed {
+            return;
+        }
         if let Some(turn) = state.active.as_mut()
             && (!turn.admitted || turn.draining)
         {
@@ -191,7 +200,7 @@ impl Inner {
         // access GOAT accepts their approvals itself and shows one only if accepting fails.
         if child
             && (method == "approval/requested" || method == "approval/updated")
-            && self.config.full_access()
+            && self.config.full_access
         {
             if method == "approval/updated"
                 && !state.child_accepts.contains_key(&request_key)
@@ -226,6 +235,9 @@ impl Inner {
             }
             return;
         }
+        if self.notify_outliving(state, method, &p) {
+            return;
+        }
         let native_id = native_turn_id(&p).cloned();
         if let Some(wake) = state.wake.as_mut()
             && native_id.as_ref().and_then(Value::as_str) == Some(wake.id.as_str())
@@ -240,25 +252,35 @@ impl Inner {
             if settles {
                 self.close_request(state, method, &p);
             }
-            if method == "turn/started"
-                && let Some(id) = string(&p, "turnId")
-                && state.wake.is_none()
-            {
-                let offer = format!("continuation:{}", uuid::Uuid::new_v4());
-                state.wake = Some(Wake {
-                    id: id.to_string(),
-                    offer: offer.clone(),
-                    events: Vec::new(),
-                });
-                self.emit(json!({
-                    "type": "continuation_requested",
-                    "key": offer,
-                    "text": "Background work completed",
-                }));
+            if method == "turn/started" {
+                self.offer_wake(state, &p);
             }
             return;
         }
+        if state.active.as_ref().is_some_and(|turn| turn.compacting)
+            && self.notify_compaction(state, method, &p)
+        {
+            return;
+        }
         self.notify_turn(state, method, p, native_id);
+    }
+
+    /// A Muse turn that GOAT did not start: offered to the host, its events held until it is taken.
+    pub(super) fn offer_wake(&self, state: &mut State, p: &Value) {
+        let Some(id) = string(p, "turnId").filter(|_| state.wake.is_none()) else {
+            return;
+        };
+        let offer = format!("continuation:{}", uuid::Uuid::new_v4());
+        state.wake = Some(Wake {
+            id: id.to_string(),
+            offer: offer.clone(),
+            events: Vec::new(),
+        });
+        self.emit(json!({
+            "type": "continuation_requested",
+            "key": offer,
+            "text": "Background work completed",
+        }));
     }
 
     /// The part of `notify` that runs with an admitted, draining-finished turn.
@@ -283,12 +305,15 @@ impl Inner {
         match method {
             "item/started" | "item/updated" | "item/completed" => self.on_item(state, method, p),
             "item/delta" => self.on_delta(state, p),
+            "turn/foregroundCompleted" if string(&p, "turnId") == Some(turn.native.as_str()) => {
+                turn.foreground_completed = true;
+            }
             "turn/completed" if string(&p, "turnId") == Some(turn.native.as_str()) => {
                 self.on_turn_completed(state, &p)
             }
             "turn/retryScheduled" | "turn/modelRetryScheduled" => {
-                if let Some(attempt) = p.get("attempt").and_then(Value::as_f64) {
-                    on_retry(turn, method, &p, attempt);
+                if let Some(event) = retry_event(&turn.id, &p) {
+                    self.emit(event);
                 }
             }
             "approval/requested" | "approval/updated" | "userInput/requested" => {
@@ -347,12 +372,16 @@ impl Inner {
                 "assistant_text",
             );
         }
-        if string(native, "kind") == Some("subagent") {
-            self.emit(subagent_update_event(&turn.id, native));
+        if is_agent(native) {
+            let agent = turn.agents.entry(item_id).or_default();
+            self.agent_progress(agent, &turn.id, native);
+            self.item_changed.notify_waiters();
+        } else if method == "item/started" && in_progress {
+            self.emit_started(&turn.id, native, &format!("{}:{item_id}", turn.id));
         }
         if method == "item/completed" || (!in_progress && method == "item/updated") {
-            let native = native.clone();
-            self.emit_item(turn, &native);
+            state.finished.put(native);
+            self.emit_item(turn, native);
         }
     }
 
@@ -428,16 +457,25 @@ impl Inner {
                 true,
                 "assistant_text",
             );
+            let background_tool = string(&native, "kind") == Some("toolCall")
+                && (turn.foreground_completed
+                    || native.get("background").and_then(Value::as_bool) == Some(true));
+            if is_agent(&native) || background_tool {
+                // However the turn ended, it runs on, and is filed under this turn when Muse ends it.
+                let left = Outliving {
+                    turn_id: turn.id.clone(),
+                    agent: turn.agents.remove(&item_id).unwrap_or_default(),
+                    native,
+                };
+                state.outliving.insert(item_id, left);
+                continue;
+            }
             native["status"] = json!(if terminal_completed {
                 "completed"
             } else {
                 "cancelled"
             });
             self.emit_item(&mut turn, &native);
-        }
-        for (key, retry) in &turn.retries {
-            let failure = retry_error_item(&turn.id, key, retry, terminal_completed, &Self::now());
-            self.emit(json!({ "type": "item_completed", "turnId": turn.id, "item": failure, "locator": null }));
         }
         let (outcome, failure, auth) = turn_failure(p, &turn.id, turn.interrupted, &Self::now());
         if let Some(auth) = auth {
@@ -470,38 +508,33 @@ fn js_number(value: f64) -> Value {
     }
 }
 
-/// retryRows.ts: Muse counts the first request as attempt one.
-fn on_retry(turn: &mut Turn, method: &str, p: &Value, attempt: f64) {
-    let prefix = format!("{method}:");
-    let source = if attempt > 1.0 {
-        turn.retries
-            .iter()
-            .rev()
-            .find(|(key, _)| key.starts_with(&prefix))
-            .map(|(key, _)| key.clone())
-    } else {
-        None
+/// A scheduled retry, live. The host files its row and shows the wait. Muse counts the first request as
+/// attempt one, so `maxAttempts` retries are one less. The provider's own words are never passed on.
+fn retry_event(turn_id: &str, p: &Value) -> Option<Value> {
+    let number = |key: &str| p.get(key).and_then(Value::as_f64);
+    let status = p.get("httpStatus").and_then(Value::as_u64);
+    let message = match status {
+        Some(status) => format!("Muse's model request failed (HTTP {status}) and is retried"),
+        None => "Muse's model request failed and is retried".to_string(),
     };
-    let key = source.unwrap_or_else(|| {
-        let first = p
-            .get("sourceRange")
-            .and_then(|r| r.get("first"))
-            .and_then(|f| f.get("id"));
-        match first.filter(|v| !v.is_null()) {
-            Some(Value::String(id)) => format!("{prefix}{id}"),
-            Some(other) => format!("{prefix}{other}"),
-            None => format!("{prefix}{}", turn.retries.len()),
-        }
+    // A word of Muse's own vocabulary, never free text.
+    let code = string(p, "errorKind").filter(|kind| {
+        (1..=64).contains(&kind.len())
+            && kind.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
     });
-    let max_attempts = p
-        .get("maxAttempts")
-        .and_then(Value::as_f64)
-        .map(|max| js_number((max - 1.0).max(1.0)))
-        .unwrap_or(Value::Null);
-    let delay = p
-        .get("retryDelayMs")
-        .and_then(Value::as_f64)
-        .map(|ms| js_number(ms.trunc()))
-        .unwrap_or(Value::Null);
-    turn.set_retry(key, json!({ "attempt": js_number(attempt), "maxAttempts": max_attempts, "retryDelayMs": delay }));
+    Some(json!({
+        "type": "provider_retry",
+        "turnId": turn_id,
+        "failure": {
+            "class": "provider_error",
+            "message": message,
+            "code": code,
+            "retryable": true,
+        },
+        "retry": {
+            "attempt": js_number(number("attempt")?),
+            "maxAttempts": number("maxAttempts").map(|max| js_number((max - 1.0).max(1.0))),
+            "retryDelayMs": number("retryDelayMs").map(|ms| js_number(ms.trunc())),
+        },
+    }))
 }

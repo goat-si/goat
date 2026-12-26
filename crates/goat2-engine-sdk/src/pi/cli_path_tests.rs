@@ -166,14 +166,15 @@ async fn pi_auth_diagnostic_before_state_is_terminal() {
 }
 
 #[tokio::test]
-async fn omo_does_not_retry_after_computer_off() {
+async fn omo_starts_without_sending_a_prompt() {
     let path = CliPath::new("omo", &[BAD_RPC, WORKING, UNREACHABLE]);
     let result = PiFactory::new(PiProfile::Omo)
         .with_cache_dir(path.root.join("cache"))
         .start(session_spec(&path))
         .await;
+    // The host answers no protocol command and leaves on a prompt: nothing was consumed.
     assert!(matches!(result, Err(EngineError::StartFailed(_))));
-    assert_eq!(path.marker(), "bad-rpc\nconsumed\n");
+    assert_eq!(path.marker(), "bad-rpc\n");
 }
 
 #[tokio::test]

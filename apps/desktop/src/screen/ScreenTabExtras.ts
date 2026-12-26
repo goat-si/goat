@@ -317,7 +317,7 @@ export async function serveScreenshotOp(input: ExtraOpInput): Promise<ScreenTabO
     ...(format !== undefined ? { format } : {}),
     ...(typeof quality === "number" ? { quality } : {}),
   });
-  if (isRefusal(captured)) return refused(captured.reason);
+  if (isRefusal(captured)) return refused(captured.reason, captured.diagnostic);
   // A region without its place keeps the last whole capture's scale: the host then places it by its rectangle.
   const { source, visualViewport } = captured;
   const whole = source ?? (region === undefined ? captured : undefined);

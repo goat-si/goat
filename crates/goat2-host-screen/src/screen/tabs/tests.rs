@@ -719,6 +719,7 @@ async fn a_missing_dialog_is_not_a_missing_browser() {
         ScreenTabRequest::Dialog { .. } => Some(ScreenTabOutcome::Refused {
             reason: serde_json::from_value(json!("no_open_dialog")).unwrap(),
             receipt: None,
+            diagnostic: None,
         }),
         other => desktop(other),
     });
@@ -755,6 +756,7 @@ async fn unknown_is_possibly_landed_and_only_a_refusal_is_nothing_sent() {
         ScreenTabRequest::History { .. } => Some(ScreenTabOutcome::Refused {
             reason: goat2_contracts::screen_relay::ScreenTabRefusalReason::UserInControl,
             receipt: None,
+            diagnostic: None,
         }),
         other => desktop(other),
     });
@@ -843,6 +845,7 @@ async fn a_refusal_with_a_dispatched_receipt_is_possibly_landed() {
     let port = Arc::new(Fixed(ScreenTabOutcome::Refused {
         reason: goat2_contracts::screen_relay::ScreenTabRefusalReason::TabClosed,
         receipt: Some(receipt),
+        diagnostic: None,
     }));
     let s = Supervisor::with_app_engine(crate::screen::test_support::ensure_helper(), None)
         .with_tab_port(Some(port as Arc<dyn TabPort>))
@@ -1631,10 +1634,12 @@ async fn browser_cursor_yields_on_takeover_settles_on_error_and_hides_on_cancel(
                 "takeover" => Some(ScreenTabOutcome::Refused {
                     reason: ScreenTabRefusalReason::UserInControl,
                     receipt: None,
+                    diagnostic: None,
                 }),
                 "error" => Some(ScreenTabOutcome::Refused {
                     reason: ScreenTabRefusalReason::Unavailable,
                     receipt: None,
+                    diagnostic: None,
                 }),
                 _ => Some(ok(Some(json!({"sent": true})))),
             }
@@ -2072,6 +2077,7 @@ async fn tab_screenshot_preserves_diagnostic_refusal_reasons_with_actionable_nex
             ScreenTabRequest::Screenshot { .. } => Some(ScreenTabOutcome::Refused {
                 reason: reason_clone.clone(),
                 receipt: None,
+                diagnostic: None,
             }),
             other => desktop(other),
         });
@@ -3653,6 +3659,7 @@ async fn fill_secret_thrice(
                 Some(ScreenTabOutcome::Refused {
                     reason,
                     receipt: None,
+                    diagnostic: None,
                 })
             } else {
                 Some(ok(Some(json!({"filled": true, "delivery": "complete"}))))
@@ -4390,6 +4397,7 @@ async fn site_notes_unverified_open_does_not_touch_while_desktop_sitenote_with_v
         ScreenTabRequest::Status { .. } => Some(ScreenTabOutcome::Refused {
             reason: goat2_contracts::screen_relay::ScreenTabRefusalReason::Unavailable,
             receipt: None,
+            diagnostic: None,
         }),
         // Desktop supplies explicit siteNote AND verified tab.url.
         ScreenTabRequest::SelectTab { .. } => Some(ScreenTabOutcome::Ok {
@@ -4877,6 +4885,7 @@ async fn redaction_refusal_next_steps_never_loop_back_to_observe() {
             ScreenTabRequest::Observe { .. } => Some(ScreenTabOutcome::Refused {
                 reason: reason_clone.clone(),
                 receipt: None,
+                diagnostic: None,
             }),
             other => desktop(other),
         });
@@ -4908,6 +4917,43 @@ async fn redaction_refusal_next_steps_never_loop_back_to_observe() {
     }
 }
 
+/// The cell that asked for a screenshot can read why it was refused, and earlier screenshots of a cell that then
+/// fails are kept for its answer.
+#[tokio::test]
+async fn a_refused_screenshot_tells_the_cell_why_in_fixed_words() {
+    use goat2_contracts::screen_relay::{ScreenTabRefusalDiagnostic, ScreenTabRefusalReason};
+
+    let told = json!({"rule": "mask_moved", "category": "sensitive_field", "phase": "verify", "elementRole": "field", "frameKind": "top"});
+    let diagnostic: ScreenTabRefusalDiagnostic = serde_json::from_value(told.clone()).unwrap();
+    let relay = relay();
+    let _desk = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Screenshot { .. } => Some(ScreenTabOutcome::Refused {
+            reason: ScreenTabRefusalReason::RedactionRefused,
+            receipt: None,
+            diagnostic: Some(diagnostic),
+        }),
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-refused-why",
+        "cell-refused-why",
+        "const t = await screen.openTab({url:'https://example.test/'}); \
+             try { await t.screenshot(); return { ok: true }; } \
+             catch (e) { return { code: e.code, nothingSent: e.nothingSent, why: e.detail?.diagnostic, nextStep: e.nextStep }; }",
+    )
+    .await;
+    let value = &res.frame["value"];
+    assert_eq!(value["code"], json!("redaction_refused"), "{}", res.frame);
+    assert_eq!(value["nothingSent"], json!(true));
+    assert_eq!(value["why"], told);
+    assert!(
+        value["nextStep"].as_str().unwrap().contains("settles"),
+        "{value}"
+    );
+}
+
 #[tokio::test]
 async fn post_evaluate_unknown_preserves_evaluation_failed_and_redaction_codes_with_possible_commit()
  {
@@ -4922,6 +4968,7 @@ async fn post_evaluate_unknown_preserves_evaluation_failed_and_redaction_codes_w
             ScreenTabRequest::Evaluate { .. } => Some(ScreenTabOutcome::Refused {
                 reason: syntax_reason.clone(),
                 receipt: None,
+                diagnostic: None,
             }),
             other => desktop(other),
         });
@@ -5653,6 +5700,7 @@ async fn transient_frame_navigation_refusal_is_retryable_and_distinct_from_redac
         ScreenTabOutcome::Refused {
             reason: ScreenTabRefusalReason::TransientFrameNavigation,
             receipt: None,
+            diagnostic: None,
         },
         false,
     ) else {
@@ -5672,6 +5720,7 @@ fn chrome_access_refusal_says_nothing_was_sent() {
     let outcome = ScreenTabOutcome::Refused {
         reason: ScreenTabRefusalReason::Unknown("chrome_access_refused".into()),
         receipt: None,
+        diagnostic: None,
     };
     let Err((body, landed)) = super::relay_send::unwrap_tab_outcome(outcome, true) else {
         panic!("expected refusal");
@@ -6452,6 +6501,7 @@ impl crate::screen::browser_policy::BrowserPolicySource for Switch {
             agent_access: self.0.load(std::sync::atomic::Ordering::SeqCst),
             skill_disabled: false,
             blocked_hosts: Vec::new(),
+            capture_redaction: Default::default(),
         }
     }
 }
@@ -6678,6 +6728,7 @@ async fn script_reset_refusals_are_retried_before_the_next_cell() {
                 return Some(ScreenTabOutcome::Refused {
                     reason: goat2_contracts::screen_relay::ScreenTabRefusalReason::Unavailable,
                     receipt: None,
+                    diagnostic: None,
                 });
             }
             Some(ok(Some(json!({}))))
@@ -7216,6 +7267,7 @@ async fn open_tab_unavailable_refusal_is_definite_nothing_sent_never_unknown_out
                 Some(ScreenTabOutcome::Refused {
                     reason: ScreenTabRefusalReason::Unavailable,
                     receipt: None,
+                    diagnostic: None,
                 })
             } else {
                 desktop(req)
@@ -7397,6 +7449,7 @@ async fn unsupported_script_emulation_does_not_block_following_cells() {
         ScreenTabRequest::Emulate { .. } => Some(ScreenTabOutcome::Refused {
             reason: goat2_contracts::screen_relay::ScreenTabRefusalReason::UnsupportedOp,
             receipt: None,
+            diagnostic: None,
         }),
         other => desktop(other),
     });
@@ -7427,6 +7480,7 @@ async fn desktop_takeover_leaves_the_next_cell_free_to_reclaim() {
             Some(ScreenTabOutcome::Refused {
                 reason: goat2_contracts::screen_relay::ScreenTabRefusalReason::UserInControl,
                 receipt: None,
+                diagnostic: None,
             })
         }
         ScreenTabRequest::Emulate { .. } => Some(ok(Some(json!({})))),

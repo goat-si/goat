@@ -5,6 +5,9 @@ use super::*;
 use crate::screen::image_ingest::ingest_or_keep;
 use crate::screen::screenshot_save::Destination;
 
+/// JPEG quality of a saved .jpg when the call names none.
+const SAVED_JPEG_QUALITY: u8 = 90;
+
 pub(super) struct Output {
     pub full_page: bool,
     pub destination: Option<Destination>,
@@ -16,7 +19,7 @@ impl Output {
         let bad = || {
             invalid_arg(
                 "Invalid screenshot options.",
-                "Use fullPage without crop. Saving needs a new .png path. includeImage: false requires path.",
+                "Use fullPage without crop. Saving needs a new .png or .jpg path that matches the format; quality is for .jpg. includeImage: false requires path.",
             )
         };
         let flag = |key: &str, default| {
@@ -30,13 +33,17 @@ impl Output {
             return Err(bad());
         }
         let destination = if let Some(raw) = args.get("path") {
-            if options.format == Some(goat2_contracts::screen_relay::ScreenTabImageFormat::Jpeg)
-                || options.quality.is_some()
+            use goat2_contracts::screen_relay::ScreenTabImageFormat as Format;
+            let raw = raw.as_str().ok_or_else(bad)?;
+            let jpeg = raw.ends_with(".jpg") || raw.ends_with(".jpeg");
+            let other = if jpeg { Format::Png } else { Format::Jpeg };
+            if options.format == Some(other)
+                || (options.quality.is_some() && !jpeg)
                 || options.dedupe
             {
                 return Err(bad());
             }
-            Some(Destination::resolve(raw.as_str().ok_or_else(bad)?).ok_or_else(denied)?)
+            Some(Destination::resolve(raw).ok_or_else(denied)?)
         } else {
             None
         };
@@ -52,7 +59,7 @@ fn denied() -> Value {
     refused(
         "permission_denied",
         "Cannot create this screenshot.",
-        "Use a new .png file under an existing workspace or thread scratch directory in a local full-access thread. Links and overwrites are refused.",
+        "Use a new .png or .jpg file under an existing workspace or thread scratch directory in a local full-access thread. Links and overwrites are refused.",
     )
 }
 
@@ -127,15 +134,31 @@ pub(super) async fn deliver(
         }) else {
             return Err((unusable("Invalid PNG dimensions."), false));
         };
-        if value["pixelWidth"] != width
-            || value["pixelHeight"] != height
-            || image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).is_err()
-        {
+        let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+            .ok()
+            .filter(|_| value["pixelWidth"] == width && value["pixelHeight"] == height);
+        let Some(image) = image else {
             return Err((
                 unusable("The screenshot is not a valid PNG of the reported size."),
                 false,
             ));
-        }
+        };
+        // The browser always sends the masked pixels as a PNG for a file: a .jpg holds the same ones.
+        let bytes = if dest.jpeg {
+            let mut encoded = Vec::new();
+            let quality = options.quality.unwrap_or(SAVED_JPEG_QUALITY);
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, quality)
+                .encode_image(&image.to_rgb8())
+                .map_err(|_| {
+                    (
+                        unusable("The screenshot could not be saved as a JPEG."),
+                        false,
+                    )
+                })?;
+            encoded
+        } else {
+            bytes
+        };
         meta["path"] = json!(dest.path());
         meta["bytes"] = json!(bytes.len());
         if output.include_image {

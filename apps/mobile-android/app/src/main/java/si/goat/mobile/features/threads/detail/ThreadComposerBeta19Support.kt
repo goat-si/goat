@@ -85,7 +85,7 @@ internal object ComposerCopy {
     fun editQueuedPlaceholder(ko: Boolean = isKorean()): String = if (ko) "대기 중인 메시지 수정" else "Edit queued message"
     fun saveLabel(ko: Boolean = isKorean()): String = if (ko) "저장" else "Save"
     fun cancelLabel(ko: Boolean = isKorean()): String = if (ko) "취소" else "Cancel"
-    fun steerNowA11y(ko: Boolean = isKorean()): String = if (ko) "지금 방향 전환" else "Steer now"
+    fun steerNowA11y(ko: Boolean = isKorean()): String = if (ko) "지금 추가 지시" else "Steer now"
     fun moveUpA11y(ko: Boolean = isKorean()): String = if (ko) "위로 이동" else "Move up"
     fun moveDownA11y(ko: Boolean = isKorean()): String = if (ko) "아래로 이동" else "Move down"
     fun removeQueuedA11y(ko: Boolean = isKorean()): String = if (ko) "대기 메시지 삭제" else "Remove queued message"
@@ -121,7 +121,7 @@ internal object ComposerCopy {
             lowerMsg.contains("unconfirmed message") || lowerMsg.contains("resend or drop") ->
                 "확인되지 않은 메시지를 다시 보내거나 삭제한 후 계속해 주세요."
             lowerMsg.contains("steer is currently in flight") ->
-                "방향 전환 요청을 처리하는 중입니다. 완료된 후 다시 시도해 주세요."
+                "추가 지시를 처리하는 중입니다. 완료된 후 다시 시도해 주세요."
             lowerMsg.contains("answer the open request") ->
                 "열려 있는 요청에 먼저 응답한 후 공급자를 변경해 주세요."
             lowerMsg.contains("thread is running") || lowerReason == "thread_running" ->

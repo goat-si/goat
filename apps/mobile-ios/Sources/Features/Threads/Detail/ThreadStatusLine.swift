@@ -2,15 +2,23 @@ import Foundation
 
 /// What goes on beside the conversation, in one line above the composer (owner's Option A, 2026-12-23): the goal, the agents and
 /// the background work. The state and the agents always show. Time, tokens and names give way when there is no room.
+/// Computer use, the browser tabs and the devices join it (JUN, 2026-12-26), so nothing else stacks above the composer.
 struct ThreadStatusLine: Equatable {
     enum Symbol: String {
         case goal = "target", attention = "exclamationmark.circle", agents = "person.2", task = "terminal", watch = "eye", persistence = "infinity"
+        case computer = "desktopcomputer", computerStopped = "slash.circle", browser = "globe", device = "iphone"
     }
 
-    /// What Stop on the line ends. Never the running turn, which has its Stop in the composer.
-    enum Stop: Equatable { case agents, tasks, choose }
+    /// What Stop on the line ends. Never the running turn, which has its Stop in the composer. `computerUse` is Emergency Stop.
+    enum Stop: Equatable { case agents, tasks, choose, computerUse }
 
     enum Persistence: Equatable { case running, paused }
+
+    /// The agent uses the computer now, or this phone stopped it.
+    enum ComputerUse: Equatable {
+        case active(target: String?)
+        case stopped
+    }
 
     struct Agents: Equatable {
         var live: Int
@@ -34,6 +42,12 @@ struct ThreadStatusLine: Equatable {
         var persistence: Persistence?
         var stop: Stop?
         var isStopping = false
+        /// Shown only while it can be stopped. Its Emergency Stop takes the line's stop.
+        var computerUse: ComputerUse?
+        var isStoppingComputer = false
+        /// Agent tabs and devices of the thread whose live view can open.
+        var browserTabs = 0
+        var devices = 0
     }
 
     struct Part: Equatable {
@@ -60,6 +74,11 @@ struct ThreadStatusLine: Equatable {
             parts += new
         }
         let words = ThreadStatusCopy(locale: locale)
+        switch facts.computerUse {
+        case .active(let target): add(.computer, [Part(text: ThreadComputerUseL10n.controlling(target, locale))])
+        case .stopped: add(.computerStopped, [Part(text: ThreadComputerUseL10n.stopped(locale)), Part(text: ThreadComputerUseL10n.resumeOnDesktop(locale), goes: 1)])
+        case nil: break
+        }
         if let goal = facts.goal {
             let usage = [
                 goal.tokensUsed.flatMap { $0 > 0 ? Part(text: ThreadStatusCopy.count($0), goes: 2) : nil },
@@ -82,7 +101,12 @@ struct ThreadStatusLine: Equatable {
             add(.goal, [Part(text: words.state(of: goal, isWorking: false))])
         }
         if let persistence = facts.persistence { add(.persistence, [Part(text: words.persistence(persistence))]) }
+        if facts.browserTabs > 0 { add(.browser, [Part(text: words.tabs(facts.browserTabs))]) }
+        if facts.devices > 0 { add(.device, [Part(text: words.devices(facts.devices))]) }
         guard let symbol else { return nil }
+        if case .active = facts.computerUse {
+            return ThreadStatusLine(symbol: symbol, parts: parts, stop: .computerUse, isStopping: facts.isStoppingComputer)
+        }
         return ThreadStatusLine(symbol: symbol, parts: parts, stop: facts.stop, isStopping: facts.isStopping)
     }
 
@@ -148,6 +172,12 @@ struct ThreadStatusCopy {
 
     func running(_ name: String) -> String { text("task_running", "Running: %@", name) }
     func tasks(_ count: Int) -> String { text("tasks", "Tasks: %lld", count) }
+    func tabs(_ count: Int) -> String {
+        count == 1 ? GoatL10n.sourceText("One tab open", locale: locale) : GoatL10n.sourceText("\(count) tabs open", locale: locale)
+    }
+    func devices(_ count: Int) -> String {
+        count == 1 ? GoatL10n.sourceText("One device open", locale: locale) : GoatL10n.sourceText("\(count) devices open", locale: locale)
+    }
     func persistence(_ state: ThreadStatusLine.Persistence) -> String {
         "\(persistenceTitle): \(state == .paused ? text("paused", "Paused") : text("running", "Running"))"
     }
@@ -199,6 +229,7 @@ struct ThreadStatusCopy {
         case .agents: stopAgents
         case .tasks: stopTasks
         case .choose: stopChoose
+        case .computerUse: ThreadComputerUseL10n.emergencyStop(locale)
         }
     }
 }

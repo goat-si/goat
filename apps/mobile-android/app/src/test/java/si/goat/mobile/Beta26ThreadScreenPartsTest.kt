@@ -1,6 +1,8 @@
 package si.goat.mobile
 
 import android.net.Uri
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -38,7 +40,12 @@ import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadListStatus
-import si.goat.mobile.features.threads.detail.ThreadComputerUseGrantSlot
+import si.goat.mobile.features.threads.detail.ThreadComputerUse
+import si.goat.mobile.features.threads.detail.ThreadLiveActivity
+import si.goat.mobile.features.threads.detail.ThreadRunningWork
+import si.goat.mobile.features.threads.detail.ThreadStatusLine
+import si.goat.mobile.features.threads.detail.ThreadStatusLineState
+import si.goat.mobile.features.threads.detail.rememberComputerUseApps
 import si.goat.mobile.features.threads.detail.ThreadDraftEntry
 import si.goat.mobile.features.threads.detail.ThreadDraftHandOver
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
@@ -141,17 +148,30 @@ class Beta26ThreadScreenPartsTest : Beta23BranchingHarness() {
         assertEquals("With an open request it could be meant as the answer", emptyList<String>(), coldSend(ThreadListStatus.INPUT))
     }
 
-    // ---- P4-4: the Computer Use card goes when the access ends ----
+    // ---- P4-4: computer use leaves the status pill when the access ends ----
+
+    /** The status pill as the thread shows it while the agent may use the computer, and the apps it may use. */
+    @Composable
+    private fun ComputerUsePill(client: GoatCoreClient, thread: String, newest: String? = null) {
+        val granted = rememberComputerUseApps(client, thread, isActive = true, turnEpoch = "r1", newestUse = newest)
+        if (granted.apps.isNotEmpty()) {
+            ThreadStatusLine(
+                ThreadStatusLineState(goal = null, isWorking = true, work = ThreadRunningWork()), isStopping = false, canStop = true,
+                onOpen = {}, onStop = {}, activity = ThreadLiveActivity(ThreadComputerUse.Active(apps = granted.apps)),
+            )
+            Text(granted.apps.joinToString())
+        }
+    }
 
     @Test
-    fun p44_theCardGoesWhenTheComputerEndsTheAccess() {
+    fun p44_computerUseLeavesThePillWhenTheComputerEndsTheAccess() {
         val bridge = FakeNativeClientBridge()
         val client = liveClient(bridge, Dispatchers.Unconfined)
         bridge.rpcResponder = { rpc -> true to if (rpc.method == "list_computer_use_apps") """{"computerUseApps":{"threadId":"t","apps":[{"app":"Safari"}]}}""" else "{}" }
         val thread = HostScopedThreadId.format(HUB, "t")
-        shown({ ThreadComputerUseGrantSlot(client, thread, isActive = true, canOperateThread = true, turnEpoch = "r1", onProblem = {}) }) {
-            val title = app.getString(R.string.b22t_computer_use_active)
-            eventually("The card shows") { has(title) }
+        shown({ ComputerUsePill(client, thread) }) {
+            val title = app.getString(R.string.w11f_remote_computer_use_active)
+            eventually("The pill shows computer use") { has(title) }
             bridge.emitInboundFrame(HUB, "", """{"type":"computer_use_state","emergencyStopped":true}""")
             eventually("It goes in the middle of the turn") { !has(title) }
             bridge.emitInboundFrame(HUB, "", """{"type":"computer_use_state","emergencyStopped":false}""")
@@ -165,7 +185,7 @@ class Beta26ThreadScreenPartsTest : Beta23BranchingHarness() {
         val client = BranchClient(load(branchedLines()))
         client.answer = { _, _ -> CoreValueResult.Success("""{"computerUseApps":{"apps":${apps}}}""") }
         var newest by mutableStateOf<String?>("use-1")
-        shown({ ThreadComputerUseGrantSlot(client, key, isActive = true, canOperateThread = true, turnEpoch = "r1", onProblem = {}, newestUse = newest) }) {
+        shown({ ComputerUsePill(client, key, newest) }) {
             eventually("The app is named") { has("Safari") }
             apps = "[]"
             newest = "use-2"

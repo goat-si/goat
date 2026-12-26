@@ -55,6 +55,9 @@ while IFS= read -r line; do
     *'"type":"get_available_models"'*)
       printf '{"type":"response","id":"%s","command":"get_available_models","success":true,"data":{"models":[{"provider":"openai","id":"gpt-5-mini","name":"GPT 5 Mini"}]}}\n' "$id"
       ;;
+    *'"type":"get_protocol_info"'*)
+      printf '{"type":"response","id":"%s","command":"get_protocol_info","success":true,"data":{"capabilities":["session_model_scope"]}}\n' "$id"
+      ;;
     *'"type":"set_model"'*)
       printf '%s\n' "$line" > "$FAKE_DIR/set-model"
       printf '{"type":"response","id":"%s","command":"set_model","success":true,"data":{}}\n' "$id"
