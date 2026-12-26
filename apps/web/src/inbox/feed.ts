@@ -316,7 +316,7 @@ function hostItemToPendingRequest(
   if (item.kind === "approval" || item.pending?.approval !== undefined) {
     const prompt = trimNonEmpty(item.pending?.approval?.prompt);
     // The prompt is what is approved, as in the dock: the title is a summary that the host cuts.
-    const asked = prompt === undefined && named !== undefined && named !== "Request" ? askText(item.title, item.context) : null;
+    const asked = prompt === undefined ? askText(named === "Request" ? "" : item.title, item.context) : null;
     const detail = prompt ?? trimNonEmpty(asked?.text) ?? context ?? title;
     const reason = context && context !== detail ? context : prompt && named && !detail.startsWith(named) ? named : undefined;
     const incomplete = item.truncated !== true && (promptWasCut(prompt) || asked?.cut === true);

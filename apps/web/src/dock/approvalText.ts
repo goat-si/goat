@@ -14,29 +14,33 @@ function mayBeCut(text: string, max: number): boolean {
   return length >= max || (length >= max / 2 && text.endsWith(MARK));
 }
 
-/** The context has the text that the summary begins, goes on after it and is not cut itself. */
-function holdsWhole(context: string, summary: string): boolean {
-  if (mayBeCut(context, REQUEST_CONTEXT_MAX_CHARS)) return false;
-  const head = summary.endsWith(MARK) ? summary.slice(0, -MARK.length) : summary;
-  const at = context.indexOf(head);
-  return at >= 0 && context.slice(at + head.length).trim() !== "";
-}
+/** The context may miss its end. */
+const contextMayBeCut = (context: string | null | undefined): boolean => mayBeCut(context ?? "", REQUEST_CONTEXT_MAX_CHARS);
 
 export interface AskText {
-  /** What is asked: the summary, or the context when only that has all of it. */
+  /** What is asked: the summary, or the context when that begins with all of it. */
   readonly text: string;
   /** What the asker added. Null when the text has it already. */
   readonly note: string | null;
-  /** The end of the text may be missing. */
+  /** The end of the text or of the note may be missing. */
   readonly cut: boolean;
 }
 
-/** What a request without its item asks. Both texts as the host sent them: a trimmed one can be one character under the limit. */
+/**
+ * What a request without its item asks. Both texts as the host sent them: a trimmed one can be one character under the limit.
+ * Only the mark of a newer host says that the context has the whole text. The context of an older one is the agent's own, and
+ * could repeat the start of a command and go on with something else.
+ */
 export function askText(summary: string, context: string | null | undefined): AskText {
   const note = context?.trim() ? context : null;
+  if (contextMayBeCut(note)) return { text: summary, note, cut: true };
   if (!mayBeCut(summary, NEEDS_YOU_SUMMARY_MAX_CHARS)) return { text: summary, note, cut: false };
-  if (note !== null && holdsWhole(note, summary)) return { text: note, note: null, cut: false };
-  return { text: summary, note, cut: true };
+  if (note === null || !summary.endsWith(MARK)) return { text: summary, note, cut: true };
+  const head = summary.slice(0, -MARK.length);
+  const at = note.indexOf(head);
+  if (at < 0 || note.slice(at + head.length).trim() === "") return { text: summary, note, cut: true };
+  // The host leaves the agent's detail as it is when it has the whole text already. That can come later in it: show both.
+  return at === 0 ? { text: note, note: null, cut: false } : { text: summary, note, cut: false };
 }
 
 /** The log left out the middle of this item's text. */

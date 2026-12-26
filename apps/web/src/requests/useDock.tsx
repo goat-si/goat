@@ -1,12 +1,13 @@
 // The needs-you dock in GOAT 2's composers (docs/structure/70): wraps surfaces.ts useV1RequestDock with the host client.
 // The drawer and v1's primary actions render inside a V1Boundary (display: contents), so v1's CSS applies only to them.
-import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { V1Boundary, useV1RequestDock, type ThreadComputerUseDockState } from "../surfaces.ts";
 import { deriveThreadCached, useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { RequestOpened, TurnItem } from "../host/wire.ts";
 import { webT, type WebLocale } from "../i18n/index.ts";
 import { dockRequests } from "../dock/requests.ts";
 import { LoadWholeRequestContext } from "./ApprovalIncompleteNote.tsx";
+import { classifyChatApproval } from "./chatApproval.ts";
 import { CodeCellApprovalContext } from "./CodeCellApprovalContext.tsx";
 import { useWholeRequest } from "./useWholeRequest.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
@@ -39,9 +40,10 @@ export interface ComposerDock {
   readonly onInput: (text: string) => void;
   /**
    * Send from the composer: the dock answers first; true when the draft (or text, a message from elsewhere such as the
-   * side chat's Send to main thread) should still go out as a message.
+   * side chat's Send to main thread) should still go out as a message. A typed "yes" never declines an approval: it stays in
+   * the box, with a hint. `takesYes`: the composer tried it as an answer already (chatApproval.ts), and it is a message now.
    */
-  readonly beforeSend: (text?: string) => Promise<boolean>;
+  readonly beforeSend: (text?: string, takesYes?: boolean) => Promise<boolean>;
 }
 
 export function useComposerDock(input: {
@@ -134,6 +136,23 @@ export function useComposerDock(input: {
   useEffect(() => {
     if (dock.missingItems && hasOlder && key) client.readOlder(key); // the store key: a remote thread's bare id finds nothing
   }, [dock.missingItems, hasOlder, key, client, input.requestItems]);
+  const showsWhole = (requestId: string) => dockRequests(input.openRequests, requestItems).approvals.some((approval) => approval.requestId === requestId && !approval.incomplete);
+  const isIncomplete = (requestId: string) => dockRequests(input.openRequests, requestItems).approvals.some((approval) => approval.requestId === requestId && approval.incomplete !== undefined);
+  // The hint for a typed "yes", until the person writes on or the request is another one.
+  const [yesHint, setYesHint] = useState<{ readonly requestId: string; readonly message: string } | null>(null);
+  const beforeSend = async (text?: string, takesYes = false): Promise<boolean> => {
+    if (loading) return false;
+    if (!dock.active) return true;
+    const requestId = dock.activeRequestId;
+    if (dock.active === "approval" && requestId !== null && classifyChatApproval(text ?? input.draft) === "accept") {
+      const incomplete = isIncomplete(requestId);
+      if (incomplete || !takesYes) {
+        setYesHint({ requestId, message: webT(incomplete ? "dock.approval.incomplete" : "dock.approval.useButton", undefined, input.locale) });
+        return false;
+      }
+    }
+    return dock.submit(text);
+  };
   const wrap = (node: ReactNode) => (node ? <V1Boundary style={{ display: "contents" }}>{node}</V1Boundary> : null);
   // The drawer fills the composer frame (board 2TLS-3), so v1's attachment inset is 0 (seam dock.css drops its tuck).
   const drawer = dock.drawer ? (
@@ -148,12 +167,12 @@ export function useComposerDock(input: {
     placeholder: dock.placeholder,
     inputDisabled: dock.inputDisabled,
     loading,
-    error: dock.error,
+    error: dock.error ?? (yesHint !== null && yesHint.requestId === dock.activeRequestId ? yesHint.message : null),
     missingItems: dock.missingItems,
-    showsWhole: (requestId) => dockRequests(input.openRequests, requestItems).approvals.some((approval) => approval.requestId === requestId && !approval.incomplete),
+    showsWhole,
     cuaState: dock.cuaState,
     ...(dock.resumeComputerUsePause ? { resumeComputerUsePause: dock.resumeComputerUsePause } : {}),
-    onInput: dock.onInput,
-    beforeSend: (text?: string) => (loading ? Promise.resolve(false) : dock.active ? dock.submit(text) : Promise.resolve(true)),
+    onInput: (text) => { if (yesHint !== null) setYesHint(null); dock.onInput(text); },
+    beforeSend,
   };
 }

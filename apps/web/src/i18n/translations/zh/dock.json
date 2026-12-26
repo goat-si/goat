@@ -7,6 +7,7 @@
   "dock.approval.option.acceptForSession": "本次会话始终允许",
   "dock.approval.option.cancel": "取消",
   "dock.approval.option.decline": "拒绝",
+  "dock.approval.useButton": "请使用卡片上的按钮批准此请求。",
   "dock.decision.header": "决策",
   "dock.decision.headerProfile": "决策 · {profile}",
   "dock.decision.recommended": "{consequence}（推荐）",

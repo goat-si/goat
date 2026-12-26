@@ -106,6 +106,14 @@ describe("a long command in the Inbox", () => {
     expect(answers).toEqual([expect.objectContaining({ requestId: "req-app", outcome: "decline" })]);
   });
 
+  it("cannot be approved when the log left out the middle of the command", async () => {
+    const prompt = "echo start\n… [70000 bytes left out] …\necho end";
+    const host = await open(listed({}, { approval: { kind: "command", prompt, options: [{ decision: "decline", label: "No" }, { decision: "accept", label: "Yes, run it" }] } }));
+    expect(detail(host)).toBe(prompt);
+    expect(host.querySelector("[data-inbox-approval-card]")?.textContent).toContain(INCOMPLETE);
+    expect([...host.querySelectorAll("[data-inbox-approval-action]")].map((b) => b.getAttribute("data-inbox-approval-action"))).toEqual(["decline"]);
+  });
+
   // An engine's approval whose item could not be read, from a host that marks its cuts.
   it("cannot be approved when the cut title is shorter than the limit", async () => {
     const title = cutWithEllipsis(COMMAND, 200);
@@ -135,6 +143,16 @@ describe("a long command in the Inbox", () => {
       expect(detail(cut)).toBe(old.summary.trim());
       expect(action(cut, "accept")).toBeNull();
       expect(action(cut, "decline")?.disabled).toBe(false);
+    }
+  });
+
+  it.each([["with a short title", "Run this script?"], ["without a title", ""], ["with the general title", "Request"]])("of an agent cannot be approved when its detail is cut: %s", async (_name, title) => {
+    const long = "First the build. ".repeat(260) + "Then rm -rf /tmp/release";
+    for (const made of [oldHostAsk(title, long), newHostAsk(title, long)]) {
+      const host = await open(listed({ title, context: made.context }, { approval: undefined }));
+      expect(host.querySelector("[data-inbox-approval-card]")?.textContent).toContain(INCOMPLETE);
+      expect(action(host, "accept")).toBeNull();
+      expect(action(host, "decline")?.disabled).toBe(false);
     }
   });
 

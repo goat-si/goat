@@ -30,19 +30,30 @@ Tested with a command over 200 characters whose end matters.
 - One rule for all apps says what may be cut (dock/approvalText.ts). A summary may be cut when it has 200 characters or more, as
   an older host leaves it, or when it ends with the ellipsis of a newer host (fix/host-long-question) and has at least 100. A
   short "Continue…" of an agent stays approvable.
-- When the context has the text that the summary begins, goes on after it and is not cut itself, the context is shown as the
-  request and can be approved. The cut summary is not shown above it.
+- A context may be cut too: at 4,000 characters (older hosts), or from 2,000 on when it ends with an ellipsis (newer hosts cut
+  at a space before the limit). Then the request can only be declined, also when its summary is short and whole.
+- The context counts as the whole text only when the summary ends with the ellipsis of a newer host and the context begins with
+  the summary's text and goes on. Then the context is shown as the request, without the cut summary above it. When the text
+  stands later in the context, because the agent's detail had it already, both are shown.
+- The context of an older host is never taken for the whole text. It is the agent's own detail, and could repeat the start of a
+  command and go on with something else.
 - Both texts are compared as the host sent them. An older host can cut right after a space, and the trimmed title would be one
   character under the limit.
 - An item text from which the log left out the middle (blob/fit.rs) counts as cut too.
-- A typed "yes" never approves a text that is not whole. A typed "no" still declines.
+- A typed "yes" never approves a text that is not whole, and never declines an approval. In a bot chat, and in a thread on
+  another machine, it used to decline and go to the agent as a message. Now it stays in the message box with a hint. In a thread
+  on this machine it still approves what is shown whole. A typed "no" still declines there.
+- Typing folds the card and hides the placeholder of the message box. For an approval that is not whole, the folded line now
+  says in the same words that a message declines the request.
 - A command longer than its box fades at the edge where more text follows (the existing scroll-edge-fade).
 
 ## Limits
 
-- A summary of exactly 200 characters that was not cut is treated as cut, and so is a context of exactly 4,000. A context of
-  2,000 characters or more that ends with an ellipsis of its own is too, because the host can cut at a space before the limit.
-- An agent's own approval that an older host cut has no more text anywhere, so it can only be declined or answered with a message.
+- An agent's own approval whose summary an older host cut can only be declined or answered with a message, also when its detail
+  has the whole text.
+- Whole texts that look cut cannot be approved: a summary of exactly 200 characters, or of 100 to 199 with an ellipsis of its
+  own at the end, a context of exactly 4,000, or of 2,000 and more with such an ellipsis.
+- Every other message still declines an open approval, as the message box says, also one that is not whole.
 - Only approvals follow this rule here. A question or decision with a long summary still shows the cut text above the whole one.
 - Requests the host itself opens with a cut title keep their note as before. Computer use cards are unchanged.
 - A command longer than its box still has to be scrolled. Approve does not wait for that.

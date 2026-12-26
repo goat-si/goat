@@ -54,12 +54,12 @@ type Place = "thread" | "bot chat" | "worker panel";
 const PLACES: ReadonlyArray<Place> = ["thread", "bot chat", "worker panel"];
 
 function node(place: Place, card: ThreadCard, key: string): ReactNode {
-  if (place === "bot chat") return <BotChat bot={botRow(card)} onOpenTask={vi.fn()} />;
+  if (place === "bot chat") return <BotChat bot={{ ...botRow(card), botId: "bot-" + card.id }} onOpenTask={vi.fn()} />;
   if (place === "worker panel") return <WorkerPanel threadId={key} onBack={vi.fn()} onOpen={vi.fn()} />;
   return createElement(ThreadMode, { ui: { ...UI, threadId: key }, setUi: vi.fn(), rail: null, lights: null, stamp: null, toggleSidebar: vi.fn() } as unknown as ComponentProps<typeof ThreadMode>);
 }
 
-/** A thread of its own for every case: the message box keeps what was typed per thread. */
+/** A thread and a bot of its own for every case: the message box keeps what was typed for each. */
 let thread = "t0";
 let count = 0;
 async function open(place: Place, machine?: MachineRef) {
@@ -98,11 +98,15 @@ const ask = (feed: Awaited<ReturnType<typeof open>>, parts: { readonly withItem:
 const card = (host: ParentNode) => host.querySelector<HTMLElement>('[data-chat-composer-top-drawer="true"]');
 const button = (root: ParentNode | null, text: string) => [...(root?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent?.trim() === text) ?? null;
 const sentOf = <T extends ClientFrame["type"]>(transport: BotChatTestTransport, type: T) => transport.sent.filter((f): f is Extract<ClientFrame, { type: T }> => f.type === type);
-function typeWord(host: HTMLElement, text: string) {
+function write(host: HTMLElement, text: string) {
   const box = host.querySelector<HTMLElement>('[role="textbox"]')!;
   const paste = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
   Object.defineProperty(paste, "clipboardData", { value: { getData: (type: string) => (type === "text/plain" ? text : ""), files: [], items: [], types: ["text/plain"] } });
   act(() => { box.dispatchEvent(paste); });
+  return box;
+}
+function typeWord(host: HTMLElement, text: string) {
+  const box = write(host, text);
   act(() => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
 }
 
@@ -192,6 +196,68 @@ describe("a typed yes", () => {
     expect(sentOf(feed.transport, "resolve_request")).toEqual([]);
     expect(sentOf(feed.transport, "send_input")).toEqual([]);
     expect(feed.host.querySelector('[role="textbox"]')?.textContent).toBe("yes");
+  });
+
+  // Only a thread on this machine takes a typed answer. Elsewhere the word used to decline and go to the agent.
+  it.each([
+    ["bot chat", undefined, false, INCOMPLETE], ["bot chat", undefined, true, "To approve this request, use the button on its card."],
+    ["thread", STUDIO, false, INCOMPLETE], ["thread", STUDIO, true, "To approve this request, use the button on its card."],
+  ] as const)("never declines in the %s, on %j, item loaded %s", async (place, machine, withItem, hint) => {
+    const feed = await open(place, machine);
+    ask(feed, { withItem });
+    await settle();
+    typeWord(feed.host, "yes");
+    await settle();
+    for (const type of ["send_chat_approval", "resolve_request", "send_input"] as const) expect(sentOf(feed.transport, type)).toEqual([]);
+    expect(feed.host.querySelector('[role="textbox"]')?.textContent).toBe("yes");
+    expect([...feed.host.querySelectorAll('[role="alert"]')].map((el) => el.textContent)).toEqual([hint]);
+    // It goes when the person writes on.
+    typeWord(feed.host, ", but use the staging folder");
+    await settle();
+    expect(feed.host.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  // With two open approvals a word answers neither, also in a thread on this machine.
+  it("does not decline one of two approvals whose end is not shown", async () => {
+    const feed = await open("thread");
+    ask(feed, { withItem: false });
+    act(() => feed.event(4, { type: "request.opened", requestId: "req-2", runId: "r1", itemId: "it-2", kind: "approval", summary: SUMMARY, openedAt: AT } as never));
+    await settle();
+    typeWord(feed.host, "yes");
+    await settle();
+    for (const type of ["send_chat_approval", "resolve_request", "send_input"] as const) expect(sentOf(feed.transport, type)).toEqual([]);
+    expect(feed.host.querySelector('[role="textbox"]')?.textContent).toBe("yes");
+    expect([...feed.host.querySelectorAll('[role="alert"]')].map((el) => el.textContent)).toEqual([INCOMPLETE]);
+  });
+
+  it("other words still decline and go to the agent, as the message box says", async () => {
+    const feed = await open("bot chat");
+    ask(feed, { withItem: false });
+    await settle();
+    expect(feed.host.innerHTML).toContain("Send a message to decline and redirect the agent");
+    typeWord(feed.host, "Use the staging folder");
+    await settle();
+    expect(sentOf(feed.transport, "resolve_request")).toEqual([expect.objectContaining({ requestId: "req-1", outcome: "decline" })]);
+  });
+
+  // Typing folds the card and hides the placeholder that says what a message does.
+  it.each(["thread", "bot chat"] as const)("while the person types, the folded card says that the message declines (%s)", async (place) => {
+    const note = "Send a message to decline and redirect the agent";
+    const cap = (host: ParentNode) => host.querySelector("[data-dock-deferred-cap]")?.textContent;
+    const cut = await open(place);
+    ask(cut, { withItem: false });
+    await settle();
+    write(cut.host, "Use the staging folder");
+    await settle();
+    expect(cap(cut.host)).toBe("Approval waiting" + note + "Review");
+    cleanup?.();
+    // A whole approval keeps its quiet line.
+    const whole = await open(place);
+    ask(whole, { withItem: true });
+    await settle();
+    write(whole.host, "Use the staging folder");
+    await settle();
+    expect(cap(whole.host)).toBe("Approval waitingReview");
   });
 
   it("approves the same command once it is shown whole", async () => {

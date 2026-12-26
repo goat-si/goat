@@ -7,6 +7,7 @@
   "dock.approval.option.acceptForSession": "Toujours autoriser pour cette session",
   "dock.approval.option.cancel": "Annuler",
   "dock.approval.option.decline": "Refuser",
+  "dock.approval.useButton": "Pour approuver cette demande, utilisez le bouton de sa carte.",
   "dock.decision.header": "Décision",
   "dock.decision.headerProfile": "Décision · {profile}",
   "dock.decision.recommended": "{consequence} (recommandé)",

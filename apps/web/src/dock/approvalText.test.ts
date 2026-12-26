@@ -26,7 +26,7 @@ describe("askText", () => {
   });
 
   it.each(Object.entries(LONG_ASKS))("shows the whole text of a new host: %s", (_name, long) => {
-    for (const detail of [undefined, ASK_DETAIL, "Why: " + long + " Is that all right?"]) {
+    for (const detail of [undefined, ASK_DETAIL, long + " Is that all right?"]) {
       const { summary, context } = newHostAsk(long, detail);
       expect(summary.endsWith("…")).toBe(true);
       expect(askText(summary, context)).toEqual({ text: context, note: null, cut: false });
@@ -34,13 +34,31 @@ describe("askText", () => {
     }
   });
 
-  it.each(Object.entries(LONG_ASKS))("knows the whole text of an old host only when its detail has it: %s", (_name, long) => {
-    for (const detail of [undefined, ASK_DETAIL]) {
+  // The host leaves a detail as it is when it has the whole text already, which can stand later in it.
+  it.each(Object.entries(LONG_ASKS))("shows both when the whole text comes later in the detail: %s", (_name, long) => {
+    const { summary, context } = newHostAsk(long, "Why: " + long + " Is that all right?");
+    expect(askText(summary, context)).toEqual({ text: summary, note: "Why: " + long + " Is that all right?", cut: false });
+  });
+
+  // An older host puts no whole text into the context. What a detail says there is only the agent's word for it.
+  it.each(Object.entries(LONG_ASKS))("never takes the detail for the whole text of an old host: %s", (_name, long) => {
+    const start = Array.from(long).slice(0, NEEDS_YOU_SUMMARY_MAX_CHARS).join("");
+    for (const detail of [undefined, ASK_DETAIL, long + " " + ASK_DETAIL, start + " and then I am done."]) {
       const { summary, context } = oldHostAsk(long, detail);
       expect(askText(summary, context)).toEqual({ text: summary, note: detail ?? null, cut: true });
     }
-    const { summary, context } = oldHostAsk(long, long + " " + ASK_DETAIL);
-    expect(askText(summary, context)).toEqual({ text: long + " " + ASK_DETAIL, note: null, cut: false });
+  });
+
+  it("takes a request whose detail is cut for cut, also when the summary is short", () => {
+    const detail = "First the build. ".repeat(260) + "Then rm -rf /tmp/release";
+    const old = oldHostAsk("Run this script?", detail);
+    expect(old.context).toHaveLength(REQUEST_CONTEXT_MAX_CHARS);
+    expect(askText(old.summary, old.context)).toEqual({ text: "Run this script?", note: old.context, cut: true });
+    const made = newHostAsk("Run this script?", detail);
+    expect(made.context?.endsWith("…")).toBe(true);
+    expect(askText(made.summary, made.context).cut).toBe(true);
+    expect(askText("Run this script?", detail.slice(-3000)).cut).toBe(false);
+    expect(askText("", old.context).cut).toBe(true);
   });
 
   // An older host can cut right after a space. Without that space the text is one character under the limit.
@@ -49,9 +67,7 @@ describe("askText", () => {
     const { summary } = oldHostAsk(long);
     expect(summary.endsWith(" ")).toBe(true);
     expect(askText(summary, null).cut).toBe(true);
-    expect(askText(summary, long).cut).toBe(false);
-    // Other blanks or another form of the same letters are another text.
-    expect(askText(summary, long.replace(" &&", "\t&&")).cut).toBe(true);
+    // Another form of the same letters is another text.
     const korean = LONG_ASKS["in decomposed Korean"];
     expect(askText(newHostAsk(korean).summary, korean.normalize("NFC")).cut).toBe(true);
   });
@@ -82,7 +98,8 @@ describe("an approval without all of its text", () => {
   it("without an item can be approved only when its summary is whole", () => {
     expect(decisions({})).toEqual([[undefined, ALL]]);
     expect(decisions({ summary: LONG })).toEqual([["cut", ["decline"]]]);
-    expect(decisions({ summary: LONG, context: LONG + " and the end" })).toEqual([[undefined, ALL]]);
+    expect(decisions({ summary: LONG, context: LONG + " and the end" })).toEqual([["cut", ["decline"]]]);
+    expect(decisions({ context: "y".repeat(REQUEST_CONTEXT_MAX_CHARS) })).toEqual([["cut", ["decline"]]]);
   });
 
   it.each(Object.entries(LONG_ASKS))("in the dock follows the host that cut it: %s", (_name, long) => {
@@ -95,6 +112,18 @@ describe("an approval without all of its text", () => {
       expect(shown(old)).toEqual([[old.summary, detail, "cut"]]);
       expect(decisions(old)).toEqual([["cut", ["decline"]]]);
     }
+  });
+
+  // Its card names the app and says what is allowed. The long text is only the agent's purpose.
+  it("stays as it was when it is for computer use", () => {
+    const summary = "Allow computer use for com.apple.calculator: " + LONG;
+    const [app] = dockRequests([{ requestId: "req", runId: "r1", itemId: null, kind: "approval", summary, at: T } as never], {}).approvals;
+    expect([app?.detail, app?.incomplete, app?.options?.map((o) => o.decision)]).toEqual([summary, undefined, ALL]);
+    const prompt = "com.apple.calculator\n… [70000 bytes left out] …\nend";
+    const waiting = item("t", "r1", "it-1", T, { type: "approval_request", requestId: "req", requestKind: "computer_use_app", prompt } as never);
+    const dock = dockRequests([{ requestId: "req", runId: "r1", itemId: "it-1", kind: "approval", summary, at: T } as never], { req: waiting });
+    expect(dock.computerUseApprovals.has("req")).toBe(true);
+    expect(dock.approvals.map((a) => [a.incomplete, a.options?.map((o) => o.decision)])).toEqual([[undefined, ALL]]);
   });
 
   it("can only be declined when the log left out the middle of its command", () => {

@@ -7,6 +7,7 @@
   "dock.approval.option.acceptForSession": "Всегда разрешать в этой сессии",
   "dock.approval.option.cancel": "Отмена",
   "dock.approval.option.decline": "Отклонить",
+  "dock.approval.useButton": "Чтобы одобрить этот запрос, нажмите кнопку на его карточке.",
   "dock.decision.header": "Решение",
   "dock.decision.headerProfile": "Решение · {profile}",
   "dock.decision.recommended": "{consequence} (рекомендуется)",

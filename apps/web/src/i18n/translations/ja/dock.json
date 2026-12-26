@@ -7,6 +7,7 @@
   "dock.approval.option.acceptForSession": "このセッション中は常に許可",
   "dock.approval.option.cancel": "キャンセル",
   "dock.approval.option.decline": "拒否",
+  "dock.approval.useButton": "このリクエストは、カードのボタンで承認してください。",
   "dock.decision.header": "判断",
   "dock.decision.headerProfile": "判断 · {profile}",
   "dock.decision.recommended": "{consequence}（推奨）",

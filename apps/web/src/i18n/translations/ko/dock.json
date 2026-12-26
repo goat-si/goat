@@ -7,6 +7,7 @@
   "dock.approval.option.acceptForSession": "이 세션에서 항상 허용",
   "dock.approval.option.cancel": "취소",
   "dock.approval.option.decline": "거절",
+  "dock.approval.useButton": "이 요청은 카드의 승인 버튼으로 승인해 주세요.",
   "dock.decision.header": "결정",
   "dock.decision.headerProfile": "결정 · {profile}",
   "dock.decision.recommended": "{consequence} (추천)",

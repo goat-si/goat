@@ -396,7 +396,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     if (!pinned) return false;
     const chat = await answerFromChat({ client, threadId: target.id, remote: Boolean(target.machine), text, hasExtras: Boolean(options?.attachments?.length || options?.contextRecords?.length || options?.quotedMessage), openRequests: thread.openRequests, inFlight: chatApprovalInFlight, showsWhole: dock.showsWhole, confirm: () => hubSend.confirm(target, pinned) !== null, setError });
     if (chat !== "fallback") return chat === "sent";
-    if (!(await dock.beforeSend(text))) return false;
+    if (!(await dock.beforeSend(text, !target.machine))) return false;
     if (modelChangePending(target.id)) return false;
     if (!hubSend.confirm(target, pinned)) return false;
     setError(null);
