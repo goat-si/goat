@@ -55,7 +55,7 @@ internal object LiveGoatCoreClientFeedParser {
             else -> null
         }
         val hasInheritedHistory = root.has("inheritedHistory") || pageObj?.has("inheritedHistory") == true
-        val array = root.optJSONArray("lines")
+        val lineArray = root.optJSONArray("lines")
             ?: root.optJSONArray("items")
             ?: pageObj?.optJSONArray("lines")
             ?: pageObj?.optJSONArray("items")
@@ -78,6 +78,8 @@ internal object LiveGoatCoreClientFeedParser {
                 )
             }
 
+        val threadId = ThreadLogFactsStore.threadIdOf(root, lineArray)
+        val array = ThreadItemIds.withRowIds(threadId, lineArray)
         val hostRequestIdByItemId = LinkedHashMap<String, String>()
         val coveredInputIds = HashSet<String>()
         val suppressedInputIds = HashSet<String>()
@@ -137,7 +139,6 @@ internal object LiveGoatCoreClientFeedParser {
             }
         }
 
-        val threadId = ThreadLogFactsStore.threadIdOf(root, array)
         val lines = (0 until array.length()).mapNotNull(array::optJSONObject)
         ThreadLogNotes.record(threadId, lines, isPage = true)
         val deliveries = ThreadLogFactsStore.record(threadId, lines)
@@ -306,7 +307,8 @@ internal object LiveGoatCoreClientFeedParser {
     private fun ThreadFeedItem.asksSameAs(other: ThreadFeedItem): Boolean {
         val mine = ask ?: return false
         val theirs = other.ask ?: return false
-        if (mine.itemId == null || mine.itemId != theirs.itemId || (!mine.isItemOnly && !theirs.isItemOnly)) return false
+        val itemId = mine.itemId?.removeSuffix("@$runId")
+        if (itemId == null || itemId != theirs.itemId?.removeSuffix("@${other.runId}") || (!mine.isItemOnly && !theirs.isItemOnly)) return false
         if (runId != null && other.runId != null) return runId == other.runId
         fun InlineAskPayload.words() = asRequest().questions.map { question -> question.question.trim() to question.options.map { it.label.trim() to it.value } }
         return mine.selectedAnswer == null && theirs.selectedAnswer == null && mine.words() == theirs.words()

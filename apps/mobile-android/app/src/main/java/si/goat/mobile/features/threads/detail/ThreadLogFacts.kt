@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
+import si.goat.mobile.core.rpc.ThreadItemIds
 import si.goat.mobile.core.rpc.LiveGoatCoreClientItemParser
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.features.threads.ThreadFeedInputIntent
@@ -311,11 +312,13 @@ internal object ThreadLogFactsStore {
         entries[rawThreadId]?.let { entry -> synchronized(entry) { entry.branchMessages } } ?: ThreadBranchMessages.EMPTY
 
     fun remove(rawThreadId: String) {
+        ThreadItemIds.forget(rawThreadId)
         if (entries.remove(rawThreadId) == null) return
         threadByRunId.values.removeAll { it == rawThreadId }
     }
 
     fun clearAllForTests() {
+        ThreadItemIds.clearAllForTests()
         entries.clear()
         threadByRunId.clear()
     }
