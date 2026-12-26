@@ -59,6 +59,8 @@ an active chat to the main bot after successful deletion.
 - Remote Undo intent is queued by machine and bot. It waits for a post-archive
   roster transition and a current restored row before moving selection back,
   including the case where the bot disappears before Undo is clicked.
+- Archive omission is recorded before the restore command resolves, so an
+  already-restored row cannot consume the intent before restore success.
 - Menu actions re-resolve the current machine-scoped roster row at selection
   time, so a chat tab added while More is open cannot bypass the busy guard.
   Cardless selected rows use the verified roster machine for active-bot
@@ -74,7 +76,7 @@ an active chat to the main bot after successful deletion.
 
 | Branch | Owner | Scope | Tip or landed SHA |
 |---|---|---|---|
-| `goat/c45c250b` | GOAT lane | Web bot management discoverability | final delivery commit pending, based on `a130c3a6b4`, PR #7443 |
+| `goat/c45c250b` | GOAT lane | Web bot management discoverability | `b836e907ec` final behavior fix on `a130c3a6b4`, PR #7443 |
 
 ## Verification Proofs
 
@@ -88,7 +90,7 @@ an active chat to the main bot after successful deletion.
 - Real built-app Chromium smoke via `vite build` plus `vite preview` and the cached Chromium shell -> EN-light and KO-dark sidebar More and right-click menus, EN-light ShelfTile and HomeRow More and right-click menus, main-bot menu, multi-bot group row without lifecycle actions, delete confirmation, 168px-sidebar viewport evidence, and an actual inspector resize drag from 320px to 441px were captured. The main menu omits Archive/Delete, shared rows have no bot lifecycle menu, and the 168px sidebar menu remained inside the viewport.
 - `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings on the merged head.
 - `scripts/pr-assets.ts upload ...` -> NOT RUN. The script is absent on this base. The repository's existing `scripts/pr-evidence-upload.sh` remains the available upload path if its contract applies.
-- Independent C-Gate first round found four P1 blockers. Fresh reviews found three additional P1 races. They are fixed on the merged head and require one final C-Gate pass.
+- Independent C-Gate first round found four P1 blockers. Fresh reviews found three additional P1 races, followed by the remote Undo timing and resolver-null fixes. The final C-Gate review is running on `b836e907ec`.
 - The previous C-Gate PASS covered the pre-#7433 implementation. A fresh final C-Gate review is required for this rebased behavior fix.
 - PR #7443 remains Draft against `goat2` with no `ci:*` labels. Real-build evidence is ready for upload from the merged head.
 
