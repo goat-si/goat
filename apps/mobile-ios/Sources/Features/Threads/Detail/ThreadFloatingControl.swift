@@ -42,6 +42,19 @@ public struct ThreadFloatingControlInput: Equatable, Sendable {
     public init() {}
 }
 
+extension ThreadFloatingControlInput {
+    /// The live counts and which of their screens can open.
+    @MainActor
+    init(floating: ThreadFloatingControlModel, entries: ThreadFloatingControlDestinations, isDraft: Bool) {
+        self.init()
+        self.isDraft = isDraft
+        devicePreviewCount = floating.devicePreviewCount
+        browserTabCount = floating.browserTabCount
+        canOpenDevicePreview = entries.openDevicePreview != nil
+        canOpenBrowserPreview = entries.openBrowserPreview != nil
+    }
+}
+
 public enum ThreadFloatingControlLogic {
     /// RN `floating-working-control.tsx:214-291` with the thread's gates (`ThreadDetailScreen.tsx:812-813`,
     /// `:1640-1665`): each segment shows only when its count is above zero and its screen can open. Stop comes only
@@ -55,6 +68,12 @@ public enum ThreadFloatingControlLogic {
             stop: nil,
             showsScrollToEnd: !input.isDraft && input.isReady && !input.followsEnd
         )
+    }
+
+    /// What Thread Detail's band draws: only scroll-to-end. The tabs and devices are on the status line with computer use, the
+    /// goal, the agents and the background work, one pill above the composer (JUN, 2026-12-26).
+    public static func bandState(_ input: ThreadFloatingControlInput) -> FloatingControlState {
+        FloatingControlState(showsScrollToEnd: state(input).showsScrollToEnd)
     }
 
     /// RN `useThreadServerBrowserTabCount` (`state/preview.ts:205-226`): only agent-owned tabs count.

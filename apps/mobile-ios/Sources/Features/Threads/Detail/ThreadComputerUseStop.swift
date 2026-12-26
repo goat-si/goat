@@ -100,97 +100,38 @@ extension LiveGoatCoreClient {
     }
 }
 
-/// Says the agent is using the computer and stops it with one tap, above the composer.
-struct ThreadComputerUseStopStrip: View {
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.locale) private var environmentLocale
+extension ThreadComputerUseStopModel {
+    /// What the status line says about the computer. Nothing while it cannot be stopped from here, as the strip did before.
+    func status(activity: ThreadComputerUseActivity?, state: LiveGoatCoreClient.ComputerUseStopState) -> ThreadStatusLine.ComputerUse? {
+        if isStopped(activity: activity, hostStopped: state.hostStopped) { return .stopped }
+        guard let activity, state.canStop else { return nil }
+        return .active(target: activity.target)
+    }
+}
+
+/// Reads the thread's computer use for the status line and its sheet, and stops it with one tap.
+@MainActor
+struct ThreadComputerUseProbe {
     let viewModel: ThreadDetailViewModel
-    @State private var model = ThreadComputerUseStopModel()
 
-    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
-    private var isRunning: Bool { viewModel.isStreamingActive || viewModel.runState.canStop }
+    var isRunning: Bool { viewModel.isStreamingActive || viewModel.runState.canStop }
 
-    var body: some View {
-        let live = ThreadDetailViewModel.readyLiveClient(viewModel.client)
-        let activity = isRunning ? ThreadComputerUseActivity.current(
+    private var live: LiveGoatCoreClient? { ThreadDetailViewModel.readyLiveClient(viewModel.client) }
+
+    var activity: ThreadComputerUseActivity? {
+        guard isRunning else { return nil }
+        return ThreadComputerUseActivity.current(
             feed: viewModel.feedDetail?.feed,
             running: live?.runningToolItems(threadID: viewModel.threadID, machineID: viewModel.machineID) ?? []
-        ) : nil
-        let state = live?.computerUseStopState(threadID: viewModel.threadID, machineID: viewModel.machineID) ?? .init()
-        Group {
-            if model.isStopped(activity: activity, hostStopped: state.hostStopped) {
-                strip { stoppedRow }
-            } else if let activity, state.canStop {
-                strip { activeRow(activity) }
-            }
-        }
-        .onChange(of: state.hostStopped, initial: true) { _, stopped in model.observe(hostStopped: stopped) }
-        .onChange(of: isRunning) { _, running in if !running { model.forget() } }
-        .onChange(of: viewModel.threadID) { _, _ in model.forget() }
+        )
     }
 
-    private var stoppedRow: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "slash.circle").foregroundStyle(palette.foregroundMuted.color).accessibilityHidden(true)
-            Text(ThreadComputerUseL10n.stopped(locale)).font(GoatTokens.Typography.caption.weight(.semibold))
-            Spacer(minLength: 8)
-            Text(ThreadComputerUseL10n.resumeOnDesktop(locale))
-                .font(GoatTokens.Typography.caption)
-                .foregroundStyle(palette.foregroundMuted.color)
-        }
-        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-        .accessibilityElement(children: .combine)
+    var state: LiveGoatCoreClient.ComputerUseStopState {
+        live?.computerUseStopState(threadID: viewModel.threadID, machineID: viewModel.machineID) ?? .init()
     }
 
-    private func activeRow(_ activity: ThreadComputerUseActivity) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Image(systemName: "desktopcomputer").accessibilityHidden(true)
-                Text(ThreadComputerUseL10n.controlling(activity.target, locale))
-                    .font(GoatTokens.Typography.caption.weight(.medium))
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                Button {
-                    Task { await stop(activity) }
-                } label: {
-                    HStack(spacing: 6) {
-                        if model.isStopping {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "stop.fill").font(.system(size: 11)).accessibilityHidden(true)
-                        }
-                        Text(model.isStopping ? ThreadComputerUseL10n.stopping(locale) : ThreadComputerUseL10n.emergencyStop(locale))
-                            .font(GoatTokens.Typography.caption.weight(.semibold))
-                    }
-                    .foregroundStyle(palette.danger.color)
-                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(model.isStopping)
-            }
-            if let error = model.errorMessage {
-                Text(error).font(GoatTokens.Typography.caption).foregroundStyle(palette.danger.color)
-            }
-        }
-    }
-
-    private func strip(@ViewBuilder _ content: () -> some View) -> some View {
-        content()
-            .foregroundStyle(palette.foreground.color)
-            .padding(.horizontal, 14)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(ThreadRNFeedStyle.cardAlt(for: palette).color))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-            )
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
-            .threadFeedTapExcluded()
-            .accessibilityElement(children: .contain)
-    }
-
-    private func stop(_ activity: ThreadComputerUseActivity) async {
+    func stop(_ model: ThreadComputerUseStopModel, locale: Locale) async {
+        guard let activity else { return }
         GoatHaptics.shared.trigger(.selectionTick)
         let client = viewModel.client, threadID = viewModel.threadID, machineID = viewModel.machineID
         await model.stop(activity, locale: locale) {

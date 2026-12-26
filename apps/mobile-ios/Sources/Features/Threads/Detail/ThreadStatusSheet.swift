@@ -1,11 +1,23 @@
 import SwiftUI
 
-/// What the line leaves out: the whole goal with its controls, Persistence mode, and each agent and task with its Stop.
+/// What the status line knows of computer use and the live views when it opens the sheet.
+struct ThreadStatusLive: Equatable {
+    var computerUse: ThreadStatusLine.ComputerUse?
+    var isStoppingComputer = false
+    var computerError: String?
+    var browserTabs = 0
+    var devices = 0
+}
+
+/// What the line leaves out: computer use with Emergency Stop, the whole goal with its controls, Persistence mode, each agent and
+/// task with its Stop, and the browser tabs and devices, each opening its live view.
 struct ThreadStatusSheet: View {
     let viewModel: ThreadDetailViewModel
     let floating: ThreadFloatingControlModel
     let thread: GoatThreadRef
     let destinations: ThreadChromeDestinations
+    let live: ThreadStatusLive
+    let onEmergencyStop: () -> Void
     @State private var agents: ThreadAgentsViewModel
     @State private var goalControls: ThreadGoalControls
     /// The last button pressed was the one of Persistence mode, so a failure is shown there.
@@ -14,25 +26,55 @@ struct ThreadStatusSheet: View {
     @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
 
-    init(viewModel: ThreadDetailViewModel, floating: ThreadFloatingControlModel, thread: GoatThreadRef, destinations: ThreadChromeDestinations) {
+    init(
+        viewModel: ThreadDetailViewModel, floating: ThreadFloatingControlModel, thread: GoatThreadRef, destinations: ThreadChromeDestinations,
+        live: ThreadStatusLive = .init(), onEmergencyStop: @escaping () -> Void = {}
+    ) {
         self.viewModel = viewModel
         self.floating = floating
         self.thread = thread
         self.destinations = destinations
+        self.live = live
+        self.onEmergencyStop = onEmergencyStop
         _agents = State(initialValue: ThreadAgentsViewModel(environmentID: thread.environmentId, threadID: thread.threadId, client: viewModel.client))
         _goalControls = State(initialValue: ThreadGoalControls(viewModel: viewModel))
     }
 
     private var copy: ThreadStatusCopy { ThreadStatusCopy(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) }
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
+    enum Section: Equatable { case computerUse, goal, persistence, agents, tasks, browser, devices }
+
+    /// Every part of the line, in its order, each one tap from the sheet's top. A live view that cannot open has no row.
+    nonisolated static func sections(
+        hasGoal: Bool, hasPersistence: Bool, hasAgents: Bool, hasTasks: Bool, live: ThreadStatusLive, canOpenBrowser: Bool, canOpenDevices: Bool
+    ) -> [Section] {
+        var shown: [Section] = []
+        if live.computerUse != nil { shown.append(.computerUse) }
+        if hasGoal { shown.append(.goal) }
+        if hasPersistence { shown.append(.persistence) }
+        if hasAgents { shown.append(.agents) }
+        if hasTasks { shown.append(.tasks) }
+        if live.browserTabs > 0, canOpenBrowser { shown.append(.browser) }
+        if live.devices > 0, canOpenDevices { shown.append(.devices) }
+        return shown
+    }
+
+    private var agentTurn: AgentTurnRoster? { agents.roster.flatMap { deriveAgentTurnRoster(runs: $0.runs, agents: $0.agents) } }
+
+    private var shownSections: [Section] {
+        Self.sections(
+            hasGoal: viewModel.turnControl.control.goal != nil, hasPersistence: viewModel.persistenceState != nil,
+            hasAgents: agentTurn != nil && floating.agents != nil, hasTasks: !floating.tasks.isEmpty, live: live,
+            canOpenBrowser: destinations.floating.openBrowserPreview != nil, canOpenDevices: destinations.floating.openDevicePreview != nil
+        )
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    if let goal = viewModel.turnControl.control.goal { goalSection(goal) }
-                    if let persistence = viewModel.persistenceState { persistenceSection(persistence) }
-                    agentsSection
-                    if !floating.tasks.isEmpty { tasksSection }
+                    ForEach(shownSections, id: \.self) { sectionView($0) }
                     if let error = actionError(at: .end) { errorText(error) }
                     if let error = floating.backgroundStopFailure { errorText("\(copy.stopFailed): \(error)") }
                     if let error = agents.stopFailure { errorText("\(copy.stopFailed): \(error)") }
@@ -61,6 +103,90 @@ struct ThreadStatusSheet: View {
             Button(copy.cancel, role: .cancel) {}
         } message: {
             Text(copy.clearMessage)
+        }
+    }
+
+    @ViewBuilder
+    private func sectionView(_ shown: Section) -> some View {
+        switch shown {
+        case .computerUse: computerSection
+        case .goal: if let goal = viewModel.turnControl.control.goal { goalSection(goal) }
+        case .persistence: if let persistence = viewModel.persistenceState { persistenceSection(persistence) }
+        case .agents: agentsSection
+        case .tasks: tasksSection
+        case .browser:
+            liveRow(
+                GoatL10n.sourceText("Browser", locale: effectiveLocale), symbol: "globe", text: copy.tabs(live.browserTabs),
+                hint: GoatL10n.sourceText("Watch and control browser tabs open in this thread", locale: effectiveLocale),
+                open: destinations.floating.openBrowserPreview
+            )
+        case .devices:
+            liveRow(
+                GoatL10n.sourceText("Devices", locale: effectiveLocale), symbol: "iphone", text: copy.devices(live.devices),
+                hint: GoatL10n.sourceText("Watch and control devices open in this thread", locale: effectiveLocale),
+                open: destinations.floating.openDevicePreview
+            )
+        }
+    }
+
+    // MARK: Computer use and live views
+
+    @ViewBuilder
+    private var computerSection: some View {
+        section(GoatL10n.sourceText("Computer use", locale: effectiveLocale)) {
+            switch live.computerUse {
+            case .active(let target):
+                HStack(spacing: 12) {
+                    Image(systemName: "desktopcomputer").font(.system(size: 14)).foregroundStyle(palette.foreground.color).accessibilityHidden(true)
+                    Text(ThreadComputerUseL10n.controlling(target, effectiveLocale)).font(.subheadline).foregroundStyle(palette.foreground.color)
+                    Spacer(minLength: 0)
+                    Button(action: onEmergencyStop) {
+                        HStack(spacing: 6) {
+                            if live.isStoppingComputer { ProgressView().controlSize(.small) } else { Image(systemName: "stop.fill").font(.system(size: 11)) }
+                            Text(live.isStoppingComputer ? ThreadComputerUseL10n.stopping(effectiveLocale) : ThreadComputerUseL10n.emergencyStop(effectiveLocale))
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(palette.danger.color)
+                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(live.isStoppingComputer)
+                }
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            case .stopped:
+                HStack(spacing: 12) {
+                    Image(systemName: "slash.circle").font(.system(size: 14)).foregroundStyle(palette.foregroundMuted.color).accessibilityHidden(true)
+                    Text(ThreadComputerUseL10n.stopped(effectiveLocale)).font(.subheadline).foregroundStyle(palette.foreground.color)
+                    Spacer(minLength: 0)
+                    note(ThreadComputerUseL10n.resumeOnDesktop(effectiveLocale))
+                }
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            case nil: EmptyView()
+            }
+            if let error = live.computerError { errorText(error) }
+        }
+    }
+
+    /// One row that opens the live view on the thread's machine.
+    private func liveRow(_ title: String, symbol: String, text: String, hint: String, open: ((String) -> Void)?) -> some View {
+        section(title) {
+            Button {
+                dismiss()
+                open?(thread.environmentId)
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: symbol).font(.system(size: 14)).foregroundStyle(palette.foregroundMuted.color).accessibilityHidden(true)
+                    Text(text).font(.subheadline).foregroundStyle(palette.foreground.color)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(palette.foregroundMuted.color)
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(hint)
         }
     }
 
@@ -105,8 +231,7 @@ struct ThreadStatusSheet: View {
 
     @ViewBuilder
     private var agentsSection: some View {
-        let turn = agents.roster.flatMap { deriveAgentTurnRoster(runs: $0.runs, agents: $0.agents) }
-        if let turn, floating.agents != nil {
+        if let turn = agentTurn, floating.agents != nil {
             section(copy.agentsTitle, showAll: destinations.floating.openAgents) {
                 TimelineView(.periodic(from: .now, by: turn.liveCount > 0 ? 1 : 3_600)) { clock in
                     VStack(spacing: 0) {
