@@ -13,6 +13,7 @@ import { fillCopy } from "../../bot-home/copy.ts";
 import { poolMachineName, poolMachinesFromFleet, poolPrimaryChoices, type PoolPrimaryChoice, type PoolPrimaryOutcome } from "@goat2/client/pool-brain";
 import { setPoolPrimary, usePoolBrainSnapshot } from "../../bot-home/poolBrain.ts";
 import { usePoolCopy, type PoolCopy } from "../../bot-home/poolCopy.ts";
+import { HintTooltip } from "../../HintTooltip.tsx";
 import "../../bot-home/botHome.css";
 
 const AUTO = "";
@@ -89,15 +90,19 @@ export function PoolPrimaryCard({ brain, choices, nameOf, onSet, automaticHub = 
         <div className="bh-group-card">
           <div className="bh-group-row bh-pool-primary-row" style={{ gap: 8, minHeight: 36, padding: "7px 12px" }}>
             <span className="bh-pool-primary-row-label" style={{ ...MUTED, flex: "0 0 auto" }}>{copy.answeringNow}</span>
-            <span className="bh-pool-primary-row-value" data-pool-answering={brain.answering ?? ""} title={answering ?? copy.answeringNobody} style={{ ...TEXT, flex: "1 1 0%", minWidth: 0, textAlign: "end", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {answering ?? copy.answeringNobody}
-            </span>
+            <HintTooltip label={answering ?? copy.answeringNobody}>
+              <span className="bh-pool-primary-row-value" data-pool-answering={brain.answering ?? ""} style={{ ...TEXT, flex: "1 1 0%", minWidth: 0, textAlign: "end", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {answering ?? copy.answeringNobody}
+              </span>
+            </HintTooltip>
           </div>
           <div className="bh-group-row bh-pool-primary-row" data-divider="true" style={{ gap: 8, minHeight: 36, padding: "7px 12px" }}>
             <span className="bh-pool-primary-row-label" style={{ ...MUTED, flex: "0 0 auto" }}>{copy.autoHubLabel}</span>
-            <span className="bh-pool-primary-row-value" data-pool-auto-hub={hubNodeId ?? ""} title={hubLabel} style={{ ...TEXT, flex: "1 1 0%", minWidth: 0, textAlign: "end", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {hubLabel}
-            </span>
+            <HintTooltip label={hubLabel}>
+              <span className="bh-pool-primary-row-value" data-pool-auto-hub={hubNodeId ?? ""} style={{ ...TEXT, flex: "1 1 0%", minWidth: 0, textAlign: "end", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {hubLabel}
+              </span>
+            </HintTooltip>
           </div>
           <div className="bh-group-item" data-divider="true" data-pool-auto-hub-guidance="" style={MUTED}>
             {copy.autoHubHint}
@@ -125,34 +130,37 @@ export function PoolPrimaryCard({ brain, choices, nameOf, onSet, automaticHub = 
       <div className="bh-group-card" aria-busy={pending || undefined}>
         <div className="bh-group-row bh-pool-primary-row" style={{ gap: 8, minHeight: 36, padding: "7px 12px" }}>
           <span className="bh-pool-primary-row-label" style={{ ...MUTED, flex: "0 0 auto" }}>{copy.answeringNow}</span>
-          <span className="bh-pool-primary-row-value" data-pool-answering={brain.answering ?? ""} title={answering ?? copy.answeringNobody} style={{ ...TEXT, flex: "1 1 0%", minWidth: 0, textAlign: "end", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {answering ?? copy.answeringNobody}
-          </span>
+          <HintTooltip label={answering ?? copy.answeringNobody}>
+            <span className="bh-pool-primary-row-value" data-pool-answering={brain.answering ?? ""} style={{ ...TEXT, flex: "1 1 0%", minWidth: 0, textAlign: "end", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {answering ?? copy.answeringNobody}
+            </span>
+          </HintTooltip>
         </div>
         <div className="bh-group-row bh-pool-primary-row" data-divider="true" style={{ gap: 8, minHeight: 36, padding: "7px 12px" }}>
           <label className="bh-pool-primary-row-label" htmlFor={selectId} style={{ ...MUTED, flex: "0 0 auto" }}>
             {copy.primaryLabel}
           </label>
-          <select
-            id={selectId}
-            data-pool-primary-select=""
-            aria-label={copy.selectLabel}
-            title={selected === null ? copy.auto : nameOf(selected)}
-            value={selected ?? AUTO}
-            disabled={pending}
-            onChange={(event) => {
-              const target = event.target.value === AUTO ? null : event.target.value;
-              setPhase(target === current ? { kind: "idle" } : { kind: "confirm", target });
-            }}
-            style={{ ...TEXT, flex: "1 1 0%", minWidth: 0, background: "transparent", border: 0, textAlign: "end", fontFamily: "inherit" }}
-          >
-            <option value={AUTO}>{brain.primary && current === null ? fillCopy(copy.autoNamed, { name: nameOf(brain.primary) }) : copy.auto}</option>
-            {choices.map((choice) => (
-              <option key={choice.nodeId} value={choice.nodeId}>
-                {choiceLabel(choice, copy)}
-              </option>
-            ))}
-          </select>
+          <HintTooltip label={selected === null ? copy.auto : nameOf(selected)}>
+            <select
+              id={selectId}
+              data-pool-primary-select=""
+              aria-label={copy.selectLabel}
+              value={selected ?? AUTO}
+              disabled={pending}
+              onChange={(event) => {
+                const target = event.target.value === AUTO ? null : event.target.value;
+                setPhase(target === current ? { kind: "idle" } : { kind: "confirm", target });
+              }}
+              style={{ ...TEXT, flex: "1 1 0%", minWidth: 0, background: "transparent", border: 0, textAlign: "end", fontFamily: "inherit" }}
+            >
+              <option value={AUTO}>{brain.primary && current === null ? fillCopy(copy.autoNamed, { name: nameOf(brain.primary) }) : copy.auto}</option>
+              {choices.map((choice) => (
+                <option key={choice.nodeId} value={choice.nodeId}>
+                  {choiceLabel(choice, copy)}
+                </option>
+              ))}
+            </select>
+          </HintTooltip>
         </div>
         {phase.kind === "confirm" ? (
           <div className="bh-group-status-bar" data-pool-primary-confirm="" role="group" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
