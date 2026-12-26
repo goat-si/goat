@@ -107,6 +107,7 @@
   "artifacts.library.noMatch.fewer": "Remova um filtro para ver mais.",
   "artifacts.library.noMatch.filters": "Nenhum artefato corresponde a estes filtros.",
   "artifacts.library.noMatch.query": "Nenhum título corresponde a “{query}”.",
+  "artifacts.library.partial": "Alguns artefatos podem estar faltando",
   "artifacts.library.purpose.app": "Ferramenta",
   "artifacts.library.purpose.auto": "Automático",
   "artifacts.library.purpose.code": "Código",
