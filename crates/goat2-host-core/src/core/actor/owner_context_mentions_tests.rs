@@ -137,6 +137,7 @@ fn bind_origin(host: &Host, id: &ThreadId, personal_origin: Option<bool>) {
                 created_at: "2026-12-11T00:00:00Z".into(),
                 completion_seq: None,
                 personal_origin,
+                inside_origin: false,
             },
         );
 }

@@ -30,6 +30,7 @@ pub(super) async fn handle_remote_launch(
     incoming_launched_by: Option<LaunchLineage>,
     incoming_bot_work_kind: Option<BotWorkKindKnown>,
     personal_origin: bool,
+    inside_origin: bool,
     files: AgentFiles,
 ) -> SurfaceResult {
     // Tests hold a launch here, received but not yet answered (a slow or silent peer).
@@ -135,6 +136,8 @@ pub(super) async fn handle_remote_launch(
         Some(selector) => format!("{fingerprint}|accountSelector={}", json!(selector)),
         None => fingerprint,
     };
+    // `inside_origin` is left out on purpose: it may change between two attempts of one launch, and a
+    // recovered launch keeps the vouch of its first binding.
     // Likewise a key reused with another launch provenance is a mismatch (added only when set).
     let fingerprint = if personal_origin {
         format!("{fingerprint}|personalOrigin=true")
@@ -290,6 +293,7 @@ pub(super) async fn handle_remote_launch(
                     incoming_launched_by,
                     incoming_bot_work_kind,
                     personal_origin,
+                    inside_origin,
                     Some(&key_bg),
                     &fp_bg,
                     files,
@@ -358,6 +362,7 @@ pub(super) async fn handle_remote_launch(
         incoming_launched_by,
         incoming_bot_work_kind,
         personal_origin,
+        inside_origin,
         None,
         &fingerprint,
         files,
@@ -436,6 +441,7 @@ pub(super) async fn execute_remote_launch(
     incoming_launched_by: Option<LaunchLineage>,
     incoming_bot_work_kind: Option<BotWorkKindKnown>,
     personal_origin: bool,
+    inside_origin: bool,
     dedupe_key: Option<&str>,
     fingerprint: &str,
     files: AgentFiles,
@@ -786,6 +792,7 @@ pub(super) async fn execute_remote_launch(
         created_at: now_rfc3339(),
         completion_seq: None,
         personal_origin,
+        inside_origin,
     };
     if kept.is_none() {
         {

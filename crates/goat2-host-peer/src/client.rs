@@ -41,6 +41,8 @@ pub struct PeerRpcClient {
     pub supports_bot_work_kind: bool,
     /// Peer advertises [crate::peer::MESH_CAP_REMOTE_DISPATCH_PERSONAL_ORIGIN].
     pub supports_personal_origin: bool,
+    /// Peer advertises [crate::peer::MESH_CAP_REMOTE_DISPATCH_INSIDE_ORIGIN].
+    pub supports_inside_origin: bool,
     /// Peer advertises [crate::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE].
     pub supports_brain_fence: bool,
     /// What an agent-origin write on this stream carries of the Pool's brain ([BrainStamp]).

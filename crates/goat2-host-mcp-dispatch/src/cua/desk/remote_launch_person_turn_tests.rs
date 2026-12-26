@@ -928,4 +928,6 @@ mod remote_launch_person_turn {
             "no new approval card on the person's turn"
         );
     }
+
+    include!("full_access_app_tests.rs");
 }

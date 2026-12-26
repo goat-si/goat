@@ -157,6 +157,8 @@ const CUA_PERMISSION_TEXT_PATTERN =
 const CUA_HUMAN_PAUSE_PATTERN =
   /paused,\s*you\s+used\s+the\s+screen|stopped\s+sending\s+input\s+to\s+apps\s+when\s+you\s+used\s+the\s+mouse\s+or\s+keyboard/i;
 const CUA_SUMMARY_APP_PATTERN = /^allow\s+computer\s+use\s+for\s+([^:\n]+?)(?::|\s*$)/i;
+// The title the host writes on its own app card (goat2-host-core cua/desk/approval.rs): it holds the app's name.
+const CUA_HOST_APP_TITLE_PATTERN = /^Allow GOAT to use ([^\n]+)\?$/;
 const CUA_CONTEXT_APP_PATTERN =
   /requested\s+(?:additional\s+)?computer\s+use(?:\s+access)?\s+for\s+apps:\s*([^\n.]+)/i;
 const CUA_APPROVAL_TEXT_PATTERN = /^(?:allow|request(?:ed)?)\s+computer\s+use\b/i;
@@ -164,8 +166,28 @@ const BRING_TO_FRONT_PATTERN = /bring\s+.*to\s+(?:the\s+)?front|bring[_\s-]+to[_
 const SENSITIVE_VERB_PATTERN = /\b(send|buy|purchase|pay|checkout|delete|remove|submit)\b/i;
 const SITE_TARGET_PATTERN = /^https?:\/\/|^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:\/|$)/i;
 
+// The description of the same card, from the desk or from computer_use.request, which adds the agent's purpose. A card
+// that says more (an expiry, a single call) does not match and stays as the host wrote it.
+const CUA_HOST_APP_DETAIL_PATTERN =
+  /^GOAT's computer use wants to read and control ([^\n]+) for this conversation\.(?:\nPurpose: ([^\n]+)\n| )Approve: this run only\. Always allow this session: [^\n]+$/;
+
+/** The host's own description in the interface language, with the agent's purpose as it wrote it. */
+function computerUseAppDetail(reason: string): string {
+  const [, app, purpose] = CUA_HOST_APP_DETAIL_PATTERN.exec(reason) ?? [];
+  if (!app) return reason;
+  const detail = webT("cua.approvalDock.appDetail", { app });
+  return purpose ? detail + "\n" + purpose : detail;
+}
+
+/** The app's name on a card: "Finder" from the host's title, else the id the request names. */
+function computerUseAppName(r: Goat2OpenRequest): string {
+  const app = r.computerUseApp?.app?.trim() ?? "";
+  if (!app || !r.requestId.startsWith("cua_")) return app;
+  return CUA_HOST_APP_TITLE_PATTERN.exec(r.summary.trim())?.[1]?.trim() || app;
+}
+
 function extractComputerUseTarget(r: Goat2OpenRequest): { readonly target: string; readonly isAppTarget: boolean } | null {
-  const structured = r.computerUseApp?.app?.trim();
+  const structured = computerUseAppName(r);
   if (structured) return { target: structured, isAppTarget: true };
   const fromSummary = CUA_SUMMARY_APP_PATTERN.exec(r.summary.trim())?.[1]?.trim();
   if (fromSummary) return { target: fromSummary, isAppTarget: true };
@@ -263,7 +285,7 @@ function buildComputerUseApprovalMeta(
   },
   inferredTarget?: { readonly target: string; readonly isAppTarget: boolean } | null,
 ): ComputerUseApprovalMeta | null {
-  const appName = r.computerUseApp?.app?.trim() ?? "";
+  const appName = computerUseAppName(r);
   const isCuaKind = CUA_APPROVAL_KINDS.has(a.requestKind);
   const resolvedInferred = inferredTarget === undefined ? extractComputerUseTarget(r) : inferredTarget;
   if (!appName && !isCuaKind && !resolvedInferred) return null;
@@ -303,7 +325,9 @@ function buildComputerUseApprovalMeta(
 
   const detail =
     a.reason && a.reason.trim().length > 0 && a.reason.trim() !== target
-      ? a.reason.trim()
+      ? r.computerUseApp && r.requestId.startsWith("cua_")
+        ? computerUseAppDetail(a.reason.trim())
+        : a.reason.trim()
       : null;
 
   const rawInputMode = (r as { readonly inputMode?: unknown }).inputMode;
