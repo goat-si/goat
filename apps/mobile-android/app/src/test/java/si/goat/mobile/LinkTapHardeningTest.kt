@@ -11,6 +11,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.UriHandler
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -124,7 +126,7 @@ class LinkTapHardeningTest {
     @Test fun linksWithoutASpaceBetweenThemDraw() =
         assertDraws("side by side", "See [one]($REPOSITORY)[two](src/humanoid.npz)[three](goat-thread://v1/other) after", "after")
     @Test fun aLinkWithoutWordsDraws() = assertDraws("no words", "Before [](https://example.com/a)[two](src/humanoid.npz) after", "after")
-    @Test fun aLinkAfterALineBreakInACellDraws() =
+    @Test fun aCellWithLineBreaksBetweenLinksDraws() =
         assertDraws("line break", "| a | b |\n|---|---|\n| one<br>$REPOSITORY<br>[f](src/humanoid.npz) | after |", "after")
 
     // ---- Tap, long press and drag ----
@@ -153,7 +155,7 @@ class LinkTapHardeningTest {
     @Test
     fun aLinkAtTheStartOpensFromItsIconAndFromEveryLineOfIt() {
         val address = "$REPOSITORY/blob/main/a/very/long/path/that/wraps/over/several/lines/end.md"
-        for ((surface, message) in replies("- $address")) for (place in listOf("\uFFFC", "github", "end.md")) screen(message) {
+        for ((surface, message) in replies("- $address")) for (place in listOf("\uFFFC", "github", "wraps", "end.md")) screen(message) {
             tap(placeOf(place))
             assertEquals("$surface at $place", listOf(address), opened)
         }
@@ -178,7 +180,7 @@ class LinkTapHardeningTest {
     }
 
     @Test
-    fun aFormulaBesideAndInsideALinkLeavesItOpenable() {
+    fun aLinkWithFormulasAroundAndInItOpensFromItsWords() {
         for ((surface, message) in replies("\$x^2\$ $REPOSITORY [\$y^2\$ paper](https://example.com/p)")) screen(message) {
             tap(placeOf("openmodeling"))
             tap(placeOf("paper"))
@@ -202,15 +204,12 @@ class LinkTapHardeningTest {
 
     @Test
     fun aLinkNoBrowserTakesSaysSo() {
-        for ((surface, body) in listOf("thread reply" to REPOSITORY)) {
-            val context = without(ActivityNotFoundException("no browser"))
-            screen({
-                CompositionLocalProvider(androidx.compose.ui.platform.LocalContext provides context) { replies("see $body").getValue(surface)() }
-            }, takesLinks = false) {
-                ShadowToast.reset()
-                tap(placeOf("openmodeling"))
-                assertEquals("Could not open the link.", ShadowToast.getTextOfLatestToast())
-            }
+        val context = without(ActivityNotFoundException("no browser"))
+        for ((surface, message) in replies("see $REPOSITORY")) screen({ CompositionLocalProvider(LocalContext provides context) { message() } }, takesLinks = false) {
+            ShadowToast.reset()
+            tap(placeOf("openmodeling"))
+            assertEquals(surface, "Could not open the link.", ShadowToast.getTextOfLatestToast())
+            assertEquals("$surface: once", 1, ShadowToast.shownToastCount())
         }
     }
 
@@ -231,6 +230,25 @@ class LinkTapHardeningTest {
             openApplicationDetailsSettings(context)
             assertFalse(SettingsNotificationsPlatform.openSystemNotificationSettings(context))
         }
+    }
+
+    @Test
+    fun theBrowserOfAScreenGetsOnlyWebPagesAndItsFailureIsTold() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val asked = mutableListOf<String>()
+        val browser = object : UriHandler { override fun openUri(uri: String) { asked += uri; if ("refused" in uri) throw IllegalArgumentException("no app") } }
+        ShadowToast.reset()
+        RichContentWebLinks.openBrowserOrSay(app, browser, "Https://GitHub.com/A/b")
+        assertEquals("Android compares the scheme letter for letter", listOf("https://GitHub.com/A/b"), asked)
+        assertEquals(0, ShadowToast.shownToastCount())
+        RichContentWebLinks.openBrowserOrSay(app, browser, "https://refused.example.com")
+        assertEquals(1, ShadowToast.shownToastCount())
+        asked.clear()
+        for (address in listOf("goat2://pair?pen=x", "https://goat.si/pair?pen=x", "file:///data/x")) RichContentWebLinks.openBrowserOrSay(app, browser, address)
+        assertEquals(emptyList<String>(), asked)
+        assertEquals("Each refusal is told", 4, ShadowToast.shownToastCount())
+        RichContentWebLinks.openBrowser(app, "HTTPS://github.com/a/b")
+        assertEquals("https://github.com/a/b", shadowOf(app).nextStartedActivity?.dataString)
     }
 
     @Test

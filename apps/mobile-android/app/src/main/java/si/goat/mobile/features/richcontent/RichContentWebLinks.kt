@@ -76,7 +76,10 @@ internal object RichContentWebLinks {
     fun mayLeave(url: String): Boolean = isWeb(url) && !isWebLinkNeverFromAMessage(url)
 
     fun openBrowser(context: Context, url: String): Boolean = mayLeave(url) &&
-        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(forSystem(url))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+
+    /** Android finds no app for `Https://`: it compares the scheme letter for letter. */
+    fun forSystem(url: String): String = Uri.parse(url).normalizeScheme().toString()
 
     /** Opens [url] in the browser, or says that it did not open. */
     fun openBrowserOrSay(context: Context, url: String) {
@@ -85,7 +88,7 @@ internal object RichContentWebLinks {
 
     /** The same through the [browser] of the screen. */
     fun openBrowserOrSay(context: Context, browser: UriHandler, url: String) {
-        if (!mayLeave(url) || runCatching { browser.openUri(url) }.isFailure) sayNotOpened(context)
+        if (!mayLeave(url) || runCatching { browser.openUri(forSystem(url)) }.isFailure) sayNotOpened(context)
     }
 
     fun sayNotOpened(context: Context) = Toast.makeText(context, R.string.b25_link_failed, Toast.LENGTH_LONG).show()
@@ -141,6 +144,6 @@ internal class MessageLinkHandler(
 
     /** The system's handler throws when no app takes the address, such as a mail link on a phone without a mail app. */
     private fun openOutside(uri: String) {
-        runCatching { browser.openUri(uri) }.onFailure { onNotOpened() }
+        runCatching { browser.openUri(RichContentWebLinks.forSystem(uri)) }.onFailure { onNotOpened() }
     }
 }
