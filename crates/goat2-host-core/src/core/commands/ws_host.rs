@@ -825,7 +825,7 @@ impl WsHost for Host {
     }
 
     fn this_machine(&self) -> Option<goat2_contracts::MachineRef> {
-        self.inner.mesh.machine().get()?.as_ref().ok().cloned()
+        self.inner.mesh.machine()?.ok()
     }
 
     fn live_heads_poke(&self) -> Option<goat2_mesh::live_heads::LiveHeadPoke> {
