@@ -42,7 +42,7 @@ it("shows an agent-opened browser card without opening the panel, and removes it
 });
 
 it("renders host sessions, stops each surface without killing the thread, and takes over or resumes", async () => {
-  reloadPersonHoldsForTests();
+  reloadPersonHoldsForTests(); // Both threads are on screen (a split view): only a subscribed view follows its run.
   const now = new Date().toISOString();
   const state = emptyState();
   const image = { attachmentId: "pic", mimeType: "image/png", width: 320, height: 240, byteLen: 4 };
@@ -55,7 +55,6 @@ it("renders host sessions, stops each surface without killing the thread, and ta
     const runId = `run-${id}`;
     const call = item(id, runId, `call-${id}`, now, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [target] } } });
     const cell = item(id, runId, `cell-${id}`, now, { type: "screen_cell", cellStatus: "completed", action: "observe", durationMs: 1, images: [image] });
-    // Both threads are on screen (a split view): only a subscribed view follows its run.
     state.threads[id] = { ...emptyThread(id, "s-" + id), caughtUp: true, lines: [line(1, now, { type: "item.completed", runId, engineLocator: null, item: call }), line(2, now, { type: "item.completed", runId, engineLocator: null, item: cell })], running: { current: item(id, runId, "current", now, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [target] } } }) } };
   }
   const setExplicitHumanTakeover = vi.fn().mockResolvedValue(undefined);
