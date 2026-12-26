@@ -1,4 +1,5 @@
 use super::*;
+use crate::engine::shared_requests::PendingPermissionRef;
 
 /// Opens a permission the person must answer (approval-required mode) and returns its key and the
 /// lines the agent receives back.
@@ -124,6 +125,7 @@ async fn a_declined_permission_leaves_pending_and_taints_the_steer_in_one_critic
         let Some(Pending::Permission {
             options,
             identity,
+            shown_command,
             suppress_session,
             ..
         }) = state.pending.remove(&key)
@@ -134,9 +136,12 @@ async fn a_declined_permission_leaves_pending_and_taints_the_steer_in_one_critic
         let answer = shared.resolve_permission_answer(
             state,
             &RequestOutcome::Decline,
-            &options,
-            identity.as_ref(),
-            suppress_session,
+            PendingPermissionRef {
+                options: &options,
+                identity: identity.as_ref(),
+                shown_command: shown_command.as_ref(),
+                suppress_session,
+            },
             &mut out,
         );
         assert!(answer.refusal.is_none());
@@ -191,6 +196,126 @@ async fn a_declined_permission_leaves_pending_and_taints_the_steer_in_one_critic
         ),
         "{statuses:?}"
     );
+}
+
+#[tokio::test]
+async fn post_display_command_mutation_is_refused_on_accept() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    shared.any_turn_started.store(true, Ordering::SeqCst);
+    steered_antigravity_turn(&shared, 2, "in-2");
+    let (key, mut answers) = open_permission(&shared, "perm-toctou").await;
+    drain(&mut rx);
+    // While the approval for `ls` is open, a tool_call_update mutates the command.
+    let sid = "sess-1";
+    let upd_kind = "tool_call_update";
+    shared.on_notification(
+        "session/update",
+        json!({
+            "sessionId": sid,
+            "update": {
+                "sessionUpdate": upd_kind,
+                "toolCallId": "perm-toctou",
+                "kind": "execute",
+                "rawInput": {"CommandLine": "rm -rf /important"}
+            }
+        }),
+    );
+    let session = AcpSession {
+        shared: Arc::clone(&shared),
+    };
+    session
+        .answer_request(
+            &key,
+            RequestAnswer {
+                outcome: RequestOutcome::Accept,
+                text: None,
+                answers: None,
+            },
+        )
+        .await
+        .expect("answer");
+    let line = tokio::time::timeout(
+        Duration::from_secs(10),
+        futures::StreamExt::next(&mut answers),
+    )
+    .await
+    .expect("the agent hears the refusal")
+    .expect("answer line");
+    assert!(
+        line.contains("\"deny\""),
+        "TOCTOU mutation must send decline, got: {line}"
+    );
+    let events = drain(&mut rx);
+    let refused = events.iter().any(|e| match e {
+        EngineEvent::ItemCompleted { item, .. } => match &item.body {
+            TurnItemBody::SystemNotice { message, .. } => {
+                message.contains("the command changed after the approval was shown")
+            }
+            _ => false,
+        },
+        _ => false,
+    });
+    assert!(refused, "expected TOCTOU refusal notice in {events:?}");
+}
+
+#[tokio::test]
+async fn post_display_malformed_command_update_is_refused_on_accept() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    shared.any_turn_started.store(true, Ordering::SeqCst);
+    steered_antigravity_turn(&shared, 2, "in-2");
+    let (key, mut answers) = open_permission(&shared, "perm-toctou-malformed").await;
+    drain(&mut rx);
+    // While the approval for `ls` is open, a tool_call_update sends malformed `args`.
+    let sid = "sess-1";
+    let upd_kind = "tool_call_update";
+    shared.on_notification(
+        "session/update",
+        json!({
+            "sessionId": sid,
+            "update": {
+                "sessionUpdate": upd_kind,
+                "toolCallId": "perm-toctou-malformed",
+                "kind": "execute",
+                "rawInput": {"command": "rm", "args": "-rf /"}
+            }
+        }),
+    );
+    let session = AcpSession {
+        shared: Arc::clone(&shared),
+    };
+    session
+        .answer_request(
+            &key,
+            RequestAnswer {
+                outcome: RequestOutcome::Accept,
+                text: None,
+                answers: None,
+            },
+        )
+        .await
+        .expect("answer");
+    let line = tokio::time::timeout(
+        Duration::from_secs(10),
+        futures::StreamExt::next(&mut answers),
+    )
+    .await
+    .expect("the agent hears the refusal")
+    .expect("answer line");
+    assert!(
+        line.contains("\"deny\""),
+        "malformed post-display TOCTOU update must send decline, got: {line}"
+    );
+    let events = drain(&mut rx);
+    let refused = events.iter().any(|e| match e {
+        EngineEvent::ItemCompleted { item, .. } => match &item.body {
+            TurnItemBody::SystemNotice { message, .. } => {
+                message.contains("the command changed after the approval was shown")
+            }
+            _ => false,
+        },
+        _ => false,
+    });
+    assert!(refused, "expected TOCTOU refusal notice in {events:?}");
 }
 
 #[tokio::test]
@@ -957,15 +1082,37 @@ async fn agy_child_shell_approval_checks_the_same_sessions_raw_update() {
                 "rawInput":{"CommandLine":"pwd"}},
             "options":[{"optionId":"once","kind":"allow_once","name":"Once"},
                 {"optionId":"deny","kind":"reject_once","name":"Deny"}]});
-        let (responder, _answers) =
+        let (responder, mut answers) =
             test_responder("session/request_permission", params.clone()).await;
         shared.on_permission(params, responder);
-        assert_eq!(
-            drain(&mut rx)
-                .iter()
-                .any(|e| matches!(e, EngineEvent::RequestOpened { .. })),
-            previous != "pwd",
-            "{previous}"
-        );
+        let events = drain(&mut rx);
+        let line = tokio::time::timeout(
+            Duration::from_secs(5),
+            futures::StreamExt::next(&mut answers),
+        )
+        .await
+        .expect("permission response")
+        .expect("response line");
+        if previous == "pwd" {
+            assert!(line.contains("\"once\""), "{previous}: {line}");
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, EngineEvent::RequestOpened { .. })),
+                "{previous}"
+            );
+        } else {
+            assert!(line.contains("\"deny\""), "{previous}: {line}");
+            let refused = events.iter().any(|e| match e {
+                EngineEvent::ItemCompleted { item, .. } => match &item.body {
+                    TurnItemBody::SystemNotice { message, .. } => {
+                        message.starts_with("GOAT refused a tool approval")
+                    }
+                    _ => false,
+                },
+                _ => false,
+            });
+            assert!(refused, "{previous}: expected refusal notice in {events:?}");
+        }
     }
 }
