@@ -33,7 +33,7 @@ pub async fn within(secs: u64, f: impl Fn() -> bool) -> bool {
         if f() {
             return true;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep bounded poll of a condition, never a fixed wait
     }
     false
 }

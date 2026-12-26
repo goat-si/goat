@@ -1,8 +1,6 @@
 //! Work that starts by itself goes on from the run that began it.
 
-use std::time::Duration;
-
-use goat2_contracts::{ClientFrame, LogEvent};
+use goat2_contracts::{ClientFrame, InputId, LogEvent};
 use goat2_host::api::WsHost;
 use goat2_host::bot::board_collab::{FLOWS_FILE, Ledger};
 use goat2_host::engine::EngineEvent;
@@ -252,11 +250,14 @@ async fn the_wake_of_a_background_wait_may_ask_a_bot() {
     let ca = w.caller(&a).await;
     let wait = serde_json::from_value(json!({"threadId": notes, "returnReply": true})).unwrap();
     let (waited, ()) = tokio::join!(w.host.mcp().thread_wait(&ca, wait), async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        w.person(&a, "also say hello").await;
+        // What a new message of the person does to the waits of the run, once this one has begun.
+        eventually("the wait moves to the background", || {
+            let message = InputId::new("in_hello");
+            (w.host).promote_inflight_waits(&a, &ca.run_id, message) > 0
+        })
+        .await;
     });
     ok(&waited);
-    w.read(&a, "also say hello").await;
     w.finish(&a, "Hello.").await;
     w.finish(&notes, "The build is green.").await;
     w.read(&a, "The build is green.").await;

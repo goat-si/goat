@@ -578,7 +578,7 @@ async fn a_result_read_by_a_cut_off_run_comes_again() {
     let start = Instant::now();
     while inputs_with(&a, &bot_a, "It costs 42.") == 0 && start.elapsed() < Duration::from_secs(12)
     {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await; // discipline-allow: test-fixed-sleep bounded poll of a condition, never a fixed wait
     }
 
     assert_eq!(
@@ -617,7 +617,7 @@ async fn a_lost_receipt_further_on_does_not_hold_the_answer_for_ever() {
     while inputs_with(&peers[0], &bots[0], "It costs 42.") == 0
         && start.elapsed() < Duration::from_secs(10)
     {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await; // discipline-allow: test-fixed-sleep bounded poll of a condition, never a fixed wait
     }
 
     assert_eq!(inputs_with(&peers[0], &bots[0], "It costs 42."), 1);
