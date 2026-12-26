@@ -38,6 +38,10 @@ use crate::sink::{EventSink, instance_of, iso_now};
 const START_TIMEOUT: Duration = Duration::from_secs(90);
 /// One probe (the helper's `PROBE_TIMEOUT`).
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+/// The host waits 20 seconds for a fork that goes back to an earlier turn and 30 for others. What is left of them is for
+/// OpenCode's copy, because only before it is asked can the host safely fork in another way.
+const READY_TIMEOUT: Duration = Duration::from_secs(12);
+const NOT_READY: &str = "OpenCode was not ready in time";
 const SELECT_FAILED: &str = "OpenCode runtime generation could not be selected";
 /// What every OpenCode message id starts with. The turns of GOAT's own sessions are called `<session>:attempt:<uuid>`.
 const MESSAGE_ID: &str = "msg_";
@@ -65,6 +69,8 @@ pub(crate) struct ForkParams {
     pub cwd: PathBuf,
     pub launch: Option<select::Cli>,
     pub external: Option<ExternalServer>,
+    /// When everything before the fork itself has to be done.
+    pub ready_by: tokio::time::Instant,
 }
 
 impl ForkParams {
@@ -97,7 +103,32 @@ impl ForkParams {
             cwd: PathBuf::from(&spec.target_engine.cwd),
             launch: spec.target_instance.launch.clone().map(Into::into),
             external: external(&spec.target_instance),
+            ready_by: tokio::time::Instant::now() + READY_TIMEOUT,
         })
+    }
+}
+
+/// Something that comes before the fork itself, as long as there is time for it.
+pub(crate) async fn before_fork<T, E: std::fmt::Display>(
+    ready_by: tokio::time::Instant,
+    work: impl Future<Output = Result<T, E>>,
+) -> Result<T, EngineError> {
+    match tokio::time::timeout_at(ready_by, work).await {
+        Ok(result) => result.map_err(nothing_forked),
+        Err(_) => Err(nothing_forked(NOT_READY)),
+    }
+}
+
+/// The first message that the person took back in this session, which both generations would copy otherwise.
+pub(crate) fn first_undone(source: &Value) -> Result<Option<String>, &'static str> {
+    let Some(undone) = source.get("revert").filter(|undone| undone.is_object()) else {
+        return Ok(None);
+    };
+    let has_part = undone.get("partID").is_some_and(|part| !part.is_null());
+    let message = undone.get("messageID").and_then(Value::as_str);
+    match (message, has_part) {
+        (Some(message), false) => Ok(Some(message.to_owned())),
+        _ => Err("a part of a message was undone, and a fork cannot leave that out"),
     }
 }
 
@@ -626,13 +657,14 @@ impl EngineFactory for OpencodeFactory {
         let password = params.external.as_ref().map(|server| &*server.password);
         let redaction =
             EngineRedaction::from_server_password(password, spec.target_instance.home.as_deref());
-        let selected = Self::generation(
-            &mut params.launch,
-            Some(&params.cwd),
-            params.external.as_ref(),
-        )
-        .await
-        .map_err(|error| scrub_error(nothing_forked(error.message(SELECT_FAILED)), &redaction))?;
+        let selected = async {
+            let (launch, server) = (&mut params.launch, params.external.as_ref());
+            let selected = Self::generation(launch, Some(&params.cwd), server).await;
+            selected.map_err(|error| error.message(SELECT_FAILED))
+        };
+        let selected = before_fork(params.ready_by, selected)
+            .await
+            .map_err(|error| scrub_error(error, &redaction))?;
         let forked = match selected.generation {
             Generation::V2 => crate::v2::fork(params).await,
             Generation::V1 => crate::v1::fork(params).await,
@@ -644,8 +676,10 @@ impl EngineFactory for OpencodeFactory {
         })
     }
 
-    /// OpenCode's own terminal on the session. It keeps the access rules that GOAT gave the session, because both generations
-    /// store those with it.
+    /// OpenCode's own terminal on the session. It keeps the access rules of the last turn, because both generations store
+    /// those with the session. A mode that the person chose after it counts from the next turn on.
+    ///
+    /// The host shows the text of a [EngineError::NotAllowed] to the person, and of no other error.
     ///
     /// 1.x attaches to a server with `attach <url>` and 2.x with `--server <url>`, and neither knows the form of the other.
     fn terminal_resume(
@@ -668,7 +702,7 @@ impl EngineFactory for OpencodeFactory {
         let server = external(target);
         if let Some(server) = &server {
             Http::new(&server.url, Some(&server.password))
-                .map_err(|error| EngineError::StartFailed(error.to_string()))?;
+                .map_err(|error| EngineError::NotAllowed(error.to_string()))?;
             let is_plain = url::Url::parse(&server.url).is_ok_and(|url| {
                 url.username().is_empty()
                     && url.password().is_none()
@@ -676,13 +710,13 @@ impl EngineFactory for OpencodeFactory {
                     && url.fragment().is_none()
             });
             if !is_plain {
-                return Err(EngineError::StartFailed(URL_NOT_PLAIN.into()));
+                return Err(EngineError::NotAllowed(URL_NOT_PLAIN.into()));
             }
             let generation = (self.external_generations.lock())
                 .unwrap_or_else(PoisonError::into_inner)
                 .get(&server.url)
                 .cloned()
-                .ok_or_else(|| EngineError::Unavailable(SERVER_UNCHECKED.into()))?;
+                .ok_or_else(|| EngineError::NotAllowed(SERVER_UNCHECKED.into()))?;
             let (attach, names): (&str, &[&str]) = match generation {
                 Generation::V1 => ("attach", &["OPENCODE_SERVER_PASSWORD"]),
                 Generation::V2 => (
@@ -692,12 +726,19 @@ impl EngineFactory for OpencodeFactory {
             };
             credentials = names;
             launch.args.extend([attach.into(), (&server.url).into()]);
-            // Those of another server.
+            // Those of another server, and proxies, which GOAT does not use for this one either: they would read the password
+            // of an http address.
             launch.env_remove.extend(
                 [
                     "OPENCODE_PASSWORD",
                     "OPENCODE_SERVER_PASSWORD",
                     "OPENCODE_SERVER_USERNAME",
+                    "HTTP_PROXY",
+                    "http_proxy",
+                    "HTTPS_PROXY",
+                    "https_proxy",
+                    "ALL_PROXY",
+                    "all_proxy",
                 ]
                 .map(Into::into),
             );

@@ -12,7 +12,14 @@ use goat2_engine_api::vault_fence::{
 use serde_json::Value;
 
 /// Folders in OpenCode's data folder in which it keeps what it did, and names nothing that it runs.
-const DATA: &[&str] = &["log", "repos", "snapshot", "storage", "tool-output"];
+const DATA: &[&str] = &[
+    "log",
+    "repos",
+    "snapshot",
+    "storage",
+    "tool-output",
+    "worktree",
+];
 /// The files with settings in each of its folders for them.
 const SETTINGS: &[&str] = &[
     "opencode.json",
@@ -64,7 +71,7 @@ fn data_folder(target: &ProviderTarget, home: &Path) -> PathBuf {
     folder(target, home, "XDG_DATA_HOME", ".local/share")
 }
 
-/// Settings of the administrator, who alone makes them when they are missing.
+/// Settings of the administrator.
 fn managed(target: &ProviderTarget) -> PathBuf {
     if cfg!(target_os = "macos") {
         PathBuf::from("/Library/Application Support/opencode")
@@ -82,8 +89,8 @@ fn managed(target: &ProviderTarget) -> PathBuf {
 ///
 /// Its sessions never run behind the fence, because the driver does not start OpenCode there.
 ///
-/// Limits: the settings in the work folder, scripts that settings name by a relative path or with `{env:…}` and `{file:…}`, what
-/// a script loads itself, and the skills and instructions of other programs that the model reads.
+/// Limits: the settings in the work folder, scripts that settings name by a relative path, what a script loads itself, and the
+/// skills and instructions of other programs that the model reads.
 pub(crate) fn account_files(target: &ProviderTarget) -> Result<AccountFiles, String> {
     if crate::factory::external(target).is_some() {
         return Err(EXTERNAL.into());
@@ -95,7 +102,8 @@ pub(crate) fn account_files(target: &ProviderTarget) -> Result<AccountFiles, Str
     let named = |name| variable(target, name).map(PathBuf::from);
     let (file, more) = (named("OPENCODE_CONFIG"), named("OPENCODE_CONFIG_DIR"));
     let tui = named("OPENCODE_TUI_CONFIG");
-    let managed = Some(managed(target)).filter(|folder| folder.exists());
+    // Only on Windows can others make this one when it is missing.
+    let managed = Some(managed(target)).filter(|folder| cfg!(windows) || folder.exists());
 
     let folders = [
         Some(&config),
@@ -123,9 +131,31 @@ pub(crate) fn account_files(target: &ProviderTarget) -> Result<AccountFiles, Str
     let links = leads_to(&paths, DATA)?;
     paths.extend(links);
 
-    let (settings, is_complete) = settings_in(&read, variable(target, "OPENCODE_CONFIG_CONTENT"));
+    let mut settings = Settings {
+        target,
+        home: &home,
+        values: Vec::new(),
+        files: Vec::new(),
+        is_complete: true,
+    };
+    for path in &read {
+        settings.read(path);
+    }
+    if let Some(content) = variable(target, "OPENCODE_CONFIG_CONTENT") {
+        settings.add(content.into_string().ok(), None);
+    }
+    let Settings {
+        values,
+        files: mut named,
+        is_complete,
+        ..
+    } = settings;
     // What lies in one of the folders stays as it is with the folder.
-    let NamedFiles { files, is_cut } = files_in_settings(&settings, COMMANDS, Some(&home), &paths);
+    named.retain(|file| !paths.iter().any(|folder| file.starts_with(folder)));
+    let NamedFiles { files, is_cut } = files_in_settings(&values, COMMANDS, Some(&home), &paths);
+    named.extend(files);
+    named.sort();
+    named.dedup();
     let settings_unknown = match (is_complete, is_cut) {
         (false, _) => Some(UNREADABLE.to_owned()),
         (true, true) => Some(TOO_MANY_SCRIPTS.to_owned()),
@@ -133,34 +163,88 @@ pub(crate) fn account_files(target: &ProviderTarget) -> Result<AccountFiles, Str
     };
     Ok(AccountFiles {
         paths,
-        settings: files,
+        settings: named,
         settings_unknown,
         runs_fenced: false,
     })
 }
 
-/// The settings in those of `files` that are there and in `content`, and whether all of them could be read.
-fn settings_in(files: &[PathBuf], content: Option<OsString>) -> (Vec<Value>, bool) {
-    let texts = files.iter().filter_map(|path| match std::fs::read(path) {
-        Ok(text) => Some(String::from_utf8(text).ok()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => Some(None),
-    });
-    let content = content.map(|content| content.into_string().ok());
-    let (mut settings, mut is_complete) = (Vec::new(), true);
-    for text in texts.chain(content) {
+/// The settings of an account as OpenCode reads them.
+struct Settings<'a> {
+    target: &'a ProviderTarget,
+    home: &'a Path,
+    values: Vec<Value>,
+    /// Those that `{file:…}` in the settings names.
+    files: Vec<PathBuf>,
+    is_complete: bool,
+}
+
+impl Settings<'_> {
+    fn read(&mut self, path: &Path) {
+        match std::fs::read(path) {
+            Ok(text) => self.add(String::from_utf8(text).ok(), path.parent()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => self.is_complete = false,
+        }
+    }
+
+    /// `text` is None when it is no text. `folder` is the one it lies in, when it is a file.
+    fn add(&mut self, text: Option<String>, folder: Option<&Path>) {
         let text = text.map(|text| without_comments(text.trim_start_matches('\u{feff}')));
+        let text = text.and_then(|text| self.filled_in(&text, folder));
         match text {
             Some(text) if text.trim().is_empty() => {}
             // The error of the parser can quote the file, which can hold keys.
             Some(text) => match serde_json::from_str(&text) {
-                Ok(value) => settings.push(value),
-                Err(_) => is_complete = false,
+                Ok(value) => self.values.push(value),
+                Err(_) => self.is_complete = false,
             },
-            None => is_complete = false,
+            None => self.is_complete = false,
         }
     }
-    (settings, is_complete)
+
+    /// OpenCode replaces `{env:NAME}` and `{file:path}` before it reads the text as JSON. None when a file is not there, or when
+    /// it is not known which one is meant.
+    fn filled_in(&mut self, text: &str, folder: Option<&Path>) -> Option<String> {
+        let text = replaced(text, "{env:", |name| {
+            let value = variable(self.target, name).unwrap_or_default();
+            value.into_string().ok()
+        })?;
+        replaced(&text, "{file:", |path| {
+            let path = match path.strip_prefix("~/") {
+                Some(rest) => self.home.join(rest),
+                None if Path::new(path).is_absolute() => PathBuf::from(path),
+                None => folder?.join(path),
+            };
+            self.files.push(path.clone());
+            let content = std::fs::read_to_string(path).ok()?;
+            let quoted = serde_json::to_string(content.trim()).ok()?;
+            Some(quoted[1..quoted.len() - 1].to_owned())
+        })
+    }
+}
+
+/// `text` with what `value` gives for every name between `open` and the next `}`. None as soon as that gives none.
+fn replaced(
+    text: &str,
+    open: &str,
+    mut value: impl FnMut(&str) -> Option<String>,
+) -> Option<String> {
+    let mut parts = text.split(open);
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        match part.split_once('}') {
+            Some((name, rest)) if !name.is_empty() => {
+                out.push_str(&value(name)?);
+                out.push_str(rest);
+            }
+            _ => {
+                out.push_str(open);
+                out.push_str(part);
+            }
+        }
+    }
+    Some(out)
 }
 
 /// `text` as plain JSON: OpenCode also takes comments and a comma after the last entry.
@@ -179,7 +263,10 @@ fn without_comments(text: &str) -> String {
                 out.push(letter);
             }
             (false, '/') if letters.peek() == Some(&'/') => {
-                while letters.next_if(|letter| *letter != '\n').is_some() {}
+                while letters
+                    .next_if(|letter| !matches!(letter, '\n' | '\r'))
+                    .is_some()
+                {}
             }
             (false, '/') if letters.peek() == Some(&'*') => {
                 letters.next();
@@ -235,7 +322,11 @@ pub(crate) fn credential_home(target: &ProviderTarget) -> Option<PathBuf> {
     {
         return None;
     }
-    let data = data_folder(target, &home(target)?);
+    unshared(data_folder(target, &home(target)?))
+}
+
+/// `data` when no other name leads to the sign-ins in it.
+fn unshared(data: PathBuf) -> Option<PathBuf> {
     let is_own = ["auth.json", "opencode.db"]
         .iter()
         .all(|name| goat2_engine_api::private_fs::is_unshared_file(&data.join(name)));
@@ -432,6 +523,78 @@ mod tests {
         expected.sort();
         assert_eq!(files.settings, expected);
         assert_eq!(files.settings_unknown, None);
+    }
+
+    /// OpenCode puts these in before it reads the settings.
+    #[test]
+    fn variables_and_files_in_the_settings_count() {
+        let person = Person::new();
+        let script = person.write("tools/run.sh", "");
+        let named = person.write("home/named", script.to_str().unwrap());
+        let beside = person.write("own/key", "sk-\"quoted\"\n");
+        let own = person.write(
+            "own/opencode.json",
+            r#"{"mcp": {
+                "a": {"command": ["{env:TOOLS}/a.sh"]},
+                "b": {"command": ["{file:~/named}"], "environment": {"KEY": "{file:key}"}},
+                // {file:/not/there}
+                "c": {"command": ["{env:NOT_SET_ANYWHERE_X}x"]}
+            }}"#,
+        );
+        let env = [
+            ("OPENCODE_CONFIG", own.to_str().unwrap()),
+            ("TOOLS", &person.text("tools")),
+        ];
+        let files = person.ask(&env).unwrap();
+        let mut expected = vec![person.root.join("tools/a.sh"), script, named, beside];
+        expected.sort();
+        assert_eq!((files.settings, files.settings_unknown), (expected, None));
+        // Which folder this one is looked for in depends on where OpenCode runs.
+        for content in [r#"{"a": "{file:key}"}"#, r#"{"a": "{file:/not/there}"}"#] {
+            let files = person.ask(&[("OPENCODE_CONFIG_CONTENT", content)]).unwrap();
+            assert!(files.settings_unknown.is_some(), "{content}");
+        }
+    }
+
+    #[test]
+    fn comments_end_where_opencode_ends_them() {
+        for (given, plain) in [
+            ("{\"a\": 1, // b\r\"c\": 2}", "{\"a\": 1, \r\"c\": 2}"),
+            (r#"{"a": "/* b */ // ,]", }"#, r#"{"a": "/* b */ // ,]"}"#),
+            (
+                r#"{"a\\": "\", // b", "c": [1,/**/]}"#,
+                r#"{"a\\": "\", // b", "c": [1]}"#,
+            ),
+            ("{} /* open", "{}  "),
+            (r#"{"a\"#, r#"{"a\"#),
+        ] {
+            assert_eq!(super::without_comments(given), plain);
+        }
+    }
+
+    #[test]
+    fn worktrees_and_sessions_are_not_looked_into() {
+        let person = Person::new();
+        let project = person.root.join(DEFAULT[1]).join("worktree/project");
+        std::fs::create_dir_all(&project).unwrap();
+        symlink(person.write("elsewhere", ""), project.join("link")).unwrap();
+        assert_eq!(person.ask(&[]).unwrap().paths, person.paths(&DEFAULT));
+    }
+
+    #[test]
+    fn a_sign_in_with_a_second_name_has_no_home() {
+        let person = Person::new();
+        let data = person.root.join("data");
+        assert_eq!(super::unshared(data.clone()), Some(data.clone()));
+        let own = person.write("data/auth.json", "{}");
+        assert_eq!(super::unshared(data.clone()), Some(data.clone()));
+        let other = person.root.join("other.json");
+        std::fs::hard_link(&own, &other).unwrap();
+        assert_eq!(super::unshared(data.clone()), None);
+        std::fs::remove_file(&own).unwrap();
+        symlink(&other, person.root.join("data/opencode.db")).unwrap();
+        assert_eq!(super::unshared(data), None);
+        assert_eq!(super::unshared("data".into()), None);
     }
 
     #[test]

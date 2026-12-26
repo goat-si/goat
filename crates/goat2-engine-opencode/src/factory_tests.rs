@@ -539,7 +539,7 @@ mod fork {
     use axum::extract::{Path as Segment, Query, State};
     use axum::http::StatusCode;
     use axum::response::{IntoResponse, Response};
-    use axum::routing::{delete, get, post};
+    use axum::routing::{get, post};
     use axum::{Json, Router};
     use goat2_contracts::EngineTurnRef;
     use goat2_engine_api::NativeForkSpec;
@@ -549,6 +549,7 @@ mod fork {
     const FORK: &str = "POST fork";
     const MOVE: &str = "POST move";
     const REMOVE: &str = "DELETE session";
+    const UPDATE: &str = "PATCH session";
 
     pub(super) fn fork_spec(
         cwd: &Path,
@@ -574,6 +575,11 @@ mod fork {
         pub directory: String,
         pub fork: (StatusCode, Value),
         pub moved: StatusCode,
+        pub updated: StatusCode,
+        /// More of what the server says about the source.
+        pub source: Value,
+        /// A fork is never answered.
+        pub is_stuck: bool,
         pub calls: Calls,
     }
 
@@ -583,13 +589,31 @@ mod fork {
                 directory: directory.to_string_lossy().into_owned(),
                 fork: (StatusCode::OK, fork),
                 moved: StatusCode::NO_CONTENT,
+                updated: StatusCode::OK,
+                source: json!({}),
+                is_stuck: false,
                 calls: Calls::default(),
             }
         }
     }
 
+    /// What a server says about the source, for either generation.
+    fn session(answers: &Answers, mut own: Value) -> Value {
+        let more = answers.source.as_object().unwrap().clone();
+        own.as_object_mut().unwrap().extend(more);
+        own
+    }
+
+    async fn removed(State(answers): State<Answers>, Segment(id): Segment<String>) -> StatusCode {
+        answers.calls.add(REMOVE, json!(id));
+        StatusCode::NO_CONTENT
+    }
+
     async fn forked(State(answers): State<Answers>, body: Json<Value>) -> Response {
         answers.calls.add(FORK, body.0);
+        if answers.is_stuck {
+            std::future::pending::<()>().await;
+        }
         (answers.fork.0, Json(answers.fork.1)).into_response()
     }
 
@@ -613,7 +637,17 @@ mod fork {
                         if id != "ses_source" {
                             return StatusCode::NOT_FOUND.into_response();
                         }
-                        Json(json!({"id": id, "directory": answers.directory})).into_response()
+                        let own = json!({"id": id, "directory": answers.directory});
+                        Json(session(&answers, own)).into_response()
+                    },
+                )
+                .delete(removed)
+                .patch(
+                    |State(answers): State<Answers>,
+                     Segment(id): Segment<String>,
+                     Json(body): Json<Value>| async move {
+                        answers.calls.add(UPDATE, json!([id, body]));
+                        (answers.updated, Json(json!({"id": id})))
                     },
                 ),
             )
@@ -656,15 +690,11 @@ mod fork {
                 get(
                     |State(answers): State<Answers>, Segment(id): Segment<String>| async move {
                         let location = json!({"directory": answers.directory});
-                        Json(json!({"data": {"id": id, "location": location}}))
+                        let own = json!({"id": id, "location": location});
+                        Json(json!({"data": session(&answers, own)}))
                     },
                 )
-                .merge(delete(
-                    |State(answers): State<Answers>, Segment(id): Segment<String>| async move {
-                        answers.calls.add(REMOVE, json!(id));
-                        StatusCode::NO_CONTENT
-                    },
-                )),
+                .delete(removed),
             )
             .route("/api/session/{id}/message", get(messages))
             .route("/api/session/{id}/fork", post(forked))
@@ -779,6 +809,80 @@ mod fork {
         assert!(answers.calls.bodies(FORK).is_empty());
     }
 
+    /// OpenCode 1.x leaves the rules out of a fork. Without them a terminal on it would ask for nothing.
+    #[tokio::test]
+    async fn a_v1_fork_gets_the_access_rules_of_its_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut answers = Answers::new(dir.path(), json!({"id": "ses_fork"}));
+        let rules = json!([{"permission": "bash", "pattern": "*", "action": "ask"}]);
+        let metadata = json!({"goatSubagentDeny": false});
+        answers.source = json!({"permission": rules, "metadata": metadata});
+        ask(v1(&answers), dir.path(), None).await.unwrap();
+        let given = json!(["ses_fork", {"permission": rules, "metadata": metadata}]);
+        assert_eq!(answers.calls.bodies(UPDATE), [given]);
+        assert!(answers.calls.bodies(REMOVE).is_empty());
+
+        answers.calls = Calls::default();
+        answers.updated = StatusCode::INTERNAL_SERVER_ERROR;
+        let error = ask(v1(&answers), dir.path(), None).await.unwrap_err();
+        assert!(matches!(error, EngineError::Transport(_)), "{error:?}");
+        assert_eq!(answers.calls.bodies(REMOVE), [json!("ses_fork")]);
+    }
+
+    /// Both generations copy messages that the person took back.
+    #[tokio::test]
+    async fn undone_messages_stay_out_of_a_fork() {
+        let dir = tempfile::tempdir().unwrap();
+        for (is_v2, field) in [(false, "messageID"), (true, "before")] {
+            let app = |answers: &Answers| if is_v2 { v2(answers) } else { v1(answers) };
+            let id = json!({"id": "ses_fork", "data": {"id": "ses_fork"}});
+            let mut answers = Answers::new(dir.path(), id);
+            answers.source = json!({"revert": {"messageID": "msg_4"}});
+            ask(app(&answers), dir.path(), None).await.unwrap();
+            assert_eq!(answers.calls.bodies(FORK), [json!({field: "msg_4"})]);
+            answers.calls = Calls::default();
+            answers.source = json!({"revert": {"messageID": "msg_4", "partID": "prt_1"}});
+            let error = ask(app(&answers), dir.path(), None).await.unwrap_err();
+            assert!(matches!(error, EngineError::Unsupported(_)), "{error:?}");
+            assert!(answers.calls.bodies(FORK).is_empty());
+        }
+    }
+
+    /// Until OpenCode is asked for the fork, a server that is too slow leaves the host its own way.
+    #[tokio::test]
+    async fn a_server_that_is_not_ready_in_time_forks_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        for is_v2 in [false, true] {
+            let answers = Answers::new(dir.path(), json!({}));
+            let hangs = || get(|| async { std::future::pending::<StatusCode>().await });
+            let app = match is_v2 {
+                true => v2(&answers).route("/api/session/hangs/message", hangs()),
+                false => v1(&answers).route("/session/hangs", hangs()),
+            };
+            let url = serve(app).await;
+            let instance = target(Some(&url), Some(PASSWORD), None);
+            let turn = is_v2.then_some("msg_1");
+            let mut spec = fork_spec(dir.path(), instance, turn);
+            spec.source.id = "hangs".into();
+            let mut params = ForkParams::new(&spec).unwrap();
+            params.ready_by = tokio::time::Instant::now() + Duration::from_millis(300);
+            let asked = async {
+                match is_v2 {
+                    true => crate::v2::fork(params).await,
+                    false => crate::v1::fork(params).await,
+                }
+            };
+            // Well before the limit of a single request.
+            let result = tokio::time::timeout(Duration::from_secs(5), asked).await;
+            let result = result.expect("the time for everything before the fork counts");
+            assert!(
+                matches!(result, Err(EngineError::Unsupported(_))),
+                "{result:?}"
+            );
+            assert!(answers.calls.bodies(FORK).is_empty());
+        }
+    }
+
     /// Only an answer that says no lets the host fork in another way. After any other one a session may exist.
     #[tokio::test]
     async fn a_refusal_is_told_from_an_unknown_outcome() {
@@ -869,7 +973,11 @@ while :; do sleep 0.05; done
         }
 
         /// Fork on a server of `version` and say whether its process was left.
-        async fn ask(version: &str, status: StatusCode) -> Result<EngineRef, EngineError> {
+        /// None when the call was dropped while OpenCode worked on the fork, which is done without a `status`.
+        async fn ask(
+            version: &str,
+            status: Option<StatusCode>,
+        ) -> Option<Result<EngineRef, EngineError>> {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
             let binary = root.join("opencode");
@@ -882,7 +990,8 @@ while :; do sleep 0.05; done
             };
             let id = json!({"id": "ses_fork", "data": {"id": "ses_fork"}});
             let mut answers = Answers::new(root, id);
-            answers.fork.0 = status;
+            answers.fork.0 = status.unwrap_or_default();
+            answers.is_stuck = status.is_none();
             let app = match version.starts_with('2') {
                 true => v2(&answers),
                 false => v1(&answers),
@@ -910,11 +1019,31 @@ while :; do sleep 0.05; done
             let factory = OpencodeFactory::new();
             let instance = target(None, None, Some(launch));
             let fork = factory.fork(fork_spec(root, instance, None));
-            let (result, pid) = tokio::join!(fork, serve);
-            assert!(
-                !is_alive(pid.trim()),
-                "{version} {status}: the server still runs"
-            );
+            let (result, pid) = if status.is_some() {
+                let (result, pid) = tokio::join!(fork, serve);
+                assert!(!is_alive(pid.trim()), "{version}: the server still runs");
+                (Some(result), pid)
+            } else {
+                let asked = async {
+                    let pid = serve.await;
+                    while answers.calls.bodies(FORK).is_empty() {
+                        tokio::task::yield_now().await;
+                    }
+                    pid
+                };
+                tokio::select! {
+                    result = fork => panic!("{result:?}"),
+                    pid = asked => (None, pid),
+                }
+            };
+            for _ in 0..400 {
+                if !is_alive(pid.trim()) {
+                    break;
+                }
+                // discipline-allow: test-fixed-sleep bounded poll (10 s) for the end of a dropped server
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert!(!is_alive(pid.trim()), "{version}: the server still runs");
             assert_eq!(answers.calls.bodies(FORK).len(), 1);
             result
         }
@@ -922,11 +1051,12 @@ while :; do sleep 0.05; done
         #[tokio::test]
         async fn the_server_ends_with_the_fork_however_it_ended() {
             for version in ["1.19.6", "2.6.7"] {
-                let forked = ask(version, StatusCode::OK).await.unwrap();
+                let forked = ask(version, Some(StatusCode::OK)).await.unwrap().unwrap();
                 assert_eq!(forked, opencode_ref("ses_fork"));
                 for status in [StatusCode::NOT_FOUND, StatusCode::BAD_GATEWAY] {
-                    assert!(ask(version, status).await.is_err());
+                    assert!(ask(version, Some(status)).await.unwrap().is_err());
                 }
+                assert!(ask(version, None).await.is_none(), "dropped");
             }
         }
     }
@@ -1097,11 +1227,15 @@ mod terminal {
                     ("OPENCODE_SERVER_PASSWORD", "stale"),
                     ("OPENCODE_PASSWORD", "stale"),
                     ("OPENCODE_SERVER_USERNAME", "stale"),
+                    // A proxy would read the password on the way to a server of this computer.
+                    ("HTTP_PROXY", "stale"),
+                    ("https_proxy", "stale"),
+                    ("ALL_PROXY", "stale"),
                 ],
             );
             let external = target(Some(&url), Some("term-secret"), Some(stale.clone()));
             let early = resume(&factory, &external).err().unwrap();
-            assert!(matches!(early, EngineError::Unavailable(_)), "{early:?}");
+            assert!(matches!(early, EngineError::NotAllowed(_)), "{early:?}");
             factory.probe_instance(&external).await.unwrap();
             let opened = resume(&factory, &external).unwrap();
             assert_eq!(
@@ -1131,7 +1265,7 @@ mod terminal {
             let moved = target(Some("http://127.0.0.1:1"), None, None);
             assert!(matches!(
                 resume(&factory, &moved),
-                Err(EngineError::Unavailable(_))
+                Err(EngineError::NotAllowed(_))
             ));
         }
     }
@@ -1149,7 +1283,7 @@ mod terminal {
             let external = target(Some(url), Some("term-secret"), None);
             let error = resume(&factory, &external).err().unwrap();
             assert!(
-                matches!(error, EngineError::StartFailed(_)),
+                matches!(error, EngineError::NotAllowed(_)),
                 "{url}: {error:?}"
             );
             let text = error.to_string();

@@ -11,11 +11,14 @@ use serde_json::Value;
 
 use super::runtime::{self, Options};
 use super::session::api::{Api, ApiError};
-use crate::factory::{ForkParams, new_session, nothing_forked, outcome_unknown};
+use crate::factory::{
+    ForkParams, before_fork, first_undone, new_session, nothing_forked, outcome_unknown,
+};
 
-const READ_TIMEOUT: Duration = Duration::from_secs(10);
+const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// OpenCode copies every message before it answers.
 const FORK_TIMEOUT: Duration = Duration::from_secs(60);
+const UNREADABLE: &str = "the source session could not be read";
 const PAGE: u32 = 50;
 /// The most pages of a history that are looked through.
 const MOST_PAGES: usize = 1000;
@@ -29,23 +32,23 @@ pub(crate) async fn fork(params: ForkParams) -> Result<String, EngineError> {
         skill_dirs: Vec::new(),
         session: false,
     };
-    let mut runtime =
-        (runtime::connect(options, runtime::classify).await).map_err(nothing_forked)?;
+    let connect = runtime::connect(options, runtime::classify);
+    let mut runtime = before_fork(params.ready_by, connect).await?;
     let result = fork_on(&Api::new(runtime.http.clone()), &params).await;
     runtime.close().await;
     result
 }
 
 async fn fork_on(api: &Api, params: &ForkParams) -> Result<String, EngineError> {
-    let source = within(READ_TIMEOUT, api.session_get(&params.source)).await;
-    let source = source.map_err(|_| nothing_forked("the source session could not be read"))?;
-    let next = match &params.last_message {
-        Some(last) => first_after(api, &params.source, last).await?,
-        None => None,
+    let source = async { (api.session_get(&params.source).await).map_err(|_| UNREADABLE) };
+    let source = before_fork(params.ready_by, source).await?;
+    let first_left_out = match &params.last_message {
+        Some(last) => before_fork(params.ready_by, first_after(api, &params.source, last)).await?,
+        None => first_undone(&source).map_err(nothing_forked)?,
     };
     let forked = within(
         FORK_TIMEOUT,
-        api.session_fork(&params.source, next.as_deref()),
+        api.session_fork(&params.source, first_left_out.as_deref()),
     )
     .await;
     let forked = forked.map_err(|error| match error {
@@ -61,10 +64,10 @@ async fn fork_on(api: &Api, params: &ForkParams) -> Result<String, EngineError> 
         .and_then(Value::as_str);
     let cwd = params.cwd.to_string_lossy();
     if folder != Some(&*cwd) {
-        let moved = within(READ_TIMEOUT, api.session_move(&id, &cwd)).await;
+        let moved = within(CALL_TIMEOUT, api.session_move(&id, &cwd)).await;
         if moved.is_err() {
             // Nobody will use this one.
-            let removed = within(READ_TIMEOUT, api.session_remove(&id)).await;
+            let removed = within(CALL_TIMEOUT, api.session_remove(&id)).await;
             return Err(outcome_unknown(match removed {
                 Ok(()) => "OpenCode could not move the fork to its folder, so it was removed",
                 Err(_) => "OpenCode could not move the fork to its folder",
@@ -81,17 +84,16 @@ async fn within<T>(
     (tokio::time::timeout(limit, call).await).unwrap_or(Err(ApiError::Cancelled))
 }
 
-/// The user message that starts the exchange after the one with `last`. None when that is the newest one.
-async fn first_after(api: &Api, source: &str, last: &str) -> Result<Option<String>, EngineError> {
+/// The user message that starts the exchange after the one with `last`. None when that is the newest one. An error is why
+/// that cannot be said.
+///
+/// One that a person did not write counts as well, such as a steer.
+async fn first_after(api: &Api, source: &str, last: &str) -> Result<Option<String>, &'static str> {
     let mut next = None;
     let mut cursor: Option<String> = None;
     for _ in 0..MOST_PAGES {
-        let page = within(
-            READ_TIMEOUT,
-            api.message_list(source, PAGE, cursor.as_deref()),
-        )
-        .await;
-        let page = page.map_err(|_| nothing_forked("the source session could not be read"))?;
+        let page = api.message_list(source, PAGE, cursor.as_deref()).await;
+        let page = page.map_err(|_| UNREADABLE)?;
         // Newest first.
         for message in page
             .get("data")
@@ -104,8 +106,7 @@ async fn first_after(api: &Api, source: &str, last: &str) -> Result<Option<Strin
                 return Ok(next);
             }
             if message.get("type").and_then(Value::as_str) == Some("user") {
-                let id = id.ok_or_else(|| nothing_forked("a message has no id"))?;
-                next = Some(id.to_owned());
+                next = Some(id.ok_or(UNREADABLE)?.to_owned());
             }
         }
         let older = page.pointer("/cursor/next").and_then(Value::as_str);
@@ -114,5 +115,5 @@ async fn first_after(api: &Api, source: &str, last: &str) -> Result<Option<Strin
             None => break,
         }
     }
-    Err(nothing_forked("the source session has no such message"))
+    Err("the source session has no such message")
 }
