@@ -721,7 +721,6 @@ object GoatBotDraftGuardCopy {
     const val NEW_ROUTINE_DRAFT = "Set up a routine: "
     const val DRAFT_OCCUPIED_TITLE = "Your message is still in the box"
     const val DRAFT_OCCUPIED_MESSAGE = "Send or clear it, then try again to start this request."
-    const val OK = "OK"
 }
 
 /** Exact RN copy for destructive Reset bot memory confirm and results (`goat2SessionActions.ts:79-93`, `GoatBotScreen.tsx:1342,1359-1363`). */

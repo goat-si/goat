@@ -45,11 +45,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatModalSheet
 import si.goat.mobile.designsystem.components.GoatSecondaryButton
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -76,7 +78,7 @@ fun WorktreePreparingHeader(modifier: Modifier = Modifier) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Setting up worktree…",
+                text = stringResource(R.string.l10n_wt_setting_up),
                 style = PendingBodyStyle,
                 color = colors.foregroundMuted,
             )
@@ -92,7 +94,7 @@ fun WorktreePreparingHeader(modifier: Modifier = Modifier) {
 
 /**
  * Worktree setup progress card (`B18-THR-01`, matching RN `worktree-setup-card.tsx`):
- * renders the full progress header card before agent handoff, a compact `"Background setup"` chip
+ * renders the full progress header card before agent handoff, a compact background setup chip (`l10n_wt_background`)
  * while running after handoff, or a failure summary row if setup went wrong.
  */
 @Composable
@@ -109,7 +111,7 @@ fun WorktreeSetupCard(
     if (worktreeSetupHandedOff(snapshot, turnStarted)) {
         if (snapshot.phase == WorktreeSetupPhase.RUNNING && !foldAvailable) {
             WorktreeSetupFoldChip(
-                scriptName = snapshot.setupScript?.name ?: "Setup script",
+                scriptName = snapshot.setupScript?.name ?: stringResource(R.string.l10n_wt_setup_script),
                 onOpenDetails = onOpenDetails,
                 modifier = modifier,
             )
@@ -144,18 +146,20 @@ private fun WorktreeSetupHeaderCard(
     val failed = snapshot.phase == WorktreeSetupPhase.FAILED ||
         snapshot.stages.any { it.status == WorktreeSetupStageStatus.FAILED }
     val headerLabel = when {
-        running -> "Setting up worktree…"
-        snapshot.phase == WorktreeSetupPhase.CANCELLED -> "Worktree setup cancelled"
-        snapshot.phase == WorktreeSetupPhase.FAILED -> "Worktree setup failed"
-        failed -> "Setup script failed"
-        else -> "Worktree ready"
+        running -> stringResource(R.string.l10n_wt_setting_up)
+        snapshot.phase == WorktreeSetupPhase.CANCELLED -> stringResource(R.string.l10n_wt_cancelled)
+        snapshot.phase == WorktreeSetupPhase.FAILED -> stringResource(R.string.l10n_wt_failed)
+        failed -> stringResource(R.string.l10n_wt_script_failed)
+        else -> stringResource(R.string.l10n_wt_ready)
     }
 
+    val setupDescription = stringResource(R.string.l10n_wt_title)
+    val detailsLabel = stringResource(R.string.l10n_wt_details_a11y)
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
-            .semantics { contentDescription = "Worktree setup" },
+            .semantics { contentDescription = setupDescription },
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
@@ -181,7 +185,7 @@ private fun WorktreeSetupHeaderCard(
                 modifier = Modifier
                     .heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable(role = Role.Button, onClickLabel = "Worktree setup details", onClick = onOpenDetails)
+                    .clickable(role = Role.Button, onClickLabel = detailsLabel, onClick = onOpenDetails)
                     .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -189,7 +193,7 @@ private fun WorktreeSetupHeaderCard(
                 if (failed) {
                     Icon(Icons.Outlined.ErrorOutline, null, tint = colors.danger, modifier = Modifier.size(13.dp))
                 }
-                Text(text = "Details", style = PendingNoteStyle, color = colors.foregroundMuted)
+                Text(text = stringResource(R.string.l10n_wt_details), style = PendingNoteStyle, color = colors.foregroundMuted)
                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = colors.foregroundMuted, modifier = Modifier.size(14.dp))
             }
         }
@@ -217,6 +221,7 @@ fun WorktreeSetupFoldChip(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val progressLabel = stringResource(R.string.l10n_wt_background_a11y, scriptName)
     Surface(
         shape = CircleShape,
         color = colors.card,
@@ -225,7 +230,7 @@ fun WorktreeSetupFoldChip(
             .clip(CircleShape)
             .clickable(
                 role = Role.Button,
-                onClickLabel = "Background setup is still running: $scriptName. Show setup progress.",
+                onClickLabel = progressLabel,
                 onClick = onOpenDetails,
             ),
     ) {
@@ -240,7 +245,7 @@ fun WorktreeSetupFoldChip(
                 color = colors.foregroundMuted,
             )
             Text(
-                text = "Background setup",
+                text = stringResource(R.string.l10n_wt_background),
                 style = PendingNoteStyle,
                 color = colors.foregroundMuted,
                 maxLines = 1,
@@ -258,17 +263,18 @@ private fun WorktreeSetupSummaryRow(
 ) {
     val colors = GoatTheme.colors
     val label = when (snapshot.phase) {
-        WorktreeSetupPhase.FAILED -> "Worktree setup failed"
-        WorktreeSetupPhase.CANCELLED -> "Worktree setup cancelled"
-        else -> "Worktree ready, setup script failed"
+        WorktreeSetupPhase.FAILED -> stringResource(R.string.l10n_wt_failed)
+        WorktreeSetupPhase.CANCELLED -> stringResource(R.string.l10n_wt_cancelled)
+        else -> stringResource(R.string.l10n_wt_ready_script_failed)
     }
+    val showDetailsLabel = stringResource(R.string.l10n_wt_show_details_a11y, label)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
             .heightIn(min = 36.dp)
             .clip(RoundedCornerShape(8.dp))
-            .clickable(role = Role.Button, onClickLabel = "$label. Show setup details.", onClick = onOpenDetails)
+            .clickable(role = Role.Button, onClickLabel = showDetailsLabel, onClick = onOpenDetails)
             .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -318,7 +324,7 @@ fun WorktreeSetupDetailsSheet(
 
     GoatModalSheet(
         onDismissRequest = onClose,
-        title = "Worktree setup",
+        title = stringResource(R.string.l10n_wt_title),
         onClose = onClose,
     ) {
         Column(
@@ -377,7 +383,7 @@ fun WorktreeSetupDetailsSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (canCancel) GoatSecondaryButton(
-                        text = "Cancel setup",
+                        text = stringResource(R.string.l10n_wt_cancel_setup),
                         destructive = true,
                         onClick = {
                             onClose()
@@ -386,7 +392,7 @@ fun WorktreeSetupDetailsSheet(
                     )
                     if (offersLocal && onWorkLocally != null) {
                         GoatSecondaryButton(
-                            text = "Work locally",
+                            text = stringResource(R.string.l10n_wt_work_locally),
                             onClick = {
                                 onClose()
                                 onWorkLocally()
@@ -409,13 +415,13 @@ private fun WorktreeStageRow(
 ) {
     val colors = GoatTheme.colors
     val label = if (stage.id == WorktreeSetupStageId.SETUP_SCRIPT) {
-        scriptName?.takeIf { it.isNotBlank() } ?: stage.id.defaultLabel
+        scriptName?.takeIf { it.isNotBlank() } ?: worktreeStageLabel(stage.id)
     } else {
-        stage.id.defaultLabel
+        worktreeStageLabel(stage.id)
     }
     val detail = when {
         stage.status == WorktreeSetupStageStatus.PENDING -> null
-        stage.status == WorktreeSetupStageStatus.SKIPPED -> stage.detail ?: "skipped"
+        stage.status == WorktreeSetupStageStatus.SKIPPED -> stage.detail ?: stringResource(R.string.l10n_wt_status_skipped)
         stage.id == WorktreeSetupStageId.CHECKOUT &&
             stage.status == WorktreeSetupStageStatus.RUNNING &&
             stage.percent != null -> "${stage.percent}%"
@@ -426,12 +432,13 @@ private fun WorktreeStageRow(
         WorktreeSetupStageStatus.WARNING -> colors.warning
         else -> colors.foregroundMuted
     }
+    val rowDescription = stringResource(R.string.l10n_wt_stage_a11y, label, worktreeStatusWord(stage.status))
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = if (compact) 32.dp else 44.dp)
             .alpha(if (stage.status == WorktreeSetupStageStatus.PENDING) 0.4f else 1f)
-            .semantics { contentDescription = "$label, ${stage.status.wireValue}" },
+            .semantics { contentDescription = rowDescription },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -486,6 +493,7 @@ private fun WorktreeStageRow(
 @Composable
 private fun WorktreeOutputTail(lines: List<String>, failed: Boolean) {
     val colors = GoatTheme.colors
+    val outputDescription = stringResource(R.string.l10n_wt_output_a11y)
     val slots = (0 until 4).map { idx ->
         lines.getOrNull(lines.size - 4 + idx)?.takeIf { it.isNotEmpty() } ?: "\u00A0"
     }
@@ -496,7 +504,7 @@ private fun WorktreeOutputTail(lines: List<String>, failed: Boolean) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 32.dp, bottom = 6.dp)
-            .semantics { contentDescription = "Setup script output" },
+            .semantics { contentDescription = outputDescription },
     ) {
         SelectionContainer {
             Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
@@ -513,3 +521,28 @@ private fun WorktreeOutputTail(lines: List<String>, failed: Boolean) {
         }
     }
 }
+
+/** The name of a stage in the phone's language. [WorktreeSetupStageId.defaultLabel] stays the canonical English. */
+@Composable
+private fun worktreeStageLabel(id: WorktreeSetupStageId): String = stringResource(
+    when (id) {
+        WorktreeSetupStageId.FETCH -> R.string.l10n_wt_stage_fetch
+        WorktreeSetupStageId.CHECKOUT -> R.string.l10n_wt_stage_checkout
+        WorktreeSetupStageId.SUBMODULES -> R.string.l10n_wt_stage_submodules
+        WorktreeSetupStageId.SETUP_SCRIPT -> R.string.l10n_wt_stage_setup_script
+        WorktreeSetupStageId.AGENT -> R.string.l10n_wt_stage_agent
+    },
+)
+
+/** What a screen reader says after the stage name; in English the wire word itself. */
+@Composable
+private fun worktreeStatusWord(status: WorktreeSetupStageStatus): String = stringResource(
+    when (status) {
+        WorktreeSetupStageStatus.PENDING -> R.string.l10n_wt_status_pending
+        WorktreeSetupStageStatus.RUNNING -> R.string.l10n_wt_status_running
+        WorktreeSetupStageStatus.DONE -> R.string.l10n_wt_status_done
+        WorktreeSetupStageStatus.SKIPPED -> R.string.l10n_wt_status_skipped
+        WorktreeSetupStageStatus.WARNING -> R.string.l10n_wt_status_warning
+        WorktreeSetupStageStatus.FAILED -> R.string.l10n_wt_status_failed
+    },
+)

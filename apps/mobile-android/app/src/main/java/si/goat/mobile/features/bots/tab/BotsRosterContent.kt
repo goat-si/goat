@@ -175,7 +175,7 @@ internal fun LazyListScope.botsRosterItems(
                                 maxLines = rosterTextLines(), overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
                             )
                         } else if (bot.unread && !status.needsYou && !status.working) {
-                            Text("Unread", fontSize = rosterTextSize(12), fontWeight = FontWeight.SemiBold, color = colors.foregroundMuted, maxLines = 1)
+                            Text(stringResource(R.string.bot_home_task_unread), fontSize = rosterTextSize(12), fontWeight = FontWeight.SemiBold, color = colors.foregroundMuted, maxLines = 1)
                         }
                     }
                     if (!bot.isMain) GoatRosterPin(unpinLabel, stringResource(R.string.bot_roster_unpin), enabled) { onUnpin(bot) }

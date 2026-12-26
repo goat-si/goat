@@ -29,10 +29,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
+import si.goat.mobile.designsystem.l10n.capsuleStatusCopy
+import si.goat.mobile.designsystem.l10n.capsuleStopCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
@@ -40,6 +44,7 @@ import si.goat.mobile.designsystem.theme.GoatTokens
  * One floating capsule: flat counter segment and flat Stop text.
  * apps/mobile/src/features/threads/floating-working-control.tsx:267-376,510-512,691-718. No inner pills and no dividers.
  * Force stop confirms first (ThreadDetailScreen.tsx:839-847).
+ * [CapsuleStopPolicy] keeps canonical English; the phone's language is applied here ([capsuleStatusCopy]).
  */
 @Composable
 fun SubagentFloatingCapsule(
@@ -52,6 +57,8 @@ fun SubagentFloatingCapsule(
 ) {
     if (pill == null && statusLabel == null && stopAction == null) return
     val colors = GoatTheme.colors
+    val copy = capsuleStatusCopy()
+    val openAgentsLabel = stringResource(R.string.l10n_capsule_open_agents)
     val touchRipple = ripple()
     val agentsInteraction = remember { MutableInteractionSource() }
     val stopInteraction = remember { MutableInteractionSource() }
@@ -64,7 +71,7 @@ fun SubagentFloatingCapsule(
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (statusLabel != null) {
                 Text(
-                    text = statusLabel,
+                    text = copy(statusLabel),
                     modifier = Modifier.weight(1f, fill = false).padding(horizontal = 16.dp),
                     color = colors.foreground,
                     fontSize = 12.sp,
@@ -75,6 +82,7 @@ fun SubagentFloatingCapsule(
                 )
             }
             if (pill != null) {
+                val pillDescription = copy(pill.accessibilityLabel)
                 Row(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
@@ -82,11 +90,11 @@ fun SubagentFloatingCapsule(
                         .clickable(
                             interactionSource = agentsInteraction,
                             indication = touchRipple,
-                            onClickLabel = "Opens this turn's agents",
+                            onClickLabel = openAgentsLabel,
                             role = Role.Button,
                             onClick = onOpenAgents,
                         )
-                        .semantics { contentDescription = pill.accessibilityLabel }
+                        .semantics { contentDescription = pillDescription }
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -97,7 +105,7 @@ fun SubagentFloatingCapsule(
                         tint = colors.foregroundMuted,
                     )
                     Text(
-                        text = pill.label,
+                        text = copy(pill.label),
                         modifier = Modifier.padding(start = 6.dp),
                         color = colors.foreground,
                         fontSize = 12.sp,
@@ -110,6 +118,7 @@ fun SubagentFloatingCapsule(
             }
             if (stopAction != null) {
                 val enabled = stopAction.enabled
+                val stopDescription = copy(stopAction.accessibilityLabel)
                 // Min size lives on the box. Text alone top-aligns inside a 48dp target.
                 Box(
                     modifier = Modifier
@@ -125,13 +134,13 @@ fun SubagentFloatingCapsule(
                         )
                         .semantics {
                             role = Role.Button
-                            contentDescription = stopAction.accessibilityLabel
+                            contentDescription = stopDescription
                         }
                         .padding(horizontal = 16.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = stopAction.label,
+                        text = copy(stopAction.label),
                         color = colors.foreground,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
@@ -152,6 +161,7 @@ fun SubagentFloatingCapsule(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
+    val stopCopy = capsuleStopCopy()
     SubagentFloatingCapsule(
         state.pill, state.statusLabel, state.stopAction, onOpenAgents,
         onStop = { action ->
@@ -162,20 +172,22 @@ fun SubagentFloatingCapsule(
         },
         modifier = modifier,
     )
-    state.stopAlert?.let { AgentAlertDialog(it, viewModel::dismissStopMessage) }
+    state.stopAlert?.let { alert ->
+        AgentAlertDialog(alert.copy(title = stopCopy(alert.title), message = alert.message?.let { localizedStopMessage(stopCopy, it) }), viewModel::dismissStopMessage)
+    }
     state.pendingForceStopId?.let { runId ->
         AlertDialog(
             onDismissRequest = viewModel::cancelForceStop,
             title = {
                 Text(
-                    text = CapsuleStopPolicy.FORCE_STOP_CONFIRM_TITLE,
+                    text = stringResource(R.string.l10n_capsule_force_stop_title),
                     color = colors.foreground,
                     fontSize = 16.sp,
                 )
             },
             text = {
                 Text(
-                    text = CapsuleStopPolicy.FORCE_STOP_CONFIRM_MESSAGE,
+                    text = stringResource(R.string.l10n_capsule_force_stop_message),
                     color = colors.foregroundMuted,
                     fontSize = 14.sp,
                 )
@@ -185,7 +197,7 @@ fun SubagentFloatingCapsule(
                     onClick = { viewModel.confirmForceStop(runId) },
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text(text = "Force stop", color = colors.danger, fontSize = 14.sp)
+                    Text(text = stringResource(R.string.l10n_capsule_force_stop), color = colors.danger, fontSize = 14.sp)
                 }
             },
             dismissButton = {
@@ -193,9 +205,20 @@ fun SubagentFloatingCapsule(
                     onClick = viewModel::cancelForceStop,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text(text = "Cancel", color = colors.foreground, fontSize = 14.sp)
+                    Text(text = stringResource(R.string.action_cancel), color = colors.foreground, fontSize = 14.sp)
                 }
             },
         )
     }
 }
+
+/**
+ * The message of a failed Stop in the phone's language. Only the sentences [CapsuleStopPolicy.stopFailureSummary] writes
+ * itself are translated; a single failure is the computer's own reason and stays exactly as it came.
+ */
+internal fun localizedStopMessage(copy: (String) -> String, message: String): String =
+    if (message == STOP_TRY_AGAIN || message.startsWith(STOP_SUMMARY_PARTIAL) || message.startsWith(STOP_SUMMARY_NONE)) copy(message) else message
+
+private const val STOP_TRY_AGAIN = "Try again."
+private const val STOP_SUMMARY_PARTIAL = "Stopped "
+private const val STOP_SUMMARY_NONE = "Could not stop "

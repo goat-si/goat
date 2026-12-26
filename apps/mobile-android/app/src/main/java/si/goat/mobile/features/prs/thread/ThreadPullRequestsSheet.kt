@@ -244,7 +244,7 @@ internal fun ThreadPullRequestsSheetContent(
             },
             confirmButton = {
                 TextButton(onClick = onDismissAlert, modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget)) {
-                    Text("OK", style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                    Text(stringResource(R.string.action_ok), style = MaterialTheme.typography.labelLarge, color = colors.foreground)
                 }
             },
         )

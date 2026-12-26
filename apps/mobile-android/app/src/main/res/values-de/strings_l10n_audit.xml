@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="l10n_capsule_open_agents">Öffnet die Agenten dieses Durchgangs</string>
+    <string name="l10n_capsule_force_stop">Sofort stoppen</string>
+    <string name="l10n_capsule_force_stop_title">Agent sofort stoppen?</string>
+    <string name="l10n_capsule_force_stop_message">Der Agent hat nicht auf Stopp reagiert. Sofort stoppen beendet den Durchgang und die Prozesse des Agenten, sofern andere laufende Threads sie nicht mitnutzen.</string>
+    <string name="l10n_wt_setting_up">Worktree wird eingerichtet…</string>
+    <string name="l10n_wt_setup_script">Setup-Skript</string>
+    <string name="l10n_wt_cancelled">Worktree-Setup abgebrochen</string>
+    <string name="l10n_wt_failed">Worktree-Setup fehlgeschlagen</string>
+    <string name="l10n_wt_script_failed">Setup-Skript fehlgeschlagen</string>
+    <string name="l10n_wt_ready">Worktree bereit</string>
+    <string name="l10n_wt_ready_script_failed">Worktree bereit, Setup-Skript fehlgeschlagen</string>
+    <string name="l10n_wt_title">Worktree-Setup</string>
+    <string name="l10n_wt_details_a11y">Details zum Worktree-Setup</string>
+    <string name="l10n_wt_details">Details</string>
+    <string name="l10n_wt_background_a11y">Hintergrund-Setup läuft noch: %1$s. Fortschritt anzeigen.</string>
+    <string name="l10n_wt_background">Hintergrund-Setup</string>
+    <string name="l10n_wt_show_details_a11y">%1$s. Setup-Details anzeigen.</string>
+    <string name="l10n_wt_cancel_setup">Setup abbrechen</string>
+    <string name="l10n_wt_work_locally">Lokal arbeiten</string>
+    <string name="l10n_wt_output_a11y">Ausgabe des Setup-Skripts</string>
+    <string name="l10n_wt_stage_fetch">Basisbranch abrufen</string>
+    <string name="l10n_wt_stage_checkout">Dateien auschecken</string>
+    <string name="l10n_wt_stage_submodules">Submodule initialisieren</string>
+    <string name="l10n_wt_stage_setup_script">Setup-Skript ausführen</string>
+    <string name="l10n_wt_stage_agent">Agent starten</string>
+    <string name="l10n_wt_stage_a11y">%1$s, %2$s</string>
+    <string name="l10n_wt_status_pending">ausstehend</string>
+    <string name="l10n_wt_status_running">läuft</string>
+    <string name="l10n_wt_status_done">fertig</string>
+    <string name="l10n_wt_status_skipped">übersprungen</string>
+    <string name="l10n_wt_status_warning">Warnung</string>
+    <string name="l10n_wt_status_failed">fehlgeschlagen</string>
+    <string name="l10n_ts_settings_title">Thread-Einstellungen</string>
+    <string name="l10n_ts_model">Modell: %1$s</string>
+    <string name="l10n_ts_model_default">Standard</string>
+    <string name="l10n_ts_change_model">Modell ändern</string>
+    <string name="l10n_ts_fork">Thread verzweigen</string>
+    <string name="l10n_ts_fork_failed">Thread konnte nicht verzweigt werden.</string>
+    <string name="l10n_ts_clear_session">Sitzung leeren</string>
+    <string name="l10n_ts_clear_failed">Sitzung konnte nicht geleert werden.</string>
+    <string name="l10n_ts_model_failed">Modellauswahl konnte nicht aktualisiert werden.</string>
+    <string name="l10n_ts_queued_title">Nachrichten in der Warteschlange</string>
+    <string name="l10n_ts_queued_empty">Für diesen Thread warten keine Nachrichten.</string>
+    <string name="l10n_ts_background_empty">In diesem Thread läuft keine Hintergrundarbeit.</string>
+    <string name="l10n_ts_stop">Stoppen</string>
+    <string name="l10n_ca_approval_from">Freigabe von %1$s</string>
+    <string name="l10n_ca_waiting_on_you">Wartet auf dich: %1$s</string>
+    <string name="l10n_ca_open_worker">Worker öffnen</string>
+    <string name="l10n_ca_subagent">Subagent</string>
+    <string name="l10n_ca_send_failed">Die Antwort konnte nicht gesendet werden.</string>
+    <string name="l10n_bio_approve_request">Anfrage freigeben</string>
+    <string name="l10n_bio_approve_request_subtitle">Authentifiziere dich, um diese Anfrage des Hosts freizugeben.</string>
+    <string name="l10n_bio_approve_action">Aktion freigeben</string>
+    <string-array name="l10n_capsule_status_text">
+        <item>Arbeitet {0}</item>
+        <item>Reagiert nicht auf Stopp</item>
+        <item>Wird gestoppt…</item>
+        <item>Wird gestoppt...</item>
+        <item>Wird sofort gestoppt...</item>
+        <item>Sofort stoppen</item>
+        <item>Agent sofort stoppen</item>
+        <item>Stoppen</item>
+        <item>Hintergrundarbeit stoppen</item>
+        <item>Läuft · {0}</item>
+        <item>Wartet · {0}</item>
+        <item>Läuft: {0*}</item>
+        <item>Wartet auf {0*}</item>
+        <item>Läuft: {0*}</item>
+        <item>Wartet auf {0*}</item>
+        <item>{0*} und {1*}</item>
+        <item>{0*}, {1*}</item>
+        <item>Subagent</item>
+        <item>Befehl</item>
+        <item>Monitor</item>
+        <item>Hintergrundaufgabe</item>
+        <item>{0#} Subagent</item>
+        <item>{0#} Subagenten</item>
+        <item>{0#} Befehl</item>
+        <item>{0#} Befehle</item>
+        <item>{0#} Monitor</item>
+        <item>{0#} Monitore</item>
+        <item>{0#} Hintergrundaufgabe</item>
+        <item>{0#} Hintergrundaufgaben</item>
+        <item>{0#} fertig</item>
+        <item>{0#} von {1#} Agent arbeitet</item>
+        <item>{0#} von {1#} Agenten arbeiten</item>
+        <item>{0#} Agent fertig</item>
+        <item>{0#} Agenten fertig</item>
+    </string-array>
+    <string-array name="l10n_capsule_stop_text">
+        <item>Hintergrundarbeit konnte nicht gestoppt werden</item>
+        <item>Agent konnte nicht sofort gestoppt werden</item>
+        <item>Versuche es noch einmal.</item>
+        <item>{0#} von {1#} gestoppt; nicht gestoppt: {2*}</item>
+        <item>Nicht gestoppt: {0*}</item>
+        <item>{0*}; {1*}</item>
+        <item>{0*}: {1}</item>
+        <item>dieser Thread</item>
+    </string-array>
+    <string-array name="l10n_bot_approval_text">
+        <item>Befehl ausführen</item>
+        <item>Datei lesen</item>
+        <item>Dateien ändern</item>
+        <item>App-Zugriff</item>
+        <item>App-Berechtigung</item>
+        <item>Anmelden</item>
+        <item>Computersteuerung fortsetzen</item>
+        <item>Berechtigung erforderlich</item>
+        <item>Computersteuerung</item>
+        <item>Einmal erlauben</item>
+        <item>Sitzung erlauben</item>
+        <item>In dieser Sitzung immer erlauben</item>
+        <item>Ablehnen</item>
+        <item>Anmeldung erforderlich</item>
+        <item>Weiter</item>
+        <item>Abbrechen</item>
+        <item>Computersteuerung pausiert</item>
+        <item>Fortsetzen</item>
+        <item>Pausiert lassen</item>
+        <item>Berechtigung für Computersteuerung</item>
+        <item>Erneut prüfen</item>
+        <item>Jetzt nicht</item>
+        <item>Freigabe für Computersteuerung</item>
+        <item>Freigabe erforderlich</item>
+        <item>Warte auf Aktualisierung des Threads…</item>
+        <item>Diese Anfrage ist nicht mehr offen</item>
+        <item>Ein anderes Gerät hat sie vielleicht beantwortet, oder der Agent hat sie geschlossen. Hier ist nichts mehr zu tun.</item>
+        <item>Biometrische Freigabe abgebrochen.</item>
+        <item>Die unbekannte oder bereits erledigte Freigabe {0} kann nicht bearbeitet werden.</item>
+        <item>Die Freigabe {0} hat sich vor Abschluss der Authentifizierung geändert oder wurde bereits erledigt.</item>
+        <item>Zum Freigeben authentifizieren: {0*}</item>
+        <item>Anweisungen</item>
+        <item>Annehmen</item>
+        <item>Ausblenden</item>
+        <item>Angenommen</item>
+        <item>Verworfen</item>
+        <item>Abgelaufen</item>
+        <item>Wartet auf Prüfung</item>
+        <item>Vorschlag konnte nicht bearbeitet werden: {0}</item>
+    </string-array>
+</resources>

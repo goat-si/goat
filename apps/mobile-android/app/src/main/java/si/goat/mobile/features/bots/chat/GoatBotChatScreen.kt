@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.push.ClientPresenceClient
+import si.goat.mobile.designsystem.l10n.botApprovalCopy
 import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport
 import si.goat.mobile.features.bots.editor.MemberBotEditorSheet
@@ -438,7 +439,7 @@ private fun GoatBotChatScreenContent(
             hasOpenRequest = LocalBotChatRequests.current.isNotEmpty(),
             notices = {
                 state.actionErrorMessage?.let { message ->
-                    GoatBotNotice(message = message, danger = true, onDismiss = viewModel::dismissBanners)
+                    GoatBotNotice(message = botApprovalCopy().message(message), danger = true, onDismiss = viewModel::dismissBanners)
                 }
                 state.statusBannerMessage?.let { message ->
                     GoatBotNotice(message = message, danger = false, onDismiss = viewModel::dismissBanners)

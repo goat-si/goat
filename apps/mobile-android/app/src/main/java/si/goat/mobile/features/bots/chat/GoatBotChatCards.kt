@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.designsystem.l10n.botApprovalCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
@@ -31,17 +32,19 @@ internal fun GoatBotApprovalCard(
     onRespond: (String) -> Unit,
 ) {
     val colors = GoatTheme.colors
+    // The presentation keeps canonical English; only its own whole phrases are translated, never an app's name.
+    val copy = botApprovalCopy()
     val request = entry.request
     val presentation = request.presentation
     val responding = respondingApprovalId == request.requestId
     GoatBotInsetCard {
         Text(
-            text = presentation.badge,
+            text = copy.phrase(presentation.badge),
             style = MaterialTheme.typography.labelMedium,
             color = colors.foregroundMuted,
         )
         Text(
-            text = presentation.title,
+            text = copy.phrase(presentation.title),
             style = MaterialTheme.typography.titleMedium,
             color = colors.foreground,
         )
@@ -61,19 +64,19 @@ internal fun GoatBotApprovalCard(
         }
         if (closed) {
             Text(
-                text = GoatBotApprovalCopy.CLOSED_TITLE,
+                text = copy.phrase(GoatBotApprovalCopy.CLOSED_TITLE),
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.foreground,
             )
             Text(
-                text = GoatBotApprovalCopy.CLOSED_DETAIL,
+                text = copy.phrase(GoatBotApprovalCopy.CLOSED_DETAIL),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )
         } else {
             if (responding) {
                 Text(
-                    text = GoatBotApprovalCopy.RESPONDING,
+                    text = copy.phrase(GoatBotApprovalCopy.RESPONDING),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
@@ -91,7 +94,7 @@ internal fun GoatBotApprovalCard(
                     ),
                 ) {
                     Text(
-                        text = option.label,
+                        text = copy.phrase(option.label),
                         style = MaterialTheme.typography.labelLarge,
                         modifier = Modifier.fillMaxWidth(),
                         textAlign = TextAlign.Start,
@@ -111,6 +114,7 @@ internal fun GoatBotProposalCard(
     onResolve: (Boolean) -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val copy = botApprovalCopy()
     val effective = if (settled != null) proposal.copy(status = settled) else proposal
     // RN GoatBotProposalCard captures the clock once at mount; use the view model's injected clock.
     val mountedNow = remember(proposal.proposalId, proposal.status, proposal.expiresAtMillis, settled) {
@@ -139,7 +143,7 @@ internal fun GoatBotProposalCard(
         val instructions = effective.instructions
         if (!instructions.isNullOrBlank()) {
             Text(
-                text = GoatBotProposalCopy.INSTRUCTIONS,
+                text = copy.phrase(GoatBotProposalCopy.INSTRUCTIONS),
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.foregroundMuted,
             )
@@ -165,7 +169,7 @@ internal fun GoatBotProposalCard(
                         disabledContentColor = colors.foregroundMuted,
                     ),
                 ) {
-                    Text(GoatBotProposalCopy.ACCEPT, style = MaterialTheme.typography.labelLarge)
+                    Text(copy.phrase(GoatBotProposalCopy.ACCEPT), style = MaterialTheme.typography.labelLarge)
                 }
                 TextButton(
                     onClick = { onResolve(false) },
@@ -178,12 +182,12 @@ internal fun GoatBotProposalCard(
                         disabledContentColor = colors.foregroundMuted,
                     ),
                 ) {
-                    Text(GoatBotProposalCopy.DISMISS, style = MaterialTheme.typography.labelLarge)
+                    Text(copy.phrase(GoatBotProposalCopy.DISMISS), style = MaterialTheme.typography.labelLarge)
                 }
             }
         } else {
             Text(
-                text = effective.closedLabel(mountedNow),
+                text = copy.phrase(effective.closedLabel(mountedNow)),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )

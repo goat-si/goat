@@ -34,10 +34,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.pairing.pairing.PairingHost
 import si.goat.mobile.features.pairing.pairing.SavedEnvironment
@@ -189,7 +191,7 @@ fun ConnectionsRouteScreen(
             confirmButton = {
                 TextButton(onClick = { errorAlert = null }) {
                     Text(
-                        text = "OK",
+                        text = stringResource(R.string.action_ok),
                         style = PairingText.smMedium,
                         color = colors.foreground,
                     )

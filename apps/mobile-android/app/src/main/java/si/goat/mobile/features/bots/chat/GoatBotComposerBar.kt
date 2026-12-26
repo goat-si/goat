@@ -651,7 +651,7 @@ internal fun GoatBotComposerDialogs(
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
                     Text(
-                        text = GoatBotDraftGuardCopy.OK,
+                        text = stringResource(R.string.action_ok),
                         color = colors.foreground,
                         style = MaterialTheme.typography.labelLarge,
                     )

@@ -51,6 +51,7 @@ import si.goat.mobile.features.prs.data.PullRequestSubmitReviewInput
 import si.goat.mobile.features.prs.data.PullRequestThreadCommentsResult
 import si.goat.mobile.features.prs.data.PullRequestUpdateInput
 import si.goat.mobile.features.prs.data.ThreadPullRequestLink
+import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.media.ArtifactWrite
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.threads.ComposerSelection
@@ -217,25 +218,31 @@ internal class LiveGoatCoreClientSurfaces :
     }
 
     internal fun setStickyModelSelection(selection: ComposerSelection?): CoreActionResult {
-        val backend = resolveRustComposerDraftsBackend()
-            ?: return CoreActionResult.Unavailable("Rust ComposerOutboxHandle is unavailable.")
+        val backend = resolveRustComposerDraftsBackend() ?: return draftsUnavailable("set sticky model selection")
         return runCatching {
             backend.setStickyModelSelection(selection)
             CoreActionResult.Accepted
         }.getOrElse { err ->
-            CoreActionResult.Rejected(err.message ?: "Failed to update sticky model selection.")
+            GoatCoreLog.w("composer drafts: could not set the sticky model selection (" + err::class.java.name + ")")
+            CoreActionResult.Rejected(RpcUserCopy.modelNotSaved())
         }
     }
 
     internal fun flushComposerDrafts(): CoreActionResult {
-        val backend = resolveRustComposerDraftsBackend()
-            ?: return CoreActionResult.Unavailable("Rust ComposerOutboxHandle is unavailable.")
+        val backend = resolveRustComposerDraftsBackend() ?: return draftsUnavailable("flush drafts")
         return runCatching {
             backend.flushDrafts()
             CoreActionResult.Accepted
         }.getOrElse { err ->
-            CoreActionResult.Rejected(err.message ?: "Failed to flush composer drafts.")
+            GoatCoreLog.w("composer drafts: could not flush the drafts (" + err::class.java.name + ")")
+            CoreActionResult.Rejected(RpcUserCopy.draftsNotSaved())
         }
+    }
+
+    /** The person reads plain words; the name of the missing Rust handle goes to the log. */
+    private fun draftsUnavailable(operation: String): CoreActionResult {
+        GoatCoreLog.w("composer drafts: Rust ComposerOutboxHandle is unavailable ($operation)")
+        return CoreActionResult.Unavailable(RpcUserCopy.draftsUnavailable())
     }
 
     internal fun loadThreadBaseline(
@@ -520,9 +527,9 @@ internal class LiveGoatCoreClientSurfaces :
                     backend.clearDraft(parsed.environmentId, parsed.threadId, false, nowMs)
                 }
                 if (cleared.isFailure) {
-                    return CoreActionResult.Rejected(
-                        cleared.exceptionOrNull()?.message ?: "Failed to discard composer draft.",
-                    )
+                    // Only the class: a draft error can quote what the person typed.
+                    GoatCoreLog.w("composer drafts: could not clear a draft (" + cleared.exceptionOrNull()?.let { it::class.java.name } + ")")
+                    return CoreActionResult.Rejected(RpcUserCopy.draftNotDiscarded())
                 }
             }
             val flushed = flushComposerDrafts()
