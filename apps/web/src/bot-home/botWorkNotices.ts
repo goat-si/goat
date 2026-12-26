@@ -211,4 +211,3 @@ export function sameWorkNotices(a: readonly BotWorkNotice[], b: readonly BotWork
     return y !== undefined && (x === y || (x.messageId === y.messageId && x.workKey === y.workKey && x.title === y.title && x.state === y.state && x.report === y.report && x.threadId === y.threadId));
   });
 }
-
