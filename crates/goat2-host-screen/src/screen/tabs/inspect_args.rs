@@ -197,7 +197,9 @@ pub(in crate::screen) async fn reset_cell_emulation(
             tab_ref: tab_ref.clone(),
             emulation: reset,
         };
-        use goat2_contracts::screen_relay::ScreenTabRefusalReason::{StaleGeneration, TabClosed};
+        use goat2_contracts::screen_relay::ScreenTabRefusalReason::{
+            StaleGeneration, TabClosed, UserInControl,
+        };
         let cleared = match port
             .send(&thread, request, Instant::now() + EMULATION_RESET_BUDGET)
             .await
@@ -206,7 +208,9 @@ pub(in crate::screen) async fn reset_cell_emulation(
                 !value.is_some_and(|v| v.as_value()["clearPending"] == true)
             }
             TabSend::Answered(ScreenTabOutcome::Refused {
-                reason: TabClosed | StaleGeneration,
+                // Explicit takeover transfers cleanup to the desktop emulation
+                // keeper. Waiting here for another agent reset prevents claim().
+                reason: TabClosed | StaleGeneration | UserInControl,
                 ..
             }) => true,
             _ => false,

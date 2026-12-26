@@ -7415,3 +7415,43 @@ async fn unsupported_script_emulation_does_not_block_following_cells() {
     let res = cell(&s, "turn-script", "next", "return 42;").await;
     assert_eq!(res.frame["value"], 42);
 }
+
+#[tokio::test]
+async fn desktop_takeover_leaves_the_next_cell_free_to_reclaim() {
+    let relay = relay();
+    let resets = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = resets.clone();
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Emulate { emulation, .. } if emulation.is_reset() => {
+            observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(ScreenTabOutcome::Refused {
+                reason: goat2_contracts::screen_relay::ScreenTabRefusalReason::UserInControl,
+                receipt: None,
+            })
+        }
+        ScreenTabRequest::Emulate { .. } => Some(ok(Some(json!({})))),
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "takeover",
+        "emulate",
+        r#"
+        const t = await screen.openTab({url:'http://localhost:3000'});
+        screen.state.t = t;
+        await t.emulate({javaScriptEnabled:false});
+    "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let res = cell(
+        &s,
+        "takeover",
+        "claim",
+        "await screen.state.t.claim(); return 'claimed';",
+    )
+    .await;
+    assert_eq!(res.frame["value"], "claimed", "{}", res.frame);
+    assert_eq!(resets.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
