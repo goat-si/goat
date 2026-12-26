@@ -5,7 +5,7 @@ import {
 effectiveThreadCwd
 } from "../threadCwd.ts";
 import type { StorageCleanupReport,StorageCleanupRun } from "../wire.ts";
-import type { BotWorkRow,ProjectCloneSnapshot,StorageCompaction,StorageMeasurement,WorktreeInventory } from "@goat2/contracts-rs";
+import type { BotWorkRow,ProjectCloneSnapshot,StorageCompaction,StorageMeasurement,VaultFenceHostStatus,WorktreeInventory } from "@goat2/contracts-rs";
 import type { ConnectionState } from "../transport.ts";
 import { type InheritedHistory,type InheritedHistoryCursor,type InheritedHistorySegment } from "@goat2/contracts-rs";
 import type { KeybindingEntry } from "@goat2/contracts-rs";
@@ -170,6 +170,9 @@ export abstract class FakeHostState {
   protected phoneSubs = new Set<string>();
   protected machineCheck: { readonly runId: string; readonly phoneName: string; readonly code: string; readonly expiresAt: number } | null = null;
   protected onePassword: FakeOnePassword | null = null;
+  protected vaultFence: VaultFenceHostStatus | null = null;
+  /** Why the host does not take the switch, when it does not. */
+  refuseVaultFence: string | null = null;
   protected phoneList: PhoneRow[] = [];
   protected phoneInvite: PhoneInvite | null = null;
   protected phonePairings = new Map<string, { inviteId: string; name: string; platform: string; code: string; expiresAt: string }>();

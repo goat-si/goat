@@ -87,13 +87,41 @@ pub fn install_paths(inputs: &InstallInputs<'_>, home: Option<&Path>) -> io::Res
             roots.push(root);
         }
     }
-    let links = (inputs.links.iter()).filter(|link| {
-        real_path(link).is_ok_and(|real| roots.iter().any(|root| real.starts_with(root)))
-    });
-    let files = (inputs.files.iter()).filter(|file| file.is_file());
-    let more: Vec<PathBuf> = links.chain(files).cloned().collect();
+    let mut more = Vec::new();
+    for link in inputs.links {
+        if if_there(link, real_path(link))?
+            .is_some_and(|real| roots.iter().any(|root| real.starts_with(root)))
+        {
+            more.push(link.clone());
+        }
+    }
+    for file in inputs.files {
+        if if_there(file, file.metadata())?.is_some_and(|meta| meta.is_file()) {
+            more.push(file.clone());
+        }
+    }
     roots.extend(more);
     Ok(roots)
+}
+
+/// What a look at `path` found. None when nothing is there, or a link that leads nowhere. Every other error counts, because an
+/// agent can keep GOAT from looking with the permissions of a folder, and what is left out then is open to it.
+pub fn if_there<T>(path: &Path, found: io::Result<T>) -> io::Result<Option<T>> {
+    match found {
+        Ok(found) => Ok(Some(found)),
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) || err.raw_os_error() == Some(libc::ELOOP) =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(io::Error::new(
+            err.kind(),
+            format!("{}: {err}", path.display()),
+        )),
+    }
 }
 
 /// The folder that holds all versions, the outermost app bundle, or the program's own folder.

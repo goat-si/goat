@@ -1,0 +1,16 @@
+{
+  "settings.vaultFence.change.claude": "Claude ignores the hooks and MCP servers of a project.",
+  "settings.vaultFence.change.files": "They can't change shell startup files or the programs that GOAT runs.",
+  "settings.vaultFence.change.restart": "A running session starts again before its next turn when you turn this on or off.",
+  "settings.vaultFence.change.signIns": "They can't use sign-ins from the system's password store, for example those of git and gh.",
+  "settings.vaultFence.change.tools": "Fenced agents can't control apps or phones, open GOAT's terminals, use Docker, or work on other machines.",
+  "settings.vaultFence.change.unfenced": "Other providers and other access modes run without the fence.",
+  "settings.vaultFence.change.updates": "GOAT doesn't update tools from Homebrew or bun, and most tools that update themselves. Update those in a terminal.",
+  "settings.vaultFence.changes": "What changes while it is on",
+  "settings.vaultFence.description": "Codex sessions with full access can't read GOAT's data folder. Where the fence holds, they use saved secrets without asking you each time.",
+  "settings.vaultFence.enforced": "Sessions whose fence holds in full now: {count}",
+  "settings.vaultFence.gaps": "GOAT asks before these sessions use a secret",
+  "settings.vaultFence.saveFailed": "The Vault fence was not changed. Try again.",
+  "settings.vaultFence.secretUse": "An agent can ask GOAT to use a secret in a web request. GOAT doesn't show the value to the agent, and asks you first unless the session's Vault fence holds in full.",
+  "settings.vaultFence.title": "Vault fence"
+}

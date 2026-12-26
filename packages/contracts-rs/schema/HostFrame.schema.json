@@ -44462,6 +44462,53 @@
       ],
       "type": "object"
     },
+    "VaultFenceGap": {
+      "additionalProperties": false,
+      "description": "A session whose fence does not hold in full.",
+      "properties": {
+        "message": {
+          "description": "Why, for a person.",
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "title",
+        "message"
+      ],
+      "type": "object"
+    },
+    "VaultFenceHostStatus": {
+      "additionalProperties": false,
+      "description": "Sent only by a host on which the fence can be turned on.",
+      "properties": {
+        "enforced": {
+          "description": "Running sessions whose fence holds in full now. Always 0 while the setting is off.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "notEnforced": {
+          "description": "Other sessions that run while the setting is on, at most 32.",
+          "items": {
+            "$ref": "#/$defs/VaultFenceGap"
+          },
+          "maxItems": 32,
+          "type": "array"
+        }
+      },
+      "required": [
+        "enforced"
+      ],
+      "type": "object"
+    },
     "VaultSkipReason": {
       "anyOf": [
         {
@@ -46974,6 +47021,10 @@
         "type": {
           "const": "host_status",
           "type": "string"
+        },
+        "vaultFence": {
+          "$ref": "#/$defs/VaultFenceHostStatus",
+          "description": "The Vault fence of this host, for its own windows. Absent from a host that cannot turn it on."
         },
         "vcsLiveStatus": {
           "description": "True when this host serves live VCS status/branch subscriptions (`subscribe_vcs_status`,\n`subscribe_vcs_branch`) and explicit isolated upstream refresh (`vcs_refresh_upstream`).\nOmitted when false.",

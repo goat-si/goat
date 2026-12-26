@@ -1865,6 +1865,8 @@ export type * from "./UserInputQuestion.ts";
 export type * from "./UserMessageInputIntent.ts";
 export type * from "./UserNotified.ts";
 export type * from "./VaultChoiceSummary.ts";
+export type * from "./VaultFenceGap.ts";
+export type * from "./VaultFenceHostStatus.ts";
 export type * from "./VaultSkipReason.ts";
 export type * from "./VcsListRefsResult.ts";
 export type * from "./VcsRef.ts";

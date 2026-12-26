@@ -128,7 +128,8 @@ pub use vault_fence::{
 };
 #[cfg(unix)]
 pub use vault_fence::{
-    InstallInputs, MachineProbe, install_paths, prepare_terminal_folders, terminal_folders,
+    InstallInputs, MachineProbe, if_there, install_paths, prepare_terminal_folders,
+    terminal_folders,
 };
 pub use windows::{
     AppContainerPlan, CAPABILITY_INTERNET_CLIENT, CAPABILITY_PRIVATE_NETWORK_CLIENT_SERVER,
