@@ -537,7 +537,17 @@ impl Actor {
             let answered_engine_question = engine_key.is_some()
                 && request.kind == RequestKind::Question
                 && r.outcome == RequestOutcome::Answered;
+            let refused_request_closed = std::cell::Cell::new(false);
             self.write_on_card(|card| {
+                let still_open = self.host.inner.store.fold(&self.id).is_some_and(|fold| {
+                    fold.open_requests
+                        .iter()
+                        .any(|q| q.request_id == resolved.request_id)
+                });
+                if !still_open {
+                    refused_request_closed.set(true);
+                    return Vec::new();
+                }
                 let mut events = Vec::new();
                 if answered_engine_question && card.snoozed_until.is_some() {
                     events.push(LogEvent::ThreadChanged(Box::new(
@@ -550,6 +560,13 @@ impl Actor {
                 }
                 events.push(LogEvent::RequestResolved(resolved.clone()));
                 events
+            })
+            .map_err(|err| {
+                if refused_request_closed.get() {
+                    Refusal::new(Reason::RequestNotFound, "request is not open")
+                } else {
+                    err
+                }
             })?;
         }
         if request.kind == RequestKind::Signin {

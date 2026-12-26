@@ -281,8 +281,22 @@ class M3IntAndroidRound5FixesTest {
         runCurrent()
         assertEquals("Production", threadFlow.value!!.items.first().ask?.selectedAnswer)
 
-        // N13-205: dismissInlineAsk sends outcome=cancel and marks Dismissed.
+        // An answer in the log is never covered by a late dismissal.
         assertEquals(CoreActionResult.Accepted, client.dismissInlineAsk("env-demo::thr-1", "req-q1"))
+        assertEquals("Production", threadFlow.value!!.items.first().ask?.selectedAnswer)
+
+        // N13-205: dismissInlineAsk sends outcome=cancel and marks Dismissed.
+        bridge.emitInboundFrame(
+            environmentId = "env-demo",
+            socketId = "pen-env-demo-1",
+            rawJson = """{"type":"thread_event","threadId":"thr-1","line":{
+                "v":1,"seq":9,"at":"2026-12-19T02:02:00Z","type":"item.completed","runId":"run-3",
+                "item":{"id":"q-item-2","type":"user_input_request","requestId":"req-q2","dismissible":true,
+                    "questions":[{"id":"q_when","question":"Deploy when?","options":[{"label":"Now"}]}]}
+            }}""",
+        )
+        runCurrent()
+        assertEquals(CoreActionResult.Accepted, client.dismissInlineAsk("env-demo::thr-1", "req-q2"))
         val dismissJson = JSONObject(bridge.sentRpcs.last { it.method == "resolve_request" }.paramsJson)
         assertEquals("cancel", dismissJson.getString("outcome"))
         assertEquals("Dismissed", threadFlow.value!!.items.first().ask?.selectedAnswer)

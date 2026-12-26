@@ -14,6 +14,7 @@ import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
 import si.goat.mobile.features.threads.WorkStallNoticePayload
+import si.goat.mobile.features.threads.asRequest
 import si.goat.mobile.features.threads.approvalDetails
 import si.goat.mobile.features.threads.detail.ThreadHeldInputsParser
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
@@ -255,19 +256,22 @@ internal object LiveGoatCoreClientFeedParser {
                 target[j] = existing.copy(approval = existing.approval.copy(decisionState = decision))
             }
             if (existing.ask?.askId == reqId) {
-                formatResolvedAnswer(obj, outcome, existing.ask)?.let { ans ->
-                    target[j] = existing.copy(ask = existing.ask.copy(selectedAnswer = ans))
-                }
+                // A text that comes with such an outcome says why it was closed. Nobody answered it.
+                val isWithdrawn = outcome in WITHDRAWN_OUTCOMES
+                val answer = if (isWithdrawn) DISMISSED else formatResolvedAnswer(obj, outcome, existing.ask)
+                if (answer != null) target[j] = existing.copy(ask = existing.ask.copy(selectedAnswer = answer, isWithdrawn = isWithdrawn))
             }
         }
     }
 
+    const val DISMISSED = "Dismissed"
+    private val WITHDRAWN_OUTCOMES = setOf("cancel", "cancelled", "withdrawn", "expired", "dismissed")
+
     fun formatResolvedAnswer(obj: JSONObject, outcome: String, ask: InlineAskPayload? = null): String? {
         obj.optJSONObject("answers")?.takeIf { it.length() > 0 }?.let { answersObj ->
             val parts = buildList {
-                val keys = answersObj.keys()
-                while (keys.hasNext()) {
-                    val key = keys.next()
+                // In the order of the questions, whatever order the computer wrote them in.
+                for (key in ask?.questions.orEmpty().map { it.id }.filter(answersObj::has) + answersObj.keys().asSequence().filter { key -> ask?.questions.orEmpty().none { it.id == key } }) {
                     val values = answersObj.optJSONArray(key)
                     val v = if (values == null) answersObj.optNonNullString(key).trim()
                     else (0 until values.length()).joinToString(", ") { values.optString(it) }
@@ -275,22 +279,37 @@ internal object LiveGoatCoreClientFeedParser {
                 }
             }
             if (parts.isNotEmpty()) return parts.joinToString(", ")
+            if (ask?.questions.orEmpty().any { question -> question.options.any { it.value == "" } }) return ""
         }
         obj.optNonNullString("text").trim().takeIf(String::isNotEmpty)?.let { return it }
         obj.optNonNullString("optionId").trim().takeIf(String::isNotEmpty)?.let { optionId ->
             val mappedLabel = ask?.optionIdToLabel?.get(optionId)
+                ?.takeIf { label -> ask.optionIdToLabel.values.count { it == label } == 1 }
                 ?: ask?.questions?.asSequence()?.flatMap { it.options.asSequence() }
                     ?.firstOrNull { it.value == optionId || it.label == optionId }?.label
             return mappedLabel?.takeIf(String::isNotBlank) ?: optionId
         }
         return when (outcome) {
-            "cancel", "cancelled", "withdrawn", "expired", "dismissed" -> "Dismissed"
+            in WITHDRAWN_OUTCOMES -> DISMISSED
             "saved" -> "Saved"
             "resend" -> "Resent"
             "dropped" -> "Dropped"
             "answered", "decided" -> "Answered"
             else -> null
         }
+    }
+
+    /**
+     * The item of a question and its request come apart while a turn runs, in any order. Items are counted anew in every turn, so without the
+     * turn of both only the same words join them. An answer to the wrong request is worse than two cards.
+     */
+    private fun ThreadFeedItem.asksSameAs(other: ThreadFeedItem): Boolean {
+        val mine = ask ?: return false
+        val theirs = other.ask ?: return false
+        if (mine.itemId == null || mine.itemId != theirs.itemId || (!mine.isItemOnly && !theirs.isItemOnly)) return false
+        if (runId != null && other.runId != null) return runId == other.runId
+        fun InlineAskPayload.words() = asRequest().questions.map { question -> question.question.trim() to question.options.map { it.label.trim() to it.value } }
+        return mine.selectedAnswer == null && theirs.selectedAnswer == null && mine.words() == theirs.words()
     }
 
     fun insertOrDeduplicateDecisionItem(item: ThreadFeedItem, target: MutableList<ThreadFeedItem>, prepend: Boolean) {
@@ -318,24 +337,33 @@ internal object LiveGoatCoreClientFeedParser {
             }
         }
         item.ask?.askId?.let { askId ->
-            val idx = target.indexOfFirst { it.ask?.askId == askId }
+            val idx = target.indexOfFirst { it.ask?.askId == askId || it.asksSameAs(item) }
             if (idx >= 0) {
                 val existing = target[idx]
                 val existingAsk = existing.ask
                 val nextAsk = item.ask
+                // The id of the request, never the one of the item that stood for it.
+                val requestId = existingAsk?.takeIf { !it.isItemOnly }?.askId ?: askId
                 val mergedAsk = InlineAskPayload(
-                    askId = askId,
+                    askId = requestId,
+                    itemId = existingAsk?.itemId ?: nextAsk.itemId,
+                    isItemOnly = nextAsk.isItemOnly && existingAsk?.isItemOnly != false,
+                    itemOnlyId = nextAsk.itemOnlyId ?: existingAsk?.itemOnlyId ?: existingAsk?.askId?.takeIf { existingAsk.isItemOnly && !nextAsk.isItemOnly },
+                    isSummaryOnly = nextAsk.isSummaryOnly && existingAsk?.isSummaryOnly != false,
                     questions = nextAsk.questions.ifEmpty { existingAsk?.questions.orEmpty() },
                     capability = if (existingAsk?.capability == RequestResponseCapability.NOT_RESUMABLE) existingAsk.capability else nextAsk.capability,
                     question = if (nextAsk.question.length > (existingAsk?.question?.length ?: 0) && nextAsk.question != "Input requested") nextAsk.question else existingAsk?.question ?: nextAsk.question,
                     options = if (nextAsk.options.size >= (existingAsk?.options?.size ?: 0)) nextAsk.options else existingAsk?.options.orEmpty(),
                     selectedAnswer = nextAsk.selectedAnswer ?: existingAsk?.selectedAnswer,
-                    questionId = nextAsk.questionId.takeIf { it.isNotBlank() && it != askId } ?: existingAsk?.questionId ?: askId,
-                    allowCustomAnswer = existingAsk?.allowCustomAnswer ?: nextAsk.allowCustomAnswer,
+                    isWithdrawn = if (nextAsk.selectedAnswer != null) nextAsk.isWithdrawn else existingAsk?.isWithdrawn == true,
+                    questionId = nextAsk.questionId.takeIf { it.isNotBlank() && it != askId && it != requestId } ?: existingAsk?.questionId ?: askId,
+                    allowCustomAnswer = (existingAsk?.takeIf { it.questions.isNotEmpty() || nextAsk.questions.isEmpty() } ?: nextAsk).allowCustomAnswer,
                     dismissible = (existingAsk?.dismissible == true) || nextAsk.dismissible,
                     optionIdToLabel = existingAsk?.optionIdToLabel.orEmpty() + nextAsk.optionIdToLabel,
+                    isDecision = nextAsk.isDecision || existingAsk?.isDecision == true,
                 )
                 target[idx] = existing.copy(
+                    id = if (existing.id == existingAsk?.askId) requestId else existing.id,
                     body = if (existing.body.length >= item.body.length) existing.body else item.body,
                     ask = mergedAsk,
                     runId = existing.runId ?: item.runId,
@@ -468,7 +496,7 @@ internal object LiveGoatCoreClientFeedParser {
             }
             "resend" -> null
             "question", "decision" -> {
-                val q0 = nestedItem?.optJSONArray("questions")?.optJSONObject(0) ?: obj.optJSONArray("questions")?.optJSONObject(0)
+                val q0 = nestedItem?.optJSONArray("questions")?.optJSONObject(0) ?: (obj.optJSONArray("questions") ?: obj.optJSONArray("restartQuestions"))?.optJSONObject(0)
                 val rawOptsArr = obj.optJSONArray("options") ?: q0?.optJSONArray("options")
                 val idToLabel = LinkedHashMap<String, String>()
                 if (rawOptsArr != null) {
@@ -492,6 +520,9 @@ internal object LiveGoatCoreClientFeedParser {
                         questions = nestedItem?.questionDetails().orEmpty().ifEmpty { obj.questionDetails() },
                         capability = if (obj.has("responseCapability")) obj.responseCapability() else (nestedItem ?: obj).responseCapability(),
                         optionIdToLabel = idToLabel,
+                        isDecision = reqKind == "decision",
+                        itemId = obj.optNonNullString("itemId").trim().ifEmpty { null },
+                        isSummaryOnly = q0?.optNonNullString("id").isNullOrBlank(),
                     ),
                     runId = runId, createdAtEpochMs = tsMs, seq = itemSeq,
                 )
