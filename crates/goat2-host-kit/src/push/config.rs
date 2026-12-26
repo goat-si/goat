@@ -12,11 +12,11 @@ pub const PUSH_RELAY_URL_ENV: &str = "GOAT2_PUSH_RELAY_URL";
 const MAX_CONFIG_FILE_BYTES: usize = 64 * 1024;
 
 pub fn validate_base_url(s: &str) -> Option<String> {
+    if s.bytes().any(|b| b.is_ascii_control()) {
+        return None;
+    }
     let s = s.trim();
-    if s.is_empty()
-        || s.bytes()
-            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b == b'\\')
-        || s.ends_with("//")
+    if s.is_empty() || s.bytes().any(|b| b.is_ascii_whitespace() || b == b'\\') || s.ends_with("//")
     {
         return None;
     }
