@@ -164,6 +164,11 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
         settle()
     }
 
+    fun longClick(label: String) {
+        control(label).config[SemanticsActions.OnLongClick].action!!.invoke()
+        settle()
+    }
+
     private fun field(): SemanticsNode = nodes().single { it.config.getOrNull(SemanticsActions.InsertTextAtCursor) != null }
 
     fun moveCaret(to: Int) {

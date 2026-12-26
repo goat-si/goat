@@ -11,4 +11,5 @@
     <string name="b34_decision_closed">Вопрос закрыт</string>
     <string name="b34_question_dismissed">Закрыто без ответа</string>
     <string name="b34_question_declined">Отклонено</string>
+    <string name="b34_questions_answered">Даны ответы на вопросы</string>
 </resources>

@@ -11,4 +11,5 @@
     <string name="b34_decision_closed">Question fermée</string>
     <string name="b34_question_dismissed">Ignorée</string>
     <string name="b34_question_declined">Refusée</string>
+    <string name="b34_questions_answered">Réponses envoyées</string>
 </resources>

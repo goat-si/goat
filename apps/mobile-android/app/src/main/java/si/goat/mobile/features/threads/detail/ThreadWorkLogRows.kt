@@ -115,6 +115,10 @@ internal fun ThreadWorkGroupHeader(
     }
 }
 
+/** What stands on the row and is copied from it. The app names the record of an answered question itself. */
+@Composable
+internal fun ThreadFeedActivity.shownLabel(): String = if (questionAnswer != null) stringResource(R.string.b34_questions_answered) else label
+
 /**
  * One work item row (RN `thread-work-log.tsx:1260-1440`): glyph (40% danger tint when the call failed, warning ink for
  * a usage limit), one-line label, "Copied", line counts, and a chevron only when it has details. Tap expands with a
@@ -153,6 +157,7 @@ internal fun ThreadWorkActivityRow(
     val copy = threadCopy()
     val label = when {
         screenRun != null -> screenStepLabel(screenRun, hostLabel)
+        activity.questionAnswer != null -> activity.shownLabel()
         activity.questionClosing != null -> "${stringResource(activity.questionClosing.word)} · $hostLabel"
         activity.kind == ThreadFeedItemKind.REASONING || activity.isUsageLimit -> copy.phrase(hostLabel)
         else -> hostLabel

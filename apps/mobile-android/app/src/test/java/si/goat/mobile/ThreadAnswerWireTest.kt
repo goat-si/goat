@@ -7,6 +7,9 @@ import si.goat.mobile.navigation.GoatDestinationRegistry
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.foundation.lazy.rememberLazyListState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -27,6 +30,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 import si.goat.mobile.core.auth.CoreActionResult
@@ -35,6 +39,11 @@ import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.threads.ThreadFeedSourceEntry
 import si.goat.mobile.features.settings.SettingsToolCallVisibility
 import si.goat.mobile.features.threads.ThreadFeedItemKind
+import si.goat.mobile.features.threads.detail.ThreadContentPresentation
+import si.goat.mobile.features.threads.detail.ThreadFeedActions
+import si.goat.mobile.features.threads.detail.ThreadFeedDisclosure
+import si.goat.mobile.features.threads.detail.ThreadFeedList
+import si.goat.mobile.features.threads.detail.ThreadFeedPresenter
 import si.goat.mobile.features.threads.detail.ThreadFeedSourceResolver
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
 import si.goat.mobile.features.threads.detail.ThreadToolCallVisibility
@@ -152,6 +161,41 @@ class ThreadAnswerWireTest {
     fun theThreadShowsTheLabelOfAnAnswer() {
         asks(question("track", options("Beta" to "b", "Production" to "prod")))
         assertEquals("Production", answeredLine(client()) { put("outcome", "answered").put("answers", JSONObject().put("track", "prod")) })
+    }
+
+    /** The words are those of the web (workLabels.answeredQuestions): shown, spoken and copied. */
+    @Test
+    fun anAnsweredQuestionIsNamedInTheLanguageOfThePhone() {
+        asks(question("track", options("Beta" to "b")))
+        page.put(line(4, "request.resolved").put("requestId", "ask").put("outcome", "answered").put("answers", JSONObject().put("track", "b")))
+        val rows = ThreadFeedPresenter.rows(ThreadFeedSourceResolver.resolve(client(open = 0).observeThread(thread).value!!), ThreadFeedDisclosure())
+        val words = mapOf(
+            "en" to "Answered questions", "ko" to "질문에 답변함", "ja" to "質問に回答", "zh" to "已回答问题", "fr" to "Réponses envoyées", "de" to "Fragen beantwortet",
+            "es" to "Preguntas respondidas", "pt-rBR" to "Perguntas respondidas", "ru" to "Даны ответы на вопросы",
+        )
+        for ((language, word) in words) {
+            RuntimeEnvironment.setQualifiers("+$language")
+            val copied = mutableListOf<String>()
+            val actions = ThreadFeedActions(
+                onToggleRunFold = {}, onToggleWorkGroup = {}, onToggleWorkRow = { _, _ -> }, onCopy = { copied += it }, onRetryLoad = null,
+                onRetryPending = {}, onCancelPending = {}, onEditPending = {}, onFork = null, onOpenThread = null, onQuoteReply = {},
+            )
+            val screen = Beta25TestScreen {
+                GoatNativeTheme {
+                    CompositionLocalProvider(LocalGoatNavigator provides GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})) {
+                        ThreadFeedList(
+                            rows = rows, presentation = ThreadContentPresentation.Ready(), listState = rememberLazyListState(),
+                            streamingState = remember { mutableStateOf("") }, actions = actions, hasFloatingChips = false,
+                        )
+                    }
+                }
+            }
+            try {
+                assertTrue("$language: ${screen.texts()}", screen.settleUntil { word in screen.texts() && word in screen.spoken() })
+                screen.longClick(word)
+                assertEquals(listOf("$word\nWhich?"), copied)
+            } finally { screen.close() }
+        }
     }
 
     @Test

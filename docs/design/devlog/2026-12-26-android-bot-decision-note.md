@@ -53,6 +53,11 @@ the line in a thread show the same word, and TalkBack reads it.
 - A question with an outcome that the app did not know stayed open, with its buttons. It is closed now.
 - The history of the Inbox takes its word from the computer, which calls a dismissed question withdrawn. Not changed here.
 
+## The name of an answered question in a thread
+
+"Answered questions" was English in every language. The row, its spoken name and the copied text now use the words of the web
+(`workLabels.answeredQuestions`). `ThreadAnswerWireTest` checks all nine languages in the list of the thread and failed on Korean before.
+
 ## Settings
 
 The filter button and its two submenu rows had English names for TalkBack in every language. The translations existed and were not used.

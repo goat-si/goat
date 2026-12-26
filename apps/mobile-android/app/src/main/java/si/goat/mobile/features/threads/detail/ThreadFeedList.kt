@@ -635,6 +635,7 @@ private fun ThreadFeedRowView(
                 actions.onToggleWorkRow(row.activity.id, row.standInGroupId)
                 actions.onToggleWorkRow(row.activity.id, row.standInGroupId)
             }
+            val copyText = row.activity.copy(label = row.activity.shownLabel()).copyText
             Column(modifier = Modifier.fillMaxWidth()) {
                 ThreadWorkActivityRow(
                     activity = displayActivity,
@@ -650,7 +651,7 @@ private fun ThreadFeedRowView(
                         })
                         else -> null
                     },
-                    onLongPress = { onCopy(row.key, row.activity.copyText) },
+                    onLongPress = { onCopy(row.key, copyText) },
                     inlineDiffState = row.inlineDiffState,
                     onCopyDiff = { diffText -> onCopy(row.key, diffText) },
                     onRetryInlineDiff = actions.onRetryFileChangeDiff?.let { retry -> { retry(row.activity.id) } },

@@ -11,4 +11,5 @@
     <string name="b34_decision_closed">質問は終了しました</string>
     <string name="b34_question_dismissed">回答せずに終了</string>
     <string name="b34_question_declined">拒否済み</string>
+    <string name="b34_questions_answered">質問に回答</string>
 </resources>

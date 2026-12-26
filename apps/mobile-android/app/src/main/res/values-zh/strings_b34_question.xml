@@ -11,4 +11,5 @@
     <string name="b34_decision_closed">问题已关闭</string>
     <string name="b34_question_dismissed">已忽略</string>
     <string name="b34_question_declined">已拒绝</string>
+    <string name="b34_questions_answered">已回答问题</string>
 </resources>

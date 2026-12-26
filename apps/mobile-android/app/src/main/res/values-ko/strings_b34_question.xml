@@ -11,4 +11,5 @@
     <string name="b34_decision_closed">질문 종료됨</string>
     <string name="b34_question_dismissed">답하지 않고 닫음</string>
     <string name="b34_question_declined">거절함</string>
+    <string name="b34_questions_answered">질문에 답변함</string>
 </resources>

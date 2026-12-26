@@ -11,4 +11,5 @@
     <string name="b34_decision_closed">Question closed</string>
     <string name="b34_question_dismissed">Dismissed</string>
     <string name="b34_question_declined">Declined</string>
+    <string name="b34_questions_answered">Answered questions</string>
 </resources>
