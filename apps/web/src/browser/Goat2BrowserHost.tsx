@@ -13,6 +13,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import { useOptionalHostClient } from "../host/HostProvider";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { createHandoffCompletionWatch } from "./handoffCompletion.ts";
 import {
   resolveComputerUseCursorSettings,
@@ -329,26 +330,57 @@ function useBrowserHostLifetime(): void {
   // ratchet-allow react-effect-hooks -- wires app-lifetime browser surface, right-panel close, desktop link/agent-tab, forwarded shortcuts, host card-finish cleanup, and host agent_cursor/settings subscriptions
   useEffect(() => {
     let previousCards = (client?.getSnapshot().state.cards ?? NO_CARDS) as Readonly<Record<string, HostCardLifecycle>>;
-    // B-P1-7: also releases the takeover of threads evicted or unsubscribed from host state.
-    const noteThreads = createHandoffCompletionWatch((threadId) => {
+    // B-P1-7 + P0-2: maintain per-thread handoff watches ONLY while explicit human takeovers exist, so
+    // Goat2BrowserHost holds 0 coarse thread-streaming listeners at rest while preserving handoff resolution & eviction.
+    const handoffWatches = new Map<string, () => void>();
+    const releaseThreadTakeovers = (threadId: string) => {
       for (const tabId of explicitTakeoverTabIdsForThread(threadId)) {
         noteExplicitBrowserTakeover(threadId, tabId, false);
         void clearDesktopExplicitHumanTakeover(tabId);
       }
-    });
-    const syncHandoffCompletion = () => {
-      const threads = client?.getSnapshot().state?.threads;
-      if (threads) noteThreads(threads);
     };
-    syncHandoffCompletion();
-    const unsubscribeCards = client?.subscribe(() => {
-      syncHandoffCompletion();
-      const after = (client.getSnapshot().state.cards ?? NO_CARDS) as Readonly<Record<string, HostCardLifecycle>>;
-      if (after === previousCards) return;
-      const before = previousCards;
-      previousCards = after;
-      closeFinishedAgentBrowserTabs(before, after);
+    const syncTakeoverWatches = () => {
+      if (!client) return;
+      const desiredThreads = new Set(Object.values(usePersonHeldBrowserTabs.getState().explicitTakeovers));
+      for (const [threadId, stop] of [...handoffWatches]) {
+        if (!desiredThreads.has(threadId)) {
+          handoffWatches.delete(threadId);
+          stop();
+        }
+      }
+      for (const threadId of desiredThreads) {
+        if (handoffWatches.has(threadId)) continue;
+        const noteOne = createHandoffCompletionWatch(releaseThreadTakeovers);
+        const check = () => {
+          const view = client.getSnapshot().state?.threads?.[threadId];
+          noteOne(view ? { [threadId]: view } : {});
+        };
+        check();
+        const stop =
+          typeof client.subscribeThread === "function"
+            ? client.subscribeThread(threadId, check)
+            : client.subscribe(check);
+        handoffWatches.set(threadId, stop);
+      }
+    };
+    syncTakeoverWatches();
+    const unsubscribeTakeovers = usePersonHeldBrowserTabs.subscribe((state, prev) => {
+      if (state.explicitTakeovers !== prev.explicitTakeovers) syncTakeoverWatches();
     });
+    const disposeHandoffWatches = () => {
+      unsubscribeTakeovers();
+      for (const stop of handoffWatches.values()) stop();
+      handoffWatches.clear();
+    };
+    const unsubscribeCards = client
+      ? cardsSubscribeOf(client)(() => {
+          const after = (client.getSnapshot().state.cards ?? NO_CARDS) as Readonly<Record<string, HostCardLifecycle>>;
+          if (after === previousCards) return;
+          const before = previousCards;
+          previousCards = after;
+          closeFinishedAgentBrowserTabs(before, after);
+        })
+      : undefined;
     const unsubscribeCursors = client ? subscribeHostAgentCursors(client) : undefined;
     // Tabs a thread on another machine opens there arrive in its screen_run cells, with or without the desktop bridge;
     // without the bridge (hosted web over WS) the host's own threads' tabs arrive the same way (Track 6A-3).
@@ -407,6 +439,7 @@ function useBrowserHostLifetime(): void {
     if (!bridge) {
       return () => {
         window.removeEventListener("keydown", onWindowKeyDown);
+        disposeHandoffWatches();
         unsubscribeCards?.();
         unsubscribeRemoteTabs?.();
         unsubscribeSettings?.();
@@ -494,6 +527,7 @@ function useBrowserHostLifetime(): void {
     const unsubscribeAgentTabs = bridge.onAgentTab?.(handleAgentTab) ?? (() => undefined);
     return () => {
       window.removeEventListener("keydown", onWindowKeyDown);
+      disposeHandoffWatches();
       unsubscribeCards?.();
       unsubscribeRemoteTabs?.();
       unsubscribeSettings?.();
@@ -545,7 +579,7 @@ function Goat2BrowserHostContent() {
   const tabs = hostedBrowserTabs(byThreadKey, shown, openBrowserTabIds);
   // PERF-P0-05: only the cards of threads with a hosted tab decide warmth (idle, no active run, local), so the host
   // re-renders when one of those changes, not on every card change.
-  const tabCardKey = useSyncExternalStore(client ? client.subscribe : NOOP_SUBSCRIBE, () => hostedTabCardKey(client?.getSnapshot().state.cards ?? NO_CARDS, tabs), () => "");
+  const tabCardKey = useSyncExternalStore(client ? cardsSubscribeOf(client) : NOOP_SUBSCRIBE, () => hostedTabCardKey(client?.getSnapshot().state.cards ?? NO_CARDS, tabs), () => "");
   const cards = tabCardKey === "" ? NO_CARDS : client?.getSnapshot().state.cards ?? NO_CARDS;
   const now = Date.now();
   const recordings = useActiveBrowserRecordingTabIds();

@@ -286,10 +286,11 @@ describe("interaction mode composer", () => {
     await act(async () => {
       transport.emit({ type: "card_changed", subId: cards.subId, card: local });
       transport.emit({ type: "card_changed", subId: cards.subId, card: remote });
+      transport.emit({ type: "cards_caught_up", subId: cards.subId, cursor: { epoch: "e1", cardSeq: remote.cardSeq } });
       client.retryThreadView(threadKey(remote.id, machine));
       await Promise.resolve();
     });
-    const sub = transport.sent.find((frame) => frame.type === "subscribe_thread" && frame.machine?.nodeId === machine.nodeId);
+    const sub = transport.sent.findLast((frame) => frame.type === "subscribe_thread" && frame.machine?.nodeId === machine.nodeId);
     if (!sub || sub.type !== "subscribe_thread") throw new Error("missing remote subscription");
     const at = "2026-12-01T00:00:00Z";
     await act(async () => {
@@ -310,6 +311,7 @@ describe("interaction mode composer", () => {
     expect(transport.sent.filter((frame) => frame.type === "workspace_write_file")).toEqual([]);
     await act(async () => {
       transport.emit({ type: "card_removed", subId: cards.subId, threadId: remote.id, machine, cardSeq: remote.cardSeq + 1 });
+      transport.emit({ type: "cards_caught_up", subId: cards.subId, cursor: { epoch: "e1", cardSeq: remote.cardSeq + 1 } });
       await Promise.resolve();
     });
     const stillDisabled = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) => node.textContent?.includes("Save to workspace"));
@@ -327,12 +329,13 @@ describe("interaction mode composer", () => {
     await act(async () => {
       transport.emit({ type: "card_changed", subId: cards.subId, card: local });
       transport.emit({ type: "card_changed", subId: cards.subId, card: remote });
+      transport.emit({ type: "cards_caught_up", subId: cards.subId, cursor: { epoch: "e1", cardSeq: remote.cardSeq } });
       client.retryThreadView(threadKey(remote.id, machine));
       await Promise.resolve();
     });
     const statusSub = transport.sent.find((frame) => frame.type === "subscribe_host_status");
     if (!statusSub || statusSub.type !== "subscribe_host_status") throw new Error("missing host status subscription");
-    const sub = transport.sent.find((frame) => frame.type === "subscribe_thread" && frame.machine?.nodeId === machine.nodeId);
+    const sub = transport.sent.findLast((frame) => frame.type === "subscribe_thread" && frame.machine?.nodeId === machine.nodeId);
     if (!sub || sub.type !== "subscribe_thread") throw new Error("missing remote subscription");
     const at = "2026-12-01T00:00:00Z";
     await act(async () => {
@@ -353,6 +356,7 @@ describe("interaction mode composer", () => {
     // Removing the remote card must immediately disable workspace save and never fall back to the colliding local thread.
     await act(async () => {
       transport.emit({ type: "card_removed", subId: cards.subId, threadId: remote.id, machine, cardSeq: remote.cardSeq + 1 });
+      transport.emit({ type: "cards_caught_up", subId: cards.subId, cursor: { epoch: "e1", cardSeq: remote.cardSeq + 1 } });
       await Promise.resolve();
     });
     const disabledAfterRemove = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) => node.textContent?.includes("Save to workspace"));

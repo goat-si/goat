@@ -586,7 +586,10 @@ export abstract class HostClientFrames extends HostClientConnection {
       const accepted = collectAcceptedClientRequestIds(frame.lines, { includeEmpty: true });
       if (accepted.size > 0) this.outbox.onAccepted(accepted);
     }
-    if (frame.type === "thread_caught_up") this.saveCache();
+    if (frame.type === "thread_caught_up" && !this.platform.documentHidden()) {
+      if (this.cacheSavedFor === null) this.saveCache();
+      else this.saveCacheLazily();
+    }
     if (frame.type === "cards_caught_up" && frame.subId === this.snapshot.state.cardsSubId) {
       if (this.projectPages.partial && this.watched.size) void this.lookupProjectCards([...this.watched.keys()]);
       this.replayKnownUnfenced.clear();

@@ -179,11 +179,6 @@
         "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (useSyncExternalStore))"
       },
       {
-        "file": "apps/web/src/requests/inboxCountFeed.ts",
-        "site": "apps/web/src/requests/inboxCountFeed.ts#sync:useNeedsYouCount:useHostSelector#1",
-        "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (useHostSelector))"
-      },
-      {
         "file": "apps/web/src/sidebar/sidebarPartitionCache.ts",
         "site": "apps/web/src/sidebar/sidebarPartitionCache.ts#sync:<top>:delta:shellsDelta#1",
         "reason": "Pre-existing baseline (Object.values(cards) scan inside incremental delta function (shellsDelta))"
@@ -197,11 +192,6 @@
         "file": "apps/web/src/state/pullRequests.ts",
         "site": "apps/web/src/state/pullRequests.ts#sync:detailAtomFamily:Atom.make#1",
         "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (Atom.make))"
-      },
-      {
-        "file": "apps/web/src/threads/useReadBaselines.ts",
-        "site": "apps/web/src/threads/useReadBaselines.ts#sync:useReadBaselines>useEffect:subscribe#1",
-        "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (subscribe))"
       },
       {
         "file": "apps/web/src/timeline/childSubagentRows.ts",
@@ -338,11 +328,6 @@
         "file": "apps/web/src/browser/agentCursorActionLabel.ts",
         "site": "apps/web/src/browser/agentCursorActionLabel.ts#walk:useAgentCursorModelLabel:useSyncExternalStore#1",
         "reason": "Reads the running thread's lines, so it follows the stream. The card lookup is the last fallback and walks only for a thread without a card."
-      },
-      {
-        "file": "apps/web/src/threads/useReadBaselines.ts",
-        "site": "apps/web/src/threads/useReadBaselines.ts#walk:useReadBaselines>useEffect:subscribe#1",
-        "reason": "Returns early while the card map, the catch-up and the cache state are the ones it saw last."
       }
     ]
   }

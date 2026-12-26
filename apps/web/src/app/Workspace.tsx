@@ -14,7 +14,7 @@ import { Rail as PaperRail } from "../paper/parts.tsx"; // By name: a compiled `
 import { useArtifactsFeed } from "../artifacts/api.ts";
 import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenArtifactSourceThread, onOpenArtifactsStudio, onOpenInArtifacts, onRequestArtifactRevision } from "../artifacts/navigation.ts";
 import { followSavedArtifacts } from "../artifacts/offline/deferredCopies.ts";
-import { useClient, useHostContext, useHostSelector, useMachineInterest } from "../host/HostProvider.tsx";
+import { useCardsSelector, useClient, useHostContext, useMachineInterest } from "../host/HostProvider.tsx";
 import { useHostProjects, useRetryHostProjects } from "../host/useHostProjects.ts";
 import { botRows, type BotRowData } from "../host/store.ts";
 import { useBotChatSelection } from "../bot-home/useBotChatSelection.tsx";
@@ -144,14 +144,14 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   // PERF-P0-05: the workspace subscribes to what it draws from the cards (bot rows, the needs-you count), never to the
   // cards map itself, so a running thread's card change re-renders the screens that show cards, not the whole app.
   // Card-driven effects (read baselines, remote read marks, desktop bridges) run in WorkspaceCardSync below.
-  const hostBots = useHostSelector((s) => s.state.bots, Object.is);
-  const connection = useHostSelector((s) => s.connection, Object.is);
-  const demo = useHostSelector((s) => s.demo, Object.is);
+  const hostBots = useCardsSelector((s) => s.state.bots, Object.is);
+  const connection = useCardsSelector((s) => s.connection, Object.is);
+  const demo = useCardsSelector((s) => s.demo, Object.is);
   // A task row's menu in the bot inspector (#5893): Open peeks it, Archive and Delete clear it.
   const openTaskMenu = useTaskRowMenu(client, (id) => setUi({ panelThreadId: id }), (id) => setUi((s) => (s.panelThreadId === id ? { panelThreadId: null } : {})));
   const poolMain = usePoolMain(client);
   useMachineInterest(poolMain && poolMain !== "waiting" && !poolMain.local ? poolMain.machine : null, "visible");
-  const rows = useHostSelector((s) => poolMain === null ? botRows(s.state) : poolMainRows(s.state.cards, poolMain), botRowsEqual);
+  const rows = useCardsSelector((s) => poolMain === null ? botRows(s.state) : poolMainRows(s.state.cards, poolMain), botRowsEqual);
   const { desktop, build, now } = useHostContext();
   const { projects, unavailable: projectsUnavailable, loaded: projectsLoaded } = useHostProjects();
   const retryProjects = useRetryHostProjects();
@@ -201,7 +201,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       setV1Location({ pathname: settingsPath, hash: settingsHash, search: settingsSearch ?? {} });
     }
   }, [settingsPath, settingsSearch, settingsHash]);
-  const { main, selectedBot } = usePoolSelection(rows, ui.botId, poolMain, setUi, useHostSelector((s) => poolMain !== null || s.state.cardsCaughtUp, Object.is));
+  const { main, selectedBot } = usePoolSelection(rows, ui.botId, poolMain, setUi, useCardsSelector((s) => poolMain !== null || s.state.cardsCaughtUp, Object.is));
   const { bot, tabs: chatTabs, pending: pendingChat } = useBotChatSelection(selectedBot, hostBots, Boolean(ui.splitThreadId));
   const needsCount = rows.filter((r) => railCount(r) > 0).length;
   const [railSearch, setRailSearch] = useState(false);
@@ -355,7 +355,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       </>
     );
   };
-  const splitTitle = useHostSelector((s) => (splitThreadId ? s.state.cards[splitThreadId]?.title ?? null : null), Object.is);
+  const splitTitle = useCardsSelector((s) => (splitThreadId ? s.state.cards[splitThreadId]?.title ?? null : null), Object.is);
   const botTopBar = renderTopBar(
     bot ? <P.TopTitle face={<Face bot={bot} size={20} live />} name={bot.name} button={{}} /> : null,
     <BotTopActions stamp={stamp} splitLabel={webT("split.open")} splitShortcut={paneChordLabel(SPLIT_PICKER_KEYS, navigator.platform)} onSplit={openSplitDialog}
@@ -693,7 +693,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   }));
   const activePaletteThreadId = ui.mode === "threads" ? ui.threadId : null;
   const activePaletteCwd =
-    useHostSelector((s) => activePaletteThreadId ? effectiveThreadCwd(s.state.cards[activePaletteThreadId]) : null, Object.is);
+    useCardsSelector((s) => activePaletteThreadId ? effectiveThreadCwd(s.state.cards[activePaletteThreadId]) : null, Object.is);
 
   const commandPalette = (
     <V1CommandPalette
