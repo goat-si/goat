@@ -26,6 +26,8 @@ mod external_jobs;
 mod fleet_update_apply;
 #[path = "remote_dispatch_pen2/fleet_update_report.rs"]
 mod fleet_update_report;
+#[path = "remote_dispatch_pen2/inside_origin.rs"]
+mod inside_origin;
 #[path = "remote_dispatch_pen2/launch_send_fence.rs"]
 mod launch_send_fence;
 #[path = "remote_dispatch_pen2/mark_read_many.rs"]
@@ -2758,6 +2760,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
             launched_by: None,
             bot_work_kind: None,
             personal_origin: false,
+            inside_origin: false,
             grant: None,
             attachments: Vec::new(),
         },
@@ -3122,6 +3125,7 @@ async fn remote_launch_carries_caller_title_and_never_trusts_spoofed_launched_by
             }),
             bot_work_kind: None,
             personal_origin: false,
+            inside_origin: false,
             grant: None,
             attachments: Vec::new(),
         },
@@ -3211,6 +3215,7 @@ async fn remote_launch_names_a_bound_launcher_by_its_device_id_stored_and_served
             }),
             bot_work_kind: None,
             personal_origin: false,
+            inside_origin: false,
             grant: None,
             attachments: Vec::new(),
         },
@@ -6344,6 +6349,7 @@ async fn a_remote_launch_without_a_folder_is_refused_and_never_lands_in_the_peer
             launched_by: None,
             bot_work_kind: None,
             personal_origin: false,
+            inside_origin: false,
             grant: None,
             attachments: Vec::new(),
         },
@@ -6405,6 +6411,7 @@ async fn a_remote_launch_cwd_with_tilde_runs_in_the_receiving_hosts_home() {
             launched_by: None,
             bot_work_kind: None,
             personal_origin: false,
+            inside_origin: false,
             grant: None,
             attachments: Vec::new(),
         },

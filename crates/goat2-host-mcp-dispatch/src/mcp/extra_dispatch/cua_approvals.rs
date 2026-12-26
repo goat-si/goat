@@ -379,6 +379,13 @@ pub(super) enum CuaApprovalProgress {
     },
 }
 
+fn cua_app_title(app: &ComputerUseApp) -> String {
+    format!(
+        "Allow GOAT to use {}?",
+        crate::cua::app_names::app_name(&app.app)
+    )
+}
+
 #[allow(clippy::too_many_arguments)] // reason: one operation's fields, as its callers hold them (moved unchanged)
 pub(super) fn build_cua_approval_request_opened(
     host: &Host,
@@ -390,13 +397,10 @@ pub(super) fn build_cua_approval_request_opened(
     expires_at: Option<String>,
     active_code_cell: Option<&crate::api::ActiveCodeCellCall>,
 ) -> (RequestOpened, String) {
-    let summary = clamp_chars(
-        &format!("Allow GOAT to use {}?", app.app),
-        NEEDS_YOU_SUMMARY_MAX_CHARS,
-    );
+    let summary = clamp_chars(&cua_app_title(app), NEEDS_YOU_SUMMARY_MAX_CHARS);
     let mut context = format!(
         "GOAT's computer use wants to read and control {} for this conversation.",
-        app.app
+        crate::cua::app_names::app_name_with_id(&app.app)
     );
     if let Some(p) = purpose {
         context.push_str(&format!("\nPurpose: {p}"));
@@ -523,7 +527,7 @@ pub(super) async fn open_cua_app_approvals(
             }
             CuaRequestState::Decided(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => continue,
             CuaRequestState::Open(existing_id) => {
-                pending_ids.push((existing_id, format!("Allow GOAT to use {}?", app.app)));
+                pending_ids.push((existing_id, cua_app_title(app)));
             }
             CuaRequestState::None => {
                 let id = cua_attempt_id(&base, 0);
@@ -580,6 +584,28 @@ pub(super) async fn open_cua_app_approvals(
 
 pub(super) fn is_full_access_user_thread(host: &Host, thread_id: &ThreadId) -> bool {
     crate::cua::desk::is_full_access_cua_thread(host, thread_id)
+}
+
+/// Whether the caller's run may use every one of `apps` without the per-app card. Foreground control
+/// asks [caller_full_access_cua_run] instead.
+pub(super) async fn caller_full_access_app_run(
+    host: &Host,
+    caller: &Caller,
+    apps: &[ComputerUseApp],
+) -> bool {
+    for app in apps {
+        if !crate::cua::desk::is_full_access_app_run(
+            host,
+            &caller.thread_id,
+            &caller.run_id,
+            Some(&app.app),
+        )
+        .await
+        {
+            return false;
+        }
+    }
+    !apps.is_empty()
 }
 
 pub(super) async fn caller_full_access_cua_run(host: &Host, caller: &Caller) -> bool {

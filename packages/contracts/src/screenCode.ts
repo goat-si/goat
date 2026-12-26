@@ -448,6 +448,7 @@ export const ScreenRunError = Schema.Struct({
     "private",
     "cleanup_failed",
     "context_reset",
+    "screen_busy",
     // An earlier call in the same cell failed, so this one was never dispatched.
     "not_run",
   ]),

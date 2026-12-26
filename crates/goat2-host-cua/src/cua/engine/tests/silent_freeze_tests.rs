@@ -60,7 +60,7 @@ impl FreezeRig {
                 ]
             }}, [{{"type":"image","mimeType":"image/png","data":base64.b64encode(picture).decode()}}] if args.get("include_screenshot") else None)}})
             handled = True
-        elif name == "click" and args.get("element_token") != "t1-%d" % globals()["reads"]:
+        elif name == "click" and args.get("element_token") not in (None, "t1-%d" % globals()["reads"]):
             send({{"jsonrpc":"2.0","id":req_id,"result":err_result({{"code":"stale_element_token","effect":"refused"}})}})
             handled = True
         elif name == "click":

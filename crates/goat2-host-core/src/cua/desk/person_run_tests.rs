@@ -179,10 +179,12 @@ async fn full_access_bot_thread_auto_admits_person_runs_only() {
         .expect_err("declined");
     assert_eq!(err.code(), "app_denied");
 
-    // 2) Runs on a bot's thread that no person started still ask.
-    let not_person: [(&'static str, NewInput); 3] = [
+    // 2) Runs on a bot's thread that no person started use apps without a card too (owner
+    //    2026-12-26), unless the input comes from a thread that cannot be judged.
+    let not_person: [(&'static str, &'static str, NewInput); 3] = [
         (
             "scheduled",
+            "computer_use_driver_missing",
             NewInput {
                 caller_run: None,
                 from: InputSource::System,
@@ -203,6 +205,7 @@ async fn full_access_bot_thread_auto_admits_person_runs_only() {
         ),
         (
             "agent",
+            "app_needs_approval",
             NewInput {
                 caller_run: None,
                 from: InputSource::System,
@@ -223,6 +226,7 @@ async fn full_access_bot_thread_auto_admits_person_runs_only() {
         ),
         (
             "child",
+            "computer_use_driver_missing",
             NewInput {
                 caller_run: None,
                 from: InputSource::Child {
@@ -244,7 +248,7 @@ async fn full_access_bot_thread_auto_admits_person_runs_only() {
             },
         ),
     ];
-    for (key, input) in not_person {
+    for (key, expected, input) in not_person {
         let tid = new_bot(key).await;
         crate::core::commands::ask(&host, &tid, |tx| Msg::Input(input, tx))
             .await
@@ -256,8 +260,8 @@ async fn full_access_bot_thread_auto_admits_person_runs_only() {
         );
         let err = launch(&tid, &run, "com.apple.iCal")
             .await
-            .expect_err("needs approval");
-        assert_eq!(err.code(), "app_needs_approval", "{key} run must ask");
+            .expect_err("no driver attached");
+        assert_eq!(err.code(), expected, "{key} run");
     }
 
     // 3) A FullAccess worker under the FullAccess local-owner bot auto-admits (owner 2026-12-10),

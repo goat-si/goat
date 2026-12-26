@@ -164,6 +164,7 @@ fn direct_launch(caller: &ThreadId, n: &str, brain: Option<PeerBrainFence>) -> P
             launched_by: None,
             bot_work_kind: None,
             personal_origin: false,
+            inside_origin: false,
             grant: None,
             attachments: Vec::new(),
         },
@@ -696,6 +697,7 @@ async fn a_remote_force_stop_tears_down_only_the_named_live_run_inside_its_fence
                 created_at: crate::util::now_rfc3339(),
                 completion_seq: None,
                 personal_origin: false,
+                inside_origin: false,
             },
         );
     }

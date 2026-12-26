@@ -442,6 +442,7 @@ async fn c08_d_full() {
                 created_at: "2026-12-15T00:00:00Z".into(),
                 completion_seq: None,
                 personal_origin: true,
+                inside_origin: false,
             },
         );
     // A push wake reaches the member before any load starts.
