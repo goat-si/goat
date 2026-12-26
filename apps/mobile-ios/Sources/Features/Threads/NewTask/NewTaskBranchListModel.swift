@@ -226,7 +226,7 @@ public final class NewTaskBranchListModel {
     // MARK: - Row Helpers
 
     public func badge(for branch: NewTaskBranchRef) -> String? {
-        newTaskBranchBadge(branch, projectRoot: project?.workspaceRoot)?.uppercased()
+        newTaskBranchBadge(branch, projectRoot: project?.workspaceRoot)?.uppercased(with: GoatL10n.activeLocale)
     }
 
     public func isSelected(_ branch: NewTaskBranchRef) -> Bool {

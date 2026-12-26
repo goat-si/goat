@@ -13,6 +13,14 @@ struct BackgroundWorkRow: Identifiable {
         case .backgroundTask: "Background task"
         }
     }
+    func localizedKindLabel(locale: Locale) -> String {
+        switch item.kind {
+        case .subagent: GoatL10n.sourceText("Subagent", locale: locale)
+        case .command: GoatL10n.sourceText("Command", locale: locale)
+        case .monitor: GoatL10n.sourceText("Monitor", locale: locale)
+        case .backgroundTask: GoatL10n.sourceText("Background task", locale: locale)
+        }
+    }
     var symbol: String {
         if item.kind == .subagent { return "person.2" }
         if item.taskID.hasPrefix("pull-request-watch:") { return "eye" }

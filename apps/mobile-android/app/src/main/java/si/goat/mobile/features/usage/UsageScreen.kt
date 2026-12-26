@@ -1,13 +1,12 @@
 package si.goat.mobile.features.usage
 
+import si.goat.mobile.features.richcontent.RichContentWebLinks
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -117,16 +116,7 @@ fun UsageScreen(
     }
 
     val openExternalUrl: (String) -> Unit = remember(context) {
-        { rawUrl ->
-            runCatching {
-                val uri = Uri.parse(rawUrl)
-                val scheme = uri.scheme?.lowercase()
-                if (scheme == "https" || scheme == "http") {
-                    val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(intent)
-                }
-            }
-        }
+        { url -> RichContentWebLinks.openBrowserOrSay(context, url) }
     }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle

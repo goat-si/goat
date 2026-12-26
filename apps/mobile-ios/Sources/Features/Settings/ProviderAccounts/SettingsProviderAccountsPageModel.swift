@@ -85,7 +85,7 @@ final class SettingsProviderAccountsPageModel {
             }
         } catch {
             guard orderedIDs.contains(id), !Task.isCancelled, !(error is CancellationError) else { return }
-            loadErrors[id] = SettingsProviderErrorText.message(error, fallback: "Could not load provider accounts.")
+            loadErrors[id] = SettingsProviderErrorText.message(error, fallback: GoatL10n.sourceText("Could not load provider accounts."))
         }
     }
     /// The stream must deliver the current snapshot first, then subsequent changes.
@@ -104,7 +104,7 @@ final class SettingsProviderAccountsPageModel {
         } catch {
             guard !Task.isCancelled, !(error is CancellationError) else { return }
             guard orderedIDs.contains(environmentID) else { return }
-            streamErrors[environmentID] = SettingsProviderErrorText.message(error, fallback: "Could not load provider accounts.")
+            streamErrors[environmentID] = SettingsProviderErrorText.message(error, fallback: GoatL10n.sourceText("Could not load provider accounts."))
         }
     }
 

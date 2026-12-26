@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
+import si.goat.mobile.features.richcontent.RichContentWebLinks
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.liveview.LiveViewHostRpc
@@ -325,7 +326,7 @@ fun GitOverviewDestination(
                 GitText.Res(R.string.a8_git_no_open_cr_body, singular)
             return
         }
-        val opened = runCatching { uriHandler.openUri(url) }.isSuccess
+        val opened = RichContentWebLinks.mayLeave(url) && runCatching { uriHandler.openUri(url) }.isSuccess
         if (!opened) {
             alertDialog = GitText.Res(R.string.a8_git_unable_open_cr_title, shortLabel) to
                 GitText.Res(R.string.a8_git_unable_open_cr_body, singular)

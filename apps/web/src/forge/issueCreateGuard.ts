@@ -5,6 +5,8 @@ const attempts = new Map<string, CreateAttempt>();
 const listeners = new Set<() => void>();
 /** One repository, however its letters are written. */
 export const issueRepositoryName = (repository: Repository) => `${repository.host.toLowerCase()}/${repository.repository.toLowerCase()}`;
+/** One repository in one folder. Its title does not count. */
+export const issueRepositoryKey = (repository: Repository & { cwd: string }) => JSON.stringify([repository.cwd, issueRepositoryName(repository)]);
 const storageKey = (repository: Repository) => `goat2.issue-create.${encodeURIComponent(issueRepositoryName(repository))}`;
 const notify = () => { for (const listener of listeners) listener(); };
 const stored = (repository: Repository): string | false | null => {

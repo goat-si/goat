@@ -209,6 +209,23 @@ impl DataFolderGuard {
         relative: &Path,
         access: Access,
     ) -> Checked<CheckedFile<'_>> {
+        self.open_with_policy(root, relative, access, false)
+    }
+
+    /// Stage a new private file under an existing directory. Keep the entire
+    /// chain anchored to the admitted root for the commit-time recheck.
+    /// Windows files inherit the destination directory's ACL.
+    pub fn create_private(&self, root: &Path, relative: &Path) -> Checked<CheckedFile<'_>> {
+        self.open_with_policy(&self.hold_root(root)?, relative, Access::Create, true)
+    }
+
+    fn open_with_policy(
+        &self,
+        root: &CheckedRoot,
+        relative: &Path,
+        access: Access,
+        private: bool,
+    ) -> Checked<CheckedFile<'_>> {
         let mut folders = plain_names(relative).ok_or(FolderRefusal::BadPath)?;
         let name = folders.pop().ok_or(FolderRefusal::BadPath)?;
         let mut known = self.look()?;
@@ -216,7 +233,7 @@ impl DataFolderGuard {
         let mut folder = Arc::clone(&root.folder);
         for step in &folders {
             let next = match known.system.step(&folder, step) {
-                Err(FolderRefusal::Missing) if access.writes() => {
+                Err(FolderRefusal::Missing) if access.writes() && !private => {
                     known = self.look()?;
                     known.check_folder(root, &folder, access)?;
                     known.check_free_name(&folder, step)?;
@@ -260,14 +277,14 @@ impl DataFolderGuard {
                 pending: None,
             }),
             (Access::Create, Some(_)) => Err(FolderRefusal::Exists),
-            (Access::Create, None) => place.stage(None, FolderRefusal::Exists),
-            (Access::Replace, None) => place.stage(None, FolderRefusal::Changed),
+            (Access::Create, None) => place.stage(None, FolderRefusal::Exists, private),
+            (Access::Replace, None) => place.stage(None, FolderRefusal::Changed, false),
             (Access::Replace, Some(entry)) => {
                 let old = place.open(&known, &entry, access)?;
                 if old.metadata()?.permissions().readonly() {
                     return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
                 }
-                place.stage(Some(old), FolderRefusal::Changed)
+                place.stage(Some(old), FolderRefusal::Changed, true)
             }
         }
     }
@@ -682,7 +699,12 @@ impl<'g> FilePlace<'g> {
     }
 
     /// Make the file that will take the name.
-    fn stage(self, old: Option<File>, taken: FolderRefusal) -> Checked<CheckedFile<'g>> {
+    fn stage(
+        self,
+        old: Option<File>,
+        taken: FolderRefusal,
+        private: bool,
+    ) -> Checked<CheckedFile<'g>> {
         let known = self.guard.look()?;
         if old.is_none() {
             known.check_free_name(&self.folder, &self.name)?;
@@ -693,7 +715,7 @@ impl<'g> FilePlace<'g> {
         };
         // Short, so that it fits whatever the length of the name.
         let name = OsString::from(format!(".goat-tmp-{}", uuid::Uuid::new_v4().simple()));
-        let file = self.folder.create_new(&name, old.is_some())?;
+        let file = self.folder.create_new(&name, private)?;
         Ok(CheckedFile {
             pending: Some(Pending {
                 staged: Staged {

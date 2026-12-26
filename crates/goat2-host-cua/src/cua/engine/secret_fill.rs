@@ -476,19 +476,12 @@ impl CuaAppEngine {
                 .await?;
         }
         let delivery_mode = optional_delivery_mode(args_map);
-        if delivery_mode.as_deref() == Some("foreground") {
+        if delivery_mode.as_deref() == Some("foreground") || inner.raised_unattended.contains(&pid)
+        {
             let run_key = (ctx.thread.clone(), ctx.run_id.clone());
-            let explicit_foreground = !inner.foreground_ended.contains(&run_key)
-                && self.desk.foreground_allowed(&ctx.thread, &ctx.run_id).await;
-            let full_access_foreground = self.desk.full_access_run(&ctx.thread, &ctx.run_id).await
-                && !self.desk.foreground_denied(&ctx.thread, &ctx.run_id).await;
-            if !(explicit_foreground || full_access_foreground) {
-                return Err(not_sent(
-                    "foreground_not_approved",
-                    "Foreground control is not approved for this run.",
-                    "Request foreground approval with computer_use.request({ foreground: true }) first.",
-                ));
-            }
+            let ended = inner.foreground_ended.contains(&run_key);
+            self.secret_foreground_approved(ctx, &app_key_str, ended)
+                .await?;
         }
         inner
             .foreign
@@ -503,6 +496,52 @@ impl CuaAppEngine {
             self.promote_live_target(&ctx.thread, pid32, window_id);
         }
         Ok((pid, window_id, app_key_str, delivery_mode))
+    }
+
+    /// A saved secret typed in the foreground, or into a window raised without a person, needs a
+    /// person's full-access run or the person's approval in this run.
+    async fn secret_foreground_approved(
+        &self,
+        ctx: &AppCallCtx,
+        app: &str,
+        ended: bool,
+    ) -> Result<(), AppError> {
+        let (thread, run) = (&ctx.thread, &ctx.run_id);
+        let approved = self.desk.foreground_allowed(thread, run).await;
+        if approved && !ended {
+            return Ok(());
+        }
+        let denied = self.desk.foreground_denied(thread, run).await;
+        if !denied && self.desk.full_access_run(thread, run).await {
+            return Ok(());
+        }
+        if approved || (ended && !denied) {
+            return Err(not_sent(
+                "foreground_not_approved",
+                "This run gave up foreground control with endForeground.",
+                "It does not come back in this run. Ask the person to enter the secret.",
+            ));
+        }
+        // `computer_use.request` grants a full-access run the foreground without a card, so the card
+        // for the secret is opened here.
+        if !denied && self.desk.full_access_foreground_run(thread, run).await {
+            let why = format!("Type a saved secret into {app} in the foreground");
+            let asked = self.desk.ask_foreground(thread, run, &why).await;
+            return Err(not_sent(
+                "foreground_not_approved",
+                "Typing a saved secret in the foreground needs the person's approval in this run.",
+                if asked.is_ok() {
+                    "GOAT opened the approval card. Retry once the person approved it."
+                } else {
+                    "No approval card could be opened. Ask the person to enter the secret."
+                },
+            ));
+        }
+        Err(not_sent(
+            "foreground_not_approved",
+            "Foreground control is not approved for this run.",
+            "Request foreground approval with computer_use.request({ foreground: true }) first.",
+        ))
     }
 
     pub(super) async fn fill_secret(

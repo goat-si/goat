@@ -135,10 +135,10 @@ struct ThreadPromptSuggestionChipView: View {
     }
 
     private func useAccessibilityLabel(for text: String) -> String {
-        GoatL10n.isKoreanLocale(locale) ? "제안 사용: \(text)" : "Use suggestion: \(text)"
+        GoatL10n.sourceText("Use suggestion: \(text)", locale: locale)
     }
 
     private var dismissAccessibilityLabel: String {
-        GoatL10n.isKoreanLocale(locale) ? "제안 닫기" : "Dismiss suggestion"
+        GoatL10n.sourceText("Dismiss suggestion", locale: locale)
     }
 }

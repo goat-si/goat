@@ -113,7 +113,7 @@ struct InboxRequestCard: View {
                 handoffBody
             } }
             if presentation == .row, let error = viewModel.itemErrors[item.id] {
-                Text(error)
+                Text(InboxRequestCopy.error(error, copyLocale))
                     .goatScaledFont(size: 12)
                     .foregroundStyle(palette.danger.color)
             }
@@ -150,7 +150,7 @@ struct InboxRequestCard: View {
                         .accessibilityAddTraits(.isHeader)
                 }
                 .foregroundStyle(palette.warning.color)
-                Text(request.appName.flatMap { $0.isEmpty ? nil : $0 } ?? item.title)
+                Text(request.localizedAppName(copyLocale).flatMap { $0.isEmpty ? nil : $0 } ?? item.title)
                     .goatScaledFont(size: 20, weight: .bold)
                     .foregroundStyle(palette.foreground.color)
             }

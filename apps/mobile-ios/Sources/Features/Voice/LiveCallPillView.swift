@@ -40,7 +40,7 @@ public struct LiveCallPillView: View {
         let isDropped = controller?.phase == .error
         let t = LiveVoiceL10n(locale)
         let status = t(controller.map(movingStatus) ?? "Tap to start here")
-        let title = store.threadTitle ?? t("Live Voice")
+        let title = store.activeTarget?.shownTitle(locale) ?? t("Live Voice")
         return HStack(spacing: 0) {
             Button {
                 store.expand()

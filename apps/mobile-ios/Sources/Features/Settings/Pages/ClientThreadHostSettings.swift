@@ -128,6 +128,6 @@ public final class ClientThreadHostSettings: SettingsThreadHostSettingsServing {
            !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return message
         }
-        return "Request failed."
+        return GoatL10n.sourceText("Request failed.")
     }
 }

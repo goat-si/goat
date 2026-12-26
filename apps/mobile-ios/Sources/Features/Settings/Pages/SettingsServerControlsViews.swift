@@ -5,14 +5,17 @@ import SwiftUI
 /// `SettingsServerControlsAgentSections.swift` to stay cleanly under the 800-line ratchet.
 struct SettingsServerControlsNewThreadsSections: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsServerControlsModel
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     var body: some View {
         Section {
             if !model.projectSelected {
                 choiceRow(
-                    label: "Inherit",
-                    detail: "Use the repository's goat.json, or Local.",
+                    label: GoatL10n.sourceText("Inherit", locale: effectiveLocale),
+                    detail: GoatL10n.sourceText("Use the repository's goat.json, or Local.", locale: effectiveLocale),
                     selected: !model.isThreadEnvModeMixed && model.uniformThreadEnvMode == nil,
                     disabled: model.isWriteDisabled
                 ) { Task { await model.setDefaultThreadEnvMode(nil) } }
@@ -32,8 +35,8 @@ struct SettingsServerControlsNewThreadsSections: View {
         Section {
             if !model.projectSelected {
                 choiceRow(
-                    label: "Inherit",
-                    detail: "Use the repository's goat.json, or initialize recursively.",
+                    label: GoatL10n.sourceText("Inherit", locale: effectiveLocale),
+                    detail: GoatL10n.sourceText("Use the repository's goat.json, or initialize recursively.", locale: effectiveLocale),
                     selected: !model.isWorktreeSubmodulesMixed && model.uniformWorktreeSubmodules == nil,
                     disabled: model.isWriteDisabled
                 ) { Task { await model.setWorktreeSubmodules(nil) } }
@@ -67,7 +70,7 @@ struct SettingsServerControlsNewThreadsSections: View {
             ForEach(ServerCodexTurnSurvival.allCases) { mode in
                 choiceRow(
                     label: mode.label,
-                    detail: "Keep the current Codex turn running on macOS or Linux.",
+                    detail: GoatL10n.sourceText("Keep the current Codex turn running on macOS or Linux.", locale: effectiveLocale),
                     selected: model.uniformCodexTurnSurvival == mode,
                     disabled: model.isWriteDisabled || !model.supportsCodexSurvival
                 ) { Task { await model.setCodexTurnSurvival(mode) } }
@@ -81,8 +84,8 @@ struct SettingsServerControlsNewThreadsSections: View {
                 choiceRow(
                     label: mode.label,
                     detail: model.projectSelected
-                        ? "Environment-wide setting. Select All projects to change it."
-                        : "Applies to new Codex threads. Existing threads keep their process.",
+                        ? GoatL10n.sourceText("Environment-wide setting. Select All projects to change it.", locale: effectiveLocale)
+                        : GoatL10n.sourceText("Applies to new Codex threads. Existing threads keep their process.", locale: effectiveLocale),
                     selected: model.uniformCodexIsolation == mode,
                     disabled: model.isWriteDisabled || model.projectSelected || !model.supportsCodexIsolation
                 ) { Task { await model.setCodexIsolation(mode) } }
@@ -92,15 +95,15 @@ struct SettingsServerControlsNewThreadsSections: View {
         }
     }
 
-    private func header(_ text: String, mixed: Bool) -> some View {
+    private func header(_ text: GoatL10nSourceText, mixed: Bool) -> some View {
         HStack {
-            Text(text)
+            Text(GoatL10n.sourceText(text, locale: effectiveLocale))
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .textCase(nil)
             Spacer()
             if mixed && !model.isSaving {
-                Text("Mixed")
+                Text(GoatL10n.sourceText("Mixed", locale: effectiveLocale))
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .textCase(nil)
@@ -126,9 +129,12 @@ struct SettingsServerControlsNewThreadsSections: View {
 
 struct SettingsServerControlsSourceControlSections: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsServerControlsModel
     @State private var prefixDraft = ""
     @State private var instructionsDraft = ""
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     var body: some View {
         Section {
@@ -148,16 +154,16 @@ struct SettingsServerControlsSourceControlSections: View {
 
             if model.uniformBranchNamingMode == .staticPrefix {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Use goat or goat/ for goat/add-search. Leave empty for no prefix.")
+                    Text(GoatL10n.sourceText("Use goat or goat/ for goat/add-search. Leave empty for no prefix.", locale: effectiveLocale))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                     HStack(spacing: 8) {
-                        TextField("No prefix", text: $prefixDraft)
+                        TextField(GoatL10n.sourceText("No prefix", locale: effectiveLocale), text: $prefixDraft)
                             .autocorrectionDisabled()
                             #if os(iOS)
                             .textInputAutocapitalization(.never)
                             #endif
-                            .accessibilityLabel("Branch prefix")
+                            .accessibilityLabel(GoatL10n.sourceText("Branch prefix", locale: effectiveLocale))
                             .padding(.horizontal, 10)
                             .frame(minHeight: 40)
                             .background(palette.screen.color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -165,7 +171,7 @@ struct SettingsServerControlsSourceControlSections: View {
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
                             )
-                        Button("Save") {
+                        Button(GoatL10n.sourceText("Save", locale: effectiveLocale)) {
                             Task { await model.setBranchNamePrefix(prefixDraft) }
                         }
                         .font(.footnote.weight(.semibold))
@@ -180,19 +186,19 @@ struct SettingsServerControlsSourceControlSections: View {
 
             if model.uniformBranchNamingMode == .custom {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Append instructions to the naming prompt.")
+                    Text(GoatL10n.sourceText("Append instructions to the naming prompt.", locale: effectiveLocale))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
-                    TextField("Use feature/ followed by the issue ID and a short description.", text: $instructionsDraft, axis: .vertical)
+                    TextField(GoatL10n.sourceText("Use feature/ followed by the issue ID and a short description.", locale: effectiveLocale), text: $instructionsDraft, axis: .vertical)
                         .lineLimit(3...6)
-                        .accessibilityLabel("Branch naming instructions")
+                        .accessibilityLabel(GoatL10n.sourceText("Branch naming instructions", locale: effectiveLocale))
                         .padding(10)
                         .background(palette.screen.color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
                         )
-                    Button("Save instructions") {
+                    Button(GoatL10n.sourceText("Save instructions", locale: effectiveLocale)) {
                         Task { await model.setBranchNameInstructions(instructionsDraft) }
                     }
                     .font(.footnote.weight(.semibold))
@@ -220,8 +226,8 @@ struct SettingsServerControlsSourceControlSections: View {
         Section {
             SettingsSymbolToggle(
                 symbol: "arrow.triangle.merge",
-                label: "Remove agent credits when merging",
-                subtitle: "Remove recognized agent credits from merge and squash messages on hosts that support it, keeping human co-authors.",
+                label: GoatL10n.sourceText("Remove agent credits when merging", locale: effectiveLocale),
+                subtitle: GoatL10n.sourceText("Remove recognized agent credits from merge and squash messages on hosts that support it, keeping human co-authors.", locale: effectiveLocale),
                 isOn: Binding(
                     get: { model.uniformRemoveAgentCreditsOnMerge ?? false },
                     set: { value in Task { await model.setRemoveAgentCreditsOnMerge(value) } }
@@ -248,7 +254,7 @@ struct SettingsServerControlsSourceControlSections: View {
             } header: {
                 sectionHeader("Project sources")
             } footer: {
-                Text("Hosts offered when adding or publishing a project.")
+                Text(GoatL10n.sourceText("Hosts offered when adding or publishing a project.", locale: effectiveLocale))
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -257,8 +263,8 @@ struct SettingsServerControlsSourceControlSections: View {
         Section {
             SettingsSymbolToggle(
                 symbol: "arrow.down.circle",
-                label: "Automatically pull",
-                subtitle: "Keep the default branch current when there are no local changes.",
+                label: GoatL10n.sourceText("Automatically pull", locale: effectiveLocale),
+                subtitle: GoatL10n.sourceText("Keep the default branch current when there are no local changes.", locale: effectiveLocale),
                 isOn: Binding(
                     get: { model.uniformDefaultAutoPull ?? false },
                     set: { value in Task { await model.setDefaultAutoPull(value) } }
@@ -272,8 +278,8 @@ struct SettingsServerControlsSourceControlSections: View {
         Section {
             SettingsSymbolToggle(
                 symbol: "folder",
-                label: "Clone into host folders",
-                subtitle: "Clones go to github.com/owner/repo under the Add project folder, like ghq.",
+                label: GoatL10n.sourceText("Clone into host folders", locale: effectiveLocale),
+                subtitle: GoatL10n.sourceText("Clones go to github.com/owner/repo under the Add project folder, like ghq.", locale: effectiveLocale),
                 isOn: Binding(
                     get: { model.uniformGhqCloneLayout ?? false },
                     set: { value in Task { await model.setGhqCloneLayout(value) } }
@@ -287,8 +293,8 @@ struct SettingsServerControlsSourceControlSections: View {
         Section {
             SettingsSymbolToggle(
                 symbol: "arrow.triangle.branch",
-                label: "Start from remote",
-                subtitle: "Uses the latest commit of the base branch's tracked remote branch, or the same-named branch on origin.",
+                label: GoatL10n.sourceText("Start from remote", locale: effectiveLocale),
+                subtitle: GoatL10n.sourceText("Uses the latest commit of the base branch's tracked remote branch, or the same-named branch on origin.", locale: effectiveLocale),
                 isOn: Binding(
                     get: { model.uniformNewWorktreesStartFromOrigin ?? true },
                     set: { value in Task { await model.setNewWorktreesStartFromOrigin(value) } }
@@ -300,8 +306,8 @@ struct SettingsServerControlsSourceControlSections: View {
         }
     }
 
-    private func sectionHeader(_ text: String) -> some View {
-        Text(text)
+    private func sectionHeader(_ text: GoatL10nSourceText) -> some View {
+        Text(GoatL10n.sourceText(text, locale: effectiveLocale))
             .font(.footnote.weight(.medium))
             .foregroundStyle(palette.foregroundMuted.color)
             .textCase(nil)
@@ -310,9 +316,12 @@ struct SettingsServerControlsSourceControlSections: View {
 
 struct SettingsServerControlsMaintenanceSections: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsServerControlsModel
     let canOpenDetail: Bool
     let onOpen: @MainActor (SettingsRouteRequest) -> Void
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     var body: some View {
         if !model.projectSelected && canOpenDetail && !model.targets.isEmpty {
@@ -329,7 +338,7 @@ struct SettingsServerControlsMaintenanceSections: View {
                                 .font(.body)
                                 .foregroundStyle(palette.foreground.color)
                             Spacer()
-                            Text("Server and provider updates")
+                            Text(GoatL10n.sourceText("Server and provider updates", locale: effectiveLocale))
                                 .font(.caption)
                                 .foregroundStyle(palette.foregroundMuted.color)
                             Image(systemName: "chevron.right")
@@ -349,10 +358,10 @@ struct SettingsServerControlsMaintenanceSections: View {
         Section {
             SettingsSymbolToggle(
                 symbol: "bolt.circle",
-                label: "Keep awake while agents work",
+                label: GoatL10n.sourceText("Keep awake while agents work", locale: effectiveLocale),
                 subtitle: model.supportsKeepAwake
-                    ? "Prevent idle sleep during active runs on the selected servers. Closing a laptop lid can still put it to sleep."
-                    : "One or more selected servers does not support this setting.",
+                    ? GoatL10n.sourceText("Prevent idle sleep during active runs on the selected servers. Closing a laptop lid can still put it to sleep.", locale: effectiveLocale)
+                    : GoatL10n.sourceText("One or more selected servers does not support this setting.", locale: effectiveLocale),
                 isOn: Binding(
                     get: { model.uniformKeepAwakeWhileAgentsWork ?? true },
                     set: { value in Task { await model.setKeepAwakeWhileAgentsWork(value) } }
@@ -366,10 +375,10 @@ struct SettingsServerControlsMaintenanceSections: View {
         Section {
             SettingsSymbolToggle(
                 symbol: "arrow.clockwise",
-                label: "Check provider updates",
+                label: GoatL10n.sourceText("Check provider updates", locale: effectiveLocale),
                 subtitle: model.projectSelected
-                    ? "Environment-wide setting. Select All projects to change it."
-                    : "Check installed provider CLIs for newer versions and fetch model catalog updates.",
+                    ? GoatL10n.sourceText("Environment-wide setting. Select All projects to change it.", locale: effectiveLocale)
+                    : GoatL10n.sourceText("Check installed provider CLIs for newer versions and fetch model catalog updates.", locale: effectiveLocale),
                 isOn: Binding(
                     get: { model.uniformEnableProviderUpdateChecks ?? true },
                     set: { value in Task { await model.setEnableProviderUpdateChecks(value) } }
@@ -379,12 +388,12 @@ struct SettingsServerControlsMaintenanceSections: View {
 
             SettingsSymbolToggle(
                 symbol: "arrow.down.circle",
-                label: "Automatic server updates",
+                label: GoatL10n.sourceText("Automatic server updates", locale: effectiveLocale),
                 subtitle: model.projectSelected
-                    ? "Environment-wide setting. Select All projects to change it."
+                    ? GoatL10n.sourceText("Environment-wide setting. Select All projects to change it.", locale: effectiveLocale)
                     : model.supportsAutomaticServerUpdates
-                        ? "When this server runs as a background service, install new releases from its channel while no threads are running. A failed update rolls back."
-                        : "Update this server to change this setting.",
+                        ? GoatL10n.sourceText("When this server runs as a background service, install new releases from its channel while no threads are running. A failed update rolls back.", locale: effectiveLocale)
+                        : GoatL10n.sourceText("Update this server to change this setting.", locale: effectiveLocale),
                 isOn: Binding(
                     get: { model.uniformAutomaticServerUpdates ?? true },
                     set: { value in Task { await model.setAutomaticServerUpdates(value) } }
@@ -394,10 +403,10 @@ struct SettingsServerControlsMaintenanceSections: View {
 
             SettingsSymbolToggle(
                 symbol: "arrow.uturn.forward",
-                label: "Continue after restart",
+                label: GoatL10n.sourceText("Continue after restart", locale: effectiveLocale),
                 subtitle: model.supportsContinuation
-                    ? "Resume interrupted threads after an update or restart."
-                    : "Update older servers to control restart continuation.",
+                    ? GoatL10n.sourceText("Resume interrupted threads after an update or restart.", locale: effectiveLocale)
+                    : GoatL10n.sourceText("Update older servers to control restart continuation.", locale: effectiveLocale),
                 isOn: Binding(
                     get: { model.uniformContinueThreadsAfterServerUpdate ?? true },
                     set: { value in Task { await model.setContinueThreadsAfterServerUpdate(value) } }
@@ -413,11 +422,11 @@ struct SettingsServerControlsMaintenanceSections: View {
                         .foregroundStyle(palette.icon.color)
                         .frame(width: 24)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Check for updates now")
+                        Text(GoatL10n.sourceText("Check for updates now", locale: effectiveLocale))
                             .font(.body)
                             .foregroundStyle(palette.foreground.color)
                         if let result = model.fleetUpdateResult {
-                            Text("Server updates: \(result.serverUpdateCount) · Runtime updates: \(result.runtimeUpdateCount)")
+                            Text(GoatL10n.sourceText("Server updates: \(result.serverUpdateCount) · Runtime updates: \(result.runtimeUpdateCount)", locale: effectiveLocale))
                                 .font(.caption)
                                 .foregroundStyle(palette.foregroundMuted.color)
                         }
@@ -436,10 +445,10 @@ struct SettingsServerControlsMaintenanceSections: View {
         Section {
             SettingsSymbolToggle(
                 symbol: "chart.bar.xaxis",
-                label: "Share usage data",
+                label: GoatL10n.sourceText("Share usage data", locale: effectiveLocale),
                 subtitle: model.supportsTelemetryConsent
-                    ? "Send GOAT which providers, models and features you use, turn results, durations and token counts. Never prompts, responses, code or credentials."
-                    : "Update the selected servers to change this setting.",
+                    ? GoatL10n.sourceText("Send GOAT which providers, models and features you use, turn results, durations and token counts. Never prompts, responses, code or credentials.", locale: effectiveLocale)
+                    : GoatL10n.sourceText("Update the selected servers to change this setting.", locale: effectiveLocale),
                 isOn: Binding(
                     get: { model.uniformTelemetryConsent == .granted },
                     set: { value in Task { await model.setTelemetryConsent(value ? .granted : .declined) } }
@@ -451,8 +460,8 @@ struct SettingsServerControlsMaintenanceSections: View {
         }
     }
 
-    private func sectionHeader(_ text: String) -> some View {
-        Text(text)
+    private func sectionHeader(_ text: GoatL10nSourceText) -> some View {
+        Text(GoatL10n.sourceText(text, locale: effectiveLocale))
             .font(.footnote.weight(.medium))
             .foregroundStyle(palette.foregroundMuted.color)
             .textCase(nil)

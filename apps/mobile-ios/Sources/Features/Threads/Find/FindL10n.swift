@@ -8,83 +8,82 @@ public enum FindL10n {
     }
 
     public static func findInThread(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "스레드에서 찾기" : "Find in thread"
+        GoatL10n.sourceText("Find in thread", locale: locale)
     }
 
     public static func findInConversation(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "대화에서 찾기" : "Find in conversation"
+        GoatL10n.sourceText("Find in conversation", locale: locale)
     }
 
     public static func previousMatch(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "이전 결과" : "Previous match"
+        GoatL10n.sourceText("Previous match", locale: locale)
     }
 
     public static func nextMatch(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "다음 결과" : "Next match"
+        GoatL10n.sourceText("Next match", locale: locale)
     }
 
     public static func closeFind(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "찾기 닫기" : "Close find"
+        GoatL10n.sourceText("Close find", locale: locale)
     }
 
     public static func matchOf(index: Int, total: Int, locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "\(total)개 중 \(index)번째" : "Match \(index) of \(total)"
+        GoatL10n.sourceText("Match \(index) of \(total)", locale: locale)
     }
 
     public static func noMatches(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "일치하는 항목 없음" : "No matches"
+        GoatL10n.sourceText("No matches", locale: locale)
     }
 
     public static func noResultsInLoadedMessages(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "불러온 메시지에 결과 없음" : "No results in loaded messages"
+        GoatL10n.sourceText("No results in loaded messages", locale: locale)
     }
 
     public static func noResults(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "결과 없음" : "No results"
+        GoatL10n.sourceText("No results", locale: locale)
     }
 
     public static func searchingLoadedMessages(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "불러온 메시지에서 찾는 중" : "Searching loaded messages"
+        GoatL10n.sourceText("Searching loaded messages", locale: locale)
     }
 
     public static func loading(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "불러오는 중…" : "Loading…"
+        GoatL10n.sourceText("Loading…", locale: locale)
     }
 
     public static func loadOlder(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "이전 메시지 불러오기" : "Load older"
+        GoatL10n.sourceText("Load older", locale: locale)
     }
 
     public static func searchHistory(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "기록 검색" : "Search history"
+        GoatL10n.sourceText("Search history", locale: locale)
     }
 
     public static func close(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "닫기" : "Close"
+        GoatL10n.sourceText("Close", locale: locale)
     }
 
     public static func searchPastMessages(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "지난 메시지 검색" : "Search past messages"
+        GoatL10n.sourceText("Search past messages", locale: locale)
     }
 
     public static func scopeThisThread(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "이 스레드" : "This thread"
+        GoatL10n.sourceText("This thread", locale: locale)
     }
 
     public static func scopeThisChat(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "이 채팅" : "This chat"
+        GoatL10n.sourceText("This chat", locale: locale)
     }
 
     public static func scopeSubtree(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "하위 트리" : "Subtree"
+        GoatL10n.sourceText("Subtree", locale: locale)
     }
 
     public static func scopeAllChats(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "모든 채팅" : "All chats"
+        GoatL10n.sourceText("All chats", locale: locale)
     }
 
     public static func localizedThisLabel(_ raw: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        guard isKorean(locale) else { return raw }
         switch raw {
         case "This thread": return scopeThisThread(locale: locale)
         case "This chat": return scopeThisChat(locale: locale)
@@ -93,26 +92,26 @@ public enum FindL10n {
     }
 
     public static func searchedThisComputerOnly(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "이 컴퓨터만 검색했습니다." : "Searched this computer only."
+        GoatL10n.sourceText("Searched this computer only.", locale: locale)
     }
 
     public static func searching(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "검색 중…" : "Searching…"
+        GoatL10n.sourceText("Searching…", locale: locale)
     }
 
     public static func searchHistoryFailed(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "기록을 검색하지 못했습니다. 다시 시도" : "Couldn't search history. Try again"
+        GoatL10n.sourceText("Couldn't search history. Try again", locale: locale)
     }
 
     public static func sourceYou(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "나" : "You"
+        GoatL10n.sourceText("You", locale: locale)
     }
 
     public static func sourceAssistant(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "어시스턴트" : "Assistant"
+        GoatL10n.sourceText("Assistant", locale: locale)
     }
 
     public static func sourceTitle(locale: Locale = GoatL10n.activeLocale) -> String {
-        isKorean(locale) ? "제목" : "Title"
+        GoatL10n.sourceText("Title", locale: locale)
     }
 }

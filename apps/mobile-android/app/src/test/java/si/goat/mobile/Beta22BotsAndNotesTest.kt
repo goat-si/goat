@@ -427,7 +427,7 @@ class Beta22BotsAndNotesTest {
         show {
             GoatBotTranscript(
                 transcript = transcript.collectAsState().value, streamingFlow = stream, botName = "GOAT Bot", focusedEntryId = null,
-                onLoadOlderHistory = {}, loadAvatarImage = null, onOpenArtifact = null, onAnswer = { _, _ -> }, onAnswerFreeform = { _, _ -> },
+                onLoadOlderHistory = {}, loadAvatarImage = null, onOpenArtifact = null, onAnswer = { _, _ -> }, onAnswerFreeform = { _, _ -> }, onAnswerForm = { _, _ -> },
                 onRespond = { _, _ -> }, onResolve = { _, _ -> }, onRetryMessage = {}, onEditMessage = {}, onDiscardMessage = {},
                 onRecordVisit = {}, stepsOpenState = steps, conversationKey = "c",
             )

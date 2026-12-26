@@ -113,7 +113,11 @@ fn fixture(home: &Path, claude: usize, codex: usize, per_file: usize) {
 }
 
 fn config(home: &Path, data: Option<&Path>) -> UsageLedgerConfig {
-    UsageLedgerConfig::new(home, data.map(Path::to_path_buf))
+    let mut cfg = UsageLedgerConfig::new(home, data.map(Path::to_path_buf));
+    // Historical parity tests use fixed 2026-12-01 fixtures and assert raw_events() == InMemory;
+    // dedicated retention tests opt into `raw_event_retention_days = Some(90)` explicitly.
+    cfg.raw_event_retention_days = None;
+    cfg
 }
 
 fn assert_same(mem: &UsageLedger, db: &UsageLedger, step: &str) {
@@ -365,10 +369,9 @@ fn legacy_cursor_file_import_is_lossless_idempotent_and_bom_tolerant() {
             rows as usize,
             store.files.len() + store.archived_files.len()
         );
-        assert_eq!(
-            fs::read(legacy_path(&data)).unwrap(),
-            legacy,
-            "legacy file untouched"
+        assert!(
+            !legacy_path(&data).exists(),
+            "stale migrated legacy cursor file should be unlinked by default"
         );
     }
 }
@@ -388,12 +391,25 @@ fn checkpoint_export_matches_the_legacy_format_and_an_older_builds_rewrite_is_im
         "no archive change, no checkpoint yet"
     );
 
-    for f in 0..12 {
+    // By default (without explicit opt-in), archive_changed must NOT write the legacy JSON file.
+    for f in 0..6 {
         fs::remove_file(claude_path(&home, f)).unwrap();
     }
     mem.scan().unwrap();
     db.scan().unwrap();
-    // An archive change re-exports the checkpoint, byte for byte what the old code wrote.
+    assert!(
+        !legacy_path(&data).exists(),
+        "archive_changed must not rewrite usage-ledger-cursor.json by default"
+    );
+    assert_eq!(mem.snapshot_at(now()), db.snapshot_at(now()));
+
+    // With explicit legacy export opt-in enabled, archive_changed writes byte-identical JSON.
+    db.set_legacy_checkpoint_export(true);
+    for f in 6..12 {
+        fs::remove_file(claude_path(&home, f)).unwrap();
+    }
+    mem.scan().unwrap();
+    db.scan().unwrap();
     assert_eq!(
         fs::read(legacy_path(&data)).unwrap(),
         serde_json::to_vec(mem.cursor_store()).unwrap()
@@ -416,6 +432,10 @@ fn checkpoint_export_matches_the_legacy_format_and_an_older_builds_rewrite_is_im
     let db = UsageLedger::open(config(&home, Some(&data)));
     assert_eq!(old_build.snapshot_at(now()), db.snapshot_at(now()));
     assert_eq!(mem.snapshot_at(now()), db.snapshot_at(now()));
+    assert!(
+        !legacy_path(&data).exists(),
+        "re-imported legacy checkpoint is unlinked after verified SQLite commit"
+    );
 }
 
 #[test]
@@ -574,14 +594,15 @@ fn an_archive_change_commits_only_with_its_checkpoint() {
     let mut mem = UsageLedger::in_memory(config(&home, None));
     mem.scan().unwrap();
     let mut db = UsageLedger::open(config(&home, Some(&data)));
+    db.set_legacy_checkpoint_export(true);
     db.scan().unwrap();
     let before = db.snapshot_at(now());
-    // The checkpoint cannot be written (a directory holds its name) when a source log is deleted.
+    // When legacy export is opted in, a blocker at legacy_path prevents commit until removed.
     fs::create_dir_all(legacy_path(&data).join("blocker")).unwrap();
     fs::remove_file(claude_path(&home, 2)).unwrap();
     assert!(
         db.scan().is_err(),
-        "the archive change must not commit without a checkpoint"
+        "the archive change must not commit without a checkpoint when legacy export is enabled"
     );
     assert_eq!(
         db.cursor_store().archived_files.len(),
@@ -600,6 +621,7 @@ fn an_archive_change_commits_only_with_its_checkpoint() {
     // Once the checkpoint can be written the archive change commits with it.
     fs::remove_dir_all(legacy_path(&data)).unwrap();
     let mut db = UsageLedger::open(config(&home, Some(&data)));
+    db.set_legacy_checkpoint_export(true);
     db.scan().unwrap();
     assert_eq!(db.cursor_store().archived_files.len(), 1);
     mem.scan().unwrap();
@@ -1281,4 +1303,202 @@ fn cancelled_scan_rolls_back_cleanly_preserves_clean_close_and_recovers_on_next_
 
     let reopened = UsageLedger::open(cfg);
     assert_eq!(reopened.snapshot_at(now()), full);
+}
+
+fn claude_line_at(
+    session: &str,
+    msg_id: &str,
+    req_id: &str,
+    ts_iso: &str,
+    out_tokens: u64,
+) -> String {
+    serde_json::json!({
+        "type": "assistant",
+        "sessionId": session,
+        "requestId": req_id,
+        "timestamp": ts_iso,
+        "message": {
+            "id": msg_id,
+            "model": "claude-sonnet-4-6",
+            "role": "assistant",
+            "usage": {
+                "input_tokens": 100,
+                "cache_read_input_tokens": 200,
+                "cache_creation_input_tokens": 10,
+                "output_tokens": out_tokens,
+            }
+        }
+    })
+    .to_string()
+}
+
+#[test]
+fn retention_prune_collapses_old_events_preserves_totals_and_survives_append_reset_reappear_and_reprice()
+ {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    let ref_now = now();
+    let old_ts_1 =
+        (ref_now - Duration::days(120)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let old_ts_2 =
+        (ref_now - Duration::days(110)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let recent_ts =
+        (ref_now - Duration::days(5)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+
+    // File 0: mixed >90d + recent events (partial prefix prune -> tests seq stability + append + needs_reset).
+    let mixed_path = claude_path(&home, 0);
+    let mixed_initial = format!(
+        "{}\n{}\n{}\n",
+        claude_line_at("s-mixed", "m-old-1", "r-old-1", &old_ts_1, 30),
+        claude_line_at("s-mixed", "m-old-2", "r-old-2", &old_ts_2, 40),
+        claude_line_at("s-mixed", "m-recent-1", "r-recent-1", &recent_ts, 50),
+    );
+    write_file(&mixed_path, &mixed_initial);
+
+    // File 1: all >90d events (tests disappear + reappear without double-counting).
+    let old_only_path = claude_path(&home, 1);
+    let old_only_body = format!(
+        "{}\n",
+        claude_line_at("s-old-only", "m-only-old", "r-only-old", &old_ts_1, 60),
+    );
+    write_file(&old_only_path, &old_only_body);
+
+    // File 2: cross-cutoff duplicate of a >90d dedup_key (must NOT be pruned while a recent occurrence exists).
+    let cross_old_path = claude_path(&home, 2);
+    write_file(
+        &cross_old_path,
+        &format!(
+            "{}\n",
+            claude_line_at("s-cross", "m-cross", "r-cross", &old_ts_1, 20),
+        ),
+    );
+    let cross_new_path = claude_path(&home, 3);
+    write_file(
+        &cross_new_path,
+        &format!(
+            "{}\n",
+            claude_line_at("s-cross", "m-cross", "r-cross", &recent_ts, 80),
+        ),
+    );
+
+    // Reference in-memory ledger (never prunes).
+    let mut mem = UsageLedger::in_memory(UsageLedgerConfig::new(&home, None));
+    mem.scan().unwrap();
+    let expected_before = mem.snapshot_at(ref_now);
+
+    // Database ledger WITH 90-day retention enabled.
+    let mut cfg = UsageLedgerConfig::new(&home, Some(data.clone()));
+    cfg.raw_event_retention_days = Some(90);
+    let mut db = UsageLedger::open(cfg.clone());
+    db.set_prune_controls(Some(ref_now), 0, 50_000);
+    db.scan().unwrap();
+
+    // Verify old events & resolved keys were pruned into rollup_frozen_buckets while totals stay exact.
+    let db_path = db_path_for(&legacy_path(&data));
+    let counts = || -> (i64, i64, i64) {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let ev: i64 = conn
+            .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+            .unwrap();
+        let rk: i64 = conn
+            .query_row("SELECT COUNT(*) FROM rollup_resolved_keys", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let fb: i64 = conn
+            .query_row("SELECT COUNT(*) FROM rollup_frozen_buckets", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        (ev, rk, fb)
+    };
+    let (ev_after, rk_after, fb_after) = counts();
+    // 3 pruned events (2 from mixed, 1 from old_only); 3 remaining raw events (1 recent in mixed + 2 cross-cutoff).
+    assert_eq!(
+        ev_after, 3,
+        "only recent + cross-cutoff raw events should remain"
+    );
+    assert_eq!(
+        rk_after, 2,
+        "only recent + cross-cutoff resolved keys should remain"
+    );
+    assert!(
+        fb_after >= 2,
+        "pruned >90d events should populate rollup_frozen_buckets"
+    );
+    assert_eq!(
+        db.snapshot_at(ref_now),
+        expected_before,
+        "pruned snapshot must match unpruned in-memory ledger bit-for-bit"
+    );
+
+    // Idempotency: a second scan prunes nothing and changes no totals.
+    db.scan().unwrap();
+    assert_eq!(counts(), (ev_after, rk_after, fb_after));
+    assert_eq!(db.snapshot_at(ref_now), expected_before);
+
+    // P0-1 regression check: appending to the partially pruned file must NOT hit seq PK collision!
+    let appended_line = format!(
+        "{}\n",
+        claude_line_at("s-mixed", "m-recent-2", "r-recent-2", &recent_ts, 70)
+    );
+    append(&mixed_path, &appended_line);
+    mem.scan().unwrap();
+    db.scan().unwrap();
+    assert_eq!(db.snapshot_at(ref_now), mem.snapshot_at(ref_now));
+
+    // P0-2 regression check (needs_reset): rewriting the partially pruned file in place (shorter/reset)
+    // must NOT double-count its already-pruned >90d prefix!
+    let rewritten = format!(
+        "{}\n{}\n",
+        claude_line_at("s-mixed", "m-old-1", "r-old-1", &old_ts_1, 30),
+        claude_line_at("s-mixed", "m-recent-1", "r-recent-1", &recent_ts, 50),
+    );
+    // Replace with a brand-new file so inode/head changes trigger needs_reset.
+    let tmp_replace = mixed_path.with_extension("jsonl.new");
+    fs::write(&tmp_replace, &rewritten).unwrap();
+    fs::rename(&tmp_replace, &mixed_path).unwrap();
+    db.scan().unwrap();
+    let after_reset = db.snapshot_at(ref_now);
+    // Old events were NOT re-inserted; only m-recent-1 replaced m-recent-1 + m-recent-2 (minus 1 event).
+    assert_eq!(
+        after_reset.all.totals.event_count,
+        mem.snapshot_at(ref_now).all.totals.event_count - 1,
+        "needs_reset must not double-count pruned >90d events"
+    );
+
+    // P0-2 regression check (disappear/reappear): move away the all-pruned file, scan, then move back.
+    let parked = tmp.path().join("parked-old.jsonl");
+    fs::rename(&old_only_path, &parked).unwrap();
+    db.scan().unwrap();
+    let before_reappear = db.snapshot_at(ref_now);
+    fs::rename(&parked, &old_only_path).unwrap();
+    db.scan().unwrap();
+    assert_eq!(
+        db.snapshot_at(ref_now),
+        before_reappear,
+        "reappearing pruned file must match archived identity and not double-count"
+    );
+
+    // Pricing catalog change triggers rebuild_rollups: frozen >90d history must survive intact!
+    let before_reprice_tokens = db.snapshot_at(ref_now).all.totals.total_tokens;
+    let mut overrides = std::collections::BTreeMap::new();
+    overrides.insert(
+        "claude-sonnet-4-6".to_owned(),
+        super::ModelPriceOverride {
+            input_per_million: 10.0,
+            output_per_million: 20.0,
+            cache_read_per_million: None,
+            cache_write_per_million: None,
+            cache_write_1h_per_million: None,
+            reasoning_per_million: None,
+        },
+    );
+    db.set_pricing_overrides(overrides).unwrap();
+    let after_reprice = db.snapshot_at(ref_now);
+    assert_eq!(
+        after_reprice.all.totals.total_tokens, before_reprice_tokens,
+        "rebuild_rollups on pricing change must preserve frozen >90d tokens"
+    );
 }

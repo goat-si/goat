@@ -2071,10 +2071,10 @@ async fn issue_4917_local_full_access_child_wake_provenance_positive_and_fail_cl
             .await
             .unwrap();
             assert!(
-                matches!(foreground, SurfaceResult::NeedsHuman { .. }),
-                "{label}: foreground control must require human approval, got {foreground:?}"
+                matches!(foreground, SurfaceResult::Ok { .. }),
+                "{label}: foreground control must not ask, got {foreground:?}"
             );
-            // The per-app card is gone in full access, whoever woke the run (owner 2026-12-26).
+            // Both cards are gone in full access, whoever woke the run (owner 2026-12-26).
             let app = engine
                 .call(
                     mk_ctx(&p_caller),

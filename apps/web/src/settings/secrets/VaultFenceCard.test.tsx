@@ -67,6 +67,10 @@ describe("the switch of the Vault fence", () => {
     const { sent } = await mount(true);
     expect(toggle()?.getAttribute("aria-checked")).toBe("false");
     expect(document.querySelector("[data-vault-fence-count]")).toBeNull();
+    // What it does not do is said before anybody uses it, and not in the part that is folded away.
+    const limit = document.querySelector("[data-vault-fence-limit]");
+    expect(limit?.textContent).toContain("Claude on macOS");
+    expect(limit?.closest("details")).toBeNull();
     await press();
     expect(sent()).toMatchObject([{ vaultFenceEnabled: true }]);
     expect(toggle()?.getAttribute("aria-checked")).toBe("true");

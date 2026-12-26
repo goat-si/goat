@@ -1,6 +1,8 @@
 {
   "botSidebar.appConnections": "Connexions d’apps",
   "botSidebar.appConnectionsNeedsLogin": "Connexions d’apps. Une app vous demande de vous reconnecter.",
+  "botSidebar.appConnectionsNeedsLoginDetail": "Une app vous demande de vous reconnecter.",
+  "botSidebar.appConnectionsShort": "Apps",
   "botSidebar.botsHeader": "Discussions",
   "botSidebar.botsLoading": "Chargement des bots",
   "botSidebar.botsOffline": "Impossible de joindre votre hôte. Les bots s’afficheront à sa reconnexion.",

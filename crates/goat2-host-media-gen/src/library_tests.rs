@@ -286,3 +286,27 @@ fn thread_callers_read_only_their_own_blobs_while_the_studio_reads_the_library()
     assert!(read(&own, &studio) && read(&other, &studio));
     assert!(read(&studio_blob, &studio) && read(Path::new(&upload.path), &studio));
 }
+
+#[test]
+fn thumbnail_rejects_oversized_dimension_image() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = MediaLibrary::new(tmp.path()).unwrap();
+    let wide_img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        16_385,
+        1,
+        image::Rgba([1, 2, 3, 255]),
+    ));
+    let mut wide_png = Cursor::new(Vec::new());
+    wide_img
+        .write_to(&mut wide_png, image::ImageFormat::Png)
+        .unwrap();
+    let mut entry = item(&lib, 99, MediaLibraryOrigin::Studio, MediaKind::Image);
+    let path = lib
+        .write_blob(&entry.id, "png", wide_png.get_ref())
+        .unwrap();
+    entry.input_path = path.to_string_lossy().into_owned();
+    assert!(
+        lib.thumbnail(&entry).is_err(),
+        "thumbnail must enforce image decode dimension limits"
+    );
+}

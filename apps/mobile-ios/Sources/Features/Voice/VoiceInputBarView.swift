@@ -16,6 +16,8 @@ public struct VoiceInputBarView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.locale) private var locale
+    private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     @Bindable public var viewModel: VoiceInputViewModel
     public let readDraft: (@MainActor () -> VoiceDraftSnapshot?)?
@@ -47,11 +49,11 @@ public struct VoiceInputBarView: View {
             case .cancelled:
                 cancelledRow
             case .preparing:
-                activeStatusRow(label: presentation.statusLabel ?? "Preparing", isRecording: false)
+                activeStatusRow(label: presentation.statusLabel ?? GoatL10n.sourceText("Preparing", locale: language), isRecording: false)
             case .recording:
                 recordingRow(presentation: presentation)
             case .transcribing:
-                activeStatusRow(label: presentation.statusLabel ?? "Transcribing", isRecording: false)
+                activeStatusRow(label: presentation.statusLabel ?? GoatL10n.sourceText("Transcribing", locale: language), isRecording: false)
             case .permissionDenied:
                 permissionDeniedRow(presentation: presentation)
             case .error:
@@ -74,7 +76,7 @@ public struct VoiceInputBarView: View {
         HStack(spacing: 10) {
             if let transcript = viewModel.state.lastTranscript, !transcript.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Transcript ready")
+                    Text(GoatL10n.sourceText("Transcript ready", locale: language))
                         .font(GoatTokens.Typography.badge)
                         .foregroundStyle(palette.foregroundMuted.color)
                     Text(transcript)
@@ -86,13 +88,13 @@ public struct VoiceInputBarView: View {
                 .layoutPriority(1)
 
                 if let onInsertLastTranscript {
-                    flatTonalActionButton("Insert", systemImage: "text.insert") {
+                    flatTonalActionButton(GoatL10n.sourceText("Insert", locale: language), systemImage: "text.insert") {
                         onInsertLastTranscript(transcript)
                         viewModel.resetToIdle()
                     }
                 }
             } else {
-                Text(viewModel.isAvailable ? "Dictate into composer" : "Voice dictation unavailable")
+                Text(GoatL10n.sourceText(viewModel.isAvailable ? "Dictate into composer" : "Voice dictation unavailable", locale: language))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -102,7 +104,7 @@ public struct VoiceInputBarView: View {
             if viewModel.isAvailable {
                 voiceIconButton(
                     symbol: "mic.fill",
-                    accessibilityLabel: "Start dictation",
+                    accessibilityLabel: GoatL10n.sourceText("Start dictation", locale: language),
                     variant: .primary
                 ) {
                     startDictation()
@@ -113,7 +115,7 @@ public struct VoiceInputBarView: View {
 
     private var cancelledRow: some View {
         HStack(spacing: 10) {
-            Text("Dictation cancelled")
+            Text(GoatL10n.sourceText("Dictation cancelled", locale: language))
                 .font(GoatTokens.Typography.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -122,7 +124,7 @@ public struct VoiceInputBarView: View {
             if viewModel.isAvailable {
                 voiceIconButton(
                     symbol: "mic.fill",
-                    accessibilityLabel: "Start dictation",
+                    accessibilityLabel: GoatL10n.sourceText("Start dictation", locale: language),
                     variant: .primary
                 ) {
                     startDictation()
@@ -131,7 +133,7 @@ public struct VoiceInputBarView: View {
 
             voiceIconButton(
                 symbol: "xmark",
-                accessibilityLabel: "Dismiss voice status",
+                accessibilityLabel: GoatL10n.sourceText("Dismiss voice status", locale: language),
                 variant: .plain
             ) {
                 viewModel.dismissError()
@@ -143,7 +145,7 @@ public struct VoiceInputBarView: View {
         HStack(spacing: 8) {
             voiceIconButton(
                 symbol: "xmark",
-                accessibilityLabel: "Cancel dictation",
+                accessibilityLabel: GoatL10n.sourceText("Cancel dictation", locale: language),
                 variant: .plain
             ) {
                 Task { await viewModel.cancel() }
@@ -176,7 +178,7 @@ public struct VoiceInputBarView: View {
 
             voiceIconButton(
                 symbol: "checkmark",
-                accessibilityLabel: "Finish dictation and insert transcript",
+                accessibilityLabel: GoatL10n.sourceText("Finish dictation and insert transcript", locale: language),
                 variant: .primary
             ) {
                 Task {
@@ -194,7 +196,7 @@ public struct VoiceInputBarView: View {
         HStack(spacing: 10) {
             voiceIconButton(
                 symbol: "xmark",
-                accessibilityLabel: "Cancel dictation",
+                accessibilityLabel: GoatL10n.sourceText("Cancel dictation", locale: language),
                 variant: .plain
             ) {
                 Task { await viewModel.cancel() }
@@ -227,11 +229,11 @@ public struct VoiceInputBarView: View {
                 .padding(.leading, 4)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Microphone access")
+                Text(GoatL10n.sourceText("Microphone access", locale: language))
                     .font(GoatTokens.Typography.pill)
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
-                Text(presentation.statusLabel ?? "Enable microphone access in Settings to dictate.")
+                Text(presentation.statusLabel ?? GoatL10n.sourceText("Enable microphone access in Settings to dictate.", locale: language))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .lineLimit(2)
@@ -240,18 +242,18 @@ public struct VoiceInputBarView: View {
             .layoutPriority(1)
 
             if presentation.trailingAction == .openSettings {
-                flatTonalActionButton("Settings") {
+                flatTonalActionButton(GoatL10n.sourceText("Settings", locale: language)) {
                     openSystemSettings()
                 }
             } else {
-                flatTonalActionButton("Try Again") {
+                flatTonalActionButton(GoatL10n.sourceText("Try Again", locale: language)) {
                     startDictation()
                 }
             }
 
             voiceIconButton(
                 symbol: "xmark",
-                accessibilityLabel: "Dismiss microphone permission alert",
+                accessibilityLabel: GoatL10n.sourceText("Dismiss microphone permission alert", locale: language),
                 variant: .plain
             ) {
                 viewModel.dismissError()
@@ -266,7 +268,7 @@ public struct VoiceInputBarView: View {
                 .foregroundStyle(palette.danger.color)
                 .padding(.leading, 4)
 
-            Text(presentation.statusLabel ?? "Could not complete voice input.")
+            Text(presentation.statusLabel ?? GoatL10n.sourceText("Could not complete voice input.", locale: language))
                 .font(GoatTokens.Typography.caption)
                 .foregroundStyle(palette.danger.color)
                 .lineLimit(2)
@@ -274,14 +276,14 @@ public struct VoiceInputBarView: View {
                 .layoutPriority(1)
 
             if viewModel.state.errorAction == .retry {
-                flatTonalActionButton("Retry") {
+                flatTonalActionButton(GoatL10n.sourceText("Retry", locale: language)) {
                     startDictation()
                 }
             }
 
             voiceIconButton(
                 symbol: "xmark",
-                accessibilityLabel: "Dismiss voice input error",
+                accessibilityLabel: GoatL10n.sourceText("Dismiss voice input error", locale: language),
                 variant: .plain
             ) {
                 viewModel.dismissError()

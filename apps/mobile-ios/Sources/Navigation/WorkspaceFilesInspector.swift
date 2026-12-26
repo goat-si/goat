@@ -126,7 +126,7 @@ extension WorkspaceViewModel {
     /// open the column on this thread's files, or close it when it already shows them. Nil without room for the
     /// column, so the header pushes the Files screen (`ThreadGitControls.tsx:305-313`).
     func filesInspectorAction(for ref: GoatThreadRef) -> (() -> Void)? {
-        guard inspectorLayout.supported else { return nil }
+        guard inspectorLayout.supported, !isDemoMode else { return nil }
         return { [weak self] in
             guard let self else { return }
             if self.isFilesInspectorPresented, self.filesInspector?.context == GoatFilesContext(ref) {
@@ -190,7 +190,7 @@ extension WorkspaceViewModel {
             let thread = threads.first { $0.machineID == context.environmentId } ?? threads.first
             if let title = present(thread?.projectTitle) ?? present(thread?.projectName) { return title }
         }
-        return "Files"
+        return GoatL10n.sourceText("Files")
     }
 
     /// The file screen's split-view controls, or nil without the column (RN `FileHeader`,
@@ -256,29 +256,36 @@ struct WorkspaceFilesInspectorColumn: View {
 extension View {
     /// RN's files inspector is UIKit's inspector column (`createWorkspaceStackNavigator.ios.tsx:364-382,447-455`);
     /// SwiftUI's inspector is that column, sized by RN's rule (`lib/layout.ts:377-411`). Applied to the detail stack.
-    func workspaceFilesInspector(_ workspace: WorkspaceViewModel) -> some View {
-        modifier(WorkspaceFilesInspectorModifier(workspace: workspace))
+    /// A split view folded into one column has no place for it: opened there it is a sheet, and is missing once the columns are back.
+    /// `mark` lies behind the column for as long as UIKit has it.
+    func workspaceFilesInspector(_ workspace: WorkspaceViewModel, isFolded: Bool, mark: some View) -> some View {
+        modifier(WorkspaceFilesInspectorModifier(workspace: workspace, isFolded: isFolded, mark: mark))
     }
 }
 
-private struct WorkspaceFilesInspectorModifier: ViewModifier {
+private struct WorkspaceFilesInspectorModifier<Mark: View>: ViewModifier {
     let workspace: WorkspaceViewModel
+    let isFolded: Bool
+    let mark: Mark
 
     func body(content: Content) -> some View {
         content.inspector(isPresented: shown) {
-            WorkspaceFilesInspectorColumn(workspace: workspace)
-                // A file picked in the column is pushed on the detail stack; the push resolves its destination
-                // through the inspector's context, so the column declares the route destinations too.
-                .goatRouteDestinations()
-                .inspectorColumnWidth(
-                    min: WorkspaceInspectorLayout.minWidth,
-                    ideal: workspace.inspectorLayout.idealWidth,
-                    max: workspace.inspectorLayout.maxWidth
-                )
-                // The drawn width feeds the sidebar rule (RN `nativeInspectorWidth`).
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
-                    workspace.inspectorColumnWidth = width
-                }
+            ZStack {
+                mark
+                WorkspaceFilesInspectorColumn(workspace: workspace)
+            }
+            // A file picked in the column is pushed on the detail stack; the push resolves its destination
+            // through the inspector's context, so the column declares the route destinations too.
+            .goatRouteDestinations()
+            .inspectorColumnWidth(
+                min: WorkspaceInspectorLayout.minWidth,
+                ideal: workspace.inspectorLayout.idealWidth,
+                max: workspace.inspectorLayout.maxWidth
+            )
+            // The drawn width feeds the sidebar rule (RN `nativeInspectorWidth`).
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
+                workspace.inspectorColumnWidth = width
+            }
         }
     }
 
@@ -286,7 +293,7 @@ private struct WorkspaceFilesInspectorModifier: ViewModifier {
     /// writes (it hides the column while the detail stack pushes a page) are ignored, so a file opened from the
     /// column keeps the column beside it (RN `ThreadFilesRouteScreen.tsx:741-749`).
     private var shown: Binding<Bool> {
-        Binding(get: { workspace.isFilesInspectorPresented }, set: { _ in })
+        Binding(get: { !isFolded && workspace.isFilesInspectorPresented }, set: { _ in })
     }
 }
 

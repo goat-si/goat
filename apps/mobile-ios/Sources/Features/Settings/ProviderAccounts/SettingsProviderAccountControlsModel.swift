@@ -67,7 +67,7 @@ final class SettingsProviderAccountControlsModel {
             guard latest.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
             guard latest.canManageProviders, latest.canMutateProviderInstance else { return }
             guard let current = latest.providerInstances[instanceID], current == snapshot else {
-                errorMessage = "This account changed. Reopen it and try again."; opened = nil; return
+                errorMessage = GoatL10n.sourceText("This account changed. Reopen it and try again."); opened = nil; return
             }
             let mutation: SettingsProviderInstanceMutation
             if remove {

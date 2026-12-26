@@ -15,11 +15,10 @@ public enum SessionClearedDividerLogic {
     }
 
     public static func label(for entryID: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        let isKo = GoatSupportedLocale.resolve(from: locale) == .ko
         if isBotSessionReset(entryID) {
-            return isKo ? "봇 세션 초기화됨" : "Bot session reset"
+            return GoatL10n.sourceText("Bot session reset", locale: locale)
         }
-        return isKo ? "컨텍스트 초기화됨" : "Context cleared"
+        return GoatL10n.sourceText("Context cleared", locale: locale)
     }
 }
 

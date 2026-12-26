@@ -13,8 +13,9 @@ use tokio::sync::oneshot;
 use super::Host;
 use super::actor::Msg;
 use crate::projects::vault_fence::{
-    self, FenceStatus, FenceUnavailable, FenceWatch, SessionFence, SessionFenceState, SessionInput,
-    VaultFence, ended_by, is_enforced, needs_restart, session_status,
+    self, FenceStatus, FenceUnavailable, FenceWatch, FencedServers, SessionFence,
+    SessionFenceState, SessionInput, VaultFence, ended_by, has_fenced_servers, is_enforced,
+    needs_restart, session_status,
 };
 
 /// Keeps everything from starting behind the fence while an update switches links.
@@ -47,6 +48,8 @@ fn is_full_access(mode: &RuntimeMode) -> bool {
 pub struct StartedFence {
     state: SessionFenceState,
     is_full_access: bool,
+    /// Its MCP servers behind the fence, when it is not itself.
+    servers: Option<Arc<FencedServers>>,
 }
 
 impl StartedFence {
@@ -54,7 +57,16 @@ impl StartedFence {
         Self {
             state,
             is_full_access,
+            servers: None,
         }
+    }
+
+    pub(crate) fn with_servers(
+        mut self: Box<Self>,
+        servers: Option<Arc<FencedServers>>,
+    ) -> Box<Self> {
+        self.servers = servers;
+        self
     }
 
     /// Whether the session has to end before its next turn, which would be in `mode`. `started` is None without the setting.
@@ -188,7 +200,7 @@ impl Host {
             let threads: Vec<ThreadId> = (self.sessions_table().lock())
                 .unwrap_or_else(PoisonError::into_inner)
                 .keys()
-                .filter(|thread| is_fenced(thread.as_str()))
+                .filter(|one| is_fenced(one.as_str()) || has_fenced_servers(one.as_str()))
                 .cloned()
                 .collect();
             let ends = threads.iter().map(|thread| self.end_session(thread));

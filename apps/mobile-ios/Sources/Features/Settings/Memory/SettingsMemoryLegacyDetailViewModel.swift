@@ -110,14 +110,14 @@ public final class SettingsMemoryLegacyDetailViewModel {
     }
 
     public func deviceName(for id: String) -> String {
-        deviceLabels[id] ?? "Unknown device"
+        deviceLabels[id] ?? GoatL10n.sourceText("Unknown device")
     }
 
     public func resolutionHeading(for entry: GoatCoreLegacyMemoryHistoryResolution) -> String {
         let view = SettingsMemoryLegacyPresentation.presentResolution(entry)
         let summary = "\(view.label) · \(view.providerLabel) · \(view.effectiveModel) · \(deviceName(for: view.resolvingEnvironmentID))"
         return selectedResolutionID == entry.resolution.resolutionId
-            ? "Selected resolution · \(summary)"
+            ? GoatL10n.sourceText("Selected resolution · \(summary)")
             : summary
     }
 
@@ -332,14 +332,14 @@ public final class SettingsMemoryLegacyDetailViewModel {
             forgetIntent = nil
             forgetRetry = false
             if receipt.outcome == "rejected" {
-                notice = "Could not forget this memory. Review the record before trying again."
+                notice = GoatL10n.sourceText("Could not forget this memory. Review the record before trying again.")
                 return
             }
             onForgotten(memoryID, isImported)
             await load()
         } catch {
             forgetRetry = true
-            notice = "\(SettingsMemoryScreenParts.failureMessage(error)) Retry uses the same request."
+            notice = GoatL10n.sourceText("\(SettingsMemoryScreenParts.failureMessage(error)) Retry uses the same request.")
         }
     }
 
@@ -432,7 +432,7 @@ public final class SettingsMemoryLegacyDetailViewModel {
             selectedRevertRevisionID = nil
             await load()
         } catch {
-            revertError = "Revert request failed. Retry uses the same request."
+            revertError = GoatL10n.sourceText("Revert request failed. Retry uses the same request.")
         }
     }
 
@@ -459,7 +459,7 @@ public final class SettingsMemoryLegacyDetailViewModel {
             selectedReportIDs.removeAll()
             await load()
         } catch {
-            reportRetryNotice = "Report retry was denied or could not be saved. Review the latest reports."
+            reportRetryNotice = GoatL10n.sourceText("Report retry was denied or could not be saved. Review the latest reports.")
         }
     }
 

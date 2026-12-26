@@ -466,7 +466,7 @@ final class Build18ComposerBounceVideoTests: XCTestCase {
             localURI: sourceFile.absoluteString
         )
         var stagingError: String?
-        let persisted = files.durableAttachment(item, key: "env::thr", previous: []) { stagingError = $0 }
+        let persisted = files.durableAttachment(item, key: "env::thr", previous: []) { stagingError = $0.text }
         XCTAssertNil(stagingError)
         XCTAssertEqual(persisted.mimeType, "video/webm")
         let persistedURL = try XCTUnwrap(URL(string: persisted.localURI))

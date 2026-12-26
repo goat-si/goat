@@ -14,6 +14,24 @@ struct GoatBotRowOrigin: Sendable, Equatable, Hashable {
     func hash(into _: inout Hasher) {}
 }
 
+/// The order in which newest pages were taken from the store. Loads and the live stream read side by side and finish in any order.
+enum GoatBotReadOrder {
+    private final class Counter: @unchecked Sendable {
+        let lock = NSLock()
+        var last: UInt64 = 0
+    }
+
+    private static let counter = Counter()
+
+    /// Takes a page and numbers it in one step, so a higher number never has older lines.
+    static func numbered(_ take: () -> ThreadParsedPage) -> (page: ThreadParsedPage, order: UInt64) {
+        counter.lock.withLock {
+            counter.last += 1
+            return (take(), counter.last)
+        }
+    }
+}
+
 extension GoatBotPageProjection {
     /// Notes the line behind the rows it brought.
     static func note(_ entry: [String: Any], run: String?, in rows: inout [GoatBotChatRow], from first: Int) {
@@ -29,6 +47,11 @@ extension GoatBotPageProjection {
             if rows[index].isQuotable { rows[index].hostMessageID = messageID }
         }
     }
+}
+
+extension GoatBotChatSnapshot {
+    /// The computer has lines and could not decode any of this page. That says nothing about the rows on screen.
+    var hasNoLines: Bool { isWindow && rows.isEmpty && oldestSeq == nil && hasMoreHistory }
 }
 
 extension GoatBotChatRow {
@@ -50,10 +73,13 @@ extension GoatBotFullViewModel {
     }
 
     /// Shows the window and notes where it starts and ends.
-    func take(window page: GoatBotChatSnapshot, rows next: [GoatBotChatRow]) {
+    func take(window page: GoatBotChatSnapshot, rows next: [GoatBotChatRow], isOlder: Bool = false) {
         guard !page.hasNoLines else { return }
         // Until the missing lines are here, what was read before them ends where it did.
-        if !page.isGapClosing, let newest = page.newestSeq { newestSeq = max(newest, newestSeq ?? 0) }
+        if !page.isGapClosing, let newest = page.newestSeq {
+            // An answer that was overtaken takes the chat back to its own last line. A page the reader asked for keeps the later rows.
+            newestSeq = isOlder ? max(newest, newestSeq ?? 0) : newest
+        }
         // Rows left out for their number are read again from the first one that stays.
         guard !replaceRows(next) else { return }
         if hasMoreHistory != page.hasMoreHistory { hasMoreHistory = page.hasMoreHistory }
