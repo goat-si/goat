@@ -73,7 +73,6 @@ pub(crate) struct RuntimeState {
     completed_items: BTreeMap<(String, String, String), (u64, u64)>,
     managed_sockets: BTreeMap<String, (u64, FfiManagedSocketInfo)>,
     managed_socket_policies: BTreeMap<String, (u64, u64, bool, bool)>,
-    active_attachments: BTreeMap<String, (String, u64)>,
     pub(crate) failed_card_persist_envs: BTreeSet<String>,
     pub(crate) global_card_persist_dirty: bool,
     pub(crate) deferred_supervisor_commands: VecDeque<FfiSupervisorCommand>,
@@ -98,53 +97,10 @@ impl RuntimeState {
             completed_items: BTreeMap::new(),
             managed_sockets: BTreeMap::new(),
             managed_socket_policies: BTreeMap::new(),
-            active_attachments: BTreeMap::new(),
             failed_card_persist_envs: BTreeSet::new(),
             global_card_persist_dirty: false,
             deferred_supervisor_commands: VecDeque::new(),
         }
-    }
-
-    pub(crate) fn record_active_attachment(
-        &mut self,
-        environment_id: String,
-        socket_id: String,
-        attachment_epoch: u64,
-    ) {
-        if !self.active_attachments.contains_key(&environment_id)
-            && self.active_attachments.len() >= MAX_ENV_EPOCHS
-            && let Some(first_key) = self.active_attachments.keys().next().cloned()
-        {
-            self.active_attachments.remove(&first_key);
-        }
-        self.active_attachments
-            .insert(environment_id, (socket_id, attachment_epoch));
-    }
-
-    pub(crate) fn clear_active_attachment(
-        &mut self,
-        environment_id: &str,
-        socket_id: &str,
-        attachment_epoch: u64,
-    ) {
-        if self
-            .active_attachments
-            .get(environment_id)
-            .is_some_and(|(s, e)| s == socket_id && *e == attachment_epoch)
-        {
-            self.active_attachments.remove(environment_id);
-        }
-    }
-
-    pub(crate) fn is_attachment_cached_active(
-        &self,
-        environment_id: &str,
-        socket_id: &str,
-        attachment_epoch: u64,
-    ) -> bool {
-        self.active_attachments
-            .get(environment_id)
-            .is_some_and(|(s, e)| s == socket_id && *e == attachment_epoch)
     }
 
     pub(crate) fn upsert_managed_socket_info(&mut self, info: FfiManagedSocketInfo) {

@@ -171,6 +171,8 @@ pub(super) struct ProjectedThreadPageItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) is_notice_only: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) approval_exact: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) resolved: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) resolution: Option<ProjectedRequestResolved>,
@@ -362,6 +364,7 @@ pub fn wire_project_thread_page_json(
                     context_record_mention_ids: context_record_mention_ids.clone(),
                     host_request_id: None,
                     is_notice_only: None,
+                    approval_exact: None,
                     resolved: None,
                     resolution: None,
                     projected_event: Some(projected_line.event),
@@ -422,6 +425,7 @@ pub fn wire_project_thread_page_json(
                     context_record_mention_ids: Vec::new(),
                     host_request_id: None,
                     is_notice_only: None,
+                    approval_exact: None,
                     resolved: None,
                     resolution: None,
                     projected_event: Some(projected_line.event),
@@ -460,9 +464,11 @@ pub fn wire_project_thread_page_json(
                 }
             }
             ProjectedLogEvent::RequestOpened { request } => {
+                let has_inline_item = entry.get("item").is_some_and(Value::is_object);
                 let item = build_request_opened_item(
                     &projected_line,
                     request,
+                    has_inline_item,
                     timestamp_ms,
                     active_run_id.as_deref(),
                     from_inherited,
