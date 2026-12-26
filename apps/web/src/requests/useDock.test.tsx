@@ -8,11 +8,11 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { deriveThreadCached } from "../host/HostProvider.tsx";
 import { useComposerDock } from "./useDock.tsx";
 
-const captured = vi.hoisted(() => ({ scope: null as string | null, resolve: null as null | ((body: { requestId: string; outcome: string }) => Promise<string | null>) }));
+const captured = vi.hoisted(() => ({ activeRequestId: null as string | null, submitted: [] as Array<string | undefined>, scope: null as string | null, resolve: null as null | ((body: { requestId: string; outcome: string }) => Promise<string | null>) }));
 vi.mock("../surfaces.ts", () => ({ V1Boundary: ({ children }: { children: unknown }) => children, useV1RequestDock: (input: { draftScope: string; resolve: typeof captured.resolve }) => {
   captured.scope = input.draftScope;
   captured.resolve = input.resolve;
-  return { active: null, drawer: null, primary: null, missingItems: false };
+  return { active: captured.activeRequestId ? "approval" : null, activeRequestId: captured.activeRequestId, submit: async (text?: string) => { captured.submitted.push(text); return true; }, error: null, drawer: null, primary: null, missingItems: false };
 } }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 it("shows localized peer update guidance when remote control is outdated", async () => {
@@ -54,4 +54,28 @@ it("never reuses set-aside messages on the next client's same thread", () => {
     return key;
   };
   expect(render()).not.toBe(render());
+});
+
+it("keeps a typed yes also when comments or a window ride after it, and only then", async () => {
+  const { client } = connectedClient(makeBotCard("t"));
+  let dock!: ReturnType<typeof useComposerDock>;
+  const request = { requestId: "r", runId: null, itemId: null, kind: "approval", summary: "Confirm" } as never;
+  function Dock({ draft }: { readonly draft: string }) { dock = useComposerDock({ threadId: "t", openRequests: [request], requestItems: {}, hasOlder: false, draft, setDraft: () => {}, locale: "en" }); return null; }
+  const root = createRoot(document.createElement("div"));
+  const show = (draft: string) => act(() => root.render(<HostProvider value={{ client, desktop: false, build: null, now: () => new Date() }}><Dock draft={draft} /></HostProvider>));
+  const send = async (text?: string) => { let goesOut = false; await act(async () => { goesOut = await dock.beforeSend(text); }); return goesOut; };
+  captured.activeRequestId = "r";
+  show("Yes!");
+  for (const text of [undefined, "Yes!", "Yes!\n\n<window>Notes</window>"]) expect(await send(text)).toBe(false);
+  expect(dock.error).toBe("To approve this request, use the button on its card.");
+  // From the side chat, while this box holds something else.
+  show("Not yet");
+  expect(dock.error).toBeNull();
+  expect(await send("yes")).toBe(false);
+  expect(captured.submitted).toEqual([]);
+  for (const text of ["Not yet", "Yes! and tag it"]) expect(await send(text)).toBe(true);
+  expect(captured.submitted).toEqual(["Not yet", "Yes! and tag it"]);
+  captured.activeRequestId = null;
+  act(() => root.unmount());
+  client.close();
 });
