@@ -986,7 +986,10 @@ async fn critical_pressure_admits_one_starting_run_and_holds_the_rest_with_a_rea
     let snapshot = t.host.pressure();
     assert_eq!(
         snapshot.busy_message(),
-        "This Mac is busy: load 4 per core (threshold 3)"
+        format!(
+            "{}: load 4 per core (threshold 3)",
+            goat2_host_kit::pressure::Snapshot::host_busy_label()
+        )
     );
 
     // G15: one new run is admitted while critical; work already running does not count. Its

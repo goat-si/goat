@@ -117,11 +117,48 @@ pub fn fence_path_at(data_dir: &Path, pid: u32, unix_ms: u64, generation: u64) -
     data_dir.join(format!("server-update-{pid}-{unix_ms}-{generation}.fence"))
 }
 
-/// How long a fence stays on disk at most: far past any updater's deadline and grace.
-pub const FENCE_KEEP: Duration = Duration::from_secs(7 * 24 * 3600);
+/// How long a fence stays on disk at most: 2 hours, twice the maximum possible updater lifetime
+/// (`UPDATER_DEADLINE` 45 m + `UPDATER_GRACE` 15 m = 60 m), with generous clock-skew headroom.
+pub const FENCE_KEEP: Duration = Duration::from_secs(2 * 3600);
 
-/// Removes fence files under `data_dir` older than [FENCE_KEEP] (every updater they could bind is long
-/// gone). A revoked fence is otherwise left in place ([watch]).
+/// How long a `"commit"` fence stays on disk before sweeping: past `UPDATER_DEADLINE` (45 m) +
+/// `UPDATER_GRACE` (15 m) so a committed updater whose spawning host restarted (killing its
+/// watcher thread) never leaks fences across updates while an active watcher's grace is preserved.
+pub const COMMIT_FENCE_KEEP: Duration = Duration::from_secs(60 * 60);
+
+const MAX_FENCE_BYTES: u64 = 64;
+
+fn is_commit_fence(path: &Path) -> bool {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let Ok(file) = opts.open(path) else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() > MAX_FENCE_BYTES {
+        return false;
+    }
+    let mut text = String::new();
+    if file
+        .take(MAX_FENCE_BYTES)
+        .read_to_string(&mut text)
+        .is_err()
+    {
+        return false;
+    }
+    text.trim() == COMMIT
+}
+
+/// Removes stale regular fence files under `data_dir`: any fence older than [FENCE_KEEP], plus
+/// `"commit"` fences older than [COMMIT_FENCE_KEEP]. Never follows symlinks. A recent revoked
+/// fence is otherwise left in place ([watch]).
 pub fn sweep_fences(data_dir: &Path, now: std::time::SystemTime) {
     let Ok(entries) = std::fs::read_dir(data_dir) else {
         return;
@@ -132,14 +169,22 @@ pub fn sweep_fences(data_dir: &Path, now: std::time::SystemTime) {
         if !(name.starts_with("server-update-") && name.ends_with(".fence")) {
             continue;
         }
-        let old = entry
-            .metadata()
-            .and_then(|m| m.modified())
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            continue;
+        }
+        let Some(age) = meta
+            .modified()
             .ok()
             .and_then(|m| now.duration_since(m).ok())
-            .is_some_and(|age| age > FENCE_KEEP);
-        if old {
-            let _ = std::fs::remove_file(entry.path());
+        else {
+            continue;
+        };
+        if age > FENCE_KEEP || (age > COMMIT_FENCE_KEEP && is_commit_fence(&path)) {
+            let _ = std::fs::remove_file(&path);
         }
     }
 }
