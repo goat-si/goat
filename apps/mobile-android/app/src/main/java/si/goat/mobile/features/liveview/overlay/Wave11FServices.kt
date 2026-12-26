@@ -41,9 +41,9 @@ interface Wave11FBoardBinding {
 
 /** Per-thread host data the thread screen's Wave 11F surfaces read. Each surface hides while its part is empty. */
 interface Wave11FThreadServices {
-    /** Browser tabs open for the thread; the floating browser cards and the browser chip show while non-empty. */
+    /** Browser tabs open for the thread; the floating browser card shows and the status pill counts them while non-empty. */
     fun browserTabs(environmentId: String, threadId: String): StateFlow<List<Wave11FBrowserTab>>
-    /** The thread's automation feed (computer use); the strip shows while it has an active entry. */
+    /** The thread's automation feed (computer use); the status pill offers the emergency stop while it has an active entry. */
     fun automationFeed(environmentId: String, threadId: String): StateFlow<List<AutomationFeedEntry>>
     /** Stops computer use; null when the host does not offer Stop (RN `hostSupportsComputerUseStop`). */
     val computerUseStop: ComputerUseStopClient?

@@ -450,7 +450,7 @@ class Wave11FParity6N7405Test {
     }
 
     @Test
-    fun n7_405_mountTablePlacesAutomationBelowHeaderAndHoistsDictationOwnership() {
+    fun n7_405_mountTableHoistsDictationOwnershipAndNoStopStripUnderTheHeader() {
         val devlog = File(repoRoot(), "docs/design/devlog/2026-12-19-wave11f-android-parity4.md")
         assertTrue("Missing parity4 devlog", devlog.isFile)
         val lines = devlog.readLines()
@@ -466,15 +466,10 @@ class Wave11FParity6N7405Test {
             dictationRow.contains("GlobalVoiceInputRegistry"),
         )
 
-        val automationRow = lines.firstOrNull { it.contains("RemoteBrowserAutomationStrip(") }
-            ?: error("Missing RemoteBrowserAutomationStrip mount table row")
-        assertFalse(
-            "Automation strip mount row must not place it above ThreadComposerBar",
-            automationRow.contains("above `ThreadComposerBar`"),
-        )
-        assertTrue(
-            "Automation strip mount row must place it below the thread header and above the feed",
-            automationRow.contains("ThreadDetailHeader") && automationRow.contains("above the feed"),
-        )
+        // Owner 2026-12-26: the emergency stop left the strip under the header for the thread's one status pill above the
+        // composer (ThreadActivityPill.kt, ThreadActivityPillTest), so no second stop control is mounted under the header.
+        val screen = listOf(File("src/main/java"), File("app/src/main/java"), File("apps/mobile-android/app/src/main/java"))
+            .first { it.isDirectory }.resolve("si/goat/mobile/features/threads/detail/ThreadDetailScreen.kt").readText()
+        assertFalse("No automation strip under the thread header", screen.contains("Wave11FAutomationStripSlot"))
     }
 }

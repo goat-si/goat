@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The thread's one status pill above the composer and the sections of its sheet. -->
+<resources>
+    <plurals name="b40_pill_tabs_open">
+        <item quantity="one">%d Tab offen</item>
+        <item quantity="other">%d Tabs offen</item>
+    </plurals>
+    <plurals name="b40_pill_devices">
+        <item quantity="one">%d Gerät</item>
+        <item quantity="other">%d Geräte</item>
+    </plurals>
+    <string name="b40_pill_not_responding">Reagiert nicht auf Stopp</string>
+    <string name="b40_pill_force_stop">Stopp erzwingen</string>
+    <string name="b40_pill_force_stopping">Wird erzwungen gestoppt…</string>
+    <string name="b40_pill_open">Zeigen, was in diesem Thread läuft</string>
+    <string name="b40_sheet_browser">Browser</string>
+    <string name="b40_sheet_devices">Geräte</string>
+    <string name="b40_sheet_tab">Tab %1$d</string>
+    <string name="b40_sheet_close_tab">Tab %1$d schließen</string>
+    <string name="b40_sheet_allowed_apps">Erlaubte Apps: %1$s</string>
+    <string name="b40_sheet_open_devices">Gerätevorschau öffnen</string>
+</resources>

@@ -14,9 +14,15 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.TrackChanges
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -47,6 +53,9 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
+import si.goat.mobile.features.liveview.overlay.resolve
+import si.goat.mobile.features.liveview.remotebrowser.automationStopLabel
 import si.goat.mobile.features.threads.GoalControlAction
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.navigation.GoatNavigator
@@ -55,7 +64,10 @@ import si.goat.mobile.navigation.GoatThreadRef
 /** Above this text size the line may take a second row. */
 private const val TWO_ROWS_FROM_FONT_SCALE = 1.5f
 
-/** The goal and the running work of an open thread: one line above the queue, and a sheet with everything behind it. */
+/**
+ * The thread's one status pill above the queue, and the sheet with everything behind it: the goal, agents, background work,
+ * computer use with its emergency stop, browser tabs, preview devices and a run that ignores Stop.
+ */
 @Composable
 internal fun ThreadStatusLineSlot(
     operations: ThreadOperationsController,
@@ -64,6 +76,10 @@ internal fun ThreadStatusLineSlot(
     state: ThreadUiState,
     canOperateThread: Boolean,
     navigator: GoatNavigator,
+    /** Computer use, browser tabs and preview devices; null shows only the goal and the work. */
+    surfaces: Wave11FThreadSurfaces? = null,
+    onForceStop: () -> Unit = {},
+    onProblem: (String) -> Unit = {},
 ) {
     val card by operations.card.collectAsStateWithLifecycle()
     val pending by operations.pending.collectAsStateWithLifecycle()
@@ -76,10 +92,14 @@ internal fun ThreadStatusLineSlot(
     val showsCompleted = goal != null && goal.status == "complete" &&
         remember(ref, goal, newestMessageId) { ThreadCompletedGoals.stillShows("${ref.environmentId}::${ref.threadId}", goal, newestMessageId) }
     val line = ThreadStatusLineState(goal, state.isStreaming, work, showsCompleted)
+    val live = surfaces?.let {
+        rememberThreadLiveActivity(it, coreClient, coreClient.threadKey(ref.environmentId, ref.threadId), state, onForceStop, onProblem)
+    }
+    val activity = live?.activity ?: ThreadLiveActivity()
     var isOpen by rememberSaveable(ref.environmentId, ref.threadId) { mutableStateOf(false) }
     val isStopping = pending.isStoppingWork
 
-    if (line.isShown) {
+    if (line.isShown || activity.isShown) {
         ThreadStatusLine(
             line = line, isStopping = isStopping, canStop = canOperateThread,
             onOpen = { isOpen = true },
@@ -91,6 +111,9 @@ internal fun ThreadStatusLineSlot(
                     ThreadLineStop.NONE -> Unit
                 }
             },
+            activity = activity,
+            onEmergencyStop = live?.onEmergencyStop ?: {},
+            onForceStop = onForceStop,
         )
     }
     if (isOpen) {
@@ -103,6 +126,7 @@ internal fun ThreadStatusLineSlot(
             onStopTask = operations::stopBackgroundWork,
             onOpenAgent = threadAgentOpener(navigator, ref) { isOpen = false },
             onOpenBackground = threadBackgroundOpener(navigator, ref) { isOpen = false },
+            activity = { if (live != null) ThreadLiveActivitySections(live, canOperateThread, onLeave = { isOpen = false }) },
         )
     }
     if (asksToClear) {
@@ -114,13 +138,26 @@ internal fun ThreadStatusLineSlot(
     }
 }
 
-/** 48 dp high and 8 dp above what follows. The line is one button, and Stop another one. */
+/**
+ * 48 dp high and 8 dp above what follows. The pill is one button that opens the sheet. At its end: Force stop while a run ignores
+ * Stop, the one-tap Emergency stop while the agent uses the computer, and otherwise Stop for the agents and background work.
+ */
 @Composable
-internal fun ThreadStatusLine(line: ThreadStatusLineState, isStopping: Boolean, canStop: Boolean, onOpen: () -> Unit, onStop: () -> Unit) {
+internal fun ThreadStatusLine(
+    line: ThreadStatusLineState,
+    isStopping: Boolean,
+    canStop: Boolean,
+    onOpen: () -> Unit,
+    onStop: () -> Unit,
+    activity: ThreadLiveActivity = ThreadLiveActivity(),
+    onEmergencyStop: () -> Unit = {},
+    onForceStop: () -> Unit = {},
+) {
     val colors = GoatTheme.colors
     val resources = LocalContext.current.resources
-    val texts = remember(line, resources) { line.texts(resources) }
-    val opens = stringResource(R.string.b26_line_open)
+    val texts = remember(line, activity, resources) { threadPillTexts(line, activity, resources) }
+    val opens = stringResource(if (activity.isShown) R.string.b40_pill_open else R.string.b26_line_open)
+    val computerUse = activity.computerUse
     Surface(
         shape = RoundedCornerShape(GoatRadius.Card), color = colors.card, border = BorderStroke(GoatLayout.BorderWidth, colors.border),
         modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp).fillMaxWidth().testTag("thread_status_line"),
@@ -134,33 +171,73 @@ internal fun ThreadStatusLine(line: ThreadStatusLineState, isStopping: Boolean, 
                     .padding(start = 12.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                ThreadBannerIcon(
-                    when {
-                        line.goal != null -> Icons.Outlined.TrackChanges
-                        line.work.activeAgents.isNotEmpty() || line.work.background.any { it.isSubagent } -> Icons.Outlined.People
-                        else -> Icons.Outlined.Terminal
-                    },
-                )
+                when {
+                    activity.forceStop != ThreadForceStop.NONE -> ThreadBannerIcon(Icons.Outlined.ErrorOutline, colors.danger)
+                    computerUse is ThreadComputerUse.Active -> ThreadBannerIcon(Icons.Rounded.Computer)
+                    computerUse == ThreadComputerUse.Stopped -> ThreadBannerIcon(Icons.Rounded.Block)
+                    line.isShown -> ThreadBannerIcon(
+                        when {
+                            line.goal != null -> Icons.Outlined.TrackChanges
+                            line.work.activeAgents.isNotEmpty() || line.work.background.any { it.isSubagent } -> Icons.Outlined.People
+                            else -> Icons.Outlined.Terminal
+                        },
+                    )
+                    activity.browserTabs.isNotEmpty() -> ThreadBannerIcon(Icons.Rounded.Public)
+                    else -> ThreadBannerIcon(Icons.Rounded.Smartphone)
+                }
                 LineText(texts, Modifier.weight(1f))
             }
-            val stop = line.work.stop
-            if (stop != ThreadLineStop.NONE) {
-                val label = stringResource(stop.description)
-                Box(
-                    modifier = Modifier.sizeIn(minWidth = GoatLayout.MinTouchTarget, minHeight = GoatLayout.MinTouchTarget)
-                        .clickable(enabled = canStop && !isStopping, role = Role.Button, onClick = onStop)
-                        .semantics { contentDescription = label }.padding(horizontal = 8.dp).testTag("thread_status_line_stop"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        stringResource(if (isStopping) R.string.b26_line_stopping else R.string.b26_line_stop),
-                        style = PendingNoteStyle.copy(fontWeight = FontWeight.Medium),
-                        color = if (canStop && !isStopping) colors.foreground else colors.foregroundTertiary, maxLines = 1,
-                    )
-                }
+            if (activity.forceStop != ThreadForceStop.NONE) {
+                val forcing = activity.forceStop == ThreadForceStop.STOPPING
+                PillAction(
+                    label = stringResource(if (forcing) R.string.b40_pill_force_stopping else R.string.b40_pill_force_stop),
+                    enabled = canStop && !forcing, danger = true, tag = "thread_status_line_force_stop", onClick = onForceStop,
+                )
+            }
+            if (computerUse is ThreadComputerUse.Active) {
+                PillAction(
+                    label = automationStopLabel(computerUse.isStopping).resolve(),
+                    description = stringResource(R.string.w11f_remote_emergency_stop),
+                    enabled = canStop && !computerUse.isStopping, danger = true, showsStopMark = !computerUse.isStopping,
+                    tag = "thread_status_line_emergency_stop", onClick = onEmergencyStop,
+                )
+            } else if (activity.forceStop == ThreadForceStop.NONE && line.work.stop != ThreadLineStop.NONE) {
+                PillAction(
+                    label = stringResource(if (isStopping) R.string.b26_line_stopping else R.string.b26_line_stop),
+                    description = stringResource(line.work.stop.description),
+                    enabled = canStop && !isStopping, danger = false, tag = "thread_status_line_stop", onClick = onStop,
+                )
             }
             Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.foregroundTertiary, modifier = Modifier.padding(end = 10.dp).size(16.dp))
         }
+    }
+}
+
+/** A text button at the pill's end, 48 dp at least. [danger] is for what stops something at once. */
+@Composable
+private fun PillAction(
+    label: String,
+    enabled: Boolean,
+    danger: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+    description: String = label,
+    showsStopMark: Boolean = false,
+) {
+    val colors = GoatTheme.colors
+    val tint = when {
+        !enabled -> colors.foregroundTertiary
+        danger -> colors.danger
+        else -> colors.foreground
+    }
+    Row(
+        modifier = Modifier.sizeIn(minWidth = GoatLayout.MinTouchTarget, minHeight = GoatLayout.MinTouchTarget)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description }.padding(horizontal = 8.dp).testTag(tag),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+    ) {
+        if (showsStopMark) Icon(Icons.Rounded.Stop, contentDescription = null, tint = tint, modifier = Modifier.size(12.dp))
+        Text(label, style = PendingNoteStyle.copy(fontWeight = FontWeight.Medium), color = tint, maxLines = 1)
     }
 }
 
