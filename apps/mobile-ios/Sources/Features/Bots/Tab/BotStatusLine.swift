@@ -100,7 +100,7 @@ public struct BotStatusLine: Sendable, Equatable {
         let stripped = trimmed
             .trimmingCharacters(in: CharacterSet(charactersIn: "`\"'()*[]<>_.-—–!…。 \t\r\n"))
         guard !stripped.isEmpty else { return true }
-        if MobileWireFeedBridge.isNoReplySuppressed(stripped, bot: true) { return true }
+        if stripped.uppercased() != "NO_REPORT", MobileWireFeedBridge.isNoReplySuppressed(stripped, bot: true) { return true }
         let upper = stripped.uppercased()
         return upper == "NO_REPLY" || upper == "NOTHING_TO_DO" || upper == "SILENT"
     }

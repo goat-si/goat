@@ -29,7 +29,7 @@ extension GoatBotPageProjection {
 
     #if !canImport(GoatClientCore)
     private static let standaloneRoleHeaders: Set<String> = ["user", "assistant", "model", "system"]
-    private static let noReplyFirstLineRegex = try? NSRegularExpression(pattern: #"^[\s`"'()*\[\]<>*_.\-—–]*(?:NO_REPLY|HEARTBEAT_OK|NO_REPORT)[\s`"'()*\[\]<>*_.!…\-—–。]*$"#)
+    private static let noReplyFirstLineRegex = try? NSRegularExpression(pattern: #"^[\s`"'()*\[\]<>*_.\-—–]*(?:NO_REPLY|HEARTBEAT_OK)[\s`"'()*\[\]<>*_.!…\-—–。]*$"#)
     private static let silentFirstLineRegex = try? NSRegularExpression(pattern: #"^[\s`"'()*]*\[SILENT\](?:\s|$)"#)
     private static let internalTailLineRegex = try? NSRegularExpression(
         pattern: #"^(?:(?:user|assistant|model|system)$|<USER_REQUEST\b|</USER_REQUEST>|<ADDITIONAL_METADATA\b|</ADDITIONAL_METADATA>|<remote_reports\b|</remote_reports>|\[GOAT watchdog:|\[GOAT work ledger:|\[GOAT work queue\]|\[GOAT runtime note:|\[GOAT: (?:the agent in GOAT thread|this message came through GOAT's tools))"#,
@@ -208,7 +208,7 @@ extension GoatBotPageProjection {
         let firstLine = splitIdx.map { String(normalized[..<$0]) } ?? normalized
         let rest = splitIdx.map { String(normalized[normalized.index(after: $0)...]) } ?? ""
         if matchesRegex(silentFirstLineRegex, in: firstLine) && (splitIdx == nil || rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isInternalTailAfterNoReply(rest)) { return true }
-        if matchesRegex(noReplyFirstLineRegex, in: firstLine) && isInternalTailAfterNoReply(rest) { return true }
+        if (MobileWireFeedBridge.isNoReplySuppressed(firstLine, bot: true) || matchesRegex(noReplyFirstLineRegex, in: firstLine)) && isInternalTailAfterNoReply(rest) { return true }
         let sanitized = sanitizeBotReplyText(trimmed)
         if sanitized.isEmpty { return true }
         if sanitized != trimmed {

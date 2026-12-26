@@ -119,13 +119,20 @@ fn normalize_no_reply_core(text: &str) -> String {
         .join(" ")
 }
 
-pub(crate) fn is_bot_heartbeat(text: &str) -> bool {
+/// Keep the bot-only additions out of generic coding-thread messages.
+pub(crate) fn is_bot_only_control(text: &str) -> bool {
+    let plain = goat2_contracts::inline_marks::strip_inline_marks(text);
+    if matches!(plain, std::borrow::Cow::Owned(_)) && is_whole_placeholder(&plain) {
+        return true;
+    }
     let inner = unwrap_whole_code_marker(text.trim());
-    inner
-        .trim_matches(|c: char| {
-            c.is_whitespace() || NO_REPLY_WRAPPING.contains(&c) || MARKER_QUOTES.contains(&c)
-        })
-        .eq_ignore_ascii_case(HEARTBEAT)
+    let bare = inner.trim_matches(|c: char| {
+        c.is_whitespace() || NO_REPLY_WRAPPING.contains(&c) || MARKER_QUOTES.contains(&c)
+    });
+    bare.eq_ignore_ascii_case(HEARTBEAT)
+        || (inner.contains(['`', '~', '*'])
+            && is_exact_silent_marker(bare)
+            && !is_exact_silent_marker(unquote_marker(inner)))
 }
 
 fn is_whole_placeholder(text: &str) -> bool {
@@ -315,7 +322,8 @@ fn could_be_marker_then_echo_prefix(buf: &str) -> bool {
 /// `crates/goat2-thread-store/src/fold/silence.rs` (`is_no_reply_placeholder`).
 pub fn is_no_reply_suppressed(text: &str) -> bool {
     let cleaned = goat2_contracts::leaf_directives::strip_leaf_directives(text, false);
-    let text = cleaned.as_ref();
+    let displayed = goat2_contracts::inline_marks::strip_inline_marks(&cleaned);
+    let text = displayed.as_ref();
     is_whole_placeholder(text)
         || first_unit_and_rest(text).is_some_and(|(first, rest)| {
             is_whole_placeholder(first) && classify_turn_echo(rest, false) == TurnEcho::Internal
@@ -327,7 +335,8 @@ pub fn is_no_reply_suppressed(text: &str) -> bool {
 /// Matches `packages/goat2-client/src/botNotifyDedup.ts` (`couldBeBotNoReplyPlaceholderPrefix`).
 pub fn could_be_no_reply_suppressed_prefix(text: &str) -> bool {
     let cleaned = goat2_contracts::leaf_directives::strip_leaf_directives(text, true);
-    let text = cleaned.as_ref();
+    let displayed = goat2_contracts::inline_marks::strip_inline_marks_streaming(&cleaned);
+    let text = displayed.as_ref();
     if is_no_reply_suppressed(text) || could_be_marker_then_echo_prefix(text) {
         return true;
     }
@@ -383,7 +392,8 @@ pub fn join_assistant_turn_segments(segments: &[String]) -> String {
     let mut out = String::new();
     for segment in segments {
         let trimmed = segment.trim();
-        if trimmed.is_empty() || (is_no_reply_suppressed(trimmed) && !is_bot_heartbeat(trimmed)) {
+        if trimmed.is_empty() || (is_no_reply_suppressed(trimmed) && !is_bot_only_control(trimmed))
+        {
             continue;
         }
         if !out.is_empty() {

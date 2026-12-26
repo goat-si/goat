@@ -156,7 +156,7 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         const compact = frame.compactWindow === true;
         const replay = fresh ? fakeFreshTail(t.lines, Math.max(1, frame.maxTurns ?? (compact ? 3 : 10)), Math.min(REPLAY_MAX_BYTES, Math.max(4096, frame.maxBytes ?? (compact ? 128 * 1024 : REPLAY_MAX_BYTES))), compact) : t.lines.filter((line) => line.seq > after);
         // As the real host (replay_fold.rs): a fresh replay asked to fold leaves out settled turns' work (fakeFold.ts).
-        const folded = fresh && frame.foldSettledTurns === true ? fakeFoldSettledTurns(replay) : null;
+        const folded = fresh && frame.foldSettledTurns === true ? fakeFoldSettledTurns(replay, t.card.kind === "bot") : null;
         for (const l of folded?.lines ?? replay) this.emit({ type: "thread_event", subId: frame.subId, threadId: frame.threadId, line: l, ...relayed } as HostFrame);
         const inherited = frame.includeInherited && fresh
           ? replay[0]?.seq === 1 ? this.inheritedHistory(frame.threadId) : t.card.forkedFrom ? { status: "pending" as const, segments: [] } : undefined

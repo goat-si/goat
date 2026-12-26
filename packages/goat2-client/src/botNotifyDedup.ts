@@ -5,6 +5,7 @@
 // share identical logic without going through the web surfaces barrel.
 import type { LogLine, ThreadCard } from "@goat2/contracts-rs";
 import { stripLeafDirectives } from "./leafDirectives.ts";
+import { stripInlineMarks } from "./shared/inlineMarkText.ts";
 import { utf8ByteLength } from "./utf8.ts";
 
 export const USER_REQUEST_MESSAGE_ID_PREFIX = "req:";
@@ -466,7 +467,7 @@ function firstUnitAndRest(text: string): readonly [string, string] | null {
  * both run the shared vectors in botNotifyDedup.parity.json.
  */
 export function isBotNoReplyPlaceholder(raw: string): boolean {
-  const text = stripLeafDirectives(raw);
+  const text = stripInlineMarks(stripLeafDirectives(raw));
   if (isWholeNoReplyPlaceholder(text)) return true;
   const split = firstUnitAndRest(text);
   return split !== null && isWholeNoReplyPlaceholder(split[0]) && classifyTurnEcho(split[1], false) === "internal";
@@ -610,7 +611,7 @@ function couldBeCodeWrappedNoReplyPrefix(text: string): boolean {
  * Host twin: goat2-host-kit `push::silence::could_be_no_reply_placeholder_prefix`.
  */
 export function couldBeBotNoReplyPlaceholderPrefix(raw: string): boolean {
-  const text = stripLeafDirectives(raw, true);
+  const text = stripInlineMarks(stripLeafDirectives(raw, true), true);
   if (isBotNoReplyPlaceholder(text) || couldBeMarkerThenEchoPrefix(text)) return true;
   if (utf8ByteLength(text, BOT_NO_REPLY_HOLD_MAX_BYTES) > BOT_NO_REPLY_HOLD_MAX_BYTES) return false;
   return (

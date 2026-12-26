@@ -318,6 +318,8 @@ class Beta23BotsVoiceTest {
                 JSONObject().put("seq", 1).put("type", "run.started").put("runId", "r"),
                 JSONObject().put("seq", 2).put("type", "user.notified").put("runId", "r")
                     .put("kind", "result").put("source", "session").put("text", "`NO_REPLY`"),
+                JSONObject().put("seq", 3).put("type", "user.notified").put("runId", "r")
+                    .put("kind", "result").put("source", "session").put("text", ":mark[NO_REPLY]{rank=1}"),
             ))
             assertFalse(runs.isLiveRunAnswered(thread))
         } finally {
@@ -330,7 +332,8 @@ class Beta23BotsVoiceTest {
     @Test
     fun ux02_aSilentTurnFallsBackToThePurpose() {
         assertFalse(si.goat.mobile.core.rpc.Beta18NoReplySuppression.isSuppressedSettledAssistant("HEARTBEAT_OK"))
-        val silent = listOf("HEARTBEAT_OK", "**HEARTBEAT_OK**", "(`HEARTBEAT_OK`)", "- `NO_REPLY`", "- `NO_REPORT`", "`NO_REPORT`", "NO_REPLY", "no_reply", "`NO_REPLY`", "**NO_REPLY**", "\"NO_REPLY\".", "[SILENT]", "[SILENT] nothing new", "NOTHING_TO_DO",
+        assertEquals("(NO_REPORT)", botStatusLine(bot("(NO_REPORT)"), "Studio", 0L).subtitle)
+        val silent = listOf(":mark[NO_REPLY]{rank=1}", "HEARTBEAT_OK", "**HEARTBEAT_OK**", "(`HEARTBEAT_OK`)", "- `NO_REPLY`", "- `NO_REPORT`", "`NO_REPORT`", "NO_REPLY", "no_reply", "`NO_REPLY`", "**NO_REPLY**", "\"NO_REPLY\".", "[SILENT]", "[SILENT] nothing new", "NOTHING_TO_DO",
             "```\nNO_REPLY\n```", "- NO_REPLY", "No response needed.")
         for (answer in silent) {
             assertEquals(answer, "Watches CI", botStatusLine(bot(answer), "Studio", 0L).subtitle)

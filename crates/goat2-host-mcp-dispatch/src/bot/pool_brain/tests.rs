@@ -1202,9 +1202,11 @@ async fn the_main_bot_replies_only_under_the_fence_the_record_confirms() {
     )
     .await
     .unwrap();
-    let silent = host.mcp().user_send(&caller, send("**NO_REPLY**")).await;
-    assert!(matches!(silent, crate::api::SurfaceResult::Error { .. }));
-    assert!(!sent_texts().contains(&"**NO_REPLY**".to_owned()));
+    for control in ["**NO_REPLY**", ":mark[NO_REPLY]{rank=1}"] {
+        let silent = host.mcp().user_send(&caller, send(control)).await;
+        assert!(matches!(silent, crate::api::SurfaceResult::Error { .. }));
+        assert!(!sent_texts().contains(&control.to_owned()));
+    }
     let ok = host.mcp().user_send(&caller, send("fenced")).await;
     let text = serde_json::to_string(&ok).unwrap();
     assert!(text.contains("\"sent\":true"), "{text}");

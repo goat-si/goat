@@ -2,6 +2,7 @@ package si.goat.mobile.core.rpc
 
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.core.ffi.DirectHostRpcUniFfi
 import si.goat.mobile.core.ffi.DirectMobileWireUniFfi
 import si.goat.mobile.core.ffi.DirectWave19RoutingAndDeliveryUniFfi
@@ -225,9 +226,14 @@ internal object MobileWireFfi {
         return t.isEmpty() || t == "assistant_text"
     }
 
-    fun isNoReplySuppressed(text: String, bot: Boolean = false): Boolean {
+    fun isNoReplySuppressed(raw: String, bot: Boolean = false): Boolean {
+        val text = if (bot) InlineMarkScanner.strip(LeafDirectives.strip(raw, streaming = false)) else raw
         // Unlike generic no-answer placeholders, heartbeats belong only to bot conversations.
-        if (text.trim { it.isWhitespace() || it in NO_REPLY_WRAPPING }.equals("HEARTBEAT_OK", ignoreCase = true)) return bot
+        val bare = text.trim { it.isWhitespace() || it in NO_REPLY_WRAPPING }
+        if (bare.equals("HEARTBEAT_OK", ignoreCase = true)) return bot
+        if (bare.equals("NO_REPORT", ignoreCase = true) && !text.trim { it.isWhitespace() || it in "`~*_'\"“”‘’.!…。>" }.equals(bare, ignoreCase = true)) {
+            return bot && text.any { it in "`~*" }
+        }
         testAdapter?.isNoReplySuppressed(text)?.let { return it }
         DirectMobileWireUniFfi.isNoReplySuppressed(text)?.let { return it }
         val t = text.trim()

@@ -622,7 +622,8 @@ fn unquote_marker(text: &str) -> &str {
 /// `packages/goat2-client/src/botNotifyDedup.parity.json`.
 pub fn is_no_reply_placeholder(text: &str) -> bool {
     let cleaned = goat2_contracts::leaf_directives::strip_leaf_directives(text, false);
-    let text = cleaned.as_ref();
+    let displayed = goat2_contracts::inline_marks::strip_inline_marks(&cleaned);
+    let text = displayed.as_ref();
     is_whole_placeholder(text)
         || first_unit_and_rest(text)
             .is_some_and(|(first, rest)| is_whole_placeholder(first) && starts_with_turn_echo(rest))
@@ -805,7 +806,8 @@ fn could_be_no_reply_phrase_prefix(buf: &str) -> bool {
 /// Client twin: `@goat2/client` `couldBeBotNoReplyPlaceholderPrefix`.
 pub fn could_be_no_reply_placeholder_prefix(buf: &str) -> bool {
     let cleaned = goat2_contracts::leaf_directives::strip_leaf_directives(buf, true);
-    let buf = cleaned.as_ref();
+    let displayed = goat2_contracts::inline_marks::strip_inline_marks_streaming(&cleaned);
+    let buf = displayed.as_ref();
     if is_no_reply_placeholder(buf) || could_be_marker_then_echo_prefix(buf) {
         return true;
     }

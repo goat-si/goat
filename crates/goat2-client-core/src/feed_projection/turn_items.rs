@@ -276,7 +276,7 @@ pub enum ProjectedTurnItem {
 pub fn is_placeholder_reply(text: &str) -> bool {
     let trimmed = js_trim(text);
     (crate::mobile_ui_contracts::is_no_reply_suppressed(trimmed)
-        && !crate::mobile_ui_contracts::is_bot_heartbeat(trimmed))
+        && !crate::mobile_ui_contracts::is_bot_only_control(trimmed))
         || trimmed.eq_ignore_ascii_case("[SILENT]")
 }
 

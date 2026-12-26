@@ -5,6 +5,7 @@
 // open or answered was about (#6048, #6296); thread_caught_up.foldedTurns names each omitted range. One difference:
 // demo logs carry no checkpoint lines, so a turn counts as settled once its own run.finished arrives (the real host
 // also waits for the checkpoint it writes right after).
+import { isBotNoReplyPlaceholder } from "@goat2/client/bot-notify-dedup";
 import type { FoldedTurnDigest, LogLine } from "@goat2/contracts-rs";
 import { isSubstantiveAssistantReplyText } from "@goat2/shared/assistantReplyText";
 import { encodedBytes } from "./helpers.ts";
@@ -37,7 +38,7 @@ function questionKeepsContext(lines: readonly LogLine[]): (runId: string, itemId
 }
 
 /** The replay with settled turns folded, and one digest per turn that omitted lines. */
-export function fakeFoldSettledTurns(lines: readonly LogLine[]): { readonly lines: LogLine[]; readonly foldedTurns: FoldedTurnDigest[] } {
+export function fakeFoldSettledTurns(lines: readonly LogLine[], bot = false): { readonly lines: LogLine[]; readonly foldedTurns: FoldedTurnDigest[] } {
   const starts = lines.flatMap((line, index) => (line.type === "run.started" ? [{ index, runId: line.runId }] : []));
   const keepsContext = questionKeepsContext(lines);
   const omit = new Set<number>();
@@ -64,6 +65,14 @@ export function fakeFoldSettledTurns(lines: readonly LogLine[]): { readonly line
     // turn is never left without its message.
     if (last && ((last.line.item as AnswerItem).phase !== "commentary" || keep.size === 0)) {
       keep.add(last.index);
+      // A bot's closing control is hidden. Keep the actual answer even when it was short.
+      if (bot && isBotNoReplyPlaceholder((last.line.item as AnswerItem).text ?? "")) {
+        const before = answers.slice(0, -1).findLast(({ line }) => {
+          const { phase, text } = line.item as AnswerItem;
+          return (phase == null || phase === "final_answer") && text?.trim() && !isBotNoReplyPlaceholder(text);
+        });
+        if (before) keep.add(before.index);
+      }
       if (isThin(last.line.item as AnswerItem)) {
         const before = answers.slice(0, -1).findLast(({ line }) => (line.item as AnswerItem).phase !== "commentary" && !isThin(line.item as AnswerItem));
         if (before) keep.add(before.index);

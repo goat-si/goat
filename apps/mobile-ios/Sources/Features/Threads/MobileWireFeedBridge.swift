@@ -85,7 +85,12 @@ struct WireHistoryBackfillApplyResult: Sendable, Equatable {
 /// Thin Swift facade over Rust `R-17C` (`wire_project_thread_page_json`), `LANE-RS-9`
 /// (`wire_classify_log_line`, `wire_project_thread_caught_up_json`), and `LANE-RS-8` feed rules.
 enum MobileWireFeedBridge {
-    static func isNoReplySuppressed(_ text: String, bot: Bool = false) -> Bool {
+    static func isNoReplySuppressed(_ raw: String, bot: Bool = false) -> Bool {
+        #if canImport(GoatClientCore)
+        let text = raw
+        #else
+        let text = bot ? InlineMarkScanner.strip(ThreadLeafDirectives.strip(raw, streaming: false)) : raw
+        #endif
         // A coding thread may be asked to print a literal heartbeat.
         if text.localizedCaseInsensitiveContains("HEARTBEAT_OK") {
             let bare = text.trimmingCharacters(in: CharacterSet(charactersIn: "`\"'()*[]<>_.-—–!…。~“”‘’ \t\r\n"))

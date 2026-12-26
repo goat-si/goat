@@ -715,8 +715,8 @@ pub fn is_suppressed_assistant_message(text: &str, streaming: bool) -> bool {
         return true;
     }
     let text = &*shown;
-    // This entry point also serves ordinary coding threads. Only a bot consumes heartbeats.
-    if crate::mobile_ui_contracts::is_bot_heartbeat(text) {
+    // This entry point also serves ordinary coding threads. Only a bot consumes heartbeats and nested control markup.
+    if crate::mobile_ui_contracts::is_bot_only_control(text) {
         return false;
     }
     let start = no_reply_echo_answer_start(text);

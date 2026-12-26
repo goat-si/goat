@@ -388,7 +388,12 @@ fn a_run_a_person_joined_and_a_routine_shares_rings_once() {
 #[test]
 fn silent_bot_notices_and_routines_never_ring() {
     let bot = card("bot");
-    for text in ["NO_REPLY", " `HEARTBEAT_OK` ", "**NO_REPLY**"] {
+    for text in [
+        ":mark[NO_REPLY]{rank=1}",
+        "NO_REPLY",
+        " `HEARTBEAT_OK` ",
+        "**NO_REPLY**",
+    ] {
         let rang = Rang::default();
         let bell = Doorbell::recording_previews(rang.clone());
         let notice = line(

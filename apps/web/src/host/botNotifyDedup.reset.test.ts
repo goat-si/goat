@@ -173,7 +173,7 @@ describe("bot result watermark: per-result seq ranges in the carried seed", () =
   });
 });
 
-it.each([" `NO_REPLY` ", 'NO_REPLY\n::browser-complete{title="Done"}'])("the silent session notice %s leaves the next answer visible", (text) => {
+it.each([":mark[NO_REPLY]{rank=1}", " `NO_REPLY` ", 'NO_REPLY\n::browser-complete{title="Done"}'])("the silent session notice %s leaves the next answer visible", (text) => {
   const lines = head.map((l) => l.type === "user.notified" ? { ...l, text } : l);
   expect(botDeliveredResultAt(lines)).toBeNull();
   expect(botAnswers([...lines, ...replay]).map((answer) => answer.text)).toEqual(["전송했습니다."]);

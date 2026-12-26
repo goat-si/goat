@@ -218,6 +218,7 @@ fn bot_no_reply_stream_hold_handles_chunks_divergence_short_replies_and_long_sil
 fn bot_controls_with_directives_and_mixed_wrappers_stay_silent() {
     for text in [
         "NO_REPLY\n::browser-complete{title=\"Done\"}",
+        ":mark[NO_REPLY]{rank=1}",
         "- `NO_REPLY`",
         "(`HEARTBEAT_OK`)",
     ] {
