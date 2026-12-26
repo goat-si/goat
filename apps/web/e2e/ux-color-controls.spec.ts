@@ -21,7 +21,7 @@ for (const theme of ["light", "dark"] as const) {
       await page.setViewportSize({ width, height: 900 });
       await page.emulateMedia({ colorScheme: theme });
       await page.goto("/?fake=1&demo=lan-off");
-      await page.getByRole("button", { name: /Computers,.*Open Machines settings/ }).click();
+      await page.locator("[data-bot-home-dock]").getByRole("button", { name: "This computer, 1 of 1 online. Open Machines settings", exact: true }).click();
       const section = page.locator('[data-settings-page="machines"]');
       // Under ~900 px Settings drills down (UX audit R4/R10): the machine list comes first, then the picked machine.
       if (width < 900) await section.getByRole("button", { name: /This device/ }).click();

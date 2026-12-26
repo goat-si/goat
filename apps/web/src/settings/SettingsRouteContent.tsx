@@ -8,6 +8,7 @@ import "../i18n/groups/devices.ts";
 import "../i18n/groups/help.ts";
 import { Suspense, createElement, lazy, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
+import { BotHomeComputerSummary } from "../bot-home/BotHomeOwner.tsx";
 import { TopBarTitle } from "../shell/TopBar.tsx";
 import type { BotRowData } from "../host/store.ts";
 import type { ThreadCard } from "../host/wire.ts";
@@ -489,6 +490,9 @@ export function SettingsRouteContent({
           }}
         />
       );
+      if (ui.returnTo && !resolvedSearch.machineId && !activeSubpage) {
+        page = <><BotHomeComputerSummary />{page}</>;
+      }
       break;
     }
     case SETTINGS_DEVICES_PATH:
