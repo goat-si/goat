@@ -102,8 +102,10 @@ pub(super) struct Wake {
 }
 
 pub(super) struct State {
-    /// The mode Muse confirmed.
+    /// The mode Muse last confirmed.
     pub(super) runtime_mode: RuntimeMode,
+    /// A mode change went out and Muse has not confirmed it: either mode may be in effect.
+    pub(super) mode_unconfirmed: bool,
     /// Moves when a `set_config` begins and when it ends. A start that overlaps one cannot tell whose settings
     /// are newer, so it is declined.
     pub(super) config_epoch: u64,
@@ -131,6 +133,7 @@ pub(super) struct State {
     pub(super) usage: ThreadUsage,
     pub(super) preamble: String,
     pub(super) preamble_sent: bool,
+    /// The model Muse last confirmed. Blank: unknown.
     pub(super) model: String,
     pub(super) delta_kinds: HashMap<String, &'static str>,
 }
@@ -139,6 +142,7 @@ impl State {
     pub(super) fn new(runtime_mode: RuntimeMode, model: String, preamble: String) -> Self {
         Self {
             runtime_mode,
+            mode_unconfirmed: false,
             config_epoch: 0,
             needs_new_process: false,
             background: BackgroundTasks::default(),

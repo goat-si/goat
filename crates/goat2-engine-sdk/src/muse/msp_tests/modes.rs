@@ -291,6 +291,79 @@ async fn a_continuation_that_overlaps_a_change_never_undoes_it() {
     handle.session.shutdown().await;
 }
 
+#[tokio::test]
+async fn an_abandoned_change_leaves_the_mode_and_model_to_be_set_again() {
+    let fixture = Fixture::new(json!({ "delayMs": {
+        "session/setApprovalMode": 300, "session/setModel": 300,
+    } }));
+    let handle = fixture.start(RuntimeMode::ApprovalRequired).await;
+    let abandon = async |settings: TurnSettings, method: &str| {
+        tokio::select! {
+            changed = handle.session.set_config(&settings) => panic!("too early: {changed:?}"),
+            () = wait_for(&fixture, method) => {}
+        }
+    };
+    abandon(settings(RuntimeMode::Auto), "session/setApprovalMode").await;
+    let mut other = settings(RuntimeMode::ApprovalRequired);
+    other.model_selection = model("muse-b");
+    abandon(other, "session/setModel").await;
+    // Muse applies both late. The thread's own settings still win.
+    start_turn(&handle, "go", RuntimeMode::ApprovalRequired).await;
+    assert_eq!(approval_modes(&fixture), ["onRequest", "promptUnmatched"]);
+    let models: Vec<_> = fixture
+        .frames("session/setModel")
+        .iter()
+        .map(|params| params["model"]["modelId"].clone())
+        .collect();
+    assert_eq!(models, ["muse-b", "muse-a"]);
+    handle.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_continuation_waiting_for_its_mode_can_be_stopped() {
+    let fixture = Fixture::new(json!({
+        "delayMs": { "session/setApprovalMode": 1500 },
+        "after": { "turn/start": [[completed(), frame("turn/started", json!({ "turnId": "wake" }))]] },
+    }));
+    let mut handle = fixture.start(RuntimeMode::Auto).await;
+    start_turn(&handle, "go", RuntimeMode::Auto).await;
+    let offered = until(&mut handle, |e| {
+        matches!(e, EngineEvent::ContinuationRequested { .. })
+    })
+    .await;
+    let Some(EngineEvent::ContinuationRequested { key, .. }) = offered.last() else {
+        unreachable!()
+    };
+    let strict = settings(RuntimeMode::ApprovalRequired);
+    let began = std::time::Instant::now();
+    let (resumed, ()) = tokio::join!(
+        handle.session.start_continuation(key, vec![], &strict),
+        async {
+            wait_for(&fixture, "session/setApprovalMode").await;
+            handle.session.interrupt("").await.unwrap();
+        }
+    );
+    assert!(
+        matches!(resumed, TurnStartResult::Declined { .. }),
+        "{resumed:?}"
+    );
+    assert!(
+        began.elapsed() < Duration::from_millis(1000),
+        "{:?}",
+        began.elapsed()
+    );
+    // The offer is still there.
+    let again = handle
+        .session
+        .start_continuation(key, vec![], &strict)
+        .await;
+    assert!(
+        matches!(again, TurnStartResult::Accepted { .. }),
+        "{again:?}"
+    );
+    handle.session.shutdown().await;
+}
+
 async fn wait_for(fixture: &Fixture, method: &str) {
     let seen = async {
         while fixture.frames(method).is_empty() {

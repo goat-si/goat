@@ -44,7 +44,8 @@ pub(super) async fn sync_mode(
     _config: &ConfigGuard<'_>,
 ) -> Result<(), ModeError> {
     let wanted = safe_mode(mode);
-    let current = {
+    let approval = approval_mode(&wanted);
+    let change = {
         let mut state = inner.lock();
         let crosses =
             (wanted == RuntimeMode::FullAccess) != (state.runtime_mode == RuntimeMode::FullAccess);
@@ -52,10 +53,12 @@ pub(super) async fn sync_mode(
         if crosses {
             return Err(ModeError::NeedsNewProcess);
         }
-        state.runtime_mode.clone()
+        let change = state.mode_unconfirmed || approval != approval_mode(&state.runtime_mode);
+        // Until Muse answers: a caller that stops waiting leaves the outcome open.
+        state.mode_unconfirmed = change;
+        change
     };
-    let approval = approval_mode(&wanted);
-    if approval != approval_mode(&current) {
+    if change {
         let mut params = Map::new();
         params.insert("mode".into(), json!(approval));
         let answer = inner
@@ -71,7 +74,9 @@ pub(super) async fn sync_mode(
             )));
         }
     }
-    inner.lock().runtime_mode = wanted;
+    let mut state = inner.lock();
+    state.runtime_mode = wanted;
+    state.mode_unconfirmed = false;
     Ok(())
 }
 
@@ -81,8 +86,13 @@ pub(super) async fn sync_model(
     selection: &ModelSelection,
     _config: &ConfigGuard<'_>,
 ) -> Result<(), MspError> {
-    if inner.lock().model == selection.model {
-        return Ok(());
+    {
+        let mut state = inner.lock();
+        if state.model == selection.model {
+            return Ok(());
+        }
+        // Unknown until Muse answers.
+        state.model.clear();
     }
     let mut params = Map::new();
     params.insert(

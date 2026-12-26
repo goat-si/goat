@@ -121,12 +121,7 @@ pub(super) async fn start_turn(
         if settings.model_selection.instance_id.as_str() != inner.config.model_instance_id {
             return declined("Model selection belongs to another Muse instance");
         }
-        state.starting = true;
-        state.start_stopped = false;
-        // A fresh write cancel for this start (the previous one may be cancelled).
-        if let Ok(mut cancel) = inner.start_cancel.lock() {
-            *cancel = Arc::new(WriteCancel::new());
-        }
+        begin_start(inner, &mut state);
         (state.preamble.clone(), state.config_epoch)
     };
     let result = if compact::is_compact_command(&inputs) {
@@ -134,10 +129,48 @@ pub(super) async fn start_turn(
     } else {
         admit(inner, &inputs, settings, gate, preamble, epoch).await
     };
-    let mut state = inner.lock();
+    end_start(&mut inner.lock());
+    result
+}
+
+/// From here an unnamed interrupt stops this start.
+fn begin_start(inner: &Inner, state: &mut State) {
+    state.starting = true;
+    state.start_stopped = false;
+    // A fresh write cancel for this start (the previous one may be cancelled).
+    if let Ok(mut cancel) = inner.start_cancel.lock() {
+        *cancel = Arc::new(WriteCancel::new());
+    }
+}
+
+fn end_start(state: &mut State) {
     state.starting = false;
     state.start_stopped = false;
-    result
+}
+
+/// The settings, held for this start and brought to `settings`' mode. Declined when it was stopped while it
+/// waited, or when another change overlapped it.
+async fn hold_settings<'a>(
+    inner: &'a Arc<Inner>,
+    settings: &TurnSettings,
+    epoch: u64,
+) -> Result<ConfigGuard<'a>, TurnStartResult> {
+    let cancel = start_cancel(inner);
+    let config = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Err(declined(STOPPED_EARLY)),
+        config = inner.config_lock.lock() => config,
+    };
+    if inner.lock().config_epoch != epoch {
+        return Err(declined(SETTINGS_CHANGED));
+    }
+    // A stop leaves the change unconfirmed, and the next start sends its own mode.
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Err(declined(STOPPED_EARLY)),
+        applied = apply_mode(inner, settings, &config) => applied?,
+    }
+    Ok(config)
 }
 
 /// The body of `startTurn` between `starting = true` and `finally`.
@@ -157,18 +190,10 @@ async fn admit(
         return declined("Muse host is closed");
     }
     // The turn never runs in a looser mode than the thread's.
-    let cancel = start_cancel(inner);
-    let config = tokio::select! {
-        biased;
-        () = cancel.cancelled() => return declined(STOPPED_EARLY),
-        config = inner.config_lock.lock() => config,
+    let config = match hold_settings(inner, settings, epoch).await {
+        Ok(config) => config,
+        Err(refused) => return refused,
     };
-    if inner.lock().config_epoch != epoch {
-        return declined(SETTINGS_CHANGED);
-    }
-    if let Err(refused) = apply_mode(inner, settings, &config).await {
-        return refused;
-    }
     if let Err(error) = sync_model(inner, &settings.model_selection, &config).await {
         return admission_failed(inner, &error, false);
     }
@@ -370,27 +395,31 @@ pub(super) async fn start_continuation(
         state.wake.as_ref().is_some_and(|wake| wake.offer == key)
             && !state.closed
             && state.active.is_none()
-            && !state.starting
             && !state.uncertain
     };
     let epoch = {
-        let state = inner.lock();
-        if !available(&state) {
+        let mut state = inner.lock();
+        if !available(&state) || state.starting {
             return declined("Muse continuation is no longer available");
         }
+        if settings.model_selection.instance_id.as_str() != inner.config.model_instance_id {
+            return declined("Muse continuation settings do not match");
+        }
+        begin_start(inner, &mut state);
         state.config_epoch
     };
-    if settings.model_selection.instance_id.as_str() != inner.config.model_instance_id {
-        return declined("Muse continuation settings do not match");
-    }
-    let config = inner.config_lock.lock().await;
-    if inner.lock().config_epoch != epoch {
-        return declined(SETTINGS_CHANGED);
-    }
-    if let Err(refused) = apply_mode(inner, settings, &config).await {
-        return refused;
-    }
+    let config = hold_settings(inner, settings, epoch).await;
     let mut state = inner.lock();
+    let stopped = state.start_stopped;
+    end_start(&mut state);
+    // A refused offer stays held: the host may take it later.
+    let _config = match config {
+        Ok(config) => config,
+        Err(refused) => return refused,
+    };
+    if stopped {
+        return declined(STOPPED_EARLY);
+    }
     if !available(&state) {
         return declined("Muse continuation is no longer available");
     }
