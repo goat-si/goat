@@ -30,6 +30,21 @@ threads must stand at the very top of the Threads list, above Priority, as the w
 - Thread groups (`threadGroupsIndex`) stand after Pinned, the bots fold and Priority.
 - The Arrange threads sheet now lists settled pinned threads, because the list shows them in Pinned.
 - Pinned threads no longer take part in Priority holds, Mark all read or Clear read, as on web.
+- Review round 1 (Codex `gpt-6.1-terra`, high) found two P1s and two P2s, all handled in `2ee145c44c`:
+  - Running pinned bot coding work stays in Pinned while bot threads are listed (`showGoatBotThreads`). With bot threads
+    hidden (the default) it stays in the bots fold, because idle bot work is hidden from the list then and would
+    otherwise appear and vanish.
+  - Move up and Move down of a pinned row plan from the shown Pinned order across machines with `PinOrderKeys.plan`
+    (the Arrange sheet planner), keep the keys of hidden and snoozed pins reserved, and write keys with
+    `writePinOrderKey`. A move that would rewrite a pin this phone may only read is refused before anything is sent.
+    Unpinned rows keep `moveThread`.
+  - Page one keeps old pinned threads (`retainPageOneNeedsYouAndRunning`), and `ThreadsScreen` finds the bots fold
+    header by type for its scroll scope.
+- Review round 2 (same reviewer, high): PASS, no P0/P1. One P2 left to fix forward: a move that rewrites several keys
+  writes them one after another, so a failed later write leaves a partly changed order (`ThreadsRowActionsController.kt`,
+  pinned move branch). The Arrange sheet writes the same way today.
+- Delivery: this host's GitHub credential cannot push (HTTP 403), so the coordinator takes the branch as a git bundle
+  and pushes it from another machine (coordinator decision 2026-12-26).
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -42,6 +57,10 @@ threads must stand at the very top of the Threads list, above Priority, as the w
 - `./gradlew :app:testPreviewDebugUnitTest` with `si.goat.mobile.ui.features.threads.*`,
   `si.goat.mobile.features.threads.*`, `Beta23ThreadsTopCollapseParityTest`, `Beta24ThreadListInboxTest` and
   `Beta12FastSyncAndParityTest` on the fix: 29 classes, 202 tests, 0 failures, 2 skipped.
+- The same selection plus `Beta21ThreadListAndDecisionsTest`, `Beta21InboxDecisionsSearchUndoTest` and
+  `Beta16ThreadsListPerfTest` on `2ee145c44c`: 32 classes, 263 tests, 1 failure, 2 skipped. The failure is
+  `ThreadsKeyboardSelectionTest` line 74 (search open 100 ms after the shortcut, before any list logic). It passed in
+  the 202-test run and in 3 of 3 runs alone on `2ee145c44c`.
 - A wider run (`ui.features.threads.*`, `features.threads.*`, `Beta*` and two more classes, 3073 tests) on a loaded
   4-core host had 121 failures in 12 bots, voice, detail and pull-request classes plus four threads classes. The
   threads ones were the old order in three tests (updated) and a keyboard test timing out under load. The 12 other
