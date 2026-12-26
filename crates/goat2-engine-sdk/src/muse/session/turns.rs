@@ -107,7 +107,7 @@ pub(super) async fn start_turn(
     if let Some(reason) = unsupported_attachment(&inputs) {
         return TurnStartResult::Declined { reason };
     }
-    let (preamble, epoch) = {
+    let (preamble, epoch, starting) = {
         let mut state = inner.lock();
         if state.closed {
             return declined("Muse host is closed");
@@ -121,31 +121,60 @@ pub(super) async fn start_turn(
         if settings.model_selection.instance_id.as_str() != inner.config.model_instance_id {
             return declined("Model selection belongs to another Muse instance");
         }
-        begin_start(inner, &mut state);
-        (state.preamble.clone(), state.config_epoch)
+        let starting = Starting::begin(inner, &mut state);
+        (state.preamble.clone(), state.config_epoch, starting)
     };
     let result = if compact::is_compact_command(&inputs) {
         compact::start(inner, settings.run_id.clone()).await
     } else {
         admit(inner, &inputs, settings, gate, preamble, epoch).await
     };
-    end_start(&mut inner.lock());
+    starting.end(&mut inner.lock());
     result
 }
 
-/// From here an unnamed interrupt stops this start.
-fn begin_start(inner: &Inner, state: &mut State) {
-    state.starting = true;
-    state.start_stopped = false;
-    // A fresh write cancel for this start (the previous one may be cancelled).
-    if let Ok(mut cancel) = inner.start_cancel.lock() {
-        *cancel = Arc::new(WriteCancel::new());
+/// A start in flight: an unnamed interrupt stops it.
+struct Starting<'a> {
+    inner: &'a Arc<Inner>,
+    ended: bool,
+}
+
+impl<'a> Starting<'a> {
+    fn begin(inner: &'a Arc<Inner>, state: &mut State) -> Self {
+        state.starting = true;
+        state.start_stopped = false;
+        // A fresh write cancel for this start (the previous one may be cancelled).
+        if let Ok(mut cancel) = inner.start_cancel.lock() {
+            *cancel = Arc::new(WriteCancel::new());
+        }
+        Self {
+            inner,
+            ended: false,
+        }
+    }
+
+    fn end(mut self, state: &mut State) {
+        self.ended = true;
+        state.starting = false;
+        state.start_stopped = false;
     }
 }
 
-fn end_start(state: &mut State) {
-    state.starting = false;
-    state.start_stopped = false;
+/// The caller stopped waiting for the start: it is over, and a turn it already sent has an unknown outcome.
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        if self.ended {
+            return;
+        }
+        let mut state = self.inner.lock();
+        state.starting = false;
+        state.start_stopped = false;
+        if let Some(turn) = state.active.take_if(|turn| !turn.admitted) {
+            turn.finish();
+            // A compaction runs no prompt, so another one or a turn may follow.
+            state.uncertain |= !turn.compacting;
+        }
+    }
 }
 
 /// The settings, held for this start and brought to `settings`' mode. Declined when it was stopped while it
@@ -397,7 +426,7 @@ pub(super) async fn start_continuation(
             && state.active.is_none()
             && !state.uncertain
     };
-    let epoch = {
+    let (epoch, starting) = {
         let mut state = inner.lock();
         if !available(&state) || state.starting {
             return declined("Muse continuation is no longer available");
@@ -405,13 +434,13 @@ pub(super) async fn start_continuation(
         if settings.model_selection.instance_id.as_str() != inner.config.model_instance_id {
             return declined("Muse continuation settings do not match");
         }
-        begin_start(inner, &mut state);
-        state.config_epoch
+        let starting = Starting::begin(inner, &mut state);
+        (state.config_epoch, starting)
     };
     let config = hold_settings(inner, settings, epoch).await;
     let mut state = inner.lock();
     let stopped = state.start_stopped;
-    end_start(&mut state);
+    starting.end(&mut state);
     // A refused offer stays held: the host may take it later.
     let _config = match config {
         Ok(config) => config,

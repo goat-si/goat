@@ -230,3 +230,52 @@ async fn a_replaced_cli_makes_the_running_session_stale() {
     assert_eq!(handle.session.program_status(), ProgramStatus::Stale);
     handle.session.shutdown().await;
 }
+
+#[tokio::test]
+async fn an_abandoned_start_never_leaves_the_session_busy() {
+    let fixture =
+        Fixture::new(json!({ "delayMs": { "session/setModel": 200, "turn/start": 200 } }));
+    let handle = fixture.start(RuntimeMode::FullAccess).await;
+    let abandon = async |settings: TurnSettings, method: &str| {
+        let sent = async {
+            while fixture.frames(method).is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            started = handle.session.start_turn(input("go"), &settings) => panic!("too early: {started:?}"),
+            sent = tokio::time::timeout(WAIT, sent) => sent.unwrap(),
+        }
+        assert!(!handle.session.has_pending_background_work(), "{method}");
+    };
+    // Nothing of the turn went out yet: the next start runs.
+    let mut other = settings(RuntimeMode::FullAccess);
+    other.model_selection = model("muse-b");
+    abandon(other, "session/setModel").await;
+    start_turn(&handle, "go", RuntimeMode::FullAccess).await;
+    handle.session.shutdown().await;
+
+    // The turn went out: whether it runs is unknown, and it is never sent twice.
+    let handle = fixture.start(RuntimeMode::FullAccess).await;
+    let sent = fixture.frames("turn/start").len();
+    let same = settings(RuntimeMode::FullAccess);
+    let start = handle.session.start_turn(input("go"), &same);
+    tokio::select! {
+        started = start => panic!("too early: {started:?}"),
+        () = async {
+            while fixture.frames("turn/start").len() == sent {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        } => {}
+    }
+    assert!(!handle.session.has_pending_background_work());
+    let again = handle
+        .session
+        .start_turn(input("go"), &settings(RuntimeMode::FullAccess))
+        .await;
+    assert!(
+        matches!(again, TurnStartResult::Declined { .. }),
+        "{again:?}"
+    );
+    handle.session.shutdown().await;
+}
