@@ -139,7 +139,23 @@ impl HostEnv {
             self.user_folders_file(),
             self.browser_downloads(),
         ];
-        places.into_iter().flatten().collect()
+        places
+            .into_iter()
+            .flatten()
+            .chain(self.loaded_by_shells())
+            .collect()
+    }
+
+    /// What the startup files of the person's shells load. Those files stay as they are, so an agent cannot add to this.
+    fn loaded_by_shells(&self) -> Vec<PathBuf> {
+        let Some(home) = &self.home else {
+            return Vec::new();
+        };
+        let folders = [Some(home), self.zdotdir.as_ref()].into_iter().flatten();
+        let startup: Vec<PathBuf> = folders
+            .flat_map(|folder| SHELL_FILES.iter().map(|name| folder.join(name)))
+            .collect();
+        goat2_engine_api::vault_fence::loaded_by_shells(&startup, home)
     }
 
     /// Where a program that GOAT starts without the fence looks for its settings.
@@ -157,6 +173,18 @@ impl HostEnv {
         }
     }
 }
+
+/// The startup files of the usual shells, in the order in which one can use what another one set.
+const SHELL_FILES: &[&str] = &[
+    ".profile",
+    ".zshenv",
+    ".zprofile",
+    ".zshrc",
+    ".zlogin",
+    ".bash_profile",
+    ".bash_login",
+    ".bashrc",
+];
 
 /// What this process says about folders for GOAT's helpers ([goat2_engine_api::vault_fence::HostFolder]).
 #[derive(Debug, Clone, Copy)]

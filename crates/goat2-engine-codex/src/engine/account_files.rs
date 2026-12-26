@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use goat2_engine_api::ProviderTarget;
-use goat2_engine_api::vault_fence::{AccountFiles, leads_to};
+use goat2_engine_api::vault_fence::{AccountFiles, files_in_commands, leads_to, texts_below};
 
 use super::factory::{config_overrides, instance_layout, instance_options};
 use super::{CodexEngineOptions, HomeLayout};
@@ -46,6 +46,9 @@ const SETTINGS_FOLDERS: &[&str] = &[
     "hooks",
 ];
 
+/// What names commands in config.toml and hooks.json.
+const COMMANDS: &[&str] = &["notify", "mcp_servers", "hooks", "model_providers"];
+
 const UNREADABLE: &str =
     "GOAT cannot read the Codex settings (config.toml) to see where its sign-in is";
 const UNKNOWN_STORE: &str = "its Codex settings name a place for the sign-in that GOAT does not know (cli_auth_credentials_store)";
@@ -56,7 +59,7 @@ const NOT_FULL: &str = "its home folder is not a full path";
 /// The default account uses the shared home. Every other one has a private home whose entries are links into the shared one,
 /// and gets more of them with each start. So both homes count as a whole, and what links in them lead to elsewhere as well.
 ///
-/// Limits: programs that the settings name, and `~/.agents/skills`, whose texts the model reads.
+/// Limits: what a script that the settings name loads itself, and `~/.agents/skills`, whose texts the model reads.
 pub(super) fn account_files(
     options: &CodexEngineOptions,
     target: &ProviderTarget,
@@ -90,18 +93,48 @@ pub(super) fn account_files(
         paths.extend(system.exists().then(|| system.to_path_buf()));
         paths.extend(leads_to(&paths, DATA)?);
     }
+    let scripts = scripts_of(&own, &paths);
     let settings = if is_in_store {
+        paths.extend(scripts.iter().cloned());
         Vec::new()
     } else {
         settings_in(&paths)?
     };
-    let (settings, settings_unknown) = add_links(settings);
+    let (mut settings, settings_unknown) = add_links(settings);
+    if !is_in_store {
+        settings.extend(scripts);
+        settings.sort();
+        settings.dedup();
+    }
     Ok(AccountFiles {
         paths,
         settings,
         settings_unknown,
         runs_fenced: !is_in_store,
     })
+}
+
+/// The scripts that the settings in `homes` and in the launch arguments run. Codex says itself when it cannot read a file.
+fn scripts_of(options: &CodexEngineOptions, homes: &[PathBuf]) -> Vec<PathBuf> {
+    let mut read: Vec<serde_json::Value> = Vec::new();
+    let of_toml = |text: &str| -> Option<serde_json::Value> {
+        serde_json::to_value(toml::from_str::<toml::Table>(text).ok()?).ok()
+    };
+    for home in homes.iter().filter(|home| home.is_dir()) {
+        let text = |name: &str| std::fs::read_to_string(home.join(name)).ok();
+        read.extend(text(SETTINGS).and_then(|text| of_toml(&text)));
+        read.extend(text("hooks.json").and_then(|text| serde_json::from_str(&text).ok()));
+    }
+    let arguments = config_overrides(&options.extra_args);
+    read.extend(arguments.iter().filter_map(|word| {
+        let word = word.to_string_lossy();
+        of_toml(word.strip_prefix("--config=").unwrap_or(&word))
+    }));
+    let commands = read.iter().flat_map(|value| texts_below(value, COMMANDS));
+    let home = crate::state_volume::home_dir(options);
+    let mut scripts = files_in_commands(commands, home.as_deref());
+    scripts.retain(|script| !homes.iter().any(|home| script.starts_with(home)));
+    scripts
 }
 
 /// The settings in `homes`, there or not. Files that only a pattern
