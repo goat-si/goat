@@ -1,5 +1,6 @@
 //! Exit, idle protection, forced stop, program identity and `TurnStarted`.
 
+#[cfg(unix)]
 use goat2_engine_api::{ProgramStatus, TurnOutcome};
 
 use super::*;
