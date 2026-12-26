@@ -10,9 +10,11 @@ an active chat to the main bot after successful deletion.
 
 ## Baseline & Audit Evidence
 
-- Observed baseline `178047d8e1` on 2026-12-26, clean at task start.
-- `apps/web/src/bot-home/BotSidebar.tsx:182-283` had direct Pin or Unpin hover
-  actions, with pinned-tile right-click unpinning immediately.
+- Original audit baseline was `178047d8e1`. The final implementation is rebased
+  onto merged `origin/goat2` at `a58ff678b5`, which includes #7433 and #7183.
+- `apps/web/src/bot-home/BotHomeRows.tsx` now owns ShelfTile and HomeRow. The
+  management menu is wired into shelf tiles, bot Home rows, search results and
+  the open-bot header.
 - `apps/web/src/settings/bot/DeleteBotDialog.tsx:16-51` and
   `apps/web/src/settings/bot/LifecycleCard.tsx:30-79` are the existing
   confirmation and archive-then-delete implementation.
@@ -38,9 +40,15 @@ an active chat to the main bot after successful deletion.
 - Resolve remote pool targets from `card.machine` or verified
   `avatarMachineId` plus `poolProfile`. Disable management actions that need a
   machine when neither local ownership nor a verified remote machine exists.
+- Keep pin and unpin operations on `botPins.ts` host commands. The header and
+  Home rows no longer use local-only `ui.pinned` state for management actions.
 - Archive copy explains stopped work, canceled queued messages, paused routines,
   and retained conversation and notes. Undo calls `restore_bot` and uses the
   same resolved machine target.
+- Busy or waiting bots require confirmation before archive. The active bot
+  moves to main after archive and returns after successful Undo. Undo uses the
+  shared 10-second toast timeout, which pauses on hover and keyboard focus in
+  the existing toast provider.
 - Pooled bots derive archived state from `poolProfile` only. Delete navigation
   follows the selected bot ID even when a cardless Hub member is temporarily
   omitted from chat selection. Undo toasts are keyed by bot and machine so a
@@ -48,31 +56,31 @@ an active chat to the main bot after successful deletion.
 - Keep mobile production files unchanged. The mobile audit found bot listing and
   settings parity with different IA, while permanent member deletion remains a
   desktop-oriented capability.
-- Keep the branch based on the pinned baseline. The local `origin/goat2` ref
-  advanced by 15 commits during the audit, and coordinator guidance says this
-  PR targets `goat2` directly after the BotSidebar footer-dock lane lands.
+- Rebase onto the merged `goat2` tip after #7433 landed. Duplicate pre-#7433
+  commits were skipped during the rebase, while the management commits were
+  replayed on the merged source.
 
 ## Active Branches/SHAs
 
 | Branch | Owner | Scope | Tip or landed SHA |
 |---|---|---|---|
-| `goat/c45c250b` | GOAT lane | Web bot management discoverability | `0c8697077f` implementation, `goat2` PR #7443 |
+| `goat/c45c250b` | GOAT lane | Web bot management discoverability | `8ac7f97f6e` implementation on `a58ff678b5`, PR #7443 |
 
 ## Verification Proofs
 
-- `pnpm -C apps/web exec vitest run --project unit --project unit-compiled src/bot-home/BotSidebar.test.tsx src/bot-home/BotManagementMenu.test.tsx src/bot-home/BotChat.test.tsx` -> 3 files, 28 tests passed.
+- `pnpm -C apps/web exec vitest run --project unit --project unit-compiled src/bot-home/BotSidebar.test.tsx src/bot-home/BotManagementMenu.test.tsx src/bot-home/botHomeModel.test.ts src/bot-home/BotChat.test.tsx src/settings/bot/BotSettings.test.tsx` -> 5 files, 81 tests passed.
 - `pnpm --filter @goat2/web typecheck` -> exit 0.
 - `pnpm check:i18n` -> 9 locales, 0 missing keys, 0 problems.
 - `pnpm check:ratchets` -> exit 0. Changed-file ratchets pass, including file size and manual memo hooks.
 - `git diff --check` -> exit 0.
-- `pnpm -C apps/web test:browser src/bot-home/BotSidebarPinnedWidth.browser.test.tsx src/bot-home/BotSidebarSignals.browser.test.tsx` with `GOAT2_PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` -> 2 files, 25 tests passed.
+- `pnpm -C apps/web test:browser src/bot-home/BotSidebarPinnedWidth.browser.test.tsx src/bot-home/BotSidebarSignals.browser.test.tsx` with `GOAT2_PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` -> 2 files, 23 tests passed.
 - `pnpm --filter @goat2/web build` -> production Vite build completed successfully after moving the lazy bot catalog import to the action boundary.
-- Real built-app Chromium smoke via `vite preview` and the cached Chromium shell -> English-light and Korean-dark screenshots captured under the task scratch folder. The More button measured 24px, the menu stayed inside `[data-v1-portal]`, and both screenshots had no menu overflow.
+- Real built-app Chromium smoke via `vite preview` and the cached Chromium shell -> EN-light ShelfTile, HomeRow, main-bot and multi-bot states, KO-dark busy archive confirmation, Undo toast, delete confirmation, and 168px-sidebar evidence were captured. The main menu omits Archive/Delete, shared rows have no bot lifecycle menu, and the 168px sidebar menu remained inside the viewport.
 - `node scripts/check-discipline.ts origin/goat2 HEAD` -> NOT CLEAN due two existing unrelated `test-fixed-sleep` findings in `apps/web/src/host/cardStore.test.ts:60` and `apps/web/src/state/quietThreadShell.test.tsx:314`. No change in this slice touches those files.
 - `scripts/pr-assets.ts upload ...` -> NOT RUN. The script is absent on this base. The repository's existing `scripts/pr-evidence-upload.sh` remains the available upload path if its contract applies.
 - Independent C-Gate first round found four P1 blockers. All four were fixed and a fresh bounded C-Gate review was dispatched against the current working tree. Final verdict, CI and PR operations remain open.
-- Final independent C-Gate review returned `VERDICT: PASS` with 0 P0/P1 blockers.
-- Commit `0c8697077f` was pushed and PR #7443 was opened against `goat2` with no `ci:*` labels. The two English-light and Korean-dark menu screenshots were uploaded through `scripts/pr-evidence-upload.sh` in evidence commit `790ec91c717f9ed6cbe865450c6fd2fa1507e508`.
+- The previous C-Gate PASS covered the pre-#7433 implementation. A fresh final C-Gate review is required for this rebased behavior fix.
+- PR #7443 remains Draft against `goat2` with no `ci:*` labels. New screenshot evidence is ready for upload after the final SHA is pushed.
 
 ## Open Gaps
 
