@@ -408,6 +408,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
 
     // ThreadRequestCalls
     override suspend fun respondToApproval(threadId: String, requestId: String, decision: ProviderApprovalDecision) = gatedAction { it.respondToApproval(threadId, requestId, decision) }
+    override suspend fun loadWholeApproval(threadId: String, requestId: String) = gatedAction { it.loadWholeApproval(threadId, requestId) }
     override suspend fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>) = gatedAction { it.submitUserInput(threadId, requestId, answers) }
     override suspend fun submitUserInputWithAttachments(threadId: String, requestId: String, answers: Map<String, List<String>>, attachmentsByQuestionId: Map<String, List<ComposerAttachment>>) =
         gatedAction { it.submitUserInputWithAttachments(threadId, requestId, answers, attachmentsByQuestionId) }

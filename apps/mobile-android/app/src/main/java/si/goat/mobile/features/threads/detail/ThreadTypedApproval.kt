@@ -34,7 +34,7 @@ internal object ThreadTypedApproval {
         val actions = coreClient as? ThreadExtendedActionsClient ?: return TypedApprovalAnswer.NeedsTap
         val environment = HostScopedThreadId.parse(threadKey).environmentId.ifBlank { null }
         val isRelayed = ThreadRequestWireParser.resolveFleetTransportAndMachine(coreClient, environment).second != null
-        if (isRelayed || shown.computerUseApp != null) return TypedApprovalAnswer.NeedsTap
+        if (isRelayed || shown.computerUseApp != null || shown.isTextCut) return TypedApprovalAnswer.NeedsTap
         val read = callThreadHost(coreClient, threadKey, "read_page", JSONObject().put("before", NEWEST).put("limit", PAGE_LINES))
         val page = when (read) {
             is CoreValueResult.Failure -> return TypedApprovalAnswer.Refused(read.message)

@@ -163,6 +163,7 @@ internal class LiveInboxAndThreadsActions(
                 routing = meta?.routing ?: InboxRouting(),
                 approvalOptions = row?.let { meta?.approvalOptions?.answerable(it.facts) },
                 approvalReason = meta?.approvalReason,
+                isTextCut = meta?.isTextCut == true,
                 approvalRequestKind = meta?.approvalRequestKind,
                 questions = meta?.questions.orEmpty(),
                 routedToAgent = row?.routedToParent == true,
@@ -190,7 +191,7 @@ internal class LiveInboxAndThreadsActions(
             ).let { summary -> card?.request?.takeIf { summary.showsRequest() }?.fill(summary, card.held) ?: summary }.let { shown ->
                 // It names only choices that this version or the computer does not take.
                 if (shown.kind == InboxQueueKind.APPROVAL && shown.approvalOptions?.isEmpty() == true) shown.copy(responseCapability = InboxResponseCapability.OTHER) else shown
-            }.let { shown ->
+            }.let { shown -> if (shown.isTextCut) shown.copy(approvalOptions = shown.groupedApprovalOptions.withoutAllowing()) else shown }.let { shown ->
                 val human = openedHandoffs[item.id]?.takeIf { it.requestId == shown.requestId }?.human
                 if (human == null) shown else shown.copy(handoffOpened = true, handoffHuman = human, handoffLocation = human.location)
             }

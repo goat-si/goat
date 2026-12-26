@@ -207,7 +207,9 @@ internal class LiveThreadOlderPages(
         val fresh = older.filter { ids.add(it.id) }
         // A replay of a branched thread can bring single rows from far back.
         val hasOlderRows = shown.any { (it.seq ?: 0L) in 1L until newest }
-        return if (hasOlderRows) LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(shown, fresh.asReversed()) else ThreadPageMerge.withoutCopies(shown + fresh)
+        // Such an item belongs to a request on a newer page, so it is no row of its own.
+        val hasItemOnly = fresh.any { it.approval?.isItemOnly == true || it.ask?.isItemOnly == true }
+        return if (hasOlderRows || hasItemOnly) LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(shown, fresh.asReversed()) else ThreadPageMerge.withoutCopies(shown + fresh)
     }
 
     private fun joinedRuns(shown: List<ThreadRunBoundary>, older: List<ThreadRunBoundary>): List<ThreadRunBoundary> {

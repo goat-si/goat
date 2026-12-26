@@ -32,6 +32,10 @@ internal fun List<InboxApprovalOption>.answerable(facts: InboxFacts): List<Inbox
     return filter { inboxActionOf(it.decision) in actions }
 }
 
+/** What is left to answer when the text may be cut: nobody may allow what is not on screen. */
+internal fun List<InboxApprovalOption>.withoutAllowing(): List<InboxApprovalOption> =
+    filter { it.decision == "decline" || it.decision == "cancel" }.ifEmpty { listOf(InboxApprovalOption("decline", "Decline")) }
+
 /** The process that asked has ended, so no answer reaches it any more. */
 internal val InboxOpenRequest.hasEnded: Boolean
     get() = listOfNotNull(JSONObject(openedJson), itemJson?.let(::JSONObject)).any { it.responseCapability() != RequestResponseCapability.LIVE }
@@ -55,6 +59,7 @@ internal fun InboxOpenRequest.fill(card: InboxQueueItem, heldTexts: List<String>
                 detail = body.detail, approvalReason = reason, approvalOptions = body.offered().answerable(facts),
                 approvalAppName = body.computerUseApp?.let { "Computer use: ${it}" } ?: body.appName?.ifBlank { null } ?: card.approvalAppName,
                 approvalRequestKind = InboxApprovalRequestKind.valueOf(body.kind.name),
+                isTextCut = prompt.isEmpty() && context.isEmpty() && mayBeCutSummary(line.optString("summary")),
             )
         }
         InboxKind.QUESTION -> shown.copy(questions = questions(line))

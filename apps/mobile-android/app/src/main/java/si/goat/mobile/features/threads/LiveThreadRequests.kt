@@ -12,7 +12,7 @@ internal fun ThreadDetailSnapshot.openQuestions(): List<PendingUserInput> =
 
 internal fun ThreadDetailSnapshot.openApprovals(): List<PendingApproval> =
     (items.mapNotNull {
-        it.approval?.takeIf { approval -> approval.decisionState == InlineDecisionState.PENDING }?.asRequest()
+        it.approval?.takeIf(InlineApprovalPayload::isOpen)?.asRequest()
     } + pendingApprovals).distinctBy { it.requestId }
 
 internal fun InlineAskPayload.asRequest() = PendingUserInput(

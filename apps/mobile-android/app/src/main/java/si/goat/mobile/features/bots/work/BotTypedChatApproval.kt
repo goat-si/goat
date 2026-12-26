@@ -161,6 +161,7 @@ internal class BotTypedChatApprovalSender(
         if (current == null || current.appName != shown.appName || current.detail != shown.detail) return refuse(cardChanged(), onError)
         val binding = BotChatApprovalCodec.binding(opened) ?: return refuse(tapTheCard(), onError)
         if (word == ChatApprovalWord.ACCEPT) {
+            if (shown.isTextCut || current.isTextCut) return refuse(tapTheCard(), onError)
             val option = shown.effectiveOptions.firstOrNull { it.id == "accept" } ?: GoatBotApprovalOption("accept", "Allow once", true)
             val gate = authorizer ?: return refuse(tapTheCard(), onError)
             if (!checkGoatBotBiometric(gate, shown, option, onError)) return ChatApprovalAnswer.REFUSED

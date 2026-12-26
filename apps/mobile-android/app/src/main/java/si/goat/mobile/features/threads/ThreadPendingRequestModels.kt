@@ -23,6 +23,12 @@ data class PendingApproval(
     val responseCapability: RequestResponseCapability = RequestResponseCapability.LIVE,
     /** The app an agent asks to control (`request.opened` `computerUseApp`). */
     val computerUseApp: String? = null,
+    /** The request came without the item that has its text, its reason and its answers. */
+    val isItemMissing: Boolean = false,
+    /** [detail] is the request's own explanation, and not the text of its item. */
+    val hasOwnText: Boolean = false,
+    /** The end of [detail] may be missing. Nobody may allow what is not on screen. */
+    val isTextCut: Boolean = false,
     /** One blocked call of a script (`codeCellApproval`), which can only be allowed once. */
     val isSingleCall: Boolean = false,
 )

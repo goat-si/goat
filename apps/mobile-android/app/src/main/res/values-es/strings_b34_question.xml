@@ -6,4 +6,7 @@
     <string name="b34_question_answered">Tu respuesta: %1$s</string>
     <string name="b34_question_send_own">Enviar respuesta</string>
     <string name="b34_question_already_answered">Esta pregunta ya se respondió.</string>
+    <string name="b34_approval_cut">Es posible que este texto esté cortado. Podrás permitirlo cuando se muestre la solicitud completa.</string>
+    <string name="b34_approval_load">Cargar la solicitud completa</string>
+    <string name="b34_approval_load_failed">No se pudo cargar la solicitud completa. Ábrela en tu ordenador.</string>
 </resources>

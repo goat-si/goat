@@ -74,5 +74,8 @@ fun resolveApprovalPresentation(approval: PendingApproval): ApprovalPresentation
             ApprovalPresentation(title, "Approval needed", options)
         }
     }
-    return if (approval.options.isNullOrEmpty()) presentation else presentation.copy(options = approval.options)
+    // Without its item nobody knows which answers the engine takes, and one for the whole session may not be among them.
+    val offered = approval.options?.takeIf { it.isNotEmpty() }
+        ?: presentation.options.filterNot { approval.isItemMissing && it.decision == ProviderApprovalDecision.ACCEPT_FOR_SESSION }
+    return presentation.copy(options = if (approval.isTextCut) offered.filterNot { it.decision.approves }.ifEmpty { listOf(decline) } else offered)
 }

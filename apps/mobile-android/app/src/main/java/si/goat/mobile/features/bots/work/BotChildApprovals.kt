@@ -215,8 +215,8 @@ private fun ChildApprovalCard(approval: BotChildApproval, answers: ChildApproval
         listOfNotNull(item.detail, item.approvalReason).map { it.trim() }.filter { it.isNotEmpty() && it != item.title }.distinct().forEach {
             Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
         }
-        if (promptWasCut(item.detail)) {
-            Text(stringResource(R.string.b22_bot_prompt_cut), style = MaterialTheme.typography.bodySmall, color = colors.warning)
+        if (item.isTextCut) {
+            Text(stringResource(if (promptWasCut(item.detail)) R.string.b22_bot_prompt_cut else R.string.b34_approval_cut), style = MaterialTheme.typography.bodySmall, color = colors.warning)
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (item.answerable()) {

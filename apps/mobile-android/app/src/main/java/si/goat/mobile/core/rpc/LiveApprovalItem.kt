@@ -1,0 +1,33 @@
+package si.goat.mobile.core.rpc
+
+import java.util.UUID
+import kotlinx.coroutines.flow.update
+import org.json.JSONObject
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.threads.detail.REQUEST_NOT_FOUND_REASON
+import si.goat.mobile.features.threads.joinedRequest
+
+/** Reads the item of an approval whose request came without it, so that the card shows all of what is asked. */
+internal suspend fun LiveGoatCoreClientRuntime.loadWholeApproval(threadId: String, requestId: String): CoreActionResult {
+    val gone = CoreActionResult.Rejected("This request is no longer open.", reason = REQUEST_NOT_FOUND_REASON)
+    val scoped = resolveScopedThreadId(threadId)
+    val row = threadFlows[scoped.compositeId]?.value?.items?.firstOrNull { it.approval?.approvalId == requestId } ?: return gone
+    val rowItemId = row.approval?.itemId ?: return gone
+    val runId = row.runId ?: return gone
+    val params = JSONObject().put("threadId", scoped.threadId).put("runId", runId)
+        .put("itemId", ThreadItemIds.source(scoped.threadId, rowItemId)?.itemId ?: rowItemId)
+    val answer = when (val read = performRoutedRpc(scoped.environmentId.ifBlank { null }, "get_turn_item", params, "crq-${UUID.randomUUID()}")) {
+        is CoreValueResult.Failure -> return if (read.isUnavailable) CoreActionResult.Unavailable(read.message) else CoreActionResult.Rejected(read.message, reason = read.errorCode)
+        is CoreValueResult.Success -> runCatching { JSONObject(read.value) }.getOrNull()
+    }
+    val item = answer?.optJSONObject("item")?.takeIf { it.optString("type") == "approval_request" } ?: return CoreActionResult.Rejected("The request could not be read.")
+    val line = JSONObject().put("type", "item.completed").put("runId", runId).put("item", item.put("id", rowItemId))
+    val whole = LiveGoatCoreClientFeedParser.parseLogLine(line, 0, mapOf(rowItemId to requestId))?.approval ?: return CoreActionResult.Rejected("The request could not be read.")
+    threadFlows[scoped.compositeId]?.update { current ->
+        current?.copy(items = current.items.map { shown ->
+            shown.approval?.takeIf { it.approvalId == requestId }?.let { shown.copy(approval = it.copy(request = it.joinedRequest(whole))) } ?: shown
+        })
+    }
+    return CoreActionResult.Accepted
+}

@@ -204,6 +204,7 @@ internal object LiveGoatCoreClientItemParser {
                             approvalId = reqId, title = "Approval requested", command = prompt,
                             riskLabel = item.optNonNullString("requestKind").ifBlank { "Review required" },
                             decisionState = InlineDecisionState.PENDING, request = item.approvalDetails(reqId, prompt),
+                            itemId = id, isItemOnly = id !in hostRequestIdByItemId,
                         ),
                         runId = runId, createdAtEpochMs = tsMs,
                     )

@@ -35,6 +35,7 @@ import si.goat.mobile.features.threads.PendingThreadDraft
 import si.goat.mobile.features.threads.ThreadFeedInputIntent
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadRunBoundary
+import si.goat.mobile.features.threads.mayBeCutSummary
 
 internal data class ParsedThreadPage(
     val items: List<ThreadFeedItem>,
@@ -334,13 +335,20 @@ internal object LiveGoatCoreClientProjections {
             firstQuestionId = parsedQuestions.firstOrNull()?.id ?: firstQuestion?.trimmed("id"),
             options = options, optionConsequences = optionConsequences, recommended = obj.trimmed("recommended"),
             questions = parsedQuestions, approvalOptions = approvalOptions,
-            approvalRequestKind = approvalRequestKind, approvalReason = approvalObj?.trimmed("prompt"),
+            approvalRequestKind = approvalRequestKind, approvalReason = approvalObj?.trimmed("prompt"), isTextCut = kind == InboxItemKind.APPROVAL && isListedTextCut(obj, approvalObj),
             routing = InboxRouting(fromObj?.trimmed("parentThreadTitle"), escalationObj?.trimmed("by"), escalationObj?.trimmed("reason")),
             handoffKind = handoffKind, handoffLocation = handoffObj?.trimmed("location"),
             secretKind = secretKind, secretPlaceholder = secretObj?.trimmed("placeholder"),
             secretPendingHandoff = secretPendingHandoff, remoteMachineNodeId = remoteMachineNodeId,
             remoteMachineName = remoteMachineName,
         )
+    }
+
+    /** A computer that does not find the item lists only the summary. A longer text ends at the limit of the list (DECISION_PROMPT_MAX_CHARS). */
+    private fun isListedTextCut(obj: JSONObject, approval: JSONObject?): Boolean {
+        val text = obj.trimmed("context") ?: approval?.trimmed("prompt")
+        val title = if (obj.isNull("title")) "" else obj.optString("title", "")
+        return if (text == null || text == title.trim()) mayBeCutSummary(title) else text.codePointCount(0, text.length) >= 4_000
     }
 
     private fun parseInboxQuestions(arr: JSONArray?): List<InboxQuestion> = arr.mapObjectsNotNullIndexed { i, q ->

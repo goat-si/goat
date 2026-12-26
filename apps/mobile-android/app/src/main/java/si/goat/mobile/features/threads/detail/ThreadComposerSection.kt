@@ -1,6 +1,5 @@
 package si.goat.mobile.features.threads.detail
 
-import si.goat.mobile.features.threads.InlineDecisionState
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.ComposerFileAttachmentCapability
@@ -83,7 +82,7 @@ internal fun ThreadUiState.forComposer() = ThreadComposerUiState(
         items = emptyList(), runBoundaries = emptyList(), presentationRows = emptyList(), subagentPill = null, unreadBelowCount = 0,
         expandedToolCallIds = emptySet(), expandedRunFoldIds = emptySet(), expandedWorkGroupIds = emptySet(), expandedSubagentGroupIds = emptySet(),
         showStatusSheet = false, statusSnapshot = null, isSyncing = false,
-        hasPendingApproval = hasPendingApproval || items.any { it.approval?.decisionState == InlineDecisionState.PENDING },
+        hasPendingApproval = hasPendingApproval || items.any { it.approval?.isOpen == true },
         // While the computer is connected this is the time of the newest change, and nothing shows it.
         snapshotCapturedAtMs = snapshotCapturedAtMs.takeIf { connectionPhase != ComposerConnectionPhase.CONNECTED },
     ),

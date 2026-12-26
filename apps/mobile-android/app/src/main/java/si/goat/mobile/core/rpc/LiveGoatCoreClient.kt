@@ -448,6 +448,7 @@ class LiveGoatCoreClient private constructor(
     override suspend fun updateComposerSelection(threadId: String, selection: ComposerSelection) = actions.updateComposerSelection(threadId, selection)
     override suspend fun respondToResend(threadId: String, requestId: String, resend: Boolean) = actions.respondToResend(threadId, requestId, resend)
     override suspend fun respondToApproval(threadId: String, requestId: String, decision: ProviderApprovalDecision) = actions.respondToApproval(threadId, requestId, decision)
+    override suspend fun loadWholeApproval(threadId: String, requestId: String) = runtime.loadWholeApproval(threadId, requestId)
     override suspend fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>) = actions.submitUserInput(threadId, requestId, answers)
     override suspend fun submitUserInputWithAttachments(threadId: String, requestId: String, answers: Map<String, List<String>>, attachmentsByQuestionId: Map<String, List<ComposerAttachment>>) =
         actions.submitUserInput(threadId, requestId, answers, attachmentsByQuestionId)

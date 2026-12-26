@@ -104,7 +104,13 @@ data class InlineApprovalPayload(
     val requestKind: String = "permission",
     val reason: String? = null,
     val allowsSessionApproval: Boolean = true,
-)
+    /** The item of the turn that asks. */
+    val itemId: String? = null,
+    /** Only the item is here. [approvalId] is then an id of the engine, which the computer takes no answer for. */
+    val isItemOnly: Boolean = false,
+) {
+    val isOpen: Boolean get() = decisionState == InlineDecisionState.PENDING && !isItemOnly
+}
 
 data class WorkStallNoticePayload(
     val threadId: String,

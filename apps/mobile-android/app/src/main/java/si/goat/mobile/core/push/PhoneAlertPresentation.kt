@@ -10,6 +10,7 @@ import android.util.TypedValue
 import java.text.BreakIterator
 import si.goat.mobile.R
 import si.goat.mobile.core.auth.NotificationPrivacyMode
+import si.goat.mobile.features.threads.mayBeCutSummary
 
 /**
  * What an alert is about, the same for the live connection and a sealed push. Swift has the same rules
@@ -71,7 +72,8 @@ internal data class PhoneAlertPresentation(
                 else -> text ?: hiddenBody
             }
             // Only a request that is on screen as a whole can be answered from the alert.
-            val whole = isRequest && facts.hasRequest && text != null && !facts.bodyCut && !shortened
+            // An older computer sends the summary of a request, which can be cut without a word about it.
+            val whole = isRequest && facts.hasRequest && text != null && !facts.bodyCut && !shortened && !mayBeCutSummary(facts.body.orEmpty())
             val actions = when {
                 whole && detail == "approval" -> listOf(PhoneAlertAction.APPROVE, PhoneAlertAction.DENY)
                 whole && detail == "question" -> listOf(PhoneAlertAction.REPLY)

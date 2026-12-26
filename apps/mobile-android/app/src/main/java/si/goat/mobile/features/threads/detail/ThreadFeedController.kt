@@ -667,6 +667,9 @@ class ThreadFeedController(
         }
     }
 
+    /** False when the whole text could not be read. */
+    suspend fun loadWholeApproval(requestId: String): Boolean = coreClient.loadWholeApproval(threadId, requestId) == CoreActionResult.Accepted
+
     /** Sends one decision for a request still pending; a "no longer open" refusal closes the card. */
     fun respondToApproval(requestId: String, decision: ProviderApprovalDecision) {
         val ui = uiState.value

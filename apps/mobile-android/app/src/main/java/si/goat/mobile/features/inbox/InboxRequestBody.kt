@@ -61,6 +61,7 @@ fun InboxRequestBody(
                     if (expanded) Text(tr.phrase(inboxFullAccessExplanation(reason)), style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted)
                 }
+                if (item.isTextCut) Text(stringResource(R.string.b34_approval_cut), style = MaterialTheme.typography.bodySmall, color = colors.attention)
                 val capability = item.isApprovalLive(grouped = !focus)
                 val options = if (focus) inboxFocusApprovalOptions(item) else item.groupedApprovalOptions
                 InboxNotResumable(item)
@@ -143,7 +144,7 @@ fun InboxRequestBody(
             }
         }
         state.errors[item.id]?.let { GoatInboxError(tr.phrase(it)) }
-        if (!focus && onOpenThread != null) GoatInboxLink(stringResource(R.string.inbox_queue_open_thread), onClick = onOpenThread)
+        if ((!focus || item.isTextCut) && onOpenThread != null) GoatInboxLink(stringResource(R.string.inbox_queue_open_thread), onClick = onOpenThread)
     }
 }
 

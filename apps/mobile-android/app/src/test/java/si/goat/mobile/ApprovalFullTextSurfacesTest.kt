@@ -1,0 +1,156 @@
+package si.goat.mobile
+
+import android.app.NotificationManager
+import android.content.Context
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import si.goat.mobile.core.auth.NotificationPrivacyMode
+import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.core.push.NotificationReplyActionReceiver
+import si.goat.mobile.core.push.NotificationRequestKind
+import si.goat.mobile.core.push.PhoneAlertPoster
+import si.goat.mobile.core.push.notificationRequestKind
+import si.goat.mobile.features.inbox.InboxQueueItem
+import si.goat.mobile.features.inbox.InboxQueueViewModel
+import si.goat.mobile.features.inbox.InboxRequestBody
+import si.goat.mobile.features.threads.ProviderApprovalDecision
+import si.goat.mobile.features.threads.list.ThreadHostAccessStore
+import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
+import si.goat.mobile.features.threads.detail.collectChildThreadRequests
+import si.goat.mobile.features.threads.resolveApprovalPresentation
+
+/** A long command outside its own thread: the Inbox, the cards of a worker, and the buttons of a notification. */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "en-w411dp-h891dp-xhdpi", application = android.app.Application::class)
+class ApprovalFullTextSurfacesTest {
+    private val command = "cd /srv/app && " + (1..12).joinToString(" && ") { "cp build/part-$it.tar dist/part-$it.tar" } + " && rm -rf /tmp/release"
+    private val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        reset()
+    }
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        reset()
+        Dispatchers.resetMain()
+    }
+
+    private fun reset() {
+        ThreadLogFactsStore.clearAllForTests()
+        ThreadHostAccessStore.clearForTesting()
+        NotificationReplyActionReceiver.clearTestOverrides()
+    }
+
+    /** One approval as the list of a computer has it. [prompt] is null when the computer did not find the item. */
+    private fun TestScope.listed(prompt: String?): Pair<Beta26Computer, InboxQueueItem> {
+        val pc = Beta26Computer.start(this)
+        val pending = JSONObject().put("threadId", "thr-w").put("requestId", "req-1").put("questions", JSONArray())
+        if (prompt != null) pending.put("approval", JSONObject().put("kind", "command").put("prompt", prompt))
+        pc.inbox(
+            JSONObject().put("id", "pending:thr-w:req-1").put("kind", "approval").put("source", "pending_request").put("title", (prompt ?: command).take(200))
+                .put("context", prompt.orEmpty()).put("from", JSONObject().put("threadId", "thr-w").put("threadTitle", "Builder")).put("status", "open")
+                .put("createdAt", Beta26Computer.AT).put("updatedAt", Beta26Computer.AT).put("options", JSONArray())
+                .put("dock", JSONObject().put("threadId", "thr-w").put("requestId", "req-1")).put("pending", pending),
+        )
+        return pc to pc.client.inboxQueue.value.items.single()
+    }
+
+    private fun card(pc: Beta26Computer, focus: Boolean, verify: Beta25TestScreen.() -> Unit) {
+        val vm = InboxQueueViewModel(pc.client, scope)
+        val screen = Beta25TestScreen {
+            val queue by pc.client.inboxQueue.collectAsState()
+            val actions by vm.actions.collectAsState()
+            queue.items.firstOrNull()?.let { InboxRequestBody(it, focus, vm, actions, onApprove = { answer -> vm.approve(it, answer, grouped = !focus) }, onOpenThread = {}) }
+        }
+        try { screen.settle(); screen.verify() } finally { screen.close() }
+    }
+
+    private fun answersInTheParent(item: InboxQueueItem): List<ProviderApprovalDecision> {
+        val threads = listOf(
+            ThreadSummary(id = "${Beta26Computer.ENV}::thr-p", title = "Parent", projectName = "", environmentName = "", updatedRelativeLabel = "", environmentId = Beta26Computer.ENV),
+            ThreadSummary(id = "${Beta26Computer.ENV}::thr-w", title = "Builder", projectName = "", environmentName = "", updatedRelativeLabel = "", environmentId = Beta26Computer.ENV, parentThreadId = "thr-p"),
+        )
+        val request = collectChildThreadRequests("${Beta26Computer.ENV}::thr-p", listOf(item), threads, emptyMap()).single()
+        return resolveApprovalPresentation(request.approval!!).options.map { it.decision }
+    }
+
+    @Test
+    fun theInboxShowsTheWholeCommand() = runTest {
+        val (pc, item) = listed(command)
+        assertEquals(command, item.detail)
+        assertEquals(NotificationRequestKind.APPROVAL, item.notificationRequestKind())
+        assertTrue(ProviderApprovalDecision.ACCEPT in answersInTheParent(item))
+        for (focus in listOf(true, false)) card(pc, focus) { assertTrue("${texts()}", command in texts() && has("Allow once") && !has(CUT)) }
+    }
+
+    @Test
+    fun aListWithoutTheItemOffersNothingToAllow() = runTest {
+        val (pc, item) = listed(null)
+        assertNull("Allow in a notification", item.notificationRequestKind())
+        assertEquals("Allow in the parent thread", listOf(ProviderApprovalDecision.DECLINE), answersInTheParent(item))
+        for (focus in listOf(true, false)) card(pc, focus) {
+            assertTrue("${texts()}", has(CUT) && has("Decline") && has("Open thread"))
+            assertFalse("${texts()}", texts().any { it.startsWith("Allow") })
+        }
+    }
+
+    /** The list ends a text at 4,000 characters. */
+    @Test
+    fun aTextAtTheLimitOfTheListOffersNothingToAllow() = runTest {
+        val (_, item) = listed("echo ".repeat(900).take(4_000).trimEnd().padEnd(4_000, 'x'))
+        assertNull(item.notificationRequestKind())
+        assertEquals(listOf(ProviderApprovalDecision.DECLINE), answersInTheParent(item))
+    }
+
+    @Test
+    fun aNotificationNeverAllowsALongCommand() = runTest {
+        val context = RuntimeEnvironment.getApplication()
+        shadowOf(context).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        fun buttons(event: String, text: String, isCut: Boolean): List<String> {
+            val frame = JSONObject().put("type", "phone_alert").put("eventId", event).put("kind", "needs_you").put("threadId", "thr-w").put("requestId", "req-$event")
+                .put("viaPush", false).put("title", "Builder").put("detail", "approval").put("preview", text)
+            if (isCut) frame.put("bodyCut", true)
+            val before = manager.activeNotifications.map { it.tag }.toSet()
+            PhoneAlertPoster(context, foreground = { false }).onFrame(Beta26Computer.ENV, frame.toString(), NotificationPrivacyMode.FULL)
+            val posted = manager.activeNotifications.first { it.tag !in before && it.notification.extras.getString("goat.request") == "req-$event" }
+            return posted.notification.actions.orEmpty().map { it.title.toString() }
+        }
+        assertEquals("a short one can be allowed", listOf("Approve", "Deny"), buttons("a", "ls", isCut = false))
+        assertEquals("the summary of an older computer", emptyList<String>(), buttons("b", command.take(200), isCut = false))
+        assertEquals("a newer one says so", emptyList<String>(), buttons("c", "ls", isCut = true))
+    }
+
+    private companion object {
+        const val CUT = "This text may be cut off. You can allow it once the whole request is shown."
+    }
+}
