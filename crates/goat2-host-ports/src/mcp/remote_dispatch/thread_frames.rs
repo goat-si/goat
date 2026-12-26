@@ -103,6 +103,7 @@ pub enum ThreadReply {
 }
 
 impl ThreadReply {
+    #[allow(clippy::result_large_err)] // reason: return the shared CommandError directly to the host command handler
     pub fn prepare(
         client: &PeerRpcClient,
         label: &str,
@@ -214,6 +215,7 @@ impl ThreadReply {
         })
     }
 
+    #[allow(clippy::result_large_err)] // reason: return the shared CommandError directly to the host command handler
     pub fn decode(
         self,
         machine: &MachineRef,
@@ -346,6 +348,7 @@ pub fn asset_connection_error(result: SurfaceResult) -> CommandError {
     }
 }
 
+#[allow(clippy::result_large_err)] // reason: return the shared CommandError directly to the host command handler
 pub fn prepare_asset(
     client: &PeerRpcClient,
     label: &str,
@@ -374,6 +377,7 @@ pub fn prepare_asset(
     Ok(())
 }
 
+#[allow(clippy::result_large_err)] // reason: return the shared CommandError directly to the host command handler
 pub fn decode_asset_url(
     response: PeerRpcResponse,
 ) -> Result<goat2_contracts::mcp_app::AssetUrl, CommandError> {

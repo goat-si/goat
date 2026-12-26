@@ -81,6 +81,7 @@ pub fn connection_error(
 
 /// After checking identity, close the stream on a capability refusal. Frame
 /// validation runs separately, just before the caller checks its authority.
+#[allow(clippy::result_large_err)] // reason: return the shared CommandError directly to the host command handler
 pub fn check_panel(
     client: &PeerRpcClient,
     frame: &ClientFrame,
@@ -195,6 +196,7 @@ pub enum PanelReply {
 }
 
 impl PanelReply {
+    #[allow(clippy::result_large_err)] // reason: return the shared CommandError directly to the host command handler
     pub fn prepare(frame: &mut ClientFrame) -> Result<Self, CommandError> {
         let policy = if remote_panel::is_forge_write_panel_frame(frame) {
             Self::ForgeWrite {
@@ -255,6 +257,7 @@ impl PanelReply {
         }
     }
 
+    #[allow(clippy::result_large_err)] // reason: return the shared CommandError directly to the host command handler
     pub fn decode(self, label: &str, response: PeerRpcResponse) -> Result<Value, CommandError> {
         let forge_write = matches!(self, Self::ForgeWrite { .. });
         if forge_write
@@ -344,6 +347,7 @@ fn read_error(label: &str, timeout: Option<Duration>) -> CommandError {
     }
 }
 
+#[allow(clippy::result_large_err)] // reason: return the shared CommandError directly to the host command handler
 pub fn prepare_settings(
     machine: &MachineRef,
     frame: &mut ClientFrame,
@@ -491,6 +495,7 @@ pub fn settings_send_error(
 }
 
 /// Project and settings calls carry a nested command result in the RPC envelope.
+#[allow(clippy::result_large_err)] // reason: return the shared CommandError directly to the host command handler
 pub fn decode_reply(
     label: &str,
     kind: &str,

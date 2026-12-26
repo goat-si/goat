@@ -27,6 +27,13 @@ reclaims 852 production lines while keeping the 88,000 ceiling.
   `node scripts/check-discipline.ts origin/goat2 HEAD` reported zero findings.
 - The new panel tests cover dry-run timeouts, ambiguous writes, malformed results
   and the accepted rerun count. The original bad-frame and artifact integrity tests
-  follow their helpers. The PR records the final checked revision and local gate results.
+  follow their helpers. On the extraction, the remote dispatch filter ran 18 tests
+  with no failures. The full ratchet check returned zero failures at 87,347/88,000
+  (`LOWERABLE`), leaving 653 lines of room.
+- Clippy reported `result_large_err` at the nine new synchronous functions that
+  return the shared 128-byte `CommandError`. They pass the same type directly to
+  the host handler, following `crates/goat2-host-ports/src/core/queue_revision.rs:163`
+  at `9c4a181538`. Each exception names this specific lint and its reason.
+  The PR records the final checked revision and local gate results.
 
 NOT RUN: release builds and post-merge cross-platform checks. This lane ends at PR creation.
