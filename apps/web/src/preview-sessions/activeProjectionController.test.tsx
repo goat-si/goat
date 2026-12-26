@@ -64,7 +64,7 @@ function watchingClient(count: number, { catchesUp = true } = {}) {
 const screenCall = (id: string) => ({ call: item(id, "r", "call", "2026-12-23T00:00:00.000Z", { type: "dynamic_tool", toolName: "goat_screen_run",
   outputMeta: { screenRun: { targets: [{ kind: "app", label: "Notes" }] } } }) });
 
-it("indexes the cards once and hears the cursors once for every consumer of a client", async () => {
+it("indexes the cards once and hears the cursors once for every consumer of a client, opening zero background watches (P0-1)", async () => {
   const host = watchingClient(2);
   const cards = host.client.getSnapshot().state.cards;
   let enumerations = 0;
@@ -75,37 +75,32 @@ it("indexes the cards once and hears the cursors once for every consumer of a cl
     await host.render(<><Probe stop /><Probe /><Probe /><Probe /><Probe /></>);
     expect(enumerations).toBe(1);
     expect(host.cursorSubscriptions()).toBe(1);
-    expect([...host.watched]).toEqual(["t0", "t1"]);
-    // One of them going away leaves the others their watches.
+    expect(MAX_RUN_WATCHES).toBe(0);
+    expect([...host.watched]).toEqual([]);
     await host.render(<Probe stop />);
-    expect(host.watched.size).toBe(2);
+    expect(host.watched.size).toBe(0);
   } finally { await act(async () => host.root.unmount()); }
   expect(host.watched.size).toBe(0);
 });
 
-it("gives the watches to threads that control a screen or a browser tab first, then to the newest", async () => {
+it("opens zero background transcript watches even when 12 threads run with browser sessions or cursors (P0-1)", async () => {
   const host = watchingClient(12);
   function Probe() { useComputerUseSessions(); return null; }
   useAgentBrowserSessions.setState({ sessions: { b: { runtimeTabId: "b", tabId: "tab-1", threadId: "t1", environmentId: GOAT2_ENVIRONMENT_ID, url: null } as never } });
   try {
     await host.render(<Probe />);
-    expect([...host.watched].sort()).toEqual(["t1", "t10", "t11", "t5", "t6", "t7", "t8", "t9"]);
-    // A thread another view shows starts a screen call: it takes the place of the least important one.
+    expect(host.watched.size).toBe(0);
     await host.view("t0", { subId: "timeline", caughtUp: true, running: screenCall("t0") });
-    expect(host.watched.has("t0")).toBe(true);
-    expect(host.watched.has("t1")).toBe(true);
-    expect(host.watched.size).toBe(MAX_RUN_WATCHES);
-    // The same for a cursor alone.
+    expect(host.watched.size).toBe(0);
     await host.cursor("t2");
-    expect(host.watched.has("t2")).toBe(true);
-    expect(host.watched.size).toBe(MAX_RUN_WATCHES);
+    expect(host.watched.size).toBe(0);
   } finally {
     await act(async () => host.root.unmount());
     useAgentBrowserSessions.setState({ sessions: {} });
   }
 });
 
-it("keeps the emergency stop armed while a running thread is unwatched, and only there", async () => {
+it("does not falsely arm emergency stop for unwatched non-CUA background runs when MAX_RUN_WATCHES is 0", async () => {
   const host = watchingClient(MAX_RUN_WATCHES);
   let stop = false;
   let preview = false;
@@ -120,29 +115,23 @@ it("keeps the emergency stop armed while a running thread is unwatched, and only
   try {
     await crowded.render(<><Stop /><Preview /></>);
     expect(crowded.watched.has("t0")).toBe(false);
-    expect([stop, preview]).toEqual([true, false]);
-    // Its own timeline watches it now, so nothing is unknown.
-    await crowded.view("t0", { subId: "timeline", caughtUp: true });
     expect([stop, preview]).toEqual([false, false]);
-    // The timeline goes away: the stored view looks the same but no longer follows the thread.
-    await crowded.view("t0", { subId: null });
-    expect([stop, preview]).toEqual([true, false]);
+    // A live desktop cursor arms emergency stop even without a background transcript watch.
+    await crowded.cursor("t0");
+    expect([stop, preview]).toEqual([true, true]);
   } finally { await act(async () => crowded.root.unmount()); }
 });
 
-it("stays armed for the thread that was unwatched until its new watch has caught up", async () => {
-  const host = watchingClient(MAX_RUN_WATCHES + 1, { catchesUp: false });
+it("arms emergency stop when a live open timeline view runs a desktop screen call", async () => {
+  const host = watchingClient(1, { catchesUp: false });
   let armed = false;
   function Stop() { armed = useComputerUseSessions({ trackPreviewExpiry: false }).desktopActive; return null; }
   try {
     await host.render(<Stop />);
-    for (let i = 1; i <= MAX_RUN_WATCHES; i++) await host.view("t" + i, { caughtUp: true });
+    expect(armed).toBe(false);
+    await host.view("t0", { subId: "timeline", caughtUp: true, running: screenCall("t0") });
     expect(armed).toBe(true);
-    // Eight run now and all are watched, but what t0 has been doing is not here yet.
-    await host.end("t8");
-    expect(host.watched.has("t0")).toBe(true);
-    expect(armed).toBe(true);
-    await host.view("t0", { caughtUp: true });
+    await host.view("t0", { subId: "timeline", caughtUp: true, running: {} });
     expect(armed).toBe(false);
   } finally { await act(async () => host.root.unmount()); }
 });

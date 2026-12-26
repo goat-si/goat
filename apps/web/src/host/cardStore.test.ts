@@ -50,6 +50,8 @@ describe("cards apply into a draft and publish once (owner 2026-11-30)", () => {
     const stop = client.watchCards((c) => { if (!c.all) woken.push([...c.ids]); }, { intervalMs: 0 });
     await new Promise((r) => setTimeout(r, 0));
     transport.emit({ type: "card_changed", subId, card: card(42, N + 1, "Renamed") });
+    // discipline-allow: test-fixed-sleep waits for in-process CARD_PUBLISH_MS (150ms) timer, no child process
+    await new Promise((r) => setTimeout(r, CARD_PUBLISH_MS + 15));
     const after = client.getSnapshot().state;
     expect(after.cards).not.toBe(before.cards);
     expect(after.cards["t42"]!.title).toBe("Renamed");
@@ -57,7 +59,6 @@ describe("cards apply into a draft and publish once (owner 2026-11-30)", () => {
     for (const [id, c] of Object.entries(after.cards)) if (c === before.cards[id]) same++;
     expect(same).toBe(N - 1);
     expect(after.cardCursor).toEqual({ epoch: "e2", cardSeq: N });
-    await new Promise((r) => setTimeout(r, 0));
     expect(woken).toEqual([["t42"]]);
     stop();
   });
@@ -85,35 +86,47 @@ describe("cards apply into a draft and publish once (owner 2026-11-30)", () => {
 
 
 describe("copy on write and the hidden publish (owner 2026-11-30, P5-N hidden-window find)", () => {
-  it("a card map someone read never changes afterwards; cards written while nobody looks all reach the next read", () => {
-    const { transport, client, subId } = connected();
-    reset(transport, subId, [card(1, 1), card(2, 2)]);
-    const seen = client.getSnapshot().state.cards;
-    transport.emit({ type: "card_changed", subId, card: card(1, 3, "one") });
-    transport.emit({ type: "bot_changed", subId, bot: { botId: "b1" } } as unknown as HostFrame); // publishes, nobody reads
-    transport.emit({ type: "card_changed", subId, card: card(2, 4, "two") });
-    transport.emit({ type: "card_removed", subId, threadId: "t1", cardSeq: 5 });
-    transport.emit({ type: "bot_changed", subId, bot: { botId: "b2" } } as unknown as HostFrame);
-    expect(seen["t1"]!.title).toBe("Thread 1");
-    expect(seen["t2"]!.title).toBe("Thread 2");
-    const now = client.getSnapshot().state.cards;
-    expect(now).not.toBe(seen);
-    expect(now["t1"]).toBeUndefined();
-    expect(now["t2"]!.title).toBe("two");
-    transport.emit({ type: "card_changed", subId, card: card(2, 6, "three") });
-    expect(now["t2"]!.title).toBe("two");
-    expect(client.getSnapshot().state.cards["t2"]!.title).toBe("three");
+  it("a card map someone read never changes afterwards; cards written while nobody looks all reach the next read", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { transport, client, subId } = connected();
+      reset(transport, subId, [card(1, 1), card(2, 2)]);
+      const seen = client.getSnapshot().state.cards;
+      transport.emit({ type: "card_changed", subId, card: card(1, 3, "one") });
+      transport.emit({ type: "bot_changed", subId, bot: { botId: "b1" } } as unknown as HostFrame); // publishes, nobody reads
+      transport.emit({ type: "card_changed", subId, card: card(2, 4, "two") });
+      transport.emit({ type: "card_removed", subId, threadId: "t1", cardSeq: 5 });
+      transport.emit({ type: "bot_changed", subId, bot: { botId: "b2" } } as unknown as HostFrame);
+      expect(seen["t1"]!.title).toBe("Thread 1");
+      expect(seen["t2"]!.title).toBe("Thread 2");
+      const now = client.getSnapshot().state.cards;
+      expect(now).not.toBe(seen);
+      expect(now["t1"]).toBeUndefined();
+      expect(now["t2"]!.title).toBe("two");
+      transport.emit({ type: "card_changed", subId, card: card(2, 6, "three") });
+      expect(now["t2"]!.title).toBe("two");
+      await vi.advanceTimersByTimeAsync(CARD_PUBLISH_MS);
+      expect(client.getSnapshot().state.cards["t2"]!.title).toBe("three");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("a card at the same cardSeq replaces the held one (lane C C5-3 fenced republish) and leaves the cursor", () => {
-    const { transport, client, subId } = connected();
-    reset(transport, subId, [card(1, 1)]);
-    const fenced = { ...card(1, 1), fenced: { at: AT, reason: "log_write_failed" } } as ThreadCard;
-    transport.emit({ type: "card_changed", subId, card: fenced });
-    const s = client.getSnapshot().state;
-    // Stored as stopped (presentFenced): the fence and the seq are kept.
-    expect(s.cards["t1"]).toMatchObject({ fenced: { reason: "log_write_failed" }, status: "failed", cardSeq: 1 });
-    expect(s.cardCursor).toEqual({ epoch: "e2", cardSeq: 1 });
+  it("a card at the same cardSeq replaces the held one (lane C C5-3 fenced republish) and leaves the cursor", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { transport, client, subId } = connected();
+      reset(transport, subId, [card(1, 1)]);
+      const fenced = { ...card(1, 1), fenced: { at: AT, reason: "log_write_failed" } } as ThreadCard;
+      transport.emit({ type: "card_changed", subId, card: fenced });
+      await vi.advanceTimersByTimeAsync(CARD_PUBLISH_MS);
+      const s = client.getSnapshot().state;
+      // Stored as stopped (presentFenced): the fence and the seq are kept.
+      expect(s.cards["t1"]).toMatchObject({ fenced: { reason: "log_write_failed" }, status: "failed", cardSeq: 1 });
+      expect(s.cardCursor).toEqual({ epoch: "e2", cardSeq: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("while hidden, a thread's stream frames between card frames do not publish the cards early (review P1 on c35b7fb)", async () => {
@@ -141,9 +154,11 @@ describe("copy on write and the hidden publish (owner 2026-11-30, P5-N hidden-wi
       // The thread's text did fold meanwhile.
       expect((client as unknown as { snapshot: { state: { threads: Record<string, { streaming: Record<string, string> }> } } }).snapshot.state.threads["t1"]!.streaming["x"]).toBe("…".repeat(5));
       await vi.advanceTimersByTimeAsync(CARD_PUBLISH_HIDDEN_MS);
-      expect(published()).toBe("hidden 4");
-      // A reader always sees the latest cards.
+      expect(client.getSnapshot().state.cards["t1"]!.title).toBe("hidden 4");
+      // Next hidden batch publishes after CARD_PUBLISH_HIDDEN_MS while getSnapshot() stays pure.
       transport.emit({ type: "card_changed", subId, card: card(1, 9, "read now") });
+      expect(client.getSnapshot().state.cards["t1"]!.title).toBe("hidden 4");
+      await vi.advanceTimersByTimeAsync(CARD_PUBLISH_HIDDEN_MS);
       expect(client.getSnapshot().state.cards["t1"]!.title).toBe("read now");
     } finally {
       vi.useRealTimers();
@@ -230,24 +245,32 @@ describe("card watchers share one wake clock (review P2 on c647dd7)", () => {
 
 describe("card revision metadata", () => {
   it("reports direct replacements, but not missed publishes, structural changes or in-place drafts", async () => {
-    const { changedCardKeys } = await import("./cardRevisions.ts");
-    const { transport, client, subId } = connected();
-    reset(transport, subId, [card(1, 1), card(2, 2)]);
-    const a = client.getSnapshot().state.cards;
-    transport.emit({ type: "card_changed", subId, card: card(1, 3, "a") });
-    const b = client.getSnapshot().state.cards;
-    expect(changedCardKeys(a, b)).toEqual(["t1"]);
-    transport.emit({ type: "card_changed", subId, card: card(2, 4, "b") });
-    transport.emit({ type: "bot_changed", subId, bot: { botId: "b1" } } as unknown as HostFrame);
-    transport.emit({ type: "card_changed", subId, card: card(1, 5, "c") });
-    const c = client.getSnapshot().state.cards;
-    expect(changedCardKeys(b, c)).toBeNull();
-    transport.emit({ type: "card_removed", subId, threadId: "t1", cardSeq: 6 });
-    transport.emit({ type: "card_changed", subId, card: card(1, 7, "d") });
-    const d = client.getSnapshot().state.cards;
-    expect(changedCardKeys(c, d)).toBeNull();
-    expect(Object.keys(d)).toEqual(["t2", "t1"]);
-    reset(transport, subId, [card(1, 8)]);
-    expect(changedCardKeys(d, client.getSnapshot().state.cards)).toBeNull();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { changedCardKeys } = await import("./cardRevisions.ts");
+      const { transport, client, subId } = connected();
+      reset(transport, subId, [card(1, 1), card(2, 2)]);
+      const a = client.getSnapshot().state.cards;
+      transport.emit({ type: "card_changed", subId, card: card(1, 3, "a") });
+      await vi.advanceTimersByTimeAsync(CARD_PUBLISH_MS);
+      const b = client.getSnapshot().state.cards;
+      expect(changedCardKeys(a, b)).toEqual(["t1"]);
+      transport.emit({ type: "card_changed", subId, card: card(2, 4, "b") });
+      transport.emit({ type: "bot_changed", subId, bot: { botId: "b1" } } as unknown as HostFrame);
+      transport.emit({ type: "card_changed", subId, card: card(1, 5, "c") });
+      await vi.advanceTimersByTimeAsync(CARD_PUBLISH_MS);
+      const c = client.getSnapshot().state.cards;
+      expect(changedCardKeys(b, c)).toBeNull();
+      transport.emit({ type: "card_removed", subId, threadId: "t1", cardSeq: 6 });
+      transport.emit({ type: "card_changed", subId, card: card(1, 7, "d") });
+      await vi.advanceTimersByTimeAsync(CARD_PUBLISH_MS);
+      const d = client.getSnapshot().state.cards;
+      expect(changedCardKeys(c, d)).toBeNull();
+      expect(Object.keys(d)).toEqual(["t2", "t1"]);
+      reset(transport, subId, [card(1, 8)]);
+      expect(changedCardKeys(d, client.getSnapshot().state.cards)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

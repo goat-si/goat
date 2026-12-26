@@ -170,12 +170,14 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
   // Card frames publish on a CARD_PUBLISH_MS timer; on a loaded machine that timer can fire long after a fixed sleep,
   // so a step that expects a re-render waits for the client's own publish notification (bounded) instead.
   function nextPublish(client: HostClient, timeoutMs = 2_000): Promise<void> {
+    const before = client.getSnapshot().state.cards;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         off();
         reject(new Error(`host client did not publish within ${timeoutMs} ms`));
       }, timeoutMs);
-      const off = client.subscribe(() => {
+      const off = client.subscribeCards(() => {
+        if (client.getSnapshot().state.cards === before) return;
         clearTimeout(timer);
         off();
         resolve();
@@ -311,7 +313,8 @@ describe("useQuietThreadShell & readThreadShell (TurnThreadCards unstubbing)", (
         text: "streaming token chunk",
         streamKind: "assistant_text",
       } as HostFrame);
-      await new Promise((r) => setTimeout(r, 35));
+      // discipline-allow: test-fixed-sleep waits for in-process CARD_PUBLISH_MS (150ms) timer, no child process
+      await new Promise((r) => setTimeout(r, 200));
     });
     // Confirm the host client actually published the noisy updates while Probe stayed at 1 render.
     expect(client.getSnapshot().state.cards[initial.id]?.appliedSeq).toBe(12);

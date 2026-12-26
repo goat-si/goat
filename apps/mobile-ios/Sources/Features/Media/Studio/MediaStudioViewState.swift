@@ -301,7 +301,7 @@ public extension MediaStudioViewModel {
                           let scheme = parsed.scheme?.lowercased(),
                           scheme == "https" || scheme == "http" || scheme == "file"
                     else {
-                        throw MediaStudioClientError.invalidInput(reason: "Media unavailable")
+                        throw MediaStudioClientError.invalidInput(reason: MediaL10n.mediaUnavailable())
                     }
                 }
                 let downloaded = try await client.downloadMediaFile(
@@ -327,7 +327,7 @@ public extension MediaStudioViewModel {
                 return MediaDownloadedFile(localFileURL: dest, fileName: preferredName, mimeType: resolvedMime)
             }
 
-            throw MediaStudioClientError.invalidInput(reason: "Media unavailable")
+            throw MediaStudioClientError.invalidInput(reason: MediaL10n.mediaUnavailable())
         } catch {
             rustStore.completeExport(assetID: item.id, exportedDestination: nil, errorReason: error.localizedDescription)
             throw error

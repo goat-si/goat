@@ -585,7 +585,7 @@ internal fun assembleThreadUiState(
         unreadBelowCount = effectiveSnapshot?.unreadBelowCount ?: 0,
         outbox = outbox,
         draftText = draft.draftText,
-        attachments = draft.attachments,
+        attachments = draft.attachments, quote = draft.quote,
         composerSelection = effectiveSnapshot?.composerSelection ?: ComposerSelection(),
         availableModels = effectiveSnapshot?.availableModels.orEmpty(),
         activeTrigger = trigger,

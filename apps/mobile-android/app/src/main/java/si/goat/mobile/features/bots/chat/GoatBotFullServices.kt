@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.core.rpc.currentQuote
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.preview.PreviewFixtures
 import si.goat.mobile.features.settings.M4CResult
@@ -40,6 +41,10 @@ interface GoatBotFullService {
     /** Submits a freeform custom answer to an open bot question (`S1-03`, `GoatBotMessageParts.tsx:473`). */
     suspend fun answerQuestionFreeform(messageId: String, text: String): M4CResult<GoatBotFullSnapshot> =
         sendMessage(text)
+
+    /** Answers all questions of one request together. The answers go by question id, each with the values of its options or the person's own words. */
+    suspend fun answerQuestionForm(messageId: String, answers: Map<String, List<String>>): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("answerQuestionForm"))
 
     /** Persists the user's visit/read cursor for the active bot conversation (`S1-02`). */
     suspend fun markVisited(threadId: String, visitedAtMillis: Long) {}
@@ -418,7 +423,7 @@ open class PreviewGoatBotFullService(
         val now = clock()
         current = current.copy(
             entries = current.entries +
-                GoatBotEntry.User(nextId("user"), text, now, GoatBotDelivery.SENT) +
+                GoatBotEntry.User(nextId("user"), text, now, GoatBotDelivery.SENT, quote = currentQuote()) +
                 GoatBotEntry.Bot(nextId("bot"), GoatBotFullFixtures.PREVIEW_REPLY, now),
         )
         return M4CResult.Success(current)
@@ -575,7 +580,7 @@ open class PreviewGoatBotFullService(
         }
         current = current.copy(
             entries = current.entries +
-                GoatBotEntry.User(nextId("user"), body, now, GoatBotDelivery.SENT) +
+                GoatBotEntry.User(nextId("user"), body, now, GoatBotDelivery.SENT, quote = currentQuote()) +
                 GoatBotEntry.Bot(nextId("bot"), GoatBotFullFixtures.PREVIEW_REPLY, now),
         )
         return M4CResult.Success(current)

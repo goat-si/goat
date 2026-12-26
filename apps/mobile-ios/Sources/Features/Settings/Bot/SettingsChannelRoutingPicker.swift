@@ -118,7 +118,7 @@ struct SettingsChannelRoutingPickerSheet: View {
                         .padding(.vertical, 18)
                 } else if state == .failed {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(errorMessage ?? (isBot ? SettingsChannelRoutingL10n.botListFailed(locale) : SettingsChannelRoutingL10n.channelListFailed(locale)))
+                        Text(errorMessage.map { SettingsChannelsL10n(locale)($0) } ?? (isBot ? SettingsChannelRoutingL10n.botListFailed(locale) : SettingsChannelRoutingL10n.channelListFailed(locale)))
                             .font(.subheadline)
                             .foregroundStyle(palette.danger.color)
                         Button(SettingsChannelRoutingL10n.retry(locale), action: retry)

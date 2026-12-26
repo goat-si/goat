@@ -121,7 +121,7 @@ struct GitPublishSheet: View {
                         isOn: $viewModel.isPrivate
                     )
                     if let error = viewModel.errorMessage {
-                        Text(error)
+                        Text(GitL10n.displayedMessage(error, locale: locale))
                             .font(GoatTokens.Typography.caption)
                             .foregroundStyle(palette.danger.color)
                             .fixedSize(horizontal: false, vertical: true)

@@ -264,7 +264,7 @@ pub(super) async fn upload_script_content<T: SshTransport + ?Sized>(
 ) -> Result<(), String> {
     let temp = LocalTempFile::create_with_contents(script_content)?;
     transport
-        .upload_file(host, temp.path(), remote_script_path, transfer_timeout)
+        .upload_own_file(host, temp.path(), remote_script_path, transfer_timeout)
         .await
         .map_err(|e| format!("failed to upload installer script: {e}"))
 }
@@ -280,6 +280,39 @@ pub(super) fn build_remote_sha256_command(remote_artifact_path: &str) -> String 
            printf 'sha256sum or shasum is required\\n' >&2; exit 127; \
          fi"
     )
+}
+
+/// Whether the file at `remote_path` has the digest `expected` there too, or what went wrong.
+pub(super) async fn is_uploaded_as<T: SshTransport + ?Sized>(
+    transport: &T,
+    platform: Platform,
+    validated: &ValidatedRequest,
+    remote_path: &str,
+    expected: &str,
+    limit: Duration,
+) -> Result<(), String> {
+    let command = platform.sha256_command(remote_path);
+    let join_code = validated.join_code.as_deref();
+    let asked = match &command {
+        Ok(command) => exec_on(transport, &validated.host, command, limit, join_code).await,
+        Err(msg) => Err(SshTransportError::Io(msg.clone())),
+    };
+    let answer = asked.map_err(|err| format!("remote SHA-256 verification failed: {err}"))?;
+    if answer.exit_code != 0 {
+        return Err(format_exec_failure(
+            "remote SHA-256 computation",
+            &answer,
+            join_code,
+        ));
+    }
+    let found = parse_remote_sha256(&answer.stdout)?;
+    if found == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "remote SHA-256 mismatch: expected {expected}, got {found}"
+        ))
+    }
 }
 
 pub(super) fn parse_remote_sha256(stdout: &str) -> Result<String, String> {

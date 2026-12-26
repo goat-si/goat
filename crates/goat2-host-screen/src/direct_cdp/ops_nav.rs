@@ -2,7 +2,7 @@
 //! tabNavActions.ts): open, navigate, history, reload, status, list_tabs, select_tab, claim, keep.
 
 use super::browser::Browser;
-use super::outcome::{dispatched_ok, lost_channel, ok_value, refused};
+use super::outcome::{dispatched_ok, lost_channel, navigation_failed, ok_value, refused};
 use super::redact::{redact_observed_with, redact_url_with};
 use super::tab::{Controller, OpError, TabEntry, TabHandle};
 use serde_json::{Map, Value, json};
@@ -16,6 +16,8 @@ const NAV_REPLY_RESERVE: std::time::Duration = std::time::Duration::from_millis(
 enum Nav {
     Done,
     Blocked,
+    /// The browser named the error that kept the page from loading.
+    Failed,
     Lost,
 }
 
@@ -71,8 +73,11 @@ async fn drive_navigation(handle: &TabHandle, url: &str) -> Nav {
         handle.with_tab(|t| t.nav_phase = "failed");
         return if error.contains("ERR_BLOCKED_BY_CLIENT") {
             Nav::Blocked
-        } else {
+        } else if error.contains("ERR_ABORTED") || started["isDownload"] == json!(true) {
+            // The server answered without a page to show, for example with a download that may be running.
             Nav::Lost
+        } else {
+            Nav::Failed
         };
     }
     if started.get("loaderId").is_none() {
@@ -165,6 +170,7 @@ pub(crate) async fn open_navigate(handle: &TabHandle, url: &str) -> Value {
         match navigate_to(handle, url).await {
             Nav::Done => {}
             Nav::Blocked => return refused("params_not_allowed"),
+            Nav::Failed => return navigation_failed(),
             Nav::Lost => return lost_channel(),
         }
     }
@@ -207,7 +213,7 @@ pub(crate) async fn navigate(handle: &TabHandle, request: &Map<String, Value>) -
             dispatched_ok(&handle.request_id, None)
         }
         Nav::Blocked => refused("params_not_allowed"),
-        Nav::Lost => lost_channel(),
+        Nav::Failed | Nav::Lost => lost_channel(),
     }
 }
 

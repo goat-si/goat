@@ -68,7 +68,7 @@ public final class SettingsMemoryProjectPickerViewModel {
     public var canGoNext: Bool { (currentPage + 1) * Self.pageSize < matches.count }
 
     public var pageLabel: String {
-        matches.isEmpty ? "No matching projects" : "Page \(currentPage + 1) of \(totalPages)"
+        matches.isEmpty ? GoatL10n.sourceText("No matching projects") : GoatL10n.sourceText("Page \(currentPage + 1) of \(totalPages)")
     }
 
     public func open() {
@@ -102,21 +102,26 @@ public final class SettingsMemoryProjectPickerViewModel {
 
 public struct SettingsMemoryProjectPickerView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsMemoryProjectPickerViewModel
     let label: String
-    let candidateLabel: String
+    let candidateLabel: (String) -> String
     var disabled: Bool = false
 
     public init(
         model: SettingsMemoryProjectPickerViewModel,
         label: String,
-        candidateLabel: String,
+        candidateLabel: @escaping (String) -> String,
         disabled: Bool = false
     ) {
         self.model = model
         self.label = label
         self.candidateLabel = candidateLabel
         self.disabled = disabled
+    }
+
+    private func text(_ en: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(en, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     public var body: some View {
@@ -126,23 +131,23 @@ public struct SettingsMemoryProjectPickerView: View {
             }
         } else {
             SettingsMemoryInlineCopy(label)
-            TextField("Search projects", text: Binding(get: { model.query }, set: { model.updateQuery($0) }))
+            TextField(text("Search projects"), text: Binding(get: { model.query }, set: { model.updateQuery($0) }))
                 .textFieldStyle(.roundedBorder)
-                .accessibilityLabel("Search projects")
+                .accessibilityLabel(text("Search projects"))
                 .listRowBackground(palette.groupedCard.color)
             SettingsMemoryInlineCopy(model.pageLabel)
             ForEach(model.visibleProjects) { project in
-                SettingsMemoryActionRow(label: "\(candidateLabel)\(project.title)", symbol: "folder", disabled: disabled) {
+                SettingsMemoryActionRow(label: candidateLabel(project.title), symbol: "folder", disabled: disabled) {
                     model.select(project.id)
                 }
             }
-            SettingsMemoryActionRow(label: "Previous projects", symbol: "chevron.left", disabled: !model.canGoPrevious) {
+            SettingsMemoryActionRow(label: text("Previous projects"), symbol: "chevron.left", disabled: !model.canGoPrevious) {
                 model.previousPage()
             }
-            SettingsMemoryActionRow(label: "Next projects", symbol: "chevron.right", disabled: !model.canGoNext) {
+            SettingsMemoryActionRow(label: text("Next projects"), symbol: "chevron.right", disabled: !model.canGoNext) {
                 model.nextPage()
             }
-            SettingsMemoryActionRow(label: "Close project chooser", symbol: "xmark") {
+            SettingsMemoryActionRow(label: text("Close project chooser"), symbol: "xmark") {
                 model.close()
             }
         }

@@ -16,9 +16,7 @@ enum ThreadTypedApproval {
     }
 
     static func needsTapMessage(locale: Locale) -> String {
-        GoatL10n.isKoreanLocale(locale)
-            ? "이 요청에는 카드의 버튼으로 답해 주세요."
-            : "Answer this request with the buttons on its card."
+        GoatL10n.sourceText("Answer this request with the buttons on its card.", locale: locale)
     }
 }
 
@@ -57,8 +55,8 @@ extension ThreadDetailViewModel {
             sendErrorMessage = ThreadTypedApproval.needsTapMessage(locale: locale)
             return .blocked
         }
-        // A file is no part of an answer.
-        guard attachments.isEmpty else { return needsTap() }
+        // A file is no part of an answer, and a quoted "yes" answers the quoted words.
+        guard attachments.isEmpty, composerQuote == nil else { return needsTap() }
         let approvals = ThreadPendingRequests.approvals(in: messages)
         guard approvals.count == 1, let card = approvals.first, card.canRespond,
               ThreadPendingRequests.questions(in: messages).isEmpty,
@@ -86,7 +84,7 @@ extension ThreadDetailViewModel {
                 return .blocked
             case .ready(let binding, let environmentID, let rawThreadID):
                 // What was typed must still be the answer to the card still shown.
-                guard draftText == draft, ThreadPendingRequests.approvals(in: messages) == [card] else { return .blocked }
+                guard draftText == draft, composerQuote == nil, ThreadPendingRequests.approvals(in: messages) == [card] else { return .blocked }
                 try await live.sendChatApproval(
                     environmentID: environmentID, threadID: rawThreadID,
                     text: draft.precomposedStringWithCanonicalMapping, binding: binding

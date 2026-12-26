@@ -34,7 +34,7 @@
     <string name="settings_suite_section_app">アプリ</string>
     <string name="settings_suite_route_account">アカウント</string>
     <string name="settings_suite_route_account_delete">アカウントを削除</string>
-    <string name="settings_suite_route_hub_devices">ハブデバイス</string>
+    <string name="settings_suite_route_hub_devices">リンク済みのコンピューター</string>
     <string name="settings_suite_route_paired_hosts">ペアリング済みホスト</string>
     <string name="settings_suite_route_machines">マシン</string>
     <string name="settings_suite_route_notifications">通知</string>
@@ -166,9 +166,9 @@
     <string name="settings_suite_version">バージョン</string>
     <string name="settings_suite_connection">接続</string>
     <string name="settings_suite_reconnect">再接続</string>
-    <string name="settings_suite_hub_role">ハブの役割</string>
-    <string name="settings_suite_set_as_hub">ハブに設定</string>
-    <string name="settings_suite_current_hub">現在のハブ</string>
+    <string name="settings_suite_hub_role">メインコンピューターの役割</string>
+    <string name="settings_suite_set_as_hub">メインコンピューターに設定</string>
+    <string name="settings_suite_current_hub">現在のメインコンピューター</string>
     <string name="settings_suite_worktree_cleanup">ワークツリーのクリーンアップ</string>
     <string name="settings_suite_check_for_updates">更新を確認</string>
     <string name="settings_suite_providers">プロバイダー</string>

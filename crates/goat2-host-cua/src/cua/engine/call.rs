@@ -341,12 +341,21 @@ impl CuaAppEngine {
             inner
                 .foreground_window_leases
                 .retain(|(t, _, _)| t != &ctx.thread);
-            if inner.foreground_ended.len() >= 4096 {
-                inner.foreground_ended.clear();
+            // A run that has the foreground from full access alone gives up no approval: it may still
+            // get one, for a saved secret.
+            if self.desk.foreground_allowed(&ctx.thread, &ctx.run_id).await
+                || !self
+                    .desk
+                    .full_access_foreground_run(&ctx.thread, &ctx.run_id)
+                    .await
+            {
+                if inner.foreground_ended.len() >= 4096 {
+                    inner.foreground_ended.clear();
+                }
+                inner
+                    .foreground_ended
+                    .insert((ctx.thread.clone(), ctx.run_id.clone()));
             }
-            inner
-                .foreground_ended
-                .insert((ctx.thread.clone(), ctx.run_id.clone()));
             if let Some(target) = cursor_target.as_ref() {
                 self.hide_cursor_target(target, CursorHideReason::Ended);
             }
@@ -473,6 +482,12 @@ impl CuaAppEngine {
                 // Only a read of the window counts as having looked at it.
                 if !answered_from_notifications(&reply.value) {
                     self.mark_window_observed(window_id);
+                    let read = if crate::screen::app_port::fresh_window_read(method, &args) {
+                        foreign_input::SeenRead::Tree
+                    } else {
+                        foreign_input::SeenRead::PartOfTree
+                    };
+                    inner.note_seen(&ctx, read);
                 }
                 Ok(reply)
             }
@@ -489,6 +504,17 @@ impl CuaAppEngine {
                     bound.frames_outdated = true;
                 }
                 self.mark_window_observed(ctx.binding.map(|binding| binding.window_id));
+                if args.get("cached_zoom") != Some(&Value::Bool(true)) {
+                    let ephemeral =
+                        crate::cua::desktop::ephemeral_screenshot::requests_ephemeral_screenshot(
+                            args.as_object().unwrap_or(&Map::new()),
+                        );
+                    let region = Self::bound_key(&ctx)
+                        .filter(|_| !ephemeral)
+                        .and_then(|key| inner.bound.get(&key)?.latest_screenshot.as_ref())
+                        .map(|shot| shot.region_id.clone());
+                    inner.note_seen(&ctx, foreign_input::SeenRead::Picture(region));
+                }
                 Ok(reply)
             }
             AppMethod::EndForeground | AppMethod::WaitFor => unreachable!("handled above"),
@@ -506,7 +532,14 @@ impl CuaAppEngine {
             AppMethod::LaunchApp => self.launch(inner, &ctx, &args).await,
             AppMethod::SelectText => self.select_text(inner, &ctx, &args).await,
             AppMethod::SelectOption => self.select_option(inner, &ctx, &args).await,
-            AppMethod::FindText => self.find_text(inner, &ctx, &args).await,
+            AppMethod::FindText => {
+                let reply = self.find_text(inner, &ctx, &args).await?;
+                let points = foreign_input::found_points(&reply.value);
+                if !points.is_empty() {
+                    inner.note_seen(&ctx, foreign_input::SeenRead::Found(points));
+                }
+                Ok(reply)
+            }
             AppMethod::FillSecret => self.fill_secret(inner, &ctx, &args).await,
             AppMethod::FillLogin => self.fill_login(inner, &ctx, &args).await,
             other => match input_tool(other) {

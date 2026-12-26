@@ -237,8 +237,29 @@ public struct NewTaskEnvironmentScreen: View {
         reconnectingEnvironmentIDs.insert(environmentId)
         Task {
             defer { reconnectingEnvironmentIDs.remove(environmentId) }
-            _ = try? await flow.client.reconnectMachine(id: environmentId)
-            _ = await flow.refreshContext()
+            await flow.reconnect(environmentId: environmentId)
         }
+    }
+}
+
+extension NewTaskFlowStore {
+    /// "Reconnect now" in the computer picker. A failure is shown over the picker, and the list is read again either way.
+    func reconnect(environmentId: String) async {
+        do {
+            _ = try await client.reconnectMachine(id: environmentId)
+        } catch is CancellationError {
+            // Nobody waits for the answer any more.
+        } catch {
+            alert = NewTaskFlowAlert(title: NewTaskReconnectCopy.failedTitle(), message: SettingsHostErrorText.message(error))
+        }
+        await refreshContext()
+    }
+}
+
+enum NewTaskReconnectCopy {
+    static func failedTitle(locale: Locale = GoatL10n.activeLocale) -> String {
+        BotL10n.text(locale, en: "Could not reconnect", de: "Verbindung nicht wiederhergestellt", es: "No se pudo reconectar",
+                     fr: "Reconnexion impossible", ja: "再接続できませんでした", ko: "다시 연결하지 못했습니다", ptBR: "Não foi possível reconectar",
+                     ru: "Не удалось подключиться снова", zh: "无法重新连接")
     }
 }

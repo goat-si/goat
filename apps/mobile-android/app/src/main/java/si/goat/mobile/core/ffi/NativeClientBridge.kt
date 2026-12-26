@@ -250,6 +250,28 @@ interface NativeClientBridge {
         includeTerminalBinary: Boolean = true,
     ): Boolean = if (includeZstd) offerClientWsZstd(socketId, reqId, includeSchemaBinary) else false
 
+    /**
+     * [offerTransportCapabilities] with `client-ping/1` where the library knows it: the computer then answers [sendClientPing]. Sends
+     * nothing over a managed socket, whose own first offer has it.
+     */
+    fun offerTransportCapabilitiesWithPing(
+        socketId: String,
+        reqId: String,
+        includeZstd: Boolean = true,
+        includeSchemaBinary: Boolean = false,
+        includeTerminalBinary: Boolean = true,
+        includeClientPing: Boolean = true,
+    ): Boolean = offerTransportCapabilities(socketId, reqId, includeZstd, includeSchemaBinary, includeTerminalBinary)
+
+    /** Whether the computer at the other end of [socketId] agreed to answer [sendClientPing]. */
+    fun isClientPingGranted(socketId: String): Boolean = false
+
+    /** Sends a `client_ping` and returns the number its `client_pong` carries, or null when it was not sent. */
+    fun sendClientPing(socketId: String): Long? = null
+
+    /** What the transport sees of [socketId] below the frames, or null when the library does not say. */
+    fun socketLinkHealth(socketId: String): si.goat.mobile.core.transport.SocketLinkHealth? = null
+
     fun sendRpcRequest(
         environmentId: String,
         method: String,

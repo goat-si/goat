@@ -398,7 +398,7 @@ pub(crate) fn scan_all_with_hooks_dir_cache_and_cancel(
     for cursor in missing_cursors {
         stats.files_pruned += 1;
         store_dirty = true;
-        if cursor.has_events() {
+        if cursor.retains_history() {
             archive_cursor_preserving_totals(&mut store.archived_files, cursor);
             archived_changed = true;
         }

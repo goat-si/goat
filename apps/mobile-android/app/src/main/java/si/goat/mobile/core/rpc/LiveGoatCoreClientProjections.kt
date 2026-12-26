@@ -206,7 +206,8 @@ internal object LiveGoatCoreClientProjections {
             OutboxMessageItem(entry.entryId, HostScopedThreadId.format(logicalEnv, entry.threadId), params?.optString("text", "").orEmpty(),
                 selection, attachments, entry.status, entry.lastError, "now",
                 intent = if (params?.trimmed("mode").equals("steer", ignoreCase = true)) ThreadFeedInputIntent.STEER else ThreadFeedInputIntent.NORMAL,
-                clientRequestId = entry.clientRequestId, routedBotId = routedBot?.trimmed("botId"), routedBotName = routedBot?.trimmed("name"))
+                clientRequestId = entry.clientRequestId, routedBotId = routedBot?.trimmed("botId"), routedBotName = routedBot?.trimmed("name"),
+                quote = params?.let(QuotedReplies::of), hostMessageId = entry.clientRequestId)
         }
 
     fun mapComposerModeToInputMode(rawMode: String): String = when (rawMode.trim().lowercase()) {
@@ -346,8 +347,9 @@ internal object LiveGoatCoreClientProjections {
     private fun parseInboxQuestions(arr: JSONArray?): List<InboxQuestion> = arr.mapObjectsNotNullIndexed { i, q ->
         val text = q.trimmed("question") ?: q.trimmed("header") ?: return@mapObjectsNotNullIndexed null
         val opts = q.optJSONArray("options").mapObjectsNotNull { o ->
-            val label = o.trimmed("label"); val value = o.trimmed("value")
-            if (label == null && value == null) null else InboxQuestionOption(label ?: value.orEmpty(), value, o.trimmed("description"))
+            // An empty text is a value too, as in "Submit empty value".
+            val label = o.trimmed("label"); val value = (o.opt("value") as? String)?.trim()
+            if (label == null && value.isNullOrEmpty()) null else InboxQuestionOption(label ?: value.orEmpty(), value, o.trimmed("description"))
         }
         val required = if (q.has("required") && !q.isNull("required")) q.optBoolean("required", true) else true
         InboxQuestion(q.trimmed("id") ?: "q-$i", text, opts, q.optBoolean("multiSelect", false), q.optBoolean("allowCustomAnswer", true), !required, q.trimmed("initialAnswer"))

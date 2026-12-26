@@ -23,7 +23,10 @@ mod proactive;
 mod replication;
 mod retry;
 mod standby;
+#[cfg(not(test))]
 mod store;
+#[cfg(test)]
+pub(super) mod store;
 #[cfg(test)]
 pub(super) mod tests;
 mod wire;
@@ -232,11 +235,12 @@ impl View {
 
 // A guard is shared by overlapping producers. Never queue a writer behind an
 // actor that may itself need admission to complete. Only sealing is exclusive.
-#[derive(Default)]
 struct Gates {
     writes: Arc<RwLock<()>>,
     admission: tokio::sync::Mutex<()>,
     incoming: tokio::sync::Mutex<()>,
+    /// Lazily opened, reused transfer spool connection for this data folder (dropped with Host).
+    store: Mutex<Option<Store>>,
     #[cfg(test)]
     offered: tokio::sync::Notify,
     copying: tokio::sync::Mutex<()>,
@@ -251,6 +255,29 @@ struct Gates {
     /// The same for a late solo's own export (adoption.rs).
     solo: retry::Backoff<Roster>,
     background: retry::Backoff<Attempt>,
+    /// Starts true so a restarted host checks for and clears any leftover `OUT` sender slot once.
+    sender_maybe_dirty: std::sync::atomic::AtomicBool,
+}
+
+impl Default for Gates {
+    fn default() -> Self {
+        Self {
+            writes: Arc::default(),
+            admission: tokio::sync::Mutex::default(),
+            incoming: tokio::sync::Mutex::default(),
+            store: Mutex::default(),
+            #[cfg(test)]
+            offered: tokio::sync::Notify::default(),
+            copying: tokio::sync::Mutex::default(),
+            claim: tokio::sync::Mutex::default(),
+            #[cfg(test)]
+            stall: Mutex::default(),
+            export: retry::Backoff::default(),
+            solo: retry::Backoff::default(),
+            background: retry::Backoff::default(),
+            sender_maybe_dirty: std::sync::atomic::AtomicBool::new(true),
+        }
+    }
 }
 
 /// A failed background replication waits while all of this stays as it was. The revision is left
@@ -267,14 +294,23 @@ struct Attempt {
 }
 fn gates(host: &Host) -> Outcome<Arc<Gates>> {
     static HOMES: Mutex<BTreeMap<PathBuf, Weak<Gates>>> = Mutex::new(BTreeMap::new());
-    let mut map = HOMES.lock().map_err(|_| "Hub admission interrupted")?;
-    map.retain(|_, g| g.strong_count() > 0);
-    let entry = map.entry(host.options().data_dir.clone()).or_default();
-    if let Some(g) = entry.upgrade() {
-        return Ok(g);
+    let g = {
+        let mut map = HOMES.lock().map_err(|_| "Hub admission interrupted")?;
+        map.retain(|_, g| g.strong_count() > 0);
+        let entry = map.entry(host.options().data_dir.clone()).or_default();
+        if let Some(g) = entry.upgrade() {
+            g
+        } else {
+            let g = Arc::new(Gates::default());
+            *entry = Arc::downgrade(&g);
+            g
+        }
+    };
+    // Pin on Coordinator so both owners and receivers keep the cached Store and retry delays
+    // alive for the lifetime of this Host, and release them cleanly when Host drops.
+    if crate::bot::runtime::installed(host) {
+        let _ = host.bot_services().auto_hub.gates.get_or_init(|| g.clone());
     }
-    let g = Arc::new(Gates::default());
-    *entry = Arc::downgrade(&g);
     Ok(g)
 }
 
@@ -557,7 +593,49 @@ fn uncovered(host: &Host, v: &View) -> bool {
     held < standbys(host, v, &v.online).len().min(enough)
 }
 
+/// Best-effort cleanup of a completed, aborted, or superseded `OUT` ("sender") spool slot.
+/// Holds both `copying` and `admission` while re-reading `View` so it can never delete a live
+/// sealed sender slot or race with `reserve_write`'s immutability fence. Never creates
+/// `hub-transfer.sqlite` when absent.
+async fn clear_stale_sender_if_idle(host: &Host) {
+    let Ok(g) = gates(host) else { return };
+    if !g
+        .sender_maybe_dirty
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return;
+    }
+    let Ok(_copy) = g.copying.try_lock() else {
+        return;
+    };
+    let Ok(_admission) = g.admission.try_lock() else {
+        return;
+    };
+    if !Store::exists(&host.options().data_dir) {
+        g.sender_maybe_dirty
+            .store(false, std::sync::atomic::Ordering::Release);
+        return;
+    }
+    let Ok(v) = View::read(host).await else {
+        return;
+    };
+    let keep_op = (v.me == v.hub.owner && v.hub.dirty.is_some())
+        .then(|| v.stream().ok())
+        .flatten();
+    match spool(host, move |db| db.clear_if_not_op(OUT, keep_op.as_deref())).await {
+        Ok(store::ClearOutcome::Cleared | store::ClearOutcome::Absent) => {
+            g.sender_maybe_dirty
+                .store(false, std::sync::atomic::Ordering::Release);
+        }
+        Ok(store::ClearOutcome::Kept) => {}
+        Err(error) => {
+            tracing::debug!(%error, "stale Hub sender spool cleanup deferred");
+        }
+    }
+}
+
 pub(super) async fn tick(host: &Host) -> Outcome<()> {
+    clear_stale_sender_if_idle(host).await;
     let mut v = View::read(host).await?;
     standby::look(host, &v).await;
     if standby::paused(host, &v) {
@@ -715,6 +793,12 @@ pub(in crate::bot) fn hold_seal(host: &Host) -> impl Send + use<> {
     let g = gates(host).unwrap();
     let seal = g.writes.clone().try_write_owned().unwrap();
     (g, seal)
+}
+
+#[cfg(test)]
+pub(super) fn seed_slot(root: &std::path::Path, slot: &str, op: &str, bytes: &[u8]) {
+    let mut db = Store::open(root).unwrap();
+    db.save(slot, op, b"meta", bytes).unwrap();
 }
 
 /// The members this host's view counts as online (tests).

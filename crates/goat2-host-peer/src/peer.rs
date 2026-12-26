@@ -393,6 +393,12 @@ pub const MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND: &str = "remote_dispatch.bot_wo
 /// `remote_dispatch/1` peers decode `PeerRpcBody` with `deny_unknown_fields`, so the field is
 /// sent only to a peer that advertises this; a launch without it is never a personal origin.
 pub const MESH_CAP_REMOTE_DISPATCH_PERSONAL_ORIGIN: &str = "remote_dispatch.personal_origin/1";
+/// Peer reads `insideOrigin` on a `launch_thread` and a `send_thread` RPC and remembers it for that launch
+/// or message: the sender vouches that the run behind it is full-access through its whole lineage and that no
+/// outside channel and no untrusted bot is behind it, so the full-access thread it starts or steers
+/// needs no per-app computer use card. Older peers decode `PeerRpcBody` with `deny_unknown_fields`, so the
+/// field is sent only to a peer that advertises this; one without it keeps the card.
+pub const MESH_CAP_REMOTE_DISPATCH_INSIDE_ORIGIN: &str = "remote_dispatch.inside_origin/1";
 /// Peer serves `PeerRpcBody::WaitThread`: a reply wait (`thread.wait` with `afterSeq`, `inputId` or
 /// `returnReply`) on one of its threads, under the authorization of a remote `thread.read`
 /// (docs/lanes/goat2_mcp_reply_delivery.md S1). Older peers decode `PeerRpcBody` with
@@ -459,6 +465,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_DISPATCH_SESSION_CAPS,
     MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND,
     MESH_CAP_REMOTE_DISPATCH_PERSONAL_ORIGIN,
+    MESH_CAP_REMOTE_DISPATCH_INSIDE_ORIGIN,
     MESH_CAP_REMOTE_WAIT_REPLY,
     MESH_CAP_REMOTE_WAIT_RUN,
     MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE,
@@ -559,6 +566,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REMOTE_BOTS,
     MESH_CAP_UI_PHONE_BOT_MODEL,
     MESH_CAP_UI_BOT_CHAT_TABS,
+    goat2_contracts::QUOTED_REPLY_CAPABILITY,
     MESH_CAP_UI_BOT_MEMORY_RESET,
     MESH_CAP_UI_BOT_CHANNEL_WRITES,
     MESH_CAP_UI_REMOTE_SECRETS,
@@ -591,6 +599,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_BOARD_V2,
     MESH_CAP_BOARD_RESOLVE,
     MESH_CAP_HUB_PROACTIVE,
+    MESH_CAP_HUB_TRANSFER_ZSTD,
 ];
 
 /// Peer serves thread boards across machines on `/mesh/rpc` (Board W2 C05): `board_call` (a thread this
@@ -609,6 +618,11 @@ pub const MESH_CAP_BOARD_RESOLVE: &str = "board/resolve";
 /// request, so it is not sent one and its own settings apply.
 pub const MESH_CAP_HUB_PROACTIVE: &str = "hub/proactive";
 
+/// Peer accepts base64+zstd encoded Hub transfer blocks (`Request::BlockEncoded`) in addition to
+/// legacy `Request::Block`. Older peers decode `Request` with `deny_unknown_fields`, so a sender
+/// uses `BlockEncoded` only when the peer advertises this capability.
+pub const MESH_CAP_HUB_TRANSFER_ZSTD: &str = "hub/transfer_zstd/1";
+
 /// What a Hub peer's hello says it can receive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HubFeatures {
@@ -616,6 +630,7 @@ pub struct HubFeatures {
     /// would open the copy read-only, so all three board capabilities are needed.
     pub boards: bool,
     pub proactive: bool,
+    pub transfer_zstd: bool,
 }
 
 pub fn hub_features(supports: impl Fn(&str) -> bool) -> HubFeatures {
@@ -624,6 +639,7 @@ pub fn hub_features(supports: impl Fn(&str) -> bool) -> HubFeatures {
             .into_iter()
             .all(&supports),
         proactive: supports(MESH_CAP_HUB_PROACTIVE),
+        transfer_zstd: supports(MESH_CAP_HUB_TRANSFER_ZSTD),
     }
 }
 

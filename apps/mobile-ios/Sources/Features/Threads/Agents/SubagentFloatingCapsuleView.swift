@@ -66,6 +66,8 @@ public struct SubagentFloatingCapsuleView: View {
         self.hasStatus = true
     }
 
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
     private var showCapsule: Bool { hasStatus || state.hasCapsule }
 
     public var body: some View {
@@ -126,7 +128,7 @@ public struct SubagentFloatingCapsuleView: View {
                 .contentShape([.interaction, .accessibility], Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Scroll to end")
+        .accessibilityLabel(GoatL10n.sourceText("Scroll to end", locale: effectiveLocale))
     }
 
     @ViewBuilder
@@ -137,9 +139,9 @@ public struct SubagentFloatingCapsuleView: View {
                 symbol: "iphone",
                 count: count,
                 compact: state.previewCompact(hasStatus: hasStatus),
-                title: count == 1 ? "One device open" : "\(count) devices open",
-                accessibility: count == 1 ? "View device" : "View \(count) devices",
-                hint: "Watch and control devices open in this thread",
+                title: count == 1 ? GoatL10n.sourceText("One device open", locale: effectiveLocale) : GoatL10n.sourceText("\(count) devices open", locale: effectiveLocale),
+                accessibility: count == 1 ? GoatL10n.sourceText("View device", locale: effectiveLocale) : GoatL10n.sourceText("View \(count) devices", locale: effectiveLocale),
+                hint: GoatL10n.sourceText("Watch and control devices open in this thread", locale: effectiveLocale),
                 action: actions.openDevicePreview
             )
         case .browserPreview(let count):
@@ -147,14 +149,12 @@ public struct SubagentFloatingCapsuleView: View {
                 symbol: "globe",
                 count: count,
                 compact: state.previewCompact(hasStatus: hasStatus),
-                title: count == 1 ? "One tab open" : "\(count) tabs open",
-                accessibility: count == 1 ? "View browser" : "View \(count) browser tabs",
-                hint: "Watch and control browser tabs open in this thread",
+                title: count == 1 ? GoatL10n.sourceText("One tab open", locale: effectiveLocale) : GoatL10n.sourceText("\(count) tabs open", locale: effectiveLocale),
+                accessibility: count == 1 ? GoatL10n.sourceText("View browser", locale: effectiveLocale) : GoatL10n.sourceText("View \(count) browser tabs", locale: effectiveLocale),
+                hint: GoatL10n.sourceText("Watch and control browser tabs open in this thread", locale: effectiveLocale),
                 action: actions.openBrowserPreview
             )
         case .agents(let pill):
-            let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-            let isKo = GoatL10n.isKoreanLocale(effectiveLocale)
             Button(action: actions.openAgents) {
                 HStack(spacing: 6) {
                     Image(systemName: "person.2")
@@ -170,7 +170,7 @@ public struct SubagentFloatingCapsuleView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(pill.localizedAccessibilityLabel(locale: effectiveLocale))
-            .accessibilityHint(isKo ? "이 턴의 에이전트를 엽니다" : "Opens this turn's agents")
+            .accessibilityHint(GoatL10n.sourceText("Opens this turn's agents", locale: effectiveLocale))
         case .stop(let action):
             Button(action: actions.stop) {
                 Text(action.label)

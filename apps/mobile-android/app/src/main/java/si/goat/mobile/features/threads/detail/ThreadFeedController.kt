@@ -144,7 +144,7 @@ class ThreadFeedController(
 
     val uiState: StateFlow<ThreadFeedUiState> = combine(
         threadFlow,
-        threadOpenSignals(threadId, threadFlow, coreClient.workspace),
+        threadOpenSignals(threadId, threadFlow, coreClient.workspace, observeSlowLink(coreClient, environmentId)),
         inboxQueueFlow,
         local,
         combine(
@@ -201,7 +201,7 @@ class ThreadFeedController(
         val approval = approvals.getOrNull(approvalIndex)
         val questions = snapshot.openQuestions()
         val questionIndex = state.questionIndex.coerceIn(0, (questions.size - 1).coerceAtLeast(0))
-        val question = questions.getOrNull(questionIndex)
+        val question = questions.getOrNull(questionIndex)?.also(requests::adopt)
         val scoped = HostScopedThreadId.parse(threadId)
         val envId = scoped.environmentId
         val rawTid = scoped.threadId
@@ -305,7 +305,7 @@ class ThreadFeedController(
             questionIndex = questionIndex,
             questionCount = questions.size,
             questionCollapsed = question != null && state.collapsedQuestionId == question.requestId,
-            questionAnswers = question?.let(requests::answersOrNull),
+            questionAnswers = question?.takeUnless { it.isItemOnly }?.let(requests::answersOrNull),
             secretRequest = secretRequest,
             secretIndex = secretIndex,
             secretCount = secrets.size,

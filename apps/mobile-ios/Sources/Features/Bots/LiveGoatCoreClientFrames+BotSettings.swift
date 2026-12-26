@@ -20,10 +20,10 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         var settingsReceived = false
         var botChannels = false
         var slackChannel = false
-        var botModelPolicy = false
+        var botModelPolicy = false, quotedReply = false
         var botProposals = false
         var artifactsSupported = false
-        var helloBotModelPolicy = false
+        var helloBotModelPolicy = false, helloQuotedReply = false
         var hostMemory = false
         var goatBotHomeCapability = false
         var channelLedgerSupported = false
@@ -77,6 +77,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         var supportsBotModelPolicy: Bool {
             botModelPolicy || helloBotModelPolicy
         }
+        var supportsQuotedReply: Bool { quotedReply || helloQuotedReply }
 
         /// True only when the host explicitly advertises `goatBotHome` capability or `host_status.poolBrain`.
         var supportsHome: Bool {
@@ -130,7 +131,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
     private var phoneWaiters: [String: [UUID: CheckedContinuation<Bool, Never>]] = [:]
     private var waiterTimeoutTasks: [UUID: Task<Void, Never>] = [:]
 
-    func clearEnvironment(_ environmentID: String) {
+    func clearEnvironment(_ environmentID: String, keepsVisuals: Bool = false) {
         botTurns.clear(environmentID: environmentID)
         botChats.clear(environmentID: environmentID)
         let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
@@ -153,7 +154,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         proactive.clearEnvironment(environmentID)
         runtimeStore.clearEnvironment(environmentID)
         sessionStore.setHostState(environmentID: environmentID, machineLabel: environmentID, isOnline: false)
-        LiveLoopbackAssetServer.shared.clearEnvironment(environmentID)
+        if !keepsVisuals { LiveLoopbackAssetServer.shared.clearEnvironment(environmentID) }
         LiveReviewCommentDraftStore.shared.clearEnvironment(environmentID)
         for task in tasks { task.cancel() }
         for waiter in waiters { waiter.resume(returning: false) }
@@ -161,7 +162,8 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
 
     func cancelHostStatusWaiters(for environmentID: String) {
         // The transport calls this on active socket loss. Never reuse an old grant or bot session.
-        clearEnvironment(environmentID)
+        // The visuals on screen are already here, and every suspension of the app loses the socket. They stay until they expire.
+        clearEnvironment(environmentID, keepsVisuals: true)
     }
 
     func cancelAllHostStatusWaiters() {
@@ -568,7 +570,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                     entry.isOwner = root["trustLevel"] as? String == "owner"
                     entry.scopes = parsedScopes
                     entry.hostMemory = parsedCaps.hostMemory
-                    entry.helloBotModelPolicy = parsedCaps.botModelPolicy
+                    entry.helloBotModelPolicy = parsedCaps.botModelPolicy; entry.helloQuotedReply = parsedCaps.quotedReply
                     entry.goatBotHomeCapability = parsedCaps.goatBotHome
                     entry.channelLedgerSupported = parsedCaps.channelLedger
                     if let platform = (root["platform"] as? String)?.lowercased() ?? (helloObj?["platform"] as? String)?.lowercased() {
@@ -599,13 +601,13 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                 let didChange = mutateEnvLocked(environmentID) { entry -> Bool in
                     let nextPoolObserved = entry.poolMembershipObserved || parsed.poolPresent
                     let mut = !entry.hostStatusReceived || entry.mobileRoutineCrud != parsed.mobileRoutineCrud || entry.timeZone != parsed.timeZone
-                        || entry.botChannels != parsed.botChannels || entry.slackChannel != parsed.slackChannel || entry.botModelPolicy != parsed.botModelPolicy
+                        || entry.botChannels != parsed.botChannels || entry.slackChannel != parsed.slackChannel || entry.botModelPolicy != parsed.botModelPolicy || entry.quotedReply != parsed.quotedReply
                         || entry.botProposals != parsed.botProposals || entry.artifactsSupported != parsed.artifactsSupported
                         || entry.poolBrainSupported != parsed.poolBrainSupported || entry.poolBrainPrimarySetNodeID != parsed.poolBrainPrimarySetNodeID
                         || entry.poolBrainPrimaryNodeID != parsed.poolBrainPrimaryNodeID || entry.poolBrainAnsweringNodeID != parsed.poolBrainAnsweringNodeID
                         || entry.poolOwner != parsed.poolOwner || entry.poolMembershipObserved != nextPoolObserved
                     entry.hostStatusReceived = true; entry.mobileRoutineCrud = parsed.mobileRoutineCrud; entry.timeZone = parsed.timeZone
-                    entry.botChannels = parsed.botChannels; entry.slackChannel = parsed.slackChannel; entry.botModelPolicy = parsed.botModelPolicy
+                    entry.botChannels = parsed.botChannels; entry.slackChannel = parsed.slackChannel; entry.botModelPolicy = parsed.botModelPolicy; entry.quotedReply = parsed.quotedReply
                     entry.botProposals = parsed.botProposals; entry.artifactsSupported = parsed.artifactsSupported
                     entry.poolBrainSupported = parsed.poolBrainSupported; entry.poolBrainPrimarySetNodeID = parsed.poolBrainPrimarySetNodeID
                     entry.poolBrainPrimaryNodeID = parsed.poolBrainPrimaryNodeID; entry.poolBrainAnsweringNodeID = parsed.poolBrainAnsweringNodeID

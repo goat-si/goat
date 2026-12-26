@@ -27,7 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * Deterministic in-memory [NativeClientBridge] for Robolectric tests covering all 5 real-hub E2E
  * paths, send-first outbox delivery, canonical wire tags, and dual-SQLite quiesce.
  */
-internal class FakeNativeClientBridge : NativeClientBridge {
+internal open class FakeNativeClientBridge : NativeClientBridge {
     data class SentRpc(
         val environmentId: String,
         val method: String,

@@ -654,6 +654,7 @@ fn try_wake(host: &Host, thread: &ThreadId) {
             request_hash: None,
             target_boundary: None,
             model_override: None,
+            quoted_message: None,
         };
         if let Err(err) = crate::core::commands::ask(&h, &thread, |tx| Msg::Input(wake, tx)).await
         {

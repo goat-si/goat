@@ -256,7 +256,7 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
                 remaining: LiveHostCatalogStore.intValue(page?["remaining"]) ?? 0
             )))
         case "error":
-            let message = LiveHostCatalogStore.nonEmpty(root["message"]) ?? "The computer could not list these threads."
+            let message = LiveHostCatalogStore.nonEmpty(root["message"]) ?? GoatL10n.sourceText("The computer could not list these threads.")
             failPage(subID: subID, GoatCoreError.rpcFailure(message: message))
         default: break
         }

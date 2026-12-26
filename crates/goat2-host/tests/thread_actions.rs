@@ -1553,6 +1553,7 @@ async fn send_text(t: &T, id: &ThreadId, key: &str) {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -2444,6 +2445,7 @@ async fn an_end_of_turn_settle_leaves_the_thread_active_after_a_failure_or_a_ste
                 workspace_strategy: None,
                 expected_pool_owner: None,
                 model_override: None,
+                quoted_message: None,
             })
         };
         let steer_call = |from: usize| {
@@ -2772,6 +2774,7 @@ async fn timer_wake_woke_at_persists_through_restart_clears_on_mark_read_and_ski
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();
@@ -3178,6 +3181,7 @@ async fn deleting_a_running_thread_stops_it_and_removes_its_card_everywhere() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap_err();
@@ -3254,6 +3258,7 @@ async fn a_command_racing_a_delete_is_refused_and_starts_nothing() {
                     workspace_strategy: None,
                     expected_pool_owner: None,
                     model_override: None,
+                    quoted_message: None,
                 }));
                 let _ = tx.send(result);
             });
@@ -3307,6 +3312,7 @@ async fn a_failed_delete_hands_the_thread_to_a_fresh_actor() {
                         workspace_strategy: None,
                         expected_pool_owner: None,
                         model_override: None,
+                        quoted_message: None,
                     })
                     .await;
                 match result {
@@ -3347,6 +3353,7 @@ async fn a_failed_delete_hands_the_thread_to_a_fresh_actor() {
             workspace_strategy: None,
             expected_pool_owner: None,
             model_override: None,
+            quoted_message: None,
         })
         .await
         .unwrap();

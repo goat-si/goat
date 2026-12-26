@@ -117,7 +117,7 @@
     <string name="b21_machine_title">Машина по умолчанию на %1$s</string>
     <string name="b21_machine_detail">Новая работа начинается здесь, если не выбрать другую машину.</string>
     <string name="b21_machine_last">Последняя использованная</string>
-    <string name="b21_machine_hub">Хаб</string>
+    <string name="b21_machine_hub">Основной компьютер</string>
     <string name="b21_machine_offline">Оффлайн</string>
     <string name="b21_machine_update">Обновите GOAT на %1$s, чтобы выбрать машину по умолчанию.</string>
     <string name="b21_machine_not_saved">Компьютер не сохранил настройку.</string>

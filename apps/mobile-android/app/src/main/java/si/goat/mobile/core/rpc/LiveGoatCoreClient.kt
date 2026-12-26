@@ -283,6 +283,10 @@ class LiveGoatCoreClient private constructor(
         },
     )
 
+    init {
+        applicationContext?.let { context -> runtime.alreadyAnsweredError = { context.getString(si.goat.mobile.R.string.b34_question_already_answered) } }
+    }
+
     private val terminalsStore = LiveThreadsTerminalsStore(runtime)
     private val devSurfaces = LiveGoatCoreClientDevSurfaces(
         performRpc = { envId, method, params, cid -> runtime.performCanonicalRpc(envId, method, params, cid) },
@@ -357,6 +361,7 @@ class LiveGoatCoreClient private constructor(
         applicationContext?.applicationContext?.let { ctx ->
             runtime.outboxSync.appStorageDirsProvider = { listOfNotNull(ctx.filesDir, ctx.cacheDir) }
             runtime.outboxSync.uploads.attach(ctx)
+            runtime.outboxSync.quoteForms.attach(ctx)
         }
         runtime.frames.onArtifactFrame = { envId, frame -> richContent.handleArtifactUpdatedFrame(envId, frame) }
         runtime.frames.onRecordAttachmentThread = { envId, tid, attId ->
@@ -675,9 +680,13 @@ class LiveGoatCoreClient private constructor(
         runtime.scheduleDrain()
     }
 
-    /** Wi-Fi to 5G and back: a connection of the old network still looks fine, so the connected ones are asked for an answer. */
-    fun onNetworkAvailable() {
+    /**
+     * Wi-Fi to 5G and back: a connection of the old network still looks fine, so the connected ones are asked for an answer, and a
+     * second one is dialled beside each. Without [isPathChange] this is the first network the app sees, which replaces nothing.
+     */
+    fun onNetworkAvailable(isPathChange: Boolean = true) {
         runtime.fastRecovery.onNetworkChanged()
+        if (visible && isPathChange) runtime.linkHealth.onNetworkPathChange()
         runtime.retryOfflineHostsImmediately(reason = "network", supersedePending = false)
         if (visible) runtime.fastRecovery.probeAll()
     }

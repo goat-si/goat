@@ -65,8 +65,7 @@ async fn off_makes_no_folder_and_starts_no_launcher() {
     assert!(start_early_in(&shelf.place(), host.config(), 0).is_none());
     let (listener, _guard) = serve_in(shelf.place(), host.config(), None, 0, &settings).unwrap();
     assert_ne!(listener.local_addr().unwrap().port(), 0);
-    // The product's own switch is off as well, whatever the setting says.
-    setting(&host, true);
+    // The same for what the host itself calls, which would put the fence into the whole process.
     let never: AskChosen = Arc::new(|| panic!("nobody may read the accounts"));
     start_early(&host.data, 0, never.clone());
     let (_listener, _guard) = serve(0, &host.data, &settings, never).unwrap();
@@ -288,4 +287,32 @@ fn a_session_does_not_stay_enforced_when_the_setting_goes_off() {
         session_status(&state, 7),
         FenceStatus::Unavailable { reason }
     );
+}
+
+/// A host that crashed leaves private folders behind. The next one removes them, and keeps what it made itself meanwhile.
+#[tokio::test]
+async fn private_folders_of_an_earlier_run_go_when_the_host_serves() {
+    let host = Host::new();
+    let settings = setting(&host, true);
+    let parent = host.data.join(PRIVATE_STARTS);
+    let left = parent.join("0011223344556677");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join("kept"), "x").unwrap();
+    let long_ago = SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::open(&left)
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+
+    let shelf = Shelf::default();
+    let config = host.config();
+    let early = std::thread::scope(|scope| {
+        let start = scope.spawn(|| start_early_in(&shelf.place(), config, 0));
+        start.join().unwrap()
+    });
+    let fence = shelf.fence().unwrap();
+    let own = HostFence::private_folder(&*fence).unwrap().unwrap();
+    let _served = serve_in(shelf.place(), host.config(), early, 0, &settings).unwrap();
+    assert!(!left.exists());
+    assert!(own.path().is_dir());
 }

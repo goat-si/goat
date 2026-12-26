@@ -23,6 +23,7 @@ enum SentMediaPresentation: Equatable {
 }
 
 struct SentMediaGallery: View {
+    @Environment(\.locale) private var locale
     let thread: GoatThreadRef
     let items: [ThreadMessageAttachment]
     let loader: any SentAttachmentLoading
@@ -40,10 +41,10 @@ struct SentMediaGallery: View {
             #if os(iOS)
             .tabViewStyle(.page(indexDisplayMode: items.count > 1 ? .automatic : .never))
             #endif
-            .navigationTitle(items.first { $0.id == selected }?.name ?? "Attachment")
+            .navigationTitle(items.first { $0.id == selected }?.name ?? GoatL10n.sourceText("Attachment", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
+                    Button(GoatL10n.sourceText("Close", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) { dismiss() }
                 }
             }
         }

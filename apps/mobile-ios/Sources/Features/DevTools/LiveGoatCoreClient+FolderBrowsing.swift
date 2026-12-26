@@ -11,12 +11,21 @@ public final class LiveProjectFolderBrowsingClient: ProjectFolderBrowsingClient,
     public func browse(environmentID: String, partialPath: String) async throws -> ProjectFolderListing {
         let live = try await mobileLiveClient(client)
         let envID = try live.resolveEnvironmentID(explicit: environmentID.isEmpty ? nil : environmentID)
-        let raw = try await live.performCanonicalRPC(
-            environmentID: envID,
-            method: "browse_directory",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["partialPath": partialPath]),
-            clientRequestID: UUID().uuidString
-        )
+        let raw: String?
+        do {
+            raw = try await live.performCanonicalRPCWithStructuredError(
+                environmentID: envID,
+                method: "browse_directory",
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["partialPath": partialPath]),
+                clientRequestID: UUID().uuidString
+            )
+        } catch let refusal as LiveStructuredRPCError {
+            // The host's own reason for a missing folder (browse.rs) is RN's `pathMissing` flag.
+            let isMissing = refusal.reason == "path_missing"
+            throw ProjectFolderBrowseFailure(
+                failure: isMissing ? "read_directory_failed" : refusal.reason, pathMissing: isMissing, message: refusal.message
+            )
+        }
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let container = (root["directoryBrowse"] as? [String: Any]) ?? root
         let parentPath = (container["parentPath"] as? String) ?? partialPath
@@ -33,16 +42,21 @@ public final class LiveProjectFolderBrowsingClient: ProjectFolderBrowsingClient,
     public func createFolder(environmentID: String, parentPath: String, name: String) async throws -> String {
         let live = try await mobileLiveClient(client)
         let envID = try live.resolveEnvironmentID(explicit: environmentID.isEmpty ? nil : environmentID)
-        let raw = try await live.performCanonicalRPC(
-            environmentID: envID,
-            method: "create_directory",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["parentPath": parentPath, "name": name]),
-            clientRequestID: UUID().uuidString
-        )
+        let raw: String?
+        do {
+            raw = try await live.performCanonicalRPCWithStructuredError(
+                environmentID: envID,
+                method: "create_directory",
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["parentPath": parentPath, "name": name]),
+                clientRequestID: UUID().uuidString
+            )
+        } catch let refusal as LiveStructuredRPCError {
+            throw ProjectFolderHostRefusal(reason: refusal.reason, message: refusal.message)
+        }
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let container = (root["directoryCreated"] as? [String: Any]) ?? root
         if let fullPath = container["fullPath"] as? String, !fullPath.isEmpty {
-            return URL(fileURLWithPath: fullPath).lastPathComponent
+            return splitAbsolutePath(fullPath)?.segments.last ?? name
         }
         return name
     }

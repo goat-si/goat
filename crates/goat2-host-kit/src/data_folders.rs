@@ -27,6 +27,8 @@ use std::sync::Arc;
 use goat2_engine_api::vault_fence::FolderList;
 
 use crate::anchored::{Entry, EntryKind, HeldFolder, PlaceId, Stamp, plain_names};
+#[cfg(unix)]
+use crate::held_tree::HeldTree;
 
 #[path = "data_folders_system.rs"]
 mod system;
@@ -70,6 +72,7 @@ impl From<FolderList> for GuardedFolders {
             projects: _,
             repositories: _,
             read_only,
+            is_incomplete: _,
         } = list;
         let mut private = private.into_iter();
         Self {
@@ -311,6 +314,30 @@ impl DataFolderGuard {
         SystemFolders::look()
     }
 
+    /// [Self::check_root] for a folder in which GOAT changes or removes whatever an agent named, however deep. It may not lie in
+    /// something that agents cannot change, and what is guarded below it stays closed.
+    #[cfg(unix)]
+    pub fn check_tree(&self, root: &Path) -> Checked<HeldTree> {
+        let root = self.check_root(root)?;
+        let known = self.look()?;
+        if (root.folder.levels()?.iter()).any(|id| known.read_only.contains(id)) {
+            return Err(FolderRefusal::ReadOnly);
+        }
+        let mut above = Above::default();
+        let data = (self.folders.required.iter()).chain(&self.folders.optional);
+        for path in data.chain(&self.folders.read_only) {
+            above.add(path)?;
+        }
+        let mut closed = above.ids;
+        closed.extend(known.data);
+        closed.extend(known.read_only);
+        let folder = HeldFolder::at(&root.path)?;
+        if folder.id()? != root.folder.id()? {
+            return Err(FolderRefusal::Changed);
+        }
+        Ok(HeldTree::new(folder, Arc::new(closed))?)
+    }
+
     /// Find the guarded folders as they are now, together with those found first.
     fn look(&self) -> Checked<Known> {
         let mut known = Known {
@@ -341,6 +368,64 @@ impl DataFolderGuard {
             }
         }
         Ok(known)
+    }
+}
+
+/// The folders above some paths. Links are followed one at a time, because whoever changes a folder with one of them changes where
+/// the path leads. Of a path that does not exist yet, the folders that exist count.
+#[cfg(unix)]
+#[derive(Default)]
+struct Above {
+    ids: HashSet<PlaceId>,
+    seen: HashSet<PathBuf>,
+}
+
+#[cfg(unix)]
+impl Above {
+    fn add(&mut self, path: &Path) -> io::Result<()> {
+        use std::path::Component;
+
+        let steps = |path: &Path| -> Vec<OsString> {
+            let steps = path.components().rev().filter_map(|step| match step {
+                Component::Normal(name) => Some(name.to_os_string()),
+                Component::ParentDir => Some("..".into()),
+                _ => None,
+            });
+            steps.collect()
+        };
+        let mut at = PathBuf::from("/");
+        // The next one is the last.
+        let mut left = steps(path);
+        let mut links = 0;
+        while let Some(name) = left.pop() {
+            if name == ".." {
+                at.pop();
+                continue;
+            }
+            if self.seen.insert(at.clone()) {
+                self.ids.insert(PlaceId::of(&at)?);
+            }
+            let next = at.join(&name);
+            let is_link = match next.symlink_metadata() {
+                Ok(meta) => meta.is_symlink(),
+                Err(err) if is_missing(&err) => return Ok(()),
+                Err(err) => return Err(err),
+            };
+            if !is_link {
+                at = next;
+                continue;
+            }
+            links += 1;
+            if links > MAX_LINKS {
+                return Err(io::Error::other("too many links"));
+            }
+            let target = std::fs::read_link(&next)?;
+            if target.is_absolute() {
+                at = PathBuf::from("/");
+            }
+            left.extend(steps(&target));
+        }
+        Ok(())
     }
 }
 

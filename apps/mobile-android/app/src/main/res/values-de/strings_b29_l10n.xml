@@ -126,7 +126,7 @@
         <item>Funktionen</item>
         <item>Kategorien</item>
         <item>Dateien ändern</item>
-        <item>Hub ändern</item>
+        <item>Computer wechseln</item>
         <item>Gerät wechseln</item>
         <item>Geänderte Dateien sind auf diesem Host nicht verfügbar.</item>
         <item>Änderungen</item>
@@ -188,13 +188,13 @@
         <item>Verbinden Sie zuerst einen gekoppelten GOAT2-Computer.</item>
         <item>Umgebung verbinden</item>
         <item>Verbinde eine Umgebung, um die Nutzung zu sehen.</item>
-        <item>Hub verbinden</item>
+        <item>Computer verbinden</item>
         <item>Mit Google verbinden</item>
-        <item>Hub verbinden</item>
-        <item>Verbinde deinen Hub, bevor du eine Aufgabe erstellst.</item>
+        <item>Computer verbinden</item>
+        <item>Verbinde deinen Computer, bevor du eine Aufgabe erstellst.</item>
         <item>Verbunden</item>
         <item>Verbundene Rechner</item>
-        <item>Mit dem neuen Hub verbunden, aber {0} konnte nicht entfernt werden. Entferne ihn unter „Umgebungen“.</item>
+        <item>Mit dem neuen Computer verbunden, aber {0} konnte nicht entfernt werden. Entferne ihn unter „Umgebungen“.</item>
         <item>Verbindung wird aufgebaut</item>
         <item>Verbindung zur Umgebung wird hergestellt</item>
         <item>Verbindung wird hergestellt…</item>
@@ -282,7 +282,7 @@
         <item>Umgebungen nicht erreichbar: {0}</item>
         <item>Die Nutzung der anderen Rechner konnte nicht gelesen werden. Versuche es erneut.</item>
         <item>Die Nutzung von {0} konnte nicht gelesen werden. Versuche es erneut.</item>
-        <item>Der neue Hub konnte nicht gespeichert werden.</item>
+        <item>Der neue Computer konnte nicht gespeichert werden.</item>
         <item>Host konnte nicht durchsucht werden</item>
         <item>Benutzer konnten auf dem Host nicht gesucht werden</item>
         <item>Verknüpfung nicht lösbar ({0*})</item>
@@ -429,8 +429,8 @@
         <item>Entwürfe ausblenden</item>
         <item>Stunde</item>
         <item>Stunden</item>
-        <item>Hub</item>
-        <item>Hub nicht erreichbar</item>
+        <item>Hauptcomputer</item>
+        <item>Computer nicht erreichbar</item>
         <item>Leerlauf</item>
         <item>Wenn dein Serveranbieter einen Host-Schlüssel anzeigt, prüfe, ob er übereinstimmt.</item>
         <item>Bilder können PNG, JPEG, GIF, WebP, HEIC, AVIF, BMP, TIFF oder SVG sein, bis zu 10 MB.</item>
@@ -690,7 +690,7 @@
         <item>Stelle die Verbindung wieder her, um Änderungen zu speichern.</item>
         <item>Stelle die Verbindung wieder her, um auf {0} einen Thread zu starten.</item>
         <item>Verbindung wird wiederhergestellt</item>
-        <item>Hub wird erneut verbunden…</item>
+        <item>Verbindung zum Computer wird wiederhergestellt…</item>
         <item>Verbindung zu {0} wird wiederhergestellt</item>
         <item>Verbindung wird wiederhergestellt…</item>
         <item>Titel neu erstellen</item>
@@ -876,7 +876,7 @@
         <item>Der Host hat nicht geantwortet. Versuche es gleich noch einmal.</item>
         <item>Die Nachrichten bleiben erhalten. Der Arbeitsordner wechselt zum Ordner des Projekts. Andere Agenten als Codex machen mit dem jüngsten Verlauf in einer neuen Sitzung weiter.</item>
         <item>Der neue Computer kann nun Ihrem GOAT2-Mesh beitreten. Sie können den Zugriff jederzeit unter Einstellungen &gt; Konto widerrufen.</item>
-        <item>Der neue Hub ist verbunden. {0*}</item>
+        <item>Der neue Computer ist verbunden. {0*}</item>
         <item>Der Prompt öffnet sich in einer neuen Aufgabe, sobald das Klonen beginnt.</item>
         <item>Der Anbieter konnte diese Aktion nicht abschließen. Versuche es erneut.</item>
         <item>Der Anbieter hat mehr Prüfer als hier aufgeführt. Suche, um sie zu finden.</item>

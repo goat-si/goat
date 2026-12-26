@@ -2068,3 +2068,27 @@ fn each_checked_machine_reports_its_own_automatic_updates() {
         ]
     );
 }
+
+/// Agents can write to the temporary folder where the log of a decommission may lie.
+#[cfg(unix)]
+#[test]
+fn the_log_of_a_detached_command_is_a_file_and_no_link_or_pipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = |log: &std::path::Path| {
+        start_detached_command(&["/nonexistent/program".into()], log, "test").unwrap_err()
+    };
+    let target = dir.path().join("target");
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert!(start(&link).starts_with("cannot open"));
+    assert!(!target.exists());
+    let pipe = dir.path().join("pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    // Without a reader, opening it would wait for one.
+    assert!(start(&pipe).starts_with("cannot open"));
+    let mut options = std::fs::OpenOptions::new();
+    std::os::unix::fs::OpenOptionsExt::custom_flags(options.read(true), libc::O_NONBLOCK);
+    let _reader = options.open(&pipe).unwrap();
+    assert!(start(&pipe).contains("not a file"));
+}

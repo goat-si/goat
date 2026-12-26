@@ -2,7 +2,8 @@
 //! detached ([crate::service::auto_update::start_detached_command]) once it has left the Pen 2 mesh; it stops and
 //! uninstalls this machine's GOAT 2 host (or stops a host no service manager runs), removes the wipe targets the
 //! host planned (each checked again, see [goat2_fleet::decommission::check_wipe_path]) and writes a receipt next to
-//! its plan file in the temp folder.
+//! its plan file in the temp folder. Agents of this machine can change files there, so the finalizer gets the plan's digest
+//! as an argument and does nothing with another plan.
 
 use std::path::{Path, PathBuf};
 
@@ -10,7 +11,7 @@ use goat2_fleet::decommission::{WipeCategory, WipeRoots, WipeTarget, execute_wip
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// `goat2-host decommission-finalize --plan <file>`.
+/// `goat2-host decommission-finalize --plan <file> --sha256 <digest of the file>`.
 pub const FINALIZE_SUBCOMMAND: &str = "decommission-finalize";
 
 /// One path the finalizer removes.
@@ -115,6 +116,7 @@ impl FinalizeEffects for SystemEffects {
     fn wait_for_go(&self, go_file: &Path, deadline_ms: u64) -> bool {
         loop {
             if go_file.exists() {
+                let _ = std::fs::remove_file(go_file);
                 return true;
             }
             if now_ms() >= deadline_ms {
@@ -425,13 +427,37 @@ pub(crate) fn wipe_data_folder(
 
 /// The finalizer's argv.
 #[must_use]
-pub fn finalize_argv(exe: &Path, plan_path: &Path) -> Vec<String> {
+pub fn finalize_argv(exe: &Path, plan_path: &Path, digest: &str) -> Vec<String> {
     vec![
         exe.to_string_lossy().into_owned(),
         FINALIZE_SUBCOMMAND.to_owned(),
         "--plan".to_owned(),
         plan_path.to_string_lossy().into_owned(),
+        "--sha256".to_owned(),
+        digest.to_owned(),
     ]
+}
+
+/// The digest of a plan file with this content.
+#[must_use]
+pub fn plan_digest(text: &[u8]) -> String {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(text);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Agents may have put a link at `path`, so a new file takes its place. Nothing is written through it.
+fn write_receipt(path: &Path, text: &str) -> std::io::Result<()> {
+    let new = path.with_extension(format!("{}.new", uuid::Uuid::new_v4().simple()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&new)?;
+    std::io::Write::write_all(&mut file, text.as_bytes())?;
+    drop(file);
+    std::fs::rename(&new, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&new);
+    })
 }
 
 /// Writes `plan` to the temp folder (outside every wipe target) and starts the finalizer detached.
@@ -440,11 +466,16 @@ pub fn start_finalizer(plan: &FinalizePlan) -> Result<Value, String> {
         std::env::current_exe().map_err(|e| format!("cannot find this host's binary: {e}"))?;
     let plan_path = plan.receipt_path.with_extension("plan.json");
     let text = serde_json::to_vec_pretty(plan).map_err(|e| e.to_string())?;
-    std::fs::write(&plan_path, text)
-        .map_err(|e| format!("cannot write {}: {e}", plan_path.display()))?;
+    let digest = plan_digest(&text);
     let log = plan.receipt_path.with_extension("log");
+    // Nobody knows the name yet, so nothing can stand in the way of the log.
+    for (path, text) in [(&log, &[][..]), (&plan_path, &text)] {
+        goat2_engine_api::private_fs::create_private_file(path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, text))
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
     let placement = crate::service::auto_update::start_detached_command(
-        &finalize_argv(&exe, &plan_path),
+        &finalize_argv(&exe, &plan_path, &digest),
         &log,
         "goat2-decommission",
     )?;
@@ -466,22 +497,30 @@ pub fn receipt_path(device_id: &str) -> PathBuf {
             }
         })
         .collect();
-    std::env::temp_dir().join(format!("goat2-decommission-{safe}-{}.json", now_ms()))
+    // Nobody can know the name before the files are there.
+    let tag = uuid::Uuid::new_v4().simple();
+    std::env::temp_dir().join(format!("goat2-decommission-{safe}-{}-{tag}.json", now_ms()))
 }
 
-/// `goat2-host decommission-finalize --plan <file>`: exit 0 when every step finished, 1 otherwise.
+/// `goat2-host decommission-finalize --plan <file> --sha256 <digest>`: exit 0 when every step finished, 1 otherwise.
 pub fn run_from_args(args: &[String]) -> i32 {
-    let plan_path = match args {
-        [flag, path] if flag == "--plan" => PathBuf::from(path),
+    let (plan_path, digest) = match args {
+        [flag, path, second, digest] if flag == "--plan" && second == "--sha256" => {
+            (PathBuf::from(path), digest)
+        }
         _ => {
-            eprintln!("usage: goat2-host {FINALIZE_SUBCOMMAND} --plan <file>");
+            eprintln!("usage: goat2-host {FINALIZE_SUBCOMMAND} --plan <file> --sha256 <digest>");
             return 2;
         }
     };
     let plan: FinalizePlan = match std::fs::read(&plan_path)
         .map_err(|e| e.to_string())
-        .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
-    {
+        .and_then(|b| {
+            if plan_digest(&b) != *digest {
+                return Err("the plan was changed after the host wrote it".to_owned());
+            }
+            serde_json::from_slice(&b).map_err(|e| e.to_string())
+        }) {
         Ok(plan) => plan,
         Err(e) => {
             eprintln!(
@@ -493,7 +532,7 @@ pub fn run_from_args(args: &[String]) -> i32 {
     };
     let receipt = run_finalizer(&plan, &SystemEffects::default());
     let text = serde_json::to_string_pretty(&receipt).unwrap_or_default();
-    if let Err(e) = std::fs::write(&plan.receipt_path, &text) {
+    if let Err(e) = write_receipt(&plan.receipt_path, &text) {
         eprintln!(
             "cannot write the receipt {}: {e}",
             plan.receipt_path.display()
@@ -646,14 +685,20 @@ mod tests {
         let p = plan(dir.path(), false);
         let text = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<FinalizePlan>(&text).unwrap(), p);
-        let argv = finalize_argv(Path::new("/opt/goat2-host"), Path::new("/tmp/p.json"));
+        let argv = finalize_argv(
+            Path::new("/opt/goat2-host"),
+            Path::new("/tmp/p.json"),
+            &plan_digest(b"abc"),
+        );
         assert_eq!(
             argv,
             vec![
                 "/opt/goat2-host",
                 FINALIZE_SUBCOMMAND,
                 "--plan",
-                "/tmp/p.json"
+                "/tmp/p.json",
+                "--sha256",
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             ]
         );
         assert_eq!(run_from_args(&["--nope".into()]), 2);
@@ -664,5 +709,40 @@ mod tests {
                 .to_string_lossy()
                 .starts_with("goat2-decommission-cc_11_x-")
         );
+    }
+
+    #[test]
+    fn a_plan_that_was_changed_does_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = plan(dir.path(), false);
+        let digest = plan_digest(&serde_json::to_vec_pretty(&p).unwrap());
+        p.not_before_ms = 0;
+        p.go_file = None;
+        let file = dir.path().join("p.json");
+        std::fs::write(&file, serde_json::to_vec(&p).unwrap()).unwrap();
+        let data = p.data_dir.join("host.json");
+        assert!(data.exists());
+        let args = |digest: &str| {
+            ["--plan", file.to_str().unwrap(), "--sha256", digest].map(str::to_owned)
+        };
+        assert_eq!(run_from_args(&args(&digest)), 2);
+        assert!(data.exists() && !p.receipt_path.exists());
+        // The same file with its own digest runs.
+        let own = plan_digest(&std::fs::read(&file).unwrap());
+        assert_ne!(run_from_args(&args(&own)), 2);
+        assert!(p.receipt_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_receipt_is_not_written_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (kept, receipt) = (dir.path().join("kept"), dir.path().join("receipt.json"));
+        std::fs::write(&kept, "the person's").unwrap();
+        std::os::unix::fs::symlink(&kept, &receipt).unwrap();
+        write_receipt(&receipt, "{}").unwrap();
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "the person's");
+        assert_eq!(std::fs::read_to_string(&receipt).unwrap(), "{}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 }

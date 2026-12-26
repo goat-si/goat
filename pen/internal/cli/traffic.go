@@ -45,6 +45,8 @@ var (
 	}
 	// trafficReported, when set, is told the result of every report a session sends (tests).
 	trafficReported func(error)
+	// trafficCounted, when set, is told the bytes of every record once the session has counted them (tests).
+	trafficCounted func(in, out uint64)
 )
 
 // clockReading is one reading of both clocks: wall places bytes in the daemon's buckets, which follow the wall
@@ -121,9 +123,13 @@ func startTraffic(st *state.Store, node, relay string) *sessionTraffic {
 
 // link counts the stream bytes l carries; call it once per session.
 func (s *sessionTraffic) link(l stream.Link) stream.Link {
+	counted := trafficCounted
 	s.metered = traffic.Meter(l, func(in, out uint64) {
 		s.in.Add(in)
 		s.out.Add(out)
+		if counted != nil {
+			counted(in, out)
+		}
 	})
 	return s.metered
 }

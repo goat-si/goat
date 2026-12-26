@@ -303,6 +303,54 @@ mod tests {
         assert!(!is_terminal_report(OriginReportStatus::Progress));
         assert!(!is_terminal_report(OriginReportStatus::NeedsInput));
     }
+
+    #[test]
+    fn local_wake_refusal_classification_separates_settled_permanent_and_transient() {
+        use super::super::completion::{LocalWakeOutcome, classify_local_wake_refusal};
+        use crate::api::{Reason, Refusal};
+
+        // Launcher gone or ThreadNotFound => Settled.
+        assert_eq!(
+            classify_local_wake_refusal(&Refusal::new(Reason::Internal, "stopped"), true),
+            LocalWakeOutcome::Settled
+        );
+        assert_eq!(
+            classify_local_wake_refusal(&Refusal::new(Reason::ThreadNotFound, "deleted"), false),
+            LocalWakeOutcome::Settled
+        );
+
+        // Permanent refusals => quarantined so completion_seq never freezes.
+        for refusal in [
+            Refusal::new(Reason::NotAllowed, "stopped by person"),
+            Refusal::passing(Reason::PayloadTooLarge, "> 64 KB"),
+            Refusal::passing(Reason::InvalidRequest, "bad line"),
+            Refusal::new(Reason::CapabilityDenied, "denied"),
+            Refusal::new(Reason::RuntimeModeEscalationDenied, "mode"),
+            Refusal::new(Reason::UnknownOutcome, "unknown"),
+        ] {
+            assert_eq!(
+                classify_local_wake_refusal(&refusal, false),
+                LocalWakeOutcome::PermanentRefusal,
+                "{refusal:?}"
+            );
+        }
+
+        // Transient refusals => backoff and retry without losing last_seq/completion_seq.
+        for refusal in [
+            Refusal::new(Reason::Internal, "actor stopped"),
+            Refusal::passing(Reason::RestartRequired, "fenced"),
+            Refusal::passing(Reason::BrainFenced, "permit ran out"),
+            Refusal::new(Reason::NotAvailable, "held"),
+            Refusal::new(Reason::WorkspaceNotResponding, "disk stall"),
+            Refusal::passing(Reason::NotAllowed, "TUI holds thread"),
+        ] {
+            assert_eq!(
+                classify_local_wake_refusal(&refusal, false),
+                LocalWakeOutcome::TransientRefusal,
+                "{refusal:?}"
+            );
+        }
+    }
 }
 
 /// Restart and goal handling with a real host: a held run end is saved with the dispatch state,
@@ -733,6 +781,320 @@ mod restart_tests {
             completion_wakes(&host, &launcher),
             vec![format!("local-complete:{CORRELATION}:{third}")]
         );
+        host.shutdown().await;
+    }
+
+    fn run_finished_seq(host: &Host, tid: &ThreadId, run_id: &RunId) -> u64 {
+        host.inner
+            .store
+            .read_after(tid, 0)
+            .unwrap()
+            .into_iter()
+            .find_map(|line| match line.event {
+                LogEvent::RunFinished(finished) if &finished.run_id == run_id => Some(line.seq),
+                _ => None,
+            })
+            .expect("RunFinished line present")
+    }
+
+    /// Audit #6 P1-4: a permanently refused wake (`Reason::NotAllowed`, non-passing) must be
+    /// quarantined (attempted once, never spinning at 10 Hz) and must not freeze `completion_seq`
+    /// forever, allowing subsequent completions to deliver and advance `completion_seq`.
+    #[tokio::test]
+    async fn permanent_wake_refusal_does_not_spin_or_freeze_completion_seq() {
+        use super::super::completion::set_local_wake_test_hook;
+        use crate::api::{Reason, Refusal};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_host(&dir).await;
+        let launcher = thread(&host, &dir, "launcher");
+        let lane = thread(&host, &dir, "lane");
+        bind(&host, &launcher, &lane);
+        let start = last_seq(&host, &lane);
+
+        let refused_run = RunId::new("run-p14-refused");
+        run_ending(&host, &lane, &refused_run, RunOutcome::Failed);
+        let seq_refused = run_finished_seq(&host, &lane, &refused_run);
+
+        let normal = RunId::new("run-p14-normal");
+        run(&host, &lane, &normal);
+        let seq_normal = run_finished_seq(&host, &lane, &normal);
+
+        let refused_attempts = Arc::new(AtomicUsize::new(0));
+        let refused_attempts_hook = Arc::clone(&refused_attempts);
+        let refused_key = format!("local-complete:{CORRELATION}:{refused_run}");
+        let lane_id = lane.clone();
+        let _hook = set_local_wake_test_hook(
+            lane.clone(),
+            Arc::new(move |tid, key| {
+                if tid == &lane_id && key == refused_key {
+                    refused_attempts_hook.fetch_add(1, Ordering::SeqCst);
+                    return Some(Refusal::new(Reason::NotAllowed, "permanently refused"));
+                }
+                None
+            }),
+        );
+
+        spawn_local_completion_watcher(
+            host.clone(),
+            lane.clone(),
+            launcher.clone(),
+            CORRELATION.into(),
+            true,
+            Some(start),
+        );
+
+        until(
+            "normal completion delivered after permanent refusal",
+            || {
+                completion_wakes(&host, &launcher)
+                    .iter()
+                    .any(|id| id == &format!("local-complete:{CORRELATION}:{normal}"))
+            },
+        )
+        .await;
+        until(
+            "completion_seq advances past permanently refused entry",
+            || saved_seq(&host, &lane).is_some_and(|seq| seq >= seq_normal),
+        )
+        .await;
+        assert!(
+            saved_seq(&host, &lane).unwrap() >= seq_refused,
+            "completion_seq must not stay frozen before the permanently refused entry"
+        );
+        assert_eq!(
+            refused_attempts.load(Ordering::SeqCst),
+            1,
+            "permanently refused wake must be quarantined after one attempt (no spin)"
+        );
+        host.shutdown().await;
+    }
+
+    /// Audit #6 P1-4: a held completion that hits a permanent refusal must clear `gate.held`
+    /// after one attempt (no 10 Hz `HELD_RECHECK` spin) and settle `awaited_results`.
+    #[tokio::test]
+    async fn held_completion_permanent_refusal_clears_held_and_settles_awaited() {
+        use super::super::completion::set_local_wake_test_hook;
+        use crate::api::{Reason, Refusal};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_host(&dir).await;
+        let launcher = thread(&host, &dir, "launcher");
+        let lane = thread(&host, &dir, "lane");
+        bind(&host, &launcher, &lane);
+        host.inner
+            .mesh
+            .remote_dispatch()
+            .await_result(&host, CORRELATION, &launcher, Some(&lane));
+
+        let held_run_id = RunId::new("run-p14-held-refused");
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_hook = Arc::clone(&attempts);
+        let refused_key = format!("local-complete:{CORRELATION}:{held_run_id}");
+        let lane_id = lane.clone();
+        let _hook = set_local_wake_test_hook(
+            lane.clone(),
+            Arc::new(move |tid, key| {
+                if tid == &lane_id && key == refused_key {
+                    attempts_hook.fetch_add(1, Ordering::SeqCst);
+                    return Some(Refusal::new(Reason::NotAllowed, "permanently refused"));
+                }
+                None
+            }),
+        );
+
+        spawn_local_completion_watcher(
+            host.clone(),
+            lane.clone(),
+            launcher.clone(),
+            CORRELATION.into(),
+            true,
+            None,
+        );
+
+        goal(&host, &lane, ProviderGoalStatus::Active);
+        run(&host, &lane, &held_run_id);
+        until("run held while goal active", || {
+            held_run(&host, &lane).as_ref() == Some(&held_run_id)
+        })
+        .await;
+
+        goal(&host, &lane, ProviderGoalStatus::Complete);
+        until("permanently refused held completion cleared", || {
+            held_run(&host, &lane).is_none()
+        })
+        .await;
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            1,
+            "permanently refused held completion must not spin-retry"
+        );
+        assert!(
+            !host
+                .inner
+                .mesh
+                .remote_dispatch()
+                .awaits_results(&host, &launcher, None),
+            "permanently refused completion must settle awaited_results"
+        );
+        host.shutdown().await;
+    }
+
+    /// Audit #6 P1-4 + Phase A P0-2: a transient refusal (`Reason::RestartRequired` / fenced)
+    /// must back off instead of spinning, must NOT lose `last_seq` or `seen_runs`, and must
+    /// deliver the exact wake and advance `completion_seq` once the transient refusal clears.
+    #[tokio::test]
+    async fn transient_wake_refusal_backs_off_and_delivers_after_recovery() {
+        use super::super::completion::set_local_wake_test_hook;
+        use crate::api::{Reason, Refusal};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_host(&dir).await;
+        let launcher = thread(&host, &dir, "launcher");
+        let lane = thread(&host, &dir, "lane");
+        bind(&host, &launcher, &lane);
+        let start = last_seq(&host, &lane);
+
+        let transient_run = RunId::new("run-p14-transient");
+        run(&host, &lane, &transient_run);
+        let seq_transient = run_finished_seq(&host, &lane, &transient_run);
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_hook = Arc::clone(&attempts);
+        let target_key = format!("local-complete:{CORRELATION}:{transient_run}");
+        let lane_id = lane.clone();
+        let _hook = set_local_wake_test_hook(
+            lane.clone(),
+            Arc::new(move |tid, key| {
+                if tid == &lane_id && key == target_key {
+                    let n = attempts_hook.fetch_add(1, Ordering::SeqCst);
+                    if n < 2 {
+                        return Some(Refusal::passing(Reason::RestartRequired, "fenced"));
+                    }
+                }
+                None
+            }),
+        );
+
+        let started_at = Instant::now();
+        spawn_local_completion_watcher(
+            host.clone(),
+            lane.clone(),
+            launcher.clone(),
+            CORRELATION.into(),
+            true,
+            Some(start),
+        );
+
+        until("transiently refused wake delivered after recovery", || {
+            completion_wakes(&host, &launcher)
+                .iter()
+                .any(|id| id == &format!("local-complete:{CORRELATION}:{transient_run}"))
+        })
+        .await;
+        until("completion_seq advances after transient recovery", || {
+            saved_seq(&host, &lane).is_some_and(|seq| seq >= seq_transient)
+        })
+        .await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+        assert!(
+            started_at.elapsed() >= Duration::from_millis(1_100),
+            "expected exponential backoff (250ms + 1s >= 1.1s), elapsed {:?}",
+            started_at.elapsed()
+        );
+        host.shutdown().await;
+    }
+
+    /// Phase C P1-1 regression: if a held completion hits a transient refusal (arming
+    /// `held_retry_at`) and is then settled/cleared externally before the retry fires, the
+    /// watcher must disarm `held_retry_at` instead of busy-spinning at `Duration::ZERO`, and
+    /// subsequent run completions must still deliver normally.
+    #[tokio::test]
+    async fn held_completion_transient_refusal_disarms_retry_when_settled_externally() {
+        use super::super::completion::set_local_wake_test_hook;
+        use crate::api::{Reason, Refusal};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_host(&dir).await;
+        let launcher = thread(&host, &dir, "launcher");
+        let lane = thread(&host, &dir, "lane");
+        bind(&host, &launcher, &lane);
+
+        let held_run_id = RunId::new("run-p11-held-transient");
+        let next_run_id = RunId::new("run-p11-next");
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_hook = Arc::clone(&attempts);
+        let held_key = format!("local-complete:{CORRELATION}:{held_run_id}");
+        let lane_id = lane.clone();
+        let _hook = set_local_wake_test_hook(
+            lane.clone(),
+            Arc::new(move |tid, key| {
+                if tid == &lane_id && key == held_key {
+                    attempts_hook.fetch_add(1, Ordering::SeqCst);
+                    return Some(Refusal::passing(Reason::RestartRequired, "fenced"));
+                }
+                None
+            }),
+        );
+
+        spawn_local_completion_watcher(
+            host.clone(),
+            lane.clone(),
+            launcher.clone(),
+            CORRELATION.into(),
+            true,
+            None,
+        );
+
+        goal(&host, &lane, ProviderGoalStatus::Active);
+        run(&host, &lane, &held_run_id);
+        until("run held while goal active", || {
+            held_run(&host, &lane).as_ref() == Some(&held_run_id)
+        })
+        .await;
+
+        // Release the goal so the held completion attempts delivery and hits the transient refusal,
+        // arming `held_retry_at` (250 ms).
+        goal(&host, &lane, ProviderGoalStatus::Complete);
+        until("held completion hit transient refusal once", || {
+            attempts.load(Ordering::SeqCst) == 1
+        })
+        .await;
+
+        // Externally settle the held completion (as `origin.report` / `thread.report_result` does)
+        // before the retry deadline fires.
+        host.inner
+            .mesh
+            .remote_dispatch()
+            .record_terminal_report(&lane, &held_run_id);
+        assert!(held_run(&host, &lane).is_none());
+
+        // Wait past the 250 ms backoff window so `held_retry_at` expires while `due_held_completion`
+        // returns `None`, then confirm no retry storm occurred and a new completion delivers cleanly.
+        // discipline-allow: test-fixed-sleep waits past the 250 ms held_retry_at backoff deadline
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+        run(&host, &lane, &next_run_id);
+        let next_seq = run_finished_seq(&host, &lane, &next_run_id);
+        until(
+            "subsequent run completion delivers after disarmed held retry",
+            || {
+                completion_wakes(&host, &launcher)
+                    .iter()
+                    .any(|id| id == &format!("local-complete:{CORRELATION}:{next_run_id}"))
+            },
+        )
+        .await;
+        until("completion_seq advances past subsequent run", || {
+            saved_seq(&host, &lane).is_some_and(|seq| seq >= next_seq)
+        })
+        .await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
         host.shutdown().await;
     }
 }

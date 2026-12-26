@@ -1,5 +1,7 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.core.ffi.QuotedMessage
+import si.goat.mobile.core.rpc.quoteContext
 import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -213,10 +215,11 @@ class GoatBotFullViewModel(
         val text = state.composerText
         val staged = state.attachments
         val isRouted = context?.isRouted == true
+        val quote = state.composerQuote
         val clearing = !isRouted && staged.isEmpty() && GoatBotComposerRules.isClearCommand(text)
         val outgoing = ComposerContextWireCodec.expandCapabilityMentionsForSend(text.trim())
         edit { it.copy(isSending = true, actionErrorMessage = null) }
-        viewModelScope.launch {
+        viewModelScope.launch(quoteContext(quote)) {
             try {
                 writeMutex.withLock {
                     if (!isRouted) GoatBotFollowUpBridge.stage(state.snapshot, state.followUpChoice) else GoatBotFollowUpBridge.clear(state.snapshot)
@@ -243,6 +246,7 @@ class GoatBotFullViewModel(
                                 submittedAttachmentIds = staged.mapTo(HashSet()) { it.id },
                             )
                             edit { it.copy(sendGeneration = it.sendGeneration + 1, composerTarget = it.composerTarget.takeIf { now -> now != state.composerTarget }) }
+                            drafts.dropQuote(state.snapshot?.draftKey, quote)
                         }
                     }
                 }
@@ -312,35 +316,24 @@ class GoatBotFullViewModel(
         }
     }
 
-    fun answerQuestion(messageId: String, optionIndex: Int) {
-        val state = _uiState.value
-        val question = state.snapshot?.entries?.filterIsInstance<GoatBotEntry.Bot>()?.firstOrNull { it.id == messageId }
-        if (messageId in state.answeringMessageIds || question == null || !question.isQuestionOpen || optionIndex !in question.options.indices) return
-        edit { it.copy(answeringMessageIds = it.answeringMessageIds + messageId, actionErrorMessage = null) }
-        viewModelScope.launch {
-            try {
-                writeMutex.withLock {
-                    when (val result = service.answerQuestion(messageId, optionIndex)) {
-                        is M4CResult.Failure -> edit { it.copy(actionErrorMessage = result.error.message) }
-                        is M4CResult.Success -> applySnapshot(result.value)
-                    }
-                }
-            } finally {
-                edit { it.copy(answeringMessageIds = it.answeringMessageIds - messageId) }
-            }
-        }
-    }
+    fun answerQuestion(messageId: String, optionIndex: Int) =
+        answer(messageId, { optionIndex in it.options.indices }) { service.answerQuestion(messageId, optionIndex) }
 
-    fun answerQuestionFreeform(messageId: String, text: String) {
+    fun answerQuestionFreeform(messageId: String, text: String) =
+        answer(messageId, { text.isNotBlank() }) { service.answerQuestionFreeform(messageId, text.trim()) }
+
+    fun answerQuestionForm(messageId: String, answers: Map<String, List<String>>) =
+        answer(messageId, { it.form != null }) { service.answerQuestionForm(messageId, answers) }
+
+    private fun answer(messageId: String, isValid: (GoatBotEntry.Bot) -> Boolean, send: suspend () -> M4CResult<GoatBotFullSnapshot>) {
         val state = _uiState.value
-        val trimmed = text.trim()
         val question = state.snapshot?.entries?.filterIsInstance<GoatBotEntry.Bot>()?.firstOrNull { it.id == messageId }
-        if (trimmed.isEmpty() || messageId in state.answeringMessageIds || question == null || !question.isQuestionOpen) return
+        if (messageId in state.answeringMessageIds || question == null || !question.isQuestionOpen || !isValid(question)) return
         edit { it.copy(answeringMessageIds = it.answeringMessageIds + messageId, actionErrorMessage = null) }
         viewModelScope.launch {
             try {
                 writeMutex.withLock {
-                    when (val result = service.answerQuestionFreeform(messageId, trimmed)) {
+                    when (val result = send()) {
                         is M4CResult.Failure -> edit { it.copy(actionErrorMessage = result.error.message) }
                         is M4CResult.Success -> applySnapshot(result.value)
                     }
@@ -564,11 +557,8 @@ class GoatBotFullViewModel(
 
     fun discardMessage(entryId: String) = waitingMessages.discard(entryId)
 
-    /** Quotes a message into the composer as a Markdown blockquote without clobbering typed text (`B18-BOT-03`). */
-    fun quoteMessage(text: String) {
-        val merged = GoatBotMessageActionsResolver.mergeQuotedReplyIntoDraft(_uiState.value.composerText, text)
-        if (merged != _uiState.value.composerText) edit { it.copy(composerText = merged, actionErrorMessage = null) }
-    }
+    /** Puts a quote on the message that is being written, or takes it off. A queued message that is being changed keeps its own. */
+    fun setQuote(quote: QuotedMessage?) = edit { if (quote != null && it.editingQueuedId != null) it else it.copy(composerQuote = quote) }
 
     fun showStatusFeedback(message: String) { if (message.isNotBlank()) edit { it.copy(statusBannerMessage = message) } }
 

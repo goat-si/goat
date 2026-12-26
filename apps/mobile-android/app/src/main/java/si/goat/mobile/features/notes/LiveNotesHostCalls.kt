@@ -57,7 +57,7 @@ internal class LiveNotesHostCalls(
             params.remove("machine")
             if (machineRef != null) {
                 return CoreValueResult.Failure(
-                    "Notes require a direct connection to this Hub.",
+                    "Notes require a direct connection to this computer.",
                     isUnavailable = true,
                     errorCode = "local_only",
                 )

@@ -19,6 +19,8 @@ use super::{ChildOutcome, Host};
 use crate::store::StoreResult;
 use goat2_host_ports::core::restart_recovery_helpers::lost_child_result;
 
+const RECOVERY_INITIAL_PAGE_LINES: usize = 16;
+const RECOVERY_MID_PAGE_LINES: usize = 64;
 const RECOVERY_PAGE_LINES: usize = 512;
 
 pub(crate) async fn settle_interrupted_runs(host: &Host, settled: &[ThreadId]) -> StoreResult<()> {
@@ -50,38 +52,43 @@ pub(crate) async fn settle_interrupted_runs(host: &Host, settled: &[ThreadId]) -
             );
         }
     }
-    // Re-check every inactive parent with children, including completed parents: a crash can
-    // cut off the wake after recording a result regardless of the parent's last outcome.
-    let mut recheck: Vec<ThreadId> = settled.to_vec();
-    let mut recheck_seen: HashSet<ThreadId> = settled.iter().cloned().collect();
-    for card in cards.iter().filter(|c| c.children.total > 0) {
-        if let Some(fold) = store.fold(&card.id)
-            && fold.active_run_id.is_none()
-            && recheck_seen.insert(card.id.clone())
-        {
-            recheck.push(card.id.clone());
+    // Load each parent's fold once instead of across three passes, and skip `rewake_lost_wait_results`
+    // for idle parents that never started a run (`counters.runs == 0`: `scan_back` requires
+    // `RunStarted`/`RunFinished` and would otherwise scan the full log only to return `None`).
+    let mut parent_folds: Vec<(ThreadId, goat2_contracts::Fold)> = Vec::new();
+    let mut recheck: Vec<(ThreadId, bool)> = Vec::new();
+    let mut recheck_seen: HashSet<ThreadId> = HashSet::with_capacity(settled.len());
+    for id in settled {
+        if recheck_seen.insert(id.clone()) {
+            recheck.push((id.clone(), false));
         }
     }
-    for parent in &recheck {
-        let completed = !restarted.contains(parent)
-            && store
-                .fold(parent)
-                .is_some_and(|fold| fold.last_run_outcome == Some(RunOutcome::Completed));
-        rewake_lost_wait_results(host, parent, completed, u64::MAX).await;
+    for card in cards.iter().filter(|c| c.children.total > 0) {
+        let Some(fold) = store.fold(&card.id) else {
+            continue;
+        };
+        if fold.active_run_id.is_none()
+            && fold.counters.runs > 0
+            && recheck_seen.insert(card.id.clone())
+        {
+            let completed = fold.last_run_outcome == Some(RunOutcome::Completed);
+            recheck.push((card.id.clone(), completed));
+        }
+        parent_folds.push((card.id.clone(), fold));
+    }
+    for (parent, completed) in &recheck {
+        rewake_lost_wait_results(host, parent, *completed, u64::MAX).await;
     }
     // Parents are picked by having children at all, never by the card's running count: once the
     // store derives that from the children's cards (children with an active run), a child this
     // start just settled counts as not running. The unreported children are the parent fold's
-    // running_child_ids, walked below.
-    for parent in cards.iter().filter(|c| c.children.total > 0) {
-        let Some(fold) = store.fold(&parent.id) else {
-            continue;
-        };
+    // running_child_ids, walked below using the already-loaded folds.
+    for (parent_id, fold) in &parent_folds {
         for child_id in &fold.running_child_ids {
             report_child(
                 host,
-                &parent.id,
-                &fold,
+                parent_id,
+                fold,
                 child_id,
                 restarted.contains(child_id),
             );
@@ -224,8 +231,9 @@ async fn scan_back<T: Send + 'static>(
 ) -> StoreResult<Option<T>> {
     let (store, id) = (host.inner.store.clone(), id.clone());
     tokio::task::spawn_blocking(move || {
+        let mut page_lines = RECOVERY_INITIAL_PAGE_LINES;
         loop {
-            let (page, more, first) = store.read_page_cursor(&id, before, RECOVERY_PAGE_LINES)?;
+            let (page, more, first) = store.read_page_cursor(&id, before, page_lines)?;
             if let Some(found) = page
                 .into_iter()
                 .rev()
@@ -234,7 +242,13 @@ async fn scan_back<T: Send + 'static>(
                 return Ok(Some(found));
             }
             match first {
-                Some(next) if more && next < before => before = next,
+                Some(next) if more && next < before => {
+                    before = next;
+                    page_lines = match page_lines {
+                        RECOVERY_INITIAL_PAGE_LINES => RECOVERY_MID_PAGE_LINES,
+                        _ => RECOVERY_PAGE_LINES,
+                    };
+                }
                 _ => return Ok(visit(None)),
             }
         }

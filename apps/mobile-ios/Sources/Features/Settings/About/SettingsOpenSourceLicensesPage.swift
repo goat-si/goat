@@ -3,9 +3,12 @@ import SwiftUI
 /// Open source licenses. RN SettingsOpenSourceLicensesRouteScreen.tsx:84-204. Search prompt is Search packages.
 public struct SettingsOpenSourceLicensesPage: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable private var model: SettingsLicensesViewModel
 
     public init(model: SettingsLicensesViewModel) { self.model = model }
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     public var body: some View {
         Group {
@@ -13,7 +16,7 @@ public struct SettingsOpenSourceLicensesPage: View {
                 // RN renders unavailable notice vertically centered on screen without a List container.
                 VStack {
                     Spacer()
-                    Text(model.unavailableText)
+                    Text(GoatL10n.sourceText("License notices are unavailable in this build.", locale: effectiveLocale))
                         .font(.body)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .multilineTextAlignment(.center)
@@ -22,14 +25,14 @@ public struct SettingsOpenSourceLicensesPage: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(palette.screen.color)
-                .navigationTitle(SettingsRouteName.settingsOpenSourceLicenses.title)
+                .navigationTitle(SettingsRouteName.settingsOpenSourceLicenses.localizedTitle(locale: effectiveLocale))
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
                 #endif
             } else {
                 List {
                     if model.filteredEntries.isEmpty {
-                        Text(model.noMatchText)
+                        Text(GoatL10n.sourceText("No licenses match that search.", locale: effectiveLocale))
                             .font(.body)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .multilineTextAlignment(.center)
@@ -66,7 +69,7 @@ public struct SettingsOpenSourceLicensesPage: View {
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .background(palette.screen.color)
-                .navigationTitle(SettingsRouteName.settingsOpenSourceLicenses.title)
+                .navigationTitle(SettingsRouteName.settingsOpenSourceLicenses.localizedTitle(locale: effectiveLocale))
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
                 #endif
@@ -84,6 +87,7 @@ public struct SettingsOpenSourceLicensesPage: View {
 }
 
 private struct LicenseSearch: ViewModifier {
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsLicensesViewModel
 
     @ViewBuilder
@@ -97,9 +101,9 @@ private struct LicenseSearch: ViewModifier {
 
     private func searchable(_ content: Content) -> some View {
         #if os(iOS)
-        content.searchable(text: $model.query, placement: .navigationBarDrawer(displayMode: .always), prompt: model.searchPrompt)
+        content.searchable(text: $model.query, placement: .navigationBarDrawer(displayMode: .always), prompt: GoatL10n.sourceText("Search packages", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
         #else
-        content.searchable(text: $model.query, prompt: model.searchPrompt)
+        content.searchable(text: $model.query, prompt: GoatL10n.sourceText("Search packages", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
         #endif
     }
 }

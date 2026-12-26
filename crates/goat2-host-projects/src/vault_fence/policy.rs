@@ -28,7 +28,8 @@ const REPOSITORY_LEVEL: usize = 3;
 
 /// The folders of a data folder in which some agent may write, except for homes.
 pub(super) fn written_by_agents(data_dir: &Path) -> Vec<PathBuf> {
-    let names = FENCE_WRITABLE_DIRS.iter().chain(PRIVATE_WRITABLE);
+    // Agents cannot write to the last one themselves. A web page that an agent opened decides what lies there.
+    let names = (FENCE_WRITABLE_DIRS.iter().chain(PRIVATE_WRITABLE)).chain(&["agent-downloads"]);
     names.map(|name| data_dir.join(name)).collect()
 }
 
@@ -97,6 +98,7 @@ pub(super) fn build(
         .flat_map(|tool| env.settings_of(tool))
         .chain(account_settings.iter().cloned())
         .chain(goat2_sandbox::system_tool_paths())
+        .chain(env.read_only_places())
         .collect();
     let mut policy = VaultFencePolicy::for_host(&FenceInputs {
         data_dirs: &records.data_dirs,
@@ -111,7 +113,8 @@ pub(super) fn build(
         thread_dir: places.thread_dir.as_deref(),
         session_dirs: &session_dirs,
         session_read_only_dirs: &places.readable,
-        extra_hidden_sockets: &[],
+        extra_hidden_sockets: &env.host_folders_for_policy(),
+        hidden_prefixes: &env.host_folder_names(),
         workspaces: &places.workspaces,
         zdotdir: env.zdotdir.as_deref(),
         settings_paths: &settings,

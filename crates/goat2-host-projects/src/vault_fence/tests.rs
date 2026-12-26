@@ -20,6 +20,7 @@ mod installs;
 mod program_starts;
 mod repositories;
 mod running;
+mod servers;
 mod sessions;
 mod shared_libraries;
 mod timing;

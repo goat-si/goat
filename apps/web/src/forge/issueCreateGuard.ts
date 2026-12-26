@@ -3,8 +3,11 @@ type Repository = { host: string; repository: string };
 type CreateAttempt = { state: "pending" | "unknown"; title: string | null; startedAt: number | null; accountId: string | null };
 const attempts = new Map<string, CreateAttempt>();
 const listeners = new Set<() => void>();
-const key = (repository: Repository) => `${repository.host.toLowerCase()}/${repository.repository.toLowerCase()}`;
-const storageKey = (repository: Repository) => `goat2.issue-create.${encodeURIComponent(key(repository))}`;
+/** One repository, however its letters are written. */
+export const issueRepositoryName = (repository: Repository) => `${repository.host.toLowerCase()}/${repository.repository.toLowerCase()}`;
+/** One repository in one folder. Its title does not count. */
+export const issueRepositoryKey = (repository: Repository & { cwd: string }) => JSON.stringify([repository.cwd, issueRepositoryName(repository)]);
+const storageKey = (repository: Repository) => `goat2.issue-create.${encodeURIComponent(issueRepositoryName(repository))}`;
 const notify = () => { for (const listener of listeners) listener(); };
 const stored = (repository: Repository): string | false | null => {
   try {
@@ -21,7 +24,7 @@ const persist = (repository: Repository, attempt: CreateAttempt | null): boolean
   } catch { return false; }
 };
 const lookup = (repository: Repository): CreateAttempt | null => {
-  const id = key(repository);
+  const id = issueRepositoryName(repository);
   const existing = attempts.get(id);
   if (existing) return existing;
   const value = stored(repository);
@@ -47,16 +50,16 @@ export function issueCreateState(repository: Repository | undefined): "pending" 
   return lookup(repository)?.state ?? (stored(repository) === null ? "unknown" : null);
 }
 export function beginIssueCreate(repository: Repository, title: string, accountId: string): CreateAttempt | null {
-  const id = key(repository);
+  const id = issueRepositoryName(repository);
   const attempt: CreateAttempt = { state: "pending", title, startedAt: Date.now(), accountId };
   if (!title.trim() || title.length > 1024 || !accountId || accountId.length > 512 || lookup(repository) || stored(repository) === null || !persist(repository, attempt)) return null;
   attempts.set(id, attempt); notify();
   return attempt;
 }
 export function finishIssueCreate(repository: Repository, attempt: CreateAttempt, unknown: boolean) {
-  if (attempts.get(key(repository)) !== attempt) return;
+  if (attempts.get(issueRepositoryName(repository)) !== attempt) return;
   if (unknown) attempt.state = "unknown";
-  else if (persist(repository, null)) attempts.delete(key(repository));
+  else if (persist(repository, null)) attempts.delete(issueRepositoryName(repository));
   else attempt.state = "unknown";
   notify();
 }
@@ -66,7 +69,7 @@ export function captureUnknownIssueCreate(repository: Repository): CreateAttempt
   return attempt?.state === "unknown" ? attempt : null;
 }
 export function clearRefreshedIssueCreate(repository: Repository, attempt: CreateAttempt | null) {
-  if (attempt && attempt.state === "unknown" && attempts.get(key(repository)) === attempt && persist(repository, null)) {
-    attempts.delete(key(repository)); notify();
+  if (attempt && attempt.state === "unknown" && attempts.get(issueRepositoryName(repository)) === attempt && persist(repository, null)) {
+    attempts.delete(issueRepositoryName(repository)); notify();
   }
 }

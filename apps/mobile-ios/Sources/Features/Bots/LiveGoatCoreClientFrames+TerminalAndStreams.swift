@@ -112,7 +112,7 @@ extension LiveGoatCoreClientBotSettingsStore {
         case "error":
             if let subID = Self.nonEmpty(root["subId"]) {
                 let errorObj = root["error"] as? [String: Any]
-                let message = Self.nonEmpty(errorObj?["message"]) ?? Self.nonEmpty(root["message"]) ?? Self.nonEmpty(errorObj?["reason"]) ?? "Terminal subscription failed."
+                let message = Self.nonEmpty(errorObj?["message"]) ?? Self.nonEmpty(root["message"]) ?? Self.nonEmpty(errorObj?["reason"]) ?? GoatL10n.sourceText("Terminal subscription failed.")
                 let code = Self.nonEmpty(root["code"]) ?? Self.nonEmpty(errorObj?["code"])
                 terminalOutput.failSubscription(subID: subID, environmentID: environmentID, message: message, code: code)
             }

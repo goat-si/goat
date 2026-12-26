@@ -290,6 +290,7 @@
   "settings.routines.team.subtitle": "Coordene fluxos multi-bot com etapas dependentes, paralelismo e pré-verificações sem tokens.",
   "settings.routines.team.title": "Rotinas de equipe",
   "settings.routines.team.unavailable": "O catálogo de rotinas de equipe não está disponível neste host.",
+  "settings.routines.team.validationBotUnavailable": "O bot de uma etapa não está disponível agora. Escolha outro ou espere até ele voltar.",
   "settings.routines.team.validationCycle": "As dependências não podem formar um ciclo.",
   "settings.routines.team.validationDuplicateStep": "Os IDs de etapa devem ser únicos.",
   "settings.routines.team.validationNameRequired": "Digite um nome para a rotina de equipe.",

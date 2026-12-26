@@ -117,7 +117,7 @@
     <string name="b21_machine_title">%1$s のデフォルトのマシン</string>
     <string name="b21_machine_detail">別のマシンを選ばない限り、新しい作業はここで開始されます。</string>
     <string name="b21_machine_last">前回使用したマシン</string>
-    <string name="b21_machine_hub">ハブ</string>
+    <string name="b21_machine_hub">メインコンピューター</string>
     <string name="b21_machine_offline">オフライン</string>
     <string name="b21_machine_update">デフォルトのマシンを選ぶには、%1$s の GOAT をアップデートしてください。</string>
     <string name="b21_machine_not_saved">コンピュータが設定を保存しませんでした。</string>

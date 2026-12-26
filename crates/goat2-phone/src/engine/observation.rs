@@ -152,11 +152,18 @@ impl CommandEngine {
             }
             _ => {}
         }
-        if self.privacy_curtain.is_active(device_id) {
+        let curtain_before = self.privacy_curtain.snapshot(device_id);
+        if curtain_before.active {
             return Err(PhoneError::ControlLocked(
                 "privacy curtain active; live input blocked".to_owned(),
             ));
         }
+
+        let lifts_touch = matches!(
+            event,
+            LiveInputEvent::TouchEnd { .. } | LiveInputEvent::TouchCancel { .. }
+        );
+        let is_cancel = matches!(event, LiveInputEvent::TouchCancel { .. });
 
         let (driver, platform, last_obs, call_id) = {
             let mut state = self.state.lock().await;
@@ -184,16 +191,13 @@ impl CommandEngine {
                 });
             }
             // Lifting a finger stays allowed during a handoff, so a touch already down can end.
-            let lifts_touch = matches!(
-                event,
-                LiveInputEvent::TouchEnd { .. } | LiveInputEvent::TouchCancel { .. }
-            );
             if session.wait_auth.is_pending() && !lifts_touch {
                 return Err(PhoneError::ControlLocked(
                     "human authentication handoff is pending".to_owned(),
                 ));
             }
-            if let Some(obs) = session.last_observation.as_ref()
+            if !is_cancel
+                && let Some(obs) = session.last_observation.as_ref()
                 && (obs.secure_screen_detected || obs.locked == Some(true))
             {
                 return Err(PhoneError::ControlLocked(
@@ -208,44 +212,156 @@ impl CommandEngine {
             )
         };
 
-        let policy_ctx = PolicyContext {
-            device_id: device_id.to_owned(),
-            platform,
-            foreground_bundle: last_obs.as_ref().and_then(|o| o.foreground_bundle.clone()),
-            allow_control: true,
-            method: "live_input".to_owned(),
-            is_mutating: true,
-            secret_handle: None,
-        };
-        match self.policy_guard.evaluate(&policy_ctx) {
-            PolicyDecision::Allow | PolicyDecision::RequireSecret { .. } => {}
-            PolicyDecision::Deny { code, reason } => {
-                return Err(PhoneError::PolicyDenied { code, reason });
+        if !is_cancel {
+            // Preserve fail-closed policy when no prior observation exists (e.g. DenylistPolicyGuard
+            // requires an explicit observe() before live input).
+            if last_obs.is_none() {
+                let pre_ctx = PolicyContext {
+                    device_id: device_id.to_owned(),
+                    platform,
+                    foreground_bundle: None,
+                    allow_control: true,
+                    method: "live_input".to_owned(),
+                    is_mutating: true,
+                    secret_handle: None,
+                };
+                match self.policy_guard.evaluate(&pre_ctx) {
+                    PolicyDecision::Allow | PolicyDecision::RequireSecret { .. } => {}
+                    PolicyDecision::Deny { code, reason } => {
+                        return Err(PhoneError::PolicyDenied { code, reason });
+                    }
+                    PolicyDecision::RequireHuman { reason, .. } => {
+                        return Err(PhoneError::ControlLocked(reason));
+                    }
+                }
             }
-            PolicyDecision::RequireHuman { reason, .. } => {
-                return Err(PhoneError::ControlLocked(reason));
+            // Every non-cancel live input event (including TouchMove and TouchEnd) runs a fresh
+            // non-mutating live foreground/security probe so mid-gesture app switches, locks, or
+            // newly-appeared secure screens/fields fail closed before reaching the driver.
+            let live_obs =
+                driver
+                    .peek_observation(device_id)
+                    .await
+                    .map_err(|_| PhoneError::PolicyDenied {
+                        code: "foreground_app_unknown".to_owned(),
+                        reason: "live foreground probe failed before live input".to_owned(),
+                    })?;
+            if live_obs.secure_screen_detected || live_obs.locked == Some(true) {
+                return Err(PhoneError::ControlLocked(
+                    "secure screen or lockscreen active; live input blocked".to_owned(),
+                ));
+            }
+            let Some(live_fg) = live_obs
+                .foreground_bundle
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return Err(PhoneError::PolicyDenied {
+                    code: "foreground_app_unknown".to_owned(),
+                    reason: "foreground bundle unknown before live input".to_owned(),
+                });
+            };
+            if self.is_protected_app(live_fg) {
+                return Err(PhoneError::PolicyDenied {
+                    code: "hard_denied_app".to_owned(),
+                    reason: format!("foreground app {live_fg} is protected"),
+                });
+            }
+            let policy_ctx = PolicyContext {
+                device_id: device_id.to_owned(),
+                platform,
+                foreground_bundle: Some(live_fg.to_owned()),
+                allow_control: true,
+                method: "live_input".to_owned(),
+                is_mutating: true,
+                secret_handle: None,
+            };
+            match self.policy_guard.evaluate(&policy_ctx) {
+                PolicyDecision::Allow | PolicyDecision::RequireSecret { .. } => {}
+                PolicyDecision::Deny { code, reason } => {
+                    return Err(PhoneError::PolicyDenied { code, reason });
+                }
+                PolicyDecision::RequireHuman { reason, .. } => {
+                    return Err(PhoneError::ControlLocked(reason));
+                }
+            }
+            if let Some(prev_fg) = last_obs
+                .as_ref()
+                .and_then(|o| o.foreground_bundle.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && !prev_fg.eq_ignore_ascii_case(live_fg)
+            {
+                return Err(PhoneError::PolicyDenied {
+                    code: "foreground_changed".to_owned(),
+                    reason: format!("foreground switched from {prev_fg} to {live_fg}"),
+                });
+            }
+            let check_event_surface = |obs: &Observation| -> Result<(), PhoneError> {
+                match &event {
+                    LiveInputEvent::TouchBegin { x, y, .. }
+                    | LiveInputEvent::TouchMove { x, y, .. }
+                    | LiveInputEvent::TouchEnd { x, y, .. }
+                        if point_hits_secure_element(obs, *x, *y) =>
+                    {
+                        Err(PhoneError::PolicyDenied {
+                            code: "secure_element_blocked".to_owned(),
+                            reason: "touch intersects secure element".to_owned(),
+                        })
+                    }
+                    LiveInputEvent::Text { .. }
+                        if has_secure_field(obs) || obs.has_password_field =>
+                    {
+                        Err(PhoneError::PolicyDenied {
+                            code: "secure_field_requires_fill_secret".to_owned(),
+                            reason: "secure field visible; use phone.fillSecret".to_owned(),
+                        })
+                    }
+                    _ => Ok(()),
+                }
+            };
+            check_event_surface(&live_obs)?;
+            if let Some(obs) = last_obs.as_ref() {
+                check_event_surface(obs)?;
             }
         }
 
-        if let Some(obs) = last_obs.as_ref() {
-            match &event {
-                LiveInputEvent::TouchBegin { x, y, .. }
-                | LiveInputEvent::TouchMove { x, y, .. }
-                | LiveInputEvent::TouchEnd { x, y, .. }
-                    if point_hits_secure_element(obs, *x, *y) =>
-                {
-                    return Err(PhoneError::PolicyDenied {
-                        code: "secure_element_blocked".to_owned(),
-                        reason: "touch intersects secure element".to_owned(),
-                    });
-                }
-                LiveInputEvent::Text { .. } if has_secure_field(obs) => {
-                    return Err(PhoneError::PolicyDenied {
-                        code: "secure_field_requires_fill_secret".to_owned(),
-                        reason: "secure field visible; use phone.fillSecret".to_owned(),
-                    });
-                }
-                _ => {}
+        // Final TOCTOU recheck immediately before dispatching live input across the async probe.
+        let curtain_now = self.privacy_curtain.snapshot(device_id);
+        if curtain_now.active || curtain_now != curtain_before {
+            return Err(PhoneError::ControlLocked(
+                "privacy curtain changed before live input".to_owned(),
+            ));
+        }
+        {
+            let state = self.state.lock().await;
+            if state.emergency_stopped
+                || state
+                    .sessions
+                    .get(device_id)
+                    .is_some_and(|s| s.emergency_stopped)
+            {
+                return Err(PhoneError::ControlLocked(
+                    "emergency stop is active; resume and re-claim control first".to_owned(),
+                ));
+            }
+            state.locks.validate_epoch(device_id, control_epoch)?;
+            let session = state
+                .sessions
+                .get(device_id)
+                .ok_or_else(|| PhoneError::DeviceNotFound(device_id.to_owned()))?;
+            if session.taint.is_tainted() {
+                return Err(PhoneError::TaintedSession {
+                    call_id: 0,
+                    reason: "session is tainted; observe and clear_taint before live input"
+                        .to_owned(),
+                });
+            }
+            if session.wait_auth.is_pending() && !lifts_touch {
+                return Err(PhoneError::ControlLocked(
+                    "human authentication handoff is pending".to_owned(),
+                ));
             }
         }
 
@@ -304,7 +420,12 @@ impl CommandEngine {
             };
             Arc::clone(&session.driver)
         };
-        match driver.observe(device_id).await {
+        let obs_res = if keep {
+            driver.observe(device_id).await
+        } else {
+            driver.peek_observation(device_id).await
+        };
+        match obs_res {
             Ok(obs) => {
                 let curtain_active = self.privacy_curtain.is_active(device_id);
                 let snap = obs.snapshot_id.clone();

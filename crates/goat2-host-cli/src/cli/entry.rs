@@ -12,14 +12,15 @@ use super::{CliOutput, EXIT_ERROR};
 /// macOS give the main thread, where the same commands already ran.
 pub const CLI_STACK_BYTES: usize = 8 * 1024 * 1024;
 
-/// Runs the CLI future `cli` makes on a thread with [CLI_STACK_BYTES] of stack, prints its output and
-/// exits the process with its exit code. A panic on that thread ends the process as one in `main`
-/// does (its message is already printed).
-pub fn run_main<C, F>(cli: C) -> !
+/// Stamps `version` into goat2-host-kit's build info, runs the CLI future `cli` makes on a thread with
+/// [CLI_STACK_BYTES] of stack, prints its output and exits the process with its exit code. A panic on that
+/// thread ends the process as one in `main` does (its message is already printed).
+pub fn run_main<C, F>(version: String, cli: C) -> !
 where
     C: FnOnce() -> F + Send + 'static,
     F: Future<Output = CliOutput>,
 {
+    goat2_host_kit::build_info::set(version);
     let thread = std::thread::Builder::new()
         .name("goat2-cli".to_owned())
         .stack_size(CLI_STACK_BYTES)

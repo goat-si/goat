@@ -350,6 +350,11 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
           const { automaticUpdateWindow: _before, ...rest } = this.settings;
           this.settings = frame.automaticUpdateWindow === null ? rest : { ...rest, automaticUpdateWindow: frame.automaticUpdateWindow };
         }
+        if (frame.vaultFenceEnabled !== undefined) {
+          if (this.refuseVaultFence !== null) return this.fail("not_allowed", this.refuseVaultFence);
+          this.settings = { ...this.settings, vaultFenceEnabled: frame.vaultFenceEnabled };
+          for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+        }
         if (frame.finalConfirm !== undefined) this.settings = { ...this.settings, finalConfirm: frame.finalConfirm };
         if (frame.hubStandbyReplication !== undefined) this.settings = { ...this.settings, hubStandbyReplication: frame.hubStandbyReplication };
         if (frame.hubStandbyMachines !== undefined) this.settings = { ...this.settings, hubStandbyMachines: frame.hubStandbyMachines };

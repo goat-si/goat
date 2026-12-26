@@ -73,7 +73,7 @@ class Wave12F2Pass4Test {
         )
         val page = SettingsPage(
             route = SettingsRoute.HUB_DEVICES,
-            title = "Hub devices",
+            title = "Linked computers",
             sections = listOf(
                 SettingsPageSection(title = "Devices", controls = emptyList()),
                 SettingsPageSection(title = "Pair", controls = listOf(pairRow)),

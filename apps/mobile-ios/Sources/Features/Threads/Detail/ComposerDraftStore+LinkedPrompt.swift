@@ -58,6 +58,7 @@ extension ComposerDraftStore {
 
 /// The notice above the composer of a thread opened from a link with a prompt.
 struct ThreadLinkedPromptNoticeView: View {
+    @Environment(\.locale) private var locale
     let key: String
     let isKorean: Bool
     let replace: @MainActor (LinkedPrompt) -> Void
@@ -76,25 +77,29 @@ struct ThreadLinkedPromptNoticeView: View {
         }
     }
 
+    private var effectiveLocale: Locale {
+        isKorean ? Locale(identifier: "ko") : GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
     var body: some View {
         switch notices.byDraftKey[key] {
         case .added(let hidden):
             ThreadTurnNoticeCard(
-                symbol: "link", title: isKorean ? "링크에서 온 메시지" : "Prompt from a link",
-                detail: Self.warning(hiddenCharacters: hidden, isKorean: isKorean), actions: [dismiss(key)]
+                symbol: "link", title: GoatL10n.sourceText("Prompt from a link", locale: effectiveLocale),
+                detail: Self.warning(hiddenCharacters: hidden, locale: effectiveLocale), actions: [dismiss(key)]
             )
         case .replaces(let prompt):
             ThreadTurnNoticeCard(
-                symbol: "link", title: isKorean ? "링크의 메시지가 있습니다. 초안을 바꿀까요?" : "Linked prompt ready. Replace draft?",
-                detail: Self.warning(hiddenCharacters: prompt.hiddenCharacters, isKorean: isKorean),
+                symbol: "link", title: GoatL10n.sourceText("Linked prompt ready. Replace draft?", locale: effectiveLocale),
+                detail: Self.warning(hiddenCharacters: prompt.hiddenCharacters, locale: effectiveLocale),
                 actions: [
-                    .init(title: isKorean ? "내 초안 유지" : "Keep mine") { notices.clear(key) },
-                    .init(title: isKorean ? "바꾸기" : "Replace") { replace(prompt) },
+                    .init(title: GoatL10n.sourceTextInContext("linked-prompt", "Keep mine", locale: effectiveLocale)) { notices.clear(key) },
+                    .init(title: GoatL10n.sourceText("Replace", locale: effectiveLocale)) { replace(prompt) },
                 ]
             )
         case .refused(let message):
             ThreadTurnNoticeCard(
-                title: isKorean ? "링크를 열 수 없습니다" : "Could not open link", detail: message, isError: true,
+                title: GoatL10n.sourceText("Could not open link", locale: effectiveLocale), detail: message, isError: true,
                 actions: [dismiss(key)]
             )
         case nil:
@@ -103,7 +108,7 @@ struct ThreadLinkedPromptNoticeView: View {
     }
 
     private func dismiss(_ key: String) -> ThreadTurnNoticeCard.Action {
-        .init(title: isKorean ? "닫기" : "Dismiss") { notices.clear(key) }
+        .init(title: GoatL10n.sourceText("Dismiss", locale: effectiveLocale)) { notices.clear(key) }
     }
 
     @MainActor
@@ -113,11 +118,13 @@ struct ThreadLinkedPromptNoticeView: View {
     }
 
     nonisolated static func warning(hiddenCharacters: Int, isKorean: Bool) -> String {
+        warning(hiddenCharacters: hiddenCharacters, locale: Locale(identifier: isKorean ? "ko" : "en"))
+    }
+
+    nonisolated static func warning(hiddenCharacters: Int, locale: Locale) -> String {
         guard hiddenCharacters > 0 else {
-            return isKorean ? "이 메시지는 링크에서 왔습니다. 보내기 전에 읽어 보세요." : "This prompt came from a link. Read it before you send."
+            return GoatL10n.sourceText("This prompt came from a link. Read it before you send.", locale: locale)
         }
-        return isKorean
-            ? "이 메시지에 숨은 문자가 있었습니다. 악의적일 수 있어 제거했습니다. 보내기 전에 읽어 보세요."
-            : "This prompt had hidden characters, it may be malicious. They were removed. Read it before you send."
+        return GoatL10n.sourceText("This prompt had hidden characters, it may be malicious. They were removed. Read it before you send.", locale: locale)
     }
 }

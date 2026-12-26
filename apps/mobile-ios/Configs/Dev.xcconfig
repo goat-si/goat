@@ -2,7 +2,7 @@
 
 // Local development identity (M2-M5): routes to Pen dev relay channel.
 PRODUCT_BUNDLE_IDENTIFIER = si.goat.goat2.native.dev
-GOAT_DISPLAY_NAME = GOAT 2 Native Dev
+GOAT_DISPLAY_NAME = GOAT2 Native Dev
 GOAT_URL_SCHEME = goat2-native-dev
 GOAT_PEN_CHANNEL = dev
 // Info.plist expands build settings, not the entitlements-only $(AppIdentifierPrefix), so the team comes from $(DEVELOPMENT_TEAM).

@@ -44,14 +44,16 @@ public final class SettingsHubNodesViewModel {
     public var showsHubChooser: Bool { targets.count > 1 }
     public var canScanNewQR: Bool { canOpen(.settingsEnvironmentNew) }
 
-    public var emptyOrDisconnectedMessage: String? {
+    public var emptyOrDisconnectedMessage: String? { emptyOrDisconnectedMessage(locale: nil) }
+
+    func emptyOrDisconnectedMessage(locale: Locale?) -> String? {
         guard let target = selectedTarget else {
             return targets.isEmpty
-                ? "Select a connected hub in Settings to see its devices."
-                : "Choose a hub to see its devices."
+                ? GoatL10n.sourceText("Select a connected hub in Settings to see its devices.", locale: locale)
+                : GoatL10n.sourceText("Choose a hub to see its devices.", locale: locale)
         }
         if !target.connected {
-            return "\(target.label) is disconnected. Connect it to see its devices."
+            return GoatL10n.sourceText("\(target.label) is disconnected. Connect it to see its devices.", locale: locale)
         }
         return nil
     }

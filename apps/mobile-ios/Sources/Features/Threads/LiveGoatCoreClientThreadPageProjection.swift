@@ -160,7 +160,7 @@ extension LiveGoatCoreClientProjections {
                 continue
             }
             if kind == "item_completed:proposed_plan" {
-                if !text.isEmpty { messages.append(ThreadMessageItem(id: id, role: .assistant, authorLabel: "Plan", body: text, timestampLabel: "", isStreaming: false, createdAt: tsDate, updatedAt: tsDate, proposedPlan: ThreadProposedPlanCard(planID: id, markdown: text, status: .pending))) }
+                if !text.isEmpty { messages.append(ThreadMessageItem(id: id, role: .assistant, authorLabel: "Plan", body: text, timestampLabel: "", isStreaming: false, createdAt: tsDate, updatedAt: tsDate, proposedPlan: ThreadProposedPlanCard(planID: id, markdown: text, status: .pending)).hosted(as: hostMessageID(of: rawEntry, isInherited: fromInherited))) }
                 continue
             }
             if kind == "item_completed:command_execution" {
@@ -195,7 +195,7 @@ extension LiveGoatCoreClientProjections {
                 isStreaming: (item["streaming"] as? Bool) ?? false, createdAt: tsDate, updatedAt: tsDate,
                 attachments: decodeMessageAttachments(item["attachments"]), inlineAttachmentIDs: inlineIDs,
                 inputAttribution: attr, scheduledTaskId: taskID
-            ).sent(byThread: sender))
+            ).sent(byThread: sender).hosted(as: hostMessageID(of: rawEntry, isInherited: fromInherited)))
         }
 
         // Hydrate iOS-specific parity cards BEFORE appending `streaming-tail` so cards attach to real messages.
@@ -223,7 +223,7 @@ extension LiveGoatCoreClientProjections {
 
         let cursors = root["cursors"] as? [String: Any], meta = root["metadata"] as? [String: Any]
         return (
-            messages.markingSteers(from: rawEntries).markingRequests(from: rawEntries),
+            messages.markingSteers(from: rawEntries).markingRequests(from: rawEntries).markingQuotes(from: rawEntries),
             uint64Value(cursors?["maxSeq"]) ?? ownSortedEntries.compactMap { uint64Value($0["seq"]) }.max() ?? 0,
             (meta?["hasOpenRun"] as? Bool) ?? false,
             (meta?["sawRunLifecycle"] as? Bool) ?? false
@@ -281,7 +281,7 @@ extension LiveGoatCoreClientProjections {
                 continue
             }
             if tag == "user.notified" {
-                if let msg = projectUserNotifiedEntry(entry, index: index, runID: (entry["runId"] as? String)?.pageTrimmedNonEmpty, createdAt: cDate, updatedAt: uDate, completedAssistantTextsByRun: completedByRun) { messages.append(msg) }
+                if let msg = projectUserNotifiedEntry(entry, index: index, runID: (entry["runId"] as? String)?.pageTrimmedNonEmpty, createdAt: cDate, updatedAt: uDate, completedAssistantTextsByRun: completedByRun) { messages.append(msg.hosted(as: hostMessageID(of: entry, isInherited: index < inheritedCount))) }
                 continue
             }
             if tag == "request.opened" || tag == "request_opened" {
@@ -329,7 +329,7 @@ extension LiveGoatCoreClientProjections {
                 createdAt: cDate, updatedAt: uDate ?? cDate, inlineApproval: approval, askRequest: ask, attachments: atts,
                 inlineAttachmentIDs: inlineAttachmentIDs(text: text, context: entry["context"], contextRecords: entry["contextRecords"]),
                 inputAttribution: resInput?.attribution, scheduledTaskId: resInput?.scheduledTaskId
-            ).sent(byThread: recordedSender(entry, attribution: resInput?.attribution, inherited: inherited)))
+            ).sent(byThread: recordedSender(entry, attribution: resInput?.attribution, inherited: inherited)).hosted(as: GoatQuoteLog.messageID(of: entry)))
         }
 
         if let usageLimit = projectUsageLimitRecovery(from: ownSortedEntries) { attachUsageLimitRecovery(usageLimit, createdAt: nil, updatedAt: nil, into: &messages) }
@@ -371,15 +371,15 @@ extension LiveGoatCoreClientProjections {
                 body: text, timestampLabel: "", isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt, attachments: atts,
                 inlineAttachmentIDs: inlineAttachmentIDs(text: text, context: item["context"], contextRecords: item["contextRecords"] ?? ctxByInputID[msgID] ?? ctxByInputID[id]),
                 inputAttribution: res.attribution, scheduledTaskId: res.scheduledTaskId
-            ).sent(byThread: recordedSender(item, attribution: res.attribution, inherited: inputAttrByID[msgID] ?? inputAttrByID[id])))
+            ).sent(byThread: recordedSender(item, attribution: res.attribution, inherited: inputAttrByID[msgID] ?? inputAttrByID[id])).hosted(as: GoatQuoteLog.itemID(item)))
         case "assistant_message":
             let text = (item["text"] as? String) ?? "", atts = decodeMessageAttachments(item["attachments"])
             guard !text.isEmpty || !atts.isEmpty else { return }
             let streaming = (runID.map { finishedRuns.contains($0) } ?? false) ? false : ((item["streaming"] as? Bool) ?? false)
-            messages.append(ThreadMessageItem(id: id, role: .assistant, authorLabel: "GOAT", body: text, timestampLabel: "", isStreaming: streaming, createdAt: createdAt, updatedAt: updatedAt ?? createdAt, attachments: atts, inlineAttachmentIDs: inlineAttachmentIDs(text: text, context: item["context"], contextRecords: item["contextRecords"])))
+            messages.append(ThreadMessageItem(id: id, role: .assistant, authorLabel: "GOAT", body: text, timestampLabel: "", isStreaming: streaming, createdAt: createdAt, updatedAt: updatedAt ?? createdAt, attachments: atts, inlineAttachmentIDs: inlineAttachmentIDs(text: text, context: item["context"], contextRecords: item["contextRecords"])).hosted(as: GoatQuoteLog.itemID(item)))
         case "proposed_plan":
             let md = (item["markdown"] as? String) ?? ""
-            if !md.isEmpty { messages.append(ThreadMessageItem(id: id, role: .assistant, authorLabel: "Plan", body: md, timestampLabel: "", isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt, proposedPlan: ThreadProposedPlanCard(planID: id, markdown: md, status: .pending))) }
+            if !md.isEmpty { messages.append(ThreadMessageItem(id: id, role: .assistant, authorLabel: "Plan", body: md, timestampLabel: "", isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt, proposedPlan: ThreadProposedPlanCard(planID: id, markdown: md, status: .pending)).hosted(as: GoatQuoteLog.itemID(item))) }
         case "secret_request":
             if let c = parseSecretRequestCard(item, typeTag: body, resolvedRequestID: reqID) { attachSecretRequest(c, createdAt: createdAt, updatedAt: updatedAt, into: &messages) }
         case "human_handoff":
@@ -400,7 +400,7 @@ extension LiveGoatCoreClientProjections {
             let canRespond = questionCanRespond(item)
             let card: ThreadAskRequestCard = !qs.isEmpty
                 ? ThreadAskRequestCard(decisionID: reqID, questions: qs, dismissible: (item["dismissible"] as? Bool) ?? true, canRespond: canRespond, answeredText: nil)
-                : ThreadAskRequestCard(decisionID: reqID, questions: [ThreadUserInputQuestion(id: reqID, header: "", question: ((item["questions"] as? [[String: Any]])?.first?["question"] as? String) ?? "Input requested", options: (((item["questions"] as? [[String: Any]])?.first?["options"] as? [[String: Any]]) ?? []).compactMap { ($0["label"] as? String) ?? ($0["value"] as? String) }.map { ThreadUserInputOption(label: $0) })], canRespond: canRespond)
+                : ThreadAskRequestCard(decisionID: reqID, questions: [ThreadUserInputQuestion(id: reqID, header: "", question: ((item["questions"] as? [[String: Any]])?.first?["question"] as? String) ?? GoatL10n.sourceText("Input requested"), options: (((item["questions"] as? [[String: Any]])?.first?["options"] as? [[String: Any]]) ?? []).compactMap { ($0["label"] as? String) ?? ($0["value"] as? String) }.map { ThreadUserInputOption(label: $0) })], canRespond: canRespond)
             attachAskRequest(card, createdAt: createdAt, updatedAt: updatedAt, into: &messages)
         default: break
         }

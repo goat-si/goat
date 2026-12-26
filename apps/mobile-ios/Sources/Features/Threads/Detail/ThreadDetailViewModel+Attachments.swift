@@ -94,28 +94,25 @@ extension ThreadDetailViewModel {
         return Int64(product)
     }
 
+    /// The language of the limit messages. Callers only say if it is Korean. Any other language is the app's own.
+    private nonisolated static func limitLocale(isKorean: Bool) -> Locale {
+        isKorean ? Locale(identifier: "ko") : GoatL10n.activeLocale
+    }
+
     nonisolated static func attachmentCountLimitErrorMessage(isKorean: Bool) -> String {
-        isKorean
-            ? "메시지당 최대 \(maxAttachmentsPerMessage)개의 파일만 첨부할 수 있습니다."
-            : "You can attach up to \(maxAttachmentsPerMessage) files per message."
+        GoatL10n.sourceText("You can attach up to \(maxAttachmentsPerMessage) files per message.", locale: limitLocale(isKorean: isKorean))
     }
 
     nonisolated static func imageSizeLimitErrorMessage(fileName: String, isKorean: Bool) -> String {
-        isKorean
-            ? "'\(fileName)' 이미지가 10 MB 제한을 초과했습니다."
-            : "'\(fileName)' exceeds the 10 MB image size limit."
+        GoatL10n.sourceText("'\(fileName)' exceeds the 10 MB image size limit.", locale: limitLocale(isKorean: isKorean))
     }
 
     nonisolated static func fileSizeLimitErrorMessage(fileName: String, isKorean: Bool) -> String {
-        isKorean
-            ? "'\(fileName)' 파일이 50 MB 제한을 초과했습니다."
-            : "'\(fileName)' exceeds the 50 MB file size limit."
+        GoatL10n.sourceText("'\(fileName)' exceeds the 50 MB file size limit.", locale: limitLocale(isKorean: isKorean))
     }
 
     nonisolated static func totalImageLimitErrorMessage(isKorean: Bool) -> String {
-        isKorean
-            ? "첨부된 이미지의 총 크기가 메시지당 80 MB 제한을 초과했습니다."
-            : "Attached images exceed the 80 MB per-message limit."
+        GoatL10n.sourceText("Attached images exceed the 80 MB per-message limit.", locale: limitLocale(isKorean: isKorean))
     }
 
     public func addStagedAttachment(_ attachment: ComposerAttachmentItem) {
@@ -235,7 +232,7 @@ extension ThreadDetailViewModel {
     }
 
     /// Async entry point performing attachment file validation and zero-copy staging completely off `@MainActor`.
-    public func stageImportedFileURLsAsync(_ urls: [URL], stagingDirectory: URL? = nil) async {
+    public func stageImportedFileURLsAsync(_ urls: [URL], stagingDirectory: URL? = nil, isWanted: @MainActor () -> Bool = { true }) async {
         guard !urls.isEmpty else { return }
         sendErrorMessage = nil
         beginStagingOperation()
@@ -254,8 +251,32 @@ extension ThreadDetailViewModel {
                 isKorean: isKorean
             )
         }.value
-        applyStagingResult(result)
+        if isWanted() { applyStagingResult(result) } else { enqueueBackgroundUnlink(Array(result.ownedURLsByID.values)) }
         endStagingOperation()
+    }
+
+    /// Attachments in the draft and those still on their way into it.
+    var attachmentSlotsInUse: Int { stagedAttachments.count + attachmentImports.items.count }
+
+    /// The composer shows its attachment row for these too. A queued message that is being edited has its own files.
+    var pendingAttachmentImports: [ComposerAttachmentImports.Item] {
+        editingQueuedEntry == nil ? attachmentImports.items : []
+    }
+
+    /// Takes what the photo picker handed over. Send waits from here on until each file is in the draft, has failed or was
+    /// removed. A file that fails is named above the composer, also when others arrive after it.
+    @discardableResult
+    func importPickedFiles(_ files: [ComposerPickedFile]) -> Task<Void, Never>? {
+        guard !files.isEmpty else { return nil }
+        sendErrorMessage = nil
+        return attachmentImports.start(files) { [self] result, isWanted in
+            let earlierFailure = sendErrorMessage
+            switch result {
+            case .success(let url): await stageImportedFileURLsAsync([url], isWanted: isWanted)
+            case .failure(let error): sendErrorMessage = error.localizedDescription
+            }
+            if let earlierFailure { sendErrorMessage = earlierFailure }
+        }
     }
 
     /// Awaits all background attachment staging operations started via `stageImportedFileURLs(_:)`.
@@ -293,12 +314,10 @@ extension ThreadDetailViewModel {
 
     func beginStagingOperation() {
         activeStagingOperationCount += 1
-        isStagingAttachments = true
     }
 
     func endStagingOperation() {
         activeStagingOperationCount = max(0, activeStagingOperationCount - 1)
-        isStagingAttachments = activeStagingOperationCount > 0
     }
 
     func applyStagingResult(_ result: AttachmentStagingBatchResult) {
@@ -350,7 +369,7 @@ extension ThreadDetailViewModel {
             return AttachmentStagingBatchResult(
                 items: [],
                 ownedURLsByID: [:],
-                lastError: "Could not prepare attachment staging folder: \(error.localizedDescription)"
+                lastError: GoatL10n.sourceText("Could not prepare attachment staging folder: \(error.localizedDescription)")
             )
         }
 
@@ -366,23 +385,23 @@ extension ThreadDetailViewModel {
             }
             let url = input.url
             guard url.isFileURL else {
-                lastError = "Only local files can be attached."
+                lastError = GoatL10n.sourceText("Only local files can be attached.")
                 continue
             }
             guard fileManager.fileExists(atPath: url.path),
                   fileManager.isReadableFile(atPath: url.path) else {
-                lastError = "Selected file '\(url.lastPathComponent)' could not be read."
+                lastError = GoatL10n.sourceText("Selected file '\(url.lastPathComponent)' could not be read.")
                 continue
             }
             let values: URLResourceValues
             do {
                 values = try url.resourceValues(forKeys: [.isRegularFileKey, .contentTypeKey, .fileSizeKey])
             } catch {
-                lastError = "Could not inspect '\(url.lastPathComponent)': \(error.localizedDescription)"
+                lastError = GoatL10n.sourceText("Could not inspect '\(url.lastPathComponent)': \(error.localizedDescription)")
                 continue
             }
             guard values.isRegularFile == true else {
-                lastError = "Folders cannot be attached directly."
+                lastError = GoatL10n.sourceText("Folders cannot be attached directly.")
                 continue
             }
 
@@ -459,7 +478,7 @@ extension ThreadDetailViewModel {
                 stagedItems.append(item)
                 ownedURLs[itemID] = stagedURL
             } catch {
-                lastError = "Could not copy '\(sanitizedName)' into staging: \(error.localizedDescription)"
+                lastError = GoatL10n.sourceText("Could not copy '\(sanitizedName)' into staging: \(error.localizedDescription)")
             }
         }
 
@@ -708,8 +727,14 @@ public final class ThreadFeedAttachmentURLCache: @unchecked Sendable {
                 return nil
             }
             lruKeys.removeAll { $0 == key }
+            // The app's own server can have moved to another port while the app was suspended.
+            guard let url = LiveLoopbackAssetServer.shared.currentURL(for: entry.url, now: now) else {
+                entriesByKey.removeValue(forKey: key)
+                return nil
+            }
+            entriesByKey[key] = Entry(url: url, expiresAt: entry.expiresAt)
             lruKeys.append(key)
-            return GoatMcpAppAssetURL(url: entry.url, expiresAt: entry.expiresAt)
+            return GoatMcpAppAssetURL(url: url, expiresAt: entry.expiresAt)
         }
     }
 

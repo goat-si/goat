@@ -49,7 +49,7 @@ public struct GoatAppIdentity: Sendable, Equatable {
 
     public static let dev = GoatAppIdentity(
         bundleIdentifier: "si.goat.goat2.native.dev",
-        displayName: "GOAT 2 Native Dev",
+        displayName: "GOAT2 Native Dev",
         urlScheme: "goat2-native-dev",
         keychainAccessGroup: "\(appleTeamID).si.goat.goat2.native.dev",
         appGroupIdentifier: "group.si.goat.goat2.native.dev",
@@ -58,7 +58,7 @@ public struct GoatAppIdentity: Sendable, Equatable {
 
     public static let devCutover = GoatAppIdentity(
         bundleIdentifier: "si.goat.goat2.mobile.dev",
-        displayName: "GOAT 2 Dev",
+        displayName: "GOAT2 Dev",
         urlScheme: "goat2-dev",
         keychainAccessGroup: "\(appleTeamID).si.goat.goat2.mobile.dev",
         appGroupIdentifier: "group.si.goat.goat2.mobile.dev",

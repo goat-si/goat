@@ -67,6 +67,8 @@ async fn run(
             &|| false,
         );
         // The search index once the threads are done (a doctor run repeats passes until then).
+        // Manual compaction runs unconditionally and updates `last_compacted_at` on completion
+        // so the periodic background compaction schedule does not immediately repeat it.
         if let (Ok(totals), Some(index)) = (&pass, search)
             && !dry_run
             && totals.remaining == 0

@@ -4,7 +4,7 @@ import SwiftUI
 extension ThreadBoardScreenView {
     func goalSlice(_ goal: ThreadBoardGoal) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Goal")
+            Text(GoatL10n.sourceText("Goal", locale: effectiveLocale))
                 .font(GoatTokens.Typography.badge)
                 .foregroundStyle(palette.foregroundMuted.color)
             Text(goal.title)
@@ -39,7 +39,7 @@ extension ThreadBoardScreenView {
 
     func agentsSectionHeader(totalCount: Int) -> some View {
         HStack(spacing: 6) {
-            Text("Agents")
+            Text(GoatL10n.sourceText("Agents", locale: effectiveLocale))
                 .font(GoatTokens.Typography.badge)
                 .foregroundStyle(palette.foregroundMuted.color)
             Text("\(totalCount)")
@@ -49,20 +49,20 @@ extension ThreadBoardScreenView {
             Spacer(minLength: 4)
             if let liveWork = viewModel.liveWork {
                 Button { liveWork.toggle() } label: {
-                    Text(liveWork.isManaging ? "Done" : "Manage live work")
+                    Text(liveWork.isManaging ? GoatL10n.sourceText("Done", locale: effectiveLocale) : GoatL10n.sourceText("Manage live work", locale: effectiveLocale))
                         .font(GoatTokens.Typography.badge)
                         .foregroundStyle(palette.foreground.color)
                         .lineLimit(1)
                         .goatMinTouchTarget()
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(liveWork.isManaging ? "Done managing live work" : "Manage live work")
+                .accessibilityLabel(liveWork.isManaging ? GoatL10n.sourceText("Done managing live work", locale: effectiveLocale) : GoatL10n.sourceText("Manage live work", locale: effectiveLocale))
             }
             if viewModel.isMembersExpanded {
                 Button {
                     viewModel.collapseMembers()
                 } label: {
-                    Text("Show fewer")
+                    Text(GoatL10n.sourceText("Show fewer", locale: effectiveLocale))
                         .font(GoatTokens.Typography.badge)
                         .fontWeight(.semibold)
                         .foregroundStyle(palette.foregroundMuted.color)
@@ -112,7 +112,7 @@ extension ThreadBoardScreenView {
                         .goatMinTouchTarget()
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Jump to update \(seq)")
+                .accessibilityLabel(GoatL10n.sourceText("Jump to update \(seq)", locale: effectiveLocale))
             }
         }
         .padding(.horizontal, GoatTokens.Layout.cardPadding)
@@ -150,7 +150,7 @@ extension ThreadBoardScreenView {
                 Circle()
                     .fill(statusColor(for: member.status))
                     .frame(width: 6, height: 6)
-                Text(member.status.displayLabel)
+                Text(member.status.displayLabel(locale: effectiveLocale))
                     .font(GoatTokens.Typography.badge)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -167,7 +167,7 @@ extension ThreadBoardScreenView {
                 Button {
                     viewModel.showAllMembers()
                 } label: {
-                    Text("Show all \(totalCount) members")
+                    Text(GoatL10n.sourceText("Show all \(totalCount) members", locale: effectiveLocale))
                         .font(GoatTokens.Typography.caption)
                         .fontWeight(.semibold)
                         .foregroundStyle(palette.foreground.color)
@@ -180,7 +180,7 @@ extension ThreadBoardScreenView {
                 Button {
                     viewModel.loadMoreMembers()
                 } label: {
-                    Text("Show more members (\(visibleCount) of \(totalCount))")
+                    Text(GoatL10n.sourceText("Show more members (\(visibleCount) of \(totalCount))", locale: effectiveLocale))
                         .font(GoatTokens.Typography.caption)
                         .fontWeight(.semibold)
                         .foregroundStyle(palette.foreground.color)
@@ -193,7 +193,7 @@ extension ThreadBoardScreenView {
                 Button {
                     viewModel.showAllMembers()
                 } label: {
-                    Text("Show all \(totalCount)")
+                    Text(GoatL10n.sourceText("Show all \(totalCount)", locale: effectiveLocale))
                         .font(GoatTokens.Typography.badge)
                         .fontWeight(.semibold)
                         .foregroundStyle(palette.foregroundMuted.color)
@@ -278,7 +278,7 @@ extension ThreadBoardScreenView {
         return HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(item.authorName)
+                    Text(ThreadBoardL10n.author(of: item, locale: effectiveLocale))
                         .font(GoatTokens.Typography.caption)
                         .fontWeight(.semibold)
                         .foregroundStyle(palette.foreground.color)
@@ -292,7 +292,7 @@ extension ThreadBoardScreenView {
                         .goatTabularDigits()
                 }
                 if item.isExternalUntrusted {
-                    Text("External content")
+                    Text(GoatL10n.sourceText("External content", locale: effectiveLocale))
                         .font(GoatTokens.Typography.badge)
                         .foregroundStyle(palette.warning.color)
                 }
@@ -307,7 +307,7 @@ extension ThreadBoardScreenView {
                 Button {
                     Task { _ = await viewModel.resolvePost(id: item.id) }
                 } label: {
-                    Text(isResolving ? "Resolving…" : "Resolve")
+                    Text(isResolving ? GoatL10n.sourceText("Resolving…", locale: effectiveLocale) : GoatL10n.sourceText("Resolve", locale: effectiveLocale))
                         .font(GoatTokens.Typography.pill)
                         .foregroundStyle(palette.foreground.color)
                         .padding(.horizontal, 14)
@@ -336,7 +336,7 @@ extension ThreadBoardScreenView {
                 Image(systemName: post.kind.sfSymbol)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(postIconColor(for: post))
-                Text(post.authorName)
+                Text(ThreadBoardL10n.author(of: post, locale: effectiveLocale))
                     .font(GoatTokens.Typography.caption)
                     .fontWeight(.semibold)
                     .foregroundStyle(palette.foreground.color)
@@ -360,7 +360,7 @@ extension ThreadBoardScreenView {
             }
 
             if post.isExternalUntrusted {
-                Text("External content")
+                Text(GoatL10n.sourceText("External content", locale: effectiveLocale))
                     .font(GoatTokens.Typography.badge)
                     .foregroundStyle(palette.warning.color)
             }
@@ -373,19 +373,19 @@ extension ThreadBoardScreenView {
 
             HStack(spacing: 10) {
                 if post.isUrgent && !post.isResolved && !post.isStaleAttention {
-                    Text("Urgent")
+                    Text(GoatL10n.sourceText("Urgent", locale: effectiveLocale))
                         .font(GoatTokens.Typography.badge)
                         .foregroundStyle(palette.danger.color)
                 } else if post.isResolved {
-                    Text("Resolved")
+                    Text(GoatL10n.sourceText("Resolved", locale: effectiveLocale))
                         .font(GoatTokens.Typography.badge)
                         .foregroundStyle(palette.foregroundMuted.color)
                 } else if post.isStaleAttention {
-                    Text("Left or finished")
+                    Text(GoatL10n.sourceText("Left or finished", locale: effectiveLocale))
                         .font(GoatTokens.Typography.badge)
                         .foregroundStyle(palette.foregroundMuted.color)
                 } else if post.kind == .question {
-                    Text("Needs you")
+                    Text(GoatL10n.sourceText("Needs you", locale: effectiveLocale))
                         .font(GoatTokens.Typography.badge)
                         .foregroundStyle(palette.attention.color)
                 }
@@ -418,7 +418,7 @@ extension ThreadBoardScreenView {
                     Button {
                         Task { _ = await viewModel.resolvePost(id: post.id) }
                     } label: {
-                        Text(isResolving ? "Resolving…" : "Resolve")
+                        Text(isResolving ? GoatL10n.sourceText("Resolving…", locale: effectiveLocale) : GoatL10n.sourceText("Resolve", locale: effectiveLocale))
                             .font(GoatTokens.Typography.caption)
                             .fontWeight(.semibold)
                             .foregroundStyle(palette.foreground.color)
@@ -441,7 +441,7 @@ extension ThreadBoardScreenView {
     // MARK: - Helpers
 
     func outcomeMetaLine(_ outcome: ThreadBoardOutcome) -> String {
-        var parts = [outcome.status.displayLabel]
+        var parts = [outcome.status.displayLabel(locale: effectiveLocale)]
         if let channel = outcome.channel, !channel.isEmpty {
             parts.append("#\(channel)")
         }

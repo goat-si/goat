@@ -161,6 +161,14 @@
   }
 }
 
+html[data-motion-rest="true"] [data-context-busy] {
+  animation-play-state: paused;
+}
+
+html[data-reduced-motion="true"] [data-context-busy] {
+  animation: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .context-usage-meter-fill,
   .context-usage-action {

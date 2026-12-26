@@ -215,6 +215,7 @@ impl Actor {
         let title_started: std::cell::RefCell<Option<String>> = Default::default();
         let refused_watch = std::cell::Cell::new(false);
         let refused_archived = std::cell::Cell::new(false);
+        let refused_request_closed = std::cell::Cell::new(false);
         let refused_ceiling: std::cell::RefCell<Option<goat2_contracts::RuntimeMode>> =
             Default::default();
         let appended = self
@@ -241,6 +242,26 @@ impl Actor {
                     {
                         refused_watch.set(true);
                         return Vec::new();
+                    }
+                    // Re-verify under the thread's write lock that any request resolved in `pre`
+                    // is still open (closes the reverse TOCTOU race against `handoff.withdraw`).
+                    let pre_resolves: Vec<&RequestId> = pre
+                        .iter()
+                        .filter_map(|event| match event {
+                            LogEvent::RequestResolved(r) => Some(&r.request_id),
+                            _ => None,
+                        })
+                        .collect();
+                    if !pre_resolves.is_empty() {
+                        let still_open = self.host.inner.store.fold(&self.id).is_some_and(|fold| {
+                            pre_resolves
+                                .iter()
+                                .all(|id| fold.open_requests.iter().any(|r| &r.request_id == *id))
+                        });
+                        if !still_open {
+                            refused_request_closed.set(true);
+                            return Vec::new();
+                        }
                     }
                     let mut events = pre.to_vec();
                     if let Some(change) = crate::thread_actions::on_input_accepted(
@@ -286,6 +307,8 @@ impl Actor {
                         Reason::NotAllowed,
                         "pull request watch target is archived or done",
                     )
+                } else if refused_request_closed.get() {
+                    Refusal::new(Reason::RequestNotFound, "request is not open")
                 } else {
                     error
                 }
@@ -628,6 +651,7 @@ impl Actor {
             request_hash: input.request_hash,
             starts_run,
             model_override: input.model_override.clone(),
+            quoted_message: input.quoted_message.clone(),
         };
         if accepted.kind == Some(InputKind::MergeBack)
             && (input.target_boundary.is_none()
@@ -955,6 +979,7 @@ impl Actor {
             attachments: input.attachments,
             context_records: input.context_records,
             model_override: input.model_override,
+            quoted_message: input.quoted_message,
         };
         let mut run_id = None;
         match mode {

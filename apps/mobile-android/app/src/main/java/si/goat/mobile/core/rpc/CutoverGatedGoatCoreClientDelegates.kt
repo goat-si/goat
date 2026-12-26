@@ -395,6 +395,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
         override suspend fun markVisited(threadId: String, visitedAtMillis: Long) { resolveClient()?.let { svc(it).markVisited(threadId, visitedAtMillis) } }
         override suspend fun refreshSnapshot() = gatedM4c { svc(it).refreshSnapshot() }
         override suspend fun renameChatTab(threadId: String, title: String) = gatedM4c { svc(it).renameChatTab(threadId, title) }
+        override suspend fun answerQuestionForm(messageId: String, answers: Map<String, List<String>>) = gatedM4c { svc(it).answerQuestionForm(messageId, answers) }
         override suspend fun answerQuestionFreeform(messageId: String, text: String) = gatedM4c { svc(it).answerQuestionFreeform(messageId, text) }
         override suspend fun loadBotFiles() = gatedM4c { svc(it).loadBotFiles() }
         override suspend fun readBotFilePreview(file: GoatBotLibraryFile) = gatedM4c { svc(it).readBotFilePreview(file) }
@@ -764,7 +765,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
     override suspend fun acknowledgeThreadWoke(threadId: String, visitedAtEpochMs: Long) = optAction<ThreadsListClient>("Threads list unavailable.") { it.acknowledgeThreadWoke(threadId, visitedAtEpochMs) }
     override suspend fun loadShellSummaryCounts() = optValue<ThreadsListClient, Map<String, ThreadsShellMachineCounts>>("Threads list unavailable.") { it.loadShellSummaryCounts() }
     override val fleetHubId: StateFlow<String?> = gatedLazyStateFlow(null) { (it as? FleetHubClient)?.fleetHubId }
-    override suspend fun setFleetHub(id: String) = optAction<FleetHubClient>("Fleet hub unavailable.") { it.setFleetHub(id) }
+    override suspend fun setFleetHub(id: String) = optAction<FleetHubClient>("Changing the main computer is unavailable.") { it.setFleetHub(id) }
     override val libraryProjects: StateFlow<List<LibraryProject>> = gatedLazyStateFlow(emptyList()) { (it as? GoatLibraryClient)?.libraryProjects }
     override val libraryPhoneCapabilities: StateFlow<Map<String, LibraryPhoneCapabilities>> = gatedFlow(emptyMap()) { (it as? GoatLibraryClient)?.libraryPhoneCapabilities }
     override val remoteMachines: StateFlow<Map<String, String>> = gatedLazyStateFlow(emptyMap()) { (it as? GoatRemoteMachinesSource)?.remoteMachines }

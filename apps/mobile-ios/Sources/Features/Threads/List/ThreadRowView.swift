@@ -302,7 +302,7 @@ struct ThreadRowView: View, Equatable {
                     Label(ThreadRowCopy.snooze(effectiveLocale), systemImage: "clock")
                 }
                 .tint(Self.swipeTint(palette, primary: false))
-                .accessibilityLabel(ThreadRowCopy.chooseSnooze(thread.title, effectiveLocale))
+                .accessibilityLabel(ThreadRowCopy.chooseSnooze(GoatThreadTitle.display(thread.title), effectiveLocale))
             }
         }
     }
@@ -317,7 +317,7 @@ struct ThreadRowView: View, Equatable {
     }
 
     var title: some View {
-        Text(thread.title)
+        Text(GoatThreadTitle.display(thread.title))
             .font(isSlim ? .subheadline : .body)
             .fontWeight(isReceded ? .regular : (isUnread ? .semibold : (isSlim ? .regular : .medium)))
             .foregroundStyle(isSlim ? palette.foregroundMuted.color : palette.foreground.color)

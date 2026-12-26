@@ -388,6 +388,7 @@ public enum ThreadInlineMarkdownRenderer {
 /// (`DESIGN.md §9 INLINE-THREAD-REF-01`, `FE-COLOR-RESTRAINT-01`).
 public struct ThreadReferenceChipView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     public let label: String
     public let threadID: String
     public let url: URL?
@@ -436,7 +437,9 @@ public struct ThreadReferenceChipView: View {
             .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(isArtifact ? Text(verbatim: label) : Text("Open referenced thread \(label)"))
+        .accessibilityLabel(
+            isArtifact ? label : GoatL10n.sourceText("Open referenced thread \(label)", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+        )
     }
 
     private var isArtifact: Bool { url.flatMap { GoatArtifactLink($0.absoluteString) } != nil }

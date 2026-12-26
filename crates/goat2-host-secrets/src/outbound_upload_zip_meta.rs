@@ -6,7 +6,7 @@ use std::io::{Read, Seek, SeekFrom};
 use goat2_secret_redaction::SecretMatchScope;
 
 use crate::outbound_upload_archive::{
-    MAX_ARCHIVE_MEMBER_BYTES, archive_violation, join_member, read_range,
+    MAX_ARCHIVE_MEMBER_BYTES, archive_violation, inspect_payload_bytes, join_member, read_range,
 };
 use crate::outbound_upload_binary::{read_u16, read_u32, read_u64};
 use crate::outbound_upload_guard::{
@@ -34,8 +34,10 @@ fn is_known_apk_sig_pair_id(pair_id: u32) -> bool {
 
 /// Checks whether `gap` ends with a structurally validated Android APK Signing Block v2/v3
 /// (`APK Sig Block 42`, matching leading/trailing sizes, exact ID-value pair framing with known
-/// AOSP pair IDs, and all-zero verity padding). Returns the block start offset within `gap`.
-pub(crate) fn find_apk_signing_block_start(gap: &[u8]) -> Option<usize> {
+/// AOSP pair IDs, and all-zero verity padding). Returns `(block_start, pair_value_ranges)` within
+/// `gap` so callers can inspect every non-padding pair value for embedded compressed/archive
+/// containers before applying `HighConfidenceOnly` scanning.
+pub(crate) fn find_apk_signing_block(gap: &[u8]) -> Option<(usize, Vec<(usize, usize)>)> {
     if gap.len() < 32 || !gap.ends_with(APK_SIG_BLOCK_MAGIC) {
         return None;
     }
@@ -53,6 +55,7 @@ pub(crate) fn find_apk_signing_block_start(gap: &[u8]) -> Option<usize> {
     let pairs_end = gap.len() - 24;
     let mut cursor = pairs_start;
     let mut pair_count = 0usize;
+    let mut value_ranges = Vec::new();
     while cursor < pairs_end {
         if cursor.checked_add(12)? > pairs_end {
             return None;
@@ -69,13 +72,18 @@ pub(crate) fn find_apk_signing_block_start(gap: &[u8]) -> Option<usize> {
         if !is_known_apk_sig_pair_id(pair_id) {
             return None;
         }
-        if pair_id == 0x4272_6577 && gap[cursor + 12..pair_end].iter().any(|&b| b != 0) {
-            return None;
+        let val_start = cursor + 12;
+        if pair_id == 0x4272_6577 {
+            if gap[val_start..pair_end].iter().any(|&b| b != 0) {
+                return None;
+            }
+        } else if val_start < pair_end {
+            value_ranges.push((val_start, pair_end));
         }
         cursor = pair_end;
         pair_count += 1;
     }
-    (pair_count > 0 && cursor == pairs_end).then_some(block_start)
+    (pair_count > 0 && cursor == pairs_end).then_some((block_start, value_ranges))
 }
 
 /// Returns `true` only when `post_cd` is an exact, fixed-size 76-byte ZIP64 EOCD Record
@@ -125,6 +133,8 @@ pub(crate) fn inspect_central_directory<R: Read + Seek>(
     cd_end: u64,
     expected_entries: usize,
     parent_archive: Option<&str>,
+    depth: usize,
+    total_decompressed: &mut u64,
 ) -> Result<(), OutboundUploadViolation> {
     if cd_end < cd_offset {
         return Err(archive_violation(
@@ -190,13 +200,7 @@ pub(crate) fn inspect_central_directory<R: Read + Seek>(
     }
     if cursor < cd.len() {
         let label = join_member(parent_archive, "<cd-slack>");
-        scan_bytes_in_scope(
-            &cd[cursor..],
-            SecretMatchScope::AllText,
-            Some(&label),
-            cd_offset + cursor as u64,
-            true,
-        )?;
+        inspect_payload_bytes(&cd[cursor..], Some(&label), depth + 1, total_decompressed)?;
     }
     Ok(())
 }

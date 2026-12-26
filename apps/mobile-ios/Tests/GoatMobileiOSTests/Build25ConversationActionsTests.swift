@@ -112,17 +112,19 @@ final class Build25ConversationActionsTests: XCTestCase {
     func testTheMenuOffersQuoteAndReadAloud() {
         XCTAssertEqual(
             ThreadMessageContextMenuSpec.actions(role: .assistant, text: "Hello", hasFork: false, canRead: false, canQuote: true, canReadAloud: true),
-            [.copy, .selectText, .share, .quoteReply, .readAloud]
+            [.copy, .selectText, .share, .quoteReply, .readAloud, .report]
         )
         XCTAssertFalse(ThreadMessageContextMenuSpec.actions(role: .user, text: "Hello", hasFork: false, canRead: false, canQuote: true, canReadAloud: true).contains(.readAloud))
         XCTAssertTrue(ThreadMessageContextMenuSpec.actions(role: .assistant, text: " ", hasFork: false, canRead: false, canQuote: true, canReadAloud: true).isEmpty)
     }
 
-    func testAQuoteGoesAboveTheDraft() async throws {
+    func testAQuoteLeavesTheDraftAlone() async throws {
         let screen = await screen(try await SlowNetHost(), lines: [SlowNetHost.message(1)])
         screen.draftText = "Why?"
-        screen.quoteReply("First line\nSecond line")
-        XCTAssertEqual(screen.draftText, "> First line\n> Second line\n\nWhy?")
+        screen.quoteReply(to: try XCTUnwrap(screen.branchVisibleMessages.first), text: "First line")
+        XCTAssertEqual(screen.draftText, "Why?")
+        XCTAssertEqual(screen.composerQuote?.excerpt, "First line")
+        XCTAssertEqual(screen.composerQuote?.messageId, "m1")
         XCTAssertNotNil(screen.composerFocusRequest)
     }
 

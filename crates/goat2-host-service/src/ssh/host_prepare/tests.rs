@@ -86,6 +86,8 @@ type ExecResponder = Box<dyn Fn(&str, &str) -> Result<SshExecOutput, SshTranspor
 struct MockTransport {
     exec_calls: Mutex<Vec<(String, String)>>,
     uploads: Mutex<Vec<RecordedUpload>>,
+    /// Those of files that GOAT made for this.
+    own_uploads: Mutex<Vec<String>>,
     exec_queue: Mutex<VecDeque<ExecResponder>>,
 }
 
@@ -94,6 +96,7 @@ impl MockTransport {
         Self {
             exec_calls: Mutex::new(Vec::new()),
             uploads: Mutex::new(Vec::new()),
+            own_uploads: Mutex::default(),
             exec_queue: Mutex::new(VecDeque::new()),
         }
     }
@@ -187,6 +190,21 @@ impl SshTransport for MockTransport {
             bytes,
         });
         Ok(())
+    }
+
+    async fn upload_own_file(
+        &self,
+        host: &str,
+        local_path: &Path,
+        remote_path: &str,
+        timeout_duration: Duration,
+    ) -> Result<(), SshTransportError> {
+        self.own_uploads
+            .lock()
+            .unwrap()
+            .push(remote_path.to_owned());
+        self.upload_file(host, local_path, remote_path, timeout_duration)
+            .await
     }
 }
 
@@ -400,6 +418,9 @@ async fn fresh_install_from_archive_verifies_sha256_starts_service_and_waits_hea
         "/tmp/goat2-prepare.abc123/goat2-host.tar.gz"
     );
     assert_eq!(uploads[1].bytes, b"fake-tar-gz-payload");
+    // The script lies where agents see nothing, and the artifact where the person put it.
+    let own = transport.own_uploads.lock().unwrap().clone();
+    assert_eq!(own, [uploads[0].remote_path.clone()]);
 
     let cmds = transport.exec_commands();
     assert_eq!(cmds.len(), 9);
@@ -1461,4 +1482,45 @@ async fn a_service_host_reports_no_keepalive_mode() {
     let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
     assert_eq!(res.status, SshHostPrepareStatus::Ready, "{res:?}");
     assert_eq!(res.service_mode, None);
+}
+
+/// Agents on this machine can open the file from which the script is sent. With a Vault fence the script runs over there only when it
+/// arrived as GOAT wrote it.
+#[tokio::test]
+async fn with_a_fence_a_changed_install_script_does_not_run() {
+    use goat2_engine_api::vault_fence::{FenceDecision, FixedFence, fence_for_this_thread};
+    let _fence = fence_for_this_thread(FixedFence::new(FenceDecision::Plain).shared());
+    let probe = "OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n";
+    let request = SshHostPrepareRequest {
+        host: "devbox".into(),
+        base_url: Some("https://releases.example.com/goat2".into()),
+        version: Some("0.5.0".into()),
+        ..Default::default()
+    };
+    let config = fast_test_config();
+    let sent = config.install_script_source.clone().unwrap();
+    let digest = format!(
+        "{:x}",
+        <sha2::Sha256 as sha2::Digest>::digest(sent.as_bytes())
+    );
+
+    for (there, runs) in [("0".repeat(64), false), (digest, true)] {
+        let transport = MockTransport::new();
+        transport.push_exec_ok(probe);
+        transport.push_exec_ok("/tmp/goat2-prepare.abc123\n");
+        transport.push_exec_ok(format!("{there}\n"));
+        if runs {
+            transport.push_exec(|_, _| Err(SshTransportError::Io("enough".into())));
+        }
+        transport.push_exec_ok(""); // cleanup
+        let result = prepare_host_with_config(&transport, &request, &config).await;
+        let commands = transport.exec_commands();
+        assert!(commands[2].contains("sha256sum"), "{commands:?}");
+        let is_install = |command: &String| command.contains("--base-url");
+        assert_eq!(commands.iter().any(is_install), runs, "{commands:?}");
+        assert_eq!(result.status, SshHostPrepareStatus::Failed);
+        if !runs {
+            assert_eq!(result.stage, SshHostPrepareStage::Verify);
+        }
+    }
 }

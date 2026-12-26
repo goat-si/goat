@@ -90,13 +90,13 @@ public enum ThreadFeedSubagentStatus: String, Sendable, Equatable, Hashable, Cod
     /// The word a subagent row shows (RN `rowStatusLabel`, `features/threads/threadAgentsPresentation.ts:54-73`).
     public var label: String {
         switch self {
-        case .pending, .running: "Working"
-        case .waiting: "Waiting"
-        case .idle: "Idle"
-        case .completed: "Completed"
-        case .failed: "Failed"
-        case .cancelled: "Cancelled"
-        case .interrupted: "Interrupted"
+        case .pending, .running: GoatL10n.sourceText("Working")
+        case .waiting: GoatL10n.sourceText("Waiting")
+        case .idle: GoatL10n.sourceText("Idle")
+        case .completed: GoatL10n.sourceText("Completed")
+        case .failed: GoatL10n.sourceText("Failed")
+        case .cancelled: GoatL10n.sourceText("Cancelled")
+        case .interrupted: GoatL10n.sourceText("Interrupted")
         }
     }
 }

@@ -8,7 +8,7 @@ import { ComposerPrimaryActionButton } from "./ComposerPrimaryActionButton.tsx";
 import { BotSidebar } from "../bot-home/BotSidebar.tsx";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
-import { FakeHost } from "../host/fakeHost.ts";
+import { blankCard, FakeHost } from "../host/fakeHost.ts";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import type { BotRowData } from "../host/store.ts";
@@ -203,19 +203,20 @@ describe("Micro-polish Chromium regressions: Composer Send/Stop stability & Pinn
 
     const rows: BotRowData[] = [
       { botId: "main", threadId: null, name: "GOAT", purpose: "Chief of staff", face: null, role: "main", state: "idle", line: "Ready", updatedAt: null, card: null },
-      { botId: "scout", threadId: null, name: "Scout", purpose: "Research", face: null, role: "member", state: "idle", line: "Idle", updatedAt: null, card: null },
+      { botId: "scout", threadId: null, name: "Scout", purpose: "Research", face: null, role: "member", state: "idle", line: "Idle", updatedAt: null, card: { ...blankCard("t-scout", "bot", "Scout", "2026-12-01T00:00:00Z", { botId: "scout", parent: null, model: "m", cwd: "~" }), pinnedAt: "2026-12-01T00:00:00Z" } },
     ];
 
     root.render(
       <HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-07T00:00:00Z") }}>
         <BotSidebar
           rows={rows}
-          ui={{ ...DEFAULT_UI, mode: "bots", botId: "main", pinned: ["main", "scout"] }}
+          ui={{ ...DEFAULT_UI, mode: "bots", botId: "main" }}
           setUi={() => {}}
           connection="open"
           onNewBot={() => {}}
           onOpenPalette={() => {}}
-          connectHub={null}
+          owner={null}
+          onOpenRoom={() => {}}
         />
       </HostProvider>,
     );
@@ -234,8 +235,8 @@ describe("Micro-polish Chromium regressions: Composer Send/Stop stability & Pinn
     const faceStyle = getComputedStyle(selectedFace);
     const nameStyle = getComputedStyle(selectedName);
 
-    // Clean rounded tile fill + subtle border, NO circular black ring shadow around the face.
-    expect(tileStyle.borderRadius).toBe("12px");
+    // Clean rounded tile fill, NO circular black ring shadow around the face.
+    expect(tileStyle.borderRadius).toBe("14px");
     expect(tileStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
     expect(faceStyle.boxShadow).toBe("none");
     expect(Number(nameStyle.fontWeight)).toBeGreaterThanOrEqual(600);

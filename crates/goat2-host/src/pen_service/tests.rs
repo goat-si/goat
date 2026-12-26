@@ -58,34 +58,6 @@ fn a_fresh_install_starts_pen_only_once_its_lan_setting_is_stored() {
 }
 
 #[test]
-fn phone_push_target_tracks_scratch_credentials() {
-    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    use goat2_host_core::push::sign::{PushSigner, SeedSigner, node_id};
-    let dir = tempfile::tempdir().unwrap();
-    assert!(push_target(dir.path()).is_none());
-    std::fs::write(
-        dir.path().join("push-relay.json"),
-        r#"{"baseUrl":"https://push.example"}"#,
-    )
-    .unwrap();
-    assert!(push_target(dir.path()).is_none());
-    let pen = pen_node(dir.path()).dir;
-    std::fs::create_dir_all(&pen).unwrap();
-    std::fs::write(
-        pen.join("identity.json"),
-        serde_json::json!({"signSeed": URL_SAFE_NO_PAD.encode([7; 32])}).to_string(),
-    )
-    .unwrap();
-    let node = node_id(&SeedSigner::new(&[7; 32]).public_key());
-    let claims = URL_SAFE_NO_PAD
-        .encode(serde_json::json!({"nodeId": node, "accountId": "account"}).to_string());
-    std::fs::write(pen.join("entitlement.token"), format!("e.{claims}.x")).unwrap();
-    let target = push_target(dir.path()).unwrap();
-    assert_eq!(target.base_url, "https://push.example");
-    assert_eq!(target.account_id, "account");
-}
-
-#[test]
 fn the_channel_and_node_come_from_the_data_folder() {
     assert_eq!(
         pen_channel(Path::new("/Users/u/.goat2-dev")),
@@ -2188,4 +2160,27 @@ async fn replaced_registration_reports_displaced_id() {
     assert_eq!(reason, "registration r1 was replaced by another host");
 
     fake_node.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pen_service_does_not_register_while_machine_identity_is_unknown() {
+    fn one_snapshot(_: usize) -> (Vec<String>, bool) {
+        (vec![snapshot_line(1, "https://r.example")], false)
+    }
+    let (_dir, data, mut events) = fake_pen_with_outage(one_snapshot, None).await;
+    std::fs::write(data.join("environment-id"), "not a valid id\n").unwrap();
+    let host = scratch_host(&data);
+    assert!(host.this_machine().is_none());
+    let mesh = scratch_mesh(&data, None);
+    let node = pen_node(&data);
+    let err = tokio::time::timeout(
+        Duration::from_secs(2),
+        session(&host, &node, WsOptions::default(), &mesh, None),
+    )
+    .await
+    .expect("session must return Err promptly")
+    .expect_err("session must refuse to register without machine identity");
+    assert!(err.contains("identity"), "got: {err}");
+    assert!(events.try_recv().is_err(), "must not watch or register");
 }
