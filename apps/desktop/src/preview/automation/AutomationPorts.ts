@@ -52,7 +52,7 @@ export function createAutomationPorts(deps: {
   readonly onAgentActivityChange?: (runtimeTabId: string, active: boolean) => void;
   /** Whether the agent holds this tab may have changed (agentHoldsTab). */
   readonly onAgentHoldChange?: (runtimeTabId: string) => void;
-  /** A paired person takes, uses or gives back live control of the tab. */
+  /** A paired person took live control of the tab or uses it. */
   readonly onRemotePersonActs?: (runtimeTabId: string) => void;
   /** The agent, or the paired person driving its tab, uses the tab right now, reads included. */
   readonly onAgentTouch?: (runtimeTabId: string) => void;
@@ -340,7 +340,7 @@ export function createAutomationPorts(deps: {
     const needsDnsCheck = deps.egress?.dnsCheck === true || deps.egress?.lookup !== undefined;
     const notYet = (what: string) => refusal("method_not_allowed", `${what} is not available on this desktop build yet.`);
     const liveControl = createAutomationLiveControl({
-      onTouch: (id) => { deps.onAgentTouch?.(id); deps.onRemotePersonActs?.(id); },
+      onTouch: (id) => { deps.onAgentTouch?.(id); if (agentTabs.get(id)?.remoteHumanTakeover) deps.onRemotePersonActs?.(id); },
       threadKey,
       tabs: deps.tabs,
       agentTabs,
@@ -349,7 +349,7 @@ export function createAutomationPorts(deps: {
         return typeof res === "object" && res !== null ? res : null;
       },
       isDisposed: () => disposed || destroyed,
-      emitState: (runtimeTabId, tab, state) => emit(runtimeTabId, tab as AgentTab, state),
+      emitState: (runtimeTabId, tab, state) => { emit(runtimeTabId, tab as AgentTab, state); if (tab.remoteHumanTakeover) deps.onRemotePersonActs?.(runtimeTabId); },
       validateNavigationUrl: async (url) => {
         const checkedUrl = checkAgentUrlSync(url, deps.egress);
         if ("kind" in checkedUrl) return checkedUrl;

@@ -2,9 +2,11 @@
 // only that deliberate act ends the agent's lease with user_in_control.
 import assert from "node:assert/strict";
 import { it, mock } from "node:test";
+import { createAgentKeyboardShield } from "./AgentKeyboardShield.ts";
 import { createPreviewManager } from "./Manager.ts";
 import { HUMAN_INPUT_CHANNEL } from "./GuestProtocol.ts";
-import { AGENT_INPUT_ECHO_TTL_MS, HUMAN_INPUT_IDLE_MS, HUMAN_TYPING_IDLE_MS } from "./Input.ts";
+import { AGENT_INPUT_ECHO_TTL_MS, createGuestInput, HUMAN_INPUT_IDLE_MS, HUMAN_TYPING_IDLE_MS } from "./Input.ts";
+import { createTabStore } from "./TabLife.ts";
 import type { AgentTabRef, CdpLease } from "./automation/AutomationPort.ts";
 import { runtimeTabIdFor } from "./automation/AutomationPorts.ts";
 import { flush, makeListenedWebContents, makeTestHostWebContents, makeTestPort } from "../test-fixtures/previewTestkit.ts";
@@ -52,7 +54,10 @@ function makeGuest(id: number) {
 
 async function openAgentTab() {
   const kit = makeTestPort("darwin");
-  const manager = createPreviewManager(kit.port, { egress: { dnsCheck: false } });
+  const manager = createPreviewManager(kit.port, {
+    egress: { dnsCheck: false },
+    browserPartitions: { partitionOf: () => "persist:goat2-browser", has: () => true },
+  });
   const first = makeGuest(501);
   const guests = new Map([[501, first]]);
   kit.setFromId((id) => guests.get(id)?.guest.webContents ?? null);
@@ -71,7 +76,7 @@ async function openAgentTab() {
     seen.count += 1;
   });
   let seq = 0;
-  const id = () => `${manager.automation.epoch}.shield:${++seq}`;
+  const id = () => `${manager.automation.epoch}.host0123456789abcdef-1:${++seq}`;
   const port = manager.automation.portFor("env-1:thr-shield");
   const ref = (await port.openAgentTab({ requestId: id(), url: "https://example.com/" })) as AgentTabRef;
   assert.equal("kind" in ref, false, JSON.stringify(ref));
@@ -229,10 +234,15 @@ it("keeps local keys out while a paired person drives the tab, and their press i
   const taken = await h.port.humanTakeControl!(h.ref);
   assert.equal("kind" in taken, false);
   h.hooks.onSend = (method, params) => {
-    if (method === "Input.dispatchMouseEvent" && params["type"] === "mousePressed") h.mouseDown({ x: params["x"], y: params["y"] });
+    if (method !== "Input.dispatchMouseEvent" || params["type"] !== "mousePressed") return;
+    h.mouseDown({ x: params["x"], y: params["y"] });
+    // The page's report overtakes the reply to the press.
+    h.report({ kind: "pointer", x: params["x"], y: params["y"], button: 0 });
   };
+  const told = h.seen.count;
   const pressed = await h.port.humanInput!(h.ref, { type: "mouse", action: "down", x: 20, y: 20, button: "left", buttons: 1, clickCount: 1, modifiers: 0 });
   assert.ok(h.sent.some((call) => call.method === "Input.dispatchMouseEvent"), JSON.stringify(pressed));
+  assert.ok(h.seen.count > told, "the renderer looks whether the press took the focus");
   assert.equal(h.seen.controller, "none", "remote control goes on");
   assert.equal(h.seen.shielded, true);
   assert.equal(h.osKey(), false);
@@ -256,10 +266,49 @@ it("closes a keyboard an earlier click left open once a paired person uses the t
   h.mouseDown();
   h.kit.clock.advance(HUMAN_INPUT_IDLE_MS);
   await flush();
-  assert.equal(h.osKey({ type: "keyUp" }), true);
+  const refused = await h.port.humanInput!(h.ref, { type: "mouse", action: "move", x: 1, y: 1, button: "none", buttons: 0, clickCount: 0, modifiers: 0 });
+  assert.equal(h.reasonOf(refused), "not_in_control");
+  assert.equal(h.osKey({ type: "keyUp" }), true, "a viewer without control changes nothing");
   assert.equal("kind" in (await h.port.humanTakeControl!(h.ref)), false);
   assert.equal(h.osKey(), false);
   assert.equal(h.seen.shielded, true);
+  await h.manager.destroy();
+});
+
+it("closes the keyboard with the agent's input, but not when held input is let go right after the person took over", async () => {
+  const kit = makeTestPort("darwin");
+  const store = createTabStore(kit.port);
+  let personActive = false;
+  const keyboardShield = createAgentKeyboardShield({
+    store, now: kit.port.now, isHeldByAgent: () => true, isTakenOver: () => false, isPersonActive: () => personActive,
+  });
+  const input = createGuestInput({ port: kit.port, store, keyboardShield });
+  keyboardShield.personPressed("tab");
+  personActive = true;
+  await input.withAgentInputInjection("tab", async () => undefined, { kind: "any" });
+  assert.equal(keyboardShield.shields("tab"), false);
+  personActive = false;
+  let during = false;
+  await input.withAgentInputInjection("tab", async () => { during = keyboardShield.shields("tab"); }, { kind: "key" });
+  assert.equal(during, true, "closed before the input goes out");
+});
+
+it("never tells the renderer to drop focus while a person's claimed tab goes back to them", async () => {
+  const h = await openAgentTab();
+  const mine = makeGuest(601);
+  h.guests.set(601, mine);
+  const id = runtimeTabIdFor("env-1:thr-shield", "mine")!;
+  await h.manager.createTab(id);
+  await h.manager.registerWebview(id, 601);
+  const claimed = await h.port.claimPersonTab!(h.id(), { tabId: id, mentioned: true });
+  assert.equal("kind" in claimed, false, JSON.stringify(claimed));
+  await h.manager.setExplicitHumanTakeover(id, true);
+  await h.manager.setExplicitHumanTakeover(id, false);
+  const shielded: boolean[] = [];
+  h.manager.subscribeStateChanges((tab, state) => { if (tab === id) shielded.push(state.keyboardShielded === true); });
+  h.port.dispose();
+  await flush();
+  assert.equal(shielded.includes(true), false);
   await h.manager.destroy();
 });
 

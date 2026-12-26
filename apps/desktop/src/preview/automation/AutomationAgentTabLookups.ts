@@ -27,7 +27,7 @@ export function createAgentTabLookups(agentTabs: ReadonlyMap<string, AgentTab>) 
     agentHoldsTab: (runtimeTabId: string): boolean => {
       const t = agentTabs.get(runtimeTabId);
       if (t === undefined || t.closed || t.isPopup === true) return false;
-      return t.controller !== "human" || t.incidentalHumanGesture === true || t.remoteHumanTakeover === true;
+      return t.controller === "agent" || t.incidentalHumanGesture === true || t.remoteHumanTakeover === true;
     },
     agentThreadKey: (runtimeTabId: string): string | null => { const t = agentTabs.get(runtimeTabId); return t !== undefined && !t.closed ? t.threadKey : null; },
     /** A tab the person opened and the agent claimed: it keeps the person's own habits. */

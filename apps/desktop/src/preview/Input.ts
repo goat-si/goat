@@ -338,13 +338,14 @@ export const createGuestInput = (deps: {
     entries.push(entry);
     if (entries.length > MAX_REMOTE_ECHO_ENTRIES) entries.shift();
     return (succeeded: boolean) => {
+      // Before the lookup: the page may have reported the press already, which used the entry up.
+      if (succeeded && echo.kind === "pointer") keyboardShield?.pressLanded(tabId);
       const current = remoteEchoesByTab.get(tabId);
       if (!current) return;
       const idx = current.indexOf(entry);
       if (idx === -1) return;
       if (succeeded) {
         entry.expiresAt = port.now() + REMOTE_ECHO_TTL_MS;
-        if (echo.kind === "pointer") keyboardShield?.pressLanded(tabId);
       } else {
         current.splice(idx, 1);
         if (current.length === 0) remoteEchoesByTab.delete(tabId);

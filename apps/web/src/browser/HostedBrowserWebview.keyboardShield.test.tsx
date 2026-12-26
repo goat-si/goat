@@ -64,6 +64,7 @@ vi.mock("./desktopTabLifetime", () => ({
   withDesktopTab: (_id: string, fn: () => unknown) => fn(),
 }));
 
+import { createGuestFocusShield } from "./guestFocusShield";
 import { HostedBrowserWebview } from "./HostedBrowserWebview";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -220,6 +221,32 @@ describe("HostedBrowserWebview keyboard focus while an agent holds the tab", () 
       for (const type of ["focus", "focusin"]) window.removeEventListener(type, silent, true);
       own.remove();
     }
+  });
+
+  it("finds the way back to the person when two agents' tabs take focus in turn", () => {
+    const composer = document.createElement("textarea");
+    const tabs = [document.createElement("webview"), document.createElement("webview")] as HTMLElement[];
+    for (const tab of tabs) tab.tabIndex = 0;
+    document.body.append(composer, ...tabs);
+    composer.focus();
+    const shields = tabs.map((tab) => createGuestFocusShield(tab, false));
+    const [first, second] = shields;
+    // The second tab becomes an agent's while the first page still has the focus the person gave it.
+    tabs[0]!.focus();
+    second!.guestFocused();
+    first!.setShielded(true);
+    second!.setShielded(true);
+    expect(document.activeElement).toBe(document.body);
+    tabs[1]!.focus();
+    second!.guestFocused();
+    expect(document.activeElement).toBe(document.body);
+    composer.focus();
+    tabs[0]!.focus();
+    tabs[1]!.focus();
+    second!.setShielded(true);
+    expect(document.activeElement).toBe(composer);
+    for (const shield of shields) shield.dispose();
+    for (const element of [composer, ...tabs]) element.remove();
   });
 
   it("returns focus taken while the window was in the background when the desktop repeats the state after the press", async () => {
