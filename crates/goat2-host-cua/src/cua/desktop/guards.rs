@@ -735,9 +735,12 @@ pub fn has_visible_click_bounds(
     let Some(w) = p.window.or(window) else {
         return true;
     };
-    w.w <= 0.0
-        || w.h <= 0.0
-        || (f.x + f.w > w.x && f.x < w.x + w.w && f.y + f.h > w.y && f.y < w.y + w.h)
+    let touches = |w: super::frames::Rect| {
+        w.w <= 0.0
+            || w.h <= 0.0
+            || (f.x + f.w > w.x && f.x < w.x + w.w && f.y + f.h > w.y && f.y < w.y + w.h)
+    };
+    touches(w) || p.sheet.is_some_and(touches)
 }
 
 #[derive(Debug, Clone, Default)]

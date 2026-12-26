@@ -248,8 +248,16 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
             playbook: None,
             recovery_action: RecoveryAction::UseDifferentTool,
         },
-        "background_unavailable"
-        | "background_occluded"
+        // Also the driver's answer to app.menu and a right click, so no step here may lead back to them from the
+        // background. bringToFront cannot help while a sheet holds the keyboard of its parent window.
+        "background_unavailable" => PassThroughGuidance {
+            reason: "Background delivery was refused for this control or window state; nothing was sent.",
+            next_step: "Do not repeat the refused step from the background; that includes app.menu(...) and app.rightClick(...). Observe first. If a file panel or sheet is open, finish or dismiss it before anything else: app.bringToFront() cannot make the parent window key while it is open. Otherwise use an element number, setValue or another control of the window, or call await app.bringToFront(), retry the step once, then await app.endForeground(). If app.menu(...) is still refused in front, the item is most likely switched off (set up the selection or mode it needs) or the app has no such menu (use the window's own control).",
+            next_call: Some("await app.observe()"),
+            playbook: Some("multi-window-appkit"),
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "background_occluded"
         | "target_occluded"
         | "titlebar_would_raise_window"
         | "sheet_or_modal_on_target_window"

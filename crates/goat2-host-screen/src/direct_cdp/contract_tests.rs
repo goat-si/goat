@@ -396,6 +396,74 @@ async fn fetch_checks_the_host_policy_before_the_page_runs() {
     assert!(fixture.transport.sent("Runtime.callFunctionOn").is_empty());
 }
 
+/// A page that does not load is a failed open. An aborted load or a download is not: the server answered, and
+/// something may have come of it.
+#[tokio::test]
+async fn an_open_names_a_page_that_did_not_load() {
+    let lost = json!({"kind": "unknown", "reason": "lost_channel"});
+    let failed = json!({"kind": "unknown", "reason": "navigation_failed"});
+    let url = "http://127.0.0.1:43123/app";
+    for (error, download, expected) in [
+        ("net::ERR_CONNECTION_REFUSED", false, &failed),
+        ("net::ERR_NAME_NOT_RESOLVED", false, &failed),
+        ("net::ERR_ABORTED", false, &lost),
+        ("net::ERR_FAILED", true, &lost),
+        (
+            "net::ERR_BLOCKED_BY_CLIENT",
+            false,
+            &refusal("params_not_allowed"),
+        ),
+    ] {
+        let fixture = Fixture::new(&[], move |method, _| {
+            (method == "Page.navigate").then(|| {
+                Ok(json!({"frameId": "main-frame-1", "errorText": error, "isDownload": download}))
+            })
+        })
+        .await;
+        let opened = super::ops_nav::open_navigate(&fixture.handle, url).await;
+        assert_eq!(&opened, expected, "{error}");
+        // The tab of a goto stays open, so its answer keeps saying that the outcome is unknown.
+        if expected["kind"] == "unknown" {
+            let went = fixture.op("navigate", json!({"url": url})).await;
+            assert_eq!(went, lost, "{error}");
+        }
+    }
+}
+
+/// Without an open dialog there is nothing to answer, also when it closed a moment before.
+#[tokio::test]
+async fn answering_a_dialog_that_is_not_open_says_so() {
+    const ANSWER: &str = "Page.handleJavaScriptDialog";
+    let request = json!({"accept": true});
+    let fixture = Fixture::new(&[], |_, _| None).await;
+    let answered = fixture.op("dialog", request.clone()).await;
+    assert_eq!(answered, refusal("no_open_dialog"));
+    assert!(fixture.transport.sent(ANSWER).is_empty());
+
+    let fixture = Fixture::new(&[], |method, _| {
+        (method == ANSWER).then(|| {
+            Err(CdpError::Protocol {
+                code: -32602,
+                message: "No dialog is showing".to_owned(),
+            })
+        })
+    })
+    .await;
+    super::events::handle_transport_event(
+        &fixture.handle.browser,
+        TransportEvent::Cdp {
+            target: CdpTarget::session("sess-1"),
+            method: "Page.javascriptDialogOpening".to_owned(),
+            params: json!({"type": "confirm", "message": "Sure?", "url": "https://app.example/"}),
+        },
+    );
+    let open = || fixture.handle.with_tab(|tab| tab.dialog.is_some()).unwrap();
+    assert!(open());
+    let answered = fixture.op("dialog", request).await;
+    assert_eq!(answered, refusal("no_open_dialog"));
+    assert!(!open(), "the record of the closed dialog is dropped");
+}
+
 /// The proxy lets exactly the navigated host and port through while the navigation runs, and afterwards
 /// only when it landed.
 #[tokio::test]
