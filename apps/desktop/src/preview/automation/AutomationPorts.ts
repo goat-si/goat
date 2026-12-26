@@ -50,6 +50,10 @@ export function createAutomationPorts(deps: {
   readonly egress?: AgentEgressOptions;
   /** Notifies Manager when a tab's agent CDP lease or stepsInFlight transitions between idle and active. */
   readonly onAgentActivityChange?: (runtimeTabId: string, active: boolean) => void;
+  /** Whether the agent holds this tab may have changed (agentHoldsTab). */
+  readonly onAgentHoldChange?: (runtimeTabId: string) => void;
+  /** A paired person takes, uses or gives back live control of the tab. */
+  readonly onRemotePersonActs?: (runtimeTabId: string) => void;
   /** The agent, or the paired person driving its tab, uses the tab right now, reads included. */
   readonly onAgentTouch?: (runtimeTabId: string) => void;
 }) {
@@ -99,7 +103,7 @@ export function createAutomationPorts(deps: {
   const emit = (...args: Parameters<typeof stateEvent>) => {
     const [runtimeTabId, tab] = args, event = stateEvent(...args);
     for (const listener of [...listeners]) listener(event, tab.threadKey);
-    emulation.afterState(runtimeTabId, tab);
+    emulation.afterState(runtimeTabId, tab); deps.onAgentHoldChange?.(runtimeTabId);
   };
   /** The agent's hold on a tab ends: the page is gone, or (stillOpen) the person keeps it and only its secret fence stays. */
   const finalizeClosedTab = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null, stillOpen = false) => {
@@ -336,7 +340,7 @@ export function createAutomationPorts(deps: {
     const needsDnsCheck = deps.egress?.dnsCheck === true || deps.egress?.lookup !== undefined;
     const notYet = (what: string) => refusal("method_not_allowed", `${what} is not available on this desktop build yet.`);
     const liveControl = createAutomationLiveControl({
-      ...(deps.onAgentTouch ? { onTouch: deps.onAgentTouch } : {}),
+      onTouch: (id) => { deps.onAgentTouch?.(id); deps.onRemotePersonActs?.(id); },
       threadKey,
       tabs: deps.tabs,
       agentTabs,
