@@ -131,3 +131,40 @@ fn a_write_the_next_read_would_refuse_is_refused() {
     assert_eq!(error, LedgerError::Full);
     assert_eq!(ledger.for_machine(&device, &pen).unwrap().len(), written);
 }
+
+#[cfg(unix)]
+#[test]
+fn ledger_writes_atomically_0600_without_following_fixed_tmp_or_read_symlinks() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = tempfile::tempdir().unwrap();
+    let victim = dir.path().join("victim.txt");
+    std::fs::write(&victim, b"untouched").unwrap();
+    let fixed_tmp = dir.path().join("opencodex-home-links.json.tmp");
+    symlink(&victim, &fixed_tmp).unwrap();
+
+    let ledger = HomeLinkLedger::new(dir.path());
+    ledger.record_issued(link("vm-1", "node-a", A, 1)).unwrap();
+
+    assert_eq!(
+        std::fs::read(&victim).unwrap(),
+        b"untouched",
+        "pre-existing .json.tmp symlink must never be followed"
+    );
+    let mode = std::fs::metadata(dir.path().join(LEDGER_FILE))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600, "ledger file must be mode 0600");
+
+    // Replacing ledger file with a symlink must fail closed on read.
+    let target = dir.path().join("real-ledger.json");
+    std::fs::rename(dir.path().join(LEDGER_FILE), &target).unwrap();
+    symlink(&target, dir.path().join(LEDGER_FILE)).unwrap();
+    assert_eq!(
+        ledger.for_machine("vm-1", "node-a"),
+        Err(LedgerError::Unreadable),
+        "symlink ledger file must be refused on read"
+    );
+}

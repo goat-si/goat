@@ -110,7 +110,7 @@ fn probe(os: &str) -> String {
 /// Probe, staging folder and a successful installer (its files only).
 fn installed(remote: &Remote, os: &str) {
     remote.ok(&probe(os));
-    remote.ok("/tmp/goat2-prepare.upg01\n");
+    remote.ok("/tmp/goat2-prepare.upg01234\n");
     remote.ok("Installed 0.5.0 at ~/.local/share/goat2-host/versions/0.5.0.\nService installation skipped.\n");
     remote.ok(""); // staging cleanup
 }

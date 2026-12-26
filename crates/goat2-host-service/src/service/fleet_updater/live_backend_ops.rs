@@ -9,15 +9,32 @@ impl FleetBackend for LiveFleetBackend {
         if !is_valid_ssh_host_alias(host) {
             return false;
         }
-        // run_local_command uses null stdin, no console window and kill-on-drop.
-        let config = self
-            .run_local_command(
-                std::ffi::OsStr::new("ssh"),
-                &["-G", "--", host],
-                Duration::from_secs(5),
-            )
-            .await;
-        matches!(config, Ok((true, stdout, _)) if ssh_has_route(host, &stdout))
+        if crate::ssh::pin::secure_all_in(None).is_err() {
+            return false;
+        }
+        let Ok(ssh) = crate::ssh::host_key::openssh_program("ssh") else {
+            return false;
+        };
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        let mut cmd = Command::new(ssh);
+        cmd.no_console_window();
+        goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
+        cmd.env("SSH_ASKPASS", "")
+            .env("SSH_ASKPASS_REQUIRE", "never")
+            .args(["-G", "--", host])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(
+            Duration::from_secs(5),
+            goat2_host_kit::fenced_start::output_behind_fence(&mut cmd),
+        )
+        .await;
+        matches!(
+            output,
+            Ok(Ok(out)) if out.status.success() && ssh_has_route(host, &String::from_utf8_lossy(&out.stdout))
+        )
     }
 
     fn close_installs(&self) -> bool {
