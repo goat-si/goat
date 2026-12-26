@@ -28,12 +28,16 @@ use std::{
 };
 
 use async_trait::async_trait;
-use goat2_engine_api::{EngineError, Instructions, RequestAnswer, SteerResult, TurnStartResult};
+use goat2_engine_api::{
+    EngineError, Instructions, ProgramStatus, RequestAnswer, RunningProgram, SteerResult,
+    SubagentDetail, TurnStartResult,
+};
 use tokio::sync::watch;
 
 use crate::{
     runtime::server::SharedServer,
     seam::{Backend, Input, Settings, Sink},
+    v1::project::subagent_detail,
 };
 use api::Api;
 use state::State;
@@ -129,6 +133,42 @@ impl Backend for Session {
         self.inner.server.process_group_id()
     }
 
+    /// A held wake, a background task or a request outside a turn: each lives in this server only.
+    fn has_pending_background_work(&self) -> bool {
+        let st = self.inner.lock();
+        st.s.background.is_some()
+            || st.s.detached_children.len() > 0
+            || !st.s.session_requests.is_empty()
+    }
+
+    fn running_program(&self) -> Option<RunningProgram> {
+        self.inner.server.running_program()
+    }
+
+    fn program_status(&self) -> ProgramStatus {
+        self.inner.server.program_status()
+    }
+
+    async fn read_subagent_detail(
+        &self,
+        item_id: &str,
+    ) -> Result<Option<SubagentDetail>, EngineError> {
+        let child = {
+            let st = self.inner.lock();
+            st.s.task_child(item_id)
+                .filter(|child| st.s.child_sessions.contains(*child))
+                .map(str::to_owned)
+        };
+        let Some(child) = child else {
+            return Ok(None);
+        };
+        let failed = || EngineError::Transport("OpenCode could not read the subagent".into());
+        let history = self.inner.api.messages(&child).await;
+        let history = history.map_err(|_| failed())?;
+        let messages = history.as_array().ok_or_else(failed)?;
+        Ok(Some(subagent_detail(messages)))
+    }
+
     async fn start_turn(&self, inputs: Vec<Input>, settings: Settings) -> TurnStartResult {
         self.inner.start_turn(inputs, settings).await
     }
@@ -165,6 +205,14 @@ impl Backend for Session {
 
     async fn shutdown(&self) {
         self.inner.shutdown().await;
+    }
+
+    async fn force_shutdown(&self) {
+        // One poll of the graceful shutdown ends the turn and closes the session before its server
+        // dies, so the lost connection is not reported as a failure. The kill then replaces its wait.
+        let _ = tokio::time::timeout(std::time::Duration::ZERO, self.inner.shutdown()).await;
+        self.inner.server.force_close();
+        self.inner.server.close().await;
     }
 }
 

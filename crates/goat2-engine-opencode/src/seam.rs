@@ -28,8 +28,9 @@ use goat2_contracts::{
     ThreadId, ThreadTokenUsageSnapshot, TurnItemStatus,
 };
 use goat2_engine_api::{
-    EngineError, Instructions, McpEndpoint, RequestAnswer, ResolvedExternalMcpServer,
-    SessionSkills, SteerResult, SteerStatus, TurnOutcome, TurnStartResult,
+    EngineError, Instructions, McpEndpoint, ProgramStatus, RequestAnswer,
+    ResolvedExternalMcpServer, RunningProgram, SessionSkills, SteerResult, SteerStatus,
+    SubagentDetail, TurnOutcome, TurnStartResult,
 };
 use goat2_engine_sdk::catalog::ProbeCatalogUpdate;
 use serde_json::Value;
@@ -188,6 +189,10 @@ pub(crate) enum LogLevel {
 pub(crate) trait Sink: Send + Sync {
     fn text_delta(&self, turn_id: &str, item_id: &str, text: &str);
     fn content_delta(&self, turn_id: &str, item_id: &str, kind: ContentStreamKind, text: &str);
+    /// A tool still runs (status `running`, no `completedAt`, no output). Shown live until
+    /// [Sink::item_completed] with the same id and never stored, so a sink without live rows
+    /// ignores it. A backend may call it again with a newer snapshot of the same item.
+    fn item_started(&self, _turn_id: &str, _item: Value) {}
     /// `locator`: `Some((turn_id, item_id))` when the item can be read back later.
     fn item_completed(&self, turn_id: &str, item: Value, locator: Option<(String, String)>);
     fn request_opened(
@@ -276,6 +281,20 @@ pub(crate) trait Backend: Send + Sync {
     fn process_group_id(&self) -> Option<i32> {
         None
     }
+    /// Work that lives in this session's server and would die with it, which the host cannot see
+    /// ([goat2_engine_api::EngineSession::has_pending_background_work]).
+    fn has_pending_background_work(&self) -> bool;
+    /// The program of the owned server; None for an external one. The path is raw: the core
+    /// scrubs it.
+    fn running_program(&self) -> Option<RunningProgram>;
+    /// Whether that program is still the one on disk.
+    fn program_status(&self) -> ProgramStatus;
+    /// The transcript of the child session behind subagent item `item_id`, only when this session
+    /// owns that child. It is raw: the core scrubs it and cuts it to the contract's limits.
+    async fn read_subagent_detail(
+        &self,
+        item_id: &str,
+    ) -> Result<Option<SubagentDetail>, EngineError>;
     async fn start_turn(&self, inputs: Vec<Input>, settings: Settings) -> TurnStartResult;
     async fn steer(&self, turn_id: &str, inputs: Vec<Input>) -> SteerResult;
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError>;
@@ -291,4 +310,19 @@ pub(crate) trait Backend: Send + Sync {
     ) -> TurnStartResult;
     async fn withdraw_memory(&self, instructions: Option<Instructions>) -> Result<(), EngineError>;
     async fn shutdown(&self);
+    /// [Backend::shutdown] without its graceful steps: an owned server's process group is killed at
+    /// once. Idempotent, also while a shutdown is under way.
+    async fn force_shutdown(&self);
+}
+
+/// The first `limit` UTF-16 units of `text` (JavaScript's `slice(0, limit)`, never half a character).
+pub(crate) fn utf16_prefix(text: &str, limit: usize) -> &str {
+    let mut units = 0;
+    for (index, ch) in text.char_indices() {
+        units += ch.len_utf16();
+        if units > limit {
+            return &text[..index];
+        }
+    }
+    text
 }

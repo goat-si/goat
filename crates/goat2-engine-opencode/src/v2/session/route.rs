@@ -23,7 +23,9 @@ use crate::common::failures::{
 use crate::common::items::{error_item, error_item_with_reset_at, item};
 use crate::common::step_end::error_names_schema_failure;
 use crate::v2::events::js_text;
-use crate::v2::project::{Projected, SubagentIds, ToolContext, project_tool_completion};
+use crate::v2::project::{
+    Projected, SubagentIds, ToolContext, project_tool_completion, project_tool_start,
+};
 
 /// The most a child's streamed text part may hold (`session.ts:501,570`), in UTF-16 units.
 const MAX_CHILD_TEXT: usize = 1024 * 1024;
@@ -138,6 +140,7 @@ impl Inner {
             }
         }
         let owned = own || session.as_deref().is_some_and(|id| st.has_child(id));
+        st.track_shell(event, owned);
         if !owned {
             return None;
         }
@@ -866,6 +869,8 @@ impl Inner {
                     && let Some(tool) = turn.tool_mut(&tool_id)
                 {
                     tool.input = data(event).get("input").cloned().unwrap_or(Value::Null);
+                    let context = self.tool_context(turn_id, &tool_id, tool, now);
+                    self.show_running(&context, None);
                 }
                 true
             }
@@ -873,13 +878,26 @@ impl Inner {
                 if turn.completed_tools.contains(&tool_id) {
                     return true;
                 }
-                let child = data(event)
-                    .get("metadata")
+                let metadata = data(event).get("metadata");
+                let child = metadata
                     .and_then(|m| m.get("sessionID"))
                     .and_then(Value::as_str);
-                if let (Some(tool), Some(child)) = (turn.tool_mut(&tool_id), child) {
+                let Some(tool) = turn.tool_mut(&tool_id) else {
+                    return true;
+                };
+                let subagent = tool.name == "subagent";
+                if let Some(child) = child {
                     tool.child_id = Some(child.to_owned());
+                }
+                if subagent {
+                    let context = self.tool_context(turn_id, &tool_id, tool, now);
+                    self.show_running(&context, metadata);
+                }
+                if let Some(child) = child {
                     st.add_child(child);
+                    if subagent {
+                        st.subagent_sessions.insert(tool_id, child.to_owned());
+                    }
                 }
                 true
             }
@@ -888,6 +906,33 @@ impl Inner {
                 true
             }
             _ => false,
+        }
+    }
+
+    fn tool_context(&self, turn_id: &str, tool_id: &str, tool: &Tool, now: String) -> ToolContext {
+        ToolContext {
+            turn_id: turn_id.to_owned(),
+            session_id: self.engine_ref.clone(),
+            assistant_message_id: tool.message_id.clone(),
+            tool_id: tool_id.to_owned(),
+            name: tool.name.clone(),
+            input: tool.input.clone(),
+            now,
+            started_at: Some(tool.started_at.clone()),
+            title: None,
+            todo_plan_id: Some(format!("{}:todo", self.engine_ref)),
+            subagent: (tool.name == "subagent").then(|| SubagentIds {
+                id: tool_id.to_owned(),
+                instance_id: self.cfg.instance_id.as_str().to_owned(),
+                child_thread_id: None,
+            }),
+        }
+    }
+
+    /// Show a called tool as a live row until its result comes.
+    fn show_running(&self, context: &ToolContext, progress: Option<&Value>) {
+        if let Some(row) = project_tool_start(context, progress) {
+            self.sink.item_started(&context.turn_id, row);
         }
     }
 
@@ -931,24 +976,12 @@ impl Inner {
         let tool = tool.clone();
         if let Some(child) = &child {
             st.add_child(child);
+            if tool.name == "subagent" {
+                st.subagent_sessions
+                    .insert(tool_id.to_owned(), child.clone());
+            }
         }
-        let context = ToolContext {
-            turn_id: turn_id.to_owned(),
-            session_id: self.engine_ref.clone(),
-            assistant_message_id: tool.message_id.clone(),
-            tool_id: tool_id.to_owned(),
-            name: tool.name.clone(),
-            input: tool.input.clone(),
-            now,
-            started_at: Some(tool.started_at.clone()),
-            title: None,
-            todo_plan_id: Some(format!("{}:todo", self.engine_ref)),
-            subagent: (tool.name == "subagent").then(|| SubagentIds {
-                id: tool_id.to_owned(),
-                instance_id: self.cfg.instance_id.as_str().to_owned(),
-                child_thread_id: None,
-            }),
-        };
+        let context = self.tool_context(turn_id, tool_id, &tool, now);
         let Some(projected) = project_tool_completion(event, &context) else {
             self.broken(st, "OpenCode 2 tool result could not be projected");
             return;

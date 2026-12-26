@@ -266,6 +266,14 @@ pub(super) struct State {
     pub running_children: Vec<String>,
     pub detached: Vec<(String, Detached)>,
     pub waiting_reports: Vec<(String, WaitingReport)>,
+    /// The child session of every subagent call of this session, by tool id.
+    pub subagent_sessions: HashMap<String, String>,
+    /// The background commands that still run in the server.
+    pub shells: Vec<Shell>,
+    /// Commands known to have ended, oldest first: a replayed call must not start one over.
+    ended_shells: VecDeque<String>,
+    /// The history is being read for a notice the event stream lost.
+    pub checking_shells: bool,
     pub stranded: Vec<String>,
     pub catalog: Vec<Value>,
     pub active: Option<Turn>,
@@ -315,6 +323,10 @@ impl State {
             running_children: Vec::new(),
             detached: Vec::new(),
             waiting_reports: Vec::new(),
+            subagent_sessions: HashMap::new(),
+            shells: Vec::new(),
+            ended_shells: VecDeque::new(),
+            checking_shells: false,
             stranded: Vec::new(),
             catalog,
             active: None,
@@ -348,6 +360,91 @@ impl State {
 
     pub(super) fn is_active(&self, turn_id: &str) -> bool {
         self.active.as_ref().is_some_and(|turn| turn.id == turn_id)
+    }
+
+    /// The child session of subagent call `tool_id`, and what it streamed while the call or its
+    /// background run is still followed.
+    pub(super) fn subagent(&self, tool_id: &str) -> Option<(String, Texts)> {
+        let tool = self.active.as_ref().and_then(|turn| turn.tool(tool_id));
+        let detached = self.detached(tool_id);
+        let child = self
+            .subagent_sessions
+            .get(tool_id)
+            .or_else(|| tool.and_then(|tool| tool.child_id.as_ref()))
+            .filter(|child| self.has_child(child))?;
+        let texts = detached
+            .map(|detached| &detached.texts)
+            .or_else(|| tool.and_then(|tool| tool.texts.as_ref()));
+        Some((child.clone(), texts.cloned().unwrap_or_default()))
+    }
+
+    /// Follow the server's background commands: a shell call that returned while its command runs
+    /// starts one, and OpenCode's synthetic notice of its result ends it. `owned`: the event belongs
+    /// to this session or to one of its children.
+    pub(super) fn track_shell(&mut self, event: &Value, owned: bool) {
+        let data = data(event);
+        match kind(event) {
+            "session.tool.success" if owned => {
+                let metadata = &data["metadata"];
+                let Some(id) = metadata["shellID"].as_str().filter(|id| !id.is_empty()) else {
+                    return;
+                };
+                if metadata["status"] != "running" && metadata["background"] != true {
+                    self.end_shell(id);
+                } else if !self.ended_shells.iter().any(|ended| ended == id)
+                    && !self.shells.iter().any(|shell| shell.id == id)
+                {
+                    // A call recovered from the history was missed live, and so may its notice be.
+                    let recovered = event_id(event).starts_with("recovery:");
+                    self.shells.push(Shell {
+                        id: id.to_owned(),
+                        session: field(event, "sessionID").unwrap_or_default().to_owned(),
+                        generation: (!recovered).then_some(self.stream_generation),
+                        exited: false,
+                    });
+                }
+            }
+            "session.inbox.enqueued" if owned => {
+                if let Some(id) = shell_notice(&data["item"]["payload"]["metadata"]) {
+                    self.end_shell(id);
+                }
+            }
+            // The session is gone, and with it whoever would be told.
+            "session.deleted" if owned => {
+                let session = field(event, "sessionID").unwrap_or_default();
+                self.shells.retain(|shell| shell.session != session);
+            }
+            // These name no session. The notice follows an exit, so the exit alone ends nothing yet.
+            "shell.exited" => {
+                let id = field(event, "id").unwrap_or_default();
+                for shell in self.shells.iter_mut().filter(|shell| shell.id == id) {
+                    shell.exited = true;
+                }
+            }
+            "shell.deleted" => {
+                let id = field(event, "id").unwrap_or_default();
+                if self.shells.iter().any(|shell| shell.id == id) {
+                    self.end_shell(id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn end_shell(&mut self, id: &str) {
+        self.shells.retain(|shell| shell.id != id);
+        if !self.ended_shells.iter().any(|ended| ended == id) {
+            if self.ended_shells.len() >= MAX_BUFFERED_EVENTS {
+                self.ended_shells.pop_front();
+            }
+            self.ended_shells.push_back(id.to_owned());
+        }
+    }
+
+    /// Whether the live stream can no longer tell when `shell` ends: it was interrupted since the
+    /// command started, or the command ended without a notice.
+    pub(super) fn shell_in_doubt(&self, shell: &Shell) -> bool {
+        shell.exited || shell.generation != Some(self.stream_generation)
     }
 
     pub(super) fn has_child(&self, id: &str) -> bool {
@@ -430,6 +527,25 @@ impl State {
             format!("{provider}/{id}") == slug
         })
     }
+}
+
+/// A command a shell call left running in the server.
+#[derive(Debug, Clone)]
+pub(super) struct Shell {
+    pub id: String,
+    /// The session whose call started it; its notice goes there.
+    pub session: String,
+    /// The event stream ([State::stream_generation]) that showed the start; None: none did.
+    pub generation: Option<u64>,
+    /// OpenCode said the command ended, and its notice is still due.
+    pub exited: bool,
+}
+
+/// The command a synthetic message's metadata reports as ended.
+pub(super) fn shell_notice(metadata: &Value) -> Option<&str> {
+    (metadata["source"] == "shell" && metadata["state"] != "running")
+        .then(|| metadata["shellID"].as_str())
+        .flatten()
 }
 
 /// The event's `type`.

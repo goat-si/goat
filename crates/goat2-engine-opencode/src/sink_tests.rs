@@ -263,3 +263,106 @@ fn iso_now_has_millisecond_precision() {
     let now = iso_now();
     assert!(now.ends_with('Z') && now.len() == 24, "{now}");
 }
+
+fn command(id: &str, turn: &str, now: &str, running: bool) -> Value {
+    let mut fields = serde_json::Map::new();
+    fields.insert("input".into(), json!("curl -u me:server-password-123"));
+    let base = ItemBase {
+        now,
+        status: running.then_some("running"),
+        ..base(id, turn)
+    };
+    let mut value = crate::common::items::item(&base, "command_execution", fields);
+    if running {
+        value["completedAt"] = Value::Null;
+    }
+    value
+}
+
+#[test]
+fn a_started_item_is_live_scrubbed_and_keeps_its_ordinal_until_it_completes() {
+    let (sink, mut rx) = sink();
+    sink.set_engine_ref("ses_1");
+    let (first, later) = ("2026-12-11T00:00:00.000Z", "2026-12-11T00:00:09.000Z");
+    sink.item_started("turn", command("a", "turn", first, true));
+    sink.item_started("turn", command("b", "turn", first, true));
+    // The same row again, only newer: nothing changed for a reader.
+    sink.item_started("turn", command("a", "turn", later, true));
+    let mut titled = command("b", "turn", later, true);
+    titled["title"] = json!("Fetch");
+    sink.item_started("turn", titled);
+    sink.item_completed("turn", command("b", "turn", later, false), None);
+    sink.item_completed("turn", command("a", "turn", later, false), None);
+    sink.item_completed("turn", command("c", "turn", later, false), None);
+    let events = drain(&mut rx);
+    let seen: Vec<(&str, &str, u32)> = events
+        .iter()
+        .map(|event| match event {
+            EngineEvent::ItemStarted { turn_id, item } => {
+                assert_eq!(turn_id, "turn");
+                assert_eq!(item.status, TurnItemStatus::Running);
+                assert_eq!((&item.completed_at, &item.run_id), (&None, &None));
+                assert_eq!(item.thread_id.as_str(), "t1");
+                assert_eq!(item.provider_thread_id.as_deref(), Some("ses_1"));
+                ("started", item.id.as_str(), item.ordinal)
+            }
+            EngineEvent::ItemCompleted { item, .. } => {
+                ("completed", item.id.as_str(), item.ordinal)
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("started", "a", 0),
+            ("started", "b", 1),
+            ("started", "b", 1),
+            ("completed", "b", 1),
+            ("completed", "a", 0),
+            ("completed", "c", 2),
+        ]
+    );
+    assert!(!format!("{events:?}").contains("server-password-123"));
+}
+
+#[test]
+fn a_started_item_that_does_not_validate_is_dropped_with_a_log_line() {
+    let (sink, mut rx) = sink();
+    sink.item_started("turn", json!({"id": "x", "type": "nonsense"}));
+    sink.item_started("turn", json!({"type": "command_execution"}));
+    assert!(drain(&mut rx).is_empty());
+    assert_eq!(sink.recent_logs().len(), 2, "{:?}", sink.recent_logs());
+}
+
+/// A turn that ends forgets its unfinished rows, except a subagent, whose item can still come.
+#[test]
+fn only_a_subagent_keeps_its_ordinal_past_its_turn() {
+    let (sink, mut rx) = sink();
+    let now = "2026-12-11T00:00:00.000Z";
+    let subagent = |running: bool| {
+        let mut value = command("agent", "turn", now, running);
+        value["type"] = json!("subagent");
+        value["subagentId"] = json!("agent");
+        value["origin"] = json!("provider_native");
+        value["driver"] = json!("opencode");
+        value["providerInstanceId"] = json!("opencode");
+        value["childThreadId"] = Value::Null;
+        value["prompt"] = json!("look");
+        value["result"] = Value::Null;
+        value
+    };
+    sink.item_started("turn", command("cut", "turn", now, true));
+    sink.item_started("turn", subagent(true));
+    sink.turn_finished("turn", TurnOutcome::Done);
+    sink.item_completed("turn", subagent(false), None);
+    sink.item_completed("next", command("cut", "next", now, false), None);
+    let ordinals: Vec<u32> = drain(&mut rx)
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::ItemCompleted { item, .. } => Some(item.ordinal),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ordinals, [1, 2]);
+}

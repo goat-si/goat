@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 use super::Inner;
 use super::state::{
     ChildStatus, Detached, State, SteerOutcome, Turn, WaitingReport, event_session, field, kind,
+    shell_notice,
 };
 use crate::common::items::{ItemBase, item};
 use crate::v2::events::FinishOutcome;
@@ -20,6 +21,9 @@ use crate::v2::timing::{Signal, bounded};
 
 /// The most child reports that may wait at once (`session.ts:447`).
 const MAX_WAITING_REPORTS: usize = 128;
+/// How far back a lost shell notice is looked for: messages per page, and pages.
+const NOTICE_PAGE: u32 = 100;
+const NOTICE_PAGES: usize = 5;
 
 impl ChildStatus {
     pub(super) fn name(self) -> &'static str {
@@ -548,6 +552,68 @@ impl Inner {
         }
     }
 
+    /// Read the history for the shells the live stream can no longer settle
+    /// ([State::shell_in_doubt]), one check at a time. The host asks again while one is left, so a
+    /// failed read is only a later answer.
+    pub(super) fn check_shells(self: &Arc<Self>, st: &mut State) {
+        let mut sessions: Vec<String> = Vec::new();
+        for shell in &st.shells {
+            if st.shell_in_doubt(shell) && !sessions.contains(&shell.session) {
+                sessions.push(shell.session.clone());
+            }
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if sessions.is_empty() || st.checking_shells || st.closed {
+            return;
+        }
+        st.checking_shells = true;
+        let inner = self.clone();
+        runtime.spawn(async move {
+            for session in sessions {
+                let ended = inner.noticed_shells(&session).await;
+                let mut st = inner.st();
+                let over: Vec<String> = st
+                    .shells
+                    .iter()
+                    .filter(|shell| shell.session == session)
+                    .filter(|shell| shell.exited || ended.contains(&shell.id))
+                    .map(|shell| shell.id.clone())
+                    .collect();
+                for id in over {
+                    st.end_shell(&id);
+                }
+            }
+            inner.st().checking_shells = false;
+        });
+    }
+
+    /// The shells `session`'s newest messages report as ended.
+    async fn noticed_shells(&self, session: &str) -> HashSet<String> {
+        let mut ended = HashSet::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..NOTICE_PAGES {
+            let read = self
+                .api
+                .message_list(session, NOTICE_PAGE, cursor.as_deref());
+            let Ok(page) = self.call(Duration::from_secs(5), read).await else {
+                break;
+            };
+            let messages = page["data"].as_array().map_or(&[][..], Vec::as_slice);
+            let notices = messages
+                .iter()
+                .filter(|message| message["type"] == "synthetic")
+                .filter_map(|message| shell_notice(&message["metadata"]));
+            ended.extend(notices.map(str::to_owned));
+            cursor = next_page(&page);
+            if cursor.is_none() || messages.is_empty() {
+                break;
+            }
+        }
+        ended
+    }
+
     /// `session.ts:337-346` `offerWake`: offer a held execution as a continuation; deferred offers
     /// go out on a later task, after any offer already queued.
     pub(super) fn offer_wake(self: &Arc<Self>, st: &mut State, key: &str, deferred: bool) {
@@ -575,6 +641,12 @@ impl Inner {
             }
         });
     }
+}
+
+/// The cursor of the page after `page`.
+pub(super) fn next_page(page: &Value) -> Option<String> {
+    let next = page["cursor"]["next"].as_str()?;
+    (!next.is_empty()).then(|| next.to_owned())
 }
 
 /// `this.detached.set(id, child)` (a Map keeps an existing key's position).

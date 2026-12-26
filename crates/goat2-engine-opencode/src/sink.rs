@@ -49,7 +49,17 @@ struct State {
     extra_secrets: Vec<String>,
     redactor: EngineEventRedactor,
     steers: Option<SteerLedger>,
+    /// The live rows by item id, until their item completes.
+    started: HashMap<String, Started>,
     exited: bool,
+}
+
+/// One live row: the place it holds in the thread and what a reader last saw of it.
+struct Started {
+    turn_id: String,
+    ordinal: u32,
+    /// The item without its `updatedAt`.
+    shown: Value,
 }
 
 /// The sink one native session reports through.
@@ -74,6 +84,12 @@ impl std::fmt::Debug for EventSink {
 /// ISO-8601 UTC with milliseconds, as JavaScript's `Date.prototype.toISOString`.
 pub(crate) fn iso_now() -> String {
     format!("{:.3}", jiff::Timestamp::now())
+}
+
+/// Milliseconds since the epoch as [iso_now] writes a time; None outside its range.
+pub(crate) fn iso_from_ms(ms: i64) -> Option<String> {
+    let time = jiff::Timestamp::from_millisecond(ms).ok()?;
+    Some(format!("{time:.3}"))
 }
 
 impl EventSink {
@@ -103,6 +119,7 @@ impl EventSink {
                 extra_secrets: Vec::new(),
                 redactor,
                 steers: None,
+                started: HashMap::new(),
                 exited: false,
             }),
             logs: Mutex::new(VecDeque::new()),
@@ -196,6 +213,7 @@ impl EventSink {
         }
         if matches!(event, EngineEvent::Exited { .. }) {
             state.exited = true;
+            state.started.clear();
             Self::cancel_unread(&mut state, &self.tx);
         }
         for scrubbed in state.redactor.apply(event) {
@@ -266,11 +284,12 @@ impl EventSink {
     }
 
     /// Fill `threadId`, `runId`, `ordinal`, `providerThreadId` and validate (translator.rs `item`).
-    fn item(&self, raw: Value) -> Result<TurnItem, String> {
+    /// `ordinal`: the one its live row holds; None takes the next.
+    fn item(&self, raw: Value, ordinal: Option<u32>) -> Result<TurnItem, String> {
         let Value::Object(mut map) = raw else {
             return Err("item is not an object".into());
         };
-        let ordinal = self.ordinal.fetch_add(1, Ordering::Relaxed);
+        let ordinal = ordinal.unwrap_or_else(|| self.ordinal.fetch_add(1, Ordering::Relaxed));
         let engine_ref = self
             .engine_ref
             .lock()
@@ -286,7 +305,7 @@ impl EventSink {
     fn optional_item(&self, raw: Option<Value>, what: &str) -> Result<Option<Box<TurnItem>>, ()> {
         match raw.filter(|item| !item.is_null()) {
             None => Ok(None),
-            Some(raw) => match self.item(raw) {
+            Some(raw) => match self.item(raw, None) {
                 Ok(item) => Ok(Some(Box::new(item))),
                 Err(problem) => {
                     self.remember(format!("dropped {what}: {problem}"));
@@ -338,8 +357,47 @@ impl Sink for EventSink {
         });
     }
 
+    fn item_started(&self, turn_id: &str, item: Value) {
+        let Some(id) = item.get("id").and_then(Value::as_str).map(str::to_owned) else {
+            self.remember("dropped event: a started item without an id".into());
+            return;
+        };
+        let mut shown = item.clone();
+        if let Some(fields) = shown.as_object_mut() {
+            fields.remove("updatedAt");
+        }
+        let ordinal = {
+            let state = self.state();
+            match state.started.get(&id) {
+                Some(row) if row.shown == shown => return,
+                row => row.map(|row| row.ordinal),
+            }
+        };
+        let item = match self.item(item, ordinal) {
+            Ok(item) => item,
+            Err(problem) => {
+                self.remember(format!("dropped event: {problem}"));
+                return;
+            }
+        };
+        let row = Started {
+            turn_id: turn_id.to_owned(),
+            ordinal: item.ordinal,
+            shown,
+        };
+        self.state().started.insert(id, row);
+        self.emit(EngineEvent::ItemStarted {
+            turn_id: turn_id.to_owned(),
+            item: Box::new(item),
+        });
+    }
+
     fn item_completed(&self, turn_id: &str, item: Value, locator: Option<(String, String)>) {
-        match self.item(item) {
+        let row = item
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| self.state().started.remove(id));
+        match self.item(item, row.map(|row| row.ordinal)) {
             Ok(item) => self.emit(EngineEvent::ItemCompleted {
                 turn_id: turn_id.to_owned(),
                 item: Box::new(item),
@@ -475,6 +533,10 @@ impl Sink for EventSink {
     }
 
     fn turn_finished(&self, turn_id: &str, outcome: TurnOutcome) {
+        // A background subagent's item still comes after its turn; every other row ends with it.
+        self.state()
+            .started
+            .retain(|_, row| row.turn_id != turn_id || row.shown["type"] == "subagent");
         self.emit(EngineEvent::TurnFinished {
             turn_id: turn_id.to_owned(),
             outcome,
