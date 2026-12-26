@@ -56,7 +56,7 @@ an active chat to the main bot after successful deletion.
 
 | Branch | Owner | Scope | Tip or landed SHA |
 |---|---|---|---|
-| `goat/c45c250b` | GOAT lane | Web bot management discoverability | `178047d8e1` baseline, implementation uncommitted |
+| `goat/c45c250b` | GOAT lane | Web bot management discoverability | `0c8697077f` implementation, `goat2` PR #7443 |
 
 ## Verification Proofs
 
@@ -71,10 +71,10 @@ an active chat to the main bot after successful deletion.
 - `node scripts/check-discipline.ts origin/goat2 HEAD` -> NOT CLEAN due two existing unrelated `test-fixed-sleep` findings in `apps/web/src/host/cardStore.test.ts:60` and `apps/web/src/state/quietThreadShell.test.tsx:314`. No change in this slice touches those files.
 - `scripts/pr-assets.ts upload ...` -> NOT RUN. The script is absent on this base. The repository's existing `scripts/pr-evidence-upload.sh` remains the available upload path if its contract applies.
 - Independent C-Gate first round found four P1 blockers. All four were fixed and a fresh bounded C-Gate review was dispatched against the current working tree. Final verdict, CI and PR operations remain open.
+- Final independent C-Gate review returned `VERDICT: PASS` with 0 P0/P1 blockers.
+- Commit `0c8697077f` was pushed and PR #7443 was opened against `goat2` with no `ci:*` labels. The two English-light and Korean-dark menu screenshots were uploaded through `scripts/pr-evidence-upload.sh` in evidence commit `790ec91c717f9ed6cbe865450c6fd2fa1507e508`.
 
 ## Open Gaps
 
-1. Capture/upload the screenshots using the repository's available evidence
-   script after the PR exists, if its contract applies.
-2. Finish the independent C-Gate review on the final diff, commit, push and
-   open the PR against `goat2` with no `ci:*` labels. Do not merge.
+1. CI remains the repository-hosted follow-up. Do not merge while
+   `GOAT2_MERGE_FREEZE=true`.
