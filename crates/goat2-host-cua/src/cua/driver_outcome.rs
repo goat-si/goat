@@ -699,6 +699,8 @@ pub(crate) fn sanitize_bring_to_front_envelope(
     else {
         return false;
     };
+    // A reply without a code stands on its explicit effect. A code that is there must be a verified one.
+    let no_code = !structured.contains_key("code");
     let code = structured
         .get("code")
         .and_then(Value::as_str)
@@ -730,7 +732,17 @@ pub(crate) fn sanitize_bring_to_front_envelope(
         Some(_) => false,
         None => !with_sheet_code,
     };
-    let identity_valid = verified_code || with_sheet_code;
+    let identity_valid = verified_code || with_sheet_code || no_code;
+    // What the reply does say must fit an activation of the bound window.
+    let fits_bound_window = structured
+        .get("status")
+        .is_none_or(|status| status.as_str() == Some("activated"))
+        && structured
+            .get("pid")
+            .is_none_or(|pid| pid.as_u64() == Some(bound_pid))
+        && structured
+            .get("window_id")
+            .is_none_or(|window| window.as_u64() == Some(bound_window_id));
     let activation_valid = if with_sheet_code {
         structured.get("status").and_then(Value::as_str) == Some("activated")
             && structured.get("activated") == Some(&Value::Bool(true))
@@ -738,20 +750,13 @@ pub(crate) fn sanitize_bring_to_front_envelope(
             && structured.get("window_id").and_then(Value::as_u64) == Some(bound_window_id)
     } else if verified_code {
         structured
-            .get("status")
-            .is_none_or(|status| status.as_str() == Some("activated"))
-            && structured
-                .get("activated")
-                .is_none_or(|activated| activated == &Value::Bool(true))
-            && structured
-                .get("pid")
-                .is_none_or(|pid| pid.as_u64() == Some(bound_pid))
-            && structured
-                .get("window_id")
-                .is_none_or(|window| window.as_u64() == Some(bound_window_id))
+            .get("activated")
+            .is_none_or(|activated| activated == &Value::Bool(true))
+            && fits_bound_window
     } else {
         explicit_effect.as_deref() == Some("confirmed")
             && structured.get("activated") == Some(&Value::Bool(true))
+            && fits_bound_window
     };
     let effect_valid = if with_sheet_code {
         explicit_effect.as_deref() == Some("confirmed")
