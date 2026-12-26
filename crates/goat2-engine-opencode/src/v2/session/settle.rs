@@ -632,7 +632,8 @@ impl Inner {
 }
 
 /// Take the pages `read` gives, newest first, until `search` has passed every call or the history
-/// ends. False when a page could not be read.
+/// ends (an empty page: the cursor names the last message of a page). False when that is unknown: a
+/// page could not be read, or the history does not advance.
 pub(super) async fn walk_notices<F>(
     search: &mut NoticeSearch,
     mut read: impl FnMut(Option<String>) -> F,
@@ -645,10 +646,15 @@ where
         let Some(page) = read(cursor.clone()).await else {
             return false;
         };
-        let messages = page["data"].as_array().map_or(&[][..], Vec::as_slice);
+        let Some(messages) = page["data"].as_array() else {
+            return false;
+        };
         let next = next_page(&page);
-        if search.take(messages) || next.is_none() || next == cursor || messages.is_empty() {
+        if search.take(messages) || next.is_none() || messages.is_empty() {
             return true;
+        }
+        if next == cursor {
+            return false;
         }
         cursor = next;
     }

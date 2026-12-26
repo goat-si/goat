@@ -1353,7 +1353,7 @@ fn notice_page(n: usize, call: usize) -> Value {
 }
 
 /// However much was said since, the search reaches the notice, and it ends at the call. A page that
-/// cannot be read, or a history that gives the same page again, ends it too.
+/// cannot be read, one without messages to read, or the same page again leaves it unfinished.
 #[tokio::test]
 async fn a_notice_behind_many_messages_is_found_and_the_search_ends_at_the_call() {
     for (call, unreadable, complete) in [(9, None, true), (900, None, true), (9, Some(5), false)] {
@@ -1373,17 +1373,25 @@ async fn a_notice_behind_many_messages_is_found_and_the_search_ends_at_the_call(
         );
         assert_eq!(pages, (1..=unreadable.unwrap_or(call)).collect::<Vec<_>>());
     }
-    let mut search = NoticeSearch::default();
-    search.calls.insert("call".into());
-    let mut reads = 0;
-    let done = walk_notices(&mut search, |_| {
-        reads += 1;
-        std::future::ready(Some(
-            json!({"data": [{"id": "m", "type": "assistant"}], "cursor": {"next": "same"}}),
-        ))
-    })
-    .await;
-    assert_eq!((done, reads), (true, 2));
+    let message = json!({"id": "m", "type": "assistant"});
+    for (page, expected) in [
+        (
+            json!({"data": [message], "cursor": {"next": "same"}}),
+            (false, 2),
+        ),
+        (json!({"cursor": {}}), (false, 1)),
+        (json!({"data": [], "cursor": {}}), (true, 1)),
+    ] {
+        let mut search = NoticeSearch::default();
+        search.calls.insert("call".into());
+        let mut reads = 0;
+        let done = walk_notices(&mut search, |_| {
+            reads += 1;
+            std::future::ready(Some(page.clone()))
+        })
+        .await;
+        assert_eq!((done, reads), expected, "{page}");
+    }
 }
 
 /// A notice that never comes must not hold the server for good, but only a whole search says so.
