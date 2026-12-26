@@ -471,7 +471,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 73] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 74] = [
     SettingSchemaSpec {
         key: "driverDefaultAccounts",
         value_type: "object",

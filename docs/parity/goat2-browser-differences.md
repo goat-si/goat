@@ -47,7 +47,10 @@ console release, busy-page probe, DevTools hand-off) and the guest context menu.
    painted until its own document was masked and checked, so a frame that cannot be scripted stays blank. The masks
    are checked once more after the paint check, right before the pixels are taken. Without the debugger control
    session (DevTools open) or when a mask does not hold, the screenshot is refused with the failure reason
-   `redaction-refused` (a GOAT 2 addition to v1's `PreviewCaptureFailure` reasons).
+   `redaction-refused` (a GOAT 2 addition to v1's `PreviewCaptureFailure` reasons). A person chooses where this runs
+   (`browserCaptureRedaction`, Settings > Browser): every site, every site except localhost (the default) or nowhere. A
+   secret GOAT filled keeps its tab, its thread and its origin masked in every mode (`captureRedactionPolicy.ts`), and
+   the headless browser follows the same setting (`ops_screenshot.rs`).
 8. **Masks flash on screen during a capture.** The masks are real styles on the live page, so while a screenshot is
    taken (well under a second) the person sees fields turn gray, flagged text disappear and frames go blank, and the
    page's own scripts can see the added attributes and stylesheet. Everything is removed afterwards.

@@ -2,9 +2,9 @@
 // person-only host setting; turning it off asks first, turning it back on does not.
 import { useId } from "react";
 import type { BrowserCaptureRedaction } from "@goat2/contracts-rs";
+import { confirmWithDialogFallback } from "../confirmDialog.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
-import { confirmDialog } from "../surfaces.ts";
 import { disabledStyle } from "./projects/styles.tsx";
 
 const MODES: ReadonlyArray<{ readonly mode: BrowserCaptureRedaction; readonly label: WebTranslationKey; readonly hint: WebTranslationKey }> = [
@@ -29,8 +29,9 @@ export function CaptureRedactionSetting({ mode, unsupported, disabled, onChange 
   const choose = async (next: BrowserCaptureRedaction) => {
     if (locked || next === mode) return;
     if (next === "off") {
-      const confirmed = await confirmDialog(t("settings.computerUse.browser.capture.confirm"), {
+      const confirmed = await confirmWithDialogFallback(t("settings.computerUse.browser.capture.confirm"), {
         variant: "destructive",
+        initialFocus: "cancel",
         labels: { confirm: t("settings.computerUse.browser.capture.confirmAction") },
       });
       if (!confirmed) return;

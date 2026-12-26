@@ -155,7 +155,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 21] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 52] = [
+pub const PERSON_ONLY_KEYS: [&str; 53] = [
     "driverDefaultAccounts",
     "providerAccountOrder",
     "pausedAccounts",
@@ -298,7 +298,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 73] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 74] = [
     SettingDescriptor {
         key: "driverDefaultAccounts",
         value_type: "object",
