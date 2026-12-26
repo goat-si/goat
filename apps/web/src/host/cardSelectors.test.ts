@@ -496,5 +496,6 @@ it("hides old silent bot excerpts before Markdown formatting and keeps real pros
     expect(botPreviewLine({ ...bot, latestAnswerExcerpt })).toBe("");
     expect(botPreviewLine({ ...bot, latestAnswerExcerpt, needsYou: {kind: "question", summary: "Choose a file"} })).toBe("Choose a file");
   }
+  expect(botPreviewLine({ ...bot, latestAnswerExcerpt: "NO_REPLY\n<USER_REQUEST>Check</USER_REQUEST>\nBuild passed" })).toBe("Build passed");
   expect(botPreviewLine({ ...bot, latestAnswerExcerpt: "Use `NO_REPLY` for silence" })).toBe("Use NO_REPLY for silence");
 });

@@ -29,7 +29,7 @@
 //   its delegate_task launches (remote task.create), found in the cards map, plus the host's children.running count for
 //   children the map does not hold. v1's presentThreadShell then parks it at runtime idle and its row says "Waiting"
 //   (GOAT 1 models.ts:253, threadListPriority.ts:56, SidebarThreadRow.tsx:610 @ origin/dev aff016ec4).
-import { isSuppressedBotAssistantReply } from "../bot-home/botReplySanitizer.ts";
+import { isSuppressedBotAssistantReply, sanitizeBotAssistantText } from "../bot-home/botReplySanitizer.ts";
 import { threadAnswerPreview } from "@goat2/client/goat-bot-preview-text";
 import * as Schema from "effect/Schema";
 import { EnvironmentId, OrchestrationV2ThreadShell, ThreadId, type OrchestrationV2ThreadOpens } from "@goat2/contracts";
@@ -354,7 +354,9 @@ function wireShellWith(
   const runStatus = RUN_STATUS[status];
   // A thread that answered, or that the person has not read, has a completed latest run (v1 unseen completions need one).
   const silent = card.kind === "bot" && isSuppressedBotAssistantReply(card.latestAnswerExcerpt);
-  const preview = silent ? "" : threadAnswerPreview(card.latestAnswerExcerpt);
+  const preview = silent ? "" : threadAnswerPreview(
+    card.kind === "bot" ? sanitizeBotAssistantText(card.latestAnswerExcerpt) : card.latestAnswerExcerpt,
+  );
   const answered = (!silent && card.latestAnswerExcerpt.length > 0) || card.unread === true;
   const latestRunId = runStatus !== undefined || answered ? `goat2-run:${card.id}` : null;
   const live = status === "queued" || status === "running" || status === "needs_you";
