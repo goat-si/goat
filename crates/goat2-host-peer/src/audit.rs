@@ -319,6 +319,7 @@ mod tests {
             mode: None,
             client_request_id: Some("crid-1".to_owned()),
             reply_to: None,
+            inside_origin: false,
             grant: Some("secret-grant-token".to_owned()),
             attachments: Vec::new(),
         };
@@ -351,6 +352,7 @@ mod tests {
             launched_by: None,
             bot_work_kind: None,
             personal_origin: false,
+            inside_origin: false,
             grant: None,
             attachments: Vec::new(),
         };

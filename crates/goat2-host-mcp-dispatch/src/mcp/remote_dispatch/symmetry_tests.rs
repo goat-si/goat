@@ -136,6 +136,7 @@ async fn queued(host: &Host, thread: &ThreadId) -> Vec<String> {
                 workspace_strategy: None,
                 expected_pool_owner: None,
                 model_override: None,
+                quoted_message: None,
             },
         )
         .await

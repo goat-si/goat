@@ -31,6 +31,8 @@ export declare function useV1RequestDock(input: {
   readonly draftScope?: string | null;
   /** The draft store key that keeps them beyond this page as well (keptDocks.ts); absent: this page only. */
   readonly keptDraftKey?: string | null;
+  /** The composer draft store key of the person's message, whose quote stays with it. */
+  readonly messageDraftKey?: string | null;
   readonly openRequests: ReadonlyArray<V1DockRequest>;
   readonly requestItems: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>>;
   readonly resolve: (body: V1DockResolve) => Promise<string | null>;
@@ -540,6 +542,7 @@ export declare const V1ComposerStashMenu: ComponentType<{
 export declare function useV1ThreadComposerState(input: {
   readonly threadId: string | null;
   readonly draftKey?: string | null;
+  readonly chatKey?: string | null;
   readonly timelinePrompts?: ReadonlyArray<string>;
   readonly editorRef: { readonly current: V1ComposerEditorHandle | null };
   readonly suspended?: boolean;
@@ -550,6 +553,7 @@ export declare function useV1ThreadComposerState(input: {
   readonly pasteUploadChipIds?: ReadonlyArray<string> | undefined;
   readonly pasteUploadsHeld?: boolean | undefined;
 }): {
+  readonly draftKey: string;
   readonly draft: string;
   readonly setDraft: (update: string | ((current: string) => string)) => void;
   readonly largePastes: ReadonlyArray<V1LargePasteChip>;
@@ -560,6 +564,8 @@ export declare function useV1ThreadComposerState(input: {
   readonly setContextRecords: (next: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>) => void;
   readonly botTarget: { readonly botId: string; readonly name: string } | null;
   readonly setBotTarget: (target: { readonly botId: string; readonly name: string } | null) => void;
+  readonly quotedMessage: import("@goat2/contracts-rs").QuotedMessage | null;
+  readonly setQuotedMessage: (quote: import("@goat2/contracts-rs").QuotedMessage | null) => void;
   readonly hasContent: boolean;
   readonly handleLargePaste: (pastedText: string) => void;
   readonly removeLargePaste: (chipId: string) => void;
@@ -574,13 +580,15 @@ export declare function useV1ThreadComposerState(input: {
     readonly largePastes: ReadonlyArray<V1LargePasteChip>;
     readonly contextRecords: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>;
     readonly botTarget: { readonly botId: string; readonly name: string } | null;
+    readonly quotedMessage: import("@goat2/contracts-rs").QuotedMessage | null;
   };
   readonly restoreAfterFailedSend: (snapshot: {
     readonly text: string;
     readonly largePastes: ReadonlyArray<V1LargePasteChip>;
     readonly contextRecords?: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>;
+    readonly quotedMessage?: import("@goat2/contracts-rs").QuotedMessage | null;
   }) => void;
-  readonly clearAfterSend: (sentText: string, sentPastes?: ReadonlyArray<V1LargePasteChip>) => void;
+  readonly clearAfterSend: (sentText: string, sentPastes?: ReadonlyArray<V1LargePasteChip>, sentQuote?: import("@goat2/contracts-rs").QuotedMessage | null) => void;
   readonly recordSent: (prompt: string, createdThreadKey?: string, keepInHistory?: boolean) => void;
   readonly navigateHistory: (direction: "backward" | "forward") => boolean;
   readonly stashEntries: ReadonlyArray<V1PromptStashEntry>;

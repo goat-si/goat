@@ -8,9 +8,11 @@ import { openThreadPatch } from '../notifications/ThreadNotifications.tsx';
 import { needsYouCount } from '../requests/needsYouCount.ts';
 import { inboxCountReaderFor } from '../requests/inboxCountFeed.ts';
 import { botRows, cardsSettled, type ThreadView } from '../host/store.ts';
+import { pinnedBotIds } from "../bot-home/botHomeModel.ts";
 import { botThreadKey } from "../host/cardSelectors.ts";
 import { threadKey } from '../host/threadIdentity.ts';
 import { isLiveThreadView } from '../preview-sessions/activeProjectionController.ts';
+import { cardsSubscribeOf } from '../lib/cardsSubscribe.ts';
 import { threadProjectLabel } from '../threads/threadProject.ts';
 import type { Project } from '@goat2/contracts-rs';
 import { poolMainReaderFor, poolMainRows, type PoolSnapshot } from '../bot-home/poolMainBot.ts';
@@ -23,7 +25,8 @@ type Payload = Parameters<NonNullable<Goat2DesktopBridge['setTrayMenu']>>[0];
 type Action = Parameters<Parameters<NonNullable<Goat2DesktopBridge['onTrayAction']>>[0]>[0];
 
 const MAX_TRAY_BOTS = 5;
-const MAX_BACKGROUND_CUA_WATCHES = 8;
+/** Background transcript watches are disabled (P0-1): tray uses foreground views, desktop cursors, and card/status metadata. */
+const MAX_BACKGROUND_CUA_WATCHES = 0;
 const STOP_COMPUTER_USE_REASON = 'Stopped from desktop tray';
 const DESKTOP_CUA_TOOL_PREFIXES = ['computer_use', 'computer.', 'goat_computer_use', 'screen.app'] as const;
 const SCREEN_RUN_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -396,6 +399,10 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
   let lastCuaSignature = computeCuaReadinessSignature(client.getSnapshot());
 
   const syncBackgroundWatches = (ready: boolean, cards: readonly ThreadCard[]) => {
+    if (MAX_BACKGROUND_CUA_WATCHES <= 0) {
+      unwatchedIds = [];
+      return;
+    }
     if (typeof client.watchThread !== 'function' || syncingWatches) return;
     syncingWatches = true;
     try {
@@ -451,7 +458,7 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
     const poolMain = poolMainReader.snapshot();
     const menu = deriveTrayMenu(cards, needsYou, {
       bots: ready ? snapshot.state.bots : {},
-      pinnedBotIds: uiState?.pinned ?? [],
+      pinnedBotIds: ready ? pinnedBotIds(poolMain ? poolMainRows(snapshot.state.cards, poolMain) : botRows(snapshot.state)) : [],
       railBotIds: uiState?.railBots ?? [],
       threads: ready ? snapshot.state.threads : {},
       ...(activeDesktopCursorThreadIds && activeDesktopCursorThreadIds.size > 0
@@ -489,12 +496,43 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
     }
   };
 
+  const foregroundThreadSubs = new Map<string, () => void>();
+  const syncForegroundThreadSubs = () => {
+    if (disposed || typeof client.subscribeThread !== 'function') return;
+    const desired = new Set<string>(desktopCursorsByThread.keys());
+    const uiState = typeof ui.get === 'function' ? ui.get() : undefined;
+    if (uiState) {
+      if (uiState.threadId) desired.add(uiState.threadId);
+      if (uiState.panelThreadId) desired.add(uiState.panelThreadId);
+      if (uiState.splitThreadId) desired.add(uiState.splitThreadId);
+      if (uiState.mode === 'bots' && uiState.botId) {
+        const snapshot = client.getSnapshot();
+        const rows = botRows(snapshot.state);
+        const activeBot = rows.find((row) => row.botId === uiState.botId);
+        const key = activeBot ? botThreadKey(activeBot) : null;
+        if (key) desired.add(key);
+      }
+    }
+    for (const [threadId, off] of [...foregroundThreadSubs]) {
+      if (!desired.has(threadId)) {
+        foregroundThreadSubs.delete(threadId);
+        off();
+      }
+    }
+    for (const threadId of desired) {
+      if (!foregroundThreadSubs.has(threadId)) {
+        foregroundThreadSubs.set(threadId, client.subscribeThread(threadId, scheduleIfCuaChanged));
+      }
+    }
+  };
+
   // The action listener is registered before the first payload tells main that this renderer is ready.
   const offAction = onTrayAction((action) => routeTrayAction(action, ui, client));
   const offCards = client.watchCards(schedule);
-  const offClient = typeof client.subscribe === 'function'
-    ? client.subscribe(scheduleIfCuaChanged)
-    : () => {};
+  const offClient = cardsSubscribeOf(client)(() => {
+    syncForegroundThreadSubs();
+    scheduleIfCuaChanged();
+  });
   const offAgentCursor = typeof client.subscribeAgentCursor === 'function'
     ? client.subscribeAgentCursor((event) => {
         const targetId = event.snapshot.identity.targetId;
@@ -506,11 +544,15 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
             desktopCursorsByThread.set(event.threadId, targets);
           }
           targets.add(targetId);
-          if (!had) scheduleIfCuaChanged();
+          if (!had) {
+            syncForegroundThreadSubs();
+            scheduleIfCuaChanged();
+          }
         } else {
           const targets = desktopCursorsByThread.get(event.threadId);
           if (targets?.delete(targetId)) {
             if (targets.size === 0) desktopCursorsByThread.delete(event.threadId);
+            syncForegroundThreadSubs();
             scheduleIfCuaChanged();
           }
         }
@@ -524,10 +566,17 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
         } else if (!desktopCursorsByThread.delete(threadId)) {
           return;
         }
+        syncForegroundThreadSubs();
         scheduleIfCuaChanged();
       })
     : () => {};
-  const offUi = typeof ui.subscribe === 'function' ? ui.subscribe(schedule) : () => {};
+  const offUi = typeof ui.subscribe === 'function'
+    ? ui.subscribe(() => {
+        syncForegroundThreadSubs();
+        schedule();
+      })
+    : () => {};
+  syncForegroundThreadSubs();
   // W2-Pool: the Pool's main bot on another desktop and the failover line follow host_status (both null with the Pool off).
   const offPoolMain = poolMainReader.subscribe(schedule);
   const offPoolBrain = poolBrainReader.subscribe(schedule);
@@ -538,6 +587,8 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
   return () => {
     disposed = true;
     if (timer) clearTimeout(timer);
+    for (const off of foregroundThreadSubs.values()) off();
+    foregroundThreadSubs.clear();
     offDismissals();
     offInbox();
     offPoolBrain();

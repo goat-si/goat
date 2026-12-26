@@ -867,7 +867,7 @@ describe("Settings > Memory UI (Memory v2 + backward compatibility)", () => {
     });
   });
 
-  it("guards unsaved drafts when switching files and blocks auto-loading remote markdown images", async () => {
+  it("keeps an unsaved edit with its file when switching files and blocks auto-loading remote markdown images", async () => {
     const { container, memory } = await renderMemoryPage("memory");
     memory?.simulateRemoteEdit(
       "USER.md",
@@ -898,16 +898,20 @@ describe("Settings > Memory UI (Memory v2 + backward compatibility)", () => {
     await act(async () => {
       findButtonContaining(container, "MEMORY.md")?.click();
     });
-    expect(container.querySelector("[data-memory-discard-confirm]")).not.toBeNull();
-    expect(container.querySelector("[data-memory-editor]")).not.toBeNull();
-
-    await act(async () => {
-      findButton(container, "Discard changes")?.click();
-    });
     await waitForCondition(() => {
       expect(container.querySelector("[data-memory-editor]")).toBeNull();
       expect(container.textContent).toContain("Core Memory");
     });
+    // The edit waits with its file, so nothing had to be asked.
+    await act(async () => {
+      findButtonContaining(container, "USER.md")?.click();
+    });
+    await waitForCondition(() => expect(getEditorMarkdown(container)).toContain("Unsaved draft line."));
+    await act(async () => {
+      findButton(container, "Cancel")?.click();
+    });
+    await waitForCondition(() => expect(container.querySelector("[data-memory-editor]")).toBeNull());
+    expect(container.textContent).not.toContain("Unsaved draft line.");
   });
 
   it("renders Korean locale cleanly across the page and its views with zero forbidden jargon or em-dashes", async () => {

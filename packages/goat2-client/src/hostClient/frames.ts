@@ -54,6 +54,10 @@ export abstract class HostClientFrames extends HostClientConnection {
     }
     if (this.refuseCardPages(frame)) return;
     if (frame.type === "error" && frame.reqId === undefined && frame.subId === undefined && this.onAnonymousRejection(frame.code, frame.message)) return;
+    if (frame.type === "error" && frame.reqId !== undefined && this.outbox.onError(frame.reqId, frame.code, frame.message)) {
+      this.flushOutbox();
+      return;
+    }
     // Another machine's cleanup feed (its own subIds) first: the local branches below take every cleanup frame.
     if (this.remoteStorage.handleFrame(frame)) return;
     if (frame.type === "storage_cleanup_report") {
@@ -529,7 +533,7 @@ export abstract class HostClientFrames extends HostClientConnection {
         usageWaiter.resolve(parsed);
         return;
       }
-      this.outbox.onResult(frame);
+      if (this.outbox.onResult(frame)) this.flushOutbox();
       const r = this.pending.get(frame.reqId);
       if (r) { this.pending.delete(frame.reqId); r(frame); }
       return;
@@ -582,7 +586,10 @@ export abstract class HostClientFrames extends HostClientConnection {
       const accepted = collectAcceptedClientRequestIds(frame.lines, { includeEmpty: true });
       if (accepted.size > 0) this.outbox.onAccepted(accepted);
     }
-    if (frame.type === "thread_caught_up") this.saveCache();
+    if (frame.type === "thread_caught_up" && !this.platform.documentHidden()) {
+      if (this.cacheSavedFor === null) this.saveCache();
+      else this.saveCacheLazily();
+    }
     if (frame.type === "cards_caught_up" && frame.subId === this.snapshot.state.cardsSubId) {
       if (this.projectPages.partial && this.watched.size) void this.lookupProjectCards([...this.watched.keys()]);
       this.replayKnownUnfenced.clear();

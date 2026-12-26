@@ -137,6 +137,7 @@ fn bind_origin(host: &Host, id: &ThreadId, personal_origin: Option<bool>) {
                 created_at: "2026-12-11T00:00:00Z".into(),
                 completion_seq: None,
                 personal_origin,
+                inside_origin: false,
             },
         );
 }
@@ -179,6 +180,7 @@ async fn person_send(
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
 }
@@ -212,6 +214,7 @@ fn input(from: InputSource, created_by: Option<goat2_contracts::Actor>) -> NewIn
         mode: Some(InputMode::Followup),
         client_request_id: "non-person".into(),
         model_override: None,
+        quoted_message: None,
     }
 }
 

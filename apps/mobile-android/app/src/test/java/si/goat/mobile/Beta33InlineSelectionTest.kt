@@ -58,7 +58,8 @@ import si.goat.mobile.features.threads.detail.dismissKeyboardOnTouch
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class Beta33InlineSelectionTest {
     private val copied = mutableListOf<String>()
-    private val quoted = mutableListOf<String>()
+    /** The words selected for each quote. Null is a quote of the whole message. */
+    private val quoted = mutableListOf<String?>()
     private val opened = mutableListOf<String>()
 
     private fun item(id: String, kind: ThreadMessageKind, body: String, at: Long, streaming: Boolean = false) =
@@ -72,7 +73,7 @@ class Beta33InlineSelectionTest {
 
     private val actions = ThreadFeedActions(
         onToggleRunFold = {}, onToggleWorkGroup = {}, onToggleWorkRow = { _, _ -> }, onCopy = { copied += it }, onRetryLoad = null,
-        onRetryPending = {}, onCancelPending = {}, onEditPending = {}, onFork = null, onOpenThread = null, onQuoteReply = { quoted += it },
+        onRetryPending = {}, onCancelPending = {}, onEditPending = {}, onFork = null, onOpenThread = null, onQuoteReply = { _, _, selected -> quoted += selected },
     )
 
     @Composable
@@ -336,16 +337,13 @@ class Beta33InlineSelectionTest {
     }
 
     @Test
-    fun aSelectionIsQuotedWholeAndAWholeMessageIsShortened() {
+    fun theMenuQuotesTheWholeMessage() {
         val long = "word ".repeat(200).trim()
-        for (quote in listOf(ThreadMessageActionsResolver.mergeQuotedIntoDraft("", long), GoatBotMessageActionsResolver.mergeQuotedReplyIntoDraft("", long))) {
-            assertEquals("> $long\n\n", quote)
-        }
         for (message in listOf<@Composable () -> Unit>({ Feed(rows(prompt("Go"), reply(long))) }, { BotReply(long) })) screen(message) {
             quoted.clear()
             click(MORE)
             click("Quote reply")
-            assertEquals(long.take(400).trimEnd() + "…", quoted.single())
+            assertEquals(listOf<String?>(null), quoted)
         }
     }
 

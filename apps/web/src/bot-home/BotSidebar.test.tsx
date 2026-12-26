@@ -1,18 +1,19 @@
 // @vitest-environment jsdom
-// W5 S5a bot sidebar (PRD v3 A1, A3, A4, D3/D4): bots only, a pinned grid capped at two rows with Show more, an explicit
-// Pin / Unpin button on every bot, a one-click undoable pin offer after New bot, and the Connect Hub whose links keep
-// the bot chat as the return target behind a banner back to it.
+// Bot Home's left side: the main and pinned bots on a shelf of three with Show more, every conversation in one list, an
+// explicit Pin / Unpin button kept on the host, an undoable pin offer after New bot, search over what is already here,
+// both App Connections buttons, and the owner line whose settings page leads back to the bot chat.
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "../host/client.ts";
-import { FakeHost } from "../host/fakeHost.ts";
+import { blankCard, FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { demoWorld } from "../host/demoWorld.ts";
 import { botRows, emptyState, type BotRowData, type HostState } from "../host/store.ts";
 import type { BotProfile } from "../host/wire.ts";
+import { pinnedBotIds } from "./botHomeModel.ts";
 import { DEFAULT_UI, type UiState } from "../ui-state/uiState.ts";
-import { BotSidebar, PINNED_EXPANDED_MAX_HEIGHT } from "./BotSidebar.tsx";
+import { BotSidebar } from "./BotSidebar.tsx";
 import { click, flush, HARNESS_NOW, mountBotHome, setUpDom, tearDown, waitFor } from "./botHomeAppHarness.tsx";
 import { makeBotCard } from "./botChatTestHarness.tsx";
 
@@ -24,63 +25,70 @@ afterEach(tearDown);
 const q = (root: ParentNode, sel: string) => root.querySelector<HTMLElement>(sel);
 const qa = (root: ParentNode, sel: string) => [...root.querySelectorAll<HTMLElement>(sel)];
 
-describe("bot sidebar lists bots only (D3/D4)", () => {
-  it("has no Now strip, no Needs you section, no activity list and no thread rows; every row is a bot", async () => {
-    const { container, store } = await mountBotHome({ pinned: ["main"] });
+const hostPins = (client: HostClient) => pinnedBotIds(botRows(client.getSnapshot().state));
+
+describe("Bot Home lists conversations with bots", () => {
+  it("has no Now strip, no Needs you section, no activity list and no thread rows; what several bots share is one row", async () => {
+    const { container } = await mountBotHome();
     const sidebar = q(container, "[data-bot-sidebar]")!;
     expect(q(container, "[data-now-strip]")).toBeNull();
     expect(sidebar.textContent).not.toContain("Bot activity");
     // The needs-you state is on the bot rows themselves, not a second list headed "Needs you".
-    expect(qa(sidebar, "h2, h3").map((h) => h.textContent)).toEqual(["Bots"]);
+    expect(qa(sidebar, "h2, h3").map((h) => h.textContent)).toEqual(["Chats"]);
     expect(q(sidebar, "[data-thread-row], [data-thread-id], [data-sidebar-thread]")).toBeNull();
     const rosterIds = qa(sidebar, "[data-bot-roster] [role=listitem] [data-bot-row]").map((el) => el.dataset.botRow);
     expect(rosterIds.sort()).toEqual(["browser", "ci", "release", "reviewer", "scout", "standup"]);
-    expect(qa(sidebar, "[data-bot-roster] [role=listitem]")).toHaveLength(6);
-    expect(store.get().pinned).toEqual(["main"]);
+    // The main bot leads the shelf and is not repeated in the list.
+    expect(qa(sidebar, "[data-tile]").map((el) => el.dataset.tile)).toEqual(["main"]);
+    expect(q(sidebar, "[data-bot-main-mark]")).not.toBeNull();
+    const shared = await waitFor(() => q(sidebar, "[data-room-row]"), "the shared conversation");
+    expect(qa(shared, ".bh-face-pair > span")).toHaveLength(2);
   });
 
-  it("names a row's state in words: bold name, one line, Working or Needs you with a labelled blue dot", async () => {
+  it("names a row's state in words: the name, one line, and Working or Needs you", async () => {
     const { container } = await mountBotHome();
     const row = (id: string) => q(container, `[data-bot-row="${id}"]`)!;
     expect(row("ci").getAttribute("aria-label")).toBe("CI Watch, Working");
     expect(row("ci").querySelector("[data-bot-status]")?.textContent).toBe("Working");
     expect(row("reviewer").getAttribute("aria-label")).toBe("Reviewer, Needs you");
-    const dot = row("reviewer").querySelector<HTMLElement>("[data-bot-needs-you-dot]")!;
-    expect(dot.getAttribute("role")).toBe("img");
-    expect(dot.getAttribute("aria-label")).toBe("Needs you");
-    expect(row("reviewer").textContent).toContain("Needs you");
-    // Only needs-you rows carry the blue dot.
-    expect(row("ci").querySelector("[data-bot-needs-you-dot]")).toBeNull();
-    expect(row("scout").querySelector("[data-bot-needs-you-dot]")).toBeNull();
+    expect(row("reviewer").querySelector("[data-bot-status]")?.textContent).toBe("Needs you");
+    expect(row("scout").querySelector("[data-bot-status]")).toBeNull();
     const name = row("scout").querySelector<HTMLElement>(".bh-row-name")!;
     expect(name.textContent).toBe("Scout");
   });
 });
 
-describe("explicit Pin / Unpin", () => {
+describe("Pin and Unpin, kept on the host", () => {
   it("pins from the row's Pin button and unpins from the tile's Unpin button, both real buttons in the tab order", async () => {
-    const { container, store } = await mountBotHome();
+    const { container, client } = await mountBotHome();
     const pinButton = q(container, '[data-pin="scout"]')!;
     expect(pinButton.tagName).toBe("BUTTON");
     expect(pinButton.getAttribute("aria-label")).toBe("Pin Scout");
     expect(pinButton.tabIndex).toBe(0);
     await click(pinButton, "Pin Scout");
-    expect(store.get().pinned).toEqual(["scout"]);
-    expect(q(container, '[data-tile="scout"]')).not.toBeNull();
+    await waitFor(() => q(container, '[data-tile="scout"]'), "Scout on the shelf");
+    expect(hostPins(client)).toEqual(["scout"]);
     expect(q(container, '[data-bot-row="scout"]')).toBeNull();
 
     const unpinButton = q(container, '[data-unpin="scout"]')!;
     expect(unpinButton.tagName).toBe("BUTTON");
     expect(unpinButton.getAttribute("aria-label")).toBe("Unpin Scout");
     await click(unpinButton, "Unpin Scout");
-    expect(store.get().pinned).toEqual([]);
-    expect(q(container, '[data-tile="scout"]')).toBeNull();
-    expect(q(container, '[data-bot-row="scout"]')).not.toBeNull();
+    await waitFor(() => q(container, '[data-bot-row="scout"]'), "Scout back in the list");
+    expect(hostPins(client)).toEqual([]);
+    // The main bot always leads: there is nothing to unpin.
+    expect(q(container, '[data-unpin="main"], [data-pin="main"]')).toBeNull();
+  });
+
+  it("moves this window's old pins to the host once and then keeps none here", async () => {
+    const { client, store } = await mountBotHome({ pinned: ["main", "scout", "ci"] });
+    await waitFor(() => store.get().pinned.length === 0, "the pins to move");
+    expect(hostPins(client)).toEqual(["scout", "ci"]);
   });
 
   it("selects a pinned bot from its tile with the keyboard and marks it selected with aria-current", async () => {
     const { container, store } = await mountBotHome({ pinned: ["scout", "ci"] });
-    const tile = q(container, '[data-tile="scout"]')!;
+    const tile = await waitFor(() => q(container, '[data-tile="scout"]'), "Scout on the shelf");
     expect(tile.getAttribute("role")).toBe("button");
     await act(async () => { tile.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
     expect(store.get().botId).toBe("scout");
@@ -90,14 +98,16 @@ describe("explicit Pin / Unpin", () => {
   });
 });
 
+/** The main bot, then pinned ones. */
 function syntheticRows(count: number): BotRowData[] {
   return Array.from({ length: count }, (_, i) => ({
     botId: "b" + i, threadId: null, name: "Bot " + i, purpose: "", face: null, role: i === 0 ? "main" as const : "member" as const,
-    state: "idle" as const, line: "line " + i, updatedAt: null, card: null,
+    state: "idle" as const, line: "line " + i, updatedAt: null,
+    card: { ...blankCard("t-b" + i, "bot", "Bot " + i, "2026-12-01T00:00:00Z", { botId: "b" + i, parent: null, model: "m", cwd: "~" }), pinnedAt: "2026-12-01T00:00:00Z", pinOrderKey: "a" + i },
   }));
 }
 
-function renderSidebar(rows: BotRowData[], ui: UiState, callbacks?: { onNewBot?: () => void; onOpenPalette?: () => void }) {
+function renderSidebar(rows: BotRowData[], ui: UiState, callbacks?: { onNewBot?: () => void; onOpenPalette?: () => void; onOpenRoom?: (threadId: string) => void }) {
   const host = new FakeHost(demoWorld());
   const client = new HostClient(host, { outbox: { load: () => [], save: () => {} }, cache: null, demo: null });
   const container = document.createElement("div");
@@ -110,7 +120,7 @@ function renderSidebar(rows: BotRowData[], ui: UiState, callbacks?: { onNewBot?:
   };
   const draw = () => act(() => root.render(
     <HostProvider value={{ client, desktop: false, build: null, now: () => HARNESS_NOW }}>
-      <BotSidebar rows={rows} ui={state} setUi={setUi} connection="open" onNewBot={callbacks?.onNewBot ?? (() => {})} onOpenPalette={callbacks?.onOpenPalette ?? (() => {})} connectHub={null} />
+      <BotSidebar rows={rows} ui={state} setUi={setUi} connection="open" onNewBot={callbacks?.onNewBot ?? (() => {})} onOpenPalette={callbacks?.onOpenPalette ?? (() => {})} owner={null} onOpenRoom={callbacks?.onOpenRoom ?? (() => {})} />
     </HostProvider>,
   ));
   draw();
@@ -123,7 +133,7 @@ function setSearchValue(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-describe("pinned grid (A3)", () => {
+describe("the list", () => {
   it("lists the bots newest first and moves the lowest one to the top when it replies", () => {
     const profile = (botId: string, name: string, role: "main" | "member" = "member") =>
       ({ botId, name, role, purpose: "", sessionThreadId: "s-" + botId, face: { shape: "circle", color: "zinc", goat: false } }) as unknown as BotProfile;
@@ -136,71 +146,58 @@ describe("pinned grid (A3)", () => {
       ].map((card) => [card.id, card])),
     };
     const names = (next: HostState) => {
-      const view = renderSidebar(botRows(next), { ...DEFAULT_UI, pinned: ["goat"] });
+      const view = renderSidebar(botRows(next), DEFAULT_UI);
       try { return qa(view.container, "[data-bot-roster] .bh-row-name").map((el) => el.textContent); } finally { view.close(); }
     };
     expect(names(state)).toEqual(["아이린", "셔플", "New bot", "New bot 2"]);
     const replied = { ...state, cards: { ...state.cards, "s-b": chat("b", "2026-12-24T13:40:00Z") } };
     expect(names(replied)).toEqual(["New bot 2", "아이린", "셔플", "New bot"]);
   });
+});
 
-  it("shows at most two rows of four faces, then Show more reveals the rest and Show less folds them again", () => {
-    const rows = syntheticRows(11);
-    const view = renderSidebar(rows, { ...DEFAULT_UI, pinned: rows.map((r) => r.botId) });
+describe("the shelf", () => {
+  it("shows three bots, then the rest behind Show more", () => {
+    const view = renderSidebar(syntheticRows(5), DEFAULT_UI);
     try {
-      const grid = q(view.container, "[data-pinned-grid]")!;
-      expect(grid.getAttribute("role")).toBe("list");
-      expect(grid.getAttribute("aria-label")).toBe("Pinned bots");
-      expect(grid.style.display).toBe("flex");
-      expect(grid.style.flexWrap).toBe("wrap");
-      expect(grid.style.justifyContent).toBe("center");
-      expect(qa(grid, "[data-tile]")).toHaveLength(8);
-      expect(grid.style.maxHeight).toBe("");
+      const tiles = () => qa(view.container, "[data-pinned-grid] [data-tile]").map((el) => el.dataset.tile);
+      expect(tiles()).toEqual(["b0", "b1", "b2"]);
       const toggle = q(view.container, "[data-pinned-toggle]")!;
-      expect(toggle.textContent).toBe("Show 3 more");
+      expect(toggle.textContent).toBe("Show 2 more");
       expect(toggle.getAttribute("aria-expanded")).toBe("false");
       act(() => toggle.click());
-      expect(qa(view.container, "[data-pinned-grid] [data-tile]")).toHaveLength(11);
+      expect(tiles()).toEqual(["b0", "b1", "b2", "b3", "b4"]);
       expect(q(view.container, "[data-pinned-toggle]")!.textContent).toBe("Show less");
-      // Expanded tiles scroll in a bounded area so Show less, the roster and the Connect Hub stay on screen.
-      expect(q(view.container, "[data-pinned-grid]")!.style.maxHeight).toBe(PINNED_EXPANDED_MAX_HEIGHT + "px");
-      expect(q(view.container, "[data-pinned-grid]")!.style.overflowY).toBe("auto");
+    } finally {
+      view.close();
+    }
+  });
+
+  it("says on Show more that a hidden bot needs the person", () => {
+    const rows = syntheticRows(5).map((row) => (row.botId === "b4" ? { ...row, state: "needs-you" as const } : row));
+    const view = renderSidebar(rows, DEFAULT_UI);
+    try {
+      expect(q(view.container, "[data-pinned-toggle] [data-behind]")?.getAttribute("aria-label")).toBe("Needs you");
       act(() => q(view.container, "[data-pinned-toggle]")!.click());
-      expect(qa(view.container, "[data-pinned-grid] [data-tile]")).toHaveLength(8);
+      expect(q(view.container, "[data-behind]")).toBeNull();
     } finally {
       view.close();
     }
   });
 
-  it("needs no Show more while every pinned bot fits in two rows", () => {
-    const rows = syntheticRows(8);
-    const view = renderSidebar(rows, { ...DEFAULT_UI, pinned: rows.map((r) => r.botId) });
-    try {
-      expect(qa(view.container, "[data-pinned-grid] [data-tile]")).toHaveLength(8);
-      expect(q(view.container, "[data-pinned-toggle]")).toBeNull();
-    } finally {
-      view.close();
-    }
-  });
-
-  it("horizontally centers partial rows of 1 to 3 pinned bots", () => {
-    const rows = syntheticRows(3);
-    const view = renderSidebar(rows, { ...DEFAULT_UI, pinned: rows.map((r) => r.botId) });
-    try {
-      const grid = q(view.container, "[data-pinned-grid]")!;
-      expect(grid.style.display).toBe("flex");
-      expect(grid.style.flexWrap).toBe("wrap");
-      expect(grid.style.justifyContent).toBe("center");
-      expect(qa(grid, "[data-tile]")).toHaveLength(3);
-    } finally {
-      view.close();
-    }
+  it("needs no Show more for three, and no shelf for a home with one bot", () => {
+    const three = renderSidebar(syntheticRows(3), DEFAULT_UI);
+    expect(q(three.container, "[data-pinned-toggle]")).toBeNull();
+    three.close();
+    const one = renderSidebar(syntheticRows(1), DEFAULT_UI);
+    expect(q(one.container, "[data-tile]")).toBeNull();
+    expect(q(one.container, '[data-bot-row="b0"]')).not.toBeNull();
+    one.close();
   });
 });
 
 describe("new bot pin offer (A3)", () => {
   it("offers to pin a bot made with New bot instead of pinning it, and Undo takes the pin back", async () => {
-    const { container, store } = await mountBotHome();
+    const { container, store, client } = await mountBotHome();
     await click(q(container, "[data-new-bot-button]"), "New bot");
     const name = await waitFor(() => q(document.body, 'input[aria-label="Name"]') as HTMLInputElement | null, "the New bot dialog");
     await act(async () => {
@@ -220,115 +217,99 @@ describe("new bot pin offer (A3)", () => {
     expect(store.get().mode).toBe("bots");
     expect(store.get().pinSuggestion).toBe(botId);
     // Not pinned silently.
-    expect(store.get().pinned).not.toContain(botId);
+    expect(hostPins(client)).not.toContain(botId);
     expect(offer.textContent).toContain("Pin Helper?");
 
     await click(q(offer, "[data-pin-suggestion-accept]"), "Pin");
-    expect(store.get().pinned).toContain(botId);
+    const done = await waitFor(() => q(container, '[data-pin-suggestion="pinned"]'), "the pin");
+    expect(hostPins(client)).toContain(botId);
     expect(store.get().pinSuggestion).toBeNull();
-    const done = q(container, '[data-pin-suggestion="pinned"]')!;
     expect(done.getAttribute("role")).toBe("status");
     expect(done.textContent).toContain("Helper is pinned.");
 
     await click([...done.querySelectorAll("button")].find((b) => b.textContent === "Undo") ?? null, "Undo");
-    expect(store.get().pinned).not.toContain(botId);
+    await waitFor(() => !hostPins(client).includes(botId ?? ""), "the pin to go");
     expect(q(container, "[data-pin-suggestion]")).toBeNull();
   });
 
   it("Not now dismisses the offer and leaves the bot unpinned", async () => {
-    const { container, store } = await mountBotHome({ pinSuggestion: "scout" });
+    const { container, store, client } = await mountBotHome({ pinSuggestion: "scout" });
     const offer = q(container, '[data-pin-suggestion="offer"]')!;
     await click([...offer.querySelectorAll("button")].find((b) => b.textContent === "Not now") ?? null, "Not now");
     expect(store.get().pinSuggestion).toBeNull();
-    expect(store.get().pinned).toEqual([]);
+    expect(hostPins(client)).toEqual([]);
     expect(q(container, "[data-pin-suggestion]")).toBeNull();
   });
 });
 
-describe("Connect Hub and the way back (A1, A4)", () => {
-  it("shows Computers and Channels status in text and returns to the same bot chat in one click", async () => {
+describe("the owner line, App Connections and the way back", () => {
+  it("says how many computers answer and returns to the same bot chat in one click", async () => {
     const { container, store } = await mountBotHome();
-    const hub = q(container, "[data-bot-sidebar] [data-connect-hub]")!;
-    const computers = await waitFor(() => {
-      const line = q(hub, '[data-connect-hub-line="computers"]');
-      return line && line.textContent?.includes("1 of 1 online") ? line : null;
-    }, "the fleet count");
-    expect(computers.getAttribute("aria-label")).toBe("Computers, 1 of 1 online. Open Machines settings");
-    const channels = await waitFor(() => {
-      const line = q(hub, '[data-connect-hub-line="channels"]');
-      return line && line.textContent?.includes("Not on this host") ? line : null;
-    }, "the Slack status (the demo host has no Slack)");
-    expect(channels.textContent).toContain("Channels");
-    for (const lineEl of [computers, channels]) {
-      const label = q(lineEl, "[data-connect-hub-label]")!;
-      expect(label.style.whiteSpace).toBe("nowrap");
-      expect(label.style.flexShrink).toBe("0");
-      const statusChip = q(lineEl, "[data-connect-hub-status]")!;
-      expect(statusChip.style.flexShrink).toBe("1");
-      expect(statusChip.style.minWidth).toBe("0px");
-    }
+    const owner = await waitFor(() => {
+      const line = q(container, "[data-bot-home-owner]");
+      return line?.textContent?.includes("1 of 1 online") ? line : null;
+    }, "the computer count");
+    expect(owner.getAttribute("aria-label")).toBe("This computer, 1 of 1 online. Open Machines settings");
 
-    await click(computers, "Computers");
-    expect(store.get().mode).toBe("settings");
-    expect(store.get().settingsPath).toBe("/settings/machines");
-    expect(store.get().returnTo).toEqual({ botId: "reviewer" });
+    await click(owner, "the owner line");
+    expect(store.get()).toMatchObject({ mode: "settings", settingsPath: "/settings/machines", returnTo: { botId: "reviewer" } });
     const banner = await waitFor(() => q(document.body, '[data-return-banner="reviewer"]'), "the return banner");
     expect(banner.getAttribute("role")).toBe("navigation");
     expect(banner.textContent).toContain("Back to Reviewer");
+    // Moving between settings pages keeps the trip.
+    act(() => store.set({ settingsPath: "/settings/general" }));
+    expect(store.get().returnTo).toEqual({ botId: "reviewer" });
 
-    await click(q(banner, "[data-return-banner-back]"), "Back to Reviewer");
-    expect(store.get().mode).toBe("bots");
-    expect(store.get().botId).toBe("reviewer");
-    expect(store.get().returnTo).toBeNull();
+    await click(q(document.body, "[data-return-banner-back]"), "Back to Reviewer");
+    expect(store.get()).toMatchObject({ mode: "bots", botId: "reviewer", returnTo: null });
     await flush(0);
     expect(q(document.body, "[data-return-banner]")).toBeNull();
   });
 
-  it("opens Settings > Channels from the hub and drops the way back once the person goes somewhere else", async () => {
+  it("drops the way back once the person goes somewhere else or dismisses it", async () => {
     const { container, store } = await mountBotHome({ botId: "ci" });
-    await click(q(container, '[data-connect-hub-line="channels"]'), "Channels");
-    expect(store.get()).toMatchObject({ mode: "settings", settingsPath: "/settings/channels", returnTo: { botId: "ci" } });
+    await click(q(container, "[data-bot-home-owner]"), "the owner line");
     await waitFor(() => q(document.body, '[data-return-banner="ci"]'), "the return banner");
-    // Moving between settings pages keeps the trip; going to Threads ends it.
-    act(() => store.set({ settingsPath: "/settings/general" }));
-    expect(store.get().returnTo).toEqual({ botId: "ci" });
     act(() => store.set({ mode: "threads", threadId: null }));
     expect(store.get().returnTo).toBeNull();
-    await flush(0);
+    act(() => store.set({ mode: "bots" }));
+    await click(await waitFor(() => q(container, "[data-bot-home-owner]"), "the owner line"), "the owner line");
+    const banner = await waitFor(() => q(document.body, "[data-return-banner]"), "the return banner");
+    await click(q(banner, "[data-return-banner-dismiss]"), "Dismiss");
+    expect(store.get()).toMatchObject({ mode: "settings", settingsPath: "/settings/machines", returnTo: null });
     expect(q(document.body, "[data-return-banner]")).toBeNull();
   });
 
-  it("Dismiss hides the banner and keeps the person on the redirected destination", async () => {
+  it("has App Connections on top beside New bot and at the bottom beside the search", async () => {
+    const { container } = await mountBotHome();
+    expect(q(container, '[data-bot-sidebar-header] [data-app-connections-open="header"]')?.getAttribute("aria-label")).toBe("App connections");
+    expect(q(container, '[data-bot-home-dock] [data-app-connections-open="dock"]')?.getAttribute("aria-label")).toBe("App connections");
+  });
+
+  it("opens what several bots share as its thread, with the board beside it", async () => {
     const { container, store } = await mountBotHome();
-    await click(q(container, '[data-connect-hub-line="computers"]'), "Computers");
-    const banner = await waitFor(() => q(document.body, "[data-return-banner]"), "the return banner");
-    await click(q(banner, "[data-return-banner-dismiss]"), "Dismiss");
-    expect(store.get().mode).toBe("settings");
-    expect(store.get().settingsPath).toBe("/settings/machines");
-    expect(store.get().returnTo).toBeNull();
-    expect(q(document.body, "[data-return-banner]")).toBeNull();
+    await click(await waitFor(() => q(container, "[data-room-row]"), "the shared conversation"), "the shared conversation");
+    expect(store.get()).toMatchObject({ mode: "threads", threadId: "t-copy" });
   });
 });
 
-describe("unified inline search and icon-only New bot header", () => {
+describe("New bot and search", () => {
   const sampleRows: BotRowData[] = [
     { botId: "main", threadId: null, name: "GOAT", purpose: "", face: null, role: "main", state: "idle", line: "Chief of staff", updatedAt: null, card: null },
     { botId: "scout", threadId: null, name: "Scout", purpose: "", face: null, role: "member", state: "idle", line: "Finds docs quickly", updatedAt: null, card: null },
     { botId: "ci", threadId: null, name: "CI Watch", purpose: "", face: null, role: "member", state: "working", line: "Checking build logs", updatedAt: null, card: null },
   ];
 
-  it("renders a flat inline search input without a kbd chip and an icon-only New bot button", () => {
+  it("has an icon-only New bot button on top and a search at the bottom", () => {
     const onNewBot = vi.fn();
-    const view = renderSidebar(sampleRows, { ...DEFAULT_UI, pinned: ["main"] }, { onNewBot });
+    const view = renderSidebar(sampleRows, DEFAULT_UI, { onNewBot });
     try {
       const header = q(view.container, "[data-bot-sidebar-header]")!;
-      const search = q(header, 'input[type="search"][data-bot-sidebar-search]') as HTMLInputElement;
+      const search = q(view.container, '[data-bot-home-dock] input[type="search"][data-bot-sidebar-search]') as HTMLInputElement;
       expect(search).not.toBeNull();
       expect(search.placeholder).toBe("Search");
-      expect(search.getAttribute("aria-label")).toBe("Search and commands");
-      expect(q(header, "kbd")).toBeNull();
-      expect(q(header, ".bh-search")).toBeNull();
-      expect(q(header, "[data-bot-sidebar-search-clear]")).toBeNull();
+      expect(search.getAttribute("aria-label")).toBe("Search bots and chats");
+      expect(q(view.container, "[data-bot-sidebar-search-clear]")).toBeNull();
 
       const newBotBtn = q(header, "button[data-new-bot-button]")!;
       expect(newBotBtn.getAttribute("aria-label")).toBe("New bot");
@@ -344,7 +325,7 @@ describe("unified inline search and icon-only New bot header", () => {
 
   it("filters bots live by name or line, clears on clear button or Escape, and opens palette on Cmd/Ctrl+K", () => {
     const onOpenPalette = vi.fn();
-    const view = renderSidebar(sampleRows, { ...DEFAULT_UI, pinned: ["main"] }, { onOpenPalette });
+    const view = renderSidebar(sampleRows, DEFAULT_UI, { onOpenPalette });
     try {
       const search = q(view.container, 'input[type="search"][data-bot-sidebar-search]') as HTMLInputElement;
 
@@ -358,10 +339,20 @@ describe("unified inline search and icon-only New bot header", () => {
       act(() => setSearchValue(search, "build LOGS"));
       expect(qa(view.container, "[data-bot-row]").map((el) => el.dataset.botRow)).toEqual(["ci"]);
 
-      // Filter by pinned bot name
+      // A bot of the shelf is found in the list
       act(() => setSearchValue(search, "goat"));
-      expect(q(view.container, '[data-tile="main"]')).not.toBeNull();
-      expect(qa(view.container, "[data-bot-row]")).toHaveLength(0);
+      expect(q(view.container, "[data-tile]")).toBeNull();
+      expect(qa(view.container, "[data-bot-row]").map((el) => el.dataset.botRow)).toEqual(["main"]);
+
+      // Nothing found offers a way back to everything.
+      act(() => setSearchValue(search, "zzz"));
+      act(() => q(view.container, "[data-bot-search-empty-clear]")!.click());
+      expect(search.value).toBe("");
+
+      // Enter opens the first match.
+      act(() => setSearchValue(search, "scout"));
+      act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+      expect(view.get()).toMatchObject({ mode: "bots", botId: "scout" });
 
       // Clear via clear button restores all bots
       act(() => q(view.container, "[data-bot-sidebar-search-clear]")!.click());

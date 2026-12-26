@@ -376,6 +376,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -416,6 +417,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();
@@ -535,6 +537,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();

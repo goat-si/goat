@@ -21,6 +21,7 @@ mod capabilities_ax_download_tests;
 #[cfg(test)]
 mod contract_tests;
 pub(crate) mod download_filename;
+pub(crate) mod download_folder;
 pub(crate) mod dynamic_secrets;
 pub(crate) mod egress;
 pub(crate) mod evaluate_guard;

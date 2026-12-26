@@ -28,8 +28,9 @@ use tokio::process::Command;
 
 use super::runtime_install::{
     BunFacts, Candidate, InstallKind, NpmFacts, OPENCODEX, ProbeFacts, RUNTIME_PROGRAMS,
-    RuntimeInstall, RuntimeLocations, Source, VitePlusFacts, is_plan_token, link_child_kind,
-    npm_package, parse_link_child_status, program_aliases, program_of, same_windows_npm_shim_pair,
+    RuntimeInstall, RuntimeLocations, Source, VitePlusFacts, is_cursor_ide_launcher, is_grok_cli,
+    is_plan_token, link_child_kind, npm_package, parse_link_child_status, program_aliases,
+    program_of, same_windows_npm_shim_pair,
 };
 
 /// Why an unrecognized OpenCodex install is not updated on Windows.
@@ -734,6 +735,7 @@ async fn candidate(
         brew: None,
         empty_version_exit_zero: false,
         link_child: None,
+        writable: None,
         windows: true,
     };
     if real.is_empty() {
@@ -763,6 +765,21 @@ async fn candidate(
         cand.version_text = package_version(&prefix, package).unwrap_or_default();
         cand.npm = Some(npm_facts(&prefix, path, extensions).await);
         return cand;
+    }
+    if runtime == OPENCODEX
+        && extension_of(command) == "exe"
+        && cand.desktop_cli.is_none()
+        && cand.vite_plus.is_none()
+    {
+        let real_dir = Path::new(&real).parent();
+        let cmd_dir = command.parent();
+        let real_ok = real_dir.is_some_and(dir_writable);
+        let cmd_ok = match (cmd_dir, real_dir) {
+            (Some(c), Some(r)) if c == r => real_ok,
+            (Some(c), _) => dir_writable(c),
+            (None, _) => false,
+        };
+        cand.writable = Some(real_ok && cmd_ok);
     }
     let (ver, empty_zero) = native_version_probe(command, path).await;
     cand.version_text = ver;
@@ -844,6 +861,48 @@ pub async fn probe_in(
     }
     for (runtime, _) in RUNTIME_PROGRAMS {
         let aliases = program_aliases(runtime);
+        if *runtime == "cursor" {
+            let mut hits: Vec<(&str, PathBuf)> = Vec::new();
+            for program in aliases {
+                for hit in launch_order(program, path, &extensions, std_folders) {
+                    if !hits.iter().any(|(_, existing)| *existing == hit) {
+                        hits.push((program, hit));
+                    }
+                }
+            }
+            let mut primary_cmd: Option<(&str, String, bool)> = None;
+            for (program, hit) in hits.into_iter().take(8) {
+                if matches!(primary_cmd, Some((primary_alias, _, false)) if program != primary_alias)
+                {
+                    continue;
+                }
+                let mut cand = candidate(runtime, Source::Path, &hit, path, &extensions).await;
+                if is_cursor_ide_launcher(&cand) || is_grok_cli(&cand) {
+                    continue;
+                }
+                if let Some((primary_alias, first_str, primary_empty)) = primary_cmd.as_mut() {
+                    if program == *primary_alias {
+                        let other_str = cand.command.clone();
+                        if same_windows_npm_shim_pair(first_str, &other_str) {
+                            continue;
+                        }
+                        facts
+                            .also
+                            .push(((*runtime).to_owned(), other_str, cand.real.clone()));
+                    }
+                    if *primary_empty && !cand.version_text.is_empty() {
+                        cand.source = Source::Next;
+                        *primary_empty = false;
+                        facts.candidates.push(cand);
+                    }
+                } else {
+                    primary_cmd =
+                        Some((program, cand.command.clone(), cand.version_text.is_empty()));
+                    facts.candidates.push(cand);
+                }
+            }
+            continue;
+        }
         let mut primary: Option<(PathBuf, Vec<PathBuf>)> = None;
         let mut alt_hits: Vec<PathBuf> = Vec::new();
         for program in aliases {

@@ -93,6 +93,7 @@ pub struct DispatchState {
     pub persisted: PersistedState,
     pub watchers: HashMap<ThreadId, AbortHandle>,
     pub in_flight_launches: HashMap<String, (String, watch::Receiver<Option<SurfaceResult>>)>,
+    pub vouched_sends: goat2_host_peer::framing::VouchedSends,
     /// Peer organize keys being applied now ([OrganizeInFlight]).
     pub in_flight_organize: HashSet<String>,
     /// Tracks whether a local launched thread's finished run was already delivered to a live

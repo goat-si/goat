@@ -37,7 +37,10 @@ pub struct Rect {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placed {
     pub frame: Rect,
+    /// The top-level window. Points, the cursor and the masks over secret fields are measured from it.
     pub window: Option<Rect>,
+    /// The nearest sheet around the element. It can reach beyond the window, so its controls are visible there too.
+    pub sheet: Option<Rect>,
 }
 /// Local representation of v1 `ComputerUseOverlayPoint`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -45,11 +48,12 @@ pub struct ComputerUseOverlayPoint {
     pub fx: f64,
     pub fy: f64,
 }
-/// Where a parent chain ends and after how many parent steps; `usize::MAX` for a cycle.
+/// Where a parent chain ends, after how many parent steps, and the first sheet on the way; `usize::MAX` for a cycle.
 #[derive(Clone, Copy)]
 struct Chain<'a> {
     steps: usize,
     root: Option<&'a Entry>,
+    sheet: Option<&'a Entry>,
 }
 /// A root more than this many parent steps above an element is not looked for.
 const MAX_PARENT_STEPS: usize = 64;
@@ -61,6 +65,9 @@ fn is_window(entry: Option<&Entry>) -> bool {
             .as_deref(),
         Some("axwindow" | "window" | "frame" | "dialog" | "alert" | "file chooser")
     )
+}
+fn is_sheet(entry: &Entry) -> bool {
+    string(entry.get("role")).is_some_and(|role| role.eq_ignore_ascii_case("AXSheet"))
 }
 /// Placed elements by driver token in JavaScript Map order: a token set again keeps its first place.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -118,7 +125,7 @@ pub fn element_frames(entries: &[Entry]) -> ElementFrames {
         else {
             continue;
         };
-        let root = if let Some(mut next) = natural(entry.get("parent_index")) {
+        let (root, sheet) = if let Some(mut next) = natural(entry.get("parent_index")) {
             let mut path = Vec::new();
             let mut on_path = HashSet::new();
             let mut tail = loop {
@@ -129,6 +136,7 @@ pub fn element_frames(entries: &[Entry]) -> ElementFrames {
                     break Chain {
                         steps: usize::MAX,
                         root: None,
+                        sheet: None,
                     };
                 }
                 let node = by_index.get(&next).copied();
@@ -140,6 +148,7 @@ pub fn element_frames(entries: &[Entry]) -> ElementFrames {
                     let chain = Chain {
                         steps: 0,
                         root: node,
+                        sheet: node.filter(|n| is_sheet(n)),
                     };
                     chains.insert(next, chain);
                     break chain;
@@ -147,22 +156,32 @@ pub fn element_frames(entries: &[Entry]) -> ElementFrames {
             };
             for index in path.into_iter().rev() {
                 tail.steps = tail.steps.saturating_add(1);
+                if let Some(node) = by_index.get(&index).copied().filter(|n| is_sheet(n)) {
+                    tail.sheet = Some(node);
+                }
                 chains.insert(index, tail);
             }
             if tail.steps < MAX_PARENT_STEPS {
-                tail.root
+                (tail.root, tail.sheet)
             } else {
-                None
+                (None, None)
             }
         } else {
-            Some(entry)
+            (Some(entry), None)
         };
         let window = if is_window(root) {
             frame_of(root)
         } else {
             None
         };
-        placed.insert(token.to_owned(), Placed { frame, window });
+        placed.insert(
+            token.to_owned(),
+            Placed {
+                frame,
+                window,
+                sheet: frame_of(sheet).filter(|s| s.w > 0.0 && s.h > 0.0),
+            },
+        );
     }
     placed
 }
@@ -249,6 +268,33 @@ mod tests {
         assert!(p["second"].window.is_none());
         assert!(p["child"].window.is_none());
     }
+    /// A sheet can be wider than the window it hangs from, so its controls are visible beyond that window. An open
+    /// list of the sheet can in turn reach beyond the sheet, over the window.
+    #[test]
+    fn a_control_of_an_attached_sheet_is_visible_where_the_sheet_is() {
+        use crate::cua::desktop::guards::has_visible_click_bounds;
+        let at = |x: i32, y: i32, w: i32, h: i32| json!({"x":x,"y":y,"w":w,"h":h});
+        let placed = element_frames(&entries(json!([
+            {"role":"AXWindow","element_index":0,"frame":at(200, 100, 610, 700)},
+            {"role":"AXButton","element_index":1,"parent_index":0,"frame":at(900, 120, 60, 20),"element_token":"beside window"},
+            {"role":"AXSheet","element_index":2,"parent_index":0,"frame":at(65, 130, 880, 400),"element_token":"sheet"},
+            {"role":"AXGroup","element_index":3,"parent_index":2,"frame":at(65, 130, 880, 400)},
+            {"role":"AXButton","element_index":4,"parent_index":3,"frame":at(850, 490, 80, 24),"element_token":"save"},
+            {"role":"AXPopover","element_index":5,"parent_index":3,"frame":at(300, 540, 200, 200)},
+            {"role":"AXRow","element_index":6,"parent_index":5,"frame":at(300, 600, 200, 20),"element_token":"open list row"},
+            {"role":"AXRow","element_index":7,"parent_index":3,"frame":at(300, 900, 200, 20),"element_token":"scrolled row"},
+        ])));
+        let visible =
+            |token: &str| has_visible_click_bounds(placed.get(token).copied(), None, None);
+        assert!(visible("save"));
+        assert!(visible("sheet"));
+        assert!(visible("open list row"));
+        assert!(!visible("scrolled row"));
+        assert!(!visible("beside window"));
+        // Points and the cursor are still measured against the window the picture shows.
+        let window = placed["save"].window.unwrap();
+        assert_eq!((window.x, window.w), (200.0, 610.0));
+    }
     #[test]
     fn origin_aim_bounds_and_equality_edges() {
         let r = Rect {
@@ -277,7 +323,8 @@ mod tests {
             aim_of(
                 Some(Placed {
                     frame: r,
-                    window: None
+                    window: None,
+                    sheet: None,
                 }),
                 Some(r)
             ),
@@ -287,7 +334,8 @@ mod tests {
             aim_of(
                 Some(Placed {
                     frame: Rect { x: 20.0, ..r },
-                    window: Some(r)
+                    window: Some(r),
+                    sheet: None,
                 }),
                 Some(r)
             ),
@@ -298,7 +346,8 @@ mod tests {
             aim_of(
                 Some(Placed {
                     frame: r,
-                    window: Some(Rect { w: 0.0, ..r })
+                    window: Some(Rect { w: 0.0, ..r }),
+                    sheet: None,
                 }),
                 Some(r)
             ),

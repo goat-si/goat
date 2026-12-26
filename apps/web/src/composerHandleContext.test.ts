@@ -35,19 +35,21 @@ describe("composerHandleContext — locale-independent main composer targeting (
       sideEditor.focus();
       expect(document.activeElement).toBe(sideEditor);
 
-      const inserted: string[] = [];
+      const quoted: unknown[] = [];
       const handle = createMainComposerHandle({
         blocked: null,
         send: vi.fn().mockResolvedValue(true),
-        insert: (text) => inserted.push(text),
+        insert: () => {},
+        quote: (quote) => quoted.push(quote) > 0,
       });
 
       handle.focusAtEnd();
       expect(document.activeElement).toBe(mainEditor);
 
-      // replyToResponse reads existing main draft (not empty / not side-chat) and prefixes \n\n.
-      expect(handle.replyToResponse("Assistant quote")).toBe(true);
-      expect(inserted).toEqual(["\n\n> Assistant quote\n\n"]);
+      // A reply goes to the composer as a quote of its own: the draft text stays as typed.
+      expect(handle.replyToResponse({ excerpt: "Assistant quote", messageId: "m-1" })).toBe(true);
+      expect(quoted).toEqual([{ excerpt: "Assistant quote", messageId: "m-1" }]);
+      expect(mainEditor.textContent).toBe("Main draft");
     });
   }
 });

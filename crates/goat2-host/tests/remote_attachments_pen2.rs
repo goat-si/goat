@@ -238,6 +238,7 @@ fn send(key: &str, thread: &ThreadId, to: &str, attachments: Vec<ChatAttachment>
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     }
 }
 

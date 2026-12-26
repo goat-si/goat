@@ -90,6 +90,7 @@ async fn memory_v2_isolated_bot_and_post_run_extraction_stays_bot_local() {
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
+        quoted_message: None,
     })
     .await
     .unwrap();

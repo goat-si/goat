@@ -178,17 +178,23 @@ impl Supervisor {
             slots: Arc::new(Semaphore::new(CAPACITY)),
             live_slots: Arc::new(Semaphore::new(CAPACITY)),
             concurrency_gate: goat2_host_kit::exec_concurrency::ExecutionConcurrencyGate::new(),
-            single_screen_exclusion: true,
+            lanes: Some(Default::default()),
+            screen_wait: super::super::lanes::SCREEN_WAIT,
             idle_ready: Arc::new(Notify::new()),
             path,
             idle,
         }
     }
 
-    /// Enable strict single-screen exclusion (`CellMode::Screen` serialized to 1 active cell at a
-    /// time while non-screen `CellMode::Code` cells continue up to parallel cap 4).
+    /// Whether a cell keeps a surface (desktop, browser, phone) to itself from its first input there.
     pub fn with_single_screen_exclusion(mut self, enabled: bool) -> Self {
-        self.single_screen_exclusion = enabled;
+        self.lanes = enabled.then(Default::default);
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_screen_wait(mut self, wait: Duration) -> Self {
+        self.screen_wait = wait;
         self
     }
 
@@ -396,50 +402,43 @@ impl Supervisor {
         if mode == super::super::goat_port::CellMode::Screen && self.is_emergency_stopped() {
             return Err(SupervisorError::EmergencyStopped);
         }
-        // Strict single global lock order (deadlock-free DAG + preserves `admit()` FIFO order):
-        //   1. `self.slots` (cap 4, queued in admission order by `admit()`)
-        //   2. `self.concurrency_gate` (`ExecutionLane::Screen` cap 1 for `Screen` when
-        //      `single_screen_exclusion` is enabled; `ExecutionLane::NonScreen` cap 4 for `Code`).
-        // Because every task acquires `self.slots` BEFORE `concurrency_gate` and never acquires
-        // `self.slots` while holding a lane permit, AB-BA deadlock is impossible under any mix of
-        // concurrent `Screen` and `Code` tickets or reverse-polled FIFO admissions.
+        let entered = Instant::now();
+        // Lock order: a cell slot (cap 4, in admission order), then for code the non-screen gate.
+        // A surface comes last, at the cell's first input there, and its wait has a limit, so two
+        // cells that want each other's surface both end.
         let (permit, waited) = match &mut ticket.slot {
             Slot::Ready(permit) => (permit.take().expect("ticket used once"), false),
             Slot::Waiting(acquire) => {
+                let limit =
+                    (mode == super::super::goat_port::CellMode::Screen).then_some(self.screen_wait);
                 let permit = tokio::select! { biased;
                     _ = ticket.cancel.changed() => return Err(cancel_error()),
                     permit = acquire => permit.expect("supervisor semaphore remains open"),
+                    _ = async {
+                        match limit {
+                            Some(limit) => tokio::time::sleep(limit).await,
+                            None => std::future::pending().await,
+                        }
+                    } => return Err(SupervisorError::ScreenBusy),
                 };
                 (permit, true)
             }
         };
-        let _lane_permit =
-            if self.single_screen_exclusion && mode == super::super::goat_port::CellMode::Screen {
-                let screen_permit = self
-                    .concurrency_gate
-                    .acquire_cancellable(
-                        goat2_host_kit::exec_concurrency::ExecutionLane::Screen,
-                        &mut ticket.cancel,
-                    )
-                    .await
-                    .map_err(|_| cancel_error())?;
-                if self.is_emergency_stopped() {
-                    return Err(SupervisorError::EmergencyStopped);
-                }
-                Some(screen_permit)
-            } else if mode == super::super::goat_port::CellMode::Code {
-                let ns_permit = self
-                    .concurrency_gate
-                    .acquire_cancellable(
-                        goat2_host_kit::exec_concurrency::ExecutionLane::NonScreen,
-                        &mut ticket.cancel,
-                    )
-                    .await
-                    .map_err(|_| cancel_error())?;
-                Some(ns_permit)
-            } else {
-                None
-            };
+        let _lane_permit = if mode == super::super::goat_port::CellMode::Code {
+            let ns_permit = self
+                .concurrency_gate
+                .acquire_cancellable(
+                    goat2_host_kit::exec_concurrency::ExecutionLane::NonScreen,
+                    &mut ticket.cancel,
+                )
+                .await
+                .map_err(|_| cancel_error())?;
+            Some(ns_permit)
+        } else {
+            None
+        };
+        let slot_ms = millis(entered.elapsed());
+        let starting = Instant::now();
         ticket.thread.state.locked().reserved = true;
         if ticket.cancel.has_changed().unwrap_or(true) {
             return Err(cancel_error());
@@ -520,6 +519,15 @@ impl Supervisor {
         child
             .child()
             .set_surface_policy(self.surface_policy.locked().clone());
+        let lanes = self.lanes.as_ref().map(|lanes| {
+            Arc::new(super::super::lanes::CellLanes::new(
+                lanes.clone(),
+                self.screen_wait,
+            ))
+        });
+        child.child().set_lanes(lanes.clone());
+        let start_ms = millis(starting.elapsed());
+        let running = Instant::now();
         let reset = request.reset;
         let cell_id = request.cell_id.to_owned();
         let secret_requests = match secret_policy {
@@ -544,6 +552,10 @@ impl Supervisor {
             },
             result = Box::pin(child.child().run_with_engine_and_secret_policy(request, &ticket.thread_id, self.cell_app_engine(), self.tab_port.clone(), self.cursor_phases.clone(), secret_requests, secret_policy, vault_policy, Some(emergency_stop_watch), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone())) => result,
         };
+        child.child().set_lanes(None);
+        let lane_ms = lanes.as_ref().map_or(0, |lanes| lanes.waited_ms());
+        let run_ms = millis(running.elapsed()).saturating_sub(lane_ms);
+        let finishing = Instant::now();
         // Routes and emulation are cell-scoped: clear them on every tab this cell touched, however
         // the cell ended (routes first, so a held request is let go before anything else).
         super::super::tabs::reset_cell_routes(
@@ -631,6 +643,7 @@ impl Supervisor {
         };
         ticket.finished = true;
         self.idle_ready.notify_waiters();
+        drop(lanes);
         drop(permit);
         let possibly_landed_call_ids: Vec<u64> = ticket.landed.locked().iter().copied().collect();
         let thread_id = ticket.thread_id.clone();
@@ -691,6 +704,17 @@ impl Supervisor {
             state_restored_to,
             needs_human,
             unknown_outcome,
+            timing: super::super::lanes::CellTiming {
+                slot_ms,
+                start_ms,
+                lane_ms,
+                run_ms,
+                finish_ms: millis(finishing.elapsed()),
+            },
         })
     }
+}
+
+fn millis(time: Duration) -> u64 {
+    time.as_millis().min(u128::from(u64::MAX)) as u64
 }

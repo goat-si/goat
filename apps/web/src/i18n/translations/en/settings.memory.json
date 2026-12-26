@@ -124,8 +124,6 @@
   "settings.memory.editor.conflictChangedTitle": "Changed on another device while you were editing",
   "settings.memory.editor.conflictDeletedBody": "This page was removed while you were editing. Keep your edits to recreate it, or cancel.",
   "settings.memory.editor.conflictDeletedTitle": "Deleted on another device while you were editing",
-  "settings.memory.editor.discardChanges": "Discard changes",
-  "settings.memory.editor.discardPrompt": "You have unsaved changes. Discard edits and open {path}?",
   "settings.memory.editor.done": "Done",
   "settings.memory.editor.editing": "Editing {path}",
   "settings.memory.editor.keepEditing": "Keep editing",

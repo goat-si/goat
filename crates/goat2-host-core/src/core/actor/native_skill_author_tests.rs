@@ -97,6 +97,7 @@ fn queued(
         sender_thread_id: sender.map(ThreadId::from),
         creation_source: None,
         model_override: None,
+        quoted_message: None,
     }
 }
 

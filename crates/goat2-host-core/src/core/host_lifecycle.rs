@@ -298,7 +298,7 @@ impl Host {
 
     /// Set this host's local `MachineRef` immediately (tests).
     pub fn set_machine(&self, machine: goat2_contracts::MachineRef) {
-        let _ = self.inner.mesh.machine().set(Ok(machine));
+        self.inner.mesh.set_machine_pinned(machine);
     }
 
     /// Access this host's Pen 2 remote dispatch service.

@@ -167,7 +167,7 @@ mod with_a_fence {
         let (process, connection, _events) = launched.await.unwrap();
         let targets = connection.call(None, "Target.getTargets", serde_json::json!({}), deadline);
         assert!(targets.await.unwrap()["targetInfos"].is_array());
-        assert!(!process.profile_dir.join("DevToolsActivePort").exists());
+        assert!(!process.profile_path().join("DevToolsActivePort").exists());
         process.shutdown().await;
     }
 
@@ -273,7 +273,7 @@ async fn real_browser_launches_answers_and_leaves_no_orphans() {
                 .unwrap();
             assert!(version["product"].as_str().is_some());
             let pgid = process.pid().unwrap();
-            let profile = process.profile_dir.clone();
+            let profile = process.profile_path().to_path_buf();
             assert!(group_members(pgid) >= 1);
             if graceful {
                 process.shutdown().await;
@@ -377,7 +377,7 @@ async fn windows_real_browser_leaves_no_orphans_or_profile() {
             )
             .await
             .unwrap();
-        let profile = process.profile_dir.clone();
+        let profile = process.profile_path().to_path_buf();
         let mut started = 0;
         // Each count is one CIM query (about a second), so these polls stay short.
         let mut tick = tokio::time::interval(Duration::from_millis(100));

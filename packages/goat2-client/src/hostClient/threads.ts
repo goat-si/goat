@@ -322,7 +322,10 @@ export abstract class HostClientThreads extends HostClientCommands {
   /** Rewind the thread before `targetRunId` (optionally restoring workspace files and/or sending an edited prompt). */
   async rewindBranch(input: Omit<CommandBody<"rewind_branch">, "type">, clientRequestId?: string) {
     const target = this.resolveThreadTarget(input.threadId, input.machine);
-    return this.command(withThreadTarget({ type: "rewind_branch" as const, ...input }, target), clientRequestId);
+    // A host without quotes refuses the frame that names the edited message, and has no quote to keep.
+    const { editedInputId, ...rest } = input;
+    const body = editedInputId && this.hostFlags.quotedReplySupported === true ? { ...rest, editedInputId } : rest;
+    return this.command(withThreadTarget({ type: "rewind_branch" as const, ...body }, target), clientRequestId);
   }
 
   /** Switch a branched thread's active head to the most recently active leaf under `targetRunId`. */

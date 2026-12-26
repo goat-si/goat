@@ -1,5 +1,6 @@
 import "../app.css";
 import "./botHome.css";
+import "./botSidebar.css";
 import "../index.css";
 import "../lift-entry.css";
 import { act } from "react";
@@ -8,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { page } from "vitest/browser";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
-import { FakeHost } from "../host/fakeHost.ts";
+import { blankCard, FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import type { BotRowData } from "../host/store.ts";
 import { DEFAULT_UI } from "../ui-state/uiState.ts";
@@ -18,9 +19,9 @@ import { BotSidebar } from "./BotSidebar.tsx";
 
 const bot = (botId: string, name: string, role: BotRowData["role"] = "member"): BotRowData =>
   ({ botId, threadId: null, name, purpose: "", face: null, role, state: "idle", line: "Ready", updatedAt: null, card: null });
+const pinnedRow = (row: BotRowData, i: number): BotRowData => ({ ...row, card: { ...blankCard("t-" + row.botId, "bot", row.name, "2026-12-01T00:00:00Z", { botId: row.botId, parent: null, model: "m", cwd: "~" }), pinnedAt: "2026-12-01T00:00:00Z", pinOrderKey: "a" + i } });
 const ROWS = [bot("main", "GOAT", "main"), bot("scout", "Scout"), bot("ops", "Ops"), bot("docs", "Docs"), bot("qa", "QA"),
   bot("ux", "UX"), bot("ci", "CI"), bot("db", "DB"), bot("pm", "PM")];
-const EIGHT = ["main", "scout", "ops", "docs", "qa", "ux", "ci", "db"];
 
 let cleanup: (() => void) | null = null;
 afterEach(() => {
@@ -48,8 +49,8 @@ async function sidebar(width: number, pinned: string[], theme: "light" | "dark" 
   };
   await act(async () => root.render(
     <HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-17T00:00:00Z") }}>
-      <BotSidebar rows={ROWS} ui={{ ...DEFAULT_UI, mode: "bots", botId: "main", pinned }} setUi={() => {}} connection="open"
-        onNewBot={() => {}} onOpenPalette={() => {}} connectHub={null} />
+      <BotSidebar rows={ROWS.map((row) => (pinned.includes(row.botId) ? pinnedRow(row, pinned.indexOf(row.botId)) : row))} ui={{ ...DEFAULT_UI, mode: "bots", botId: "main" }} setUi={() => {}} connection="open"
+        onNewBot={() => {}} onOpenPalette={() => {}} owner={null} onOpenRoom={() => {}} />
     </HostProvider>,
   ));
   host.querySelector<HTMLElement>("[data-sidebar]")!.style.width = width + "px";
@@ -62,66 +63,47 @@ function expectWholeTile(host: HTMLElement, botId: string) {
   const face = tile.querySelector<HTMLElement>(".bh-tile-face")!.getBoundingClientRect();
   const name = tile.querySelector<HTMLElement>(".bh-tile-name")!;
   const box = tile.getBoundingClientRect();
-  // The 44 px face (its ears included) sits inside the tile's border and padding, and the name is not cut.
-  expect(box.width, botId + " tile width").toBeGreaterThanOrEqual(44 + 2 * 3);
-  expect(face.left, botId + " face left edge").toBeGreaterThanOrEqual(box.left + 1);
-  expect(face.right, botId + " face right edge").toBeLessThanOrEqual(box.right - 1);
+  const list = host.querySelector<HTMLElement>("[data-pinned-grid]")!.getBoundingClientRect();
+  // The 52 px face (its ears included) sits inside the tile, the tile inside the shelf, and the name is not cut.
+  expect(face.width).toBe(52);
+  expect(face.left, botId + " face left edge").toBeGreaterThanOrEqual(box.left);
+  expect(face.right, botId + " face right edge").toBeLessThanOrEqual(box.right);
+  expect(box.left).toBeGreaterThanOrEqual(list.left - 0.5);
+  expect(box.right).toBeLessThanOrEqual(list.right + 0.5);
   expect(name.scrollWidth, botId + " name").toBeLessThanOrEqual(name.clientWidth);
   return box;
 }
 
-describe("pinned bot tiles in a narrow sidebar", () => {
-  for (const width of [168, 180, 200, 220]) {
-    it(`shows one pinned GOAT whole at ${width} px`, async () => {
-      const host = await sidebar(width, ["main"]);
-      expectWholeTile(host, "main");
-      expect(host.querySelector('[data-tile="main"] .bh-tile-name')!.textContent).toBe("GOAT");
-    });
-
-    it(`wraps four pinned bots into fewer columns of whole tiles at ${width} px`, async () => {
-      const host = await sidebar(width, ["main", "scout", "ops", "docs"]);
-      const boxes = ["main", "scout", "ops", "docs"].map((id) => expectWholeTile(host, id));
-      const grid = host.querySelector<HTMLElement>("[data-pinned-grid]")!.getBoundingClientRect();
-      for (const box of boxes) {
-        expect(box.width).toBeCloseTo(boxes[0]!.width, 1);
-        expect(box.left).toBeGreaterThanOrEqual(grid.left - 0.5);
-        expect(box.right).toBeLessThanOrEqual(grid.right + 0.5);
-      }
+describe("the shelf in a narrow sidebar", () => {
+  for (const [width, rows] of [[168, 2], [200, 2], [220, 1], [256, 1], [360, 1]] as const) {
+    it(`shows three whole bots in ${rows} row(s) at ${width} px`, async () => {
+      const host = await sidebar(width, ["scout", "ops"]);
+      const boxes = ["main", "scout", "ops"].map((id) => expectWholeTile(host, id));
+      expect(new Set(boxes.map((box) => Math.round(box.top))).size).toBe(rows);
+      for (const box of boxes) expect(box.width).toBeCloseTo(boxes[0]!.width, 1);
     });
   }
 
-  it("keeps four pinned bots on one row of equal quarter tiles in the default 256 px sidebar", async () => {
-    const host = await sidebar(256, ["main", "scout", "ops", "docs", "qa"]);
-    const boxes = ["main", "scout", "ops", "docs"].map((id) => expectWholeTile(host, id));
-    expect(new Set(boxes.map((box) => Math.round(box.top))).size).toBe(1);
-    const grid = host.querySelector<HTMLElement>("[data-pinned-grid]")!.getBoundingClientRect();
-    expect(boxes[0]!.width).toBeCloseTo((grid.width - 12) / 4, 0);
-    expect(Math.round(expectWholeTile(host, "qa").top)).toBeGreaterThan(Math.round(boxes[0]!.top));
+  it("keeps the search and the list inside the sidebar with nothing scrolling sideways", async () => {
+    for (const width of [168, 256]) {
+      const host = await sidebar(width, []);
+      const scroll = host.querySelector<HTMLElement>("[data-bot-roster]")!;
+      expect(scroll.scrollWidth).toBeLessThanOrEqual(scroll.clientWidth);
+      const side = host.querySelector<HTMLElement>("[data-sidebar]")!.getBoundingClientRect();
+      expect(host.querySelector<HTMLElement>("[data-bot-home-dock]")!.getBoundingClientRect().bottom).toBeLessThanOrEqual(side.bottom);
+      cleanup?.();
+      cleanup = null;
+    }
   });
 
-  for (const [width, columns] of [[168, 2], [200, 3], [256, 4]] as const) {
-    it(`shows two rows of ${columns} before Show more with eight pinned at ${width} px`, async () => {
-      const host = await sidebar(width, EIGHT);
-      const grid = host.querySelector<HTMLElement>("[data-pinned-grid]")!;
-      expect(grid.dataset.pinnedColumns).toBe(String(columns));
-      const shown = [...grid.querySelectorAll<HTMLElement>("[data-tile]")];
-      expect(shown).toHaveLength(2 * columns);
-      expect(new Set(shown.map((tile) => Math.round(tile.getBoundingClientRect().top))).size).toBe(2);
-      for (const tile of shown) expectWholeTile(host, tile.dataset.tile!);
-      const toggle = host.querySelector<HTMLElement>("[data-pinned-toggle]");
-      if (columns === 4) expect(toggle).toBeNull();
-      else expect(toggle?.textContent).toContain(String(EIGHT.length - 2 * columns));
-    });
-  }
-
   for (const theme of ["light", "dark"] as const) {
-    it(`captures the narrow sidebar with one and four pinned bots (${theme})`, async () => {
+    it(`captures the narrow sidebar with one and three bots on the shelf (${theme})`, async () => {
       await page.viewport(900, 600);
-      const one = await sidebar(180, ["main"], theme);
+      const one = await sidebar(180, [], theme);
       await page.screenshot({ element: one.querySelector<HTMLElement>("[data-sidebar]")!, path: `../../../../.vitest/pinned-tile-180-one-${theme}.png` });
       cleanup?.();
-      const four = await sidebar(200, ["main", "scout", "ops", "docs"], theme);
-      await page.screenshot({ element: four.querySelector<HTMLElement>("[data-sidebar]")!, path: `../../../../.vitest/pinned-tile-200-four-${theme}.png` });
+      const three = await sidebar(220, ["scout", "ops"], theme);
+      await page.screenshot({ element: three.querySelector<HTMLElement>("[data-sidebar]")!, path: `../../../../.vitest/pinned-tile-220-three-${theme}.png` });
     });
   }
 });

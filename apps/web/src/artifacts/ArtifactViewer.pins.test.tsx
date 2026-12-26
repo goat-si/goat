@@ -4,6 +4,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ArtifactRecord, ArtifactVersionRecord } from "@goat2/contracts-rs";
+import { HostProvider } from "../host/HostProvider.tsx";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
@@ -165,6 +166,35 @@ describe("ArtifactViewer retention pins", () => {
     expect(container.querySelector<HTMLButtonElement>("[data-artifact-save]")?.disabled).toBe(true);
     expect(container.querySelector("[data-artifact-use-latest]")).not.toBeNull();
     expect(container.querySelector("[data-artifact-keep-draft]")).not.toBeNull();
+  });
+  it("keeps an edit for its artifact while another one or nothing is shown", async () => {
+    const client = new HostClient(new ArtifactHost(), { outbox: memoryStorage(), cache: null, demo: null });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => { act(() => root.unmount()); container.remove(); client.close(); };
+    const show = async (artifactId: string | null) => {
+      act(() => root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: artifactId === null ? null : createElement(ArtifactViewer, {
+        client, artifact: { artifactId, machine: null }, record: { ...record, artifactId }, machineLabel: null, placement: "well", deleted: false, confirmDelete: async () => true,
+        renderMarkdown: (text: string) => createElement("pre", null, text),
+      }) })));
+      await flush();
+    };
+    const draft = () => container.querySelector<HTMLTextAreaElement>("[data-artifact-draft]");
+    await show("art_1");
+    act(() => { container.querySelector<HTMLButtonElement>('[data-artifact-tab="code"]')?.click(); });
+    await flush();
+    act(() => { container.querySelector<HTMLButtonElement>("[data-artifact-edit]")?.click(); });
+    act(() => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(draft(), "half an edit"); draft()?.dispatchEvent(new Event("input", { bubbles: true })); });
+    await show("art_2");
+    expect(draft()).toBeNull();
+    await show(null);
+    await show("art_1");
+    expect(draft()?.value).toBe("half an edit");
+    act(() => { [...container.querySelectorAll("button")].find((b) => b.textContent === "Cancel")?.click(); });
+    await show(null);
+    await show("art_1");
+    expect(draft()).toBeNull();
   });
   it("re-bases a conflicting draft only on an explicit choice", async () => {
     const host = new ArtifactHost();
