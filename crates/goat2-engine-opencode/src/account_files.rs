@@ -190,52 +190,110 @@ impl Settings<'_> {
 
     /// `text` is None when it is no text. `folder` is the one it lies in, when it is a file.
     fn add(&mut self, text: Option<String>, folder: Option<&Path>) {
-        let text = text.map(|text| without_comments(text.trim_start_matches('\u{feff}')));
         let text = text.and_then(|text| self.filled_in(&text, folder));
+        let text = text.map(|text| without_comments(text.trim_start_matches('\u{feff}')));
         match text {
             Some(text) if text.trim().is_empty() => {}
             // The error of the parser can quote the file, which can hold keys.
             Some(text) => match serde_json::from_str(&text) {
-                Ok(value) => self.values.push(value),
+                Ok(value) => self.values.push(for_commands(value)),
                 Err(_) => self.is_complete = false,
             },
             None => self.is_complete = false,
         }
     }
 
-    /// OpenCode replaces `{env:NAME}` and `{file:path}` before it reads the text as JSON. None when a file is not there, or when
-    /// it is not known which one is meant.
+    /// OpenCode replaces `{env:NAME}` and `{file:path}` before it reads the text as JSON, also in comments, except for files
+    /// in a line that is one. None when a file is not there, or when it is not known what is meant.
     fn filled_in(&mut self, text: &str, folder: Option<&Path>) -> Option<String> {
-        let text = replaced(text, "{env:", |name| {
+        let text = replaced(text, "{env:", |name, _| {
             let value = variable(self.target, name).unwrap_or_default();
-            value.into_string().ok()
+            let value = value.into_string().ok()?;
+            if goat2_secret_redaction::is_secret_name(name) {
+                return Some(String::new());
+            }
+            path_or_nothing(&value)
         })?;
-        replaced(&text, "{file:", |path| {
+        replaced(&text, "{file:", |path, line| {
+            if line.trim_start().starts_with("//") {
+                return Some(String::new());
+            }
             let path = match path.strip_prefix("~/") {
                 Some(rest) => self.home.join(rest),
                 None if Path::new(path).is_absolute() => PathBuf::from(path),
                 None => folder?.join(path),
             };
+            let path = without_dots(&path);
             self.files.push(path.clone());
             let content = std::fs::read_to_string(path).ok()?;
-            let quoted = serde_json::to_string(content.trim()).ok()?;
+            let content =
+                content.trim_matches(|letter: char| letter.is_whitespace() || letter == '\u{feff}');
+            let content = path_or_nothing(content)?;
+            let quoted = serde_json::to_string(&content).ok()?;
             Some(quoted[1..quoted.len() - 1].to_owned())
         })
     }
 }
 
-/// `text` with what `value` gives for every name between `open` and the next `}`. None as soon as that gives none.
+/// What a variable or a file adds to the settings. Most hold a key or a text for the model. No part of those may get into a list
+/// of paths, so of what has a `/` only a path to something that is there is kept. None for what could be one all the same.
+fn path_or_nothing(value: &str) -> Option<String> {
+    let is_path = Path::new(value).is_absolute();
+    if !value.contains('/') || (is_path && Path::new(value).exists()) {
+        Some(value.to_owned())
+    } else if is_path && !value.contains('\n') {
+        None
+    } else {
+        Some(String::new())
+    }
+}
+
+/// `value` with the names that [files_in_settings] knows: variables are not commands, and headers hold only keys.
+fn for_commands(value: Value) -> Value {
+    match value {
+        Value::Object(all) => (all.into_iter())
+            .filter(|(name, _)| name != "headers")
+            .map(|(name, value)| match &*name {
+                "environment" => ("env".to_owned(), value),
+                _ => (name, for_commands(value)),
+            })
+            .collect(),
+        Value::Array(all) => all.into_iter().map(for_commands).collect(),
+        value => value,
+    }
+}
+
+/// `path` without `.` and `..`, which no list of protected files can hold.
+fn without_dots(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            part => out.push(part),
+        }
+    }
+    out
+}
+
+/// `text` with what `value` gives for every name between `open` and the next `}`, and for what stands before it in its line. None
+/// as soon as that gives none.
 fn replaced(
     text: &str,
     open: &str,
-    mut value: impl FnMut(&str) -> Option<String>,
+    mut value: impl FnMut(&str, &str) -> Option<String>,
 ) -> Option<String> {
     let mut parts = text.split(open);
     let mut out = parts.next().unwrap_or_default().to_owned();
     for part in parts {
         match part.split_once('}') {
             Some((name, rest)) if !name.is_empty() => {
-                out.push_str(&value(name)?);
+                let line = out.rsplit('\n').next().unwrap_or_default();
+                let value = value(name, line)?;
+                out.push_str(&value);
                 out.push_str(rest);
             }
             _ => {
@@ -554,6 +612,87 @@ mod tests {
             let files = person.ask(&[("OPENCODE_CONFIG_CONTENT", content)]).unwrap();
             assert!(files.settings_unknown.is_some(), "{content}");
         }
+    }
+
+    /// The list is written down and compared later, so it holds paths and nothing else from the settings.
+    #[test]
+    fn a_key_in_the_settings_never_becomes_a_path() {
+        let person = Person::new();
+        let key = person.write("own/key", "/private+key/abc=\n");
+        let pem = person.write(
+            "own/pem",
+            "-----BEGIN KEY-----\nab/private+pem\n-----END KEY-----\n",
+        );
+        let settings = |server: &str| {
+            let own = person.write(
+                "own/opencode.json",
+                &format!(r#"{{"mcp": {{"a": {server}}}}}"#),
+            );
+            let env = [
+                ("OPENCODE_CONFIG", own.to_str().unwrap()),
+                ("SOME_API_KEY", "ab/private+one"),
+                ("PLAIN", "/private+two/x"),
+                ("BASE", "ab/private+three"),
+            ];
+            person.ask(&env).unwrap()
+        };
+        for (server, is_known, named) in [
+            (
+                r#"{"command": ["tool", "--api-key={env:SOME_API_KEY}"]}"#,
+                true,
+                vec![],
+            ),
+            (r#"{"command": ["tool", "--key={env:BASE}"]}"#, true, vec![]),
+            (
+                r#"{"headers": {"Authorization": "Bearer {env:PLAIN}"}}"#,
+                false,
+                vec![],
+            ),
+            (
+                r#"{"headers": {"Authorization": "Bearer /private+four/x"}}"#,
+                true,
+                vec![],
+            ),
+            (
+                r#"{"environment": {"TOKEN": "/private+five/x"}}"#,
+                true,
+                vec![],
+            ),
+            (
+                r#"{"command": ["tool", "-k{file:key}"]}"#,
+                false,
+                vec![&key],
+            ),
+            (r#"{"command": ["tool", "-k{file:pem}"]}"#, true, vec![&pem]),
+        ] {
+            let files = settings(server);
+            assert_eq!(files.settings.iter().collect::<Vec<_>>(), named, "{server}");
+            assert_eq!(files.settings_unknown.is_none(), is_known, "{server}");
+            assert!(!format!("{files:?}").contains("private+"), "{server}");
+        }
+        let script = person.write("tools/load.js", "");
+        let loads = format!(
+            r#"{{"environment": {{"NODE_OPTIONS": "-r {}"}}}}"#,
+            script.display()
+        );
+        assert_eq!(settings(&loads).settings, [script]);
+    }
+
+    #[test]
+    fn a_named_file_is_found_as_opencode_finds_it() {
+        let person = Person::new();
+        let script = person.write("tools/run.sh", "");
+        let with_mark = format!("\u{feff}{}\n", script.display());
+        let named = person.write("shared/name", &with_mark);
+        let in_comment = person.write("own/note", "x");
+        let own = person.write(
+            "own/opencode.json",
+            "/* {file:note} */ {\"mcp\": {\"a\": {\"command\": [\"{file:../shared/./name}\"]}}}",
+        );
+        let files = person.ask(&[("OPENCODE_CONFIG", own.to_str().unwrap())]);
+        let mut expected = vec![script, named, in_comment];
+        expected.sort();
+        assert_eq!(files.unwrap().settings, expected);
     }
 
     #[test]
