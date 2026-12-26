@@ -187,7 +187,7 @@ export function useBotManagementController({
     archiveToasts.current.set(key, toastId);
   };
 
-  const archive = async (bot: BotRowData) => {
+  const archive = async (bot: BotRowData, confirmed = false) => {
     let current = currentBot(bot);
     if (!current) {
       showFailure(t("settings.bot.lifecycle.archiveFailed"), t("appError.doneOnMachine", { machine: bot.avatarMachineId ?? bot.botId }));
@@ -202,6 +202,10 @@ export function useBotManagementController({
         return;
       }
       currentMachine = botMachine(current);
+      if (!confirmed && botIsBusy(current, client)) {
+        setArchiveTarget({ bot: current, machine: currentMachine });
+        return;
+      }
       onArchiveStarted?.(current.botId, currentMachine);
       const result = await client.command({ type: "archive_bot", botId: current.botId, ...commandScope(currentMachine) });
       if (!result.ok) {
@@ -371,7 +375,7 @@ export function useBotManagementController({
       busy={deleteBusy}
       error={deleteError}
       onCancel={() => { if (!deleteBusy) { setArchiveTarget(null); setDeleteError(null); } }}
-      onArchive={() => { setArchiveTarget(null); setDeleteError(null); void archive(archiveTarget.bot); }}
+      onArchive={() => { setArchiveTarget(null); setDeleteError(null); void archive(archiveTarget.bot, true); }}
     />
   ) : deleteTarget ? (
     <DeleteBotDialog
