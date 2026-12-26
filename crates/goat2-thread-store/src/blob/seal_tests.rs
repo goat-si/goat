@@ -361,6 +361,7 @@ fn prepare_item_scrubs_code_run_and_fail_closes_screen_run_metadata() {
                         action: Some("open".into()),
                         action_count: Some(2u64.into()),
                         duration_ms: Some(50u64.into()),
+                        waited_ms: None,
                         steps: Some(vec!["openTab".into(), "observe".into()]),
                         targets: Some(vec![
                             ScreenTargetLabel {

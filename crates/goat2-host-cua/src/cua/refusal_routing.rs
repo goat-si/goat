@@ -148,6 +148,10 @@ pub struct PassThroughGuidance {
     pub recovery_action: RecoveryAction,
 }
 
+const WINDOW_NOT_KEY: &str = "Menus and keys also need the key window, so do not retry app.menu or keys on this window from the background. Call await app.bringToFront(), retry the step, then await app.endForeground(). Without foreground approval, bind a window from candidateWindows or screen.discover() with screen.app({ bundleId, windowId }), or act by element number or setValue.";
+/// An open sheet or panel keeps the key focus on macOS, whatever is brought to the front.
+const WINDOW_NOT_KEY_MACOS: &str = "If a sheet, dialog or Open/Save panel of this app is open, it holds the keyboard and bringToFront() cannot change that: call await app.observe(), then finish or cancel it with its own controls. Otherwise: Menus and keys also need the key window, so do not retry app.menu or keys on this window from the background. Call await app.bringToFront(), retry the step, then await app.endForeground(). Without foreground approval, bind a window from candidateWindows or screen.discover() with screen.app({ bundleId, windowId }), or act by element number or setValue.";
+
 /// Host-cataloged static hint, playbook slug, and safe fallback guidance for Tier 2 refusals.
 /// Never returns `RecoveryAction::Stop` or `RecoveryAction::AskUser` for Tier 2 codes.
 pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
@@ -156,7 +160,11 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
         // this same code), so the recovery brings the app forward or moves to another window.
         "window_not_key" | "focused_window_mismatch" => PassThroughGuidance {
             reason: "Target window is not the app's key window; nothing was sent.",
-            next_step: "Menus and keys also need the key window, so do not retry app.menu or keys on this window from the background. Call await app.bringToFront(), retry the step, then await app.endForeground(). Without foreground approval, bind a window from candidateWindows or screen.discover() with screen.app({ bundleId, windowId }), or act by element number or setValue.",
+            next_step: if cfg!(target_os = "macos") {
+                WINDOW_NOT_KEY_MACOS
+            } else {
+                WINDOW_NOT_KEY
+            },
             next_call: Some("await app.bringToFront()"),
             playbook: Some("multi-window-appkit"),
             recovery_action: RecoveryAction::UseDifferentTool,

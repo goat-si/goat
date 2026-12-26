@@ -52,13 +52,14 @@ impl CuaAppEngine {
         let args_map = mapped.as_ref().unwrap_or(given);
         let verify = args_map.get("verify") == Some(&Value::Bool(true));
         let wants_foreground = tool == "bring_to_front" || requests_foreground_delivery(args_map);
-        let active_foreground_lease = target_window_id > 0
+        let mut resend_allowed = true;
+        let mut active_foreground_lease = target_window_id > 0
             && inner.foreground_window_leases.contains(&(
                 ctx.thread.clone(),
                 ctx.run_id.clone(),
                 target_window_id,
             ));
-        let foreground_granted = if wants_foreground || active_foreground_lease {
+        let mut foreground_granted = if wants_foreground || active_foreground_lease {
             let run_key = (ctx.thread.clone(), ctx.run_id.clone());
             // Explicit (non-full-access) foreground approval is relinquished for the rest of the
             // run when `end_foreground` is called. In a person-started FullAccess turn,
@@ -107,6 +108,7 @@ impl CuaAppEngine {
                 observations: obs_map,
                 cell_trackers,
                 generation,
+                foreign,
                 ..
             } = inner;
             let observations = obs_map.entry(ctx.thread.clone()).or_default();
@@ -135,6 +137,7 @@ impl CuaAppEngine {
                 .get_mut(&key)
                 .ok_or_else(super::errors_redaction::not_bound)?;
             bound.apply_input_guard_policy(Some(strict_guards));
+            foreign.check(&ctx.thread, bound, tool, args_map)?;
             let has_coordinate_args = [
                 "x",
                 "y",
@@ -172,13 +175,37 @@ impl CuaAppEngine {
                     window_id: bound_window_id,
                     connection_generation: generation.to_string(),
                 });
-            let prepared = prepare_desktop_input(
+            let path_return = if grouped || requests_foreground_delivery(args_map) {
+                None
+            } else {
+                let target = args_map
+                    .get("elementRef")
+                    .and_then(Value::as_object)
+                    .and_then(|element| resolve(element, bound));
+                crate::cua::desktop::panels::go_to_folder_return(
+                    tool,
+                    &normalized_args,
+                    bound,
+                    target.as_deref(),
+                    *generation,
+                    (self.person_idle)(),
+                )
+            };
+            if path_return.is_some() {
+                // This Return went past the chat guard for one proven field, so it is sent once, in
+                // the background, and never again to an element found by a later read.
+                foreground_granted = false;
+                active_foreground_lease = false;
+                resend_allowed = false;
+            }
+            let prepared = crate::cua::desktop::input_plan::prepare_with_path_return(
                 tool,
                 &normalized_args,
                 bound,
                 &resolve,
                 Some(tracker),
                 driver_versions_for_input(&driver_version),
+                path_return.as_deref(),
             )
             .map_err(|e| app_error(&e))?;
             let mut forwarded = if cfg!(target_os = "macos") {
@@ -333,6 +360,7 @@ impl CuaAppEngine {
                 )
             });
         let mut ambiguous_error: Option<Box<crate::cua::screen_error::ScreenRunError>> = None;
+        let mut activation_warning = None;
         let (dispatch, recovered_evidence_tag, recovered_token) = self
             .send_input_with_stale_recovery_locked(
                 inner,
@@ -344,7 +372,7 @@ impl CuaAppEngine {
                 forwarded,
                 &app,
                 window_point,
-                stale_fingerprint.as_ref(),
+                stale_fingerprint.as_ref().filter(|_| resend_allowed),
                 &normalized_args,
                 args_map,
                 &forwarding_opts,
@@ -360,10 +388,22 @@ impl CuaAppEngine {
             InputDispatch::Envelope(envelope) => envelope,
             InputDispatch::PassThroughRefusal(refused) => return Ok(refused),
             InputDispatch::Ambiguous { envelope, error } => {
-                if expected_intent.is_none() && !hit_close_button(tool, driver_value(&envelope)) {
+                if crate::cua::driver_outcome::activation_accepted_unverified(
+                    tool,
+                    driver_value(&envelope),
+                ) {
+                    // Nothing was typed or clicked, so the cell can go on and read the window.
+                    activation_warning = Some(super::input_reply::unverified_activation_warning(
+                        driver_value(&envelope),
+                        bound_window_id,
+                    ));
+                } else if expected_intent.is_none()
+                    && !hit_close_button(tool, driver_value(&envelope))
+                {
                     return Err(app_error(&error));
+                } else {
+                    ambiguous_error = Some(error);
                 }
-                ambiguous_error = Some(error);
                 envelope
             }
         };
@@ -389,6 +429,7 @@ impl CuaAppEngine {
             bound.last_clicked_table_cell = None;
         }
         let mut result = driver_result(tool, &reply);
+        result.warnings.extend(activation_warning);
         if let Some(tag) = recovered_evidence_tag {
             result.evidence.push(tag.to_owned());
         }

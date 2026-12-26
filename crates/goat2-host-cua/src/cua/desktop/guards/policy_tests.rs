@@ -245,6 +245,8 @@ fn element(role: &str, label: &str) -> GuardElement {
         editing_cell: false,
         table_cell: false,
         menu_surface: false,
+        panel: crate::cua::desktop::panels::PanelScope::None,
+        in_web_content: false,
     }
 }
 #[test]

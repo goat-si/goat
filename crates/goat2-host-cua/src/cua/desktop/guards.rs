@@ -33,6 +33,10 @@ pub struct GuardElement {
     pub editing_cell: bool,
     pub table_cell: bool,
     pub menu_surface: bool,
+    /// The nearest listed sheet or file panel around the element.
+    pub panel: super::panels::PanelScope,
+    /// The element is part of a web page.
+    pub in_web_content: bool,
 }
 
 const TABLE_CELL_ROLES: [&str; 3] = ["textfield", "statictext", "cell"];
@@ -222,6 +226,7 @@ pub fn inspect_tree_elements(
             && bare == "textfield"
             && entry.get("focused") == Some(&Value::Bool(true))
             && identifier != "PathTextField";
+        let (panel, in_web_content) = super::panels::scope_of(entry, &by_index);
         map.insert(
             token.to_owned(),
             GuardElement {
@@ -238,6 +243,8 @@ pub fn inspect_tree_elements(
                     && !editing_cell
                     && identifier != "PathTextField",
                 menu_surface: in_menu,
+                panel,
+                in_web_content,
                 identifier,
                 raw_label,
                 role,
@@ -489,6 +496,30 @@ fn is_send_button(element: Option<&GuardElement>) -> bool {
         .any(|hint| combined.contains(hint))
 }
 
+/// Whether this input confirms an Open panel, which in a chat app hands the chosen file to the
+/// conversation: its confirm button, or the open action of a file in it. A sheet the driver could
+/// not read is missing from its list, so the button counts everywhere but in a proven Save panel.
+fn confirms_open_panel(
+    method: &str,
+    args: &Map<String, Value>,
+    element: Option<&GuardElement>,
+) -> bool {
+    use super::panels::PanelScope;
+    let Some(e) = element else { return false };
+    if e.identifier == "OKButton" && bare_role(&e.role) == "button" {
+        return e.panel != PanelScope::SavePanel;
+    }
+    method == "click"
+        && args
+            .get("action")
+            .and_then(Value::as_str)
+            .is_some_and(|action| matches!(bare_role(action).as_str(), "open" | "confirm"))
+        && matches!(
+            e.panel,
+            PanelScope::OpenPanel | PanelScope::OtherSheet | PanelScope::Unknown
+        )
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum SendPolicy {
     Allow,
@@ -524,7 +555,7 @@ pub fn send_policy(
             SendPolicy::RefuseSend
         }
     };
-    if is_send_button(element)
+    if (is_send_button(element) || confirms_open_panel(method, args, element))
         && (method == "click"
             || method == "right_click"
             || ((method == "press_key" || method == "hotkey") && button_key))
