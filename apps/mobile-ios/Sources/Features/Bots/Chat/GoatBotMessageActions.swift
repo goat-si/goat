@@ -451,6 +451,7 @@ private struct GoatBotSelectableText: UIViewRepresentable {
         view.adjustsFontForContentSizeCategory = true
         view.font = UIFont.preferredFont(forTextStyle: .body)
         view.textContainerInset = UIEdgeInsets(top: 8, left: 12, bottom: 24, right: 12)
+        view.stopTextDrag()
         return view
     }
 

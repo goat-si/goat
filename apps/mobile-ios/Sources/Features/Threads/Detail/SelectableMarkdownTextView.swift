@@ -202,6 +202,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.setContentHuggingPriority(.required, for: .vertical)
         view.addGestureRecognizer(MessageSelectionTouch())
+        view.stopTextDrag()
         return view
     }
 
@@ -375,7 +376,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
             primaryActionFor textItem: UITextItem,
             defaultAction: UIAction
         ) -> UIAction? {
-            guard case .link(let url) = textItem.content else { return defaultAction }
+            guard let url = textItem.linkedURL else { return defaultAction }
             if menuOnlyLinks.contains(url.absoluteString) { return nil }
             let open = onOpenURL
             return UIAction { _ in open(url) }
@@ -386,8 +387,10 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
             menuConfigurationFor textItem: UITextItem,
             defaultMenu: UIMenu
         ) -> UITextItem.MenuConfiguration? {
-            guard case .link(let url) = textItem.content else { return nil }
+            guard let url = textItem.linkedURL else { return nil }
             guard let menu = menusByKey[url.absoluteString] else {
+                // UIKit's own menu for an icon is about the image.
+                if textItem.isLinkIcon { return UITextItem.MenuConfiguration(menu: webLinkMenu(for: url)) }
                 // Keep native iOS "Open Link / Copy Link" context menu for standard web links.
                 return UITextItem.MenuConfiguration(menu: defaultMenu)
             }
@@ -398,6 +401,17 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
                 }
             }
             return UITextItem.MenuConfiguration(menu: UIMenu(title: menu.title, children: actions))
+        }
+
+        /// What the words of a web link offer, for the icon in front of them.
+        private func webLinkMenu(for url: URL) -> UIMenu {
+            let open = onOpenURL, perform = onPerformMenuAction
+            return UIMenu(title: url.absoluteString, children: [
+                UIAction(title: GoatL10n.string(.actionOpen), image: UIImage(systemName: "safari")) { _ in open(url) },
+                UIAction(title: GoatL10n.sourceText("Copy link"), image: UIImage(systemName: "doc.on.doc")) { _ in
+                    perform(.copyLink(url.absoluteString))
+                },
+            ])
         }
     }
 }
