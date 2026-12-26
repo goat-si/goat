@@ -207,7 +207,7 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
                   return (
                     <ShelfTile key={r.botId} row={r} selected={isSelected(r.botId)} unread={unread.has(r.botId)} proactive={hasProactive(r)}
                       onOpen={() => select(r.botId)} onUnpin={r.role === "main" ? null : () => void unpin(r.botId)}
-                      management={managementController.triggerFor(r, r.role !== "main", () => { if (r.role !== "main") void unpin(r.botId); }, undefined, { allowPin: r.role !== "main" })}
+                      management={managementController.triggerFor(r, r.role !== "main", () => { if (r.role !== "main") void unpin(r.botId); }, undefined, { allowPin: r.role !== "main" && r.card !== null })}
                       hot={{ ...(thread && !isSelected(r.botId) ? prewarm.propsFor(thread) : {}), ...(r.role === "main" ? {} : dragFrom(r.botId)), ...dropOnShelf(index) }} />
                   );
                 })}
@@ -229,9 +229,9 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
                   const bot = item.kind === "room" ? null : item.row;
                   const selected = item.kind === "bot" && isSelected(item.row.botId);
                   const thread = item.kind === "bot" ? botThreadKey(item.row) : null;
-                  const canPin = item.kind === "bot" && item.row.role !== "main" && rows.length > 1;
+                  const canPin = item.kind === "bot" && item.row.role !== "main" && item.row.card !== null && rows.length > 1;
                   const itemManagement = item.kind === "bot" && rows.length > 1
-                    ? managementController.triggerFor(item.row, pinned.includes(item.row.botId), () => void (pinned.includes(item.row.botId) ? unpin(item.row.botId) : pin(item.row.botId)), undefined, { allowPin: item.row.role !== "main" && rows.length > 1 })
+                    ? managementController.triggerFor(item.row, pinned.includes(item.row.botId), () => void (pinned.includes(item.row.botId) ? unpin(item.row.botId) : pin(item.row.botId)), undefined, { allowPin: item.row.role !== "main" && item.row.card !== null && rows.length > 1 })
                     : undefined;
                   return (
                     <HomeRow key={item.key} item={item} now={now()} selected={selected} proactive={item.kind === "bot" && hasProactive(item.row)}
