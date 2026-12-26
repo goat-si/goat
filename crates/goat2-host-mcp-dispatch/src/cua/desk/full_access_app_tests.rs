@@ -126,6 +126,7 @@ impl Harness {
                     request_hash: None,
                     target_boundary: None,
                     model_override: None,
+                    quoted_message: None,
                 },
                 tx,
             )
@@ -637,6 +638,7 @@ async fn long_report_chains_and_a_restart_bring_no_card_back() {
             request_hash: None,
             starts_run: true,
             model_override: None,
+            quoted_message: None,
         })
     };
     for round in 0..40 {
