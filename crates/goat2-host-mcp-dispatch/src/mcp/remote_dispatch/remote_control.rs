@@ -408,7 +408,12 @@ pub async fn thread_wait_remote(
     let target = args.thread_id.clone();
     // The result of a request to another bot comes by itself.
     let returns = args.reply_mode()
-        && board_collab::returns_by_itself(host, &caller.thread_id, args.input_id.as_ref());
+        && board_collab::returns_by_itself(
+            host,
+            &caller.thread_id,
+            &target,
+            args.input_id.as_ref(),
+        );
     args.host = None;
     args.timeout_ms = Some(wait.as_millis() as u64);
     let body = PeerRpcBody::WaitThread {

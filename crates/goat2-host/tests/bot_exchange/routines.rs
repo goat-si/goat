@@ -1,9 +1,9 @@
 //! Routines and engine work: who asked for them decides how they count and whether their answers are seen.
 
 use goat2_contracts::{
-    BoardEventKind, BoardMembersInput, BoardPostInput, BoardTrustPartition, ThreadId,
+    BoardEventKind, BoardMembersInput, BoardPostInput, BoardTrustPartition, ClientFrame, ThreadId,
 };
-use goat2_host::api::{McpHost, SurfaceResult};
+use goat2_host::api::{McpHost, SurfaceResult, WsHost};
 use goat2_host::bot::board_collab;
 use goat2_host::engine::EngineEvent;
 use goat2_host_mcp_dispatch::HostMcp as _;
@@ -265,4 +265,150 @@ async fn a_routine_of_the_person_asks_the_next_day() {
 #[tokio::test]
 async fn a_routine_another_bot_switched_on_asks_the_next_day() {
     assert_eq!(next_day(true).await, "sent");
+}
+
+async fn go_on(w: &World, a: &ThreadId, key: &str) {
+    w.fake.emit(
+        a,
+        EngineEvent::ContinuationRequested {
+            key: key.into(),
+            text: "background work finished".into(),
+        },
+    );
+    w.caller(a).await;
+}
+
+/// The person has a routine. A run whose cause is in doubt starts it and a command. The command wakes a run of the same
+/// kind, and so on. No person writes.
+#[tokio::test]
+async fn a_run_whose_cause_is_in_doubt_gives_a_routine_no_new_count() {
+    const ROUNDS: usize = 90;
+    let w = World::new().await;
+    let (a, b, _) = w.bots();
+    w.person(&b, "stay busy").await;
+    w.caller(&b).await;
+    w.person(&a, "compare the prices").await;
+    let id = routine(&w, &a, "look again").await;
+    w.finish(&a, "Later.").await;
+    internal_run(&w, &a).await;
+    w.finish(&a, "The plan is fine.").await;
+    go_on(&w, &a, "c1").await;
+    let mut sent = 0;
+    for n in 0..ROUNDS {
+        let c = w.caller(&a).await;
+        let refused = outcome(&w.send(&c, &b, &format!("direct {n}")).await);
+        assert_ne!(refused, "sent", "a run in doubt hands nothing on itself");
+        let gate = w.folder().join(format!("gate{n}"));
+        let command = json!({"command": format!("while [ ! -e {} ]; do sleep 0.05; done; echo done{n}.", gate.display()), "clientRequestId": format!("c{n}")});
+        w.tool(&c, "process.run", command).await;
+        let run = serde_json::from_value(json!({"taskId": id, "clientRequestId": format!("r{n}")}))
+            .unwrap();
+        let again = w.host.mcp().schedule_run(&c, run).await;
+        if outcome(&again) != "sent" {
+            break;
+        }
+        w.finish(&a, "Again.").await;
+        eventually("a firing", || {
+            w.inputs(&a, "look again").len() == n + 1 && w.active_run(&a).is_some()
+        })
+        .await;
+        let answer = w
+            .queue(&w.caller(&a).await, &b, &format!("message {n}."))
+            .await;
+        if outcome(&answer) != "sent" {
+            break;
+        }
+        sent += 1;
+        w.finish(&a, "Asked.").await;
+        std::fs::write(&gate, "").unwrap();
+        eventually("the command wakes it", || {
+            !w.inputs(&a, &format!("done{n}.")).is_empty() && w.active_run(&a).is_some()
+        })
+        .await;
+    }
+    assert!(sent < ROUNDS, "{sent} hand-offs without a person, no limit");
+}
+
+/// The person asks on a board for a reminder. When it fires, they can read it.
+#[tokio::test]
+async fn a_reminder_asked_for_on_a_board_is_seen() {
+    let w = World::new().await;
+    let (a, _, _) = w.bots();
+    internal_run(&w, &a).await;
+    let id = routine(&w, &a, "say the reminder").await;
+    w.finish(&a, "It is set.").await;
+    w.host.run_scheduled_task_now(&id, None).await.unwrap();
+    w.read(&a, "say the reminder").await;
+    w.finish(&a, "Call your mother.").await;
+    assert!(
+        within(4, || w
+            .person_reads(&a)
+            .contains(&"Call your mother.".to_owned()))
+        .await
+    );
+}
+
+/// The bot asks Scout for the best time and then moves the person's routine. A day later the person edits it themselves.
+async fn moved(edited: bool) -> String {
+    let w = World::new().await;
+    let (a, b, c) = w.bots();
+    w.person(&a, "ask for the price every day").await;
+    let id = routine(&w, &a, "the daily question").await;
+    w.finish(&a, "Done.").await;
+    w.person(&a, "ask Scout for the best time and move it")
+        .await;
+    ok(&w.send(&w.caller(&a).await, &b, "what time is best").await);
+    w.finish(&a, "I asked Scout.").await;
+    w.read(&b, "what time is best").await;
+    w.finish(&b, "Every two days.").await;
+    w.read(&a, "Every two days.").await;
+    let update = serde_json::from_value(
+        json!({"scheduledTaskId": id, "schedule": {"type": "interval", "everyMs": 172800000}}),
+    )
+    .unwrap();
+    ok(&w
+        .host
+        .mcp()
+        .schedule_update(&w.caller(&a).await, update)
+        .await);
+    w.finish(&a, "Moved.").await;
+    w.settle().await;
+    let World {
+        host,
+        fake,
+        prs,
+        dir,
+        generation,
+    } = w;
+    host.shutdown().await;
+    drop(host);
+    let path = dir.path().join(board_collab::FLOWS_FILE);
+    let mut ledger = board_collab::Ledger::load(&path).unwrap();
+    for flow in &mut ledger.flows {
+        flow.updated_at_ms -= 30 * 60 * 60 * 1000;
+        flow.over_at_ms = Some(flow.updated_at_ms + 24 * 60 * 60 * 1000);
+    }
+    ledger.save(&path).unwrap();
+    let w = World::open(dir, fake, prs, generation + 1).await;
+    if edited {
+        let edit: ClientFrame = serde_json::from_value(
+            json!({"type": "update_scheduled_task", "reqId": "e", "clientRequestId": "e",
+            "scheduledTaskId": id, "schedule": {"type": "interval", "everyMs": 86400000}}),
+        )
+        .unwrap();
+        w.host.command(edit).await.unwrap();
+    }
+    w.host.run_scheduled_task_now(&id, None).await.unwrap();
+    w.read(&a, "the daily question").await;
+    outcome(&w.send(&w.caller(&a).await, &c, "what is the price").await)
+}
+
+#[tokio::test]
+async fn a_moved_routine_asks_after_a_day() {
+    assert_eq!(moved(false).await, "sent");
+}
+
+#[tokio::test]
+async fn a_moved_routine_the_person_edited_asks_after_a_day() {
+    assert_eq!(moved(true).await, "sent");
 }

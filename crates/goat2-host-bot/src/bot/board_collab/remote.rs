@@ -59,6 +59,10 @@ pub fn prepare_remote(
         (crate::api::WsHost::remote_cards(host)).and_then(|hub| hub.card(to.node, to.thread));
     let to_bot = card.as_ref().is_some_and(|c| c.bot_id.is_some());
     let (cursor, internal) = run_standing(host, from_thread, from_run);
+    let cursor = cursor.map(|at| match internal {
+        true => at,
+        false => for_asker(host, from_thread, from_run, to.thread, &at),
+    });
     let follows = cursor
         .as_ref()
         .is_some_and(|at| !at.is_root() || at.hop > 0);

@@ -613,6 +613,28 @@ Three of the four need the `goat2-sandbox` helper and pass once it is built. The
 with `-D warnings` is clean. The reviewer ran the new one-machine tests three times against `2832366c3f`, where the ones for its
 findings fail.
 
+### Host review, round 3
+
+The same reviewer checked `721cea1a14`. Ten of the eleven findings of round 2 are closed. One P0 was still open by another way in,
+with two new P1 and three P2. All six are changed.
+
+| Finding | Change |
+|---|---|
+| P0. A run whose cause is in doubt starts a routine with a new count | The place "hands nothing on" is kept for the firing. A one-time place is dropped only when it is a day old and its exchange is over |
+| P1. A reminder that a person asks for on a board is hidden | The answers of a routine are always visible, whoever set it up |
+| P1. A note from another exchange keeps a stopped run alive | Notes and answered requests do not count as other work |
+| P2. A wait by thread brings the result twice, in the background or from another machine | Both cases know the open request |
+| P2. Stop ends the worker, command or wait of a run that also works for another exchange | What a run sets up remembers both. It ends when both are stopped |
+| P2. An answer in a shared run is recorded in the wrong exchange | A message to a bot that asked belongs to the request of that bot. Within one exchange the place never moves |
+
+Also changed, from the notes of the review. A person who edits a routine in Settings makes it theirs again.
+
+The reviewer finds both known limits of round 2 acceptable. A third one follows from this round. A routine that hidden board work
+set up now speaks in the chat.
+
+One test for private answers failed about once in forty runs. It looked for the digits 4200 in the whole card, and seven of 900
+further runs had them in a timestamp or a random id. The answer itself was never there. The test looks for its words now.
+
 ## Open Gaps
 
 - The shared quote type is in pull request 7404, which is held until the merge freeze ends.

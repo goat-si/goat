@@ -174,6 +174,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
             let ended = enabled == Some(true)
                 && (tasks.get_task(&scheduled_task_id).ok().flatten())
                     .is_some_and(|task| task.expired_at(tasks.now_ms()));
+            let edited = scheduled_task_id.clone();
             let req = crate::scheduled_tasks::UpdateTaskRequest {
                 id: scheduled_task_id,
                 caller_project_id: None,
@@ -210,6 +211,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                     })
                 })
                 .map_err(|e| Refused::from(schedule_command_error(e)))?;
+            host.bot_runtime().routine_is_persons(host, &edited);
             Ok(CommandValue {
                 scheduled_task: Some(Box::new(view.into())),
                 ..CommandValue::default()

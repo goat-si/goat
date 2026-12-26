@@ -882,8 +882,10 @@ async fn a_refused_change_leaves_the_routine_of_the_person_alone() {
         .to_owned();
     assert!(p.b.fake.finish_turn(&p.bot_b, "I will."));
     let has_place = || {
-        std::fs::read_to_string(p.b._dir.path().join("bot-exchanges.json"))
-            .is_ok_and(|text| text.contains(&format!("routine:{task}")))
+        std::fs::read_to_string(p.b._dir.path().join("bot-exchanges.json")).is_ok_and(|text| {
+            text.contains(&format!("routine:{task}"))
+                || text.contains(&format!("routine-now:{task}"))
+        })
     };
     assert!(!has_place());
     person(&p.a, &p.bot_a, "look at the routines").await;
@@ -973,8 +975,10 @@ async fn a_change_refused_by_the_other_machine_leaves_the_routine_alone() {
         .unwrap()
         .to_owned();
     let has_place = || {
-        std::fs::read_to_string(p.b._dir.path().join("bot-exchanges.json"))
-            .is_ok_and(|text| text.contains(&format!("routine:{task}")))
+        std::fs::read_to_string(p.b._dir.path().join("bot-exchanges.json")).is_ok_and(|text| {
+            text.contains(&format!("routine:{task}"))
+                || text.contains(&format!("routine-now:{task}"))
+        })
     };
     assert!(!has_place());
     let lower = goat2_contracts::ThreadChanged {
@@ -1000,6 +1004,31 @@ async fn a_change_refused_by_the_other_machine_leaves_the_routine_alone() {
         !has_place(),
         "a refused call moved the person's routine into the exchange of another machine"
     );
+    p.a.host.shutdown().await;
+    p.b.host.shutdown().await;
+}
+
+/// A wait by thread on another machine brings the result once.
+#[tokio::test]
+async fn a_remote_wait_by_thread_brings_the_result_once() {
+    let p = pair().await;
+    person(&p.a, &p.bot_a, "what does it cost").await;
+    let ca = reads(&p.a, &p.bot_a, "what does it cost").await;
+    unwrap_ok(send(&p.a, &ca, ("peer-b", &p.bot_b), "look up the price").await);
+    reads(&p.b, &p.bot_b, "look up the price").await;
+    let args = serde_json::json!({"threadId": p.bot_b, "host": "peer-b", "returnReply": true});
+    let mcp = p.a.host.mcp();
+    let (waited, ()) = tokio::join!(
+        mcp.thread_wait(&ca, serde_json::from_value(args).unwrap()),
+        async {
+            tokio::time::sleep(Duration::from_millis(500)).await; // discipline-allow: test-fixed-sleep gives the wait time to begin; nothing is read back after it
+            assert!(p.b.fake.finish_turn(&p.bot_b, "It costs 42."));
+        }
+    );
+    let told = format!("{waited:?}").contains("It costs 42.");
+    tokio::time::sleep(Duration::from_secs(4)).await; // discipline-allow: test-fixed-sleep the assertion is that nothing follows in this window
+    let woken = inputs_with(&p.a, &p.bot_a, "It costs 42.");
+    assert_eq!(usize::from(told) + woken, 1, "told {told}, woken {woken}");
     p.a.host.shutdown().await;
     p.b.host.shutdown().await;
 }

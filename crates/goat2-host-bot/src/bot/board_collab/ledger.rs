@@ -174,6 +174,11 @@ pub struct Hop {
 }
 
 impl Hop {
+    /// Whether it only tells something and asks for nothing.
+    pub fn is_note(&self) -> bool {
+        self.about.purpose == Some(goat2_contracts::BotMessagePurposeKnown::Status)
+    }
+
     /// The thread that asked, on whichever machine it is.
     pub fn asked_from(&self) -> Option<&ThreadId> {
         (self.from_thread.as_ref()).or(self.asker.as_ref().map(|a| &a.thread))
@@ -296,7 +301,8 @@ pub struct InternalWorker {
     /// Kept here because the worker can outlive its flow.
     #[serde(default, skip_serializing_if = "Visibility::is_internal")]
     pub visibility: Visibility,
-    /// The person's own work that the starting run carried too. The worker is theirs when the exchange is stopped.
+    /// What the starting run worked for besides: a person's own message, or a request of another exchange. The worker is for
+    /// that when the exchange `flow` is in was stopped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person: Option<Cursor>,
     pub at_ms: i64,
@@ -1020,7 +1026,7 @@ impl Ledger {
     pub fn work_at(&self, work: &str) -> Option<Cursor> {
         let known = self.work.iter().find(|p| p.id == work)?;
         match (&known.person, self.is_withdrawn(&known.at)) {
-            (Some(person), true) => Some(person.clone()),
+            (Some(person), true) if !self.is_withdrawn(person) => Some(person.clone()),
             _ => Some(known.at.clone()),
         }
     }
@@ -1178,32 +1184,65 @@ impl Ledger {
                 && self.is_stopped(&f.id)
         });
         hop || (self.inputs.iter())
-            .any(|p| &p.id == input && p.person.is_none() && self.is_withdrawn(&p.at))
+            .any(|p| &p.id == input && !self.goes_on(&p.person) && self.is_withdrawn(&p.at))
     }
 
-    /// Where a run with `inputs` stands without the work of stopped exchanges. None: it carries nothing else that has a
-    /// place.
+    /// Whether the work something was set up for besides still goes on.
+    pub fn goes_on(&self, besides: &Option<Cursor>) -> bool {
+        besides.as_ref().is_some_and(|at| !self.is_withdrawn(at))
+    }
+
+    /// Where a run with `inputs` stands without the work of stopped exchanges. None: it works for nothing else.
     pub fn left_after_stop(&self, inputs: &[InputId]) -> Option<Cursor> {
-        let requests = self
-            .flows
-            .iter()
-            .filter(|f| !self.is_stopped(&f.id))
-            .flat_map(|flow| {
-                (flow.hops.iter())
-                    .filter(|h| h.input.as_ref().is_some_and(|i| inputs.contains(i)))
-                    .map(|h| Cursor {
-                        flow: flow.id.clone(),
-                        hop: h.hop,
-                        parent: match h.carried {
-                            true => h.parent.clone(),
-                            false => Some(h.delivery.clone()),
-                        },
-                    })
-            });
+        self.other_work(inputs, "")
+    }
+
+    /// The open work among `inputs` outside the exchange `but` and outside every stopped one. A note asks for nothing, and an
+    /// answered request needs nothing more.
+    pub fn other_work(&self, inputs: &[InputId], but: &str) -> Option<Cursor> {
+        let elsewhere = |flow: &str| flow != but && !self.is_stopped(flow);
+        let requests = (self.flows.iter().filter(|f| elsewhere(&f.id))).flat_map(|flow| {
+            (flow.hops.iter())
+                .filter(|h| h.input.as_ref().is_some_and(|i| inputs.contains(i)))
+                .filter(|h| !h.is_note() && h.answered.is_none())
+                .map(|h| Cursor {
+                    flow: flow.id.clone(),
+                    hop: h.hop,
+                    parent: match h.carried {
+                        true => h.parent.clone(),
+                        false => Some(h.delivery.clone()),
+                    },
+                })
+        });
         let placed = (self.inputs.iter())
-            .filter(|p| inputs.contains(&p.id) && !self.is_stopped(&p.at.flow))
+            .filter(|p| inputs.contains(&p.id) && elsewhere(&p.at.flow))
             .map(|p| p.at.clone());
         requests.chain(placed).max_by_key(|at| at.hop)
+    }
+
+    /// The open request among `inputs` that `asker` made in another exchange than the one `at` stands in, where `asker` made
+    /// none. Within one exchange the place never moves, or its count would drop.
+    pub fn asked_by(&self, inputs: &[InputId], asker: &ThreadId, at: &Cursor) -> Option<Cursor> {
+        let asked = |flow: &Flow| {
+            (flow.hops.iter())
+                .filter(|h| !h.carried && !h.is_note() && h.asked_from() == Some(asker))
+                .filter(|h| h.input.as_ref().is_some_and(|i| inputs.contains(i)))
+                .max_by_key(|h| h.sent_at_ms)
+                .cloned()
+        };
+        if (self.flows.iter()).any(|f| f.id == at.flow && asked(f).is_some()) {
+            return None;
+        }
+        (self.flows.iter())
+            .filter(|f| f.id != at.flow && !f.visibility.is_internal() && !self.is_stopped(&f.id))
+            .filter_map(|f| Some((f, asked(f)?)))
+            .filter(|(_, h)| !h.answers && h.answered.is_none())
+            .max_by_key(|(_, h)| h.sent_at_ms)
+            .map(|(f, h)| Cursor {
+                flow: f.id.clone(),
+                hop: h.hop,
+                parent: Some(h.delivery),
+            })
     }
 
     /// The machines that got work of the exchange `id`.
@@ -1263,10 +1302,15 @@ impl Ledger {
             .flat_map(|f| &f.hops)
             .map(|h| h.to_thread.clone());
         let workers = (self.workers.iter())
-            .filter(|w| w.person.is_none() && w.flow.as_deref().is_some_and(ours))
+            .filter(|w| !self.goes_on(&w.person))
+            .filter(|w| {
+                w.flow.as_deref().is_some_and(ours)
+                    || w.person.as_ref().is_some_and(|at| ours(&at.flow))
+            })
             .map(|w| w.thread.clone());
         let placed = (self.inputs.iter())
-            .filter(|p| p.person.is_none() && !p.at.is_root() && ours(&p.at.flow))
+            .filter(|p| !self.goes_on(&p.person) && !p.at.is_root())
+            .filter(|p| ours(&p.at.flow) || p.person.as_ref().is_some_and(|at| ours(&at.flow)))
             .filter_map(|p| p.thread.clone());
         hops.chain(workers).chain(placed).collect()
     }
@@ -1277,7 +1321,7 @@ impl Ledger {
         (self.work.iter())
             // A routine is the person's to delete. What it starts from then on hands nothing on.
             .filter(|p| !p.id.starts_with(ROUTINE))
-            .filter(|p| p.person.is_none() && self.is_withdrawn(&p.at))
+            .filter(|p| !self.goes_on(&p.person) && self.is_withdrawn(&p.at))
             .filter_map(|p| Some((p.id.clone(), p.thread.clone()?)))
             .collect()
     }

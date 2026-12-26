@@ -142,9 +142,9 @@ fn settled(host: &Host, delivery: &str) -> Option<Settled> {
         .any(|r| r.run_id.as_ref().is_some_and(|run| runs.contains(run)));
     let works = with_flows(host, |f| {
         let of_request = f.ledger.workers.iter().any(|w| {
-            w.flow.as_ref() == Some(&flow.id)
-                && w.parent.as_deref() == Some(delivery)
-                && fold.running_child_ids.contains(&w.thread)
+            let first = w.flow.as_ref() == Some(&flow.id) && w.parent.as_deref() == Some(delivery);
+            let second = (w.person.as_ref()).is_some_and(|at| at.serves(&flow.id, delivery));
+            (first || second) && fold.running_child_ids.contains(&w.thread)
         });
         (false, of_request)
     })
@@ -720,12 +720,16 @@ impl Awaited {
         };
         // The wait took whatever the thread said next, which need not be about this request.
         if self.by_thread {
-            let about = (find(&self.host, &self.delivery)).and_then(|(_, request)| {
-                let run = answer["reply"]["runId"].as_str()?;
-                let input = request.input?;
-                let runs = origin::inputs_of(&self.host, &request.to_thread, &RunId::new(run));
-                Some(runs.contains(&input))
-            });
+            let about = match find(&self.host, &self.delivery) {
+                // Only that machine knows which run took it, and it says so when the request has ended.
+                Some((_, request)) if request.machine.is_some() => self.on_another_machine().await,
+                found => found.and_then(|(_, request)| {
+                    let run = answer["reply"]["runId"].as_str()?;
+                    let input = request.input?;
+                    let runs = origin::inputs_of(&self.host, &request.to_thread, &RunId::new(run));
+                    Some(runs.contains(&input))
+                }),
+            };
             if about != Some(true) {
                 return answer;
             }
@@ -799,12 +803,24 @@ fn request_of(f: &Flows, asker: &ThreadId, input: &InputId) -> Option<String> {
         .map(|h| h.delivery.clone())
 }
 
-/// Whether the result of `input`, which a run of `asker` sent, wakes `asker` without a wait.
-pub fn returns_by_itself(host: &Host, asker: &ThreadId, input: Option<&InputId>) -> bool {
-    let Some(input) = input.filter(|_| crate::bot::runtime::installed(host)) else {
+/// Whether the result of `input`, or of the one request to `target`, wakes `asker` without a wait.
+pub fn returns_by_itself(
+    host: &Host,
+    asker: &ThreadId,
+    target: &ThreadId,
+    input: Option<&InputId>,
+) -> bool {
+    if !crate::bot::runtime::installed(host) {
         return false;
-    };
-    with_flows(host, |f| (false, request_of(f, asker, input).is_some())).0
+    }
+    with_flows(host, |f| {
+        let input = input.cloned().or_else(|| only_request(f, asker, target));
+        (
+            false,
+            input.is_some_and(|input| request_of(f, asker, &input).is_some()),
+        )
+    })
+    .0
 }
 
 /// A run of `asker` waits for the text of the reply to `input`, which was sent before, or for the next one of `target`.
@@ -834,10 +850,10 @@ pub fn expect_result_of(
     })
 }
 
-/// The input of the one request of `asker` that `target`, on this machine, still works on.
+/// The input of the one request of `asker` that `target` still works on.
 fn only_request(f: &Flows, asker: &ThreadId, target: &ThreadId) -> Option<InputId> {
     let mut open = (f.ledger.flows.iter().flat_map(|f| &f.hops))
-        .filter(|h| h.machine.is_none() && &h.to_thread == target)
+        .filter(|h| &h.to_thread == target)
         .filter_map(|h| h.input.clone())
         .filter(|input| request_of(f, asker, input).is_some());
     open.next().filter(|_| open.next().is_none())

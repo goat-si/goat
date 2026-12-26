@@ -75,7 +75,12 @@ impl McpSurface {
             .as_ref()
             .is_some_and(|parent| parent.thread_id == caller.thread_id);
         let covered = self.completion_wake_covered(asker, &card.id, None)
-            || goat2_host_bot::bot::board_collab::returns_by_itself(self, asker, asked.as_ref());
+            || goat2_host_bot::bot::board_collab::returns_by_itself(
+                self,
+                asker,
+                &card.id,
+                asked.as_ref(),
+            );
         let wait_mode_child =
             is_child || self.wait_mode_children(&caller.run_id).contains(&card.id);
         // Give up the run slot before the wait: the watched thread may need it to start.

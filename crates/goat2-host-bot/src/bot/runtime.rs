@@ -352,6 +352,10 @@ impl BotRuntime for BotService {
         super::board_collab::routine_arrives(host, node, caller, task, change, place)
     }
 
+    fn routine_is_persons(&self, host: &Host, task: &str) {
+        super::board_collab::routine_is_persons(host, task)
+    }
+
     fn routine_ran(&self, host: &Host, task: &str) {
         super::board_collab::routine_ran(host, task)
     }

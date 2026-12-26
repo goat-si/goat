@@ -1,7 +1,7 @@
 //! What a wait takes, what Stop leaves alone, and how a request ends in a conversation that goes silent.
 
 use goat2_contracts::{ClientFrame, LogEvent, ThreadId};
-use goat2_host::api::{McpHost, WsHost};
+use goat2_host::api::{McpHost, SurfaceResult, WsHost};
 use goat2_host::bot::board_collab;
 use goat2_host::engine::EngineEvent;
 use goat2_host_mcp_dispatch::HostMcp as _;
@@ -12,7 +12,7 @@ use super::world::{World, eventually, ok, outcome};
 
 async fn stop(w: &World, thread: &ThreadId) {
     let card = board_collab::list(&w.host, thread).exchanges.remove(0);
-    let stop: ClientFrame = serde_json::from_value(json!({"type":"bot_exchange_action","reqId":"s","clientRequestId":"s","threadId":thread,"exchangeId":card.exchange_id,"action":"stop"})).unwrap();
+    let stop: ClientFrame = serde_json::from_value(json!({"type":"bot_exchange_action","reqId":thread,"clientRequestId":thread,"threadId":thread,"exchangeId":card.exchange_id,"action":"stop"})).unwrap();
     w.host.command(stop).await.unwrap();
 }
 
@@ -157,13 +157,14 @@ async fn private_line(sends: bool) -> String {
 
 #[tokio::test]
 async fn a_private_answer_is_not_on_the_card() {
-    assert!(!private_line(false).await.contains("4200"));
+    let card = private_line(false).await;
+    assert!(!card.contains("salary"), "{card}");
 }
 
 #[tokio::test]
 async fn a_private_answer_sent_back_is_not_on_the_card() {
     let card = private_line(true).await;
-    assert!(!card.contains("4200"), "{card}");
+    assert!(!card.contains("salary"), "{card}");
 }
 
 /// The person stopped the exchange. The watch the same message set up brings a comment after the host forgot it.
@@ -232,4 +233,131 @@ async fn an_archived_bot_ends_a_queued_request() {
     w.host.command(archive).await.unwrap();
     assert!(w.host.store().card(&b).unwrap().archived_at.is_some());
     assert!(within(10, || !results(&w, &a).is_empty()).await);
+}
+
+/// B works for A. C only told it something in passing. Stop ends B's run.
+#[tokio::test]
+async fn a_note_does_not_keep_stopped_work_alive() {
+    use goat2_contracts::BotMessagePurposeKnown as Purpose;
+    let w = World::new().await;
+    let (a, b, c) = w.bots();
+    asked(&w, &a, &b).await;
+    w.person(&c, "tell Scout the shop is open").await;
+    ok(&w
+        .send_for(&w.caller(&c).await, &b, Purpose::Status, "the shop is open")
+        .await);
+    w.finish(&c, "Told.").await;
+    w.read(&b, "the shop is open").await;
+    stop(&w, &a).await;
+    assert!(
+        within(5, || w.active_run(&b).is_none()).await,
+        "the stopped work goes on, card {:?}",
+        w.leg_states(&a)
+    );
+}
+
+/// B already answered C, and still works for A. Stop ends B's run.
+#[tokio::test]
+async fn an_answered_request_does_not_keep_stopped_work_alive() {
+    use goat2_contracts::BotMessagePurposeKnown as Purpose;
+    let w = World::new().await;
+    let (a, b, c) = w.bots();
+    asked(&w, &a, &b).await;
+    w.person(&c, "is it in stock").await;
+    ok(&w.send(&w.caller(&c).await, &b, "look up the stock").await);
+    w.finish(&c, "I asked Scout.").await;
+    w.read(&b, "look up the stock").await;
+    ok(&w
+        .send_for(&w.caller(&b).await, &c, Purpose::Answer, "It is in stock.")
+        .await);
+    w.read(&c, "It is in stock.").await;
+    w.settle().await;
+    let answered = goat2_contracts::BotExchangeLegState::Answered;
+    assert_eq!(
+        w.leg_states(&c),
+        [answered],
+        "the answer belongs to the bot that asked"
+    );
+    stop(&w, &a).await;
+    assert!(
+        within(5, || w.active_run(&b).is_none()).await,
+        "the stopped work goes on, card {:?}",
+        w.leg_states(&a)
+    );
+}
+
+/// The wait by thread moves to the background when the person writes.
+#[tokio::test]
+async fn a_wait_by_thread_in_the_background_brings_the_result_once() {
+    let w = World::new().await;
+    let (a, b, _) = w.bots();
+    w.person(&a, "what does it cost").await;
+    let ca = w.caller(&a).await;
+    ok(&w.send(&ca, &b, "look up the price").await);
+    w.read(&b, "look up the price").await;
+    let wait = serde_json::from_value(json!({"threadId": b, "returnReply": true})).unwrap();
+    let mcp = w.host.mcp();
+    let (waited, ()) = tokio::join!(mcp.thread_wait(&ca, wait), async {
+        eventually("the wait moves", || {
+            w.host
+                .promote_inflight_waits(&a, &ca.run_id, goat2_contracts::InputId::new("in_x"))
+                > 0
+        })
+        .await;
+    });
+    ok(&waited);
+    w.finish(&a, "Hello.").await;
+    w.finish(&b, "It costs 42.").await;
+    w.settle().await;
+    w.settle().await;
+    let keys: Vec<_> = w
+        .host
+        .store()
+        .read_after(&a, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|l| match l.event {
+            LogEvent::InputAccepted(i) if i.text.contains("It costs 42.") => {
+                Some(i.client_request_id)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(keys.len(), 1, "{keys:?}");
+}
+
+/// B starts a worker while it works for A and C. The person stops A's exchange.
+#[tokio::test]
+async fn stop_leaves_the_worker_of_a_shared_run() {
+    let w = World::new().await;
+    let (a, b, c) = w.bots();
+    asked(&w, &a, &b).await;
+    w.person(&c, "is it in stock").await;
+    ok(&w.send(&w.caller(&c).await, &b, "look up the stock").await);
+    w.finish(&c, "I asked Scout.").await;
+    w.read(&b, "look up the stock").await;
+    let started = w
+        .host
+        .mcp()
+        .thread_start(
+            &w.caller(&b).await,
+            goat2_host::api::thread_start_input("count the stock"),
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = started else {
+        panic!("{started:?}")
+    };
+    let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
+    w.caller(&worker).await;
+    let run = w.active_run(&worker);
+    stop(&w, &a).await;
+    w.settle().await;
+    assert_eq!(
+        w.active_run(&worker),
+        run,
+        "Stop ended the worker the other exchange needs"
+    );
+    // Nobody needs it any more once the other exchange is stopped too.
+    stop(&w, &c).await;
+    eventually("the worker ends", || w.active_run(&worker).is_none()).await;
 }

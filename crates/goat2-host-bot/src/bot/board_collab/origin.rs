@@ -97,9 +97,16 @@ fn taken_by(host: &Host, thread: &ThreadId, run: &RunId) -> Option<Vec<InputAcce
     Some(given.cloned().collect())
 }
 
-/// The person's own work that `run` of `thread` carries, if any.
-pub(super) fn persons_work(host: &Host, thread: &ThreadId, run: &RunId) -> Option<Cursor> {
-    person_in_log(host, thread, run)
+/// What `run` of `thread`, which stands at `at`, works for besides: a person's own message, else a request of another
+/// exchange. What the run sets up is for that too, so it outlives a stop of the exchange `at` is in.
+pub(super) fn beside(host: &Host, thread: &ThreadId, run: &RunId, at: &Cursor) -> Option<Cursor> {
+    if at.is_root() {
+        return None;
+    }
+    person_in_log(host, thread, run).or_else(|| {
+        let inputs = inputs_of(host, thread, run);
+        with_flows(host, |f| (false, f.ledger.other_work(&inputs, &at.flow))).0
+    })
 }
 
 /// Where a run of a thread that is no bot's stands when its cause is not known. All such runs since a person last wrote
@@ -252,9 +259,7 @@ pub fn work_started(host: &Host, thread: &ThreadId, run: Option<&RunId>, work: &
         return;
     };
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let person = run
-        .and_then(|run| person_in_log(host, thread, run))
-        .filter(|_| !at.is_root());
+    let person = run.and_then(|run| beside(host, thread, run, &at));
     with_flows(host, |f| {
         (f.ledger.start_work(work, at, thread, person, now_ms), ())
     });
@@ -325,8 +330,8 @@ pub(super) fn is_asked_by_person(host: &Host, thread: &ThreadId, run: &RunId) ->
 ///
 /// A routine a person asked for has no place: each firing is a start of its own. One a bot set up stays where that bot
 /// stood, or two bots could go on for ever through routines. When a bot changes or starts a person's routine, only the next
-/// firing goes on from there, except with a new schedule, which holds for all of them. The answers of a routine a person can
-/// see stay visible, whoever changes it.
+/// firing goes on from there, except with a new schedule, which holds for all of them. A routine speaks to the person, so
+/// its answers are visible, also when hidden board work set it up.
 fn routine_goes_on(
     f: &mut super::Flows,
     task: &str,
@@ -336,17 +341,15 @@ fn routine_goes_on(
     now_ms: i64,
 ) -> bool {
     let (lasting, next) = (routine(task), routine_now(task));
-    let known = (f.ledger.work.iter().find(|p| p.id == lasting)).map(|p| p.at.clone());
+    let known = f.ledger.work.iter().any(|p| p.id == lasting);
     if change == RoutineChange::RunNow {
         let Some(at) = by.asked.or(by.at) else {
             return false;
         };
-        let at = match &known {
-            Some(known) if f.ledger.is_internal(&known.flow) => at,
-            Some(_) => seen(f, at, true),
-            None => seen(f, at, false),
-        };
-        return f.ledger.raise_work(&next, at, thread, now_ms);
+        let at = seen(f, at, known);
+        // This start is the one that fires. What is left of an earlier one that did not says nothing about it.
+        f.ledger.end_work(&next);
+        return f.ledger.start_work(&next, at, thread, None, now_ms);
     }
     if by.asked.is_some() {
         return f.ledger.end_work(&lasting) | f.ledger.end_work(&next);
@@ -354,24 +357,13 @@ fn routine_goes_on(
     let Some(at) = by.at else {
         return false;
     };
-    match (change, &known) {
-        (RoutineChange::Created, _) => f.ledger.raise_work(&lasting, at, thread, now_ms),
-        (_, Some(known)) => {
-            let at = match f.ledger.is_internal(&known.flow) {
-                true => at,
-                false => seen(f, at, true),
-            };
-            f.ledger.raise_work(&lasting, at, thread, now_ms)
-        }
-        (RoutineChange::Schedule, None) => {
-            let at = seen(f, at, false);
-            f.ledger.raise_work(&lasting, at, thread, now_ms)
-        }
-        (_, None) => {
-            let at = seen(f, at, false);
-            f.ledger.raise_work(&next, at, thread, now_ms)
-        }
-    }
+    let bots_own = change == RoutineChange::Created || known;
+    let work = match bots_own || change == RoutineChange::Schedule {
+        true => lasting,
+        false => next,
+    };
+    let at = seen(f, at, bots_own);
+    f.ledger.raise_work(&work, at, thread, now_ms)
 }
 
 /// `at` for work whose answer a person sees: hidden board work goes on in the conversation that pays for it. Without
@@ -393,7 +385,7 @@ fn seen(f: &super::Flows, at: Cursor, serves: bool) -> Cursor {
             }
         }
     };
-    match serves || at.parent.as_deref() == Some(GONE) {
+    match serves || is_nowhere(&at) {
         true => at,
         false => Cursor { parent: None, ..at },
     }
@@ -408,6 +400,10 @@ fn nowhere() -> Cursor {
         hop: 1,
         parent: Some(GONE.to_owned()),
     }
+}
+
+fn is_nowhere(at: &Cursor) -> bool {
+    at.parent.as_deref() == Some(GONE)
 }
 
 /// `run` of `thread` made, changed or is about to start the routine `task`.
@@ -426,6 +422,16 @@ pub fn routine_changed(
     with_flows(host, |f| {
         (routine_goes_on(f, task, change, by, thread, now_ms), ())
     });
+}
+
+/// The person changed the routine `task` themselves: it is theirs.
+pub(crate) fn routine_is_persons(host: &Host, task: &str) {
+    if crate::bot::runtime::installed(host) {
+        with_flows(host, |f| {
+            let changed = f.ledger.end_work(&routine(task)) | f.ledger.end_work(&routine_now(task));
+            (changed, ())
+        });
+    }
 }
 
 /// The call that started the routine `task` now is over. When it fired nothing new, the place of that firing goes.
@@ -448,8 +454,15 @@ pub(crate) fn routine_fires(host: &Host, task: &str, firing: &str) {
         let gone = |p: &super::Placed<String>| {
             !p.at.is_root() && !f.ledger.flows.iter().any(|f| f.id == p.at.flow)
         };
-        // What a bot did to a person's routine in an exchange that is long over does not matter any more.
-        let once = known(&now).filter(|p| !gone(p) || f.ledger.is_stopped(&p.at.flow));
+        // What a bot did to a person's routine a day ago, in an exchange that is over, does not matter any more. A run
+        // that may hand nothing on gives the firing the same place, or it would be a way to a new count.
+        let over = |p: &super::Placed<String>| {
+            gone(p)
+                && !is_nowhere(&p.at)
+                && !f.ledger.is_stopped(&p.at.flow)
+                && now_ms.saturating_sub(p.at_ms) >= super::FLOW_TTL_MS
+        };
+        let once = known(&now).filter(|p| !over(p));
         let Some(place) = once.or_else(|| known(&lasting)) else {
             return (f.ledger.end_work(&now), ());
         };

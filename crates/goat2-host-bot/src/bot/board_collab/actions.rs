@@ -234,7 +234,7 @@ pub(super) async fn withdraw(host: &Host, thread: &ThreadId) {
     let theirs = with_flows(host, |f| {
         (
             false,
-            f.ledger.worker(thread).is_some_and(|w| w.person.is_some()),
+            (f.ledger.worker(thread)).is_some_and(|w| f.ledger.goes_on(&w.person)),
         )
     })
     .0;

@@ -152,6 +152,8 @@ pub trait BotRuntime: Send + Sync + 'static {
         _: &goat2_host_peer::rpc::PeerExchange,
     ) {
     }
+    /// The person changed the routine `task` in Settings.
+    fn routine_is_persons(&self, _: &Host, _task: &str) {}
     /// The call of such an agent to start the routine `task` now is over.
     fn routine_ran(&self, _: &Host, _task: &str) {}
     /// The person approved a message between bots. The ticket is told which input it became. Err: refused.
