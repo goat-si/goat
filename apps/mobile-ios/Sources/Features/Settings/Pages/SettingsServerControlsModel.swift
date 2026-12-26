@@ -171,6 +171,21 @@ public final class SettingsServerControlsModel {
 
     public var strictInputGuardsValueLabel: String { strictInputGuardsDisplay.label }
 
+    // MARK: - Browser capture redaction (read-only)
+
+    public var captureRedactionValueLabel: String {
+        let modes = Set(targets.map(\.settings.browserCaptureRedaction))
+        guard modes.count == 1, let mode = modes.first else {
+            return GoatL10n.sourceText(modes.isEmpty ? "Managed on host desktop" : "Mixed")
+        }
+        return switch mode {
+        case "all": GoatL10n.sourceText("On every site")
+        case "skip-localhost": GoatL10n.sourceText("On every site except localhost")
+        case "off": GoatL10n.sourceText("Off")
+        default: GoatL10n.sourceText("Managed on host desktop")
+        }
+    }
+
     // MARK: - Computer Use Projections
 
     public var allowedAppsEntries: [ServerControlsAllowedAppRow] {

@@ -186,6 +186,14 @@ internal fun SettingsServerControlsScreen(
                         )
                         HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                         BlockedBrowserHostsList(controls.blockedBrowserHosts)
+                        captureRedactionLabel(controls.browserCaptureRedaction)?.let { mode ->
+                            HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
+                            ServerReadOnlyRow(
+                                label = "Hide passwords and secrets in captures",
+                                value = "",
+                                subtitle = mode,
+                            )
+                        }
                     }
                 }
                 item(key = "response-streaming") {
@@ -345,6 +353,14 @@ private fun ComputerUseSection(
             }
         }
     }
+}
+
+/** The host's browser capture setting in words; null (no row) when the host has not reported one this app knows. */
+internal fun captureRedactionLabel(mode: String?): String? = when (mode) {
+    "all" -> "On every site"
+    "skip-localhost" -> "On every site except localhost"
+    "off" -> "Off"
+    else -> null
 }
 
 @Composable

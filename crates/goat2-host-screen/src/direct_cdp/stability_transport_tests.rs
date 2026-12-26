@@ -319,6 +319,7 @@ async fn zero_window_macos_fallback_and_liveness_and_reattach_recovery() {
     let policy = Arc::new(|| AgentPolicy {
         agent_access: true,
         blocked_hosts: Vec::new(),
+        capture_redaction: None,
     });
     let lifecycle = Arc::new(HeadlessChromiumLifecycle::new(transport.clone()));
     let (_tx, rx) = mpsc::unbounded_channel();

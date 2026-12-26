@@ -93,6 +93,9 @@ export const SETTINGS_ACCESS = {
   penHubNodes: person("It decides which machines this server reaches; a person decides."),
   enableAgentBrowserAccess: person(GRANTS_AGENTS),
   blockedBrowserHosts: person("It controls which browser hosts agents may use; a person decides."),
+  browserCaptureRedaction: person(
+    "It decides where browser capture redaction runs; a person chooses in Settings.",
+  ),
   allowedModelProviders: person(
     "It restricts which model providers agents and threads may run on; a person sets the allowlist.",
   ),

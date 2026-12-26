@@ -131,8 +131,11 @@ impl TabRelay {
     pub(super) fn queue_policy(
         &self,
         current: &Attachment,
-        policy: goat2_contracts::screen_relay::ScreenBrowserPolicy,
+        mut policy: goat2_contracts::screen_relay::ScreenBrowserPolicy,
     ) -> bool {
+        if !current.capture_redaction {
+            policy.capture_redaction = None;
+        }
         let gate = WriteGate {
             state: Arc::downgrade(&self.state),
             seq: current.seq,
@@ -166,6 +169,7 @@ impl TabRelay {
                 generation: 0,
                 agent_access: true,
                 blocked_browser_hosts: Vec::new(),
+                capture_redaction: None,
             }),
             attach_signal: Arc::new(tokio::sync::Notify::new()),
         }
@@ -285,6 +289,7 @@ impl TabRelay {
                 tabs_available,
                 tab_list: false,
                 tabs_listed: false,
+                capture_redaction: false,
             },
         )
     }
@@ -302,6 +307,7 @@ impl TabRelay {
             blocked_hosts,
             tabs_available,
             tab_list,
+            capture_redaction,
             ..
         } = caps;
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -321,6 +327,7 @@ impl TabRelay {
             pending: HashMap::new(),
             guide,
             blocked_hosts,
+            capture_redaction,
             tabs_available,
             open_guides: VecDeque::new(),
         }));

@@ -34,6 +34,7 @@ import {
   matchesFilledSecret,
   type RedactionDebuggee,
 } from "./CaptureRedaction.ts";
+import { showFrame, showLive, type CaptureExemption } from "./captureRedactionPolicy.ts";
 import { markSplitSecretNodes } from "./captureRedactionDecide.ts";
 import type { CollectedText } from "./captureRedactionTypes.ts";
 import {
@@ -156,6 +157,9 @@ interface FrameRecord {
   /** The element hosting this frame in its parent shows it (it carries the show attribute). */
   ownerShown: boolean;
   failures: number;
+  /** window.origin of its document as last read, and whether it is shown as it is (exemption). */
+  origin?: string | undefined;
+  exempt?: boolean;
 }
 
 const randomToken = (): string => {
@@ -176,6 +180,8 @@ export const prepareRecordingRedaction = async (input: {
   readonly isCurrent?: () => boolean;
   /** Secrets previously filled on this thread; fields/text echoing them stay masked in live recordings. */
   readonly filledSecrets?: ReadonlyArray<string>;
+  /** Frames the person's setting leaves unscreened, asked again on every tick. */
+  readonly exemption?: CaptureExemption | undefined;
   /** Live provider for filled secrets so secrets filled mid-recording are also masked immediately. */
   readonly getFilledSecrets?: () => ReadonlyArray<string>;
   /** Synchronous change notifier fired when a new filled secret is registered; holds private until re-masked. */
@@ -431,16 +437,23 @@ export const prepareRecordingRedaction = async (input: {
     }
   };
 
+  const isExempt = (frame: FrameRecord): boolean => input.exemption?.frame(frame.origin) === true;
+  const decide = (frame: FrameRecord, collected: CollectedFrame) => {
+    frame.origin = collected.origin;
+    frame.exempt = isExempt(frame);
+    return frame.exempt ? showFrame(collected) : decideFrame(collected, currentFilledSecretsOption());
+  };
+
   const reapplyFilledSecretsIfChanged = async (): Promise<void> => {
-    const filledOpt = currentFilledSecretsOption();
-    const sig = filledSecretsSignature(filledOpt?.filledSecrets);
-    if (sig === lastFilledSecretsSig) return;
+    const sig = filledSecretsSignature(currentFilledSecretsOption()?.filledSecrets);
+    const secretsChanged = sig !== lastFilledSecretsSig;
     lastFilledSecretsSig = sig;
     for (const frame of [...frames.values()]) {
       if (frames.get(frame.frameId) !== frame || frame.state !== "verified") continue;
+      if (!secretsChanged && frame.exempt === isExempt(frame)) continue;
       try {
         const collected = await callHelper<CollectedFrame>(frame, "collect", CAPTURE_TEXT_BUDGET_BYTES);
-        await callHelper(frame, "apply", decideFrame(collected, filledOpt), true);
+        await callHelper(frame, "apply", decide(frame, collected), true);
         if (!(await verifyFrame(frame))) {
           if (visible(frame)) mark(`verify:${frame.frameId}`);
         }
@@ -467,7 +480,7 @@ export const prepareRecordingRedaction = async (input: {
     await reapplyFilledSecretsIfChanged();
     const candidates = await callHelper<LiveCandidates>(frame, "liveCandidates", RECORDING_CANDIDATE_BUDGET_BYTES);
     if (!candidates || (candidates.fields.length === 0 && candidates.texts.length === 0)) return;
-    await callHelper(frame, "clear", decideLive(candidates, currentFilledSecretsOption()));
+    await callHelper(frame, "clear", isExempt(frame) ? showLive(candidates) : decideLive(candidates, currentFilledSecretsOption()));
   };
 
   const verifyFrame = async (frame: FrameRecord): Promise<boolean> => {
@@ -503,7 +516,7 @@ export const prepareRecordingRedaction = async (input: {
       await installIsolated(frame);
       await scanSession(frame.sessionId, "adopt");
       const collected = await callHelper<CollectedFrame>(frame, "collect", CAPTURE_TEXT_BUDGET_BYTES);
-      await callHelper(frame, "apply", decideFrame(collected, currentFilledSecretsOption()));
+      await callHelper(frame, "apply", decide(frame, collected));
       await clearRound(frame);
       if (!(await verifyFrame(frame))) throw new Error("a mask did not hold");
       if (frames.get(frameId) !== frame) return;
@@ -903,13 +916,12 @@ export const prepareRecordingRedaction = async (input: {
       for (const [sessionId, session] of sessions) if (session.state === "ready") await scanSession(sessionId, "addRoot", true);
       collectingSetupSnapshots = false;
       setupSnapshots.clear();
-      const initialFilledOpt = currentFilledSecretsOption();
-      lastFilledSecretsSig = filledSecretsSignature(initialFilledOpt?.filledSecrets);
+      lastFilledSecretsSig = filledSecretsSignature(currentFilledSecretsOption()?.filledSecrets);
       for (const frame of frames.values()) {
         if (frame.state === "failed") continue;
         try {
           const collected = await callHelper<CollectedFrame>(frame, "collect", CAPTURE_TEXT_BUDGET_BYTES);
-          await callHelper(frame, "apply", decideFrame(collected, initialFilledOpt));
+          await callHelper(frame, "apply", decide(frame, collected));
           if (!(await verifyFrame(frame))) throw new Error("a mask did not hold");
           frame.state = "verified";
         } catch (cause) {

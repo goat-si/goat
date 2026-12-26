@@ -1,6 +1,7 @@
 //! Egress checks shared by navigation and the connection proxy.
 use futures_util::future::BoxFuture;
 use goat2_contracts::blocked_browser_hosts::{is_own_port, url_is_blocked};
+use goat2_contracts::browser_capture_redaction::BrowserCaptureRedaction;
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -21,6 +22,8 @@ pub(crate) struct EgressOptions {
 pub(crate) struct AgentPolicy {
     pub agent_access: bool,
     pub blocked_hosts: Vec<String>,
+    /// None screens every capture.
+    pub capture_redaction: Option<BrowserCaptureRedaction>,
 }
 impl AgentPolicy {
     pub(crate) fn refusal(&self, url: &str) -> Option<&'static str> {

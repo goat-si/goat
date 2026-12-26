@@ -219,6 +219,7 @@ export type * from "./BranchExecutionMode.ts";
 export type * from "./BranchFoldState.ts";
 export type * from "./BranchSwitched.ts";
 export type * from "./BranchSwitchedResult.ts";
+export type * from "./BrowserCaptureRedaction.ts";
 export type * from "./BrowserEngine.ts";
 export type * from "./BrowserTabOwner.ts";
 export type * from "./BuildOutputCleanup.ts";

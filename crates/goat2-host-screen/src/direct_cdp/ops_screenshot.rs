@@ -8,8 +8,48 @@ use super::super::scripts;
 use super::super::tab::{OpError, TabHandle};
 use super::known_secrets;
 use base64::Engine as _;
+use goat2_contracts::browser_capture_redaction::{BrowserCaptureRedaction, is_loopback_origin};
 use goat2_contracts::screen_relay::ScreenTabScreenshotRegion;
 use serde_json::{Map, Value, json};
+
+const ORIGIN_FN: &str = "(function () { return String(window.origin); })";
+
+/// What a capture hides, from the person's setting and the page the tab shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Screening {
+    /// Every sensitive field and text, and every frame that cannot be read.
+    Full,
+    /// A page of this computer: only the frames in it that cannot be read, which another site may fill.
+    ForeignFrames,
+    /// Nothing.
+    Off,
+}
+
+impl Screening {
+    fn for_page(setting: Option<BrowserCaptureRedaction>, page: &str) -> Self {
+        match setting {
+            Some(BrowserCaptureRedaction::Off) => Self::Off,
+            Some(BrowserCaptureRedaction::SkipLocalhost) if is_loopback_origin(page) => {
+                Self::ForeignFrames
+            }
+            _ => Self::Full,
+        }
+    }
+
+    /// Read again after the pixels are taken: a page or a setting that changed meanwhile voids them. The document names
+    /// its own origin (the isolated world's, out of the page's reach): a sandboxed local page has none and is screened.
+    pub(crate) async fn of(handle: &TabHandle) -> Self {
+        let setting = (handle.browser.policy)().capture_redaction;
+        let url = handle.with_tab(|t| t.url.clone()).unwrap_or_default();
+        match Self::for_page(setting, &url) {
+            Self::ForeignFrames => match handle.call_world(ORIGIN_FN, &[]).await {
+                Ok(Value::String(origin)) => Self::for_page(setting, &origin),
+                _ => Self::Full,
+            },
+            screening => screening,
+        }
+    }
+}
 
 /// One collection: the parsed boxes and the decision over them.
 struct Collected {
@@ -19,6 +59,7 @@ struct Collected {
 
 async fn collect(
     handle: &TabHandle,
+    screening: Screening,
     secrets: &DynamicSecrets,
     full_page: bool,
 ) -> Option<Collected> {
@@ -27,10 +68,27 @@ async fn collect(
         .await
         .ok()?;
     let mut collection = scripts::parse_redaction_collection(&raw)?;
+    if screening != Screening::Full {
+        // The page can have moved on since [Screening::of]: these boxes must be from a local document too.
+        if screening == Screening::ForeignFrames && !is_loopback_origin(&collection.origin) {
+            return None;
+        }
+        collection.fields.clear();
+        collection.texts.clear();
+        collection.overflow = false;
+        if screening == Screening::Off {
+            collection.opaque.clear();
+            return Some(Collected {
+                collection,
+                decision: redact::FrameDecision::default(),
+            });
+        }
+    }
     // Closed shadow roots are invisible to the collector: their hosts' whole boxes are masked.
-    collection
-        .opaque
-        .extend(super::super::pierce::closed_root_masks(handle).await?);
+    collection.opaque.extend(
+        super::super::pierce::closed_root_masks(handle, screening == Screening::ForeignFrames)
+            .await?,
+    );
     let decision =
         redact::decide_screenshot_frame(&scripts::to_collected_frame(&collection), secrets);
     Some(Collected {
@@ -146,11 +204,16 @@ async fn capture_at_rest(handle: &TabHandle, full_page: bool) -> Result<(Collect
 
 /// Collects, captures and collects again while page scripts are off; refuses unless nothing moved.
 async fn capture_frozen(handle: &TabHandle, full_page: bool) -> Result<(Collected, Value), Value> {
+    let screening = Screening::of(handle).await;
     // Every cookie and sensitive field value the page holds: text echoing one of them is masked too.
-    let secrets = known_secrets(handle)
-        .await
-        .ok_or_else(|| refused("redaction_refused"))?;
-    let before = collect(handle, &secrets, full_page)
+    let secrets = if screening == Screening::Full {
+        known_secrets(handle)
+            .await
+            .ok_or_else(|| refused("redaction_refused"))?
+    } else {
+        DynamicSecrets::default()
+    };
+    let before = collect(handle, screening, &secrets, full_page)
         .await
         .ok_or_else(|| refused("redaction_refused"))?;
     let mut params = json!({"format":"png","captureBeyondViewport":full_page,"fromSurface":true});
@@ -174,7 +237,13 @@ async fn capture_frozen(handle: &TabHandle, full_page: bool) -> Result<(Collecte
         Err(_) => return Err(refused("unavailable")),
     };
     let mutations = handle.call_world(WATCH_STOP_FN, &[]).await;
-    let after = collect(handle, &secrets, full_page)
+    if Screening::of(handle).await != screening {
+        return Err(refused(MOVED));
+    }
+    if screening == Screening::Off {
+        return Ok((before, shot));
+    }
+    let after = collect(handle, screening, &secrets, full_page)
         .await
         .ok_or_else(|| refused("redaction_refused"))?;
     // The page changed, moved or changed what must be hidden while it was captured: refuse.

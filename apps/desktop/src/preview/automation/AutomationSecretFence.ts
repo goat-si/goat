@@ -12,6 +12,7 @@ import {
   type FillDeliveryResult,
 } from "./AutomationPort.ts";
 import type { FillRefusal } from "./AutomationCredentialFill.ts";
+import type { CaptureTaint } from "../captureRedactionPolicy.ts";
 import type { ActionContext } from "./AutomationActions.ts";
 import { elementSubtree, frameOfNode } from "./observationSubtree.ts";
 
@@ -164,6 +165,10 @@ export interface SecretFence {
   secretsForThread(threadKey: string): ReadonlyArray<string>;
   /** Every secret filled in any thread this session (the hibernation poster matches them all: fail closed). */
   allFilledSecrets(): ReadonlyArray<string>;
+  /** Called right before a secret is typed, so no capture can run between the value and its record. */
+  beginFill(runtimeTabId: string, threadKey: string, origin: string): void;
+  /** What a filled secret keeps screened in captures, whatever the person's setting (captureRedactionPolicy.ts). */
+  captureTaint(runtimeTabId: string, threadKey: string | undefined): CaptureTaint;
   /** Fires synchronously whenever a new filled secret is registered so live recordings go private immediately. */
   onSecretsChanged(listener: () => void): () => void;
   clear(): void;
@@ -231,6 +236,18 @@ export function createSecretFence(): SecretFence {
   const tabFences = new Map<string, TabFenceRecord>();
   const threadSecrets = new Map<string, Set<string>>();
   const secretListeners = new Set<() => void>();
+  const filledTabs = new Set<string>();
+  const filledThreads = new Set<string>();
+  const filledOrigins = new Set<string>();
+  const notifySecretListeners = (): void => {
+    for (const listener of [...secretListeners]) {
+      try {
+        listener();
+      } catch {
+        // Listener errors never block secret fencing.
+      }
+    }
+  };
   const taintedByOrigin = new Map<string, Map<string, DocRecord>>();
   const taintedByTab = new Map<string, DocRecord>();
   const gates = new Map<string, Promise<void>>();
@@ -283,6 +300,19 @@ export function createSecretFence(): SecretFence {
       }
     },
 
+    beginFill(runtimeTabId, threadKey, origin): void {
+      const known = filledTabs.has(runtimeTabId) && filledThreads.has(threadKey) && filledOrigins.has(origin);
+      filledTabs.add(runtimeTabId);
+      filledThreads.add(threadKey);
+      filledOrigins.add(origin);
+      if (!known) notifySecretListeners();
+    },
+
+    captureTaint: (runtimeTabId, threadKey) => ({
+      tab: filledTabs.has(runtimeTabId) || (threadKey !== undefined && filledThreads.has(threadKey)),
+      origins: filledOrigins,
+    }),
+
     recordFill(input): void {
       let entry = tabFences.get(input.runtimeTabId);
       if (!entry || entry.threadKey !== input.threadKey) {
@@ -323,15 +353,7 @@ export function createSecretFence(): SecretFence {
             else break;
           }
         }
-        if (addedAny) {
-          for (const listener of [...secretListeners]) {
-            try {
-              listener();
-            } catch {
-              // Listener errors never block secret fencing.
-            }
-          }
-        }
+        if (addedAny) notifySecretListeners();
       }
     },
 
@@ -375,6 +397,7 @@ export function createSecretFence(): SecretFence {
 
     onTabClosed(runtimeTabId: string): void {
       tabFences.delete(runtimeTabId);
+      filledTabs.delete(runtimeTabId);
       taintedByTab.delete(runtimeTabId);
       for (const [key, map] of [...taintedByOrigin.entries()]) {
         map.delete(runtimeTabId);
@@ -474,6 +497,9 @@ export function createSecretFence(): SecretFence {
     clear(): void {
       tabFences.clear();
       threadSecrets.clear();
+      filledTabs.clear();
+      filledThreads.clear();
+      filledOrigins.clear();
       secretListeners.clear();
       taintedByOrigin.clear();
       taintedByTab.clear();
@@ -607,6 +633,7 @@ export function createSecretFillActions(
         if (relayDeadlinePassed(requestId, target.deadlineAt)) return ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
         const last = ctx.live(ref);
         if ("kind" in last) return ctx.ledger().settle(requestId, last);
+        ctx.fence.beginFill(ref.tabId, ctx.threadKey, target.origin);
         const recordPost = async (forceFailClosed: boolean) => {
           const postDoc = await readDoc(ref.tabId).catch(() => ({ loaderId: null, historyEntryId: null }));
           ctx.fence.recordFill({
@@ -674,6 +701,7 @@ export function createSecretFillActions(
         if (relayDeadlinePassed(requestId, target.deadlineAt)) return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
         const last = ctx.live(ref);
         if ("kind" in last) return { receipt: ctx.ledger().settle(requestId, last) };
+        ctx.fence.beginFill(ref.tabId, ctx.threadKey, target.origin);
         const recordPost = async (forceFailClosed: boolean) => {
           const postDoc = await readDoc(ref.tabId).catch(() => ({ loaderId: null, historyEntryId: null }));
           ctx.fence.recordFill({
@@ -754,6 +782,7 @@ export function createSecretFillActions(
         if (relayDeadlinePassed(requestId, target.deadlineAt)) return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
         const last = ctx.live(ref);
         if ("kind" in last) return { receipt: ctx.ledger().settle(requestId, last) };
+        ctx.fence.beginFill(ref.tabId, ctx.threadKey, target.origin);
         const recordPost = async (forceFailClosed: boolean) => {
           const postDoc = await readDoc(ref.tabId).catch(() => ({ loaderId: null, historyEntryId: null }));
           ctx.fence.recordFill({

@@ -948,6 +948,17 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 73] = [
         allowed_values: None,
         reason: Some("A person chooses which browser hosts agents may not use."),
     },
+    SettingSchemaSpec {
+        key: "browserCaptureRedaction",
+        value_type: "enum",
+        description: "Where browser captures hide passwords and secrets: every site, every site but localhost (default), or none.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: Some(&["all", "skip-localhost", "off"]),
+        reason: Some(
+            "It decides where browser capture redaction runs; a person chooses in Settings.",
+        ),
+    },
     // Forge account choice (#4224): which logged-in gh account GOAT uses per GitHub host.
     SettingSchemaSpec {
         key: "githubAccountChoices",

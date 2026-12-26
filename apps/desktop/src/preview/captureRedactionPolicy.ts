@@ -1,0 +1,54 @@
+// Which documents a capture leaves unscreened, from the person's browserCaptureRedaction setting (AgentBrowserPolicy).
+// Decided per frame from the origin the frame's own document names, so a site embedded in a local page stays screened.
+// A secret GOAT filled wins over the setting: its tab, its thread and its origin are screened as if it were "all".
+import { agentBrowserPolicy, isLoopbackOrigin, type CaptureRedactionMode } from "./automation/browserPolicy.ts";
+import type { CollectedFrame, FrameDecision, LiveCandidates, LiveDecision } from "./captureRedactionTypes.ts";
+
+export interface CaptureTaint {
+  /** GOAT filled a secret in this tab or for its thread. */
+  readonly tab: boolean;
+  /** Origins GOAT filled a secret on, in any tab. */
+  readonly origins: ReadonlySet<string>;
+}
+
+/** Read live: a fill or a changed setting counts from the next check, also in a capture that already runs. */
+export interface CaptureExemption {
+  /** Whether a frame is shown as it is. origin: window.origin of its document ("null" when it has none). */
+  readonly frame: (origin: string | undefined) => boolean;
+  /** Whether nothing in the tab needs to be read at all. */
+  readonly everything: () => boolean;
+}
+
+export const captureExemption = (
+  taint: () => CaptureTaint,
+  mode: () => CaptureRedactionMode = () => agentBrowserPolicy().captureRedaction,
+): CaptureExemption => ({
+  frame: (origin) => {
+    const current = mode();
+    if (current === "all" || origin === undefined) return false;
+    const { tab, origins } = taint();
+    if (tab || origins.has(origin)) return false;
+    if (current === "skip-localhost") return isLoopbackOrigin(origin);
+    // A document without an origin of its own cannot be told apart from one on a filled origin.
+    return origins.size === 0 || /^https?:/u.test(origin);
+  },
+  everything: () => {
+    if (mode() !== "off") return false;
+    const { tab, origins } = taint();
+    return !tab && origins.size === 0;
+  },
+});
+
+/** Shows a whole frame. */
+export const showFrame = ({ fields }: CollectedFrame): FrameDecision => ({
+  show: fields.map((field) => field.index),
+  mask: [],
+  maskAllText: false,
+  plain: fields.filter((field) => field.hiddenEmpty === true && field.value === "").map((field) => field.index),
+});
+
+/** showFrame for what a recorded frame changed. */
+export const showLive = ({ fields, texts }: LiveCandidates): LiveDecision => ({
+  show: fields.map((field) => field.index),
+  unmask: texts.map((text) => text.index),
+});

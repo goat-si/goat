@@ -2171,6 +2171,7 @@ fn agent_settings_boundary_rejects_person_only_keys_without_echoing_secrets() {
         "enableAgentBrowserAccess",
         "showAgentCursor",
         "vaultFenceEnabled",
+        "browserCaptureRedaction",
         "cursorNameLabel",
         "cursorWindowBorder",
         "memoryEnabled",
@@ -2438,6 +2439,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     patch.insert("enableAgentThemeWrites".to_owned(), json!(true));
     patch.insert("showAgentCursor".to_owned(), json!(false));
     patch.insert("cursorNameLabel".to_owned(), json!("always"));
+    patch.insert("browserCaptureRedaction".to_owned(), json!("off"));
     patch.insert("cursorWindowBorder".to_owned(), json!(false));
     patch.insert("cuaStrictInputGuards".to_owned(), json!(false));
     patch.insert("enableComputerScreenCapture".to_owned(), json!(false));
@@ -2534,6 +2536,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             proactive_bot: _,
             machine: _,
             blocked_browser_hosts: _,
+            browser_capture_redaction,
             driver_default_accounts,
             provider_account_order,
             paused_accounts,
@@ -2603,6 +2606,10 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(computer_use_enabled, Some(false));
             assert_eq!(show_agent_cursor, Some(false));
             assert_eq!(cursor_name_label, Some(CursorNameLabel::Always));
+            assert_eq!(
+                browser_capture_redaction,
+                Some(goat2_contracts::browser_capture_redaction::BrowserCaptureRedaction::Off)
+            );
             assert_eq!(cursor_window_border, Some(false));
             assert_eq!(cua_strict_input_guards, Some(false));
             assert_eq!(enable_computer_screen_capture, Some(false));
@@ -2663,6 +2670,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
         ("runningSessionSwitchPolicy", json!(secret_payload)),
         ("codexAllowExtraCredits", json!(secret_payload)),
         ("cursorNameLabel", json!(secret_payload)),
+        ("browserCaptureRedaction", json!(secret_payload)),
         ("vaultFenceEnabled", json!(secret_payload)),
         ("memoryEnabled", json!(secret_payload)),
         ("memoryEpisodicRetention", json!(secret_payload)),

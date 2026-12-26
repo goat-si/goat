@@ -175,5 +175,16 @@ async fn pdf_prints_plain_pages_and_refuses_pages_with_secrets() {
         refusal(send(&port, json!({"op": "pdf", "tabRef": card, "pdf": {}})).await),
         "redaction_refused"
     );
+    let mut policy = port.browser_policy();
+    policy.generation += 1;
+    policy.capture_redaction =
+        Some(goat2_contracts::browser_capture_redaction::BrowserCaptureRedaction::SkipLocalhost);
+    port.set_browser_policy(policy).await;
+    let printed = ok_parts(send(&port, json!({"op": "pdf", "tabRef": card, "pdf": {}})).await).1;
+    assert_eq!(
+        printed.unwrap()["pages"],
+        1,
+        "a local page, left out by the person"
+    );
     port.shutdown().await;
 }

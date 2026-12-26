@@ -191,6 +191,7 @@ pub const PERSON_ONLY_KEYS: [&str; 52] = [
     "vaultFenceEnabled",
     "enableAgentBrowserAccess",
     "blockedBrowserHosts",
+    "browserCaptureRedaction",
     "showAgentCursor",
     "cursorNameLabel",
     "cursorWindowBorder",
@@ -210,7 +211,7 @@ pub const PERSON_ONLY_KEYS: [&str; 52] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 73] = [
+pub const ALL_KNOWN_KEYS: [&str; 74] = [
     "driverDefaultAccounts",
     "providerAccountOrder",
     "pausedAccounts",
@@ -230,6 +231,7 @@ pub const ALL_KNOWN_KEYS: [&str; 73] = [
     "promptSuggestions",
     "enableAgentBrowserAccess",
     "blockedBrowserHosts",
+    "browserCaptureRedaction",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
     "sourceControlWritingStyle",
@@ -610,6 +612,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 73] = [
         description: "Hosts agent browser tabs may never reach, each with its subdomains (bare host names; [] clears).",
     },
     SettingDescriptor {
+        key: "browserCaptureRedaction",
+        value_type: "enum",
+        agent_writable: false,
+        description: "Where browser captures hide passwords and secrets: all sites, all but localhost (default), or none.",
+    },
+    SettingDescriptor {
         key: "showAgentCursor",
         value_type: "boolean",
         agent_writable: false,
@@ -812,6 +820,9 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "vaultFenceEnabled" => "A person chooses whether agents run behind the Vault fence.",
         "enableAgentBrowserAccess" => "A person chooses whether agents may use the browser.",
         "blockedBrowserHosts" => "A person chooses which browser hosts agents may not use.",
+        "browserCaptureRedaction" => {
+            "It decides where browser capture redaction runs; a person chooses in Settings."
+        }
         "showAgentCursor" => "Agent cursor overlay visibility is person-only.",
         "cursorNameLabel" => "Agent cursor badge display mode is person-only.",
         "cursorWindowBorder" => "Controlled window border highlight is person-only.",
@@ -1084,6 +1095,14 @@ pub fn parse_goat_bot_alerts(
     if !value.is_string() {
         return Err(invalid_value_error(key));
     }
+    serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))
+}
+
+pub fn parse_browser_capture_redaction(
+    key: &str,
+    value: &Value,
+) -> Result<goat2_contracts::browser_capture_redaction::BrowserCaptureRedaction, Box<SurfaceError>>
+{
     serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))
 }
 
@@ -1532,6 +1551,7 @@ pub fn build_update_frame(
         prompt_suggestions,
         enable_agent_browser_access: None,
         blocked_browser_hosts: None,
+        browser_capture_redaction: None,
         show_agent_cursor: None,
         cursor_name_label: None,
         cursor_window_border: None,
@@ -1614,6 +1634,7 @@ pub fn text_generation_update_frame(
         prompt_suggestions: None,
         enable_agent_browser_access: None,
         blocked_browser_hosts: None,
+        browser_capture_redaction: None,
         show_agent_cursor: None,
         cursor_name_label: None,
         cursor_window_border: None,
@@ -1838,6 +1859,10 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             parse_blocked_browser_hosts(key, value)?;
             Ok(())
         }
+        "browserCaptureRedaction" => {
+            parse_browser_capture_redaction(key, value)?;
+            Ok(())
+        }
         "remoteLiveAccess" => {
             parse_remote_live_access(key, value)?;
             Ok(())
@@ -2026,6 +2051,7 @@ pub fn build_human_update_frame(
     let mut disabled_built_in_skills = None;
     let mut provider_order = None;
     let mut blocked_browser_hosts = None;
+    let mut browser_capture_redaction = None;
     let mut remote_live_access = None;
     let mut notifications = None;
     let mut proactive_bot = None;
@@ -2274,6 +2300,9 @@ pub fn build_human_update_frame(
             "blockedBrowserHosts" => {
                 blocked_browser_hosts = Some(parse_blocked_browser_hosts(key, value)?);
             }
+            "browserCaptureRedaction" => {
+                browser_capture_redaction = Some(parse_browser_capture_redaction(key, value)?);
+            }
             _ => unreachable!(
                 "validate_human_patch enforces known settings and mcpServers rejected above"
             ),
@@ -2312,6 +2341,7 @@ pub fn build_human_update_frame(
         prompt_suggestions,
         enable_agent_browser_access,
         blocked_browser_hosts,
+        browser_capture_redaction,
         show_agent_cursor,
         cursor_name_label,
         cursor_window_border,
@@ -2546,6 +2576,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "defaultExecutionMachine"
             | "goatBotAlerts"
             | "cursorNameLabel"
+            | "browserCaptureRedaction"
             | "directMode"
             | "penImpl"
             | "runningSessionSwitchPolicy"

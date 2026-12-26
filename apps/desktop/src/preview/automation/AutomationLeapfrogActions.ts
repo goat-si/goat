@@ -13,6 +13,7 @@ import { maskInspectReply, type InspectContext, type InspectTabRecord } from "./
 import { DispatchExpiredError, failedOpenReason, refusal, type AgentTabRef, type AutomationReceipt, type AutomationRefusal } from "./AutomationPort.ts";
 import { parseThreadKey, type AutomationCdpSession, type AutomationTabSource } from "./AutomationPortsContract.ts";
 import { EffectRefusedError, ROUTE_MAX_PER_TAB, type AgentRouteKeeper, type RouteSpec } from "./AutomationRoutes.ts";
+import { captureExemption } from "../captureRedactionPolicy.ts";
 import { createDocIdentityReader, liveOriginOf } from "./AutomationSecretFence.ts";
 import { createSecretRefresher } from "./AutomationSecretRefresh.ts";
 import { scrubLogUrl } from "./Observation.ts";
@@ -181,6 +182,25 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
   const refreshSecrets = createSecretRefresher(ctx);
   const consumedDownloads = new Map<string, Set<string>>();
 
+  /** What a print is checked for: everything, only frames of other sites (a local page), or nothing. */
+  const printScreening = (ref: AgentTabRef, origin: string | null): "full" | "frames" | "off" => {
+    const exemption = captureExemption(() => ctx.fence.captureTaint(ref.tabId, ctx.threadKey));
+    if (exemption.everything()) return "off";
+    return exemption.frame(origin ?? undefined) ? "frames" : "full";
+  };
+  /** Refuses a page that holds a secret, else answers the check for the printed text. */
+  const printChecker = async (ref: AgentTabRef): Promise<AutomationRefusal | ((text: string) => boolean)> => {
+    const sources = await ctx.tabs.observeSources(ref.tabId);
+    if (sources === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
+    if (sources === null || sources === "unavailable") return refusal("unavailable", "The page could not be read to check it for secrets; try again.");
+    const shown = printCheckText(sources.snapshot.strings);
+    if (shown === null) return refusal("redaction_refused", "The page is too large to check for secrets before printing.");
+    const masking = ctx.sessions.masking(ctx.threadKey);
+    if ("kind" in masking) return masking;
+    const holdsSecret = (text: string) => masking.redactText(masking.maskDynamic(text)) !== text;
+    if (holdsSecret(shown)) return refusal("redaction_refused", "The page shows a secret; it is not printed.");
+    return holdsSecret;
+  };
   const fenced = (ref: AgentTabRef, origin: string | null) => ctx.fence.isFenced(ref.tabId, ctx.threadKey, origin, readDoc, historyWired);
 
   /** evaluate's taint: this document and every live same-origin tab of the thread, before page JS runs. */
@@ -311,16 +331,10 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
       // every DOM string (closed shadow roots and print-only content included) must hold no page secret or token.
       const tree = (await withTimeout(session.send("Page.getFrameTree", {}), TEXT_PROBE_TIMEOUT_MS)) as { frameTree?: PrintFrame } | null;
       if (tree === null) return refusal("unavailable", "The page's frames could not be read to check it before printing; try again.");
-      if (hasForeignFrame(tree.frameTree)) return refusal("redaction_refused", "The page embeds a frame from another site, which cannot be checked for secrets; it is not printed.");
-      const sources = await ctx.tabs.observeSources(ref.tabId);
-      if (sources === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
-      if (sources === null || sources === "unavailable") return refusal("unavailable", "The page could not be read to check it for secrets; try again.");
-      const shown = printCheckText(sources.snapshot.strings);
-      if (shown === null) return refusal("redaction_refused", "The page is too large to check for secrets before printing.");
-      const masking = ctx.sessions.masking(ctx.threadKey);
-      if ("kind" in masking) return masking;
-      const holdsSecret = (text: string) => masking.redactText(masking.maskDynamic(text)) !== text;
-      if (holdsSecret(shown)) return refusal("redaction_refused", "The page shows a secret; it is not printed.");
+      const mode = printScreening(ref, origin);
+      if (mode !== "off" && hasForeignFrame(tree.frameTree)) return refusal("redaction_refused", "The page embeds a frame from another site, which cannot be checked for secrets; it is not printed.");
+      const holdsSecret = mode === "full" ? await printChecker(ref) : () => false;
+      if (typeof holdsSecret !== "function") return holdsSecret;
       const [width, height] = PAPER[options.paper ?? "letter"] ?? PAPER["letter"] ?? [8.5, 11];
       if (deadline?.deadlineAt !== undefined && performance.now() >= deadline.deadlineAt) return refusal("expired", "The deadline passed before the browser acted.");
       const printed = (await withTimeout(session.send("Page.printToPDF", {
@@ -343,8 +357,9 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
       if ("kind" in after) return after;
       const afterOrigin = liveOriginOf(after.state, after.tab.url);
       if (afterOrigin !== origin || (await fenced(ref, afterOrigin))) return refusal("redaction_refused", "The page changed while it was printed; the PDF is withheld.");
+      if (printScreening(ref, afterOrigin) !== mode) return refusal("redaction_refused", "The page changed while it was printed; the PDF is withheld.");
       // The printed text, where it can be read, is checked again before the bytes leave the desktop.
-      const scanned = scanPdfText(bytes);
+      const scanned = mode === "full" ? scanPdfText(bytes) : { complete: true, text: "" };
       if (!scanned.complete) return refusal("redaction_refused", "The printed PDF could not be checked in full; it is withheld.");
       if (holdsSecret(scanned.text)) return refusal("redaction_refused", "The printed page holds a secret; the PDF is withheld.");
       const pages = (bytes.toString("latin1").match(/\/Type\s*\/Page(?![A-Za-z])/g) ?? []).length;

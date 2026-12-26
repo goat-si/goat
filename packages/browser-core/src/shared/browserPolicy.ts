@@ -5,17 +5,23 @@
 // literal only itself, ports never matter, blob: URLs by their origin. An entry ":<port>" comes from the host alone, while
 // its Vault fence is on. It blocks that port on every host name, and only GOAT listens there.
 
+/** Where captures hide passwords and secrets (crates/goat2-contracts browser_capture_redaction.rs). */
+export type CaptureRedactionMode = "all" | "skip-localhost" | "off";
+const CAPTURE_REDACTION_MODES: readonly unknown[] = ["all", "skip-localhost", "off"] satisfies CaptureRedactionMode[];
+
 export interface AgentBrowserPolicy {
   readonly generation: number;
   readonly agentAccess: boolean;
   readonly blockedBrowserHosts: readonly string[];
+  /** "all" until a host that knows the setting says otherwise. */
+  readonly captureRedaction: CaptureRedactionMode;
 }
 
 // The person's 256 and GOAT's own ports.
 const MAX_HOSTS = 256 + 16;
-const POLICY_KEYS = new Set(["generation", "agentAccess", "blockedBrowserHosts"]);
+const POLICY_KEYS = new Set(["generation", "agentAccess", "blockedBrowserHosts", "captureRedaction"]);
 
-let installed: AgentBrowserPolicy = { generation: 0, agentAccess: true, blockedBrowserHosts: [] };
+let installed: AgentBrowserPolicy = { generation: 0, agentAccess: true, blockedBrowserHosts: [], captureRedaction: "all" };
 let floor = -1;
 
 function isPortEntry(entry: string): boolean {
@@ -38,16 +44,16 @@ export function parseAgentBrowserPolicy(value: unknown): AgentBrowserPolicy | nu
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   if (Object.keys(record).some((key) => !POLICY_KEYS.has(key))) return null;
-  const { generation, agentAccess, blockedBrowserHosts } = record;
+  const { generation, agentAccess, blockedBrowserHosts, captureRedaction = "all" } = record;
   if (!Number.isSafeInteger(generation) || (generation as number) < 0) return null;
   if (typeof agentAccess !== "boolean" || !Array.isArray(blockedBrowserHosts)) return null;
-  if (blockedBrowserHosts.length > MAX_HOSTS) return null;
+  if (blockedBrowserHosts.length > MAX_HOSTS || !CAPTURE_REDACTION_MODES.includes(captureRedaction)) return null;
   const hosts: string[] = [];
   for (const entry of blockedBrowserHosts) {
     if (typeof entry !== "string" || canonicalHost(entry) === null) return null;
     hosts.push(entry);
   }
-  return { generation: generation as number, agentAccess, blockedBrowserHosts: hosts };
+  return { generation: generation as number, agentAccess, blockedBrowserHosts: hosts, captureRedaction: captureRedaction as CaptureRedactionMode };
 }
 
 /** Installs a policy unless a newer generation is already installed; returns whether it is now the installed one. */
@@ -95,6 +101,22 @@ export function isBlockedBrowserUrl(rawUrl: string, hosts: readonly string[]): b
   } catch {
     return true;
   }
+}
+
+/**
+ * Whether an origin or URL is an http(s) page on this computer: exactly localhost, 127.0.0.1 or [::1], or a name under
+ * .localhost. Same rule as is_loopback_origin in browser_capture_redaction.rs: the parsed host decides.
+ */
+export function isLoopbackOrigin(origin: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  const host = url.hostname;
+  return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || (host.endsWith(".localhost") && host.length > ".localhost".length);
 }
 
 /** Why the installed policy refuses an agent request to this URL, or null. */

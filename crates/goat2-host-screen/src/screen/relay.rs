@@ -23,6 +23,7 @@ use goat2_contracts::screen_relay::{
 };
 use goat2_contracts::subscribe::{BrowserTabOwner, HostFrame};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -55,6 +56,10 @@ pub const PERMISSION_GUIDE_CAPABILITY: &str = "permission_guide";
 /// The desktop's capability to enforce the blocked browser hosts each request carries (Track 6A-2). While the list is
 /// non-empty, an attachment without it gets no tab request (refused blocked_hosts_unsupported, nothing sent).
 pub const BLOCKED_HOSTS_CAPABILITY: &str = "blocked_browser_hosts";
+
+/// The desktop reads where to screen captures in the policy it gets. One without it refuses a policy that names it, so
+/// it is left out there, and that desktop goes on screening every site.
+pub const CAPTURE_REDACTION_CAPABILITY: &str = "browser_capture_redaction";
 
 /// Advertised by an attached desktop when it cannot host or bootstrap browser tabs (e.g. quitting or hidden-window
 /// bootstrap failed; #7090). `is_attached()` stays true for non-tab capabilities like permission guides, while
@@ -358,6 +363,8 @@ struct Attachment {
     guide: bool,
     /// The attach listed [BLOCKED_HOSTS_CAPABILITY].
     blocked_hosts: bool,
+    /// The desktop listed [CAPTURE_REDACTION_CAPABILITY].
+    capture_redaction: bool,
     /// False when the attach listed [TABS_UNAVAILABLE_CAPABILITY] (#7090).
     tabs_available: bool,
     /// Guides this attachment may still show (shown or unanswered), each closed at most once.
@@ -806,6 +813,8 @@ impl TabPort for TabRelay {
         let claims = matches!(request, ScreenTabRequest::ClaimExternalTab { .. });
         let claim_run = claims.then(super::claim_run::current).flatten();
         let claim_thread = thread_key.as_str().to_owned();
+        // Set under the lock that also queues the frame, so it is about the desktop that gets it.
+        let reads_capture_redaction = std::sync::atomic::AtomicBool::new(false);
         let queued = self
             .queue_and_wait(
                 deadline,
@@ -819,6 +828,10 @@ impl TabPort for TabRelay {
                     if current.is_some_and(|a| !a.tabs_available) {
                         return Some(TabSend::Unavailable);
                     }
+                    reads_capture_redaction.store(
+                        current.is_some_and(|a| a.capture_redaction),
+                        Ordering::Relaxed,
+                    );
                     if unsupported && current.is_some_and(|a| !a.blocked_hosts) {
                         return Some(refused(ScreenTabRefusalReason::BlockedHostsUnsupported));
                     }
@@ -834,7 +847,12 @@ impl TabPort for TabRelay {
                     budget_ms: 0,
                     deadline_at_ms: 0,
                     request,
-                    browser_policy: policy,
+                    browser_policy: goat2_contracts::screen_relay::ScreenBrowserPolicy {
+                        capture_redaction: policy
+                            .capture_redaction
+                            .filter(|_| reads_capture_redaction.load(Ordering::Relaxed)),
+                        ..policy
+                    },
                 },
             )
             .await;

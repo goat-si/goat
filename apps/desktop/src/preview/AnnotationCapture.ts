@@ -3,6 +3,7 @@
 // captures redacted cropped or viewport PNG screenshots via CaptureRedaction + capturePage,
 // and cleans up picker state automatically on tab close, navigation, or webContents destruction.
 import { isSensitiveField, REDACTION_REPLACEMENT, redactText } from "@goat2/secret-redaction";
+import type { CaptureExemption } from "./captureRedactionPolicy.ts";
 import { prepareCaptureRedaction, type RedactionDebuggee } from "./CaptureRedaction.ts";
 import { captureWithExponentialBackoff } from "./captureBackoff.ts";
 import { confirmPreviewPaint } from "./confirmPreviewPaint.ts";
@@ -70,6 +71,7 @@ export interface AnnotationCaptureDeps {
   readonly screencast: Pick<Screencast, "withCaptureLock" | "startFrameCapture" | "stopFrameCapture">;
   readonly requireWebContents: (tabId: string) => Electron.WebContents;
   readonly isClosing: (tabId: string) => boolean;
+  readonly captureExemption?: (tabId: string) => CaptureExemption;
 }
 
 export interface DirectAnnotationCaptureOptions {
@@ -359,6 +361,7 @@ export const createAnnotationCapture = (deps: AnnotationCaptureDeps) => {
             tabId,
             webContentsId: wc.id,
             log: port.log,
+            exemption: deps.captureExemption?.(tabId),
           });
           try {
             await confirmPreviewPaint(session.debugger, port).catch(() => false);

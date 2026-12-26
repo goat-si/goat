@@ -26,6 +26,7 @@ import {
   type FlattenedDebugger,
 } from "./automation/OopifRouting.ts";
 import { createManagedPopupRegistry } from "./PopupLifecycle.ts";
+import { captureExemption } from "./captureRedactionPolicy.ts";
 import { isSensitiveSubframeUrl } from "./CaptureRedaction.ts";
 import { hasCompleteMetadataSources, readObservationCookies } from "./automation/ObservationMetadata.ts";
 import { SNAPSHOT_STYLES, type AxNode, type DomSnapshot, type FrameTreeNode } from "./automation/ObservationDraftBuilder.ts";
@@ -177,7 +178,9 @@ export const createPreviewManager = (
       await control.wake(wc);
     },
   });
+  const exemptCapture = (tabId: string) => captureExemption(() => automation.captureTaint(tabId));
   const screencast = createScreencast({
+    captureExemption: exemptCapture,
     port,
     store,
     control,
@@ -241,6 +244,7 @@ export const createPreviewManager = (
     ...(options?.onGuestPromptReset ? { onGuestPromptReset: options.onGuestPromptReset } : {}),
   });
   const annotation = createAnnotationCapture({
+    captureExemption: exemptCapture,
     port,
     store,
     control,
@@ -743,6 +747,7 @@ export const createPreviewManager = (
     },
   });
   recording = createRecording({
+    captureExemption: exemptCapture,
     port,
     store,
     control,

@@ -158,6 +158,7 @@ fn policy(agent_access: bool, hosts: &[&str]) -> ScreenBrowserPolicy {
         generation: 1,
         agent_access,
         blocked_browser_hosts: hosts.iter().map(|h| (*h).to_owned()).collect(),
+        capture_redaction: None,
     }
 }
 

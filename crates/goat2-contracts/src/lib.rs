@@ -31,6 +31,7 @@ pub mod bot_channels;
 pub mod bot_waits;
 pub mod branch;
 pub mod browse;
+pub mod browser_capture_redaction;
 pub mod capabilities;
 pub mod card;
 pub mod checkpoint_restore;

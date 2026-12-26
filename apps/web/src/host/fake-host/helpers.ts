@@ -186,6 +186,7 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
     keepAwakeWhileAgentsWork: true,
     computerUseEnabled: true,
     remoteLiveAccess: { devices: "control", desktop: "control", browser: "control" },
+    browserCaptureRedaction: "skip-localhost",
     showAgentCursor: true,
     cursorNameLabel: "minimal",
     cursorWindowBorder: true,

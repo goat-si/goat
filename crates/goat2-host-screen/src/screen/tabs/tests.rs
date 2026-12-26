@@ -6452,6 +6452,7 @@ impl crate::screen::browser_policy::BrowserPolicySource for Switch {
             agent_access: self.0.load(std::sync::atomic::Ordering::SeqCst),
             skill_disabled: false,
             blocked_hosts: Vec::new(),
+            capture_redaction: Default::default(),
         }
     }
 }

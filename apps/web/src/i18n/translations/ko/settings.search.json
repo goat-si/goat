@@ -13,6 +13,8 @@
   "settings.search.browserAgentAccess.title": "에이전트 브라우저 사용",
   "settings.search.browserBlockedHosts.description": "에이전트가 절대 열 수 없도록 막아 둘 웹사이트와 하위 도메인 목록이에요.",
   "settings.search.browserBlockedHosts.title": "차단한 브라우저 사이트",
+  "settings.search.browserCapture.description": "스크린샷, 녹화, PDF에서 비밀번호와 민감 정보를 어디까지 가릴지 정해요.",
+  "settings.search.browserCapture.title": "브라우저 캡처에서 민감 정보 가리기",
   "settings.search.browserChromeExtension.description": "로컬 네이티브 메시징으로 외부 Chrome·Chromium 브라우저를 연결해요.",
   "settings.search.browserChromeExtension.title": "Chrome 확장 연결",
   "settings.search.browserDefaultAppearance.description": "새 내장 브라우저 탭이 요청할 라이트 또는 다크 색상 테마예요.",

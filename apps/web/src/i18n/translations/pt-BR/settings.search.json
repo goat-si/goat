@@ -13,6 +13,8 @@
   "settings.search.browserAgentAccess.title": "Acesso de agentes ao navegador",
   "settings.search.browserBlockedHosts.description": "Sites e subdomínios que os agentes nunca podem abrir.",
   "settings.search.browserBlockedHosts.title": "Sites bloqueados no navegador",
+  "settings.search.browserCapture.description": "Escolha onde capturas de tela, gravações e PDFs ocultam senhas e segredos.",
+  "settings.search.browserCapture.title": "Ocultar segredos nas capturas do navegador",
   "settings.search.browserChromeExtension.description": "Conecte seu navegador externo Chrome ou Chromium via Native Messaging local.",
   "settings.search.browserChromeExtension.title": "Ponte da extensão Chrome",
   "settings.search.browserDefaultAppearance.description": "Esquema de cores claro ou escuro preferido solicitado pelas novas abas do navegador integrado.",

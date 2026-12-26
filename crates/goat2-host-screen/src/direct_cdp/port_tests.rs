@@ -283,6 +283,7 @@ async fn policy_changes_close_tabs_and_refuse_blocked_hosts() {
         generation: 1,
         agent_access: true,
         blocked_browser_hosts: vec!["127.0.0.1".to_owned()],
+        capture_redaction: None,
     })
     .await;
     assert_eq!(
@@ -297,6 +298,7 @@ async fn policy_changes_close_tabs_and_refuse_blocked_hosts() {
         generation: 2,
         agent_access: false,
         blocked_browser_hosts: Vec::new(),
+        capture_redaction: None,
     })
     .await;
     assert_eq!(
@@ -308,6 +310,7 @@ async fn policy_changes_close_tabs_and_refuse_blocked_hosts() {
         generation: 1,
         agent_access: true,
         blocked_browser_hosts: Vec::new(),
+        capture_redaction: None,
     })
     .await;
     assert!(!port.browser_policy().agent_access);

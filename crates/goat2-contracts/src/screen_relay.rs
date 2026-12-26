@@ -687,6 +687,11 @@ pub struct ScreenBrowserPolicy {
     /// port on every host.
     #[schemars(length(max = 272))]
     pub blocked_browser_hosts: Vec<String>,
+    /// Where this browser screens its captures. Absent screens every site: the host leaves it out for a desktop that
+    /// did not list "browser_capture_redaction", which would refuse the whole policy over a key it does not know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub capture_redaction: Option<crate::browser_capture_redaction::BrowserCaptureRedaction>,
 }
 
 impl ScreenBrowserPolicy {

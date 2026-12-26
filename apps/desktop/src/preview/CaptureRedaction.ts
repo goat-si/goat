@@ -34,6 +34,7 @@ import {
 } from "./captureRedactionPage.ts";
 import { captureRedactionChanges } from "./captureRedactionChanges.ts";
 import { PreviewCaptureRedactionError, type PreviewCaptureRedactionSubreason } from "./ManagerErrors.ts";
+import { showFrame, type CaptureExemption } from "./captureRedactionPolicy.ts";
 import { redactPngBuffer, type RedactCssRect } from "./pngRedaction.ts";
 import { mergeDriftedGeometry } from "./redactionDrift.ts";
 import { isSensitiveOriginHost } from "./sensitiveOriginHosts.ts";
@@ -153,6 +154,8 @@ interface FrameRecord {
   hides: boolean;
   /** The frame changed text or a field after it was read. */
   changed: boolean;
+  /** Set while the frame is shown as it is (exemption): the origin its document named. */
+  exemptOrigin?: string | undefined;
 }
 
 const randomToken = (): string => {
@@ -178,6 +181,30 @@ export const holdDebuggee = (debuggee: object): (() => void) => {
   };
 };
 
+/** A capture of a tab nothing is hidden in: only that this still holds is checked around the pixels. */
+const unscreened = async (
+  exemption: CaptureExemption,
+  send: <A>(method: string, params: object, sessionId: string | undefined) => Promise<A>,
+  refuse: (reason: PreviewCaptureRedactionError["reason"], cause?: unknown) => PreviewCaptureRedactionError,
+): Promise<CaptureRedaction> => {
+  const read = await send<{ result?: { value?: unknown } }>(
+    "Runtime.evaluate",
+    { expression: "devicePixelRatio", returnByValue: true },
+    undefined,
+  ).catch(() => undefined);
+  const dpr = read?.result?.value;
+  return {
+    verify: async () => {
+      if (!exemption.everything()) throw refuse("verification-mismatch", new Error("the page must be screened now"));
+    },
+    deviceScaleFactor: () => (typeof dpr === "number" && Number.isFinite(dpr) && dpr > 0 ? dpr : undefined),
+    hasRects: () => false,
+    redactPng: (png) => png,
+    cleanup: async () => undefined,
+    sensitive: () => false,
+  };
+};
+
 export const prepareCaptureRedaction = async (input: {
   readonly debuggee: RedactionDebuggee;
   readonly tabId: string;
@@ -187,6 +214,8 @@ export const prepareCaptureRedaction = async (input: {
   readonly token?: string;
   /** Secrets previously filled on this thread; fields/text echoing them stay masked. */
   readonly filledSecrets?: ReadonlyArray<string>;
+  /** Frames the person's setting leaves unscreened. Never consulted while filledSecrets holds one. */
+  readonly exemption?: CaptureExemption | undefined;
   /** Non-sensitive subframes that navigated during an earlier capture attempt and must stay opaquely masked. */
   readonly documentSize?: { width: number; height: number };
   readonly keepHiddenFrameIds?: ReadonlyArray<string>;
@@ -199,6 +228,7 @@ export const prepareCaptureRedaction = async (input: {
   const maskAttribute = `data-goat2-mask-${token}`;
   const key = `goat2CaptureRedaction${token}`;
   const hasFilledSecrets = Boolean(input.filledSecrets && input.filledSecrets.length > 0);
+  const exemption = hasFilledSecrets ? undefined : input.exemption;
   const keepHiddenFrames = new Set(hasFilledSecrets ? [] : (input.keepHiddenFrameIds ?? []));
   const refuse = (
     reason: PreviewCaptureRedactionError["reason"],
@@ -253,6 +283,8 @@ export const prepareCaptureRedaction = async (input: {
       );
     });
   };
+
+  if (exemption?.everything()) return unscreened(exemption, send, refuse);
 
   /** Held until cleanup: the cross-process iframes stay attached whatever observation or a recording does meanwhile. */
   let lease: AutoAttachLease | undefined;
@@ -559,7 +591,10 @@ export const prepareCaptureRedaction = async (input: {
         failFrame(frame, "verify", cause);
         continue;
       }
-      if (result?.ok && result.takenOut) {
+      const exempt = frame.exemptOrigin !== undefined;
+      if (exempt && !exemption?.frame(frame.exemptOrigin))
+        throw refuse("verification-mismatch", new Error("a frame shown as it is must be screened now"), { subreason: "mask-broken" });
+      if (result?.ok && result.takenOut && !exempt) {
         try {
           await checkTakenOut(frame, result.takenOut);
         } catch (cause) {
@@ -568,7 +603,7 @@ export const prepareCaptureRedaction = async (input: {
           continue;
         }
       }
-      const harmless = !result?.changed || changesAreHarmless(result.changed, input.filledSecrets ?? [], cleared);
+      const harmless = exempt || !result?.changed || changesAreHarmless(result.changed, input.filledSecrets ?? [], cleared);
       if (!result?.ok || !harmless) {
         const error = new Error(
           harmless
@@ -765,7 +800,10 @@ export const prepareCaptureRedaction = async (input: {
       try {
         const collected = await callHelper<CollectedFrame>(frame, "collect", budget);
         budget = Math.max(0, budget - collected.used);
-        const decision = decideFrame(collected, input.filledSecrets ? { filledSecrets: input.filledSecrets } : undefined);
+        if (exemption?.frame(collected.origin)) frame.exemptOrigin = collected.origin;
+        const decision = frame.exemptOrigin !== undefined
+          ? showFrame(collected)
+          : decideFrame(collected, input.filledSecrets ? { filledSecrets: input.filledSecrets } : undefined);
         if (decision.show.length < collected.fields.length || decision.mask.length > 0 || decision.maskAllText) hidSomething = true;
         await callHelper(frame, "apply", decision);
       } catch (cause) {

@@ -30,13 +30,21 @@ const BlockedBrowserHost = Schema.String.check(
   ),
 );
 
+/** Where browser captures hide passwords and secrets. */
+export const BrowserCaptureRedaction = Schema.Literals(["all", "skip-localhost", "off"]);
+export type BrowserCaptureRedaction = typeof BrowserCaptureRedaction.Type;
+
 export const BlockedBrowserSettingsFields = {
   enableAgentBrowserAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   blockedBrowserHosts: Schema.Array(BlockedBrowserHost).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  browserCaptureRedaction: BrowserCaptureRedaction.pipe(
+    Schema.withDecodingDefault(Effect.succeed("skip-localhost" as const)),
+  ),
 };
 export const BlockedBrowserSettingsPatchFields = {
   enableAgentBrowserAccess: Schema.optionalKey(Schema.Boolean),
   blockedBrowserHosts: Schema.optionalKey(Schema.Array(BlockedBrowserHost)),
+  browserCaptureRedaction: Schema.optionalKey(BrowserCaptureRedaction),
 };

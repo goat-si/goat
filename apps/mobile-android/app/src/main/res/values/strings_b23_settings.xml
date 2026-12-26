@@ -715,6 +715,9 @@
     <string name="b23_srv_screen_code_detail">Built in. Teaches agents to run bounded screen cells on attached targets.</string>
     <string name="b23_srv_blocked_hosts">Blocked browser hosts</string>
     <string name="b23_srv_no_blocked_hosts">No blocked hosts configured.</string>
+    <string name="b23_srv_capture_redaction">Hide passwords and secrets in captures</string>
+    <string name="b23_srv_capture_all">On every site</string>
+    <string name="b23_srv_capture_skip_localhost">On every site except localhost</string>
     <string name="b23_srv_inherit">Inherit</string>
     <string name="b23_srv_inherit_detail">Use the repository\'s goat.json, or initialize recursively.</string>
     <string name="b23_srv_recursive">Recursive</string>

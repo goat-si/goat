@@ -803,6 +803,7 @@ async fn review_r1_p1_2_3_4_5a_user_in_control_user_owned_close_oopif_upload_and
             generation: 1,
             agent_access: true,
             blocked_browser_hosts: Vec::new(),
+            capture_redaction: None,
         },
     )
     .await;
